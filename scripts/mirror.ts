@@ -10,7 +10,7 @@
 import "dotenv/config";
 import { join } from "node:path";
 import { createPool } from "@syno/db";
-import { mirrorSpace } from "@syno/sync";
+import { assignSpaceDirs, mirrorSpace } from "@syno/sync";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -25,31 +25,24 @@ const spaceArg = valueOf("--space");
 const pool = createPool(url);
 try {
   const spaces = spaceArg
-    ? [spaceArg]
-    : (
-        await pool.query<{ id: string; name: string }>(
-          "select id, name from spaces order by sort_key",
-        )
-      ).rows.map((r) => r.id);
+    ? await pool.query<{ id: string; name: string }>("select id, name from spaces where id = $1", [spaceArg])
+    : await pool.query<{ id: string; name: string }>("select id, name from spaces order by sort_key");
 
-  if (spaces.length === 0) {
+  if (spaces.rows.length === 0) {
     console.log("没有可镜像的空间");
     process.exit(0);
   }
 
+  // 目录名由全部空间一起决定：重名时要看全局才知道该不该加尾号
+  const dirs = assignSpaceDirs(spaces.rows);
+
   let total = 0;
-  for (const spaceId of spaces) {
-    const nameRes = await pool.query<{ name: string }>("select name from spaces where id = $1", [spaceId]);
-    const name = nameRes.rows[0]?.name;
-    if (!name) {
-      console.error(`空间不存在：${spaceId}`);
-      continue;
-    }
+  for (const s of spaces.rows) {
     // 每个空间一个目录，便于按空间迁移到别的工具
-    const dir = join(outArg, safeDir(name));
-    const result = await mirrorSpace(pool, spaceId, dir);
+    const dir = join(outArg, dirs.get(s.id)!);
+    const result = await mirrorSpace(pool, s.id, dir);
     total += result.written;
-    console.log(`[${name}] 写出 ${result.written} 个文件，跳过 ${result.skipped} → ${result.root}`);
+    console.log(`[${s.name}] 写出 ${result.written} 个文件，跳过 ${result.skipped} → ${result.root}`);
   }
   console.log(`完成：共 ${total} 个文件`);
 } finally {
@@ -59,8 +52,4 @@ try {
 function valueOf(flag: string): string | undefined {
   const i = args.indexOf(flag);
   return i >= 0 ? args[i + 1] : undefined;
-}
-
-function safeDir(name: string): string {
-  return name.replace(/[\/\\:*?"<>|]/g, "-").trim() || "space";
 }

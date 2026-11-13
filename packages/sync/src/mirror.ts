@@ -18,7 +18,7 @@
  * 3. 路径必须校验。标题里的 `../` 能把文件写到 vault 外面，
  *    这不是理论问题 —— 标题来自用户输入与 Agent 输出。
  */
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import type { Pool } from "pg";
 import { isBlockTree, type BlockTree } from "@syno/blocks";
@@ -40,6 +40,22 @@ export interface MirrorResult {
   root: string;
   written: number;
   skipped: number;
+  /** 本次删掉的旧文件（上一轮写过、这一轮不再存在） */
+  removed: number;
+  files: string[];
+}
+
+/**
+ * 上一轮写过哪些文件。落盘但不暴露给用户：它只为「精确删除」服务。
+ *
+ * 为什么要清单而不是「删掉目录里所有多余的 .md」：vault 很可能会被
+ * 人放进别的工具打开，用户也可能自己往里搁笔记。只有我们亲手写过的
+ * 文件才归我们删；清单之外的任何文件一律不碰。
+ */
+const MANIFEST = ".syno-mirror.json";
+
+interface Manifest {
+  spaceId: string;
   files: string[];
 }
 
@@ -68,14 +84,14 @@ export async function mirrorSpace(pool: Pool, spaceId: string, root: string): Pr
 
   const used = new Set<string>();
 
-  const walk = async (parentId: string | null, dir: string): Promise<void> => {
+  const walk = async (parentId: string | null, current: string): Promise<void> => {
     for (const node of byParent.get(parentId) ?? []) {
       if (node.type === "view") {
         skipped++; // 视图是查询结果，不是内容，不落盘
         continue;
       }
       if (node.type === "collection") {
-        const sub = uniquePath(used, dir, safeName(node.title || "未命名集合"));
+        const sub = uniquePath(used, current, safeName(node.title || "未命名集合"));
         await mkdir(sub, { recursive: true });
         await walk(node.id, sub);
         continue;
@@ -87,14 +103,83 @@ export async function mirrorSpace(pool: Pool, spaceId: string, root: string): Pr
         continue;
       }
 
-      const file = uniquePath(used, dir, `${safeName(node.title || "无标题")}.md`);
+      const file = uniquePath(used, current, `${safeName(node.title || "无标题")}.md`);
       await writeAtomic(file, body);
-      files.push(relative(dir, file));
+      // 相对 vault 根，而不是当前目录：清单要能跨层级定位文件
+      files.push(toPosix(relative(dir, file)));
     }
   };
 
   await walk(null, dir);
-  return { root: dir, written: files.length, skipped, files };
+
+  const removed = await pruneStale(dir, spaceId, files);
+  await writeManifest(dir, spaceId, files);
+
+  return { root: dir, written: files.length, skipped, removed, files };
+}
+
+/**
+ * 删除上一轮写过、这一轮已经不存在的文件。
+ *
+ * 只删清单里记录过的路径 —— 用户往 vault 里放的东西不在清单上，
+ * 所以不会被误删。文件被删空的集合目录顺手收掉，但根目录永远保留。
+ */
+async function pruneStale(dir: string, spaceId: string, keep: string[]): Promise<number> {
+  const prev = await readManifest(dir, spaceId);
+  if (!prev) return 0;
+
+  const live = new Set(keep);
+  let removed = 0;
+  const touchedDirs = new Set<string>();
+
+  for (const rel of prev.files) {
+    if (live.has(rel)) continue;
+    const abs = resolve(dir, rel);
+    // 清单可能被手工改过，穿越到 vault 外的路径一律不删
+    if (!isInsideRoot(dir, abs)) continue;
+    try {
+      await unlink(abs);
+      removed++;
+      touchedDirs.add(resolve(abs, ".."));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+
+  for (const d of touchedDirs) await pruneEmptyDirs(dir, d);
+  return removed;
+}
+
+/** 自下而上收掉空目录，遇到非空目录或 vault 根就停 */
+async function pruneEmptyDirs(root: string, start: string): Promise<void> {
+  let current = start;
+  while (current !== root && isInsideRoot(root, current)) {
+    const entries = await readdir(current);
+    if (entries.length > 0) return;
+    await rmdir(current);
+    current = resolve(current, "..");
+  }
+}
+
+async function readManifest(dir: string, spaceId: string): Promise<Manifest | null> {
+  try {
+    const raw = await readFile(join(dir, MANIFEST), "utf8");
+    const parsed = JSON.parse(raw) as Partial<Manifest>;
+    // 换了空间就当作没有清单：宁可多留一轮，也不要拿别人的清单删自己的文件
+    if (parsed.spaceId !== spaceId || !Array.isArray(parsed.files)) return null;
+    return { spaceId, files: parsed.files.filter((f): f is string => typeof f === "string") };
+  } catch {
+    return null;
+  }
+}
+
+async function writeManifest(dir: string, spaceId: string, files: string[]): Promise<void> {
+  const manifest: Manifest = { spaceId, files: [...files].sort() };
+  await writeAtomic(join(dir, MANIFEST), JSON.stringify(manifest, null, 2) + "\n");
+}
+
+function toPosix(p: string): string {
+  return sep === "/" ? p : p.split(sep).join("/");
 }
 
 /** 落盘内容：doc 是 Markdown 正文；record 是字段清单；其余是占位。 */
@@ -167,6 +252,36 @@ export function safeName(name: string): string {
     .trim();
   const cut = cleaned.slice(0, 80).trim() || "无标题";
   return cut === "." || cut === ".." ? "无标题" : cut;
+}
+
+/**
+ * 给每个空间分配一个目录名。
+ *
+ * 空间名不是唯一键（测试数据里能轻松建出六个「M0 验收」），而目录名是。
+ * 重名时追加 ID 尾号而不是序号：序号取决于遍历顺序，删掉一个空间就会
+ * 让其余空间的目录整体改名，vault 里已经建立的链接（[[笔记/某文档]]）
+ * 会全部断掉。ID 尾号对同一个空间永远不变。
+ */
+export function assignSpaceDirs(spaces: { id: string; name: string }[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const s of spaces) {
+    const base = safeName(s.name);
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+
+  const used = new Set<string>();
+  const out = new Map<string, string>();
+  for (const s of spaces) {
+    const base = safeName(s.name);
+    let dir = (counts.get(base) ?? 0) > 1 ? `${base}-${s.id.slice(-6)}` : base;
+    // 尾号也撞上（同 ID 后缀不同空间）时兜一层序号，保证一定唯一
+    const stem = dir;
+    let n = 2;
+    while (used.has(dir)) dir = `${stem} (${n++})`;
+    used.add(dir);
+    out.set(s.id, dir);
+  }
+  return out;
 }
 
 /** 同名去重：第二次出现时加序号，避免不同文档互相覆盖 */

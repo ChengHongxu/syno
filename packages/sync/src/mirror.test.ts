@@ -6,10 +6,10 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isInsideRoot, mirrorSpace, safeName, type MirrorNode } from "./mirror.js";
+import { assignSpaceDirs, isInsideRoot, mirrorSpace, safeName, type MirrorNode } from "./mirror.js";
 
 test("文件名：去掉路径分隔符与 Windows 保留字符", () => {
   assert.equal(safeName("a/b\\c:d*e?f\"g<h>i|j"), "a-b-c-d-e-f-g-h-i-j");
@@ -72,6 +72,110 @@ test("镜像：doc 写成 Markdown，集合建目录，record 写成字段清单
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("空间目录：不重名时直接用空间名", () => {
+  const dirs = assignSpaceDirs([
+    { id: "01ABC", name: "笔记" },
+    { id: "01DEF", name: "归档" },
+  ]);
+  assert.equal(dirs.get("01ABC"), "笔记");
+  assert.equal(dirs.get("01DEF"), "归档");
+});
+
+test("空间目录：重名时追加 ID 尾号，且各自唯一", () => {
+  const spaces = [
+    { id: "01M7AAAAAAAAAAAA111", name: "M0 验收" },
+    { id: "01M7BBBBBBBBBBBB222", name: "M0 验收" },
+    { id: "01M7CCCCCCCCCCCC333", name: "笔记" },
+  ];
+  const dirs = assignSpaceDirs(spaces);
+  assert.equal(dirs.get("01M7AAAAAAAAAAAA111"), "M0 验收-AAA111");
+  assert.equal(dirs.get("01M7BBBBBBBBBBBB222"), "M0 验收-BBB222");
+  assert.equal(dirs.get("01M7CCCCCCCCCCCC333"), "笔记", "不重名的空间不受影响");
+  assert.equal(new Set(dirs.values()).size, 3);
+});
+
+test("空间目录：重名且清洗后撞车（A/B 与 A:B）也不互相覆盖", () => {
+  const dirs = assignSpaceDirs([
+    { id: "01X", name: "A/B" },
+    { id: "01Y", name: "A:B" },
+  ]);
+  assert.equal(new Set(dirs.values()).size, 2);
+});
+
+test("镜像：上一轮写过、这一轮已删除的文档从 vault 里消失", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-prune-"));
+  try {
+    const both = [
+      node({ id: "d1", type: "doc", title: "保留", doc: tree([para("还在")]) }),
+      node({ id: "d2", type: "doc", title: "会被删", doc: tree([para("旧内容")]) }),
+    ];
+    await mirrorSpace(fakePool(both) as never, "space1", dir);
+    assert.ok(await exists(join(dir, "会被删.md")));
+
+    const result = await mirrorSpace(fakePool([both[0]!]) as never, "space1", dir);
+    assert.equal(result.removed, 1);
+    assert.equal(await exists(join(dir, "会被删.md")), false);
+    assert.equal(await exists(join(dir, "保留.md")), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("镜像：文档改名后旧文件消失、新文件出现，不留两份", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-rename-"));
+  try {
+    await mirrorSpace(fakePool([node({ id: "d1", title: "旧标题" })]) as never, "space1", dir);
+    await mirrorSpace(fakePool([node({ id: "d1", title: "新标题" })]) as never, "space1", dir);
+    assert.equal(await exists(join(dir, "旧标题.md")), false);
+    assert.equal(await exists(join(dir, "新标题.md")), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("镜像：不删用户自己放进 vault 的文件", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-userfile-"));
+  try {
+    await mirrorSpace(fakePool([node({ id: "d1", title: "文档" })]) as never, "space1", dir);
+    await writeFile(join(dir, "我自己的笔记.md"), "手写的", "utf8");
+    await mirrorSpace(fakePool([]) as never, "space1", dir);
+    assert.equal(await exists(join(dir, "文档.md")), false, "我们写过的该删");
+    assert.equal(await exists(join(dir, "我自己的笔记.md")), true, "用户的不该删");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("镜像：集合空了以后目录被收掉，vault 根保留", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-emptydir-"));
+  try {
+    await mirrorSpace(
+      fakePool([
+        node({ id: "c1", type: "collection", title: "任务" }),
+        node({ id: "r1", type: "record", title: "一条", parentId: "c1" }),
+      ]) as never,
+      "space1",
+      dir,
+    );
+    assert.equal(await exists(join(dir, "任务", "一条.md")), true);
+
+    await mirrorSpace(fakePool([node({ id: "c1", type: "collection", title: "任务" })]) as never, "space1", dir);
+    assert.equal(await exists(join(dir, "任务", "一条.md")), false);
+    assert.equal(await exists(dir), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /* ------------------------------ 测试夹具 ------------------------------ */
 
