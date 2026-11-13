@@ -151,8 +151,9 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
     throw new AppError("bad_request", `空块 ${block.type} 不能有内容（块 ${block.id}）`);
   }
   if (!isContainer && !isVoid) {
-    if (block.content.length === 0 && spec.spec.content) {
-      // PM 里空段落是合法的，这里是「内联为空、但类型要求有内容」的防御
+    if (block.content.length === 0 && spec.spec.content && !/\*/.test(spec.spec.content)) {
+      // 只有内容模型不允许为空（如 "inline+"）才算缺内容。
+      // paragraph / heading 是 "inline*"，空着完全合法 —— 误判会让整篇文档无法投影。
       throw new AppError("bad_request", `块 ${block.id} (${block.type}) 缺少内容`);
     }
     if (block.children.length > 0) {

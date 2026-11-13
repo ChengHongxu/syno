@@ -7,3 +7,5 @@ export * from "./block-move.js";
 export * from "./block-select.js";
 export * from "./block-id-plugin.js";
 export * from "./markdown.js";
+export * from "./author-trace.js";
+export * from "./remote-change.js";

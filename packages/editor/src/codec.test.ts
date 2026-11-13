@@ -150,6 +150,14 @@ test("容器块带内联内容 → 报错（结构不合法）", () => {
   assert.throws(() => treeToDoc(tree, schema), /不能有内联内容/);
 });
 
+test("空段落是合法块：不报「缺少内容」", () => {
+  const tree = normalizeTree([{ type: "paragraph", content: [] }], "human:cheng");
+  const back = roundtrip(tree);
+  const block = back.blocks[back.root[0]!]!;
+  assert.equal(block.type, "paragraph");
+  assert.deepEqual(block.content, []);
+});
+
 test("空文档 → 一个空段落，可再次往返", () => {
   const empty: BlockTree = { version: 1, root: [], blocks: {} };
   const pm = schema.nodeFromJSON(treeToDoc(empty, schema));

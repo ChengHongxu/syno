@@ -9,8 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { normalizeTree } from "@syno/blocks";
-import { getSchema, treeToDoc, rootBlockIds, deleteBlocks, topLevelBlockIdAt } from "@syno/editor";
-import { ySyncPluginKey } from "y-prosemirror";
+import { getSchema, treeToDoc, rootBlockIds, deleteBlocks, topLevelBlockIdAt, ySyncPluginKey } from "@syno/editor";
 import {
   BlockSelectionKey,
   blockSelectionPlugin,

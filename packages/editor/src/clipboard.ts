@@ -19,6 +19,9 @@ import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
+import { normalizeTree } from "@syno/blocks";
+import { markdownToInput } from "./markdown.js";
+import { treeToDoc } from "./codec.js";
 
 export const ClipboardKey = new PluginKey("clipboard");
 
@@ -136,6 +139,51 @@ function liftHeadings(root: HTMLElement): void {
  * 因为空 slice 粘贴进文档就是一次静默删除 —— 看起来像粘贴成功了，
  * 实际什么都没进来。
  */
+/**
+ * 纯文本粘贴的降级产出。
+ *
+ * 普通文本按行拆成段落；但当文本明显是 Markdown 源码时（标题、围栏代码块、
+ * 表格、列表、引用），按 Markdown 解析成块。否则从网页复制的 Markdown
+ * 会原样进文档，标题和代码块都变成一行行普通文字。
+ *
+ * 判断要保守：误判的代价是把用户的纯文本改写了，所以至少要有两处块级标记。
+ */
+export function pasteNodesFromText(text: string, schema: import("@tiptap/pm/model").Schema): import("@tiptap/pm/model").Node[] {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  if (looksLikeMarkdown(normalized)) {
+    const input = markdownToInput(normalized);
+    if (input.length > 0) {
+      const tree = normalizeTree(input, "human:paste");
+      const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+      return Array.from({ length: doc.childCount }, (_, i) => doc.child(i));
+    }
+  }
+  const paragraph = schema.nodes["paragraph"]!;
+  return normalized.split("\n").map((line) => paragraph.create(null, line ? schema.text(line) : undefined));
+}
+
+/** 至少两处块级 Markdown 标记才算「明显是 Markdown」，避免单行以 # 开头就被改写 */
+export function looksLikeMarkdown(text: string): boolean {
+  const lines = text.split("\n");
+  let hits = 0;
+  let inFence = false;
+  for (const line of lines) {
+    const t = line.trim();
+    if (/^```/.test(t)) { inFence = !inFence; hits++; continue; }
+    if (inFence) continue;
+    if (
+      /^#{1,6}\s+\S/.test(t) ||
+      /^[-*+]\s+\S/.test(t) ||
+      /^\d+\.\s+\S/.test(t) ||
+      /^>\s+\S/.test(t) ||
+      /^\|.+\|$/.test(t) ||
+      /^-{3,}$/.test(t)
+    ) hits++;
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
 export function isEmptySlice(slice: Slice): boolean {
   const content = slice.content;
   if (content.childCount === 0) return true;
@@ -179,11 +227,8 @@ export const Clipboard = Extension.create({
             const text = event.clipboardData?.getData("text/plain") ?? "";
             if (!text.trim()) return false;
             const { schema } = view.state;
-            const paragraph = schema.nodes["paragraph"]!;
-            const nodes = text
-              .replace(/\r\n?/g, "\n")
-              .split("\n")
-              .map((line) => paragraph.create(null, line ? schema.text(line) : undefined));
+            const nodes = pasteNodesFromText(text, schema);
+            if (nodes.length === 0) return false;
             // 直接换掉选区，不走 parse：纯文本已经在手里了
             view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)));
             return true;

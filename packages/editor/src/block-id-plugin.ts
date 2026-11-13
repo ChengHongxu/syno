@@ -13,38 +13,46 @@ import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { ulid } from "@syno/shared";
 import { BLOCK_ID, BLOCK_NODE_TYPES } from "./extensions.js";
+import { isRemoteChange } from "./remote-change.js";
 
 export const BlockIdKey = new PluginKey<boolean>("blockIdAssigner");
+
+/** 纯 ProseMirror 插件，便于脱离编辑器视图单测 */
+export function blockIdPlugin(): Plugin<boolean> {
+  return new Plugin<boolean>({
+    key: BlockIdKey,
+
+    appendTransaction(trs, _oldState, newState) {
+      // 协作层渲染进来的内容不补 ID。Yjs 片段为空时 y-tiptap 会让 ProseMirror
+      // 自动填一个空段落；若这里给它补上 ID，它就和「空文档」不同了，
+      // y-tiptap 会把它写回 Yjs，服务端同步到后合并成正文顶部多一个空段 ——
+      // 每次在新浏览器里打开文档都多一个。远端块本来就带 ID，也无需再补。
+      if (!trs.some((tr) => tr.docChanged && !isRemoteChange(tr))) return null;
+
+      const missing: number[] = [];
+      newState.doc.descendants((node, pos) => {
+        if (BLOCK_NODE_TYPES.has(node.type.name) && !node.attrs[BLOCK_ID]) missing.push(pos);
+        return true;
+      });
+      if (missing.length === 0) return null;
+
+      const tr = newState.tr;
+      for (const pos of missing) {
+        const node = tr.doc.nodeAt(pos);
+        if (!node) continue;
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID]: ulid() });
+      }
+      // 这是补元数据，不是用户输入：不标记为「改动」，避免影响撤销语义
+      tr.setMeta("addToHistory", false);
+      return tr;
+    },
+  });
+}
 
 export const BlockIdAssigner = Extension.create({
   name: "blockIdAssigner",
 
   addProseMirrorPlugins() {
-    return [
-      new Plugin<boolean>({
-        key: BlockIdKey,
-
-        appendTransaction(trs, _oldState, newState) {
-          if (!trs.some((tr) => tr.docChanged)) return null;
-
-          const missing: number[] = [];
-          newState.doc.descendants((node, pos) => {
-            if (BLOCK_NODE_TYPES.has(node.type.name) && !node.attrs[BLOCK_ID]) missing.push(pos);
-            return true;
-          });
-          if (missing.length === 0) return null;
-
-          const tr = newState.tr;
-          for (const pos of missing) {
-            const node = tr.doc.nodeAt(pos);
-            if (!node) continue;
-            tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID]: ulid() });
-          }
-          // 这是补元数据，不是用户输入：不标记为「改动」，避免影响撤销语义
-          tr.setMeta("addToHistory", false);
-          return tr;
-        },
-      }),
-    ];
+    return [blockIdPlugin()];
   },
 });

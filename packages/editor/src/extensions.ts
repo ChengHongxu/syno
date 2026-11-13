@@ -26,8 +26,8 @@ export const BLOCK_PROPS = "props";
  *
  * - blockId：应用层 ULID。ProseMirror 自己的位置会变，块 ID 不变，
  *   这是 diff、回滚、块引用、Agent 定点改写的锚点。
- * - author：principal id（`human:...` / `agent:...`）。空值表示沿用上一版，
- *   UI 据此画「谁改了什么」。
+ * - author：principal id（ULID）。空值表示沿用上一版。
+ *   谁是 Agent 不写在这里 —— 前缀判断永远是假，痕迹由 AuthorTrace 插件画。
  * - props：领域属性（如 callout 的 tone、表格的列宽）。保留在 PM 节点上，
  *   以免每次编辑都丢掉服务端写入的元数据。
  */
@@ -69,8 +69,9 @@ export const BlockIdentity = Extension.create({
             parseHTML: (el) => el.getAttribute("data-author"),
             renderHTML: (attrs) => {
               const who = attrs[BLOCK_AUTHOR] as string | undefined;
-              if (!who) return {};
-              return { "data-author": who, class: who.startsWith("agent:") ? "is-agent" : "is-human" };
+              // 只输出 data-author。Agent 与否要查主体表才知道，
+              // 前缀判断永远是假（author 存的是 ULID），痕迹由 AuthorTrace 插件画。
+              return who ? { "data-author": who } : {};
             },
             keepOnSplit: false,
           },

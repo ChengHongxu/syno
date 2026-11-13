@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { DOMParser as PMParser, Fragment, Slice } from "@tiptap/pm/model";
-import { normalizePastedHtml, isEmptySlice } from "./clipboard.js";
+import { normalizePastedHtml, isEmptySlice, looksLikeMarkdown, pasteNodesFromText } from "./clipboard.js";
 import { getSchema } from "./schema.js";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -92,6 +92,27 @@ test("空 div 不产出空段落", () => {
   const r = paste("<div></div><div>有内容</div>");
   assert.deepEqual(r.types, ["paragraph"]);
   assert.equal(r.text, "有内容");
+});
+
+test("纯文本粘贴：Markdown 源码解析成块，而不是一行一个段落", () => {
+  const schema = getSchema();
+  const md = "# Editor.md\n\n## 换行TEST\n\n```bash\necho hi\n```\n\n- 甲\n- 乙\n";
+  const nodes = pasteNodesFromText(md, schema);
+  assert.deepEqual(nodes.map((n) => n.type.name), ["heading", "heading", "codeBlock", "bulletList"]);
+  assert.equal(nodes[2]!.textContent, "echo hi");
+});
+
+test("纯文本粘贴：普通文本仍按行拆成段落，不被改写", () => {
+  const schema = getSchema();
+  const nodes = pasteNodesFromText("今天天气不错\n明天再说", schema);
+  assert.deepEqual(nodes.map((n) => n.type.name), ["paragraph", "paragraph"]);
+  assert.equal(nodes[0]!.textContent, "今天天气不错");
+});
+
+test("looksLikeMarkdown：单处标记不算，两处才算", () => {
+  assert.equal(looksLikeMarkdown("# 只有一个标题\n\n普通文字"), false);
+  assert.equal(looksLikeMarkdown("# 标题\n\n- 列表项"), true);
+  assert.equal(looksLikeMarkdown("```\ncode\n```\n\n# 标题"), true);
 });
 
 test("isEmptySlice：单个空段落算空，有文字就不算", () => {

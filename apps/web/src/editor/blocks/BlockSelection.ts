@@ -1,10 +1,10 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Selection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { ySyncPluginKey } from "y-prosemirror";
 import {
   BLOCK_ID,
   deleteBlocks,
+  isRemoteChange,
   moveBlocksBy,
   rangeIds,
   rootBlockIds,
@@ -205,7 +205,7 @@ export function blockSelectionPlugin(): Plugin<BlockSelectionValue> {
         // 但要排除远端事务：y-tiptap 每次应用远端更新都会 restoreRelativeSelection
         // 并调用 setSelection，若不加这个判断，协作者在文档任何地方打一个字，
         // 本地的块选区就没了。
-        if (tr.selectionSet && !isRemote(tr)) return { range: null };
+        if (tr.selectionSet && !isRemoteChange(tr)) return { range: null };
         // 文档变了：锚点或头已被删掉时自动退出，别留一个指向不存在块的选区
         if (tr.docChanged && value.range && rangeIds(tr.doc, value.range).length === 0) {
           return { range: null };
@@ -220,12 +220,6 @@ export function blockSelectionPlugin(): Plugin<BlockSelectionValue> {
       },
     },
   });
-}
-
-/** 这次事务是否来自远端协作者（y-prosemirror 会打上 isChangeOrigin 标记） */
-function isRemote(tr: Transaction): boolean {
-  const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
-  return meta?.isChangeOrigin === true;
 }
 
 /** 给选中的根层块挂 class，CSS 负责画选中底色 */
