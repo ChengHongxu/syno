@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
@@ -6,11 +6,13 @@ import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from ".
 import type { BlockIdExport } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import TableView from "../editor/collection/TableView.tsx";
+import AuditPanel from "./AuditPanel.tsx";
 
 interface NavNode {
   id: string;
   title: string;
   type?: string;
+  parentId?: string | null;
 }
 
 interface SpaceRow {
@@ -23,13 +25,35 @@ interface Props {
   onLogout: () => void;
 }
 
+/** node.list 单次上限。它没有 offset / 游标，超过这个数的节点侧栏看不到，见 Shell 末尾提示 */
+const NODE_LIMIT = 200;
+
+/** 窄屏断点，与 Shell.module.css 末尾的 @media 一致 */
+const NARROW = "(max-width: 1023px)";
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW);
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
+}
+
 /** 三栏骨架：Rail + Canvas + Panel（互斥抽屉） */
 export default function Shell({ token, onLogout }: Props) {
+  const narrow = useNarrow();
   const [railCollapsed, setRailCollapsed] = useState(false);
+  // 窄屏下侧栏不占列，改成浮层抽屉；折叠成 48px 图标条只在宽屏有意义
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const collapsed = railCollapsed && !narrow;
   const [panelOpen, setPanelOpen] = useState(false);
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
   const [nodes, setNodes] = useState<NavNode[]>([]);
   const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
+  const [spaceName, setSpaceName] = useState("工作空间");
   const [creating, setCreating] = useState(false);
   const [liveTitle, setLiveTitle] = useState<string | null>(null);
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
@@ -39,48 +63,80 @@ export default function Shell({ token, onLogout }: Props) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
 
-  // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
     callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
       .then((data) => {
         const first = data.spaces[0];
-        if (first) setDefaultSpaceId(first.id);
+        if (first) {
+          setDefaultSpaceId(first.id);
+          setSpaceName(first.name);
+        }
       })
       .catch(() => {});
   }, [token]);
 
-  // 拉文档列表
   const refreshNodes = useCallback(() => {
-    callOp<{ nodes: NavNode[] }>("node.list", {}, token)
+    callOp<{ nodes: NavNode[] }>("node.list", { limit: NODE_LIMIT }, token)
       .then((data) => setNodes(data.nodes))
       .catch(() => {});
   }, [token]);
 
   useEffect(() => { refreshNodes(); }, [refreshNodes]);
 
-  // ⌘\ 折叠侧栏 / ⌘K 检索
+  // 窄屏下两个抽屉互斥：同时只开一个，另一个让位
+  const toggleRail = useCallback(() => {
+    if (!narrow) {
+      setRailCollapsed((v) => !v);
+      return;
+    }
+    setDrawerOpen((v) => !v);
+    setPanelOpen(false);
+  }, [narrow]);
+
+  const togglePanel = useCallback(() => {
+    setPanelOpen((v) => !v);
+    if (narrow) setDrawerOpen(false);
+  }, [narrow]);
+
+  const closeOverlays = useCallback(() => {
+    setDrawerOpen(false);
+    setPanelOpen(false);
+  }, []);
+
+  const overlayOpen = narrow && (drawerOpen || panelOpen);
+
+  // ⌘\ 折叠侧栏 / ⌘K 检索 / ⌘⇧I 面板 / Esc 关闭窄屏抽屉
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && overlayOpen) {
+        closeOverlays();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
-        setRailCollapsed((v) => !v);
+        toggleRail();
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((v) => !v);
       }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        togglePanel();
+      }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [overlayOpen, closeOverlays, toggleRail, togglePanel]);
 
   const selectNode = useCallback((node: NavNode) => {
     setActiveNode(node);
-    setLiveTitle(null); // 切换文档时清空，等 EditorPane 拉到新标题
+    setLiveTitle(null);
+    setDrawerOpen(false);
   }, []);
 
-  /** 检索结果跳转：命中项可能不在当前列表里，先确保它在导航中 */
   const openById = useCallback(
     (nodeId: string) => {
       const known = nodes.find((n) => n.id === nodeId);
@@ -90,7 +146,6 @@ export default function Shell({ token, onLogout }: Props) {
       }
       callOp<{ node: NavNode }>("node.get", { nodeId, includeDoc: false }, token)
         .then((data) => {
-          // 补进列表，否则面包屑有标题、左栏却找不到它
           setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
           selectNode(data.node);
         })
@@ -110,8 +165,9 @@ export default function Shell({ token, onLogout }: Props) {
       }, token);
       refreshNodes();
       setActiveNode(data.node);
+      setDrawerOpen(false);
     } catch {
-      // 静默：服务器报错会在控制台打印
+      // 服务器报错会在控制台打印
     } finally {
       setCreating(false);
     }
@@ -133,7 +189,6 @@ export default function Shell({ token, onLogout }: Props) {
 
   async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    // 清空 value，同一个文件连续选两次也能触发 change
     e.target.value = "";
     if (!file || !defaultSpaceId || busy) return;
 
@@ -149,7 +204,6 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
-  /** 整个 Obsidian vault：保留相对路径用于报告，逐个导入并汇总 */
   async function onPickVault(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
@@ -178,99 +232,130 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
+  const tree = useMemo(() => buildTree(nodes), [nodes]);
+
+  const docTitle = liveTitle ?? activeNode?.title ?? "";
+
   return (
-    <div
-      className={styles.shell}
-      data-rail-collapsed={String(railCollapsed)}
-    >
+    <div className={styles.shell} data-rail-collapsed={String(collapsed)} data-drawer-open={String(narrow && drawerOpen)}>
       {/* ── Rail ── */}
       <nav className={styles.rail} aria-label="工作区导航">
         <div className={styles.railTop}>
-          {!railCollapsed && <span className={styles.wordmark}>同知</span>}
-          {!railCollapsed && (
+          {!collapsed && <span className={styles.wordmark}>{spaceName}</span>}
+          {!collapsed && (
             <button
               className={styles.iconBtn}
               onClick={createDoc}
               disabled={creating || !defaultSpaceId}
               title="新建文档"
               aria-label="新建文档"
-              style={{ marginLeft: "auto" }}
             >
               <PlusIcon />
             </button>
           )}
           <button
             className={styles.collapseBtn}
-            onClick={() => setRailCollapsed((v) => !v)}
-            title={railCollapsed ? "展开侧栏 (⌘\\)" : "折叠侧栏 (⌘\\)"}
-            aria-expanded={!railCollapsed}
-            style={railCollapsed ? {} : { marginLeft: 4 }}
+            onClick={toggleRail}
+            title={narrow ? "关闭侧栏 (Esc)" : collapsed ? "展开侧栏 (⌘\\)" : "折叠侧栏 (⌘\\)"}
+            aria-expanded={!collapsed}
           >
-            <CollapseIcon collapsed={railCollapsed} />
+            <CollapseIcon collapsed={collapsed} />
           </button>
         </div>
 
-        <ul className={styles.navList} role="listbox" aria-label="文档列表">
-          {nodes.length === 0 ? (
-            !railCollapsed && (
-              <li style={{ padding: "8px 8px", color: "var(--ink-3)", fontSize: 12 }}>
-                暂无文档
-              </li>
-            )
-          ) : (
-            nodes.map((n) => (
-              <li
-                key={n.id}
-                role="option"
-                aria-selected={activeNode?.id === n.id}
-                className={styles.navItem}
-                onClick={() => selectNode(n)}
-                tabIndex={0}
-                onKeyDown={(e) => e.key === "Enter" && selectNode(n)}
-              >
-                {n.type === "collection" ? (
-                  <CollectionIcon className={styles.navIcon} />
-                ) : (
-                  <DocIcon className={styles.navIcon} />
-                )}
-                {!railCollapsed && <span className={styles.navLabel}>{n.title || "无标题"}</span>}
-              </li>
-            ))
+        {!collapsed && (
+          <button className={styles.searchBox} onClick={() => setSearchOpen(true)} title="检索 (⌘K)">
+            <SearchIcon />
+            <span>搜索文档、块、命令…</span>
+            <kbd>⌘K</kbd>
+          </button>
+        )}
+
+        <div className={styles.navTree}>
+          {!collapsed && (
+            <div className={styles.navSection}>
+              <p className={styles.navLabel}>导航</p>
+              <button className={styles.navItem} onClick={() => { setActiveNode(null); setDrawerOpen(false); }}>
+                <HomeIcon />
+                <span className={styles.navText}>首页</span>
+              </button>
+            </div>
           )}
-        </ul>
+
+          <div className={styles.navSection} style={{ borderBottom: "none", flex: 1 }}>
+            {!collapsed && <p className={styles.navLabel}>空间</p>}
+            <ul className={styles.navList} role="listbox" aria-label="文档列表">
+              {nodes.length === 0 ? (
+                !collapsed && <li className={styles.navEmpty}>暂无文档</li>
+              ) : (
+                tree.map((entry) => (
+                  <TreeRow
+                    key={entry.node.id}
+                    entry={entry}
+                    depth={0}
+                    collapsed={collapsed}
+                    collapsedFolders={collapsedFolders}
+                    activeId={activeNode?.id ?? null}
+                    onToggle={(id) =>
+                      setCollapsedFolders((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(id)) next.delete(id);
+                        else next.add(id);
+                        return next;
+                      })
+                    }
+                    onSelect={selectNode}
+                  />
+                ))
+              )}
+              {!collapsed && nodes.length >= NODE_LIMIT && (
+                <li className={styles.navEmpty}>只显示前 {NODE_LIMIT} 个，其余用 ⌘K 检索</li>
+              )}
+            </ul>
+          </div>
+        </div>
 
         <div className={styles.railBottom}>
-          {!railCollapsed && (
-            <button
-              className={styles.navItem}
-              style={{ width: "100%" }}
-              onClick={onLogout}
-            >
-              <span style={{ fontSize: 12, color: "var(--ink-3)" }}>退出</span>
-            </button>
+          {!collapsed && (
+            <div className={styles.agentStatus} title="知识助手通过 MCP 接入">
+              <span className={styles.agentDot} aria-hidden />
+              <span className={styles.agentLabel}>知识助手</span>
+              <span className={styles.agentCount}>在线</span>
+            </div>
           )}
+          <button className={styles.logoutBtn} onClick={onLogout} title="退出登录" aria-label="退出登录">
+            <LogoutIcon />
+          </button>
         </div>
       </nav>
 
-      {/* ── Main (canvas + optional panel) ── */}
+      {/* ── Main ── */}
       <div className={styles.main} data-panel-open={String(panelOpen)}>
         <div className={styles.canvas}>
-          {/* Topbar */}
           <header className={styles.topbar}>
-            <span className={styles.breadcrumb}>
-              {liveTitle ?? activeNode?.title ?? "选择一个文档"}
-            </span>
+            {narrow && (
+              <button
+                className={styles.iconBtn}
+                onClick={toggleRail}
+                title="打开侧栏 (⌘\\)"
+                aria-label="打开侧栏"
+                aria-expanded={drawerOpen}
+              >
+                <MenuIcon />
+              </button>
+            )}
+            <nav className={styles.breadcrumb} aria-label="当前位置">
+              <span>{spaceName}</span>
+              {activeNode && (
+                <>
+                  <span className={styles.breadcrumbSep} aria-hidden>/</span>
+                  <span className={styles.breadcrumbCurrent}>{docTitle || "无标题"}</span>
+                </>
+              )}
+            </nav>
             <span className={styles.spacer} />
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".md,.markdown,.txt,text/markdown,text/plain"
-              onChange={onPickFile}
-              hidden
-            />
-            {/* webkitdirectory 让选择器只接受目录。React 的类型定义里没有这个
-                （也不是标准属性），用展开方式传，避免 as any 污染整行 */}
+            <input ref={fileInputRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={onPickFile} hidden />
             <input
               ref={vaultInputRef}
               type="file"
@@ -280,34 +365,33 @@ export default function Shell({ token, onLogout }: Props) {
               hidden
             />
             <button
-              className={styles.iconBtn}
+              className={styles.actionBtn}
               onClick={() => fileInputRef.current?.click()}
               disabled={!defaultSpaceId || busy !== null}
               title="导入 Markdown（新建文档）"
-              aria-label="导入 Markdown"
             >
               <ImportIcon />
+              <span>导入</span>
             </button>
             <button
-              className={styles.iconBtn}
+              className={styles.actionBtn}
               onClick={() => vaultInputRef.current?.click()}
               disabled={!defaultSpaceId || busy !== null}
               title="导入 Obsidian vault（选择文件夹）"
-              aria-label="导入 Obsidian vault"
             >
               <VaultIcon />
+              <span>Vault</span>
             </button>
             <div className={styles.exportWrap}>
               <button
-                className={styles.iconBtn}
+                className={styles.actionBtn}
                 onClick={() => setExportMenuOpen((v) => !v)}
                 disabled={!activeNode || busy !== null}
-                title="导出为 Markdown"
-                aria-label="导出为 Markdown"
                 aria-haspopup="menu"
                 aria-expanded={exportMenuOpen}
               >
                 <ExportIcon />
+                <span>导出</span>
               </button>
               {exportMenuOpen && (
                 <div className={styles.exportMenu} role="menu">
@@ -327,22 +411,14 @@ export default function Shell({ token, onLogout }: Props) {
                 </div>
               )}
             </div>
-
             <button
-              className={styles.kbd}
-              onClick={() => setSearchOpen(true)}
-              title="检索 (⌘K)"
-              aria-label="检索文档"
-            >
-              ⌘K
-            </button>
-            <button
-              className={styles.iconBtn}
-              onClick={() => setPanelOpen((v) => !v)}
-              title="侧边面板 (⌘⇧I)"
+              className={styles.actionBtn}
+              onClick={togglePanel}
               aria-pressed={panelOpen}
+              title="审计面板 (⌘⇧I)"
             >
               <PanelIcon />
+              <span>审计</span>
             </button>
           </header>
 
@@ -354,18 +430,15 @@ export default function Shell({ token, onLogout }: Props) {
           {notice && (
             <div className={styles.notice} role="status">
               <span>{notice}</span>
-              <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示">
-                ×
-              </button>
+              <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示">×</button>
             </div>
           )}
 
-          {/* Canvas 内容 */}
           <div className={styles.canvasScroll}>
             {activeNode ? (
               activeNode.type === "collection" ? (
                 <div className={styles.collectionPane}>
-                  <h1 className={styles.collectionTitle}>{liveTitle ?? activeNode.title ?? "未命名集合"}</h1>
+                  <h1 className={styles.collectionTitle}>{docTitle || "未命名集合"}</h1>
                   <TableView key={activeNode.id} collectionId={activeNode.id} token={token} />
                 </div>
               ) : (
@@ -373,34 +446,131 @@ export default function Shell({ token, onLogout }: Props) {
               )
             ) : (
               <div className={styles.emptyState}>
-                <p className={styles.emptyTitle}>选择左侧文档开始编辑</p>
+                <p className={styles.emptyTitle}>{narrow ? "打开侧栏选择文档" : "选择左侧文档开始编辑"}</p>
                 <p className={styles.emptyBody}>
-                  还没有文档？可以通过 REST API 或 MCP 创建第一个节点，
-                  它会出现在这里。
+                  还没有文档？点左上角的加号新建一篇，或从顶栏导入 Markdown。
                 </p>
               </div>
             )}
           </div>
         </div>
 
-        {/* Panel (互斥抽屉) */}
         {panelOpen && (
-          <aside className={styles.panel} aria-label="详情面板">
-            <p className={styles.panelTitle}>反向链接</p>
-            <p style={{ fontSize: 12, color: "var(--ink-3)" }}>
-              {activeNode ? `「${activeNode.title}」尚无反向链接。` : "未选中文档。"}
-            </p>
-          </aside>
+          <AuditPanel
+            token={token}
+            nodeId={activeNode?.id ?? null}
+            nodeTitle={docTitle || null}
+          />
         )}
       </div>
+
+      {overlayOpen && <div className={styles.scrim} onClick={closeOverlays} aria-hidden />}
+
+      <SearchPalette
+        open={searchOpen}
+        token={token}
+        onClose={() => setSearchOpen(false)}
+        onPick={(id) => {
+          setSearchOpen(false);
+          openById(id);
+        }}
+      />
     </div>
   );
 }
 
-/* ── 内联 SVG 图标（Lucide 风格，24px viewBox） ── */
+interface TreeEntry {
+  node: NavNode;
+  children: TreeEntry[];
+}
+
+/** 按 parentId 组树。父节点不在列表里的（分页截断）当作根，避免整棵子树消失。 */
+function buildTree(nodes: NavNode[]): TreeEntry[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const children = new Map<string | null, NavNode[]>();
+  for (const n of nodes) {
+    const parent = n.parentId && byId.has(n.parentId) ? n.parentId : null;
+    const list = children.get(parent) ?? [];
+    list.push(n);
+    children.set(parent, list);
+  }
+  const walk = (parent: string | null): TreeEntry[] =>
+    (children.get(parent) ?? []).map((node) => ({ node, children: walk(node.id) }));
+  return walk(null);
+}
+
+function TreeRow({
+  entry,
+  depth,
+  collapsed,
+  collapsedFolders,
+  activeId,
+  onToggle,
+  onSelect,
+}: {
+  entry: TreeEntry;
+  depth: number;
+  collapsed: boolean;
+  collapsedFolders: Set<string>;
+  activeId: string | null;
+  onToggle: (id: string) => void;
+  onSelect: (node: NavNode) => void;
+}) {
+  const { node, children } = entry;
+  const hasChildren = children.length > 0;
+  const folded = collapsedFolders.has(node.id);
+
+  return (
+    <>
+      <li
+        role="option"
+        aria-selected={activeId === node.id}
+        className={styles.navItem}
+        style={{ paddingLeft: collapsed ? undefined : 14 + depth * 14 }}
+        onClick={() => onSelect(node)}
+        tabIndex={0}
+        onKeyDown={(e) => e.key === "Enter" && onSelect(node)}
+        title={node.title || "无标题"}
+      >
+        {hasChildren && !collapsed ? (
+          <button
+            className={styles.chevron}
+            aria-label={folded ? "展开" : "折叠"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle(node.id);
+            }}
+          >
+            <ChevronIcon open={!folded} />
+          </button>
+        ) : node.type === "collection" ? (
+          <CollectionIcon className={styles.navIcon} />
+        ) : (
+          <DocIcon className={styles.navIcon} />
+        )}
+        {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
+      </li>
+      {hasChildren && !folded &&
+        children.map((child) => (
+          <TreeRow
+            key={child.node.id}
+            entry={child}
+            depth={depth + 1}
+            collapsed={collapsed}
+            collapsedFolders={collapsedFolders}
+            activeId={activeId}
+            onToggle={onToggle}
+            onSelect={onSelect}
+          />
+        ))}
+    </>
+  );
+}
+
+/* ── 内联 SVG 图标（Lucide 风格） ── */
 function ImportIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 5 17 10" /><line x1="12" y1="5" x2="12" y2="16" />
     </svg>
   );
@@ -408,7 +578,7 @@ function ImportIcon() {
 
 function ExportIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
     </svg>
   );
@@ -416,16 +586,23 @@ function ExportIcon() {
 
 function VaultIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-      <path d="M12 11v5" /><path d="m9.5 13.5 2.5-2.5 2.5 2.5" />
+    </svg>
+  );
+}
+
+function MenuIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <line x1="4" y1="6" x2="20" y2="6" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="18" x2="20" y2="18" />
     </svg>
   );
 }
 
 function PlusIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
     </svg>
   );
@@ -433,12 +610,12 @@ function PlusIcon() {
 
 function CollapseIcon({ collapsed }: { collapsed: boolean }) {
   return collapsed ? (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M13 19l7-7-7-7" /><path d="M4 12h16" />
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="9" y1="3" x2="9" y2="21" />
     </svg>
   ) : (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M11 19l-7-7 7-7" /><path d="M4 12h16" />
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="9" y1="3" x2="9" y2="21" />
     </svg>
   );
 }
@@ -448,9 +625,6 @@ function DocIcon({ className }: { className?: string }) {
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
       <polyline points="14 2 14 8 20 8" />
-      <line x1="16" y1="13" x2="8" y2="13" />
-      <line x1="16" y1="17" x2="8" y2="17" />
-      <polyline points="10 9 9 9 8 9" />
     </svg>
   );
 }
@@ -467,8 +641,40 @@ function CollectionIcon({ className }: { className?: string }) {
 
 function PanelIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="15" y1="3" x2="15" y2="21" />
+    </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.5" y2="16.5" />
+    </svg>
+  );
+}
+
+function HomeIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 11 12 3l9 8" /><path d="M5 10v10h14V10" />
+    </svg>
+  );
+}
+
+function LogoutIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={{ transform: open ? "rotate(90deg)" : "none" }}>
+      <polyline points="9 6 15 12 9 18" />
     </svg>
   );
 }

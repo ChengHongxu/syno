@@ -1,9 +1,9 @@
 import { useEffect, useState, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
-import { Collaboration } from "@tiptap/extension-collaboration";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { synoExtensions } from "@syno/editor";
+import { AuthorTrace, AuthorTraceKey, synoExtensions, type AuthorTraceOptions } from "@syno/editor";
+import { collaborationField } from "./collab-field.ts";
 import { SlashMenu } from "./slash/SlashMenu.ts";
 import TitleEditor from "./TitleEditor.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
@@ -41,6 +41,25 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
   const [localReady, setLocalReady] = useState(false);
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(null);
   const [titleLive, setTitleLive] = useState("");
+  // 作者痕迹要知道「谁是我、谁是 Agent」。取不到时 selfId 为空，插件不画任何标记。
+  // 编辑器只建一次，插件经 ref 读取最新值；取到后发一个 meta 事务让它重算
+  const traceRef = useRef<AuthorTraceOptions>({ selfId: "", agentIds: new Set() });
+  const [traceVersion, setTraceVersion] = useState(0);
+
+  useEffect(() => {
+    Promise.all([
+      getPrincipalId(token),
+      callOp<{ principals: { id: string; kind: string }[] }>("principal.list", {}, token),
+    ])
+      .then(([selfId, data]) => {
+        traceRef.current = {
+          selfId,
+          agentIds: new Set(data.principals.filter((p) => p.kind === "agent").map((p) => p.id)),
+        };
+        setTraceVersion((v) => v + 1);
+      })
+      .catch(() => {});
+  }, [token]);
 
   // 拉节点元信息（标题）
   useEffect(() => {
@@ -105,7 +124,8 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
   const editor = useEditor({
     extensions: [
       ...synoExtensions(),
-      Collaboration.configure({ document: ydoc }),
+      AuthorTrace.configure({ source: () => traceRef.current }),
+      collaborationField(ydoc),
       SlashMenu,
       // 顺序有意义：BlockSelection 在前，有块选区时优先接管方向键与 ⌥↑/↓
       BlockSelection,
@@ -116,27 +136,34 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
     },
   });
 
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || traceVersion === 0) return;
+    editor.view.dispatch(editor.state.tr.setMeta(AuthorTraceKey, true).setMeta("addToHistory", false));
+  }, [editor, traceVersion]);
+
   useEffect(() => { return () => { ydoc.destroy(); }; }, [ydoc]);
 
   return (
-    <div className={styles.wrap}>
-      {nodeMeta && (
-        <TitleEditor
-          nodeId={nodeId}
-          initialTitle={nodeMeta.title}
-          token={token}
-          onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
-        />
-      )}
-      <div ref={bodyRef} className={styles.body}>
-        <EditorContent editor={editor} />
-        <BlockHandle editor={editor} containerRef={bodyRef} />
+    <>
+      <div className={styles.wrap}>
+        {nodeMeta && (
+          <TitleEditor
+            nodeId={nodeId}
+            initialTitle={nodeMeta.title}
+            token={token}
+            onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
+          />
+        )}
+        <div ref={bodyRef} className={styles.body}>
+          <EditorContent editor={editor} />
+          <BlockHandle editor={editor} containerRef={bodyRef} />
+        </div>
       </div>
-
+      {/* 放在 .wrap 外：它按 .canvas 定位，浮在视口右下，不随正文滚走 */}
       <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
         <span className={styles.dot} data-status={status} aria-hidden />
         <span>{statusLabel(status, localReady)}</span>
       </div>
-    </div>
+    </>
   );
 }

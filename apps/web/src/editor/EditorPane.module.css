@@ -1,9 +1,16 @@
+/* 与 mockup .editor-wrap 一致。不用 ch：根字号是 13px，68ch 只有四百来像素 */
 .wrap {
-  max-width: min(68ch, 720px);
+  max-width: 752px;
   margin: 0 auto;
   /* 左侧 64px 边注区供作者痕迹落点 */
   padding-left: 64px;
-  padding-right: 24px;
+  position: relative;
+}
+
+/* 画布窄于 600px（手机，或 1024 宽开着面板）时边注区收到把手刚好放得下：
+   把手 22px + 间距 6px。作者痕迹竖线向左借 12px，也在这个范围内 */
+@container canvas (max-width: 600px) {
+  .wrap { padding-left: 30px; }
 }
 
 /* 编辑器正文排版 */
@@ -12,100 +19,91 @@
   position: relative;
 }
 
-.wrap .tiptap {
+.wrap :global(.tiptap) {
   font-family: var(--font-prose);
   font-size: 17px;
   line-height: 1.9;
   color: var(--ink);
-  letter-spacing: 0.01em;
+  word-break: auto-phrase;
   outline: none;
   min-height: 60vh;
 }
 
-.wrap .tiptap p { margin-bottom: 0.6em; }
-.wrap .tiptap h1 { font-size: 28px; font-weight: 600; margin: 1.5em 0 0.6em; line-height: 1.25; }
-.wrap .tiptap h2 { font-size: 22px; font-weight: 600; margin: 1.5em 0 0.6em; line-height: 1.3; }
-.wrap .tiptap h3 { font-size: 18px; font-weight: 600; margin: 1.5em 0 0.6em; line-height: 1.35; }
+/* 段间距交给行高，mockup 里段落之间几乎贴着 */
+.wrap :global(.tiptap) p { margin-bottom: 2px; }
+.wrap :global(.tiptap) h1 { font-size: 26px; font-weight: 600; margin: 28px 0 8px; line-height: 1.3; letter-spacing: -0.015em; }
+.wrap :global(.tiptap) h2 { font-size: 21px; font-weight: 600; margin: 24px 0 6px; line-height: 1.4; }
+.wrap :global(.tiptap) h3 { font-size: 17px; font-weight: 600; margin: 18px 0 4px; line-height: 1.5; }
 
-.wrap .tiptap blockquote {
+.wrap :global(.tiptap) blockquote {
   border-left: 3px solid var(--hairline);
   margin: 1em 0;
   padding: 0.2em 0 0.2em 1.2em;
   color: var(--ink-2);
 }
 
-.wrap .tiptap code {
+/* 行内代码。pre 里的 code 在下面单独复位，否则会套出双层边框 */
+.wrap :global(.tiptap) :not(pre) > code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 14px;
   background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
   border-radius: 3px;
-  padding: 1px 4px;
+  padding: 1px 5px;
 }
 
-.wrap .tiptap pre {
+.wrap :global(.tiptap) pre {
   background: var(--surface-sunk);
   border-radius: var(--radius);
   padding: 14px 16px;
   overflow-x: auto;
   margin: 1em 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
 }
 
-.wrap .tiptap pre code { background: none; padding: 0; }
+.wrap :global(.tiptap) pre code { background: none; padding: 0; }
 
-.wrap .tiptap a {
+.wrap :global(.tiptap) a {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-.wrap .tiptap ul, .wrap .tiptap ol {
+.wrap :global(.tiptap) ul, .wrap :global(.tiptap) ol {
   padding-left: 1.6em;
   margin: 0.4em 0;
 }
 
-/* 作者痕迹：块级装饰，由 author 属性驱动 */
+/* 作者痕迹：class 由 AuthorTrace 插件按主体类型打上，author 本身是 ULID 前缀判断无效 */
 
-/* Agent 写入（已审阅） */
-.wrap .tiptap [data-author^="agent:"] {
-  position: relative;
+/* 他人写的块 */
+.wrap :global(.tiptap) :global(.is-other-human) {
+  border-left: 2px solid var(--hairline);
   padding-left: 10px;
+  margin-left: -12px;
 }
 
-.wrap .tiptap [data-author^="agent:"]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: var(--agent);
-  /* 状态变化动画：竖线从 0 展开 */
-  animation: agentLine 180ms ease forwards;
+/* Agent 写的块 */
+.wrap :global(.tiptap) :global(.is-agent) {
+  border-left: 2px solid var(--agent);
+  padding-left: 10px;
+  margin-left: -12px;
 }
 
-@keyframes agentLine {
-  from { transform: scaleY(0); transform-origin: top; }
-  to   { transform: scaleY(1); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wrap .tiptap [data-author^="agent:"]::before {
-    animation: none;
-  }
-}
-
-/* Agent 写入且未审阅（通过 CSS class 判断，配合 M2 pending 状态） */
-.wrap .tiptap .is-agent-pending {
-  background: var(--agent-wash);
-  border-radius: 2px;
+/* Agent 写入且未审阅（M2 的 pending 状态会打这个 class） */
+.wrap :global(.tiptap) :global(.is-agent-pending) {
+  border-left: 2px dashed var(--agent);
+  padding-left: 10px;
+  margin-left: -12px;
+  background: color-mix(in srgb, var(--agent-wash) 50%, transparent);
+  border-radius: 0 var(--radius) var(--radius) 0;
 }
 
 /* ── 新增块类型：callout / toggle / table / image ── */
 
-.wrap .tiptap [data-type="callout"] {
+.wrap :global(.tiptap) [data-type="callout"] {
   margin: 1em 0;
   padding: 12px 14px 12px 16px;
   border-radius: var(--radius);
@@ -113,30 +111,30 @@
   background: var(--surface-sunk);
 }
 
-.wrap .tiptap [data-type="callout"][data-tone="info"]    { border-left-color: var(--agent); }
-.wrap .tiptap [data-type="callout"][data-tone="warn"]    { border-left-color: var(--warn); }
-.wrap .tiptap [data-type="callout"][data-tone="danger"]  { border-left-color: var(--danger); }
-.wrap .tiptap [data-type="callout"][data-tone="success"] { border-left-color: var(--ok); }
+.wrap :global(.tiptap) [data-type="callout"][data-tone="info"]    { border-left-color: var(--agent); }
+.wrap :global(.tiptap) [data-type="callout"][data-tone="warn"]    { border-left-color: var(--warn); }
+.wrap :global(.tiptap) [data-type="callout"][data-tone="danger"]  { border-left-color: var(--danger); }
+.wrap :global(.tiptap) [data-type="callout"][data-tone="success"] { border-left-color: var(--ok); }
 
-.wrap .tiptap [data-type="callout"] > *:first-child { margin-top: 0; }
-.wrap .tiptap [data-type="callout"] > *:last-child { margin-bottom: 0; }
+.wrap :global(.tiptap) [data-type="callout"] > *:first-child { margin-top: 0; }
+.wrap :global(.tiptap) [data-type="callout"] > *:last-child { margin-bottom: 0; }
 
-.wrap .tiptap .toggle-block {
+.wrap :global(.tiptap) :global(.toggle-block) {
   margin: 0.6em 0;
   border-left: 1px dashed var(--hairline);
   padding-left: 12px;
 }
 
-.wrap .tiptap .toggle-summary {
+.wrap :global(.tiptap) :global(.toggle-summary) {
   font-weight: 500;
   color: var(--ink-2);
   padding: 2px 0;
   user-select: none;
 }
 
-.wrap .tiptap .toggle-block:not([open]) .toggle-body { display: none; }
+.wrap :global(.tiptap) :global(.toggle-block):not([open]) :global(.toggle-body) { display: none; }
 
-.wrap .tiptap table {
+.wrap :global(.tiptap) table {
   border-collapse: collapse;
   table-layout: fixed;
   width: 100%;
@@ -144,8 +142,8 @@
   font-size: 14px;
 }
 
-.wrap .tiptap th,
-.wrap .tiptap td {
+.wrap :global(.tiptap) th,
+.wrap :global(.tiptap) td {
   position: relative;
   border: 1px solid var(--hairline);
   padding: 6px 10px;
@@ -153,14 +151,14 @@
   min-width: 60px;
 }
 
-.wrap .tiptap th {
+.wrap :global(.tiptap) th {
   background: var(--surface-sunk);
   font-weight: 500;
   text-align: left;
 }
 
 /* 选中的单元格：用 outline 而不是背景色，避免盖住内容 */
-.wrap .tiptap .selectedCell::after {
+.wrap :global(.tiptap) :global(.selectedCell)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -169,7 +167,7 @@
   pointer-events: none;
 }
 
-.wrap .tiptap img {
+.wrap :global(.tiptap) img {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius);
@@ -177,16 +175,17 @@
   margin: 1em 0;
 }
 
-.wrap .tiptap img.ProseMirror-selectednode {
+.wrap :global(.tiptap) img:global(.ProseMirror-selectednode) {
   outline: 2px solid var(--agent);
   outline-offset: 2px;
 }
 
 /* 连接状态条 */
+/* 浮在正文栏右下角。不能用 fixed：面板打开时它会盖到审计面板上 */
 .statusBar {
-  position: fixed;
-  bottom: 16px;
+  position: absolute;
   right: 24px;
+  bottom: 16px;
   display: flex;
   align-items: center;
   gap: 6px;

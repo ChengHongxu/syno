@@ -1,5 +1,5 @@
 .titleWrap {
-  margin-bottom: 8px;
+  margin: 36px 0 24px;
 }
 
 .titleInput {
@@ -8,7 +8,8 @@
   font-family: var(--font-prose);
   font-size: 32px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
   color: var(--ink);
   background: transparent;
   border: none;

@@ -7,17 +7,17 @@
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 14vh;
-  background: rgb(25 26 23 / 0.28);
-  backdrop-filter: blur(2px);
+  padding-top: 10vh;
+  background: rgb(25 26 23 / 0.4);
+  backdrop-filter: blur(4px);
   animation: fadeIn 120ms ease-out;
 }
 
 .panel {
   display: flex;
   flex-direction: column;
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(60vh, 520px);
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(60vh, 460px);
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
@@ -48,14 +48,18 @@
 
 .input::placeholder { color: var(--ink-3); }
 
+/* 全局焦点环的选择器更具体，会盖过上面的 outline: none。
+   面板里只有这一个输入框，光标本身就说明焦点在这里，不再套框 */
+.inputRow .input:focus-visible { outline: none; }
+
 .esc {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ink-3);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
   border-radius: 4px;
-  padding: 1px 5px;
+  padding: 2px 6px;
 }
 
 .results {
