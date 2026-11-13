@@ -1,12 +1,21 @@
 import { z } from "zod";
+import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { defineOp } from "../types.js";
 import { subjectOf } from "../policy.js";
 
 /**
- * M0 检索：标题 + 块文本的模糊匹配，**ACL 先行过滤**。
+ * 检索：标题 + 块文本的匹配，**ACL 先行过滤**。
  *
  * 顺序不能反：先过滤再排序。反过来写就是数据泄漏。
- * M1 会换成 pg_search(pdb.jieba) + pgvector + RRF，但这条顺序不变。
+ *
+ * 分词仍是待办：本地容器只有 pg_trgm，而它对中文无效（trigram 按字节切，
+ * 中文词之间没有可比的三元组，similarity 恒为 0），pg_search 装不进这个
+ * 库。所以这里仍是 ILIKE 子串匹配 —— 中文用子串本来就不算差，缺的是词形
+ * 归并与相关性排序。换 pg_search 时这条顺序不变。
+ *
+ * 但「块级命中」是真做了：片段取自命中的那个块，而不是把整篇 JSON
+ * 序列化后从中间硬切。后者会把 `{"type":"paragraph","content":[...`
+ * 这类结构噪音混进片段里，读起来像乱码。
  */
 export const search = defineOp({
   name: "search",
@@ -28,6 +37,7 @@ export const search = defineOp({
         spaceId: z.string(),
         updatedAt: z.string(),
         snippet: z.string(),
+        blockId: z.string().nullable().describe("命中的块；命中标题时为 null"),
       }),
     ),
   }),
@@ -68,22 +78,67 @@ export const search = defineOp({
       [ctx.principal.workspace_id, input.spaceId ?? null, like, subjectOf(ctx.principal.id), input.limit],
     );
 
+    const needle = input.query.toLowerCase();
+
     return {
       hits: res.rows.map((r) => {
-        const raw = typeof r.doc === "object" && r.doc ? JSON.stringify(r.doc) : "";
-        const idx = raw.toLowerCase().indexOf(input.query.toLowerCase());
-        const snippet =
-          idx >= 0
-            ? raw.slice(Math.max(0, idx - 40), idx + input.query.length + 80)
-            : r.title;
+        const hit = findBlock(isBlockTree(r.doc) ? r.doc : null, needle);
         return {
           nodeId: r.id,
           title: r.title,
           spaceId: r.space_id,
           updatedAt: r.updated_at.toISOString(),
-          snippet: snippet.replace(/\\n/g, " ").slice(0, 200),
+          // 标题命中、或块树解析不出来时，退回标题 —— 总比切一段 JSON 强
+          snippet: hit?.snippet ?? r.title,
+          blockId: hit?.blockId ?? null,
         };
       }),
     };
   },
 });
+
+export interface BlockHit {
+  blockId: string;
+  snippet: string;
+}
+
+/**
+ * 找出第一个命中的块，返回它周围的文字。
+ *
+ * 只在块自身的文字里找，不在序列化后的整篇里找：命中的是内容，
+ * 不是结构字段名。找不到（比如只命中了 props 里的 URL）就交给标题兜底。
+ */
+export function findBlock(tree: BlockTree | null, needle: string): BlockHit | null {
+  if (!tree) return null;
+  const order = flatten(tree);
+  for (const id of order) {
+    const block = tree.blocks[id];
+    if (!block) continue;
+    const text = block.content.map((n) => n.text ?? " ").join("").replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const idx = text.toLowerCase().indexOf(needle);
+    if (idx < 0) continue;
+    const from = Math.max(0, idx - 30);
+    const to = Math.min(text.length, idx + needle.length + 60);
+    return {
+      blockId: id,
+      snippet: `${from > 0 ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`,
+    };
+  }
+  return null;
+}
+
+/** 按文档顺序展开块 ID（树是扁平的引用图，需要走一遍） */
+function flatten(tree: BlockTree): string[] {
+  const out: string[] = [];
+  const visit = (ids: string[]) => {
+    for (const id of ids) {
+      const b = tree.blocks[id];
+      if (!b) continue;
+      out.push(id);
+      visit(b.children);
+    }
+  };
+  visit(tree.root);
+  return out;
+}
