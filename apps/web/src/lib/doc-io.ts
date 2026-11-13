@@ -7,7 +7,7 @@
  * 旧的 Y.Doc，下一次落库会把导入结果覆盖回去）；二是覆盖式导入
  * 在块级 diff 里表现为「整篇删除 + 整篇新增」，审计读不出人话。
  */
-import { markdownToInput, treeToMarkdown } from "@syno/editor";
+import { markdownToInput, treeToMarkdown, type BlockIdExport } from "@syno/editor";
 import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { callOp } from "./api.ts";
 
@@ -16,8 +16,19 @@ interface NodeView {
   title: string;
 }
 
-/** 导出：取块树 → Markdown 文本。没有正文时返回空串。 */
-export async function exportMarkdown(nodeId: string, token: string): Promise<{ title: string; markdown: string }> {
+/**
+ * 导出：取块树 → Markdown 文本。没有正文时返回空串。
+ *
+ * 块 ID 档位决定导出里是否附 `<!-- b:... -->` 注释：
+ *   none        —— 干净的标准 Markdown，给人看、给别的工具读
+ *   referenced  —— 只有被 ((id)) 引用的块带注释（默认）
+ *   all         —— 每块都带，便于外部稳定引用
+ */
+export async function exportMarkdown(
+  nodeId: string,
+  token: string,
+  blockIds: BlockIdExport = "referenced",
+): Promise<{ title: string; markdown: string }> {
   const data = await callOp<{ node: NodeView; doc: unknown }>(
     "node.get",
     { nodeId, includeDoc: true },
@@ -26,7 +37,7 @@ export async function exportMarkdown(nodeId: string, token: string): Promise<{ t
   const tree: BlockTree | null = isBlockTree(data.doc) ? data.doc : null;
   return {
     title: data.node.title || "无标题",
-    markdown: tree ? treeToMarkdown(tree) : "",
+    markdown: tree ? treeToMarkdown(tree, { blockIds }) : "",
   };
 }
 

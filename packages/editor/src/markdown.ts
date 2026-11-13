@@ -18,11 +18,48 @@ import type { Block, BlockTree, InlineNode, InputBlock } from "@syno/blocks";
 
 /* ============================== 导出 ============================== */
 
+/**
+ * 块 ID 导出档位（D 决议 §1.3）。块级引用 `((blockId))` 要靠它才能跨文档
+ * 生效，但绝大多数文档没有块引用，往每块后面挂注释只会让 md 变脏。
+ *   all        —— 每个根块都带，便于外部工具稳定引用
+ *   referenced —— 只给被 `((id))` 引用到的块带（默认）
+ *   none       —— 干净的标准 Markdown
+ */
+export type BlockIdExport = "all" | "referenced" | "none";
+
+export interface MarkdownOptions {
+  blockIds?: BlockIdExport;
+}
+
 /** 块树 → Markdown 文本 */
-export function treeToMarkdown(tree: BlockTree): string {
+export function treeToMarkdown(tree: BlockTree, options: MarkdownOptions = {}): string {
+  const tier = options.blockIds ?? "referenced";
+  const referenced = tier === "referenced" ? referencedBlockIds(tree) : null;
+
   const out: string[] = [];
-  renderBlocks(tree, tree.root, 0, out);
+  for (const id of tree.root) {
+    const block = tree.blocks[id];
+    if (!block) continue;
+    renderBlock(tree, block, 0, out);
+    // 注释只挂在根块后面。挂在列表项或表格单元格里会破坏它们的语法，
+    // 而块引用指向的本来也是根块。
+    if (tier === "all" || (referenced && referenced.has(id))) {
+      out.push(`<!-- b:${id} -->\n\n`);
+    }
+  }
   return out.join("").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+}
+
+/** 收集文档里所有 `((blockId))` 指向的块 ID */
+function referencedBlockIds(tree: BlockTree): Set<string> {
+  const ids = new Set<string>();
+  const scan = (text: string) => {
+    for (const m of text.matchAll(/\(\(([0-9A-HJKMNP-TV-Z]{26})\)\)/g)) ids.add(m[1]!);
+  };
+  for (const block of Object.values(tree.blocks)) {
+    for (const node of block.content) if (node.text) scan(node.text);
+  }
+  return ids;
 }
 
 function renderBlocks(tree: BlockTree, ids: string[], indent: number, out: string[]): void {
@@ -297,6 +334,13 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
 
     const line = raw.slice(indent);
 
+    // 块 ID 注释：导出时挂上的，导入时不是内容。跳过，
+    // 否则它会变成一段正文，且每次往返都多一条。
+    if (/^<!--\s*b:[0-9A-HJKMNP-TV-Z]{26}\s*-->\s*$/.test(line.trim())) {
+      i++;
+      continue;
+    }
+
     // 围栏代码块
     const fence = /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
@@ -426,8 +470,14 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       const text = l.slice(li);
       // 段落到下一个块标记为止；段落自身不能以块标记开头
       // 段落到下一个块标记为止；段落自身不能以块标记开头。
-      // 表格要单独探一行分隔行，不能只靠 isBlockStart 判断。
-      if (isBlockStart(text) || parseTable(lines, i, li)) break;
+      // 表格要单独探一行分隔行，块 ID 注释也要单独认（它不是正文）。
+      if (
+        isBlockStart(text) ||
+        /^<!--\s*b:[0-9A-HJKMNP-TV-Z]{26}\s*-->\s*$/.test(text.trim()) ||
+        parseTable(lines, i, li)
+      ) {
+        break;
+      }
       if (para.length > 0) para.push({ type: "hardBreak" });
       para.push(...parseInline(text.replace(/\s+$/, "")));
       i++;

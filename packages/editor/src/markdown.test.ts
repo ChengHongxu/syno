@@ -321,3 +321,58 @@ test("Markdown 导入：只有竖线的正文不会被误认成表格", () => {
   const blocks = markdownToInput("这里有一个 | 竖线，但不是表格\n");
   assert.equal(blocks[0]!.type, "paragraph");
 });
+
+/* ------------------- 块 ID 导出的三个档位 ------------------- */
+
+const idTree = () => normalizeTree(
+  [
+    { type: "paragraph", text: "第一段" },
+    { type: "paragraph", text: "第二段" },
+  ],
+  "human:test",
+);
+
+test("块 ID 导出：none 不产生任何注释", () => {
+  const md = treeToMarkdown(idTree(), { blockIds: "none" });
+  assert.ok(!md.includes("<!--"), md);
+  assert.match(md, /第一段/);
+});
+
+test("块 ID 导出：all 给每个根块都挂注释", () => {
+  const tree = idTree();
+  const md = treeToMarkdown(tree, { blockIds: "all" });
+  for (const id of tree.root) assert.ok(md.includes(`<!-- b:${id} -->`), `缺 ${id}：${md}`);
+});
+
+test("块 ID 导出：referenced 只挂被 ((id)) 引用的块", () => {
+  const tree = idTree();
+  const [a, b] = tree.root;
+  // 在第二段里引用第一块
+  const target = tree.blocks[a!]!;
+  tree.blocks[b!] = {
+    ...tree.blocks[b!]!,
+    content: [{ type: "text", text: `见 ((${a}))` }],
+  };
+  const md = treeToMarkdown(tree, { blockIds: "referenced" });
+  assert.ok(md.includes(`<!-- b:${a} -->`), `被引用的块该带注释：${md}`);
+  assert.ok(!md.includes(`<!-- b:${b} -->`), `没被引用的块不该带：${md}`);
+  assert.ok(target);
+});
+
+test("块 ID 注释不参与往返：导入后不会变成正文", () => {
+  const tree = idTree();
+  const md = treeToMarkdown(tree, { blockIds: "all" });
+  const back = roundTrip(markdownToInput(md) as InputBlock[]);
+  assert.equal(back.root.length, 2, `块数变了：${JSON.stringify(back.root)}`);
+  for (const id of back.root) {
+    const text = back.blocks[id]!.content.map((n) => n.text ?? "").join("");
+    assert.ok(!text.includes("<!--"), `注释漏进了正文：${text}`);
+  }
+});
+
+test("块 ID 注释不会把前一段吞成同一段", () => {
+  const blocks = markdownToInput("正文一\n\\<!-- 不是注释 -->\n");
+  assert.equal(blocks.length, 1);
+  const md = "正文一\n<!-- b:01ARZ3NDEKTSV4RRFFQ69G5FAV -->\n";
+  assert.equal(markdownToInput(md).length, 1);
+});

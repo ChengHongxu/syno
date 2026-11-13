@@ -3,6 +3,7 @@ import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown } from "../lib/doc-io.ts";
+import type { BlockIdExport } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import TableView from "../editor/collection/TableView.tsx";
 
@@ -35,6 +36,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
@@ -113,11 +115,12 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
-  async function exportDoc() {
+  async function exportDoc(blockIds: BlockIdExport) {
     if (!activeNode || busy) return;
+    setExportMenuOpen(false);
     setBusy("export");
     try {
-      const { title, markdown } = await exportMarkdown(activeNode.id, token);
+      const { title, markdown } = await exportMarkdown(activeNode.id, token, blockIds);
       downloadMarkdown(liveTitle ?? activeNode.title ?? title, markdown);
     } catch (e) {
       setNotice(e instanceof Error ? `导出失败：${e.message}` : "导出失败");
@@ -244,15 +247,36 @@ export default function Shell({ token, onLogout }: Props) {
             >
               <ImportIcon />
             </button>
-            <button
-              className={styles.iconBtn}
-              onClick={exportDoc}
-              disabled={!activeNode || busy !== null}
-              title="导出为 Markdown"
-              aria-label="导出为 Markdown"
-            >
-              <ExportIcon />
-            </button>
+            <div className={styles.exportWrap}>
+              <button
+                className={styles.iconBtn}
+                onClick={() => setExportMenuOpen((v) => !v)}
+                disabled={!activeNode || busy !== null}
+                title="导出为 Markdown"
+                aria-label="导出为 Markdown"
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+              >
+                <ExportIcon />
+              </button>
+              {exportMenuOpen && (
+                <div className={styles.exportMenu} role="menu">
+                  <p className={styles.exportLabel}>块 ID 注释</p>
+                  <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("none")}>
+                    <span>不导出</span>
+                    <span className={styles.exportHint}>干净的标准 Markdown</span>
+                  </button>
+                  <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("referenced")}>
+                    <span>仅被引用的块</span>
+                    <span className={styles.exportHint}>默认，块引用需要它</span>
+                  </button>
+                  <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("all")}>
+                    <span>全部块</span>
+                    <span className={styles.exportHint}>每块都带 ID 注释</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               className={styles.kbd}
