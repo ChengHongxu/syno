@@ -7,7 +7,8 @@
       "@syno/blocks": ["packages/blocks/src/index.ts"],
       "@syno/db": ["packages/db/src/index.ts"],
       "@syno/editor": ["packages/editor/src/index.ts"],
-      "@syno/operations": ["packages/operations/src/index.ts"]
+      "@syno/operations": ["packages/operations/src/index.ts"],
+      "@syno/sync": ["packages/sync/src/index.ts"]
     }
   },
   "include": [

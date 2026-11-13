@@ -1,0 +1,25 @@
+{
+  "name": "@syno/sync",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test src/*.test.ts"
+  },
+  "dependencies": {
+    "@syno/blocks": "workspace:*",
+    "@syno/db": "workspace:*",
+    "@syno/editor": "workspace:*",
+    "@syno/operations": "workspace:*",
+    "@syno/shared": "workspace:*",
+    "@tiptap/pm": "^3.33.1",
+    "pg": "^8.23.1",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

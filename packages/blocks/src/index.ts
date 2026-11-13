@@ -6,7 +6,7 @@
  * - 只允许浅层嵌套，深度上限 8。
  * - 输入用嵌套 JSON（对 Agent 友好），存储用扁平 map（对 diff 友好）。
  */
-import { AppError, ulid } from "@syno/shared";
+import { AppError, canonicalJson, ulid } from "@syno/shared";
 import { z } from "zod";
 
 export const MAX_DEPTH = 8;
@@ -55,6 +55,8 @@ export const InputBlockSchema: z.ZodType<InputBlock> = z.lazy(() =>
     text: z.string().optional(),
     content: z.array(InlineNodeSchema).optional(),
     props: z.record(z.string(), z.unknown()).optional(),
+    /** 块的作者。缺省时沿用调用者主体；协作落库会显式带上，保留逐块溯源。 */
+    author: z.string().max(128).optional(),
     children: z.array(InputBlockSchema).optional(),
   }),
 );
@@ -65,6 +67,7 @@ export interface InputBlock {
   text?: string;
   content?: InlineNode[];
   props?: Record<string, unknown>;
+  author?: string;
   children?: InputBlock[];
 }
 
@@ -98,7 +101,7 @@ export function normalizeTree(
         type: b.type,
         content,
         props: b.props ?? {},
-        author,
+        author: b.author ?? author,
         children: childIds,
       };
       return id;
@@ -137,7 +140,13 @@ export interface TreeDiff {
   after: number;
 }
 
-/** 块级 diff：只比较 id 集合与单块内容 */
+/**
+ * 块级 diff：只比较 id 集合与单块内容。
+ *
+ * 必须用 canonicalJson 而不是 JSON.stringify：块树存在 jsonb 里，
+ * Postgres 会按自己的规则重排键序与去重。直接比较字符串的话，
+ * 从数据库读回来的块几乎永远「不相等」，每次落库都会产生假变更。
+ */
 export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
   const beforeIds = new Set(Object.keys(before.blocks));
   const afterIds = new Set(Object.keys(after.blocks));
@@ -150,9 +159,9 @@ export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
     if (!a || !b) return false;
     return (
       a.type !== b.type ||
-      JSON.stringify(a.content) !== JSON.stringify(b.content) ||
-      JSON.stringify(a.props) !== JSON.stringify(b.props) ||
-      JSON.stringify(a.children) !== JSON.stringify(b.children)
+      canonicalJson(a.content) !== canonicalJson(b.content) ||
+      canonicalJson(a.props) !== canonicalJson(b.props) ||
+      canonicalJson(a.children) !== canonicalJson(b.children)
     );
   });
   return { added, removed, changed, before: beforeIds.size, after: afterIds.size };
@@ -162,4 +171,24 @@ export function isBlockTree(value: unknown): value is BlockTree {
   if (!value || typeof value !== "object") return false;
   const t = value as Partial<BlockTree>;
   return t.version === 1 && Array.isArray(t.root) && !!t.blocks && typeof t.blocks === "object";
+}
+
+/**
+ * 扁平块树 → 嵌套输入。用于把编辑器/协作投影的结果交回 node.setBlocks。
+ * 逆操作是 normalizeTree，两者往返保持 id / 顺序 / 作者 / props 不变。
+ */
+export function treeToInput(tree: BlockTree): InputBlock[] {
+  const inputOf = (id: string): InputBlock => {
+    const b = tree.blocks[id];
+    if (!b) throw new AppError("bad_request", `块树引用了不存在的块 ${id}`);
+    return {
+      id: b.id,
+      type: b.type,
+      content: b.content,
+      props: b.props,
+      author: b.author || undefined,
+      children: b.children.map(inputOf),
+    };
+  };
+  return tree.root.map(inputOf);
 }

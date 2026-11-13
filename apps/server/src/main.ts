@@ -14,11 +14,12 @@ async function main() {
 
   const pool = createPool(cfg.databaseUrl);
   const registry = new OperationRegistry();
-  const app = buildServer(cfg, pool, registry);
+  const { app } = buildServer(cfg, pool, registry);
 
   await app.listen({ port: cfg.port, host: "0.0.0.0" });
   console.log(`syno server listening on ${cfg.publicBaseUrl}`);
   console.log(`ops: ${registry.list().length}  mcp tools: ${registry.toMcpTools().length}`);
+  console.log(`collab ws: ${cfg.publicBaseUrl.replace(/^http/, "ws")}${cfg.collabPath}`);
 
   const shutdown = async () => {
     await app.close();

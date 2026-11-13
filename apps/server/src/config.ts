@@ -3,6 +3,9 @@ export interface Config {
   databaseUrl: string;
   publicBaseUrl: string;
   mcpResource: string;
+  collabPath: string;
+  collabDebounceMs: number;
+  collabVerbose: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -18,5 +21,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicBaseUrl,
     // MCP 的 resource 标识（RFC 8707 / RFC 9728）。必须与 token 的 aud 一致。
     mcpResource: `${publicBaseUrl}/mcp`,
+    collabPath: env.SYNO_COLLAB_PATH ?? "/collab",
+    collabDebounceMs: Number(env.SYNO_COLLAB_DEBOUNCE_MS ?? 2000),
+    collabVerbose: env.SYNO_COLLAB_VERBOSE === "1",
   };
 }

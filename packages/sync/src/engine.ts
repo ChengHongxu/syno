@@ -1,0 +1,88 @@
+/**
+ * 协作态的存取。Yjs 二进制只解决「重连恢复」，不承担历史。
+ * 因此这里只有读/合并写两个动作，没有 schema 迁移、没有快照版本链——
+ * 那些能力属于块树（node.doc + changes）。
+ */
+import type { Pool } from "pg";
+import * as Y from "yjs";
+
+export interface CollabRow {
+  state: Uint8Array;
+  lastEditor: string | null;
+  lastChangeSeq: string | null;
+  updatedAt: Date;
+}
+
+export class CollabStore {
+  constructor(private readonly pool: Pool) {}
+
+  /** 读一个会话的二进制状态；不存在返回 null（新文档） */
+  async load(workspaceId: string, nodeId: string): Promise<Uint8Array | null> {
+    const res = await this.pool.query<{ state: Buffer }>(
+      "select state from node_collab where node_id = $1 and workspace_id = $2",
+      [nodeId, workspaceId],
+    );
+    const buf = res.rows[0]?.state;
+    return buf ? new Uint8Array(buf) : null;
+  }
+
+  /**
+   * 合并写入。并发 store 同一文档时靠行锁串行化，
+   * 避免两个请求各写一份都「成功」、实际丢掉对方的增量。
+   */
+  async store(
+    workspaceId: string,
+    nodeId: string,
+    update: Uint8Array,
+    lastEditor: string | null,
+    lastChangeSeq: string | null,
+  ): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const res = await client.query<{ state: Buffer }>(
+        "select state from node_collab where node_id = $1 for update",
+        [nodeId],
+      );
+      const base = res.rows[0] ? new Uint8Array(res.rows[0].state) : null;
+      const merged = base ? Y.mergeUpdates([base, update]) : update;
+      await client.query(
+        `insert into node_collab (node_id, workspace_id, state, last_editor, last_change_seq, updated_at)
+         values ($1,$2,$3,$4,$5, now())
+         on conflict (node_id) do update
+           set state = excluded.state,
+               last_editor = excluded.last_editor,
+               last_change_seq = coalesce(excluded.last_change_seq, node_collab.last_change_seq),
+               updated_at = now()`,
+        [nodeId, workspaceId, Buffer.from(merged), lastEditor, lastChangeSeq],
+      );
+      await client.query("commit");
+    } catch (e) {
+      await client.query("rollback").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** 只读诊断：某个节点的协作态元信息 */
+  async meta(workspaceId: string, nodeId: string): Promise<CollabRow | null> {
+    const res = await this.pool.query<{
+      state: Buffer;
+      last_editor: string | null;
+      last_change_seq: string | null;
+      updated_at: Date;
+    }>(
+      "select state, last_editor, last_change_seq, updated_at from node_collab where node_id = $1 and workspace_id = $2",
+      [nodeId, workspaceId],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      state: new Uint8Array(r.state),
+      lastEditor: r.last_editor,
+      lastChangeSeq: r.last_change_seq,
+      updatedAt: r.updated_at,
+    };
+  }
+}

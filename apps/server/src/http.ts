@@ -4,14 +4,26 @@ import type { Pool } from "pg";
 import type { OperationRegistry, OpContext } from "@syno/operations";
 import { resolveBearer } from "./auth.js";
 import { handleMcp } from "./mcp.js";
+import { createCollab } from "./collab.js";
+import { getSchema } from "@syno/editor";
 import type { Config } from "./config.js";
 
 export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry) {
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
 
+  // 协作层与 HTTP 共用同一个端口：Fastify 负责 http，Hocuspocus 挂 upgrade
+  const collab = createCollab(cfg, { pool, registry, schema: getSchema() });
+  app.addHook("onReady", async () => collab.attach(app.server));
+  app.addHook("onClose", async () => collab.close());
+
   const resolve = (h: string | undefined) => resolveBearer(pool, h);
 
-  app.get("/health", async () => ({ ok: true, version: "0.1.0" }));
+  app.get("/health", async () => ({
+    ok: true,
+    version: "0.1.0",
+    collab: cfg.collabPath,
+    documents: collab.hocuspocus.getDocumentsCount(),
+  }));
 
   app.get("/api/openapi.json", async (_req, reply) => {
     reply.header("content-type", "application/json");
@@ -56,7 +68,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
 
   app.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
-  return app;
+  return { app, collab };
 }
 
 function sendError(reply: import("fastify").FastifyReply, e: unknown) {
