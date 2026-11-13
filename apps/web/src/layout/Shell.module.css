@@ -240,6 +240,22 @@
 }
 
 /* ── Empty state ── */
+/* 集合视图：表格比正文宽，容器不做窄栏限制 */
+.collectionPane {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 8px;
+}
+
+.collectionTitle {
+  font-family: var(--font-prose);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  margin: 0 0 16px;
+}
+
 .emptyState {
   margin: 80px auto 0;
   max-width: 400px;

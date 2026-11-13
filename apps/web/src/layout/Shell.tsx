@@ -4,10 +4,12 @@ import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown } from "../lib/doc-io.ts";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
+import TableView from "../editor/collection/TableView.tsx";
 
 interface NavNode {
   id: string;
   title: string;
+  type?: string;
 }
 
 interface SpaceRow {
@@ -192,7 +194,11 @@ export default function Shell({ token, onLogout }: Props) {
                 tabIndex={0}
                 onKeyDown={(e) => e.key === "Enter" && selectNode(n)}
               >
-                <DocIcon className={styles.navIcon} />
+                {n.type === "collection" ? (
+                  <CollectionIcon className={styles.navIcon} />
+                ) : (
+                  <DocIcon className={styles.navIcon} />
+                )}
                 {!railCollapsed && <span className={styles.navLabel}>{n.title || "无标题"}</span>}
               </li>
             ))
@@ -278,7 +284,14 @@ export default function Shell({ token, onLogout }: Props) {
           {/* Canvas 内容 */}
           <div className={styles.canvasScroll}>
             {activeNode ? (
-              <EditorPane key={activeNode.id} nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} />
+              activeNode.type === "collection" ? (
+                <div className={styles.collectionPane}>
+                  <h1 className={styles.collectionTitle}>{liveTitle ?? activeNode.title ?? "未命名集合"}</h1>
+                  <TableView key={activeNode.id} collectionId={activeNode.id} token={token} />
+                </div>
+              ) : (
+                <EditorPane key={activeNode.id} nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} />
+              )
             ) : (
               <div className={styles.emptyState}>
                 <p className={styles.emptyTitle}>选择左侧文档开始编辑</p>
@@ -350,6 +363,16 @@ function DocIcon({ className }: { className?: string }) {
       <line x1="16" y1="13" x2="8" y2="13" />
       <line x1="16" y1="17" x2="8" y2="17" />
       <polyline points="10 9 9 9 8 9" />
+    </svg>
+  );
+}
+
+function CollectionIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+      <line x1="9" y1="10" x2="9" y2="20" />
     </svg>
   );
 }

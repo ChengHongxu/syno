@@ -3,17 +3,32 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@syno/shared": ["packages/shared/src/index.ts"],
-      "@syno/blocks": ["packages/blocks/src/index.ts"],
-      "@syno/db": ["packages/db/src/index.ts"],
-      "@syno/editor": ["packages/editor/src/index.ts"],
-      "@syno/operations": ["packages/operations/src/index.ts"],
-      "@syno/sync": ["packages/sync/src/index.ts"]
+      "@syno/shared": [
+        "packages/shared/src/index.ts"
+      ],
+      "@syno/blocks": [
+        "packages/blocks/src/index.ts"
+      ],
+      "@syno/db": [
+        "packages/db/src/index.ts"
+      ],
+      "@syno/editor": [
+        "packages/editor/src/index.ts"
+      ],
+      "@syno/operations": [
+        "packages/operations/src/index.ts"
+      ],
+      "@syno/sync": [
+        "packages/sync/src/index.ts"
+      ]
     }
   },
   "include": [
     "packages/*/src/**/*.ts",
-    "apps/*/src/**/*.ts",
+    "apps/server/src/**/*.ts",
     "scripts/**/*.ts"
+  ],
+  "exclude": [
+    "apps/web"
   ]
 }

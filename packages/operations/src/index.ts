@@ -7,6 +7,7 @@ import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./type
 
 import { nodeCreate, nodeGet, nodeList, nodeMove, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
 import { spaceCreate, spaceList } from "./ops/spaces.js";
+import { collectionQuery, recordCreate, recordUpdate } from "./ops/collections.js";
 import { search } from "./ops/search.js";
 import { changeList, changeVerify } from "./ops/changes.js";
 import { principalList, principalWhoami } from "./ops/principals.js";
@@ -29,6 +30,9 @@ const ALL: AnyOp[] = [
   nodeSetBlocks,
   nodeUpdateTitle,
   nodeMove,
+  collectionQuery,
+  recordCreate,
+  recordUpdate,
   search,
   changeList,
   changeVerify,

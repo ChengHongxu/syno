@@ -15,5 +15,8 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"
+  },
+  "scripts": {
+    "test": "node --import tsx --test src/*.test.ts"
   }
 }
