@@ -8,7 +8,7 @@
  * 在块级 diff 里表现为「整篇删除 + 整篇新增」，审计读不出人话。
  */
 import { markdownToInput, treeToMarkdown, type BlockIdExport } from "@syno/editor";
-import { isBlockTree, type BlockTree } from "@syno/blocks";
+import { isBlockTree, type BlockTree, type InputBlock } from "@syno/blocks";
 import { callOp } from "./api.ts";
 
 interface NodeView {
@@ -58,32 +58,21 @@ export function downloadMarkdown(title: string, markdown: string): void {
 
 /**
  * 导入：Markdown → 新文档。
- * 标题取第一个一级标题；没有就用原文件名。
+ * 标题优先取 frontmatter 的 title，其次是与文件名相同的一级标题，
+ * 都没有就用原文件名。与标题重复的一级标题不留在正文里。
  */
 export async function importMarkdown(
   file: File,
   spaceId: string,
   token: string,
 ): Promise<NodeView> {
-  const markdown = await file.text();
-  const blocks = markdownToInput(markdown);
-  if (blocks.length === 0) throw new Error("文件里没有可导入的内容");
-
-  const heading = blocks.find((b) => b.type === "heading" && b.props?.["level"] === 1);
-  const title =
-    headingText(heading) || file.name.replace(/\.(md|markdown|txt)$/i, "") || "导入的文档";
-
+  const { blocks, title } = prepareImport(await file.text(), file.name);
   const data = await callOp<{ node: NodeView }>(
     "node.create",
     { spaceId, type: "doc", title, blocks },
     token,
   );
   return data.node;
-}
-
-function headingText(block: { content?: { text?: string }[] } | undefined): string {
-  if (!block?.content) return "";
-  return block.content.map((n) => n.text ?? "").join("").trim();
 }
 
 export interface VaultImportResult {
@@ -94,16 +83,20 @@ export interface VaultImportResult {
 /**
  * 导入整个 Obsidian vault（目录选择）。
  *
- * 三条边界：
+ * 四条边界：
  * 1. 只认 .md。vault 里还有 .canvas、.pdf、附件 —— M1 不解析它们，
  *    跳过并报告，而不是把二进制当 Markdown 塞进块树。
  * 2. 跳过 Obsidian 的元数据目录（.obsidian / .trash）。它们是工具配置，
  *    不是笔记；导进来会变成一堆没标题的文档。
- * 3. 保留文件名当标题，不做目录结构还原。节点树的父子关系 M1 还没有
- *    兑现成侧栏层级，硬建目录层级只会产生一堆看不见的中间节点。
- *    相对路径记在结果里，用户能对着自己的 vault 核对。
+ * 3. 还原目录结构：每个目录建成一篇空文档当文件夹（侧栏按父子层级显示），
+ *    整次导入包进一个以 vault 根目录命名的顶层节点。没有删除操作，
+ *    所以重复导入不会合并，而是再包一个新的顶层节点，旧的那次原样留着。
+ * 4. 剥掉 YAML frontmatter：title 用作文档标题，其余键记进节点 props
+ *    （M1 没有展示它们的地方，但再导出时不该丢），正文里不再出现
+ *    `--- / key: value / ---` 这样的段落。
  *
  * 单个文件失败不影响其余：一个语法怪文件不该让整次导入白做。
+ * 目录节点建在文件之前，父节点失败时该分支下的文件一并跳过。
  */
 export async function importVault(
   files: File[],
@@ -116,19 +109,79 @@ export async function importVault(
   const { accepted, skipped } = screenVaultFiles([...byPath.keys()]);
   result.skipped.push(...skipped);
 
+  const root = vaultRoot(accepted);
+  const plan = planVaultFolders(accepted, root);
+
+  // 父目录的节点 ID。空串是 vault 根，对应下面建的顶层节点
+  const folderIds = new Map<string, string>();
+  const rootNode = await callOp<{ node: NodeView }>(
+    "node.create",
+    { spaceId, type: "doc", title: root },
+    token,
+  );
+  folderIds.set("", rootNode.node.id);
+
+  for (const folder of plan) {
+    const parentPath = folder.split("/").slice(0, -1).join("/");
+    const parentId = folderIds.get(parentPath);
+    if (!parentId) {
+      result.skipped.push({ path: folder, reason: "父目录创建失败" });
+      continue;
+    }
+    try {
+      const node = await callOp<{ node: NodeView }>(
+        "node.create",
+        { spaceId, parentId, type: "doc", title: folder.split("/").at(-1)! },
+        token,
+      );
+      folderIds.set(folder, node.node.id);
+    } catch (e) {
+      result.skipped.push({ path: folder, reason: e instanceof Error ? e.message : "目录创建失败" });
+    }
+  }
+
   let done = 0;
   for (const path of accepted) {
     const file = byPath.get(path)!;
-    try {
-      const node = await importMarkdown(file, spaceId, token);
-      result.imported.push({ title: node.title, id: node.id, path });
-    } catch (e) {
-      result.skipped.push({ path, reason: e instanceof Error ? e.message : "导入失败" });
+    const parentPath = path.split("/").slice(root ? 2 : 1, -1).join("/");
+    const parentId = folderIds.get(parentPath);
+    if (!parentId) {
+      result.skipped.push({ path, reason: "父目录创建失败" });
+    } else {
+      try {
+        const node = await importFile(file, spaceId, parentId, token);
+        result.imported.push({ title: node.title, id: node.id, path });
+      } catch (e) {
+        result.skipped.push({ path, reason: e instanceof Error ? e.message : "导入失败" });
+      }
     }
     done++;
     onProgress?.(done, accepted.length);
   }
   return result;
+}
+
+/** 单文件导入：标题与正文的处理与 importMarkdown 相同，只是挂到指定父节点下 */
+async function importFile(
+  file: File,
+  spaceId: string,
+  parentId: string,
+  token: string,
+): Promise<NodeView> {
+  const prepared = prepareImport(await file.text(), file.name);
+  const data = await callOp<{ node: NodeView }>(
+    "node.create",
+    {
+      spaceId,
+      parentId,
+      type: "doc",
+      title: prepared.title,
+      blocks: prepared.blocks,
+      props: prepared.frontmatter,
+    },
+    token,
+  );
+  return data.node;
 }
 
 /**
@@ -156,6 +209,91 @@ export function screenVaultFiles(paths: string[]): {
     accepted.push(path);
   }
   return { accepted, skipped };
+}
+
+export interface PreparedImport {
+  /** 去掉 frontmatter 与重复标题后的正文 */
+  blocks: InputBlock[];
+  title: string;
+  /** frontmatter 的键值。空对象表示文件没有 frontmatter */
+  frontmatter: Record<string, string>;
+}
+
+/**
+ * 文件内容 → 可导入的文档。纯函数，便于测试。
+ *
+ * 标题：frontmatter 的 title 优先（它是作者显式写的），其次是正文里
+ * 与文件名相同的一级标题，都没有就用文件名。被用作标题的一级标题
+ * 从正文里去掉，否则标题在侧栏和正文里各出现一次。
+ * 其余一级标题留着：它往往是正文的章节名，不是文档名。
+ */
+export function prepareImport(markdown: string, filename: string): PreparedImport {
+  const filenameTitle = filename.replace(/\.(md|markdown|txt)$/i, "") || "导入的文档";
+  const { body, frontmatter } = stripFrontmatter(markdown);
+  const blocks = markdownToInput(body);
+
+  const frontmatterTitle = frontmatter["title"]?.trim() ?? "";
+  const first = blocks[0];
+  const firstIsH1 = first?.type === "heading" && first.props?.["level"] === 1;
+  const firstText = firstIsH1 ? headingText(first) : "";
+
+  let title = filenameTitle;
+  if (frontmatterTitle) title = frontmatterTitle;
+  else if (firstText === filenameTitle) title = firstText;
+
+  if (firstIsH1 && firstText === title) blocks.shift();
+  return { blocks, title, frontmatter };
+}
+
+/**
+ * 去掉文件开头的 YAML frontmatter，返回正文与键值。
+ * 只认文件最开头的 `---` 块；正文中间的分隔线不动。
+ * 值原样保留（含引号与列表），M1 没有消费这些字段的地方，
+ * 忠实保存比猜着解析更不容易丢东西。
+ */
+export function stripFrontmatter(markdown: string): {
+  body: string;
+  frontmatter: Record<string, string>;
+} {
+  const text = markdown.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  const match = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (!match) return { body: text, frontmatter: {} };
+
+  const frontmatter: Record<string, string> = {};
+  for (const line of match[1]!.split("\n")) {
+    const kv = line.match(/^([^:\s][^:]*):\s*(.*)$/);
+    if (kv && !(kv[1]! in frontmatter)) frontmatter[kv[1]!] = kv[2]!;
+  }
+  return { body: text.slice(match[0].length), frontmatter };
+}
+
+/**
+ * vault 导入要建的目录节点，按「父目录在子目录之前」排序。
+ * root 是选择目录时 webkitRelativePath 的第一段（vault 根目录名），
+ * 它由顶层包裹节点代表，不在返回值里。
+ */
+export function planVaultFolders(paths: string[], root: string): string[] {
+  const folders = new Set<string>();
+  for (const path of paths) {
+    const parts = path.split("/");
+    // 去掉 vault 根与文件名，剩下的才是要建的目录
+    const dirs = parts.slice(root ? 1 : 0, -1);
+    for (let i = 1; i <= dirs.length; i++) folders.add(dirs.slice(0, i).join("/"));
+  }
+  return [...folders].sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1));
+}
+
+/** 选择目录时，所有路径共享的第一段就是 vault 根目录名 */
+export function vaultRoot(paths: string[]): string {
+  const first = paths[0];
+  if (!first || !first.includes("/")) return "";
+  const root = first.split("/")[0]!;
+  return paths.every((p) => p.startsWith(`${root}/`)) ? root : "";
+}
+
+function headingText(block: { content?: { text?: string }[] } | undefined): string {
+  if (!block?.content) return "";
+  return block.content.map((n) => n.text ?? "").join("").trim();
 }
 
 /** File.webkitRelativePath 只在选择目录时有值；单文件时退回文件名 */
