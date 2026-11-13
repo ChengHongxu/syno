@@ -191,3 +191,133 @@ test("Markdown 往返：嵌套列表层级保持", () => {
   const innerList = after.blocks[itemId]!.children[1]!;
   assert.equal(after.blocks[innerList]!.type, "bulletList");
 });
+
+/* ------------------- M1-14 新增块类型的往返 ------------------- */
+
+test("Markdown 往返：表格结构按行/单元格还原", () => {
+  const cell = (text: string): InputBlock => ({
+    type: "tableCell",
+    children: [{ type: "paragraph", text }],
+  });
+  const after = roundTrip([
+    {
+      type: "table",
+      children: [
+        { type: "tableRow", children: [cell("姓名"), cell("年龄")] },
+        { type: "tableRow", children: [cell("张三"), cell("30")] },
+      ],
+    },
+  ]);
+  const tableId = after.root[0]!;
+  assert.equal(after.blocks[tableId]!.type, "table");
+  const rows = after.blocks[tableId]!.children.map((id) => after.blocks[id]!);
+  assert.equal(rows.length, 2, "两行都要在");
+  assert.equal(rows[0]!.children.length, 2, "两列都要在");
+
+  const firstCell = after.blocks[rows[1]!.children[0]!]!;
+  const para = after.blocks[firstCell.children[0]!]!;
+  assert.equal(para.content[0]!.text, "张三");
+});
+
+test("Markdown 导出：表格写成 GFM 管道表并有分隔行", () => {
+  const md = treeToMarkdown(
+    normalizeTree(
+      [
+        {
+          type: "table",
+          children: [
+            {
+              type: "tableRow",
+              children: [
+                { type: "tableCell", children: [{ type: "paragraph", text: "甲" }] },
+                { type: "tableCell", children: [{ type: "paragraph", text: "乙" }] },
+              ],
+            },
+          ],
+        },
+      ],
+      "human:test",
+    ),
+  );
+  assert.match(md, /^\| 甲 \| 乙 \|$/m);
+  assert.match(md, /^\| --- \| --- \|$/m);
+});
+
+test("Markdown 往返：单元格里的 | 不会把表格切错列", () => {
+  const after = roundTrip([
+    {
+      type: "table",
+      children: [
+        {
+          type: "tableRow",
+          children: [
+            { type: "tableCell", children: [{ type: "paragraph", text: "a|b" }] },
+            { type: "tableCell", children: [{ type: "paragraph", text: "c" }] },
+          ],
+        },
+      ],
+    },
+  ]);
+  const tableId = after.root[0]!;
+  const row = after.blocks[after.blocks[tableId]!.children[0]!]!;
+  assert.equal(row.children.length, 2, "仍是两列");
+  const cellId = row.children[0]!;
+  const para = after.blocks[after.blocks[cellId]!.children[0]!]!;
+  assert.equal(para.content.map((n) => n.text).join(""), "a|b");
+});
+
+test("Markdown 往返：图片的 src 与 alt 保留", () => {
+  const after = roundTrip([
+    { type: "image", props: { src: "https://example.com/a.png", alt: "示意图" } },
+    { type: "paragraph", text: "图后正文" },
+  ]);
+  const imgId = after.root[0]!;
+  assert.equal(after.blocks[imgId]!.type, "image");
+  assert.equal(after.blocks[imgId]!.props["src"], "https://example.com/a.png");
+  assert.equal(after.blocks[imgId]!.props["alt"], "示意图");
+});
+
+test("Markdown 导出：没有 src 的图片不写成坏链接", () => {
+  const md = treeToMarkdown(normalizeTree([{ type: "image", props: { alt: "空的" } }], "human:test"));
+  assert.ok(!md.includes("![]("), `不该出现坏链接：${md}`);
+  assert.match(md, /图片缺少 src/);
+});
+
+test("Markdown 往返：强调块的色调与正文都保留", () => {
+  const after = roundTrip([
+    {
+      type: "callout",
+      props: { tone: "warn" },
+      children: [{ type: "paragraph", text: "注意这里" }],
+    },
+  ]);
+  const id = after.root[0]!;
+  assert.equal(after.blocks[id]!.type, "callout");
+  assert.equal(after.blocks[id]!.props["tone"], "warn");
+  const inner = after.blocks[after.blocks[id]!.children[0]!]!;
+  assert.equal(inner.content[0]!.text, "注意这里");
+});
+
+test("Markdown 往返：折叠块的摘要、展开状态与正文保留", () => {
+  const after = roundTrip([
+    {
+      type: "toggle",
+      props: { summary: "展开看看", open: false },
+      children: [{ type: "paragraph", text: "里面的话" }],
+    },
+  ]);
+  const id = after.root[0]!;
+  assert.equal(after.blocks[id]!.type, "toggle");
+  assert.equal(after.blocks[id]!.props["summary"], "展开看看");
+  assert.equal(after.blocks[id]!.props["open"], false);
+});
+
+test("Markdown 导入：普通引用块不会被误认成强调块", () => {
+  const blocks = markdownToInput("> 只是一段引用\n");
+  assert.equal(blocks[0]!.type, "blockquote");
+});
+
+test("Markdown 导入：只有竖线的正文不会被误认成表格", () => {
+  const blocks = markdownToInput("这里有一个 | 竖线，但不是表格\n");
+  assert.equal(blocks[0]!.type, "paragraph");
+});

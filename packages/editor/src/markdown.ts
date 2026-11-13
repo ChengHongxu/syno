@@ -6,9 +6,13 @@
  * 第二份真相 —— 它只是块树的一种投影，来回走一趟不丢结构。
  *
  * 有意支持的子集（与 schema 对齐，不多不少）：
- *   块：段落、标题 1-6、引用、无序/有序/任务列表、代码块、分隔线
+ *   块：段落、标题 1-6、引用、无序/有序/任务列表、代码块、分隔线、
+ *       图片、表格（GFM 管道表）、强调块（Obsidian callout）、折叠块（details）
  *   内联：粗体、斜体、删除线、行内代码、链接、下划线（HTML <u>）
- * 表格、图片、脚注不在当前 schema 里，遇到就按纯文本保留，不假装支持。
+ * 脚注、嵌入块不在当前 schema 里，遇到就按纯文本保留，不假装支持。
+ *
+ * 这四类块是后补的，但必须补：镜像正是走 treeToMarkdown 落盘的，
+ * 漏一种就等于该类型的文档在 vault 里变成空文件。
  */
 import type { Block, BlockTree, InlineNode, InputBlock } from "@syno/blocks";
 
@@ -74,10 +78,87 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
       out.push("\n");
       return;
     }
+    case "image": {
+      const src = typeof block.props["src"] === "string" ? block.props["src"] : "";
+      const alt = typeof block.props["alt"] === "string" ? block.props["alt"] : "";
+      // 没有 src 的图片没有任何可还原的信息，写一行注释比写个坏链接诚实
+      if (!src) {
+        out.push(`${pad}<!-- 图片缺少 src -->\n\n`);
+        return;
+      }
+      out.push(`${pad}![${alt.replace(/([[\]])/g, "\\$1")}](${src})\n\n`);
+      return;
+    }
+    case "callout": {
+      // Obsidian callout 语法：引用块首行是 [!tone]
+      const tone = typeof block.props["tone"] === "string" ? block.props["tone"] : "note";
+      const inner: string[] = [];
+      renderBlocks(tree, block.children, 0, inner);
+      out.push(`${pad}> [!${tone}]\n`);
+      for (const line of inner.join("").trimEnd().split("\n")) out.push(`${pad}> ${line}\n`);
+      out.push("\n");
+      return;
+    }
+    case "toggle": {
+      // Markdown 没有折叠块，用 Obsidian 也认的 <details>；摘要进 summary
+      const summary = typeof block.props["summary"] === "string" ? block.props["summary"] : "";
+      const inner: string[] = [];
+      renderBlocks(tree, block.children, 0, inner);
+      out.push(`${pad}<details${block.props["open"] === false ? "" : " open"}>\n`);
+      out.push(`${pad}<summary>${summary || "折叠内容"}</summary>\n\n`);
+      out.push(inner.join("").trim() + "\n\n");
+      out.push(`${pad}</details>\n\n`);
+      return;
+    }
+    case "table": {
+      renderTable(tree, block, out);
+      return;
+    }
     default:
       // 未知块类型：把文字原样写出来，不丢内容
       out.push(`${pad}${escapeLineStart(inline)}\n\n`);
   }
+}
+
+/**
+ * 表格写成 GFM 管道表。
+ *
+ * Markdown 的表格没有「表头之外的表头」，所以首行一律当表头 —— 这也是
+ * 所有编辑器打开它时的共同理解。单元格里的多段内容用 `<br>` 连起来，
+ * 比丢掉后面几段好。
+ */
+function renderTable(tree: BlockTree, table: Block, out: string[]): void {
+  const rows = table.children.map((id) => tree.blocks[id]).filter((b): b is Block => Boolean(b));
+  if (rows.length === 0) return;
+
+  const rowsText = rows.map((row) => row.children.map((id) => cellText(tree, id)));
+  const width = Math.max(1, ...rowsText.map((r) => r.length));
+  const pad = (cells: string[]) => {
+    const filled = [...cells, ...Array(Math.max(0, width - cells.length)).fill("")];
+    return `| ${filled.join(" | ")} |`;
+  };
+
+  out.push(`${pad(rowsText[0]!)}\n`);
+  out.push(`| ${Array(width).fill("---").join(" | ")} |\n`);
+  for (const cells of rowsText.slice(1)) out.push(`${pad(cells)}\n`);
+  out.push("\n");
+}
+
+/** 单元格内容拍平成一行；`|` 必须转义，否则会把表格切错列 */
+function cellText(tree: BlockTree, cellId: string): string {
+  const cell = tree.blocks[cellId];
+  if (!cell) return "";
+  const parts: string[] = [];
+  for (const childId of cell.children) {
+    const child = tree.blocks[childId];
+    if (!child || child.content.length === 0) continue;
+    parts.push(inlineToMarkdown(child.content));
+  }
+  if (parts.length === 0) parts.push(inlineToMarkdown(cell.content));
+  return parts
+    .join("<br>")
+    .replace(/\r?\n/g, " ")
+    .replace(/(?<!\\)\|/g, "\\|");
 }
 
 function renderListItem(
@@ -259,7 +340,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 引用：连续 > 行合成一个 blockquote
+    // 引用：连续 > 行合成一个 blockquote；首行是 [!tone] 则是 callout
     if (/^>\s?/.test(line)) {
       const inner: string[] = [];
       while (i < lines.length) {
@@ -268,8 +349,61 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         inner.push(l.replace(/^\s*>\s?/, ""));
         i++;
       }
-      const nested = parseBlocks(inner, 0, 0).blocks;
-      blocks.push({ type: "blockquote", children: nested });
+      const callout = /^\[!([a-zA-Z]+)\]\s*$/.exec(inner[0]!.trim());
+      const nested = parseBlocks(callout ? inner.slice(1) : inner, 0, 0).blocks;
+      blocks.push(
+        callout
+          ? { type: "callout", props: { tone: normalizeTone(callout[1]!) }, children: nested }
+          : { type: "blockquote", children: nested },
+      );
+      continue;
+    }
+
+    // 折叠块：<details> … <summary>
+    const details = /^<details(\s[^>]*)?>\s*$/i.exec(line);
+    if (details) {
+      // HTML 的折叠语义：没有 open 属性就是折叠状态
+      const attrs = details[1] ?? "";
+      const open = /(^|\s)open(\s|=|$)/i.test(attrs);
+      const inner: string[] = [];
+      i++;
+      while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i]!.trim())) {
+        inner.push(lines[i]!.replace(new RegExp(`^ {0,${indent}}`), ""));
+        i++;
+      }
+      i++; // 跳过 </details>
+      let summary = "";
+      if (inner.length > 0) {
+        const s = /^<summary>(.*)<\/summary>\s*$/i.exec(inner[0]!.trim());
+        if (s) {
+          summary = s[1]!.trim();
+          inner.shift();
+        }
+      }
+      blocks.push({
+        type: "toggle",
+        props: { summary, open },
+        children: parseBlocks(inner, 0, 0).blocks,
+      });
+      continue;
+    }
+
+    // 图片：独占一行的 ![alt](src)
+    const image = /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.exec(line);
+    if (image) {
+      blocks.push({
+        type: "image",
+        props: { src: image[2]!, alt: unescapeInline(image[1]!) },
+      });
+      i++;
+      continue;
+    }
+
+    // 表格：首行含未转义的 |，且下一行是分隔行
+    const table = parseTable(lines, i, indent);
+    if (table) {
+      blocks.push(table.block);
+      i = table.next;
       continue;
     }
 
@@ -291,7 +425,9 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       if (li < minIndent) break;
       const text = l.slice(li);
       // 段落到下一个块标记为止；段落自身不能以块标记开头
-      if (isBlockStart(text)) break;
+      // 段落到下一个块标记为止；段落自身不能以块标记开头。
+      // 表格要单独探一行分隔行，不能只靠 isBlockStart 判断。
+      if (isBlockStart(text) || parseTable(lines, i, li)) break;
       if (para.length > 0) para.push({ type: "hardBreak" });
       para.push(...parseInline(text.replace(/\s+$/, "")));
       i++;
@@ -397,9 +533,88 @@ function isBlockStart(line: string): boolean {
     /^(#{1,6})\s+/.test(line) ||
     /^(`{3,}|~{3,})/.test(line) ||
     /^>\s?/.test(line) ||
+    /^<details(\s[^>]*)?>\s*$/i.test(line) ||
+    /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.test(line) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
     /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
   );
+}
+
+/** callout 的 tone 只认 schema 里的五种，其余归到 note */
+function normalizeTone(raw: string): string {
+  const tone = raw.toLowerCase();
+  return ["note", "info", "warn", "danger", "success"].includes(tone) ? tone : "note";
+}
+
+function unescapeInline(text: string): string {
+  return text.replace(/\\([\\`*_[\]<>|])/g, "$1");
+}
+
+/** 按未转义的 | 切一行；首尾的空段来自表格边框，不是单元格 */
+function splitRow(line: string): string[] {
+  const cells: string[] = [];
+  let buffer = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === "\\" && line[i + 1] === "|") {
+      buffer += "\\|"; // 保留转义，交给内联解析还原
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(buffer);
+      buffer = "";
+      continue;
+    }
+    buffer += ch;
+  }
+  cells.push(buffer);
+
+  const trimmed = line.trim();
+  if (trimmed.startsWith("|")) cells.shift();
+  if (trimmed.endsWith("|") && cells.length > 0) cells.pop();
+  return cells.map((c) => c.trim());
+}
+
+/**
+ * GFM 管道表 → 表格块。
+ *
+ * 判定必须同时看两行：只有首行有 |、下一行不是分隔行的话，那更可能是
+ * 一段写着竖线的正文。认错会把段落拆成一张单行表，比不识别更糟。
+ */
+function parseTable(lines: string[], start: number, indent: number): { block: InputBlock; next: number } | null {
+  const header = lines[start]!;
+  if (indent > 0 || !header.includes("|")) return null;
+  const sep = lines[start + 1];
+  if (!sep || !/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(sep)) return null;
+
+  const heads = splitRow(header);
+  const aligns = splitRow(sep);
+  if (heads.length === 0 || aligns.length !== heads.length) return null;
+
+  const cell = (text: string): InputBlock => {
+    const parts = text.split(/<br\s*\/?>/i);
+    return {
+      type: "tableCell",
+      children: parts.map((p) => ({ type: "paragraph", content: parseInline(unescapeInline(p.trim())) })),
+    };
+  };
+  const row = (cells: string[]): InputBlock => ({
+    type: "tableRow",
+    children: cells.map(cell),
+  });
+
+  const rows: InputBlock[] = [row(heads)];
+  let i = start + 2;
+  while (i < lines.length) {
+    const l = lines[i]!;
+    if (l.trim() === "" || !l.includes("|")) break;
+    if (isBlockStart(l) && !l.trim().startsWith("|")) break;
+    rows.push(row(splitRow(l)));
+    i++;
+  }
+
+  return { block: { type: "table", children: rows }, next: i };
 }
 
 function countIndent(line: string): number {
