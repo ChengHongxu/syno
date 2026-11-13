@@ -28,6 +28,39 @@ interface Props {
 
 type SortState = { field: string; dir: "asc" | "desc" } | null;
 
+/** 列宽的本地存储键。按集合分开存：不同集合的字段结构不同 */
+function widthKey(collectionId: string): string {
+  return `syno:colwidths:${collectionId}`;
+}
+
+const MIN_COL_WIDTH = 72;
+const MAX_COL_WIDTH = 640;
+
+/**
+ * 读取记住的列宽。
+ *
+ * 存本地而不是存到 collection 的 props 里：列宽是「这台设备上这个人怎么看」，
+ * 不是集合的定义。存进 props 会让别人的窗口宽度决定你的表格，
+ * 还会让每次拖动列宽都产生一条审计记录。
+ */
+function loadWidths(collectionId: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(widthKey(collectionId));
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        out[k] = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, v));
+      }
+    }
+    return out;
+  } catch {
+    return {}; // 隐私模式 / 存储被禁：只是不记住列宽，不影响使用
+  }
+}
+
 /**
  * 集合表格视图。
  *
@@ -45,6 +78,7 @@ export default function TableView({ collectionId, token }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [widths, setWidths] = useState<Record<string, number>>(() => loadWidths(collectionId));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -89,6 +123,22 @@ export default function TableView({ collectionId, token }: Props) {
     setRows((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
   }
 
+  /** 列宽只在拖动结束时落盘一次，不是每一帧都写 localStorage */
+  function commitWidth(fieldId: string, width: number) {
+    const next = { ...widths, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, width)) };
+    setWidths(next);
+    try {
+      localStorage.setItem(widthKey(collectionId), JSON.stringify(next));
+    } catch {
+      // 存不进去就只是下次打开恢复默认，不影响当前会话
+    }
+  }
+
+  /** 拖动期间只改本地 state，不落盘 */
+  function previewWidth(fieldId: string, width: number) {
+    setWidths((prev) => ({ ...prev, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, width)) }));
+  }
+
   function toggleSort(fieldId: string) {
     setSort((prev) => {
       if (prev?.field !== fieldId) return { field: fieldId, dir: "asc" };
@@ -122,6 +172,11 @@ export default function TableView({ collectionId, token }: Props) {
 
       <div className={styles.scroller}>
         <table className={styles.table}>
+          <colgroup>
+            {fields.map((f) => (
+              <col key={f.id} style={widths[f.id] ? { width: widths[f.id] } : undefined} />
+            ))}
+          </colgroup>
           <thead>
             <tr>
               {fields.map((f) => (
@@ -134,6 +189,12 @@ export default function TableView({ collectionId, token }: Props) {
                       </span>
                     )}
                   </button>
+                  <ColumnResizer
+                    fieldId={f.id}
+                    width={widths[f.id]}
+                    onPreview={previewWidth}
+                    onCommit={commitWidth}
+                  />
                 </th>
               ))}
             </tr>
@@ -166,6 +227,77 @@ export default function TableView({ collectionId, token }: Props) {
         </table>
       </div>
     </div>
+  );
+}
+
+/* ------------------------------ 列宽拖拽 ------------------------------ */
+
+interface ResizerProps {
+  fieldId: string;
+  width: number | undefined;
+  onPreview: (fieldId: string, width: number) => void;
+  onCommit: (fieldId: string, width: number) => void;
+}
+
+/**
+ * 表头右缘的拖拽条。
+ *
+ * 用 pointer 事件 + setPointerCapture，而不是 mousemove：
+ * 指针移出表头（甚至移出窗口）时仍能收到移动，松手也一定能收到。
+ * 拖拽期间把 body 光标锁成 col-resize，否则指针会闪回默认箭头。
+ *
+ * 键盘也能调：左右方向键 ±16px。表格在只读或窄屏下拖不准，
+ * 而键盘调节不需要精确的指针控制。
+ */
+function ColumnResizer({ fieldId, width, onPreview, onCommit }: ResizerProps) {
+  const start = useRef<{ x: number; base: number } | null>(null);
+
+  function begin(e: React.PointerEvent<HTMLSpanElement>) {
+    e.preventDefault();
+    e.stopPropagation(); // 别让表头按钮把拖拽当成点击排序
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    // 没有记住过宽度时以当前实际渲染宽度为起点，否则第一次拖动会跳变
+    const base = width ?? el.parentElement?.getBoundingClientRect().width ?? MIN_COL_WIDTH;
+    start.current = { x: e.clientX, base };
+    document.body.style.cursor = "col-resize";
+  }
+
+  function move(e: React.PointerEvent<HTMLSpanElement>) {
+    const s = start.current;
+    if (!s) return;
+    onPreview(fieldId, s.base + (e.clientX - s.x));
+  }
+
+  function end(e: React.PointerEvent<HTMLSpanElement>) {
+    const s = start.current;
+    if (!s) return;
+    start.current = null;
+    document.body.style.cursor = "";
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    onCommit(fieldId, s.base + (e.clientX - s.x));
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLSpanElement>) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const delta = e.key === "ArrowRight" ? 16 : -16;
+    onCommit(fieldId, (width ?? MIN_COL_WIDTH) + delta);
+  }
+
+  return (
+    <span
+      className={styles.resizer}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整列宽"
+      tabIndex={0}
+      onPointerDown={begin}
+      onPointerMove={move}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onKeyDown={onKeyDown}
+    />
   );
 }
 

@@ -76,7 +76,7 @@
 }
 
 .table th {
-  position: sticky;
+  position: sticky; /* 同时作为列宽拖拽条的定位基准 */
   top: 0;
   z-index: 1;
   text-align: left;
@@ -85,6 +85,41 @@
   background: var(--paper);
   border-bottom: 1px solid var(--hairline);
   white-space: nowrap;
+}
+
+/* 拖拽条贴在表头右缘；平时不可见，hover 或聚焦才显出可拖 */
+.resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 9px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+  z-index: 2;
+}
+
+.resizer::after {
+  content: "";
+  position: absolute;
+  top: 20%;
+  left: 4px;
+  width: 1px;
+  height: 60%;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.resizer:hover::after,
+.resizer:focus-visible::after {
+  background: var(--agent);
+}
+
+.resizer:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+  border-radius: 2px;
 }
 
 .thBtn {
