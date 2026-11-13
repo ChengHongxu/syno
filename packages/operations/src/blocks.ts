@@ -1,0 +1,153 @@
+/**
+ * 块树：持久真相。
+ *
+ * 设计约束（见 docs/02-architecture.md §3.2）：
+ * - 块 ID 由应用层生成（ULID），不用任何 CRDT 的 element id。
+ * - 只允许浅层嵌套，深度上限 8。
+ * - 输入用嵌套 JSON（对 Agent 友好），存储用扁平 map（对 diff 友好）。
+ */
+import { AppError, ulid } from "@syno/shared";
+import { z } from "zod";
+
+export const MAX_DEPTH = 8;
+
+export const InlineNodeSchema = z.object({
+  type: z.literal("text"),
+  text: z.string(),
+  marks: z.array(z.string()).optional(),
+});
+
+export type InlineNode = z.output<typeof InlineNodeSchema>;
+
+/** 存储态块 */
+export interface Block {
+  id: string;
+  type: string;
+  content: InlineNode[];
+  props: Record<string, unknown>;
+  author: string;
+  children: string[];
+}
+
+export interface BlockTree {
+  version: 1;
+  root: string[];
+  blocks: Record<string, Block>;
+}
+
+/** 输入态块：嵌套、可省 id、可用 text 简写 */
+export const InputBlockSchema: z.ZodType<InputBlock> = z.lazy(() =>
+  z.object({
+    id: z.string().min(1).max(64).optional(),
+    type: z.string().min(1).max(64),
+    text: z.string().optional(),
+    content: z.array(InlineNodeSchema).optional(),
+    props: z.record(z.string(), z.unknown()).optional(),
+    children: z.array(InputBlockSchema).optional(),
+  }),
+);
+
+export interface InputBlock {
+  id?: string;
+  type: string;
+  text?: string;
+  content?: InlineNode[];
+  props?: Record<string, unknown>;
+  children?: InputBlock[];
+}
+
+export const EMPTY_TREE: BlockTree = { version: 1, root: [], blocks: {} };
+
+/**
+ * 嵌套输入 → 扁平存储。缺失的 id 当场生成，作者记为当前主体。
+ * 重复 id 直接报错——宁可失败，也不要静默产生引用漂移。
+ */
+export function normalizeTree(
+  input: InputBlock[],
+  author: string,
+): BlockTree {
+  const blocks: Record<string, Block> = {};
+  const root: string[] = [];
+  const seen = new Set<string>();
+
+  const walk = (list: InputBlock[], depth: number): string[] => {
+    if (depth > MAX_DEPTH) {
+      throw new AppError("bad_request", `块嵌套超过 ${MAX_DEPTH} 层`);
+    }
+    return list.map((b) => {
+      const id = b.id ?? ulid();
+      if (seen.has(id)) throw new AppError("bad_request", `重复的块 ID: ${id}`);
+      seen.add(id);
+      const content: InlineNode[] =
+        b.content ?? (b.text !== undefined ? [{ type: "text", text: b.text }] : []);
+      const childIds = b.children ? walk(b.children, depth + 1) : [];
+      blocks[id] = {
+        id,
+        type: b.type,
+        content,
+        props: b.props ?? {},
+        author,
+        children: childIds,
+      };
+      return id;
+    });
+  };
+
+  root.push(...walk(input, 1));
+  return { version: 1, root, blocks };
+}
+
+/** 提取纯文本，用于搜索与 diff 摘要 */
+export function blockText(b: Block): string {
+  return b.content.map((n) => n.text).join("");
+}
+
+/** 文档全文（按渲染顺序） */
+export function treeText(tree: BlockTree): string {
+  const out: string[] = [];
+  const visit = (ids: string[]) => {
+    for (const id of ids) {
+      const b = tree.blocks[id];
+      if (!b) continue;
+      out.push(blockText(b));
+      visit(b.children);
+    }
+  };
+  visit(tree.root);
+  return out.filter(Boolean).join("\n");
+}
+
+export interface TreeDiff {
+  added: string[];
+  removed: string[];
+  changed: string[];
+  before: number;
+  after: number;
+}
+
+/** 块级 diff：只比较 id 集合与单块内容 */
+export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
+  const beforeIds = new Set(Object.keys(before.blocks));
+  const afterIds = new Set(Object.keys(after.blocks));
+  const added = [...afterIds].filter((id) => !beforeIds.has(id));
+  const removed = [...beforeIds].filter((id) => !afterIds.has(id));
+  const changed = [...afterIds].filter((id) => {
+    if (!beforeIds.has(id)) return false;
+    const a = before.blocks[id];
+    const b = after.blocks[id];
+    if (!a || !b) return false;
+    return (
+      a.type !== b.type ||
+      JSON.stringify(a.content) !== JSON.stringify(b.content) ||
+      JSON.stringify(a.props) !== JSON.stringify(b.props) ||
+      JSON.stringify(a.children) !== JSON.stringify(b.children)
+    );
+  });
+  return { added, removed, changed, before: beforeIds.size, after: afterIds.size };
+}
+
+export function isBlockTree(value: unknown): value is BlockTree {
+  if (!value || typeof value !== "object") return false;
+  const t = value as Partial<BlockTree>;
+  return t.version === 1 && Array.isArray(t.root) && !!t.blocks && typeof t.blocks === "object";
+}

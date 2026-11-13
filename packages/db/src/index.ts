@@ -1,0 +1,79 @@
+import pg from "pg";
+
+export type Sql = pg.Pool;
+
+export function createPool(databaseUrl: string): pg.Pool {
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+  return pool;
+}
+
+/** 事务包装。所有写操作都必须走这里——这是「同一个门」的第一层。 */
+export async function tx<T>(
+  pool: pg.Pool,
+  fn: (c: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const out = await fn(client);
+    await client.query("commit");
+    return out;
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+export type PrincipalRow = {
+  id: string;
+  workspace_id: string;
+  kind: "human" | "agent" | "service";
+  handle: string;
+  display_name: string;
+  email: string | null;
+  owner_id: string | null;
+  agent_kind: string | null;
+  trust_level: number;
+  quota: Record<string, unknown>;
+  status: "active" | "suspended" | "revoked";
+};
+
+export type NodeRow = {
+  id: string;
+  workspace_id: string;
+  space_id: string;
+  parent_id: string | null;
+  type: string;
+  title: string;
+  props: Record<string, unknown>;
+  doc: unknown;
+  sort_key: string;
+  created_by: string;
+  updated_by: string;
+  review_state: string;
+  deleted_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export type ChangeRow = {
+  seq: string;
+  id: string;
+  workspace_id: string;
+  principal_id: string;
+  credential_id: string | null;
+  session_id: string | null;
+  node_id: string | null;
+  op: string;
+  risk_class: number;
+  payload: Record<string, unknown>;
+  inverse: Record<string, unknown> | null;
+  status: string;
+  prev_hash: string | null;
+  hash: string;
+  created_at: Date;
+};
+
+export * from "./migrate.js";

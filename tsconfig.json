@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@syno/shared": ["packages/shared/src/index.ts"],
+      "@syno/db": ["packages/db/src/index.ts"],
+      "@syno/operations": ["packages/operations/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "apps/*/src/**/*.ts",
+    "scripts/**/*.ts"
+  ]
+}

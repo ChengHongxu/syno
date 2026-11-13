@@ -1,0 +1,81 @@
+import type { z } from "zod";
+import type { Pool, PoolClient } from "pg";
+import type { PrincipalRow } from "@syno/db";
+
+/** 风险等级：0 只读，1 可逆低风险，2 需审阅，3 不可逆/高影响 */
+export type RiskClass = 0 | 1 | 2 | 3;
+
+/** Zanzibar 关系，数字越大权限越强 */
+export const RELATION_RANK = {
+  viewer: 1,
+  commenter: 2,
+  approver: 2,
+  editor: 3,
+  publisher: 4,
+  owner: 5,
+} as const;
+
+export type Relation = keyof typeof RELATION_RANK;
+
+export type TargetType = "workspace" | "space" | "node";
+
+export interface Target {
+  type: TargetType;
+  id: string;
+}
+
+/**
+ * 审计标记。写操作如果不产生 change 记录，注册表会直接报错——
+ * 这是把「所有变更可追踪」变成编译期/运行期约束，而不是团队约定。
+ */
+export interface AuditTracker {
+  audited: boolean;
+}
+
+export interface OpContext {
+  principal: PrincipalRow;
+  credentialId: string | null;
+  sessionId: string | null;
+  pool: Pool;
+  traceId: string;
+  audit: AuditTracker;
+}
+
+/**
+ * 一个操作的完整契约。**这是唯一的契约来源**：
+ * REST 的请求体、MCP 的 tool inputSchema、OpenAPI 文档全部从这里生成。
+ * 不允许在别处手写第二套参数定义。
+ */
+export interface OpDef<
+  I extends z.ZodType = z.ZodType,
+  O extends z.ZodType = z.ZodType,
+> {
+  /** 稳定标识，REST 路径与 MCP 工具名都用它 */
+  name: string;
+  title: string;
+  /** 会原样成为 MCP tool description —— 写给 Agent 看，要说明何时用、何时不用 */
+  description: string;
+  input: I;
+  output: O;
+  /** 执行所需的最低关系 */
+  relation: Relation;
+  /** 从输入解析出本次操作的资源目标，用于授权（可以是 ctx 决定的工作空间） */
+  target: (input: z.output<I>, ctx: OpContext) => Target;
+  baseRisk: RiskClass;
+  reversible: boolean;
+  /** 是否暴露为 MCP 工具 */
+  mcp: boolean;
+  execute: (
+    input: z.output<I>,
+    ctx: OpContext,
+    c: PoolClient,
+  ) => Promise<z.output<O>>;
+}
+
+export type AnyOp = OpDef<z.ZodType, z.ZodType>;
+
+export function defineOp<I extends z.ZodType, O extends z.ZodType>(
+  def: OpDef<I, O>,
+): OpDef<I, O> {
+  return def;
+}

@@ -1,0 +1,357 @@
+import { AppError, keyBetween, ulid } from "@syno/shared";
+import { z } from "zod";
+import type { NodeRow } from "@syno/db";
+import { defineOp } from "../types.js";
+import { recordChange } from "../audit.js";
+import {
+  EMPTY_TREE,
+  InputBlockSchema,
+  diffTrees,
+  isBlockTree,
+  normalizeTree,
+  treeText,
+  type BlockTree,
+} from "../blocks.js";
+
+const NodeTypeSchema = z.enum(["doc", "collection", "record", "view", "canvas", "file", "link"]);
+
+/** 返回给 Agent / UI 的精简节点视图 */
+export interface NodeView {
+  id: string;
+  type: string;
+  title: string;
+  spaceId: string;
+  parentId: string | null;
+  props: Record<string, unknown>;
+  reviewState: string;
+  createdBy: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export function toNodeView(r: NodeRow): NodeView {
+  return {
+    id: r.id,
+    type: r.type,
+    title: r.title,
+    spaceId: r.space_id,
+    parentId: r.parent_id,
+    props: r.props,
+    reviewState: r.review_state,
+    createdBy: r.created_by,
+    updatedBy: r.updated_by,
+    updatedAt: r.updated_at.toISOString(),
+  };
+}
+
+async function nextSortKey(
+  c: import("pg").PoolClient,
+  spaceId: string,
+  parentId: string | null,
+): Promise<string> {
+  const res = await c.query<{ sort_key: string }>(
+    parentId
+      ? "select sort_key from nodes where space_id = $1 and parent_id = $2 order by sort_key desc limit 1"
+      : "select sort_key from nodes where space_id = $1 and parent_id is null order by sort_key desc limit 1",
+    parentId ? [spaceId, parentId] : [spaceId],
+  );
+  return keyBetween(res.rows[0]?.sort_key ?? null, null);
+}
+
+async function loadNode(c: import("pg").PoolClient, nodeId: string): Promise<NodeRow> {
+  const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null", [
+    nodeId,
+  ]);
+  const row = res.rows[0];
+  if (!row) throw new AppError("not_found", "节点不存在");
+  return row;
+}
+
+export const nodeCreate = defineOp({
+  name: "node.create",
+  title: "创建节点",
+  description:
+    "在工作空间中创建一篇文档（type=doc）或一条结构化记录（type=record，需指定 parentId 指向集合）。" +
+    "创建文档时可用 blocks 一次性写入初始块。若不确定应该放在哪个空间，先用 space.list 查看。" +
+    "这是可逆的低风险操作，会记录审计。",
+  input: z.object({
+    spaceId: z.string().optional().describe("目标空间 ID；省略时用 parentId 所在空间"),
+    parentId: z.string().optional().describe("父节点 ID；省略则创建在空间根下"),
+    type: NodeTypeSchema.default("doc"),
+    title: z.string().max(500).default(""),
+    blocks: z.array(InputBlockSchema).optional().describe("初始块（仅 doc 有效）"),
+    props: z.record(z.string(), z.unknown()).optional(),
+  }),
+  output: z.object({ node: z.custom<NodeView>() }),
+  relation: "editor",
+  target: (input) =>
+    input.parentId ? { type: "node", id: input.parentId } : { type: "space", id: input.spaceId! },
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    if (!input.spaceId && !input.parentId) {
+      throw new AppError("bad_request", "spaceId 与 parentId 至少提供一个");
+    }
+    let spaceId = input.spaceId;
+    if (input.parentId) {
+      const parent = await loadNode(c, input.parentId);
+      spaceId = parent.space_id;
+      if (input.type === "record" && parent.type !== "collection") {
+        throw new AppError("bad_request", "记录（record）只能创建在集合（collection）下");
+      }
+    }
+    if (!spaceId) throw new AppError("bad_request", "无法确定目标空间");
+
+    const tree: BlockTree | null =
+      input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
+    const id = ulid();
+    const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
+
+    const res = await c.query<NodeRow>(
+      `insert into nodes
+        (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+       values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
+       returning *`,
+      [
+        id,
+        ctx.principal.workspace_id,
+        spaceId,
+        input.parentId ?? null,
+        input.type,
+        input.title,
+        JSON.stringify(input.props ?? {}),
+        tree ? JSON.stringify(tree) : null,
+        sortKey,
+        ctx.principal.id,
+      ],
+    );
+
+    await recordChange(c, ctx, {
+      op: "node.create",
+      riskClass: 1,
+      nodeId: id,
+      payload: {
+        nodeId: id,
+        type: input.type,
+        title: input.title,
+        spaceId,
+        parentId: input.parentId ?? null,
+        blockCount: tree ? Object.keys(tree.blocks).length : 0,
+      },
+      inverse: { kind: "node.delete", nodeId: id },
+    });
+
+    return { node: toNodeView(res.rows[0]!) };
+  },
+});
+
+export const nodeGet = defineOp({
+  name: "node.get",
+  title: "读取节点",
+  description:
+    "读取一个节点的元信息与正文。includeDoc=true 时返回块树（blocks 为扁平 map，root 是顶层顺序），" +
+    "改内容前先用它拿到准确的块 ID。只读操作。",
+  input: z.object({
+    nodeId: z.string(),
+    includeDoc: z.boolean().default(true),
+  }),
+  output: z.object({
+    node: z.custom<NodeView>(),
+    doc: z.unknown().nullable(),
+    text: z.string().describe("按渲染顺序拼接的纯文本，便于快速理解内容"),
+  }),
+  relation: "viewer",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, _ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    const doc = input.includeDoc ? (isBlockTree(row.doc) ? row.doc : null) : null;
+    return {
+      node: toNodeView(row),
+      doc,
+      text: doc ? treeText(doc) : "",
+    };
+  },
+});
+
+export const nodeList = defineOp({
+  name: "node.list",
+  title: "列出节点",
+  description:
+    "按空间或父节点列出子节点（不含正文）。用于浏览目录结构。只读操作。",
+  input: z.object({
+    spaceId: z.string().optional(),
+    parentId: z.string().optional(),
+    limit: z.number().int().min(1).max(200).default(50),
+  }),
+  output: z.object({ nodes: z.array(z.custom<NodeView>()) }),
+  relation: "viewer",
+  target: (input) =>
+    input.parentId
+      ? { type: "node", id: input.parentId }
+      : { type: "space", id: input.spaceId ?? "" },
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const res = await c.query<NodeRow>(
+      `select * from nodes
+        where workspace_id = $1 and deleted_at is null
+          and ($2::text is null or space_id = $2)
+          and ($3::text is null or parent_id = $3)
+        order by sort_key
+        limit $4`,
+      [ctx.principal.workspace_id, input.spaceId ?? null, input.parentId ?? null, input.limit],
+    );
+    return { nodes: res.rows.map(toNodeView) };
+  },
+});
+
+export const nodeSetBlocks = defineOp({
+  name: "node.setBlocks",
+  title: "替换文档正文",
+  description:
+    "用一组块原子替换整篇文档的正文。这是 Agent 写正文的唯一通道。" +
+    "传入完整的新块树（嵌套结构，可省略 id 让平台生成；保留原有 id 的块会被识别为「修改」）。" +
+    "服务端会计算块级 diff 并写入审计；高风险时可能转为待审批提案。" +
+    "不要用它做局部追加——局部修改请先 node.get 拿到块树，改完再整体提交。",
+  input: z.object({
+    nodeId: z.string(),
+    blocks: z.array(InputBlockSchema),
+    rationale: z.string().max(2000).optional().describe("为什么做这次修改；会进入审计与提案"),
+    expectedUpdatedAt: z
+      .string()
+      .optional()
+      .describe("乐观并发：若节点在此之后被改过则失败，避免覆盖他人修改"),
+  }),
+  output: z.object({
+    node: z.custom<NodeView>(),
+    diff: z.object({
+      added: z.array(z.string()),
+      removed: z.array(z.string()),
+      changed: z.array(z.string()),
+      before: z.number(),
+      after: z.number(),
+    }),
+    changeId: z.string(),
+  }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 2,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    if (row.type !== "doc") throw new AppError("bad_request", "只有 doc 类型节点有块树");
+
+    if (input.expectedUpdatedAt && row.updated_at.toISOString() !== input.expectedUpdatedAt) {
+      throw new AppError("conflict", "节点已被修改，请重新读取后再提交", {
+        currentUpdatedAt: row.updated_at.toISOString(),
+      });
+    }
+
+    const before: BlockTree = isBlockTree(row.doc) ? row.doc : EMPTY_TREE;
+    const after = normalizeTree(input.blocks, ctx.principal.id);
+    const diff = diffTrees(before, after);
+
+    const updated = await c.query<NodeRow>(
+      `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
+        where id = $1 returning *`,
+      [input.nodeId, JSON.stringify(after), ctx.principal.id],
+    );
+
+    const change = await recordChange(c, ctx, {
+      op: "node.setBlocks",
+      riskClass: 2,
+      nodeId: input.nodeId,
+      payload: {
+        nodeId: input.nodeId,
+        rationale: input.rationale ?? null,
+        diff: {
+          added: diff.added,
+          removed: diff.removed,
+          changed: diff.changed,
+          before: diff.before,
+          after: diff.after,
+        },
+      },
+      // 逆操作存整棵树：撤销是一次新的写入，历史永不删
+      inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
+    });
+
+    return {
+      node: toNodeView(updated.rows[0]!),
+      diff,
+      changeId: change.id,
+    };
+  },
+});
+
+export const nodeMove = defineOp({
+  name: "node.move",
+  title: "移动节点",
+  description:
+    "把节点移动到另一个父节点或空间下的指定位置。beforeId 指定插入在哪个兄弟节点之前；省略则追加到末尾。" +
+    "中风险操作，会记录审计。",
+  input: z.object({
+    nodeId: z.string(),
+    parentId: z.string().nullable().optional(),
+    spaceId: z.string().optional(),
+    beforeId: z.string().nullable().optional(),
+  }),
+  output: z.object({ node: z.custom<NodeView>() }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 2,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    const spaceId = input.spaceId ?? row.space_id;
+
+    let parentId = input.parentId === undefined ? row.parent_id : input.parentId;
+    if (parentId === input.nodeId) throw new AppError("bad_request", "不能把节点移动到自己下面");
+    if (parentId) {
+      const parent = await loadNode(c, parentId);
+      if (parent.space_id !== spaceId) {
+        throw new AppError("bad_request", "父节点与目标空间不一致");
+      }
+    }
+
+    const beforeKey = input.beforeId
+      ? (
+          await c.query<{ sort_key: string }>("select sort_key from nodes where id = $1", [
+            input.beforeId,
+          ])
+        ).rows[0]?.sort_key
+      : null;
+    if (input.beforeId && beforeKey === undefined) {
+      throw new AppError("not_found", "beforeId 不存在");
+    }
+    const sortKey = await nextSortKey(c, spaceId, parentId ?? null);
+
+    const updated = await c.query<NodeRow>(
+      `update nodes set space_id = $2, parent_id = $3, sort_key = $4,
+              updated_by = $5, updated_at = now()
+        where id = $1 returning *`,
+      [input.nodeId, spaceId, parentId ?? null, beforeKey ?? sortKey, ctx.principal.id],
+    );
+
+    await recordChange(c, ctx, {
+      op: "node.move",
+      riskClass: 2,
+      nodeId: input.nodeId,
+      payload: {
+        nodeId: input.nodeId,
+        from: { spaceId: row.space_id, parentId: row.parent_id, sortKey: row.sort_key },
+        to: { spaceId, parentId: parentId ?? null },
+      },
+      inverse: { kind: "node.restorePlacement", nodeId: input.nodeId, spaceId: row.space_id, parentId: row.parent_id, sortKey: row.sort_key },
+    });
+
+    return { node: toNodeView(updated.rows[0]!) };
+  },
+});

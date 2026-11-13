@@ -1,0 +1,100 @@
+import { z } from "zod";
+import { defineOp } from "../types.js";
+
+export interface PrincipalView {
+  id: string;
+  kind: "human" | "agent" | "service";
+  handle: string;
+  displayName: string;
+  ownerId: string | null;
+  agentKind: string | null;
+  trustLevel: number;
+  status: string;
+  lastActiveAt: string | null;
+}
+
+/**
+ * 主体目录。人类用它确认「这个 Agent 是谁、归谁管、能碰什么」；
+ * Agent 用它发现同事。返回结果不含凭据信息。
+ */
+export const principalList = defineOp({
+  name: "principal.list",
+  title: "列出成员与 Agent",
+  description:
+    "列出工作空间内的人类成员与 Agent，包括每个 Agent 的 owner、类型与信任等级。" +
+    "回答「这里有哪些 Agent 在和我一起工作」时使用。只读操作。",
+  input: z.object({
+    kind: z.enum(["human", "agent", "service"]).optional(),
+  }),
+  output: z.object({ principals: z.array(z.custom<PrincipalView>()) }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const res = await c.query<{
+      id: string;
+      kind: PrincipalView["kind"];
+      handle: string;
+      display_name: string;
+      owner_id: string | null;
+      agent_kind: string | null;
+      trust_level: number;
+      status: string;
+      last_active_at: Date | null;
+    }>(
+      `select p.id, p.kind, p.handle, p.display_name, p.owner_id, p.agent_kind,
+              p.trust_level, p.status,
+              (select max(c.created_at) from changes c where c.principal_id = p.id) as last_active_at
+         from principals p
+        where p.workspace_id = $1
+          and ($2::text is null or p.kind = $2)
+        order by p.kind, p.created_at`,
+      [ctx.principal.workspace_id, input.kind ?? null],
+    );
+    return {
+      principals: res.rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        handle: r.handle,
+        displayName: r.display_name,
+        ownerId: r.owner_id,
+        agentKind: r.agent_kind,
+        trustLevel: r.trust_level,
+        status: r.status,
+        lastActiveAt: r.last_active_at ? r.last_active_at.toISOString() : null,
+      })),
+    };
+  },
+});
+
+export const principalWhoami = defineOp({
+  name: "principal.whoami",
+  title: "我是谁",
+  description:
+    "返回当前身份、所属工作空间与信任等级。Agent 在开始工作前调用它可以确认自己的权限边界。只读操作。",
+  input: z.object({}),
+  output: z.object({ principal: z.custom<PrincipalView>() }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(_input, ctx) {
+    const p = ctx.principal;
+    return {
+      principal: {
+        id: p.id,
+        kind: p.kind,
+        handle: p.handle,
+        displayName: p.display_name,
+        ownerId: p.owner_id,
+        agentKind: p.agent_kind,
+        trustLevel: p.trust_level,
+        status: p.status,
+        lastActiveAt: null,
+      },
+    };
+  },
+});
