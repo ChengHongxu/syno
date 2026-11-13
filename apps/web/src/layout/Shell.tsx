@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
+import { downloadMarkdown, exportMarkdown, importMarkdown } from "../lib/doc-io.ts";
 
 interface NavNode {
   id: string;
@@ -27,6 +28,9 @@ export default function Shell({ token, onLogout }: Props) {
   const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [liveTitle, setLiveTitle] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"export" | "import" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
@@ -79,6 +83,37 @@ export default function Shell({ token, onLogout }: Props) {
       // 静默：服务器报错会在控制台打印
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function exportDoc() {
+    if (!activeNode || busy) return;
+    setBusy("export");
+    try {
+      const { title, markdown } = await exportMarkdown(activeNode.id, token);
+      downloadMarkdown(liveTitle ?? activeNode.title ?? title, markdown);
+    } catch (e) {
+      setNotice(e instanceof Error ? `导出失败：${e.message}` : "导出失败");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    // 清空 value，同一个文件连续选两次也能触发 change
+    e.target.value = "";
+    if (!file || !defaultSpaceId || busy) return;
+
+    setBusy("import");
+    try {
+      const node = await importMarkdown(file, defaultSpaceId, token);
+      refreshNodes();
+      selectNode(node);
+    } catch (err) {
+      setNotice(err instanceof Error ? `导入失败：${err.message}` : "导入失败");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -161,6 +196,33 @@ export default function Shell({ token, onLogout }: Props) {
               {liveTitle ?? activeNode?.title ?? "选择一个文档"}
             </span>
             <span className={styles.spacer} />
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".md,.markdown,.txt,text/markdown,text/plain"
+              onChange={onPickFile}
+              hidden
+            />
+            <button
+              className={styles.iconBtn}
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!defaultSpaceId || busy !== null}
+              title="导入 Markdown（新建文档）"
+              aria-label="导入 Markdown"
+            >
+              <ImportIcon />
+            </button>
+            <button
+              className={styles.iconBtn}
+              onClick={exportDoc}
+              disabled={!activeNode || busy !== null}
+              title="导出为 Markdown"
+              aria-label="导出为 Markdown"
+            >
+              <ExportIcon />
+            </button>
+
             <kbd className={styles.kbd}>⌘K</kbd>
             <button
               className={styles.iconBtn}
@@ -171,6 +233,15 @@ export default function Shell({ token, onLogout }: Props) {
               <PanelIcon />
             </button>
           </header>
+
+          {notice && (
+            <div className={styles.notice} role="status">
+              <span>{notice}</span>
+              <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示">
+                ×
+              </button>
+            </div>
+          )}
 
           {/* Canvas 内容 */}
           <div className={styles.canvasScroll}>
@@ -203,6 +274,22 @@ export default function Shell({ token, onLogout }: Props) {
 }
 
 /* ── 内联 SVG 图标（Lucide 风格，24px viewBox） ── */
+function ImportIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 5 17 10" /><line x1="12" y1="5" x2="12" y2="16" />
+    </svg>
+  );
+}
+
+function ExportIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+}
+
 function PlusIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
