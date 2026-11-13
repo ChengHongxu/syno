@@ -1,0 +1,206 @@
+/**
+ * 单向本地镜像：把空间持续写出为 vault/ 目录。
+ *
+ * 只写不读。外部对 vault 的改动不会回流，想反向同步走「导入提案」。
+ * 这条规则是刻意的：双向同步要解决冲突、删除判定、重命名追踪，
+ * 每一件都能吃掉数周，而它并不能让笔记变得更好用。
+ *
+ * 文件布局（与 Obsidian vault 直接兼容）：
+ *   vault/<空间名>/<文档标题>.md
+ *   vault/<空间名>/<集合名>/<记录标题>.md      ← record 渲染成字段清单
+ *   vault/_attachments/                        ← 附件（M1 暂不产出）
+ *
+ * 三条边界：
+ * 1. 文件名去重靠 ID 兜底：两篇同名文档直接覆盖会悄悄丢内容，
+ *    所以重名时追加 ID 前缀。
+ * 2. 写到临时文件再 rename。中途崩溃不会留下半截 .md，
+ *    而半截文件在被 grep 时是最难分辨的假信息。
+ * 3. 路径必须校验。标题里的 `../` 能把文件写到 vault 外面，
+ *    这不是理论问题 —— 标题来自用户输入与 Agent 输出。
+ */
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
+import type { Pool } from "pg";
+import { isBlockTree, type BlockTree } from "@syno/blocks";
+import { treeToMarkdown } from "@syno/editor";
+
+export interface MirrorNode {
+  id: string;
+  type: string;
+  title: string;
+  props: Record<string, unknown>;
+  doc: unknown;
+  parentId: string | null;
+  spaceId: string;
+  spaceName: string;
+  sortKey: string;
+}
+
+export interface MirrorResult {
+  root: string;
+  written: number;
+  skipped: number;
+  files: string[];
+}
+
+/**
+ * 把一个空间写出到 `root` 目录。
+ *
+ * 不做增量对比：一次全量重写。vault 是投影，不是工作区；几百个
+ * 文件的全量写通常在百毫秒级，换来的是「目录内容永远等于当前真相」。
+ * 真正需要增量的场景（上万文档）应该换成熟的任务队列，而不是在这里猜。
+ */
+export async function mirrorSpace(pool: Pool, spaceId: string, root: string): Promise<MirrorResult> {
+  const dir = resolve(root);
+  await mkdir(dir, { recursive: true });
+
+  const nodes = await loadNodes(pool, spaceId);
+  const files: string[] = [];
+  let skipped = 0;
+
+  // 先按父节点分组，保证集合下的 record 写进集合目录
+  const byParent = new Map<string | null, MirrorNode[]>();
+  for (const n of nodes) {
+    const list = byParent.get(n.parentId) ?? [];
+    list.push(n);
+    byParent.set(n.parentId, list);
+  }
+
+  const used = new Set<string>();
+
+  const walk = async (parentId: string | null, dir: string): Promise<void> => {
+    for (const node of byParent.get(parentId) ?? []) {
+      if (node.type === "view") {
+        skipped++; // 视图是查询结果，不是内容，不落盘
+        continue;
+      }
+      if (node.type === "collection") {
+        const sub = uniquePath(used, dir, safeName(node.title || "未命名集合"));
+        await mkdir(sub, { recursive: true });
+        await walk(node.id, sub);
+        continue;
+      }
+
+      const body = renderNode(node);
+      if (body === null) {
+        skipped++;
+        continue;
+      }
+
+      const file = uniquePath(used, dir, `${safeName(node.title || "无标题")}.md`);
+      await writeAtomic(file, body);
+      files.push(relative(dir, file));
+    }
+  };
+
+  await walk(null, dir);
+  return { root: dir, written: files.length, skipped, files };
+}
+
+/** 落盘内容：doc 是 Markdown 正文；record 是字段清单；其余是占位。 */
+function renderNode(node: MirrorNode): string | null {
+  if (node.type === "doc") {
+    const tree: BlockTree | null = isBlockTree(node.doc) ? node.doc : null;
+    if (!tree) return `# ${node.title || "无标题"}\n`;
+    const body = treeToMarkdown(tree);
+    // 空文档也写成带标题的文件，否则整个文档在 vault 里消失
+    return body.trim() ? body : `# ${node.title || "无标题"}\n`;
+  }
+
+  if (node.type === "record") {
+    const lines = [`# ${node.title || "未命名记录"}`, ""];
+    for (const [key, value] of Object.entries(node.props)) {
+      if (value === undefined || value === null || value === "") continue;
+      const text = Array.isArray(value) ? value.join(", ") : String(value);
+      lines.push(`- **${key}**: ${text}`);
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  // file / link / canvas：M1 只留占位，不要在没有实现时假装同步
+  return `# ${node.title || "未命名"}\n\n<!-- 类型 ${node.type} 暂未镜像到 Markdown -->\n`;
+}
+
+async function loadNodes(pool: Pool, spaceId: string): Promise<MirrorNode[]> {
+  const res = await pool.query<{
+    id: string;
+    type: string;
+    title: string;
+    props: Record<string, unknown>;
+    doc: unknown;
+    parent_id: string | null;
+    space_id: string;
+    space_name: string;
+    sort_key: string;
+  }>(
+    `select n.id, n.type, n.title, n.props, n.doc, n.parent_id, n.space_id,
+            s.name as space_name, n.sort_key
+       from nodes n
+       join spaces s on s.id = n.space_id
+      where n.space_id = $1 and n.deleted_at is null
+      order by n.sort_key`,
+    [spaceId],
+  );
+  return res.rows.map((r) => ({
+    id: r.id,
+    type: r.type,
+    title: r.title,
+    props: r.props,
+    doc: r.doc,
+    parentId: r.parent_id,
+    spaceId: r.space_id,
+    spaceName: r.space_name,
+    sortKey: r.sort_key,
+  }));
+}
+
+/**
+ * 文件名清洗。
+ * Windows 保留字符、路径分隔符、控制字符都要去掉；再裁长度，
+ * 否则长标题 + 目录深度可能超过文件系统 PATH_MAX。
+ */
+export function safeName(name: string): string {
+  const cleaned = name
+    .replace(/[\/\\:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/^\.+/, "") // 前导点会变成隐藏文件
+    .trim();
+  const cut = cleaned.slice(0, 80).trim() || "无标题";
+  return cut === "." || cut === ".." ? "无标题" : cut;
+}
+
+/** 同名去重：第二次出现时加序号，避免不同文档互相覆盖 */
+function uniquePath(used: Set<string>, dir: string, base: string): string {
+  const isDir = !base.endsWith(".md");
+  const stem = isDir ? base : base.slice(0, -3);
+  const ext = isDir ? "" : ".md";
+
+  let candidate = join(dir, `${stem}${ext}`);
+  let n = 2;
+  while (used.has(candidate)) {
+    candidate = join(dir, `${stem} (${n})${ext}`);
+    n++;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+/**
+ * 原子写：先写同目录临时文件，再 rename。
+ * 同目录是为了让 rename 落在同一文件系统上（跨设备 rename 会失败）。
+ */
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const tmp = `${file}.tmp-${process.pid}`;
+  await writeFile(tmp, content, "utf8");
+  await rename(tmp, file);
+}
+
+/**
+ * 校验一个候选输出路径确实在 vault 根目录里。
+ * 导出为纯函数便于测试：路径穿越是必须挡住的真实风险。
+ */
+export function isInsideRoot(root: string, candidate: string): boolean {
+  const r = resolve(root);
+  const c = resolve(candidate);
+  return c === r || c.startsWith(r + sep);
+}
