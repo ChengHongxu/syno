@@ -15,7 +15,7 @@ import { getSchema } from "./schema.js";
 import { treeToDoc, docToTree } from "./codec.js";
 import { treeToYDoc, yDocToTree } from "./ydoc.js";
 import { shouldBlockDuringComposition } from "./ime-guard.js";
-import { moveBlock } from "./block-move.js";
+import { moveBlock, moveBlockBy, rootBlockIds } from "./block-move.js";
 
 const schema = getSchema();
 
@@ -157,4 +157,45 @@ test("同块并发：两端改同一段不同位置 → 收敛、ID 唯一、doc
   assert.ok(text.includes("甲前"), "甲的编辑保留");
   assert.ok(text.includes("乙后"), "乙的编辑保留");
   assert.ok(text.includes("基线"), "基线文字保留");
+});
+
+// ─────────────────────────────────────────────────────────────
+// 风险 2b：快捷键移动（⌥↑/⌥↓）—— moveBlockBy 与根层块序
+// ─────────────────────────────────────────────────────────────
+
+test("快捷键移动：rootBlockIds 按文档顺序返回根层块 ID", () => {
+  const { state, ids } = stateFromTexts(["A", "B", "C"]);
+  assert.deepEqual(rootBlockIds(state.doc), ids);
+});
+
+test("快捷键移动：中间块上移一格", () => {
+  const { state, ids } = stateFromTexts(["A", "B", "C"]);
+  const [idA, idB, idC] = ids as [string, string, string];
+
+  const result = moveBlockBy(state, idB!, -1);
+  assert.ok(result);
+  const newTree = docToTree(result.tr.doc);
+  assert.deepEqual(newTree.root, [idB, idA, idC], "B 与 A 交换");
+  assert.deepEqual(new Set(newTree.root), new Set(ids), "blockId 集合不变");
+});
+
+test("快捷键移动：中间块下移一格", () => {
+  const { state, ids } = stateFromTexts(["A", "B", "C"]);
+  const [idA, idB, idC] = ids as [string, string, string];
+
+  const result = moveBlockBy(state, idB!, 1);
+  assert.ok(result);
+  const newTree = docToTree(result.tr.doc);
+  assert.deepEqual(newTree.root, [idA, idC, idB], "B 与 C 交换");
+});
+
+test("快捷键移动：首块上移 / 尾块下移返回 null（不产生空事务）", () => {
+  const { state, ids } = stateFromTexts(["A", "B", "C"]);
+  assert.equal(moveBlockBy(state, ids[0] as string, -1), null);
+  assert.equal(moveBlockBy(state, ids[2] as string, 1), null);
+});
+
+test("快捷键移动：未知块 ID 返回 null", () => {
+  const { state } = stateFromTexts(["A"]);
+  assert.equal(moveBlockBy(state, "NONEXISTENT", 1), null);
 });

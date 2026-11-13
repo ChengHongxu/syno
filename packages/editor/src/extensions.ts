@@ -9,6 +9,7 @@ import { Extension, type Extensions } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { ImeGuard } from "./ime-guard.js";
+import { BlockIdAssigner } from "./block-id-plugin.js";
 
 /** 块节点的三个溯源属性。它们不是排版信息，是审计信息。 */
 export const BLOCK_ID = "blockId";
@@ -79,7 +80,7 @@ export const BlockIdentity = Extension.create({
  * 表格、callout、图片在 M1 后半段按需追加到这个数组里，别在别处另拼。
  */
 export function synoExtensions(): Extensions {
-  return [StarterKit, TaskList, TaskItem.configure({ nested: true }), BlockIdentity, ImeGuard];
+  return [StarterKit, TaskList, TaskItem.configure({ nested: true }), BlockIdentity, BlockIdAssigner, ImeGuard];
 }
 
 /** 需要携带块身份的节点类型名，编解码与拖拽都依赖这一份名单。 */

@@ -1,0 +1,65 @@
+/* 块拖拽把手 —— 锚在正文块左侧的边注区（EditorPane 预留的 64px） */
+
+.handle {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: grab;
+  touch-action: none;
+  /* 悬停淡入，不做位移，避免跟着鼠标抖 */
+  animation: handleIn 120ms ease-out;
+}
+
+.handle:hover {
+  background: var(--surface-sunk);
+  color: var(--ink-2);
+}
+
+.handle:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+}
+
+.handle[data-dragging="true"] {
+  cursor: grabbing;
+  background: var(--surface-sunk);
+  color: var(--ink);
+}
+
+@keyframes handleIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* 插入位置指示线：一条 2px 的墨线，落在两块之间 */
+.dropLine {
+  position: absolute;
+  z-index: 19;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--agent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.dropLine::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--agent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .handle { animation: none; }
+}

@@ -7,6 +7,11 @@
 }
 
 /* 编辑器正文排版 */
+/* 正文区：把手与插入线相对它绝对定位 */
+.body {
+  position: relative;
+}
+
 .wrap .tiptap {
   font-family: var(--font-prose);
   font-size: 17px;

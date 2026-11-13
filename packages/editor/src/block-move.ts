@@ -114,3 +114,49 @@ export function moveBlock(state: EditorState, sourceId: string, target: MoveTarg
     return { tr, newPos: adjustedInsert };
   }
 }
+
+/**
+ * 文档根层的块 ID 序列，按文档顺序。
+ * 拖拽与快捷键都按这一份顺序判断「上/下是哪个块」。
+ */
+export function rootBlockIds(doc: PMNode): string[] {
+  const ids: string[] = [];
+  doc.forEach((node) => {
+    const id = node.attrs[BLOCK_ID] as string | null;
+    if (id) ids.push(id);
+  });
+  return ids;
+}
+
+/** 光标所在的最外层块 ID（嵌套块回溯到根层）。pos 是 PM 文档位置。 */
+export function topLevelBlockIdAt(doc: PMNode, pos: number): string | null {
+  const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)));
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    const node = $pos.node(depth);
+    const id = node.attrs[BLOCK_ID] as string | null;
+    if (id) return id;
+    if (depth === 1) break;
+  }
+  return null;
+}
+
+/**
+ * 把块按 delta（-1 上移 / +1 下移）移动一格。
+ * 已经在首/尾时返回 null，调用方据此不产生事务（避免空撤销步）。
+ */
+export function moveBlockBy(state: EditorState, blockId: string, delta: -1 | 1): MoveResult | null {
+  const ids = rootBlockIds(state.doc);
+  const index = ids.indexOf(blockId);
+  if (index < 0) return null;
+
+  const target = index + delta;
+  if (target < 0 || target >= ids.length) return null;
+
+  if (delta === -1) {
+    // 上移：插到前一个块之前 → afterId = 前前个块（首位时是 null）
+    const beforePrev = target - 1;
+    return moveBlock(state, blockId, { afterId: beforePrev < 0 ? null : ids[beforePrev]! });
+  }
+  // 下移：插到后一个块之后
+  return moveBlock(state, blockId, { afterId: ids[target]! });
+}

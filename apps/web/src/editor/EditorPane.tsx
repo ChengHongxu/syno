@@ -6,6 +6,8 @@ import * as Y from "yjs";
 import { synoExtensions } from "@syno/editor";
 import { SlashMenu } from "./slash/SlashMenu.ts";
 import TitleEditor from "./TitleEditor.tsx";
+import BlockHandle from "./blocks/BlockHandle.tsx";
+import { BlockShortcut } from "./blocks/BlockShortcut.ts";
 import { callOp } from "../lib/api.ts";
 import styles from "./EditorPane.module.css";
 
@@ -43,6 +45,7 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
 
   const [ydoc] = useState(() => new Y.Doc());
   const providerRef = useRef<HocuspocusProvider | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const wsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/collab`;
@@ -67,6 +70,7 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
       ...synoExtensions(),
       Collaboration.configure({ document: ydoc }),
       SlashMenu,
+      BlockShortcut,
     ],
     editorProps: {
       attributes: { class: "tiptap", spellcheck: "false" },
@@ -85,7 +89,10 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
           onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
         />
       )}
-      <EditorContent editor={editor} />
+      <div ref={bodyRef} className={styles.body}>
+        <EditorContent editor={editor} />
+        <BlockHandle editor={editor} containerRef={bodyRef} />
+      </div>
 
       <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
         <span className={styles.dot} data-status={status} aria-hidden />
