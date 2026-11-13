@@ -26,6 +26,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [nodes, setNodes] = useState<NavNode[]>([]);
   const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [liveTitle, setLiveTitle] = useState<string | null>(null);
 
   // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
@@ -60,6 +61,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const selectNode = useCallback((node: NavNode) => {
     setActiveNode(node);
+    setLiveTitle(null); // 切换文档时清空，等 EditorPane 拉到新标题
   }, []);
 
   async function createDoc() {
@@ -156,7 +158,7 @@ export default function Shell({ token, onLogout }: Props) {
           {/* Topbar */}
           <header className={styles.topbar}>
             <span className={styles.breadcrumb}>
-              {activeNode?.title ?? "选择一个文档"}
+              {liveTitle ?? activeNode?.title ?? "选择一个文档"}
             </span>
             <span className={styles.spacer} />
             <kbd className={styles.kbd}>⌘K</kbd>
@@ -173,7 +175,7 @@ export default function Shell({ token, onLogout }: Props) {
           {/* Canvas 内容 */}
           <div className={styles.canvasScroll}>
             {activeNode ? (
-              <EditorPane key={activeNode.id} nodeId={activeNode.id} token={token} />
+              <EditorPane key={activeNode.id} nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} />
             ) : (
               <div className={styles.emptyState}>
                 <p className={styles.emptyTitle}>选择左侧文档开始编辑</p>

@@ -355,3 +355,36 @@ export const nodeMove = defineOp({
     return { node: toNodeView(updated.rows[0]!) };
   },
 });
+
+export const nodeUpdateTitle = defineOp({
+  name: "node.updateTitle",
+  title: "更新节点标题",
+  description:
+    "修改节点的显示标题。这是轻量操作，不影响正文内容。可逆，会记录审计。",
+  input: z.object({
+    nodeId: z.string(),
+    title: z.string().max(500),
+  }),
+  output: z.object({ node: z.custom<NodeView>() }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    const updated = await c.query<NodeRow>(
+      `update nodes set title = $2, updated_by = $3, updated_at = now()
+        where id = $1 returning *`,
+      [input.nodeId, input.title, ctx.principal.id],
+    );
+    await recordChange(c, ctx, {
+      op: "node.updateTitle",
+      riskClass: 1,
+      nodeId: input.nodeId,
+      payload: { nodeId: input.nodeId, before: row.title, after: input.title },
+      inverse: { kind: "node.updateTitle", nodeId: input.nodeId, title: row.title },
+    });
+    return { node: toNodeView(updated.rows[0]!) };
+  },
+});

@@ -1,0 +1,29 @@
+.titleWrap {
+  margin-bottom: 8px;
+}
+
+.titleInput {
+  display: block;
+  width: 100%;
+  font-family: var(--font-prose);
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+  resize: none;
+  overflow: hidden;
+  /* 单行高度自适应 */
+  field-sizing: content;
+}
+
+.titleInput::placeholder {
+  color: var(--ink-3);
+}
+
+.titleInput:focus {
+  outline: none;
+}
