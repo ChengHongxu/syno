@@ -27,7 +27,7 @@ export default function Shell({ token, onLogout }: Props) {
         "content-type": "application/json",
         authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ parentId: null }),
+      body: JSON.stringify({}),
     })
       .then((r) => r.json())
       .then((data: unknown) => {
@@ -133,7 +133,7 @@ export default function Shell({ token, onLogout }: Props) {
           {/* Canvas 内容 */}
           <div className={styles.canvasScroll}>
             {activeNode ? (
-              <EditorPane nodeId={activeNode.id} token={token} />
+              <EditorPane key={activeNode.id} nodeId={activeNode.id} token={token} />
             ) : (
               <div className={styles.emptyState}>
                 <p className={styles.emptyTitle}>选择左侧文档开始编辑</p>
