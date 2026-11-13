@@ -7,10 +7,11 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { BlockTree } from "@syno/blocks";
 import { findBlock } from "./ops/search.js";
 
-const tree = {
-  version: 1 as const,
+const tree: BlockTree = {
+  version: 1,
   root: ["h1", "p1", "p2"],
   blocks: {
     h1: { id: "h1", type: "heading", content: [{ type: "text", text: "项目周报" }], props: { level: 1 }, author: "h", children: [] },
@@ -37,8 +38,8 @@ test("多个块都命中时取文档顺序里的第一个", () => {
 });
 
 test("长块只截取命中附近，前后加省略号", () => {
-  const long = {
-    version: 1 as const,
+  const long: BlockTree = {
+    version: 1,
     root: ["p"],
     blocks: {
       p: {
@@ -64,8 +65,8 @@ test("没有块树 / 找不到时返回 null（交给标题兜底）", () => {
 });
 
 test("大小写不敏感", () => {
-  const t = {
-    version: 1 as const,
+  const t: BlockTree = {
+    version: 1,
     root: ["p"],
     blocks: {
       p: { id: "p", type: "paragraph", content: [{ type: "text", text: "Deploy Pipeline 坏了" }], props: {}, author: "h", children: [] },
@@ -75,8 +76,8 @@ test("大小写不敏感", () => {
 });
 
 test("空文字块被跳过，不产生空片段", () => {
-  const t = {
-    version: 1 as const,
+  const t: BlockTree = {
+    version: 1,
     root: ["e", "p"],
     blocks: {
       e: { id: "e", type: "paragraph", content: [], props: {}, author: "h", children: [] },
