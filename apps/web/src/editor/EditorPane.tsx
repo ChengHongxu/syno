@@ -8,6 +8,7 @@ import { SlashMenu } from "./slash/SlashMenu.ts";
 import TitleEditor from "./TitleEditor.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
+import { BlockSelection } from "./blocks/BlockSelection.ts";
 import { callOp, getPrincipalId } from "../lib/api.ts";
 import { openLocalMirror, type LocalMirror } from "./offline.ts";
 import styles from "./EditorPane.module.css";
@@ -106,6 +107,8 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
       ...synoExtensions(),
       Collaboration.configure({ document: ydoc }),
       SlashMenu,
+      // 顺序有意义：BlockSelection 在前，有块选区时优先接管方向键与 ⌥↑/↓
+      BlockSelection,
       BlockShortcut,
     ],
     editorProps: {

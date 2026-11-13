@@ -63,3 +63,102 @@
 @media (prefers-reduced-motion: reduce) {
   .handle { animation: none; }
 }
+
+/* ── 多块选区 ── */
+
+/* 选中的块：一层极淡的底 + 左侧墨线。
+   不用蓝色的浏览器选区色 —— 这里选的是「块」而不是字符，
+   和文本选区（::selection）必须一眼能分开。 */
+:global(.tiptap) :global(.is-block-selected) {
+  position: relative;
+  background: var(--surface-sunk);
+  border-radius: var(--radius);
+  transition: background 90ms ease-out;
+}
+
+:global(.tiptap) :global(.is-block-selected)::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--agent);
+}
+
+:global(.tiptap) :global(.is-block-selected)::selection,
+:global(.tiptap) :global(.is-block-selected) *::selection {
+  background: transparent;
+}
+
+/* 选区操作条：浮在第一块上方 */
+.bar {
+  position: absolute;
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  transform: translateY(-100%);
+  animation: handleIn 120ms ease-out;
+}
+
+/* 第一块贴着容器上沿时翻到它下方，否则操作条会被滚动区裁掉 */
+.bar[data-flip="true"] {
+  transform: none;
+}
+
+.barBtn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.barBtn:hover:not(:disabled) {
+  background: var(--surface-sunk);
+  color: var(--ink);
+}
+
+.barBtn:disabled {
+  color: var(--ink-3);
+  opacity: 0.5;
+  cursor: default;
+}
+
+.barBtn[data-danger="true"]:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.barCount {
+  padding: 0 6px 0 8px;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.barSep {
+  width: 1px;
+  height: 14px;
+  background: var(--hairline);
+  margin: 0 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(.tiptap) :global(.is-block-selected) { transition: none; }
+  .bar { animation: none; }
+}
