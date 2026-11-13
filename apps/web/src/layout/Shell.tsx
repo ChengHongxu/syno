@@ -3,6 +3,7 @@ import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown } from "../lib/doc-io.ts";
+import SearchPalette from "../editor/search/SearchPalette.tsx";
 
 interface NavNode {
   id: string;
@@ -31,6 +32,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
@@ -51,12 +53,16 @@ export default function Shell({ token, onLogout }: Props) {
 
   useEffect(() => { refreshNodes(); }, [refreshNodes]);
 
-  // ⌘\ 折叠侧栏
+  // ⌘\ 折叠侧栏 / ⌘K 检索
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
         setRailCollapsed((v) => !v);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", handler);
@@ -67,6 +73,25 @@ export default function Shell({ token, onLogout }: Props) {
     setActiveNode(node);
     setLiveTitle(null); // 切换文档时清空，等 EditorPane 拉到新标题
   }, []);
+
+  /** 检索结果跳转：命中项可能不在当前列表里，先确保它在导航中 */
+  const openById = useCallback(
+    (nodeId: string) => {
+      const known = nodes.find((n) => n.id === nodeId);
+      if (known) {
+        selectNode(known);
+        return;
+      }
+      callOp<{ node: NavNode }>("node.get", { nodeId, includeDoc: false }, token)
+        .then((data) => {
+          // 补进列表，否则面包屑有标题、左栏却找不到它
+          setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
+          selectNode(data.node);
+        })
+        .catch(() => {});
+    },
+    [nodes, selectNode, token],
+  );
 
   async function createDoc() {
     if (!defaultSpaceId || creating) return;
@@ -223,7 +248,14 @@ export default function Shell({ token, onLogout }: Props) {
               <ExportIcon />
             </button>
 
-            <kbd className={styles.kbd}>⌘K</kbd>
+            <button
+              className={styles.kbd}
+              onClick={() => setSearchOpen(true)}
+              title="检索 (⌘K)"
+              aria-label="检索文档"
+            >
+              ⌘K
+            </button>
             <button
               className={styles.iconBtn}
               onClick={() => setPanelOpen((v) => !v)}
