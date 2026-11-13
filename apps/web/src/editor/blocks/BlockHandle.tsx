@@ -114,6 +114,9 @@ export default function BlockHandle({ editor, containerRef }: Props) {
   }, [editor, containerRef, measure]);
 
   const barRef = useRef<HTMLDivElement>(null);
+  // 把手本身渲染在编辑区 DOM 之外，捕获阶段的外点监听会把它当成「编辑区外」。
+  // 不排除它的话，每一次 Shift+点把手都会先被清空选区，扩展永远不生效。
+  const handleRef = useRef<HTMLButtonElement>(null);
 
   // 点到编辑区外（侧栏、标题栏、面板）就退出多选。
   // 编辑区内的点击由插件自己的「selectionSet 即离开」规则处理。
@@ -124,6 +127,7 @@ export default function BlockHandle({ editor, containerRef }: Props) {
       const t = e.target as Node;
       if ((editor.view.dom as HTMLElement).contains(t)) return;
       if (barRef.current?.contains(t)) return;
+      if (handleRef.current?.contains(t)) return;
       editor.view.dispatch(setBlockSelection(editor.state, null));
     };
     document.addEventListener("pointerdown", onDown, true);
@@ -185,6 +189,8 @@ export default function BlockHandle({ editor, containerRef }: Props) {
 
   function onPointerDown(e: React.PointerEvent) {
     if (!hover || !editor) return;
+    // 只认主键：右键/中键也会触发 pointerdown，跟进来会把块甩到文档开头
+    if (e.button !== 0) return;
     e.preventDefault();
 
     // Shift+点把手：扩展块选区，不启动拖拽。
@@ -218,7 +224,11 @@ export default function BlockHandle({ editor, containerRef }: Props) {
     const dom = editor.view.dom as HTMLElement;
     if (!container) return;
 
+    // 只有真的拖过才提交。初始 drop 状态的 afterId 是 null（= 文档开头），
+    // 不做这个判断的话，单纯点一下把手就会把块移到最前面。
+    let moved = false;
     const onMove = (ev: PointerEvent) => {
+      moved = true;
       const target = dropTarget(dom, container, ev.clientY);
       const prev = dropRef.current;
       if (prev) setDropState({ ...prev, ...target });
@@ -227,13 +237,14 @@ export default function BlockHandle({ editor, containerRef }: Props) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
 
+      const wasMoved = moved;
       const moving = draggingIds.current;
       const target = dropRef.current;
       draggingIds.current = [];
       setDropState(null);
       setHover(null);
 
-      if (moving.length === 0 || !target) return;
+      if (!wasMoved || moving.length === 0 || !target) return;
       // 落回原位不产生事务（moveBlocks 自己也会判定，这里先挡掉空拖）
       if (target.afterId === moving[moving.length - 1]) return;
       const single = moving.length === 1;
@@ -333,6 +344,7 @@ export default function BlockHandle({ editor, containerRef }: Props) {
       )}
       {hover && (
         <button
+          ref={handleRef}
           className={styles.handle}
           style={{
             top: hover.top + Math.max(0, (hover.height - HANDLE_W) / 2),

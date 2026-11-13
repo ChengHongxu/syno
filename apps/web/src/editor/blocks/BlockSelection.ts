@@ -1,11 +1,13 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Selection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { ySyncPluginKey } from "y-prosemirror";
 import {
   BLOCK_ID,
   deleteBlocks,
   moveBlocksBy,
   rangeIds,
+  rootBlockIds,
   topLevelBlockIdAt,
   type BlockRange,
 } from "@syno/editor";
@@ -104,16 +106,22 @@ export const BlockSelection = Extension.create({
   },
 });
 
-/** 把选区的头往里/往外挪一块；已在边界时保持不动并吞掉按键 */
-function extendHead(
+/**
+ * 把选区的头挪到相邻的块。
+ *
+ * 必须在**整个根层序列**上走，而不是在当前选区里走 —— 选区只包含已选中的块，
+ * 在它上面取相邻永远是 undefined，选段就永远长不大。
+ * 头越过锚点时锚点不动、区间自动反向，所以往外扩和往回缩是同一段代码。
+ */
+export function extendHead(
   editor: { state: EditorState; view: { dispatch: (tr: Transaction) => void } },
   range: BlockRange,
   delta: -1 | 1,
 ): boolean {
-  const ids = rangeIds(editor.state.doc, range);
-  if (ids.length === 0) return false;
-  const headIdx = ids.indexOf(range.head);
-  const next = ids[headIdx + delta];
+  const roots = rootBlockIds(editor.state.doc);
+  const headIdx = roots.indexOf(range.head);
+  if (headIdx < 0) return false;
+  const next = roots[headIdx + delta];
   if (!next) return true; // 到头了：仍然吞掉，别让文本光标跑出去
   editor.view.dispatch(setBlockSelection(editor.state, { anchor: range.anchor, head: next }));
   return true;
@@ -128,7 +136,12 @@ export function moveRun(
   const ids = rangeIds(editor.state.doc, range);
   const result = moveBlocksBy(editor.state, ids, delta);
   if (!result || !result.tr.docChanged) return false;
-  editor.view.dispatch(result.tr);
+  // 光标跟着整段走：moveBlocksBy 只搬节点不动选区，留着旧位置的文本光标
+  // 会让下一次打字落进上面那个块里 —— 屏幕上看着还在选中，字却写到了别处。
+  const tr = result.tr.setSelection(
+    TextSelection.near(result.tr.doc.resolve(result.newPos + 1)),
+  );
+  editor.view.dispatch(tr);
   editor.view.focus();
   return true;
 }
@@ -188,7 +201,11 @@ export function blockSelectionPlugin(): Plugin<BlockSelectionValue> {
         if (meta) return meta;
         // 文本层的选区一动（点正文、打字、方向键）就退出块选区模式。
         // 这是有意的单向规则：块选区只在把手那里进入，别处任何操作都算离开。
-        if (tr.selectionSet) return { range: null };
+        //
+        // 但要排除远端事务：y-tiptap 每次应用远端更新都会 restoreRelativeSelection
+        // 并调用 setSelection，若不加这个判断，协作者在文档任何地方打一个字，
+        // 本地的块选区就没了。
+        if (tr.selectionSet && !isRemote(tr)) return { range: null };
         // 文档变了：锚点或头已被删掉时自动退出，别留一个指向不存在块的选区
         if (tr.docChanged && value.range && rangeIds(tr.doc, value.range).length === 0) {
           return { range: null };
@@ -203,6 +220,12 @@ export function blockSelectionPlugin(): Plugin<BlockSelectionValue> {
       },
     },
   });
+}
+
+/** 这次事务是否来自远端协作者（y-prosemirror 会打上 isChangeOrigin 标记） */
+function isRemote(tr: Transaction): boolean {
+  const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
+  return meta?.isChangeOrigin === true;
 }
 
 /** 给选中的根层块挂 class，CSS 负责画选中底色 */
