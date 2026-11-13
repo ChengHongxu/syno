@@ -15,8 +15,15 @@ export default function LoginPage({ onLogin }: Props) {
     setError(null);
     setLoading(true);
     try {
-      const res = await fetch("/health", {
-        headers: { Authorization: `Bearer ${token.trim()}` },
+      // 必须打一个真正校验凭据的端点。/health 不认证，随便填一个 token
+      // 都会返回 200，登录页就会放人进去、紧接着每个请求都 401。
+      const res = await fetch("/api/ops/principal.whoami", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token.trim()}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
       });
       if (!res.ok) {
         setError("无效的 Personal Access Token，请检查后重试。");

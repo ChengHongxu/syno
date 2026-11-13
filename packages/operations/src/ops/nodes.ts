@@ -189,10 +189,15 @@ export const nodeList = defineOp({
   }),
   output: z.object({ nodes: z.array(z.custom<NodeView>()) }),
   relation: "viewer",
-  target: (input) =>
+  // 三个参数都可省：省略时按工作空间列出全部节点（侧栏的默认调用）。
+  // 若这里退回 space:"" ，权限判定会查不到空间直接报「空间不存在」，
+  // 整个文档列表就永远加载不出来。
+  target: (input, ctx) =>
     input.parentId
       ? { type: "node", id: input.parentId }
-      : { type: "space", id: input.spaceId ?? "" },
+      : input.spaceId
+        ? { type: "space", id: input.spaceId }
+        : { type: "workspace", id: ctx.principal.workspace_id },
   baseRisk: 0,
   reversible: false,
   mcp: true,
