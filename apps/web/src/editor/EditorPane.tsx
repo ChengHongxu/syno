@@ -8,7 +8,8 @@ import { SlashMenu } from "./slash/SlashMenu.ts";
 import TitleEditor from "./TitleEditor.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
-import { callOp } from "../lib/api.ts";
+import { callOp, getPrincipalId } from "../lib/api.ts";
+import { openLocalMirror, type LocalMirror } from "./offline.ts";
 import styles from "./EditorPane.module.css";
 
 type ConnStatus = "connecting" | "connected" | "error";
@@ -24,11 +25,19 @@ interface Props {
   onTitleChange?: (title: string) => void;
 }
 
+/** 连接状态文案。本地副本就绪后断线，编辑仍然有效，不能只说「断开」。 */
+function statusLabel(status: ConnStatus, localReady: boolean): string {
+  if (status === "connected") return "已同步";
+  if (status === "connecting") return "连接中…";
+  return localReady ? "离线编辑中" : "连接断开";
+}
+
 /**
  * 编辑窗格：标题 + Tiptap + Yjs + Hocuspocus。
  */
 export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
   const [status, setStatus] = useState<ConnStatus>("connecting");
+  const [localReady, setLocalReady] = useState(false);
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(null);
   const [titleLive, setTitleLive] = useState("");
 
@@ -47,7 +56,34 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
   const providerRef = useRef<HocuspocusProvider | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
+  // 本地镜像：先打开 IndexedDB 副本，再建协作连接。
+  // 顺序不能反 —— 远端状态若先到，本地残留的旧增量会在之后合并进来，
+  // 表现为「刚打开文档时内容闪回旧版本」。
   useEffect(() => {
+    let cancelled = false;
+    let mirror: LocalMirror | null = null;
+    setLocalReady(false);
+
+    getPrincipalId(token)
+      .then(async (principalId) => {
+        if (cancelled) return;
+        mirror = openLocalMirror(principalId, nodeId, ydoc);
+        await mirror.whenSynced;
+        if (!cancelled) setLocalReady(true);
+      })
+      .catch(() => {
+        // 取不到主体时不阻塞编辑：本地镜像只是增强，不是前提
+        if (!cancelled) setLocalReady(true);
+      });
+
+    return () => {
+      cancelled = true;
+      mirror?.destroy();
+    };
+  }, [nodeId, token, ydoc]);
+
+  useEffect(() => {
+    if (!localReady) return;
     const wsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/collab`;
     const provider = new HocuspocusProvider({
       url: wsUrl,
@@ -63,7 +99,7 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
     });
     providerRef.current = provider;
     return () => { provider.destroy(); };
-  }, [nodeId, token, ydoc]);
+  }, [nodeId, token, ydoc, localReady]);
 
   const editor = useEditor({
     extensions: [
@@ -96,9 +132,7 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
 
       <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
         <span className={styles.dot} data-status={status} aria-hidden />
-        <span>
-          {status === "connected" ? "已同步" : status === "connecting" ? "连接中…" : "连接断开"}
-        </span>
+        <span>{statusLabel(status, localReady)}</span>
       </div>
     </div>
   );
