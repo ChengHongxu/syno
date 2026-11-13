@@ -14,6 +14,7 @@ import Image from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
 import { Callout } from "./blocks/callout.js";
 import { Toggle } from "./blocks/toggle.js";
+import { Clipboard } from "./clipboard.js";
 
 /** 块节点的三个溯源属性。它们不是排版信息，是审计信息。 */
 export const BLOCK_ID = "blockId";
@@ -104,6 +105,7 @@ export function synoExtensions(): Extensions {
     BlockIdentity,
     BlockIdAssigner,
     ImeGuard,
+    Clipboard,
   ];
 }
 
