@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Syno — M1 UI 骨架</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<style>
+/* ─── 1. 设计 Token ──────────────────────────────────────────── */
+:root {
+  /* 纸 */
+  --paper:        #FBFAF7;
+  --surface:      #FFFFFF;
+  --surface-sunk: #F3F1EC;
+  --hairline:     #E4E1DA;
+
+  /* 墨 */
+  --ink:          #191A17;
+  --ink-2:        #4A4D47;
+  --ink-3:        #7C8079;
+
+  /* Agent */
+  --agent:        #0F7A6C;
+  --agent-wash:   #E8F2EF;
+  --agent-ink:    #0B5A50;
+
+  /* 语义 */
+  --danger:       #B3261E;
+  --warn:         #9A5B00;
+  --ok:           #2E6B3A;
+
+  /* 形状 */
+  --radius:       6px;
+  --radius-lg:    10px;
+  --shadow-pop:   0 1px 2px rgba(25,26,23,.06), 0 8px 24px -8px rgba(25,26,23,.18);
+
+  /* 字体 */
+  --font-ui:      "Inter", "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+  --font-prose:   "Source Serif 4", "Noto Serif SC", "Songti SC", serif;
+  --font-mono:    "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* ─── 2. 重置 ──────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--paper); color: var(--ink); font-family: var(--font-ui); font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+button { all: unset; cursor: pointer; }
+svg { display: block; }
+
+/* ─── 3. Shell — 三栏骨架 ──────────────────────────────────── */
+.shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Rail */
+.rail {
+  width: 264px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-sunk);
+  border-right: 1px solid var(--hairline);
+  overflow: hidden;
+  transition: width 180ms ease;
+}
+.rail.collapsed { width: 48px; }
+
+.rail-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+.workspace-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.icon-btn {
+  width: 24px; height: 24px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 4px;
+  color: var(--ink-3);
+  transition: background 120ms, color 120ms;
+}
+.icon-btn:hover { background: var(--hairline); color: var(--ink); }
+
+.search-box {
+  margin: 10px 10px 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+.search-box:hover { border-color: var(--ink-2); }
+.search-box kbd {
+  margin-left: auto;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  padding: 1px 5px;
+  color: var(--ink-3);
+}
+
+.nav-section {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.nav-label {
+  padding: 4px 16px 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 16px 5px 14px;
+  border-radius: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 100ms, color 100ms;
+  white-space: nowrap;
+  user-select: none;
+  border-left: 2px solid transparent;
+}
+.nav-item:hover { background: var(--hairline); color: var(--ink); }
+.nav-item.active { background: var(--surface); color: var(--ink); border-left-color: var(--agent); }
+.nav-item .badge {
+  margin-left: auto;
+  min-width: 18px; height: 16px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 600;
+  background: var(--agent); color: white;
+  border-radius: 8px;
+  padding: 0 4px;
+}
+.nav-item .indent { margin-left: 16px; }
+
+.nav-tree { padding: 4px 0; flex: 1; overflow-y: auto; }
+
+.rail-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--hairline);
+}
+.agent-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--agent-wash);
+  cursor: pointer;
+  transition: background 120ms;
+}
+.agent-status:hover { background: #d8ece7; }
+.agent-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--agent);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(15,122,108,.2);
+}
+.agent-label { font-size: 12px; color: var(--agent-ink); font-weight: 500; }
+.agent-count { margin-left: auto; font-size: 11px; color: var(--agent); }
+
+/* Canvas */
+.canvas {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.doc-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 24px 10px 48px;
+  border-bottom: 1px solid var(--hairline);
+  background: rgba(251,250,247,.85);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  position: sticky; top: 0; z-index: 10;
+}
+.breadcrumb { display: flex; align-items: center; gap: 4px; color: var(--ink-3); font-size: 12px; }
+.breadcrumb a { color: var(--ink-2); text-decoration: none; }
+.breadcrumb a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.breadcrumb-sep { color: var(--hairline); }
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.action-btn {
+  display: flex; align-items: center; gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius);
+  font-size: 12px; font-weight: 500;
+  color: var(--ink-2);
+  transition: background 120ms, color 120ms;
+}
+.action-btn:hover { background: var(--hairline); color: var(--ink); }
+.action-btn.primary {
+  background: var(--ink); color: white;
+}
+.action-btn.primary:hover { background: var(--ink-2); }
+
+.doc-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 24px 80px;
+}
+
+/* 编辑器内容区 */
+.editor-wrap {
+  max-width: 752px;
+  margin: 0 auto;
+  padding-left: 64px; /* 边注区 */
+  position: relative;
+}
+
+.doc-title {
+  font-family: var(--font-prose);
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  margin: 36px 0 24px;
+  letter-spacing: -0.02em;
+}
+
+/* 块 */
+.block-wrap {
+  position: relative;
+  margin: 0 0 2px;
+  --block-left: -64px;
+}
+.block-wrap:hover .block-handle { opacity: 1; }
+
+.block-handle {
+  position: absolute;
+  left: -24px; top: 50%; transform: translateY(-50%);
+  width: 16px; height: 24px;
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0;
+  cursor: grab;
+  color: var(--ink-3);
+  transition: opacity 120ms;
+  border-radius: 3px;
+}
+.block-handle:hover { background: var(--hairline); opacity: 1; color: var(--ink-2); }
+.block-handle:active { cursor: grabbing; }
+
+/* 作者痕迹层 */
+.block-human {
+  /* 本人：无标记 */
+}
+.block-other-human {
+  border-left: 2px solid var(--hairline);
+  padding-left: 10px;
+  margin-left: -12px;
+}
+.block-agent {
+  border-left: 2px solid var(--agent);
+  padding-left: 10px;
+  margin-left: -12px;
+  position: relative;
+}
+.block-agent-pending {
+  border-left: 2px dashed var(--agent);
+  padding-left: 10px;
+  margin-left: -12px;
+  background: rgba(232,242,239,.5);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.block-agent-suggestion {
+  border: 1.5px dashed var(--agent);
+  padding: 8px 12px 8px 12px;
+  border-radius: var(--radius);
+  background: rgba(232,242,239,.3);
+  position: relative;
+}
+
+.agent-byline {
+  position: absolute;
+  right: 0; top: 0;
+  display: flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--agent);
+  font-family: var(--font-mono);
+  opacity: .7;
+}
+
+.prose {
+  font-family: var(--font-prose);
+  font-size: 17px;
+  line-height: 1.9;
+  color: var(--ink);
+  word-break: break-all;
+  word-break: auto-phrase;
+}
+.prose.h1 { font-size: 26px; font-weight: 600; line-height: 1.3; margin: 28px 0 8px; letter-spacing: -0.015em; }
+.prose.h2 { font-size: 21px; font-weight: 600; line-height: 1.4; margin: 24px 0 6px; }
+.prose.h3 { font-size: 17px; font-weight: 600; line-height: 1.5; margin: 18px 0 4px; }
+
+.prose code {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  padding: 1px 5px;
+}
+
+.agent-suggestion-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(15,122,108,.15);
+}
+.suggest-label {
+  font-size: 11px;
+  color: var(--agent);
+  font-weight: 500;
+  flex: 1;
+}
+.suggest-btn {
+  display: flex; align-items: center; gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px; font-weight: 500;
+  transition: background 100ms;
+}
+.suggest-btn.accept { background: var(--agent-wash); color: var(--agent-ink); }
+.suggest-btn.accept:hover { background: #c8e3de; }
+.suggest-btn.reject { color: var(--ink-3); }
+.suggest-btn.reject:hover { background: var(--hairline); color: var(--ink); }
+.suggest-btn kbd { font-size: 9px; opacity: .6; font-family: var(--font-mono); }
+
+/* Panels */
+.panels {
+  width: 320px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--hairline);
+  overflow: hidden;
+  transition: width 180ms ease;
+}
+.panels.closed { width: 0; }
+
+.panel-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--hairline);
+  overflow-x: auto;
+}
+.panel-tab {
+  flex: 1;
+  padding: 10px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  text-align: center;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  transition: color 120ms, border-color 120ms;
+}
+.panel-tab:hover { color: var(--ink-2); }
+.panel-tab.active { color: var(--agent); border-bottom-color: var(--agent); }
+
+.panel-body { flex: 1; overflow-y: auto; padding: 16px; }
+
+.change-item {
+  display: flex;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.change-item:last-child { border-bottom: none; }
+.change-avatar {
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--surface-sunk);
+  flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; color: var(--ink-3);
+}
+.change-avatar.agent { background: var(--agent-wash); color: var(--agent); }
+.change-meta { flex: 1; min-width: 0; }
+.change-who { font-size: 12px; font-weight: 500; color: var(--ink); }
+.change-what { font-size: 11px; color: var(--ink-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.change-time { font-size: 10px; color: var(--ink-3); font-family: var(--font-mono); margin-top: 4px; }
+
+/* ─── 4. Command Palette ─────────────────────────────────────── */
+.palette-overlay {
+  position: fixed; inset: 0;
+  background: rgba(25,26,23,.4);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding-top: 10vh;
+  z-index: 100;
+  opacity: 0; pointer-events: none;
+  transition: opacity 150ms;
+}
+.palette-overlay.open { opacity: 1; pointer-events: auto; }
+
+.palette {
+  width: 600px;
+  max-height: 460px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform: translateY(-8px);
+  transition: transform 150ms;
+}
+.palette-overlay.open .palette { transform: none; }
+
+.palette-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+.palette-input {
+  flex: 1;
+  font-family: var(--font-ui);
+  font-size: 15px;
+  color: var(--ink);
+  background: none;
+  border: none;
+  outline: none;
+}
+.palette-input::placeholder { color: var(--ink-3); }
+.palette-esc {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  padding: 2px 6px;
+  color: var(--ink-3);
+}
+
+.palette-section-label {
+  padding: 8px 16px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+
+.palette-results { overflow-y: auto; padding-bottom: 8px; }
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  cursor: pointer;
+  transition: background 80ms;
+}
+.palette-item:hover, .palette-item.selected { background: var(--surface-sunk); }
+.palette-item-icon {
+  width: 28px; height: 28px; border-radius: 6px;
+  background: var(--surface-sunk);
+  display: flex; align-items: center; justify-content: center;
+  color: var(--ink-2); flex-shrink: 0;
+}
+.palette-item-icon.agent { background: var(--agent-wash); color: var(--agent); }
+.palette-item-text { flex: 1; min-width: 0; }
+.palette-item-title { font-size: 13px; color: var(--ink); }
+.palette-item-title mark { background: none; color: var(--agent); font-weight: 600; }
+.palette-item-desc { font-size: 11px; color: var(--ink-3); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.palette-item-kbd { font-size: 10px; font-family: var(--font-mono); color: var(--ink-3); }
+
+.palette-footer {
+  padding: 8px 16px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.palette-hint { display: flex; align-items: center; gap: 4px; }
+.palette-hint kbd {
+  font-family: var(--font-mono); font-size: 9px;
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: 3px; padding: 1px 4px;
+}
+
+/* ─── 5. 滚动条 ─────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: var(--hairline); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--ink-3); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ─── 6. 过渡动效 ─────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; }
+}
+
+/* ─── 7. 切换演示 ────────────────────────────────────────── */
+.demo-bar {
+  position: fixed;
+  bottom: 16px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px;
+  background: var(--ink); color: white;
+  padding: 8px 14px;
+  border-radius: 20px;
+  font-size: 11px;
+  box-shadow: var(--shadow-pop);
+  z-index: 50;
+}
+.demo-btn {
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-family: var(--font-ui);
+  color: rgba(255,255,255,.7);
+  transition: background 100ms, color 100ms;
+  cursor: pointer;
+}
+.demo-btn:hover, .demo-btn.on { background: rgba(255,255,255,.15); color: white; }
+
+/* 聚焦环 */
+:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 2px;
+}
+</style>
+</head>
+<body>
+
+<div class="shell" id="shell">
+
+  <!-- ── Rail ─────────────────────────────────────────────── -->
+  <nav class="rail" id="rail">
+    <div class="rail-header">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+        <rect x="3" y="3" width="6" height="6" rx="1.5" fill="var(--agent)"/>
+        <rect x="11" y="3" width="6" height="6" rx="1.5" fill="var(--ink-3)"/>
+        <rect x="3" y="11" width="6" height="6" rx="1.5" fill="var(--ink-3)"/>
+        <rect x="11" y="11" width="6" height="6" rx="1.5" fill="var(--ink-3)"/>
+      </svg>
+      <span class="workspace-name">同知工作空间</span>
+      <button class="icon-btn" title="新建页面">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <line x1="7" y1="2" x2="7" y2="12"/><line x1="2" y1="7" x2="12" y2="7"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="toggleRail" title="折叠侧栏 (⌘\)">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <line x1="2" y1="3.5" x2="12" y2="3.5"/><line x1="2" y1="7" x2="12" y2="7"/><line x1="2" y1="10.5" x2="12" y2="10.5"/>
+        </svg>
+      </button>
+    </div>
+
+    <button class="search-box" id="openPalette">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <circle cx="5" cy="5" r="3.5"/><line x1="8" y1="8" x2="10.5" y2="10.5"/>
+      </svg>
+      搜索或跳转…
+      <kbd>⌘K</kbd>
+    </button>
+
+    <div class="nav-tree">
+      <div class="nav-section">
+        <div class="nav-label">导航</div>
+        <div class="nav-item">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2 10.5L7 2.5L12 10.5H2Z"/>
+          </svg>
+          首页
+        </div>
+        <div class="nav-item">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="2" y="2" width="10" height="10" rx="2"/><line x1="5" y1="7" x2="9" y2="7"/><line x1="7" y1="5" x2="7" y2="9"/>
+          </svg>
+          收件箱
+          <span class="badge">3</span>
+        </div>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">空间</div>
+        <div class="nav-item">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2 11V5L7 2L12 5V11H2Z"/>
+          </svg>
+          日记
+        </div>
+        <div class="nav-item active">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="2" y="3" width="10" height="8" rx="1.5"/>
+            <line x1="5" y1="6" x2="9" y2="6"/><line x1="5" y1="8.5" x2="8" y2="8.5"/>
+          </svg>
+          知识库
+        </div>
+        <div class="nav-item indent">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="1.5" y="2" width="9" height="8" rx="1"/>
+          </svg>
+          Yjs 协作架构
+        </div>
+        <div class="nav-item indent" style="color: var(--ink);">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="1.5" y="2" width="9" height="8" rx="1"/>
+          </svg>
+          M1 风险燃尽
+        </div>
+        <div class="nav-item indent">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="1.5" y="2" width="9" height="8" rx="1"/>
+          </svg>
+          权限模型
+        </div>
+        <div class="nav-item">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <circle cx="7" cy="7" r="5"/><line x1="7" y1="4.5" x2="7" y2="7.5"/><circle cx="7" cy="9.5" r=".5" fill="currentColor"/>
+          </svg>
+          项目
+        </div>
+      </div>
+    </div>
+
+    <div class="rail-footer">
+      <div class="agent-status">
+        <div class="agent-dot"></div>
+        <span class="agent-label">知识助手</span>
+        <span class="agent-count">在线</span>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ── Canvas ────────────────────────────────────────────── -->
+  <main class="canvas">
+    <div class="doc-topbar">
+      <div class="breadcrumb">
+        <a href="#">知识库</a>
+        <span class="breadcrumb-sep">/</span>
+        <span>M1 风险燃尽</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="action-btn">
+          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <circle cx="6.5" cy="4" r="2"/><path d="M2 11c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4"/>
+          </svg>
+          分享
+        </button>
+        <button class="action-btn" id="togglePanel">
+          <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2 2h9v9H2z"/><line x1="8.5" y1="2" x2="8.5" y2="11"/>
+          </svg>
+          审计
+        </button>
+        <button class="action-btn primary">发布</button>
+      </div>
+    </div>
+
+    <div class="doc-scroll">
+      <div class="editor-wrap">
+        <h1 class="doc-title">M1 风险燃尽记录</h1>
+
+        <!-- 人类块：本人，无标记 -->
+        <div class="block-wrap block-human">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <p class="prose">本轮迭代覆盖三个在实现前需要明确答案的技术风险：中文输入法与 ProseMirror 的兼容性、块级拖拽事务的正确性、以及 Yjs 在同一块并发编辑时的收敛性。</p>
+        </div>
+
+        <!-- 人类块：他人 -->
+        <div class="block-wrap block-other-human">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <p class="prose h2">风险 1：IME 防护</p>
+        </div>
+
+        <div class="block-wrap block-human">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <p class="prose">中文输入时，拼音序列里的 <code>#</code> 字符会触发 Tiptap 的 heading inputRule，造成意外的结构改变。已实现 <code>ImeGuard</code> 插件：在 compositionstart 到 compositionend 期间，filterTransaction 拦截所有顶层节点类型为非文字类型的替换事务。</p>
+        </div>
+
+        <!-- Agent 块：已落库，已审阅 -->
+        <div class="block-wrap block-agent">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <span class="agent-byline">
+            <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="5.5" cy="4" r="2"/><path d="M1.5 9.5c0-1.9 1.8-3.5 4-3.5s4 1.6 4 3.5"/>
+            </svg>
+            知识助手
+          </span>
+          <p class="prose">补充说明：<code>filterTransaction</code> 只在 view 存在时才被调用。服务端的 Hocuspocus 路径不走 EditorView，因此 IME 防护是纯客户端的一层保险，不影响服务端的块投影逻辑。</p>
+        </div>
+
+        <div class="block-wrap block-human">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <p class="prose h2">风险 2：块拖拽事务</p>
+        </div>
+
+        <div class="block-wrap block-human">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <p class="prose"><code>moveBlock(state, sourceId, { afterId })</code> 按 blockId 定位块，向前移时先 insert 再 delete（偏移量 += nodeSize），向后移时先 delete 再 insert（偏移量 -= nodeSize）。测试确认三块文档的所有排列顺序下 blockId 集合不变。</p>
+        </div>
+
+        <!-- Agent 建议态（未接受） -->
+        <div class="block-wrap">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <div class="block-agent-suggestion">
+            <p class="prose" style="color: var(--ink-2);">已知架构边界：Yjs 的 CRDT 没有原生 move 语义。块移动在协作层等同于 delete + insert 两个独立操作。若对端在同一协作回合内修改了被移块的文字，那次修改可能丢失。这与 Notion、Linear 在拖拽×并发场景下的降级行为一致。</p>
+            <div class="agent-suggestion-actions">
+              <span class="suggest-label">
+                <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.5" style="display:inline; vertical-align:middle; margin-right:3px;">
+                  <circle cx="5.5" cy="4" r="2"/><path d="M1.5 9.5c0-1.9 1.8-3.5 4-3.5s4 1.6 4 3.5"/>
+                </svg>
+                知识助手 建议插入此块
+              </span>
+              <button class="suggest-btn accept">接受 <kbd>⌘⇧↵</kbd></button>
+              <button class="suggest-btn reject">拒绝 <kbd>⌘⇧⌫</kbd></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Agent 未审阅块 -->
+        <div class="block-wrap block-agent-pending">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <span class="agent-byline">
+            <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="5.5" cy="4" r="2"/><path d="M1.5 9.5c0-1.9 1.8-3.5 4-3.5s4 1.6 4 3.5"/>
+            </svg>
+            知识助手 · 待审阅
+          </span>
+          <p class="prose h2">风险 3：同块并发</p>
+        </div>
+
+        <div class="block-wrap block-agent-pending">
+          <div class="block-handle">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+              <circle cx="3" cy="3" r="1.5"/><circle cx="7" cy="3" r="1.5"/>
+              <circle cx="3" cy="7" r="1.5"/><circle cx="7" cy="7" r="1.5"/>
+              <circle cx="3" cy="11" r="1.5"/><circle cx="7" cy="11" r="1.5"/>
+            </svg>
+          </div>
+          <span class="agent-byline">
+            <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="5.5" cy="4" r="2"/><path d="M1.5 9.5c0-1.9 1.8-3.5 4-3.5s4 1.6 4 3.5"/>
+            </svg>
+            知识助手 · 待审阅
+          </span>
+          <p class="prose">测试场景：两端各持同一 Y.Doc 副本，分别对同一段落的开头和末尾插入新的 XmlText 子节点，双向同步后断言：块 ID 唯一（length === Set size），root 长度不变，两段文字都在。结果均通过，这证明 Yjs 的 CRDT 在字符级并发上是安全的。</p>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <!-- ── Panels ─────────────────────────────────────────────── -->
+  <aside class="panels" id="panels">
+    <div class="panel-tabs">
+      <div class="panel-tab active">审计</div>
+      <div class="panel-tab">反链</div>
+      <div class="panel-tab">评论</div>
+    </div>
+    <div class="panel-body">
+      <div class="change-item">
+        <div class="change-avatar agent">AI</div>
+        <div class="change-meta">
+          <div class="change-who">知识助手</div>
+          <div class="change-what">node.setBlocks · 协作编辑 · +2 ~1 −0</div>
+          <div class="change-time">刚刚</div>
+        </div>
+      </div>
+      <div class="change-item">
+        <div class="change-avatar">程</div>
+        <div class="change-meta">
+          <div class="change-who">chenghongxu</div>
+          <div class="change-what">node.setBlocks · 补充风险 2 说明</div>
+          <div class="change-time">3 分钟前</div>
+        </div>
+      </div>
+      <div class="change-item">
+        <div class="change-avatar agent">AI</div>
+        <div class="change-meta">
+          <div class="change-who">知识助手</div>
+          <div class="change-what">node.setBlocks · 写入架构边界说明</div>
+          <div class="change-time">8 分钟前</div>
+        </div>
+      </div>
+      <div class="change-item">
+        <div class="change-avatar">程</div>
+        <div class="change-meta">
+          <div class="change-who">chenghongxu</div>
+          <div class="change-what">node.create · 创建文档</div>
+          <div class="change-time">22 分钟前</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- ── Command Palette ─────────────────────────────────────── -->
+<div class="palette-overlay" id="palette">
+  <div class="palette" role="dialog" aria-label="命令面板">
+    <div class="palette-input-row">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="color:var(--ink-3); flex-shrink:0;">
+        <circle cx="7" cy="7" r="4.5"/><line x1="10.5" y1="10.5" x2="14" y2="14"/>
+      </svg>
+      <input class="palette-input" id="paletteInput" placeholder="搜索文档、块、命令…" autocomplete="off" spellcheck="false">
+      <span class="palette-esc">ESC</span>
+    </div>
+    <div class="palette-results">
+      <div class="palette-section-label">文档</div>
+      <div class="palette-item selected">
+        <div class="palette-item-icon">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="2" y="2" width="10" height="10" rx="1.5"/>
+            <line x1="4.5" y1="5.5" x2="9.5" y2="5.5"/><line x1="4.5" y1="8" x2="7.5" y2="8"/>
+          </svg>
+        </div>
+        <div class="palette-item-text">
+          <div class="palette-item-title"><mark>M1</mark> 风险燃尽记录</div>
+          <div class="palette-item-desc">知识库 · 刚刚更新</div>
+        </div>
+      </div>
+      <div class="palette-item">
+        <div class="palette-item-icon">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="2" y="2" width="10" height="10" rx="1.5"/>
+            <line x1="4.5" y1="5.5" x2="9.5" y2="5.5"/><line x1="4.5" y1="8" x2="7.5" y2="8"/>
+          </svg>
+        </div>
+        <div class="palette-item-text">
+          <div class="palette-item-title"><mark>M1</mark>-1: 编辑器内核</div>
+          <div class="palette-item-desc">知识库 · 2 天前</div>
+        </div>
+      </div>
+      <div class="palette-section-label">命令</div>
+      <div class="palette-item">
+        <div class="palette-item-icon agent">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <circle cx="7" cy="5" r="2.5"/><path d="M2 12c0-2.5 2.2-4.5 5-4.5s5 2 5 4.5"/>
+          </svg>
+        </div>
+        <div class="palette-item-text">
+          <div class="palette-item-title" style="color:var(--agent);">请 Agent 总结这篇文档</div>
+          <div class="palette-item-desc">知识助手 · Agent 动作</div>
+        </div>
+      </div>
+      <div class="palette-item">
+        <div class="palette-item-icon">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M7 2v10M2 7h10"/>
+          </svg>
+        </div>
+        <div class="palette-item-text">
+          <div class="palette-item-title">新建文档</div>
+          <div class="palette-item-desc">在当前空间创建</div>
+        </div>
+        <span class="palette-item-kbd">⌘N</span>
+      </div>
+    </div>
+    <div class="palette-footer">
+      <div class="palette-hint"><kbd>↑↓</kbd> 移动</div>
+      <div class="palette-hint"><kbd>↵</kbd> 打开</div>
+      <div class="palette-hint"><kbd>ESC</kbd> 关闭</div>
+    </div>
+  </div>
+</div>
+
+<!-- ── 演示控制条 ─────────────────────────────────────────── -->
+<div class="demo-bar">
+  <span style="opacity:.5">演示</span>
+  <button class="demo-btn on" id="demoDoc">编辑器</button>
+  <button class="demo-btn" id="demoPalette" onclick="document.getElementById('palette').classList.toggle('open')">⌘K 面板</button>
+  <button class="demo-btn" id="demoPanel">审计栏</button>
+  <button class="demo-btn" id="demoRail">折叠侧栏</button>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+
+  // Rail 折叠
+  $('toggleRail').addEventListener('click', () => $('rail').classList.toggle('collapsed'));
+  $('demoRail').addEventListener('click', () => {
+    $('rail').classList.toggle('collapsed');
+    $('demoRail').classList.toggle('on');
+  });
+
+  // Panel 切换
+  $('togglePanel').addEventListener('click', () => $('panels').classList.toggle('closed'));
+  $('demoPanel').addEventListener('click', () => {
+    $('panels').classList.toggle('closed');
+    $('demoPanel').classList.toggle('on');
+  });
+
+  // Palette 开关
+  const overlay = $('palette');
+  $('openPalette').addEventListener('click', () => { overlay.classList.add('open'); $('paletteInput').focus(); });
+  $('demoPalette').addEventListener('click', () => { overlay.classList.toggle('open'); if (overlay.classList.contains('open')) $('paletteInput').focus(); });
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.classList.remove('open'); });
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); overlay.classList.toggle('open'); if (overlay.classList.contains('open')) $('paletteInput').focus(); }
+    if (e.key === 'Escape') overlay.classList.remove('open');
+  });
+
+  // panel tabs
+  document.querySelectorAll('.panel-tab').forEach(tab => {
+    tab.addEventListener('click', () => { document.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active')); tab.classList.add('active'); });
+  });
+</script>
+</body>
+</html>

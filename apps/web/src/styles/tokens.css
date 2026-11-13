@@ -1,0 +1,60 @@
+/* 纸与墨 — 设计 Token（来自 docs/03-design.md）
+   亮色 / 深色两套，不互相取反，单独调的 */
+:root {
+  /* 纸 */
+  --paper:        #FBFAF7;
+  --surface:      #FFFFFF;
+  --surface-sunk: #F3F1EC;
+  --hairline:     #E4E1DA;
+
+  /* 墨 */
+  --ink:   #191A17;
+  --ink-2: #4A4D47;
+  --ink-3: #7C8079;
+
+  /* Agent */
+  --agent:      #0F7A6C;
+  --agent-wash: #E8F2EF;
+  --agent-ink:  #0B5A50;
+
+  /* 语义 */
+  --danger: #B3261E;
+  --warn:   #9A5B00;
+  --ok:     #2E6B3A;
+
+  /* 形态 */
+  --radius:     6px;
+  --radius-lg:  10px;
+  --shadow-pop: 0 1px 2px rgba(25,26,23,.06), 0 8px 24px -8px rgba(25,26,23,.18);
+
+  /* 字体栈 */
+  --font-ui:   "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-prose:"Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+
+  /* 尺寸 */
+  --rail-w:   264px;
+  --rail-sm:   48px;
+  --panel-w:  320px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper:        #16171A;
+    --surface:      #1D1F22;
+    --surface-sunk: #131416;
+    --hairline:     #2C2F33;
+
+    --ink:   #E8E6E1;
+    --ink-2: #A8A69F;
+    --ink-3: #6B6D68;   /* 在深色下提亮到满足 4.5:1 */
+
+    --agent:      #5FC7B6;
+    --agent-wash: #0D2622;
+    --agent-ink:  #7DD9CA;
+
+    --danger: #E57373;
+    --warn:   #F4A836;
+    --ok:     #66BB6A;
+  }
+}

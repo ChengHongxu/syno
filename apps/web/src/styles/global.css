@@ -1,0 +1,57 @@
+/* 全局重置与基础排版 */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-size: 13px;         /* UI 基准 */
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  line-height: 1.5;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* 滚动区域 */
+.scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
+/* 焦点环（全局可见，不 outline: none） */
+:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+/* 分隔线 */
+hr {
+  border: none;
+  border-top: 1px solid var(--hairline);
+}
+
+button {
+  font-family: var(--font-ui);
+  cursor: pointer;
+  border: none;
+  background: none;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* 交互过渡基准：transform + opacity，不动 layout */
+@media (prefers-reduced-motion: no-preference) {
+  .transition {
+    transition: opacity 150ms ease, transform 150ms ease;
+  }
+}

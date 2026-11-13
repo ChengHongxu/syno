@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "pnpm --filter @syno/server dev",
+    "dev:web": "pnpm --filter @syno/web dev",
     "migrate": "tsx scripts/migrate.ts",
     "bootstrap": "tsx scripts/bootstrap.ts",
     "typecheck": "tsc -b --pretty false",
