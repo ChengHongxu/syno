@@ -86,6 +86,84 @@ function headingText(block: { content?: { text?: string }[] } | undefined): stri
   return block.content.map((n) => n.text ?? "").join("").trim();
 }
 
+export interface VaultImportResult {
+  imported: { title: string; id: string; path: string }[];
+  skipped: { path: string; reason: string }[];
+}
+
+/**
+ * 导入整个 Obsidian vault（目录选择）。
+ *
+ * 三条边界：
+ * 1. 只认 .md。vault 里还有 .canvas、.pdf、附件 —— M1 不解析它们，
+ *    跳过并报告，而不是把二进制当 Markdown 塞进块树。
+ * 2. 跳过 Obsidian 的元数据目录（.obsidian / .trash）。它们是工具配置，
+ *    不是笔记；导进来会变成一堆没标题的文档。
+ * 3. 保留文件名当标题，不做目录结构还原。节点树的父子关系 M1 还没有
+ *    兑现成侧栏层级，硬建目录层级只会产生一堆看不见的中间节点。
+ *    相对路径记在结果里，用户能对着自己的 vault 核对。
+ *
+ * 单个文件失败不影响其余：一个语法怪文件不该让整次导入白做。
+ */
+export async function importVault(
+  files: File[],
+  spaceId: string,
+  token: string,
+  onProgress?: (done: number, total: number) => void,
+): Promise<VaultImportResult> {
+  const result: VaultImportResult = { imported: [], skipped: [] };
+  const byPath = new Map(files.map((f) => [relativePath(f), f]));
+  const { accepted, skipped } = screenVaultFiles([...byPath.keys()]);
+  result.skipped.push(...skipped);
+
+  let done = 0;
+  for (const path of accepted) {
+    const file = byPath.get(path)!;
+    try {
+      const node = await importMarkdown(file, spaceId, token);
+      result.imported.push({ title: node.title, id: node.id, path });
+    } catch (e) {
+      result.skipped.push({ path, reason: e instanceof Error ? e.message : "导入失败" });
+    }
+    done++;
+    onProgress?.(done, accepted.length);
+  }
+  return result;
+}
+
+/**
+ * vault 里哪些文件该导入。纯函数，便于测试：目录选择的 Files 列表
+ * 在测试里不好构造，而「跳过什么」正是最容易出错的判断。
+ *
+ * 先判元数据目录再判扩展名：`.obsidian/app.json` 两条都命中，
+ * 「Obsidian 元数据目录」比「不是 Markdown」更接近用户想知道的。
+ */
+export function screenVaultFiles(paths: string[]): {
+  accepted: string[];
+  skipped: { path: string; reason: string }[];
+} {
+  const accepted: string[] = [];
+  const skipped: { path: string; reason: string }[] = [];
+  for (const path of paths) {
+    if (/(^|\/)(\.obsidian|\.trash|\.git)(\/|$)/.test(path)) {
+      skipped.push({ path, reason: "Obsidian 元数据目录" });
+      continue;
+    }
+    if (!/\.(md|markdown)$/i.test(path)) {
+      skipped.push({ path, reason: "不是 Markdown" });
+      continue;
+    }
+    accepted.push(path);
+  }
+  return { accepted, skipped };
+}
+
+/** File.webkitRelativePath 只在选择目录时有值；单文件时退回文件名 */
+function relativePath(file: File): string {
+  const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+  return rel && rel.length > 0 ? rel : file.name;
+}
+
 function safeFilename(title: string): string {
   // 只去掉真正不能出现在文件名里的字符，中文原样保留
   return title.replace(/[\/\\:*?"<>|\u0000-\u001f]/g, "-").slice(0, 80) || "无标题";

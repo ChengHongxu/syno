@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
-import { downloadMarkdown, exportMarkdown, importMarkdown } from "../lib/doc-io.ts";
+import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
 import type { BlockIdExport } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import TableView from "../editor/collection/TableView.tsx";
@@ -35,8 +35,10 @@ export default function Shell({ token, onLogout }: Props) {
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const vaultInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
 
   // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
@@ -147,6 +149,35 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
+  /** 整个 Obsidian vault：保留相对路径用于报告，逐个导入并汇总 */
+  async function onPickVault(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0 || !defaultSpaceId || busy) return;
+
+    setBusy("import");
+    setNotice(null);
+    try {
+      const result = await importVault(files, defaultSpaceId, token, (done, total) => {
+        setProgress(`导入中 ${done}/${total}`);
+      });
+      refreshNodes();
+      const first = result.imported[0];
+      if (first) selectNode({ id: first.id, title: first.title, type: "doc" });
+
+      const failed = result.skipped.length;
+      setNotice(
+        `导入 ${result.imported.length} 篇` +
+          (failed > 0 ? `，跳过 ${failed} 个（${result.skipped[0]!.path}：${result.skipped[0]!.reason}）` : ""),
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? `导入失败：${err.message}` : "导入失败");
+    } finally {
+      setProgress(null);
+      setBusy(null);
+    }
+  }
+
   return (
     <div
       className={styles.shell}
@@ -238,6 +269,16 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickFile}
               hidden
             />
+            {/* webkitdirectory 让选择器只接受目录。React 的类型定义里没有这个
+                （也不是标准属性），用展开方式传，避免 as any 污染整行 */}
+            <input
+              ref={vaultInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+              onChange={onPickVault}
+              hidden
+            />
             <button
               className={styles.iconBtn}
               onClick={() => fileInputRef.current?.click()}
@@ -246,6 +287,15 @@ export default function Shell({ token, onLogout }: Props) {
               aria-label="导入 Markdown"
             >
               <ImportIcon />
+            </button>
+            <button
+              className={styles.iconBtn}
+              onClick={() => vaultInputRef.current?.click()}
+              disabled={!defaultSpaceId || busy !== null}
+              title="导入 Obsidian vault（选择文件夹）"
+              aria-label="导入 Obsidian vault"
+            >
+              <VaultIcon />
             </button>
             <div className={styles.exportWrap}>
               <button
@@ -296,6 +346,11 @@ export default function Shell({ token, onLogout }: Props) {
             </button>
           </header>
 
+          {progress && (
+            <div className={styles.notice} role="status" aria-live="polite">
+              <span>{progress}</span>
+            </div>
+          )}
           {notice && (
             <div className={styles.notice} role="status">
               <span>{notice}</span>
@@ -355,6 +410,15 @@ function ExportIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+}
+
+function VaultIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+      <path d="M12 11v5" /><path d="m9.5 13.5 2.5-2.5 2.5 2.5" />
     </svg>
   );
 }
