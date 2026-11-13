@@ -1,9 +1,10 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { Collaboration } from "@tiptap/extension-collaboration";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { synoExtensions } from "@syno/editor";
+import { SlashMenu } from "./slash/SlashMenu.ts";
 import styles from "./EditorPane.module.css";
 
 type ConnStatus = "connecting" | "connected" | "error";
@@ -58,6 +59,7 @@ export default function EditorPane({ nodeId, token }: Props) {
     extensions: [
       ...synoExtensions(),
       Collaboration.configure({ document: ydoc }),
+      SlashMenu,
     ],
     editorProps: {
       attributes: { class: "tiptap", spellcheck: "false" },

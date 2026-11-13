@@ -1,10 +1,16 @@
 import { useState, useEffect, useCallback } from "react";
 import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
+import { callOp } from "../lib/api.ts";
 
 interface NavNode {
   id: string;
   title: string;
+}
+
+interface SpaceRow {
+  id: string;
+  name: string;
 }
 
 interface Props {
@@ -18,24 +24,27 @@ export default function Shell({ token, onLogout }: Props) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
   const [nodes, setNodes] = useState<NavNode[]>([]);
+  const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
-  // 拉文档列表（workspace 根节点）
+  // 拉第一个可用空间（用于新建文档的目标）
   useEffect(() => {
-    fetch("/api/ops/node.list", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({}),
-    })
-      .then((r) => r.json())
-      .then((data: unknown) => {
-        const rows = (data as { nodes?: { id: string; title?: string }[] }).nodes ?? [];
-        setNodes(rows.map((r) => ({ id: r.id, title: r.title ?? "无标题" })));
+    callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
+      .then((data) => {
+        const first = data.spaces[0];
+        if (first) setDefaultSpaceId(first.id);
       })
-      .catch(() => {/* 静默：首次启动前没有节点 */});
+      .catch(() => {});
   }, [token]);
+
+  // 拉文档列表
+  const refreshNodes = useCallback(() => {
+    callOp<{ nodes: NavNode[] }>("node.list", {}, token)
+      .then((data) => setNodes(data.nodes))
+      .catch(() => {});
+  }, [token]);
+
+  useEffect(() => { refreshNodes(); }, [refreshNodes]);
 
   // ⌘\ 折叠侧栏
   useEffect(() => {
@@ -53,6 +62,24 @@ export default function Shell({ token, onLogout }: Props) {
     setActiveNode(node);
   }, []);
 
+  async function createDoc() {
+    if (!defaultSpaceId || creating) return;
+    setCreating(true);
+    try {
+      const data = await callOp<{ node: NavNode }>("node.create", {
+        spaceId: defaultSpaceId,
+        type: "doc",
+        title: "",
+      }, token);
+      refreshNodes();
+      setActiveNode(data.node);
+    } catch {
+      // 静默：服务器报错会在控制台打印
+    } finally {
+      setCreating(false);
+    }
+  }
+
   return (
     <div
       className={styles.shell}
@@ -62,11 +89,24 @@ export default function Shell({ token, onLogout }: Props) {
       <nav className={styles.rail} aria-label="工作区导航">
         <div className={styles.railTop}>
           {!railCollapsed && <span className={styles.wordmark}>同知</span>}
+          {!railCollapsed && (
+            <button
+              className={styles.iconBtn}
+              onClick={createDoc}
+              disabled={creating || !defaultSpaceId}
+              title="新建文档"
+              aria-label="新建文档"
+              style={{ marginLeft: "auto" }}
+            >
+              <PlusIcon />
+            </button>
+          )}
           <button
             className={styles.collapseBtn}
             onClick={() => setRailCollapsed((v) => !v)}
             title={railCollapsed ? "展开侧栏 (⌘\\)" : "折叠侧栏 (⌘\\)"}
             aria-expanded={!railCollapsed}
+            style={railCollapsed ? {} : { marginLeft: 4 }}
           >
             <CollapseIcon collapsed={railCollapsed} />
           </button>
@@ -91,7 +131,7 @@ export default function Shell({ token, onLogout }: Props) {
                 onKeyDown={(e) => e.key === "Enter" && selectNode(n)}
               >
                 <DocIcon className={styles.navIcon} />
-                {!railCollapsed && <span className={styles.navLabel}>{n.title}</span>}
+                {!railCollapsed && <span className={styles.navLabel}>{n.title || "无标题"}</span>}
               </li>
             ))
           )}
@@ -161,6 +201,14 @@ export default function Shell({ token, onLogout }: Props) {
 }
 
 /* ── 内联 SVG 图标（Lucide 风格，24px viewBox） ── */
+function PlusIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+    </svg>
+  );
+}
+
 function CollapseIcon({ collapsed }: { collapsed: boolean }) {
   return collapsed ? (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
