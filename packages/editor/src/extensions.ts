@@ -10,6 +10,10 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { ImeGuard } from "./ime-guard.js";
 import { BlockIdAssigner } from "./block-id-plugin.js";
+import Image from "@tiptap/extension-image";
+import { TableKit } from "@tiptap/extension-table";
+import { Callout } from "./blocks/callout.js";
+import { Toggle } from "./blocks/toggle.js";
 
 /** 块节点的三个溯源属性。它们不是排版信息，是审计信息。 */
 export const BLOCK_ID = "blockId";
@@ -43,6 +47,13 @@ export const BlockIdentity = Extension.create({
           "listItem",
           "taskList",
           "taskItem",
+          "callout",
+          "toggle",
+          "image",
+          "table",
+          "tableRow",
+          "tableCell",
+          "tableHeader",
         ],
         attributes: {
           [BLOCK_ID]: {
@@ -80,7 +91,20 @@ export const BlockIdentity = Extension.create({
  * 表格、callout、图片在 M1 后半段按需追加到这个数组里，别在别处另拼。
  */
 export function synoExtensions(): Extensions {
-  return [StarterKit, TaskList, TaskItem.configure({ nested: true }), BlockIdentity, BlockIdAssigner, ImeGuard];
+  return [
+    StarterKit,
+    TaskList,
+    TaskItem.configure({ nested: true }),
+    // 图片只收 URL：base64 会让一节正文膨胀成几 MB，
+    // 而块树要整体进 JSONB 与 Yjs 增量，代价不可接受
+    Image.configure({ inline: false, allowBase64: false }),
+    TableKit.configure({ table: { resizable: true } }),
+    Callout,
+    Toggle,
+    BlockIdentity,
+    BlockIdAssigner,
+    ImeGuard,
+  ];
 }
 
 /** 需要携带块身份的节点类型名，编解码与拖拽都依赖这一份名单。 */
@@ -95,4 +119,13 @@ export const BLOCK_NODE_TYPES = new Set([
   "listItem",
   "taskList",
   "taskItem",
+  "callout",
+  "toggle",
+  "image",
+  // 表格结构节点也要带身份：否则 docToTree 递归到 tableRow 就断链，
+  // 块的子树会整片丢失，而外层看起来一切正常
+  "table",
+  "tableRow",
+  "tableCell",
+  "tableHeader",
 ]);

@@ -17,10 +17,32 @@ import type { Block, BlockTree, InlineNode } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
 
-/** 容器节点：内容只能是子块 */
-const CONTAINER_TYPES = new Set(["blockquote", "bulletList", "orderedList", "taskList", "listItem", "taskItem"]);
+/**
+ * 容器节点：内容只能是子块。
+ *
+ * callout / toggle 在此列 —— 它们的正文是普通块，与 blockquote 同构。
+ * 表格的全部节点也在此列：table → tableRow → tableCell → block，
+ * 层级由 schema 的 content 表达式约束，通用容器路径照样还原得出来，
+ * 不需要为表格单开一套编解码。
+ */
+const CONTAINER_TYPES = new Set([
+  "blockquote",
+  "bulletList",
+  "orderedList",
+  "taskList",
+  "listItem",
+  "taskItem",
+  "callout",
+  "toggle",
+  "table",
+  "tableRow",
+  "tableCell",
+  "tableHeader",
+]);
 /** 空节点：既无内联也无子块 */
 const VOID_TYPES = new Set(["horizontalRule"]);
+/** 属性承载内容的叶子节点：图片的 src/alt 全在 props 里，没有子块 */
+const ATOMIC_TYPES = new Set(["image"]);
 
 interface PMJsonNode {
   type: string;
@@ -117,9 +139,10 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   const spec = schema.nodes[block.type];
   if (!spec) throw new AppError("bad_request", `未知的块类型: ${block.type}`);
 
+  const isAtomic = ATOMIC_TYPES.has(block.type);
   const isContainer = CONTAINER_TYPES.has(block.type);
   const isVoid = VOID_TYPES.has(block.type);
-  const hasInline = isVoid ? false : !isContainer;
+  const hasInline = isVoid || isAtomic ? false : !isContainer;
 
   if (isContainer && block.content.length > 0) {
     throw new AppError("bad_request", `容器块 ${block.type} 不能有内联内容（块 ${block.id}）`);
@@ -156,7 +179,7 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
       if (!child) throw new AppError("bad_request", `块 ${block.id} 引用了不存在的子块 ${id}`);
       return blockToPM(child, tree, schema);
     });
-  } else if (!isVoid) {
+  } else if (!isVoid && !isAtomic) {
     node.content = inlineToPM(block.content, schema);
   }
   return node;

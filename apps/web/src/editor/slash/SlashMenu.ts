@@ -92,6 +92,67 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       editor.chain().focus().deleteRange(range).setHorizontalRule().run();
     },
   },
+  {
+    title: "强调块",
+    description: "带色调的提示框",
+    icon: "!",
+    command: ({ editor, range }) => {
+      editor
+        .chain()
+        .focus()
+        .deleteRange(range)
+        .insertContent({
+          type: "callout",
+          attrs: { tone: "note" },
+          content: [{ type: "paragraph" }],
+        })
+        .run();
+    },
+  },
+  {
+    title: "折叠块",
+    description: "可收起的正文",
+    icon: "▸",
+    command: ({ editor, range }) => {
+      editor
+        .chain()
+        .focus()
+        .deleteRange(range)
+        .insertContent({
+          type: "toggle",
+          attrs: { summary: "折叠内容", open: true },
+          content: [{ type: "paragraph" }],
+        })
+        .run();
+    },
+  },
+  {
+    title: "表格",
+    description: "3×3 表格",
+    icon: "▦",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+    },
+  },
+  {
+    title: "图片",
+    description: "按 URL 插入",
+    icon: "▣",
+    command: ({ editor, range }) => {
+      // 只收 URL：base64 会把正文撑成几 MB，而正文要整体进 JSONB 与 Yjs
+      const src = window.prompt("图片地址（http/https）");
+      if (!src) {
+        editor.chain().focus().deleteRange(range).run();
+        return;
+      }
+      if (!/^https?:\/\//i.test(src)) {
+        window.alert("只接受 http/https 图片地址");
+        editor.chain().focus().deleteRange(range).run();
+        return;
+      }
+      editor.chain().focus().deleteRange(range).setImage({ src }).run();
+    },
+  },
 ];
 
 /**

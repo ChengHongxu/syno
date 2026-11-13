@@ -85,8 +85,61 @@ test("没有块 ID 的文档会被补上 ULID，且不改变内容", () => {
 });
 
 test("未知块类型显式报错，不静默丢数据", () => {
-  const tree = normalizeTree([{ type: "callout", text: "还没支持" }], "human:cheng");
+  // 用一个 schema 里确实没有的类型；callout 已经在 M1 补齐，不能再当反例
+  const tree = normalizeTree([{ type: "syncedBlock", text: "还没支持" }], "human:cheng");
   assert.throws(() => treeToDoc(tree, schema), /未知的块类型/);
+});
+
+test("callout：带色调的容器块可往返", () => {
+  const tree = normalizeTree(
+    [{ type: "callout", props: { tone: "warn" }, children: [{ type: "paragraph", text: "注意" }] }],
+    "human:cheng",
+  );
+  const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  const back = docToTree(doc);
+  const rootId = back.root[0]!;
+  assert.equal(back.blocks[rootId]!.type, "callout");
+  assert.equal(back.blocks[rootId]!.props["tone"], "warn");
+  assert.equal(back.blocks[back.blocks[rootId]!.children[0]!]!.content[0]!.text, "注意");
+});
+
+test("image：无子块的原子节点，src 存在 props 里", () => {
+  const tree = normalizeTree(
+    [{ type: "image", props: { src: "https://example.com/a.png", alt: "图" } }],
+    "human:cheng",
+  );
+  const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  const back = docToTree(doc);
+  const id = back.root[0]!;
+  assert.equal(back.blocks[id]!.type, "image");
+  assert.equal(back.blocks[id]!.props["src"], "https://example.com/a.png");
+  assert.equal(back.blocks[id]!.children.length, 0);
+});
+
+test("table：表格结构按行/单元格还原", () => {
+  const cell = (text: string) => ({ type: "tableCell", children: [{ type: "paragraph", text }] });
+  const tree = normalizeTree(
+    [
+      {
+        type: "table",
+        children: [
+          { type: "tableRow", children: [cell("甲"), cell("乙")] },
+          { type: "tableRow", children: [cell("丙"), cell("丁")] },
+        ],
+      },
+    ],
+    "human:cheng",
+  );
+  const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  const table = doc.child(0);
+  assert.equal(table.type.name, "table");
+  assert.equal(table.childCount, 2);
+  assert.equal(table.child(0).childCount, 2);
+
+  const back = docToTree(doc);
+  const tableId = back.root[0]!;
+  assert.equal(back.blocks[tableId]!.children.length, 2);
+  assert.equal(back.blocks[back.blocks[tableId]!.children[0]!]!.type, "tableRow");
 });
 
 test("容器块带内联内容 → 报错（结构不合法）", () => {
