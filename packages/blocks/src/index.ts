@@ -11,10 +11,22 @@ import { z } from "zod";
 
 export const MAX_DEPTH = 8;
 
+/**
+ * 内联节点。两种形态：
+ * - text：带可选 marks（字符串或 {type, attrs}，如 link 需要 href）
+ * - hardBreak：软换行，无内容
+ * 存储保持宽松（旧数据里的纯字符串 marks 仍然合法）。
+ */
 export const InlineNodeSchema = z.object({
-  type: z.literal("text"),
-  text: z.string(),
-  marks: z.array(z.string()).optional(),
+  type: z.enum(["text", "hardBreak"]),
+  text: z.string().optional(),
+  marks: z
+    .array(z.union([z.string(), z.object({ type: z.string(), attrs: z.record(z.string(), z.unknown()) })]))
+    .optional(),
+}).superRefine((n, ctx) => {
+  if (n.type === "text" && typeof n.text !== "string") {
+    ctx.addIssue({ code: "custom", message: "text 节点必须有 text 字段" });
+  }
 });
 
 export type InlineNode = z.output<typeof InlineNodeSchema>;
@@ -99,7 +111,7 @@ export function normalizeTree(
 
 /** 提取纯文本，用于搜索与 diff 摘要 */
 export function blockText(b: Block): string {
-  return b.content.map((n) => n.text).join("");
+  return b.content.map((n) => n.text ?? "").join("");
 }
 
 /** 文档全文（按渲染顺序） */

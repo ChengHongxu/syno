@@ -11,7 +11,7 @@ import {
   normalizeTree,
   treeText,
   type BlockTree,
-} from "../blocks.js";
+} from "@syno/blocks";
 
 const NodeTypeSchema = z.enum(["doc", "collection", "record", "view", "canvas", "file", "link"]);
 

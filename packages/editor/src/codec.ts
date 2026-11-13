@@ -1,0 +1,263 @@
+/**
+ * 块树 ⇄ ProseMirror JSON。
+ *
+ * 块树是持久真相；PM 文档是编辑期的工作态。两者之间只允许一次无损往返
+ * （测试里守着），因为「导出/回写时偷偷改数据」比崩溃更难发现。
+ *
+ * 约定：
+ * - 块 ID 存在 PM 节点的 blockId 属性上，不从 PM 位置推导。
+ * - 原生属性（标题 level、列表 start、任务 checked）既是 PM 属性，也进
+ *   block.props，让 Agent 与检索只认一种结构，不用再猜格式。
+ * - 不为「能渲染」而修补数据：容器没孩子、叶子没内容、类型不在 schema 里，
+ *   全部显式报错，让问题在写入点暴露。
+ */
+import type { Node as PMNode, Schema } from "@tiptap/pm/model";
+import { Transform } from "@tiptap/pm/transform";
+import type { Block, BlockTree, InlineNode } from "@syno/blocks";
+import { AppError, ulid } from "@syno/shared";
+import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
+
+/** 容器节点：内容只能是子块 */
+const CONTAINER_TYPES = new Set(["blockquote", "bulletList", "orderedList", "taskList", "listItem", "taskItem"]);
+/** 空节点：既无内联也无子块 */
+const VOID_TYPES = new Set(["horizontalRule"]);
+
+interface PMJsonNode {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: PMJsonNode[];
+  text?: string;
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+}
+
+/* ------------------------------- 内联 ------------------------------- */
+
+function inlineToPM(content: InlineNode[], schema: Schema): PMJsonNode[] {
+  const out: PMJsonNode[] = [];
+  for (const n of content) {
+    if (n.type === "hardBreak") {
+      out.push({ type: "hardBreak" });
+      continue;
+    }
+    if (n.type !== "text" || typeof n.text !== "string") {
+      throw new AppError("bad_request", `不支持的块内联节点: ${JSON.stringify(n).slice(0, 80)}`);
+    }
+    if (n.text === "") continue;
+    const marks: { type: string; attrs?: Record<string, unknown> }[] = [];
+    for (const m of n.marks ?? []) {
+      const spec = typeof m === "string" ? { type: m, attrs: undefined } : m;
+      const markType = schema.marks[spec.type];
+      if (!markType) {
+        // mark 丢失比整篇打不开好，但必须喊出来
+        console.warn(`[codec] 未知的 mark，已丢弃: ${spec.type}`);
+        continue;
+      }
+      marks.push({ type: spec.type, ...(spec.attrs ? { attrs: normalizeAttrs(markType.spec.attrs, spec.attrs) } : {}) });
+    }
+    out.push(marks.length ? { type: "text", text: n.text, marks } : { type: "text", text: n.text });
+  }
+  return out;
+}
+
+function inlineFromPM(
+  nodes: readonly {
+    type: { name: string; spec: { attrs?: Record<string, { default?: unknown }> } };
+    text?: string;
+    marks: readonly { type: { name: string; spec: { attrs?: Record<string, { default?: unknown }> } }; attrs: Record<string, unknown> }[];
+  }[],
+): InlineNode[] {
+  const out: InlineNode[] = [];
+  for (const n of nodes) {
+    if (n.type.name === "hardBreak") {
+      out.push({ type: "hardBreak" });
+      continue;
+    }
+    if (n.text === undefined) {
+      throw new AppError("bad_request", `文档里出现非内联节点: ${n.type.name}`);
+    }
+    const marks = n.marks.map((m) => {
+      const attrs = normalizeAttrs(m.type.spec.attrs, m.attrs);
+      return Object.keys(attrs).length > 0 ? { type: m.type.name, attrs } : m.type.name;
+    });
+    out.push({ type: "text", text: n.text, ...(marks.length ? { marks } : {}) });
+  }
+  return out;
+}
+
+/** 未知属性丢弃；等值于默认值的属性也丢掉，避免存储被默认值填满 */
+function normalizeAttrs(
+  spec: Record<string, { default?: unknown }> | null | undefined,
+  attrs: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (spec && !(k in spec)) continue;
+    if (v === undefined) continue;
+    if (spec && "default" in spec[k]! && JSON.stringify(spec[k]!.default) === JSON.stringify(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/* --------------------------------- 块 -------------------------------- */
+
+function propsOf(block: Block, schema: Schema): Record<string, unknown> {
+  const spec = schema.nodes[block.type];
+  const props: Record<string, unknown> = { ...block.props };
+  // 原生属性以 PM 节点属性为准，但存储里也保留一份，便于查询与 diff
+  for (const key of Object.keys(spec?.spec.attrs ?? {})) {
+    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_PROPS) continue;
+    if (props[key] === undefined && block.props[key] === undefined) props[key] = undefined;
+  }
+  for (const [key, value] of Object.entries(props)) if (value === undefined) delete props[key];
+  return props;
+}
+
+function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
+  const spec = schema.nodes[block.type];
+  if (!spec) throw new AppError("bad_request", `未知的块类型: ${block.type}`);
+
+  const isContainer = CONTAINER_TYPES.has(block.type);
+  const isVoid = VOID_TYPES.has(block.type);
+  const hasInline = isVoid ? false : !isContainer;
+
+  if (isContainer && block.content.length > 0) {
+    throw new AppError("bad_request", `容器块 ${block.type} 不能有内联内容（块 ${block.id}）`);
+  }
+  if (isVoid && (block.children.length > 0 || block.content.length > 0)) {
+    throw new AppError("bad_request", `空块 ${block.type} 不能有内容（块 ${block.id}）`);
+  }
+  if (!isContainer && !isVoid) {
+    if (block.content.length === 0 && spec.spec.content) {
+      // PM 里空段落是合法的，这里是「内联为空、但类型要求有内容」的防御
+      throw new AppError("bad_request", `块 ${block.id} (${block.type}) 缺少内容`);
+    }
+    if (block.children.length > 0) {
+      throw new AppError("bad_request", `叶子块 ${block.type} 不能有子块（块 ${block.id}）`);
+    }
+  }
+  if (isContainer && block.children.length === 0) {
+    throw new AppError("bad_request", `容器块 ${block.type} 为空（块 ${block.id}）`);
+  }
+
+  // 原生属性：block.props 里有、且 schema 认识的，提升为 PM 属性
+  const attrs: Record<string, unknown> = {};
+  for (const key of Object.keys(spec.spec.attrs ?? {})) {
+    if (block.props[key] !== undefined) attrs[key] = block.props[key];
+  }
+  attrs[BLOCK_ID] = block.id;
+  if (block.author) attrs[BLOCK_AUTHOR] = block.author;
+  if (Object.keys(block.props).length > 0) attrs[BLOCK_PROPS] = { ...block.props };
+
+  const node: PMJsonNode = { type: block.type, attrs };
+  if (isContainer) {
+    node.content = block.children.map((id) => {
+      const child = tree.blocks[id];
+      if (!child) throw new AppError("bad_request", `块 ${block.id} 引用了不存在的子块 ${id}`);
+      return blockToPM(child, tree, schema);
+    });
+  } else if (!isVoid) {
+    node.content = inlineToPM(block.content, schema);
+  }
+  return node;
+}
+
+/** 块树 → ProseMirror 文档 JSON（可直接喂给 y-prosemirror） */
+export function treeToDoc(tree: BlockTree, schema: Schema): PMJsonNode {
+  const content = tree.root.map((id) => {
+    const block = tree.blocks[id];
+    if (!block) throw new AppError("bad_request", `根引用了不存在的块 ${id}`);
+    return blockToPM(block, tree, schema);
+  });
+  if (content.length === 0) content.push({ type: "paragraph", attrs: { [BLOCK_ID]: null } });
+  return { type: "doc", content };
+}
+
+function pmToBlock(node: PMNode, authorFallback: string | null): Block {
+  const type = node.type.name;
+  if (!BLOCK_NODE_TYPES.has(type)) {
+    throw new AppError("bad_request", `文档里出现不在块白名单里的节点: ${type}`);
+  }
+  const props: Record<string, unknown> = { ...((node.attrs[BLOCK_PROPS] as Record<string, unknown> | null) ?? {}) };
+  // 原生属性回写到 props，保证存储里可查询
+  for (const [key, spec] of Object.entries(node.type.spec.attrs ?? {})) {
+    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_PROPS) continue;
+    const value = node.attrs[key];
+    if (value === undefined || value === null) continue;
+    if (spec && JSON.stringify(spec.default) === JSON.stringify(value) && props[key] === undefined) {
+      props[key] = value;
+    } else {
+      props[key] = value;
+    }
+  }
+
+  const children: string[] = [];
+  const content: InlineNode[] = node.isTextblock ? inlineFromPM(node.content.content as never) : [];
+
+  return {
+    id: (node.attrs[BLOCK_ID] as string | null) ?? "",
+    type,
+    content,
+    props,
+    author: (node.attrs[BLOCK_AUTHOR] as string | null) ?? authorFallback ?? "",
+    children,
+  };
+}
+
+/** ProseMirror 文档节点 → 块树。空 blockId 的节点由调用方补齐（见 assignBlockIds）。 */
+export function docToTree(
+  doc: PMNode,
+  opts: { authorFallback?: string | null; generate?: () => string } = {},
+): BlockTree {
+  const authorFallback = opts.authorFallback ?? null;
+  const withIds = assignBlockIds(doc, opts.generate ?? ulid);
+  const blocks: Record<string, Block> = {};
+  const root: string[] = [];
+  const order: string[] = [];
+  const seen = new Set<string>();
+
+  const visit = (node: PMNode): string => {
+    const block = pmToBlock(node, authorFallback);
+    const id = block.id;
+    if (id) {
+      if (seen.has(id)) throw new AppError("bad_request", `文档里出现重复的块 ID: ${id}`);
+      seen.add(id);
+    }
+    if (!id) throw new AppError("internal", "块 ID 分配后仍有空值");
+    order.push(id);
+    blocks[id] = block;
+    node.content.forEach((child) => {
+      if (child.isTextblock || BLOCK_NODE_TYPES.has(child.type.name)) {
+        block.children.push(visit(child));
+      }
+    });
+    return id;
+  };
+
+  withIds.content.forEach((child) => root.push(visit(child)));
+  return { version: 1, root, blocks };
+}
+
+/**
+ * 给没有块 ID 的节点补发 ULID。已在的 ID 一律不动。
+ *
+ * 为什么单独一步：块 ID 写出后就不能再变，所以「补 ID」必须是一次
+ * 可测试、可审计的确定性变换，不能散落在打字、粘贴、拖拽各处。
+ * 尺寸不变的 setNodeMarkup 不会产生新内容节点，也就不会污染协作历史。
+ */
+export function assignBlockIds(doc: PMNode, generate: () => string = ulid): PMNode {
+  const positions: number[] = [];
+  doc.descendants((node, pos) => {
+    if (BLOCK_NODE_TYPES.has(node.type.name) && !node.attrs[BLOCK_ID]) positions.push(pos);
+    return true;
+  });
+  if (positions.length === 0) return doc;
+
+  const tr = new Transform(doc);
+  for (const pos of positions) {
+    const node = tr.doc.nodeAt(pos);
+    if (!node) continue;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID]: generate() });
+  }
+  return tr.doc;
+}

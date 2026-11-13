@@ -13,7 +13,7 @@ import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantList, grantRevoke } from "./ops/grants.js";
 
 export * from "./types.js";
-export * from "./blocks.js";
+export * from "@syno/blocks";
 export { assertAccess, subjectOf } from "./policy.js";
 export { recordChange } from "./audit.js";
 

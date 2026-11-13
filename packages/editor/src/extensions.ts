@@ -1,0 +1,96 @@
+/**
+ * 编辑器 schema 的唯一来源。
+ *
+ * 一个约束：客户端编辑器、服务端 Yjs 校验、Markdown 编解码必须用同一套
+ * extensions。任何一处单独拼装 extension 列表，都会让 schema 悄悄分叉，
+ * 最后表现为「本地能打开、服务端解析失败」这类最难查的问题。
+ */
+import { Extension, type Extensions } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+
+/** 块节点的三个溯源属性。它们不是排版信息，是审计信息。 */
+export const BLOCK_ID = "blockId";
+export const BLOCK_AUTHOR = "author";
+export const BLOCK_PROPS = "props";
+
+/**
+ * 给所有块节点挂上稳定身份与作者。
+ *
+ * - blockId：应用层 ULID。ProseMirror 自己的位置会变，块 ID 不变，
+ *   这是 diff、回滚、块引用、Agent 定点改写的锚点。
+ * - author：principal id（`human:...` / `agent:...`）。空值表示沿用上一版，
+ *   UI 据此画「谁改了什么」。
+ * - props：领域属性（如 callout 的 tone、表格的列宽）。保留在 PM 节点上，
+ *   以免每次编辑都丢掉服务端写入的元数据。
+ */
+export const BlockIdentity = Extension.create({
+  name: "blockIdentity",
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: [
+          "paragraph",
+          "heading",
+          "blockquote",
+          "codeBlock",
+          "horizontalRule",
+          "bulletList",
+          "orderedList",
+          "listItem",
+          "taskList",
+          "taskItem",
+        ],
+        attributes: {
+          [BLOCK_ID]: {
+            default: null,
+            parseHTML: (el) => el.getAttribute("data-block-id"),
+            renderHTML: (attrs) =>
+              attrs[BLOCK_ID] ? { "data-block-id": attrs[BLOCK_ID] as string } : {},
+            keepOnSplit: false,
+          },
+          [BLOCK_AUTHOR]: {
+            default: null,
+            parseHTML: (el) => el.getAttribute("data-author"),
+            renderHTML: (attrs) => {
+              const who = attrs[BLOCK_AUTHOR] as string | undefined;
+              if (!who) return {};
+              return { "data-author": who, class: who.startsWith("agent:") ? "is-agent" : "is-human" };
+            },
+            keepOnSplit: false,
+          },
+          [BLOCK_PROPS]: {
+            default: null,
+            parseHTML: () => null,
+            renderHTML: () => ({}),
+            keepOnSplit: false,
+          },
+        },
+      },
+    ];
+  },
+});
+
+/**
+ * 当前编辑器支持的块类型。
+ * StarterKit 自带段落、标题、列表、引用、代码块、分隔线；任务列表单独加。
+ * 表格、callout、图片在 M1 后半段按需追加到这个数组里，别在别处另拼。
+ */
+export function synoExtensions(): Extensions {
+  return [StarterKit, TaskList, TaskItem.configure({ nested: true }), BlockIdentity];
+}
+
+/** 需要携带块身份的节点类型名，编解码与拖拽都依赖这一份名单。 */
+export const BLOCK_NODE_TYPES = new Set([
+  "paragraph",
+  "heading",
+  "blockquote",
+  "codeBlock",
+  "horizontalRule",
+  "bulletList",
+  "orderedList",
+  "listItem",
+  "taskList",
+  "taskItem",
+]);

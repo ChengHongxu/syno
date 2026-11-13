@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as Y from "yjs";
+import { normalizeTree } from "@syno/blocks";
+import { getSchema } from "./schema.js";
+import { replaceYDoc, treeToYDoc, yDocToTree } from "./ydoc.js";
+
+const schema = getSchema();
+
+function sampleTree() {
+  return normalizeTree(
+    [
+      { type: "heading", props: { level: 2 }, text: "标题" },
+      { type: "paragraph", text: "第一段" },
+      { type: "paragraph", text: "第二段" },
+    ],
+    "human:cheng",
+  );
+}
+
+test("块树 → Y.Doc → 块树：结构与 ID 一致", () => {
+  const tree = sampleTree();
+  const ydoc = treeToYDoc(tree, schema);
+  const back = yDocToTree(ydoc, schema);
+  assert.deepEqual(back.root, tree.root);
+  assert.equal(Object.keys(back.blocks).length, Object.keys(tree.blocks).length);
+  for (const id of tree.root) {
+    assert.equal(back.blocks[id]!.content.map((n) => n.text).join(""), tree.blocks[id]!.content.map((n) => n.text).join(""));
+  }
+});
+
+test("空 Y.Doc → 空块树（不伪造段落）", () => {
+  assert.deepEqual(yDocToTree(new Y.Doc(), schema), { version: 1, root: [], blocks: {} });
+});
+
+test("两端并发编辑不同块 → 合并后两边改动都在", () => {
+  const base = treeToYDoc(sampleTree(), schema);
+  const alice = new Y.Doc();
+  const bob = new Y.Doc();
+  Y.applyUpdate(alice, Y.encodeStateAsUpdate(base));
+  Y.applyUpdate(bob, Y.encodeStateAsUpdate(base));
+
+  const baseTree = yDocToTree(base, schema);
+  const [headId, p1, p2] = baseTree.root;
+
+  // Y.XmlFragment 只能按下标取节点；顺序与块树的 root 一致，先断言身份再改
+  const blockAt = (doc: Y.Doc, index: number, expectedId: string): Y.XmlElement => {
+    const el = doc.getXmlFragment("content").get(index) as Y.XmlElement;
+    assert.equal(el.getAttribute("blockId"), expectedId, "Y 里的块顺序应与块树 root 一致");
+    return el;
+  };
+  // 直接对段落元素操作：prosemirror 绑定里，段落的文字就是 Y.XmlText 子节点
+  const retype = (doc: Y.Doc, index: number, expectedId: string, text: string) => {
+    doc.transact(() => {
+      const para = blockAt(doc, index, expectedId);
+      para.delete(0, para.length);
+      para.insert(0, [new Y.XmlText(text)]);
+    });
+  };
+  void headId;
+
+  retype(alice, 1, p1!, "甲改过的第一段");
+  retype(bob, 2, p2!, "乙改过的第二段");
+
+  // 双向同步（模拟服务端转发）
+  Y.applyUpdate(alice, Y.encodeStateAsUpdate(bob));
+  Y.applyUpdate(bob, Y.encodeStateAsUpdate(alice));
+
+  const mergedIds = yDocToTree(alice, schema).root;
+  assert.deepEqual(mergedIds, baseTree.root, "合并后块顺序与 ID 不变");
+  const text = (doc: Y.Doc) => {
+    const t = yDocToTree(doc, schema);
+    return t.root.map((id) => t.blocks[id]!.content.map((n) => n.text ?? "").join(""));
+  };
+  assert.ok(text(alice).includes("甲改过的第一段"));
+  assert.ok(text(alice).includes("乙改过的第二段"));
+  assert.deepEqual(text(alice), text(bob), "两端收敛到同一结果");
+});
+
+test("两端同时插入新块 → 合并后 ID 不重复、不丢块", () => {
+  const base = treeToYDoc(normalizeTree([{ type: "paragraph", text: "基" }], "human:cheng"), schema);
+  const alice = new Y.Doc();
+  const bob = new Y.Doc();
+  Y.applyUpdate(alice, Y.encodeStateAsUpdate(base));
+  Y.applyUpdate(bob, Y.encodeStateAsUpdate(base));
+
+  const insert = (doc: Y.Doc, text: string, id: string) => {
+    doc.transact(() => {
+      const fragment = doc.getXmlFragment("content");
+      const p = new Y.XmlElement("paragraph");
+      p.setAttribute("blockId", id);
+      const t = new Y.XmlText();
+      t.insert(0, text);
+      p.insert(0, [t]);
+      fragment.insert(fragment.length, [p]);
+    });
+  };
+  insert(alice, "甲追加", "ALICE000000000000000000001");
+  insert(bob, "乙追加", "BOB00000000000000000000001");
+
+  Y.applyUpdate(alice, Y.encodeStateAsUpdate(bob));
+  Y.applyUpdate(bob, Y.encodeStateAsUpdate(alice));
+
+  const tree = yDocToTree(alice, schema);
+  const ids = Object.keys(tree.blocks);
+  assert.equal(new Set(ids).size, ids.length, "块 ID 无重复");
+  assert.equal(tree.root.length, 3, "原有 1 块 + 两端各 1 块");
+  const texts = tree.root.map((id) => tree.blocks[id]!.content.map((n) => n.text ?? "").join(""));
+  assert.ok(texts.includes("甲追加"));
+  assert.ok(texts.includes("乙追加"));
+});
+
+test("replaceYDoc：整体覆盖不残留旧块（导入场景）", () => {
+  const ydoc = treeToYDoc(sampleTree(), schema);
+  const replacement = normalizeTree([{ type: "paragraph", text: "全新的内容" }], "human:cheng");
+  replaceYDoc(replacement, schema, ydoc);
+  const tree = yDocToTree(ydoc, schema);
+  assert.deepEqual(tree.root, replacement.root);
+  assert.equal(Object.keys(tree.blocks).length, 1);
+});
