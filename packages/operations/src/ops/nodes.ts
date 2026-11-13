@@ -186,8 +186,15 @@ export const nodeList = defineOp({
     spaceId: z.string().optional(),
     parentId: z.string().optional(),
     limit: z.number().int().min(1).max(200).default(50),
+    // 上一页最后一条的 sortKey。sort_key 只在同级内唯一，所以必须成对带上 id，
+    // 否则跨父节点的全空间列表会漏掉同键的节点。
+    after: z.object({ sortKey: z.string(), id: z.string() }).optional(),
   }),
-  output: z.object({ nodes: z.array(z.custom<NodeView>()) }),
+  output: z.object({
+    nodes: z.array(z.custom<NodeView>()),
+    // 本页排满时给出下一页的起点；不满则没有下一页
+    nextCursor: z.object({ sortKey: z.string(), id: z.string() }).nullable(),
+  }),
   relation: "viewer",
   // 三个参数都可省：省略时按工作空间列出全部节点（侧栏的默认调用）。
   // 若这里退回 space:"" ，权限判定会查不到空间直接报「空间不存在」，
@@ -207,11 +214,24 @@ export const nodeList = defineOp({
         where workspace_id = $1 and deleted_at is null
           and ($2::text is null or space_id = $2)
           and ($3::text is null or parent_id = $3)
-        order by sort_key
-        limit $4`,
-      [ctx.principal.workspace_id, input.spaceId ?? null, input.parentId ?? null, input.limit],
+          and ($4::text is null or (sort_key, id) > ($4, $5))
+        order by sort_key, id
+        limit $6`,
+      [
+        ctx.principal.workspace_id,
+        input.spaceId ?? null,
+        input.parentId ?? null,
+        input.after?.sortKey ?? null,
+        input.after?.id ?? null,
+        input.limit,
+      ],
     );
-    return { nodes: res.rows.map(toNodeView) };
+    const nodes = res.rows.map(toNodeView);
+    const last = res.rows.at(-1);
+    return {
+      nodes,
+      nextCursor: res.rows.length === input.limit && last ? { sortKey: last.sort_key, id: last.id } : null,
+    };
   },
 });
 

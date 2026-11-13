@@ -25,8 +25,8 @@ interface Props {
   onLogout: () => void;
 }
 
-/** node.list 单次上限。它没有 offset / 游标，超过这个数的节点侧栏看不到，见 Shell 末尾提示 */
-const NODE_LIMIT = 200;
+/** node.list 单页上限。侧栏翻页取全，见 refreshNodes */
+const NODE_PAGE = 200;
 
 /** 窄屏断点，与 Shell.module.css 末尾的 @media 一致 */
 const NARROW = "(max-width: 1023px)";
@@ -78,9 +78,18 @@ export default function Shell({ token, onLogout }: Props) {
   }, [token]);
 
   const refreshNodes = useCallback(() => {
-    callOp<{ nodes: NavNode[] }>("node.list", { limit: NODE_LIMIT }, token)
-      .then((data) => setNodes(data.nodes))
-      .catch(() => {});
+    const all: NavNode[] = [];
+    const page = (after?: { sortKey: string; id: string }): Promise<void> =>
+      callOp<{ nodes: NavNode[]; nextCursor: { sortKey: string; id: string } | null }>(
+        "node.list",
+        { limit: NODE_PAGE, after },
+        token,
+      ).then((data) => {
+        all.push(...data.nodes);
+        if (data.nextCursor) return page(data.nextCursor);
+        setNodes(all);
+      });
+    page().catch(() => {});
   }, [token]);
 
   useEffect(() => { refreshNodes(); }, [refreshNodes]);
@@ -307,9 +316,6 @@ export default function Shell({ token, onLogout }: Props) {
                     onSelect={selectNode}
                   />
                 ))
-              )}
-              {!collapsed && nodes.length >= NODE_LIMIT && (
-                <li className={styles.navEmpty}>只显示前 {NODE_LIMIT} 个，其余用 ⌘K 检索</li>
               )}
             </ul>
           </div>
