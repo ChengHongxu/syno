@@ -12,14 +12,20 @@
     "migrate": "tsx scripts/migrate.ts",
     "bootstrap": "tsx scripts/bootstrap.ts",
     "typecheck": "tsc -b --pretty false",
+    "verify:frontend": "tsx scripts/verify-frontend.ts",
+    "verify:all": "tsx scripts/verify-all.ts",
+    "test:e2e": "tsx scripts/test-mcp-e2e.ts",
+    "test:inbox": "tsx scripts/test-proposal-inbox.ts",
     "smoke": "bash scripts/smoke.sh",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "mirror": "tsx scripts/mirror.ts"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.0",
     "@types/node": "^24.10.1",
     "dotenv": "^17.4.2",
+    "playwright": "^1.65.0",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   }
