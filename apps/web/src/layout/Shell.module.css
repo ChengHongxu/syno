@@ -346,7 +346,7 @@
 /* 导入/导出结果提示：贴在顶栏下方，不遮挡正文 */
 .notice {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   margin: 12px 24px 0;
   padding: 8px 12px;
@@ -367,6 +367,24 @@
 }
 
 .noticeClose:hover { color: var(--ink); }
+
+.noticeBody {
+  min-width: 0;
+  line-height: 1.6;
+}
+
+.noticeItems {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  max-height: 160px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.noticeHint {
+  margin-top: 4px;
+  color: var(--ink-3);
+}
 
 .canvasScroll {
   flex: 1;

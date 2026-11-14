@@ -209,3 +209,19 @@
 .dot[data-status="connected"] { background: var(--ok); }
 .dot[data-status="connecting"] { background: var(--warn); }
 .dot[data-status="error"]     { background: var(--danger); }
+
+/* 文档打不开时的说明：替代一片空白 */
+.loadError {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 16px 0;
+  padding: 10px 14px;
+  border-left: 2px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}

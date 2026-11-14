@@ -1,0 +1,190 @@
+import { useState, useEffect } from "react";
+import { callOp } from "../lib/api.ts";
+import styles from "./ProposalInbox.module.css";
+import ProposalDiff from "./ProposalDiff.tsx";
+
+interface Proposal {
+  id: string;
+  sessionId: string | null;
+  authorId: string;
+  title: string;
+  rationale: string | null;
+  riskClass: number;
+  status: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+interface Props {
+  token: string;
+  onClose: () => void;
+}
+
+export default function ProposalInbox({ token, onClose }: Props) {
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [selected, setSelected] = useState<Proposal | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionLoading, setActionLoading] = useState(false);
+
+  useEffect(() => {
+    loadProposals();
+  }, [token]);
+
+  async function loadProposals() {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await callOp<{ proposals: Proposal[] }>(
+        "proposal.list",
+        { status: "open", limit: 50 },
+        token,
+      );
+      setProposals(data.proposals);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function approveProposal(proposalId: string) {
+    if (!window.confirm("确认批准此提案？")) return;
+    setActionLoading(true);
+    try {
+      await callOp("proposal.approve", { proposalId }, token);
+      await loadProposals();
+      setSelected(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function rejectProposal(proposalId: string) {
+    const reason = window.prompt("拒绝理由（可选）：");
+    if (reason === null) return;
+    setActionLoading(true);
+    try {
+      await callOp("proposal.reject", { proposalId, reason: reason || undefined }, token);
+      await loadProposals();
+      setSelected(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className={styles.container}>
+        <header className={styles.header}>
+          <h2>收件箱</h2>
+          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">×</button>
+        </header>
+        <p className={styles.loading}>加载中…</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className={styles.container}>
+        <header className={styles.header}>
+          <h2>收件箱</h2>
+          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">×</button>
+        </header>
+        <p className={styles.error}>{error}</p>
+        <button onClick={loadProposals}>重试</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.container}>
+      <header className={styles.header}>
+        <h2>收件箱</h2>
+        <span className={styles.badge}>{proposals.length}</span>
+        <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">×</button>
+      </header>
+
+      {proposals.length === 0 ? (
+        <p className={styles.empty}>暂无待审批提案</p>
+      ) : (
+        <div className={styles.layout}>
+          <ul className={styles.list}>
+            {proposals.map((p) => (
+              <li
+                key={p.id}
+                className={styles.item}
+                data-selected={selected?.id === p.id || undefined}
+                onClick={() => setSelected(p)}
+              >
+                <div className={styles.itemHeader}>
+                  <h3 className={styles.itemTitle}>{p.title}</h3>
+                  <span className={styles.risk} data-level={p.riskClass}>
+                    L{p.riskClass}
+                  </span>
+                </div>
+                {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
+                <p className={styles.time}>{relativeTime(p.createdAt)}</p>
+              </li>
+            ))}
+          </ul>
+
+          {selected && (
+            <div className={styles.detail}>
+              <h3>{selected.title}</h3>
+              <dl className={styles.meta}>
+                <dt>风险等级</dt>
+                <dd>L{selected.riskClass}</dd>
+                <dt>提交时间</dt>
+                <dd>{new Date(selected.createdAt).toLocaleString("zh-CN")}</dd>
+                {selected.rationale && (
+                  <>
+                    <dt>理由</dt>
+                    <dd>{selected.rationale}</dd>
+                  </>
+                )}
+              </dl>
+
+              <ProposalDiff proposalId={selected.id} token={token} />
+
+              <div className={styles.actions}>
+                <button
+                  className={styles.approveBtn}
+                  onClick={() => approveProposal(selected.id)}
+                  disabled={actionLoading}
+                >
+                  批准
+                </button>
+                <button
+                  className={styles.rejectBtn}
+                  onClick={() => rejectProposal(selected.id)}
+                  disabled={actionLoading}
+                >
+                  拒绝
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function relativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const min = Math.round(diff / 60000);
+  if (min < 1) return "刚刚";
+  if (min < 60) return `${min} 分钟前`;
+  const hour = Math.round(min / 60);
+  if (hour < 24) return `${hour} 小时前`;
+  const day = Math.round(hour / 24);
+  if (day < 30) return `${day} 天前`;
+  return new Date(iso).toLocaleDateString("zh-CN");
+}

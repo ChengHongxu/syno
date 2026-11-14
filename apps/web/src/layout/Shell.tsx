@@ -3,10 +3,11 @@ import styles from "./Shell.module.css";
 import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
-import type { BlockIdExport } from "@syno/editor";
+import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import TableView from "../editor/collection/TableView.tsx";
 import AuditPanel from "./AuditPanel.tsx";
+import ProposalInbox from "../proposals/ProposalInbox.tsx";
 
 interface NavNode {
   id: string;
@@ -23,6 +24,32 @@ interface SpaceRow {
 interface Props {
   token: string;
   onLogout: () => void;
+}
+
+/** 顶栏下方的提示：一句结论，必要时附逐条明细和修改建议 */
+interface Notice {
+  title: string;
+  items?: string[];
+  hint?: string;
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** 提示里最多列这么多条明细，其余合并成「等 N 项」 */
+const NOTICE_ITEMS = 8;
+
+function capItems(items: string[]): string[] {
+  if (items.length <= NOTICE_ITEMS) return items;
+  return [...items.slice(0, NOTICE_ITEMS), `……等共 ${items.length} 项`];
+}
+
+/** 一条降级说明：现象（次数）：样例 —— 怎么改 */
+function describeWarning(w: MarkdownWarning): string {
+  const count = w.count > 1 ? `（${w.count} 处）` : "";
+  const sample = w.sample ? `，如「${w.sample}」` : "";
+  return `${w.message}${count}${sample}。${w.hint}`;
 }
 
 /** node.list 单页上限。侧栏翻页取全，见 refreshNodes */
@@ -57,13 +84,14 @@ export default function Shell({ token, onLogout }: Props) {
   const [creating, setCreating] = useState(false);
   const [liveTitle, setLiveTitle] = useState<string | null>(null);
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const vaultInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [inboxOpen, setInboxOpen] = useState(false);
 
   useEffect(() => {
     callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
@@ -74,7 +102,7 @@ export default function Shell({ token, onLogout }: Props) {
           setSpaceName(first.name);
         }
       })
-      .catch(() => {});
+      .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
 
   const refreshNodes = useCallback(() => {
@@ -89,7 +117,7 @@ export default function Shell({ token, onLogout }: Props) {
         if (data.nextCursor) return page(data.nextCursor);
         setNodes(all);
       });
-    page().catch(() => {});
+    page().catch((e) => setNotice({ title: `加载文档列表失败：${errText(e)}`, hint: "侧栏可能不完整，请刷新页面重试" }));
   }, [token]);
 
   useEffect(() => { refreshNodes(); }, [refreshNodes]);
@@ -158,7 +186,7 @@ export default function Shell({ token, onLogout }: Props) {
           setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
           selectNode(data.node);
         })
-        .catch(() => {});
+        .catch((e) => setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" }));
     },
     [nodes, selectNode, token],
   );
@@ -175,8 +203,8 @@ export default function Shell({ token, onLogout }: Props) {
       refreshNodes();
       setActiveNode(data.node);
       setDrawerOpen(false);
-    } catch {
-      // 服务器报错会在控制台打印
+    } catch (e) {
+      setNotice({ title: `新建文档失败：${errText(e)}` });
     } finally {
       setCreating(false);
     }
@@ -190,7 +218,7 @@ export default function Shell({ token, onLogout }: Props) {
       const { title, markdown } = await exportMarkdown(activeNode.id, token, blockIds);
       downloadMarkdown(liveTitle ?? activeNode.title ?? title, markdown);
     } catch (e) {
-      setNotice(e instanceof Error ? `导出失败：${e.message}` : "导出失败");
+      setNotice({ title: `导出失败：${errText(e)}` });
     } finally {
       setBusy(null);
     }
@@ -203,11 +231,19 @@ export default function Shell({ token, onLogout }: Props) {
 
     setBusy("import");
     try {
-      const node = await importMarkdown(file, defaultSpaceId, token);
+      const { node, warnings } = await importMarkdown(file, defaultSpaceId, token);
       refreshNodes();
       selectNode(node);
+      setNotice(
+        warnings.length > 0
+          ? {
+              title: `已导入「${node.title || file.name}」，但有 ${warnings.length} 类写法没能完整转换`,
+              items: capItems(warnings.map(describeWarning)),
+            }
+          : null,
+      );
     } catch (err) {
-      setNotice(err instanceof Error ? `导入失败：${err.message}` : "导入失败");
+      setNotice({ title: `导入「${file.name}」失败：${errText(err)}` });
     } finally {
       setBusy(null);
     }
@@ -228,13 +264,20 @@ export default function Shell({ token, onLogout }: Props) {
       const first = result.imported[0];
       if (first) selectNode({ id: first.id, title: first.title, type: "doc" });
 
-      const failed = result.skipped.length;
-      setNotice(
-        `导入 ${result.imported.length} 篇` +
-          (failed > 0 ? `，跳过 ${failed} 个（${result.skipped[0]!.path}：${result.skipped[0]!.reason}）` : ""),
-      );
+      const parts = [`导入 ${result.imported.length} 篇`];
+      if (result.skipped.length > 0) parts.push(`跳过 ${result.skipped.length} 个`);
+      if (result.warned.length > 0) parts.push(`${result.warned.length} 篇有写法没能完整转换`);
+      const items = [
+        ...result.skipped.map((s) => `跳过 ${s.path}：${s.reason}`),
+        ...result.warned.map((w) => `${w.path}：${w.warnings.map((x) => x.message + (x.count > 1 ? `（${x.count} 处）` : "")).join("；")}`),
+      ];
+      setNotice({
+        title: parts.join("，"),
+        items: items.length > 0 ? capItems(items) : undefined,
+        hint: result.warned.length > 0 ? "单独导入某篇可以看到每类问题的修改建议" : undefined,
+      });
     } catch (err) {
-      setNotice(err instanceof Error ? `导入失败：${err.message}` : "导入失败");
+      setNotice({ title: `导入失败：${errText(err)}` });
     } finally {
       setProgress(null);
       setBusy(null);
@@ -253,7 +296,7 @@ export default function Shell({ token, onLogout }: Props) {
       if (activeNode && res.deletedIds.includes(activeNode.id)) setActiveNode(null);
       refreshNodes();
     } catch (e) {
-      setNotice(e instanceof Error ? `删除失败：${e.message}` : "删除失败");
+      setNotice({ title: `删除失败：${errText(e)}` });
     }
   }
 
@@ -303,6 +346,10 @@ export default function Shell({ token, onLogout }: Props) {
               <button className={styles.navItem} onClick={() => { setActiveNode(null); setDrawerOpen(false); }}>
                 <HomeIcon />
                 <span className={styles.navText}>首页</span>
+              </button>
+              <button className={styles.navItem} onClick={() => { setInboxOpen(true); setDrawerOpen(false); }}>
+                <InboxIcon />
+                <span className={styles.navText}>收件箱</span>
               </button>
             </div>
           )}
@@ -452,7 +499,15 @@ export default function Shell({ token, onLogout }: Props) {
           )}
           {notice && (
             <div className={styles.notice} role="status">
-              <span>{notice}</span>
+              <div className={styles.noticeBody}>
+                <div>{notice.title}</div>
+                {notice.items && (
+                  <ul className={styles.noticeItems}>
+                    {notice.items.map((item, i) => <li key={i}>{item}</li>)}
+                  </ul>
+                )}
+                {notice.hint && <div className={styles.noticeHint}>{notice.hint}</div>}
+              </div>
               <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示">×</button>
             </div>
           )}
@@ -498,6 +553,17 @@ export default function Shell({ token, onLogout }: Props) {
           openById(id);
         }}
       />
+
+      {inboxOpen && (
+        <ProposalInbox
+          token={token}
+          onClose={() => setInboxOpen(false)}
+        />
+      )}
+
+      {activeNode?.type === "collection" && (
+        <TableView nodeId={activeNode.id} token={token} />
+      )}
     </div>
   );
 }
@@ -717,6 +783,14 @@ function HomeIcon() {
   return (
     <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M3 11 12 3l9 8" /><path d="M5 10v10h14V10" />
+    </svg>
+  );
+}
+
+function InboxIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
     </svg>
   );
 }
