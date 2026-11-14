@@ -12,11 +12,13 @@ import { search } from "./ops/search.js";
 import { changeList, changeVerify } from "./ops/changes.js";
 import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantList, grantRevoke } from "./ops/grants.js";
+import { proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
 export { assertAccess, subjectOf } from "./policy.js";
 export { recordChange } from "./audit.js";
+export { createProposal, approveProposal, rejectProposal, listProposals } from "./proposal.js";
 
 /** 注册表：所有操作的唯一目录。新增操作只能加到这里。 */
 const ALL: AnyOp[] = [
@@ -40,6 +42,9 @@ const ALL: AnyOp[] = [
   grantList,
   grantCreate,
   grantRevoke,
+  proposalList,
+  proposalApprove,
+  proposalReject,
 ];
 
 export class OperationRegistry {
@@ -65,7 +70,9 @@ export class OperationRegistry {
 
   /**
    * 执行一次操作。这是所有入口（REST / MCP / 未来的 UI、自动化）的唯一通道：
-   * 校验输入 → 解析目标 → 判定权限 → 事务内执行 → 校验是否留痕。
+   * 校验输入 → 解析目标 → 判定权限 → 风险分级 → 事务内执行 → 校验是否留痕。
+   *
+   * L2+ 风险且 Agent trust_level < 2：生成提案而不执行
    */
   async execute(name: string, rawInput: unknown, ctx: OpContext): Promise<unknown> {
     const op = this.get(name);
@@ -79,10 +86,47 @@ export class OperationRegistry {
     return tx(ctx.pool, async (c) => {
       await assertAccess(c, ctx.principal, op.relation, target);
 
+      const needsApproval =
+        op.baseRisk >= 2 &&
+        ctx.principal.kind === "agent" &&
+        ctx.principal.trust_level < 2;
+
+      if (needsApproval) {
+        const { createProposal } = await import("./proposal.js");
+        const { recordChange } = await import("./audit.js");
+
+        const change = await recordChange(c, ctx, {
+          op: op.name,
+          nodeId: (input as { nodeId?: string }).nodeId ?? null,
+          riskClass: op.baseRisk,
+          payload: input as Record<string, unknown>,
+          inverse: null,
+          status: "pending_approval",
+        });
+
+        const proposalId = await createProposal(
+          c,
+          ctx,
+          [{ id: change.id, op: op.name, payload: input as Record<string, unknown>, nodeId: change.node_id }],
+          op.title,
+          (input as { rationale?: string }).rationale ?? null,
+          op.baseRisk,
+        );
+
+        ctx.audit.audited = true;
+
+        return {
+          proposal: {
+            id: proposalId,
+            status: "pending_approval",
+            message: "操作需要审批，请等待 approver 批准",
+          },
+        };
+      }
+
       ctx.audit.audited = false;
       const out = await op.execute(input, ctx, c);
 
-      // 不变量：任何写操作都必须留下 change 记录
       if (op.baseRisk >= 1 && !ctx.audit.audited) {
         throw new AppError("internal", `操作 ${name} 未写入审计记录`);
       }

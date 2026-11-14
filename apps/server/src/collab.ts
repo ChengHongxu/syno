@@ -87,16 +87,26 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       });
       if (!meta) throw new Error("not found");
 
-      const state = await store.load(principal.workspace_id, nodeId);
-      if (state) {
-        Y.applyUpdate(document, state);
-        return;
+      try {
+        const state = await store.load(principal.workspace_id, nodeId);
+        if (state) {
+          Y.applyUpdate(document, state);
+          return;
+        }
+        // 首次协作：以存储里的块树为起点，块 ID 原样带进 Y.Doc
+        const tree: BlockTree = isBlockTree(meta.doc) ? meta.doc : { version: 1, root: [], blocks: {} };
+        const seed = treeToYDoc(tree, deps.schema);
+        Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
+        return document;
+      } catch (e) {
+        // 只在服务端日志里出现的错误，用户看到的就是一篇空白文档。
+        // reason 会随拒绝消息发给客户端（onAuthenticationFailed），编辑器据此显示原因。
+        const message = e instanceof Error ? e.message : String(e);
+        console.error(`[collab] load failed for ${nodeId}: ${message}`);
+        throw Object.assign(new Error(message), {
+          reason: `文档内容无法在编辑器里打开：${message}。建议删除这篇文档后重新导入`,
+        });
       }
-      // 首次协作：以存储里的块树为起点，块 ID 原样带进 Y.Doc
-      const tree: BlockTree = isBlockTree(meta.doc) ? meta.doc : { version: 1, root: [], blocks: {} };
-      const seed = treeToYDoc(tree, deps.schema);
-      Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
-      return document;
     },
 
     async onStoreDocument({ document, documentName, lastContext }: onStoreDocumentPayload<CollabContext>) {

@@ -76,4 +76,18 @@ export type ChangeRow = {
   created_at: Date;
 };
 
+export type ProposalRow = {
+  id: string;
+  workspace_id: string;
+  session_id: string | null;
+  author_id: string;
+  title: string;
+  rationale: string | null;
+  risk_class: number;
+  status: "open" | "approved" | "rejected" | "partial" | "applied";
+  reviewed_by: string | null;
+  reviewed_at: Date | null;
+  created_at: Date;
+};
+
 export * from "./migrate.js";
