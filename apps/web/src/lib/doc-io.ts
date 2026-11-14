@@ -7,8 +7,15 @@
  * 旧的 Y.Doc，下一次落库会把导入结果覆盖回去）；二是覆盖式导入
  * 在块级 diff 里表现为「整篇删除 + 整篇新增」，审计读不出人话。
  */
-import { markdownToInput, treeToMarkdown, type BlockIdExport } from "@syno/editor";
-import { isBlockTree, type BlockTree, type InputBlock } from "@syno/blocks";
+import {
+  getSchema,
+  markdownToInputWithReport,
+  treeToMarkdown,
+  validateTree,
+  type BlockIdExport,
+  type MarkdownWarning,
+} from "@syno/editor";
+import { isBlockTree, normalizeTree, type BlockTree, type InputBlock } from "@syno/blocks";
 import { callOp } from "./api.ts";
 
 interface NodeView {
@@ -60,24 +67,27 @@ export function downloadMarkdown(title: string, markdown: string): void {
  * 导入：Markdown → 新文档。
  * 标题优先取 frontmatter 的 title，其次是与文件名相同的一级标题，
  * 都没有就用原文件名。与标题重复的一级标题不留在正文里。
+ * warnings 是被降级或按字面保留的写法，由界面告诉用户怎么改。
  */
 export async function importMarkdown(
   file: File,
   spaceId: string,
   token: string,
-): Promise<NodeView> {
-  const { blocks, title } = prepareImport(await file.text(), file.name);
+): Promise<{ node: NodeView; warnings: MarkdownWarning[] }> {
+  const { blocks, title, warnings } = prepareImport(await file.text(), file.name);
   const data = await callOp<{ node: NodeView }>(
     "node.create",
     { spaceId, type: "doc", title, blocks },
     token,
   );
-  return data.node;
+  return { node: data.node, warnings };
 }
 
 export interface VaultImportResult {
   imported: { title: string; id: string; path: string }[];
   skipped: { path: string; reason: string }[];
+  /** 导入成功但有写法被降级的文件 */
+  warned: { path: string; warnings: MarkdownWarning[] }[];
 }
 
 /**
@@ -104,7 +114,7 @@ export async function importVault(
   token: string,
   onProgress?: (done: number, total: number) => void,
 ): Promise<VaultImportResult> {
-  const result: VaultImportResult = { imported: [], skipped: [] };
+  const result: VaultImportResult = { imported: [], skipped: [], warned: [] };
   const byPath = new Map(files.map((f) => [relativePath(f), f]));
   const { accepted, skipped } = screenVaultFiles([...byPath.keys()]);
   result.skipped.push(...skipped);
@@ -149,8 +159,9 @@ export async function importVault(
       result.skipped.push({ path, reason: "父目录创建失败" });
     } else {
       try {
-        const node = await importFile(file, spaceId, parentId, token);
+        const { node, warnings } = await importFile(file, spaceId, parentId, token);
         result.imported.push({ title: node.title, id: node.id, path });
+        if (warnings.length > 0) result.warned.push({ path, warnings });
       } catch (e) {
         result.skipped.push({ path, reason: e instanceof Error ? e.message : "导入失败" });
       }
@@ -167,7 +178,7 @@ async function importFile(
   spaceId: string,
   parentId: string,
   token: string,
-): Promise<NodeView> {
+): Promise<{ node: NodeView; warnings: MarkdownWarning[] }> {
   const prepared = prepareImport(await file.text(), file.name);
   const data = await callOp<{ node: NodeView }>(
     "node.create",
@@ -181,7 +192,7 @@ async function importFile(
     },
     token,
   );
-  return data.node;
+  return { node: data.node, warnings: prepared.warnings };
 }
 
 /**
@@ -217,6 +228,8 @@ export interface PreparedImport {
   title: string;
   /** frontmatter 的键值。空对象表示文件没有 frontmatter */
   frontmatter: Record<string, string>;
+  /** 被降级或按字面保留的写法，附修改建议 */
+  warnings: MarkdownWarning[];
 }
 
 /**
@@ -226,11 +239,25 @@ export interface PreparedImport {
  * 与文件名相同的一级标题，都没有就用文件名。被用作标题的一级标题
  * 从正文里去掉，否则标题在侧栏和正文里各出现一次。
  * 其余一级标题留着：它往往是正文的章节名，不是文档名。
+ *
+ * 解析结果先按编辑器 schema 校验一遍：打不开的块树不该写进库，
+ * 否则用户只看到一篇空文档，不知道哪里出了问题。
  */
 export function prepareImport(markdown: string, filename: string): PreparedImport {
   const filenameTitle = filename.replace(/\.(md|markdown|txt)$/i, "") || "导入的文档";
   const { body, frontmatter } = stripFrontmatter(markdown);
-  const blocks = markdownToInput(body);
+  const { blocks, warnings } = markdownToInputWithReport(body);
+
+  // 空文件照常导入；有字却一块都没认出来，多半是格式问题，直接说
+  if (blocks.length === 0 && body.trim() !== "") {
+    throw new Error("没有识别到任何内容：文件里有文字，但没有能解析的 Markdown 段落。请确认文件是 UTF-8 编码的 Markdown 文本");
+  }
+  try {
+    validateTree(normalizeTree(blocks, "human:import"), getSchema());
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new Error(`这份 Markdown 有编辑器无法表示的结构（${reason}）。请检查对应位置的列表、表格或引用写法，或把这段放进代码块后再导入`);
+  }
 
   const frontmatterTitle = frontmatter["title"]?.trim() ?? "";
   const first = blocks[0];
@@ -242,7 +269,7 @@ export function prepareImport(markdown: string, filename: string): PreparedImpor
   else if (firstText === filenameTitle) title = firstText;
 
   if (firstIsH1 && firstText === title) blocks.shift();
-  return { blocks, title, frontmatter };
+  return { blocks, title, frontmatter, warnings };
 }
 
 /**

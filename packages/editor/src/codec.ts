@@ -197,6 +197,20 @@ export function treeToDoc(tree: BlockTree, schema: Schema): PMJsonNode {
   return { type: "doc", content };
 }
 
+/**
+ * 块树能否在编辑器里打开：先走一遍编码，再按 schema 的 content 表达式校验。
+ * 写入点用它挡住打不开的文档，不合法时抛 bad_request，消息说清是哪一块。
+ */
+export function validateTree(tree: BlockTree, schema: Schema): void {
+  const json = treeToDoc(tree, schema);
+  try {
+    schema.nodeFromJSON(json).check();
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new AppError("bad_request", `文档结构不符合编辑器要求：${reason}`);
+  }
+}
+
 function pmToBlock(node: PMNode, authorFallback: string | null): Block {
   const type = node.type.name;
   if (!BLOCK_NODE_TYPES.has(type)) {

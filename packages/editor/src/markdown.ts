@@ -312,12 +312,95 @@ function clampLevel(value: unknown): number {
  * 调用方交给 normalizeTree 后才会拿到 ID 与作者 —— 导入不决定身份。
  */
 export function markdownToInput(markdown: string): InputBlock[] {
+  return markdownToInputWithReport(markdown).blocks;
+}
+
+/**
+ * 导入时被降级或按字面保留的写法。导入不会因为它们失败，
+ * 但用户需要知道哪些地方和原文不一样、怎么改。同一类只报一条，带次数和首个例子。
+ */
+export interface MarkdownWarning {
+  kind: MarkdownWarningKind;
+  message: string;
+  hint: string;
+  count: number;
+  /** 第一次出现处的原文片段 */
+  sample?: string;
+}
+
+export type MarkdownWarningKind =
+  | "inline-image"
+  | "html"
+  | "math"
+  | "toc"
+  | "footnote"
+  | "unclosed-fence"
+  | "unclosed-details";
+
+const WARNING_TEXT: Record<MarkdownWarningKind, { message: string; hint: string }> = {
+  "inline-image": {
+    message: "夹在文字中间的图片导入成了指向图片的链接",
+    hint: "把图片单独放一行（前后空一行），就会导入为图片块",
+  },
+  html: {
+    message: "HTML 标签不支持，按原样保留为文字",
+    hint: "改用 Markdown 写法：<b> → **粗体**，<a> → [文字](地址)，<img> → ![说明](地址)，<br> 直接换行；只有 <u>、<details>、<summary> 能识别",
+  },
+  math: {
+    message: "数学公式（$$）不支持，按原样保留为文字",
+    hint: "可以放进代码块（```latex）保留公式源码",
+  },
+  toc: {
+    message: "目录标记 [TOC] 不支持，按原样保留为文字",
+    hint: "侧栏的大纲就是目录，可以删掉这一行",
+  },
+  footnote: {
+    message: "脚注（[^1]）不支持，按原样保留为文字",
+    hint: "改成正文里的括注，或在文末用列表列出注释",
+  },
+  "unclosed-fence": {
+    message: "代码块缺少结束的 ```，它后面的内容全部进了代码块",
+    hint: "在代码结束处补一行与开头相同的 ``` 或 ~~~",
+  },
+  "unclosed-details": {
+    message: "<details> 缺少 </details>，它后面的内容全部进了折叠块",
+    hint: "在折叠内容结束处补一行 </details>",
+  },
+};
+
+/** 只在一次 markdownToInputWithReport 调用期间有值；为 null 时 warn 不记录 */
+let warnings: Map<MarkdownWarningKind, MarkdownWarning> | null = null;
+
+function warn(kind: MarkdownWarningKind, sample?: string): void {
+  if (!warnings) return;
+  const hit = warnings.get(kind);
+  if (hit) {
+    hit.count++;
+    return;
+  }
+  const s = sample?.trim();
+  warnings.set(kind, {
+    kind,
+    ...WARNING_TEXT[kind],
+    count: 1,
+    ...(s ? { sample: s.length > 60 ? `${s.slice(0, 60)}…` : s } : {}),
+  });
+}
+
+/** 同 markdownToInput，另外报告哪些写法被降级或按字面保留 */
+export function markdownToInputWithReport(markdown: string): {
+  blocks: InputBlock[];
+  warnings: MarkdownWarning[];
+} {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   refDefs = collectRefDefs(lines);
+  warnings = new Map();
   try {
-    return parseBlocks(lines, 0, 0).blocks;
+    const blocks = parseBlocks(lines, 0, 0).blocks;
+    return { blocks, warnings: [...warnings.values()] };
   } finally {
     refDefs = new Map();
+    warnings = null;
   }
 }
 
@@ -349,7 +432,8 @@ function collectRefDefs(lines: string[]): Map<string, string> {
     }
     if (fence !== null) continue;
     const m = /^ {0,3}\[((?:\\.|[^\]\\])+)\]:\s*(<[^>]*>|\S+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/.exec(line);
-    if (!m) continue;
+    // [^1]: … 是脚注定义，不是链接定义，留在正文里
+    if (!m || m[1]!.startsWith("^")) continue;
     const label = normalizeLabel(m[1]!);
     const dest = m[2]!.startsWith("<") ? m[2]!.slice(1, -1) : m[2]!;
     if (!defs.has(label)) defs.set(label, unescapePunct(dest));
@@ -413,16 +497,19 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       const marker = fence[1]!;
       const lang = fence[2]!.trim();
       const body: string[] = [];
+      let closed = false;
       i++;
       while (i < lines.length) {
         const l = lines[i]!;
         if (l.trim().startsWith(marker)) {
+          closed = true;
           i++;
           break;
         }
         body.push(l);
         i++;
       }
+      if (!closed && body.some((l) => l.trim() !== "")) warn("unclosed-fence", line);
       blocks.push({
         type: "codeBlock",
         props: lang ? { language: lang } : {},
@@ -481,6 +568,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         inner.push(lines[i]!.replace(new RegExp(`^ {0,${indent}}`), ""));
         i++;
       }
+      if (i >= lines.length) warn("unclosed-details", line);
       i++; // 跳过 </details>
       let summary = "";
       if (inner.length > 0) {
@@ -555,9 +643,13 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       i++;
     }
     if (texts.length === 0) {
-      i++; // 防御：不认识的行走一步，避免死循环
+      // 防御：像块开头却没有分支认领的行（如 `![a](b))`），按普通段落收下，
+      // 既避免死循环，也不悄悄丢掉内容
+      blocks.push({ type: "paragraph", content: parseInline(line.trim()) });
+      i++;
       continue;
     }
+    if (texts.length === 1 && /^\[toc\]$/i.test(texts[0]!.trim())) warn("toc", texts[0]);
     if (setext) {
       blocks.push({ type: "heading", props: { level: setext }, content: parseInline(texts.join(" ")) });
       continue;
@@ -952,6 +1044,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
     if (ch === "!" && text[i + 1] === "[") {
       const img = matchLink(text, i + 1);
       if (img) {
+        warn("inline-image", text.slice(i, img.end));
         const alt = unescapePunct(img.text) || img.href;
         if (inLink) buffer += alt;
         else pushLink([{ type: "text", text: alt }], img.href);
@@ -962,6 +1055,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
 
     // 链接 [text](href "title") / [text][id] / [text][] / [id]
     if (ch === "[") {
+      if (text[i + 1] === "^") warn("footnote", text.slice(i, text.indexOf("]", i) + 1 || undefined));
       const link = matchLink(text, i) ?? matchRefLink(text, i);
       if (link) {
         const label = parseInline(link.text, true);
@@ -982,6 +1076,21 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
         i = close + 4;
         continue;
       }
+    }
+
+    // 其他 HTML 标签、注释、$$ 公式：按字面保留，记一条提示
+    // 结束标签不单独计数，一对标签算一处
+    if (ch === "<") {
+      const tag = /^(?:<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>|<!--)/.exec(text.slice(i));
+      if (tag && !/^<u>$/i.test(tag[0])) warn("html", tag[0]);
+    } else if (ch === "$" && text[i + 1] === "$") {
+      // 整段公式按字面收下，里面的 _ * 不当强调解析
+      const close = text.indexOf("$$", i + 2);
+      const end = close < 0 ? i + 2 : close + 2;
+      warn("math", text.slice(i, end));
+      buffer += text.slice(i, end);
+      i = end;
+      continue;
     }
 
     buffer += ch;

@@ -41,6 +41,8 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
   const [localReady, setLocalReady] = useState(false);
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(null);
   const [titleLive, setTitleLive] = useState("");
+  // 文档打不开的原因（服务端拒绝或读取失败）。为空时不显示错误面板
+  const [loadError, setLoadError] = useState<string | null>(null);
   // 作者痕迹要知道「谁是我、谁是 Agent」。取不到时 selfId 为空，插件不画任何标记。
   // 编辑器只建一次，插件经 ref 读取最新值；取到后发一个 meta 事务让它重算
   const traceRef = useRef<AuthorTraceOptions>({ selfId: "", agentIds: new Set() });
@@ -64,12 +66,13 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
   // 拉节点元信息（标题）
   useEffect(() => {
     setNodeMeta(null);
+    setLoadError(null);
     callOp<{ node: NodeMeta }>("node.get", { nodeId, includeDoc: false }, token)
       .then((data) => {
         setNodeMeta(data.node);
         setTitleLive(data.node.title);
       })
-      .catch(() => {});
+      .catch((e) => setLoadError(`无法读取文档信息：${e instanceof Error ? e.message : String(e)}`));
   }, [nodeId, token]);
 
   const [ydoc] = useState(() => new Y.Doc());
@@ -116,6 +119,12 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
         if (s === "connected") setStatus("connected");
         else if (s === "disconnected") setStatus("error");
       },
+      // 服务端拒绝打开（无权限、文档不存在、内容无法还原）时，reason 是给用户看的中文说明。
+      // 不处理的话编辑器只是一片空白，用户不知道发生了什么
+      onAuthenticationFailed({ reason }) {
+        setLoadError(reason && reason !== "permission-denied" ? reason : "没有权限打开这篇文档");
+        setStatus("error");
+      },
     });
     providerRef.current = provider;
     return () => { provider.destroy(); };
@@ -154,6 +163,12 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
             onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
           />
         )}
+        {loadError && (
+          <div className={styles.loadError} role="alert">
+            <strong>文档没有打开</strong>
+            <span>{loadError}</span>
+          </div>
+        )}
         <div ref={bodyRef} className={styles.body}>
           <EditorContent editor={editor} />
           <BlockHandle editor={editor} containerRef={bodyRef} />
@@ -162,7 +177,7 @@ export default function EditorPane({ nodeId, token, onTitleChange }: Props) {
       {/* 放在 .wrap 外：它按 .canvas 定位，浮在视口右下，不随正文滚走 */}
       <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
         <span className={styles.dot} data-status={status} aria-hidden />
-        <span>{statusLabel(status, localReady)}</span>
+        <span>{loadError ? "无法打开" : statusLabel(status, localReady)}</span>
       </div>
     </>
   );

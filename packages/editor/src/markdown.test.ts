@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeTree, type BlockTree, type InputBlock } from "@syno/blocks";
-import { markdownToInput, parseInline, treeToMarkdown } from "./markdown.js";
+import { markdownToInput, markdownToInputWithReport, parseInline, treeToMarkdown } from "./markdown.js";
 
 function roundTrip(input: InputBlock[]): BlockTree {
   return normalizeTree(markdownToInput(treeToMarkdown(normalizeTree(input, "human:test"))), "human:test");
@@ -518,4 +518,57 @@ test("行内代码外面套粗体/链接：code 排斥其他 mark，粗体让位
   const link = parseInline("[`all`](#大模型测试)");
   assert.deepEqual(marksOf(link[0]), ["link"]);
   assert.equal(hrefOf(link[0]), "#大模型测试");
+});
+
+// ── 导入报告：不支持的写法要告诉用户，而不是悄悄降级 ──
+
+const kinds = (md: string) => markdownToInputWithReport(md).warnings.map((w) => w.kind);
+
+test("报告：常见不支持写法各报一条，带次数和例子", () => {
+  const { warnings } = markdownToInputWithReport(
+    "[TOC]\n\n文字 ![a](b.png) 和 ![c](d.png)\n\n<b>粗</b> <br> <u>下</u>\n\n脚注[^1]\n\n[^1]: 注释\n\n$$x_1^2$$",
+  );
+  assert.deepEqual(
+    warnings.map((w) => [w.kind, w.count]),
+    [["toc", 1], ["inline-image", 2], ["html", 2], ["footnote", 2], ["math", 1]],
+  );
+  assert.equal(warnings.find((w) => w.kind === "html")!.sample, "<b>");
+  for (const w of warnings) assert.ok(w.message && w.hint);
+});
+
+test("报告：支持的写法不报", () => {
+  assert.deepEqual(
+    kinds("# 标题\n\n![图](a.png)\n\n<u>下划线</u> <https://a.com> [x][1]\n\n[1]: https://b.com\n\n<details>\n<summary>s</summary>\n\n内容\n</details>\n\n```js\nlet a\n```"),
+    [],
+  );
+});
+
+test("报告：代码块、<details> 没闭合", () => {
+  assert.deepEqual(kinds("```js\nlet a = 1\n\n# 不是标题"), ["unclosed-fence"]);
+  assert.deepEqual(kinds("<details>\n<summary>s</summary>\n内容"), ["unclosed-details"]);
+});
+
+test("报告：代码里的 HTML、公式不报", () => {
+  assert.deepEqual(kinds("`<div>` 和 `$$a$$`\n\n```html\n<div></div>\n```"), []);
+});
+
+test("公式整段按字面保留，下划线不当斜体", () => {
+  assert.deepEqual(parseInline("$$a_1 + b_1$$"), [{ type: "text", text: "$$a_1 + b_1$$" }]);
+});
+
+test("脚注定义不当链接定义吃掉", () => {
+  const blocks = markdownToInput("正文[^1]\n\n[^1]: 注释内容");
+  assert.equal(blocks.length, 2);
+  assert.deepEqual(blocks[1], { type: "paragraph", content: [{ type: "text", text: "[^1]: 注释内容" }] });
+});
+
+test("像块开头却没被认领的行不丢", () => {
+  const blocks = markdownToInput("![a](b))");
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0]!.type, "paragraph");
+});
+
+test("报告不影响 markdownToInput 的后续调用", () => {
+  markdownToInputWithReport("<b>x</b>");
+  assert.deepEqual(markdownToInput("<b>x</b>"), [{ type: "paragraph", content: [{ type: "text", text: "<b>x</b>" }] }]);
 });

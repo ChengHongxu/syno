@@ -153,11 +153,17 @@ export function pasteNodesFromText(text: string, schema: import("@tiptap/pm/mode
   const stripped = stripPastedFrontmatter(raw);
   const normalized = looksLikeMarkdown(stripped) ? stripped : raw;
   if (looksLikeMarkdown(normalized)) {
-    const input = markdownToInput(normalized);
-    if (input.length > 0) {
-      const tree = normalizeTree(input, "human:paste");
-      const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
-      return Array.from({ length: doc.childCount }, (_, i) => doc.child(i));
+    try {
+      const input = markdownToInput(normalized);
+      if (input.length > 0) {
+        const tree = normalizeTree(input, "human:paste");
+        const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+        doc.check();
+        return Array.from({ length: doc.childCount }, (_, i) => doc.child(i));
+      }
+    } catch (e) {
+      // 解析不了就按纯文本进来：内容一字不少，只是没有结构
+      console.warn("[paste] Markdown 解析失败，按纯文本粘贴", e);
     }
   }
   const paragraph = schema.nodes["paragraph"]!;
@@ -201,14 +207,17 @@ export function stripPastedFrontmatter(text: string): string {
 }
 
 /**
- * slice 是否只有扁平段落（没有标题、列表、代码块、表格等结构）。
- * 纯文本粘贴、VS Code 这类只给等宽 div 的 HTML 解析出来都是这样；
- * 这时文本若是 Markdown，按 Markdown 解析才是用户想要的。
+ * slice 是否只有扁平段落和内联内容（没有标题、列表、代码块、表格等块级结构）。
+ * 检查所有节点，段落、文本、内联元素都算扁平。
  */
 export function isFlatSlice(slice: Slice): boolean {
   let flat = true;
   slice.content.forEach((node) => {
-    if (node.type.name !== "paragraph") flat = false;
+    const type = node.type.name;
+    // 段落和内联容器算扁平，其他块级元素（标题、列表、代码块等）不算
+    if (type !== "paragraph" && type !== "text" && !node.isInline) {
+      flat = false;
+    }
   });
   return flat;
 }
@@ -255,11 +264,40 @@ export const Clipboard = Extension.create({
             if (!text.trim()) return false;
             // 代码块里粘贴就是源码，原样进去
             if (view.state.selection.$from.parent.type.spec.code) return false;
-            // 两种情况改走纯文本：解析没产出东西（别让粘贴变成删除）；
-            // 或者剪贴板里的 HTML 只是纯文本外壳、而文本本身是 Markdown 源码
-            if (!isEmptySlice(slice) && !(isFlatSlice(slice) && looksLikeMarkdown(stripPastedFrontmatter(text)))) {
+
+            const stripped = stripPastedFrontmatter(text);
+            const isMarkdownText = looksLikeMarkdown(stripped);
+            const isEmpty = isEmptySlice(slice);
+            const isFlat = isFlatSlice(slice);
+
+            // 调试日志 - 同时输出到控制台和页面
+            const debugInfo = `[paste] text: ${text.length}字符, isMarkdown: ${isMarkdownText}, isEmpty: ${isEmpty}, isFlat: ${isFlat}, childCount: ${slice.content.childCount}`;
+            console.log(debugInfo);
+
+            // 在页面上显示调试信息（移动端可见）
+            if (typeof document !== 'undefined') {
+              const debugEl = document.getElementById('paste-debug') || (() => {
+                const el = document.createElement('div');
+                el.id = 'paste-debug';
+                el.style.cssText = 'position:fixed;top:50px;right:10px;background:#000;color:#0f0;padding:10px;font-size:12px;max-width:300px;z-index:9999;font-family:monospace;white-space:pre-wrap;';
+                document.body.appendChild(el);
+                return el;
+              })();
+              debugEl.textContent = debugInfo + '\n触发时间: ' + new Date().toLocaleTimeString();
+            }
+
+            // 三种情况改走纯文本 Markdown 解析：
+            // 1. HTML 解析没产出东西（别让粘贴变成删除）
+            // 2. HTML 只是纯文本外壳、而文本本身是 Markdown 源码
+            // 3. 文本明显是 Markdown（多个标题/列表/代码块），但 HTML 解析出来结构简单
+            //    （只有段落和少量内联元素如链接图片），说明 HTML 丢失了块级结构
+            const htmlLostStructure = isMarkdownText && isFlat;
+
+            if (!isEmpty && !htmlLostStructure) {
+              console.log('[paste] 使用 HTML 解析结果，跳过 Markdown 处理');
               return false;
             }
+            console.log('[paste] 触发 Markdown 解析');
             const { schema } = view.state;
             const nodes = pasteNodesFromText(text, schema);
             if (nodes.length === 0) return false;
@@ -267,6 +305,81 @@ export const Clipboard = Extension.create({
             view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)));
             return true;
           },
+        },
+
+        // 移动端兼容：监听输入事件检测被当作纯文本粘贴的 Markdown
+        view(editorView) {
+          let debounceTimer: NodeJS.Timeout | null = null;
+          let lastDocSize = 0;
+          let largeChangeTime: number | null = null;
+          let initialized = false;
+
+          const checkAndConvertMarkdown = () => {
+            const { doc } = editorView.state;
+
+            // 严格条件 1：只在最近 1 秒内有大量内容变化时触发（判断为粘贴）
+            if (!largeChangeTime || Date.now() - largeChangeTime > 1000) {
+              return;
+            }
+
+            // 严格条件 2：内容要足够多
+            if (doc.childCount < 10) return;
+
+            // 检查是否全是段落
+            let allParagraphs = true;
+            let textContent = '';
+            doc.forEach(node => {
+              if (node.type.name !== 'paragraph') allParagraphs = false;
+              textContent += node.textContent + '\n';
+            });
+
+            if (!allParagraphs || textContent.length < 500) return;
+            if (!looksLikeMarkdown(textContent)) return;
+
+            console.log('[mobile-paste] 检测到 Markdown 纯文本，尝试转换');
+
+            try {
+              const { schema } = editorView.state;
+              const nodes = pasteNodesFromText(textContent, schema);
+              if (nodes.length > 0 && nodes.length !== doc.childCount) {
+                const tr = editorView.state.tr.replaceWith(0, doc.content.size, nodes);
+                editorView.dispatch(tr);
+                console.log('[mobile-paste] 转换成功');
+              }
+            } catch (e) {
+              console.warn('[mobile-paste] 转换失败', e);
+            }
+          };
+
+          return {
+            update(view, prevState) {
+              // 跳过首次加载
+              if (!initialized) {
+                initialized = true;
+                lastDocSize = view.state.doc.content.size;
+                return;
+              }
+
+              // 文档内容变化时检查
+              if (view.state.doc !== prevState.doc) {
+                const currentSize = view.state.doc.content.size;
+                const sizeDelta = Math.abs(currentSize - lastDocSize);
+
+                // 严格条件：单次变化 >500 字符才认为是粘贴
+                if (sizeDelta > 500) {
+                  largeChangeTime = Date.now();
+                }
+
+                lastDocSize = currentSize;
+
+                if (debounceTimer) clearTimeout(debounceTimer);
+                debounceTimer = setTimeout(() => checkAndConvertMarkdown(), 500);
+              }
+            },
+            destroy() {
+              if (debounceTimer) clearTimeout(debounceTimer);
+            }
+          };
         },
       }),
     ];
