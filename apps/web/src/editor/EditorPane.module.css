@@ -49,8 +49,8 @@
 .wrap :global(.tiptap) h3 { font-size: 1.5rem; font-weight: 600; margin: 1.25rem 0 0.5rem; line-height: 1.4; }
 
 .wrap :global(.tiptap) blockquote {
-  border-left: 3px solid #3b82f6;
-  background: rgba(59, 130, 246, 0.05);
+  border-left: 3px solid var(--agent);
+  background: var(--agent-wash);
   margin: 0.85em 0;
   padding: 12px 16px;
   color: var(--ink);
@@ -61,15 +61,15 @@
 .wrap :global(.tiptap) :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 0.95em;
-  background: rgba(135, 131, 120, 0.15);
+  background: var(--surface-sunk);
   border: none;
   border-radius: 3px;
   padding: 0.2em 0.4em;
 }
 
 .wrap :global(.tiptap) pre {
-  background: #f8f9fa;
-  border: 1px solid #e9ecef;
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
   border-radius: 6px;
   padding: 16px;
   overflow-x: auto;
@@ -120,18 +120,18 @@
   width: 18px;
   height: 18px;
   min-width: 18px;
-  border: 1.5px solid #d1d5db;
+  border: 1.5px solid var(--hairline);
   border-radius: 4px;
   cursor: pointer;
   appearance: none;
-  background: white;
+  background: var(--surface);
   position: relative;
   margin: 0;
 }
 
 .wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked {
-  background: #3b82f6;
-  border-color: #3b82f6;
+  background: var(--agent);
+  border-color: var(--agent);
 }
 
 .wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked::after {
@@ -141,13 +141,13 @@
   top: 2px;
   width: 5px;
   height: 9px;
-  border: solid white;
+  border: solid var(--surface);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
 
 .wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked ~ div {
-  color: #9ca3af;
+  color: var(--ink-3);
   text-decoration: line-through;
 }
 
