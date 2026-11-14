@@ -241,6 +241,22 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
+  async function deleteNode(node: NavNode) {
+    const descendants = countDescendants(nodes, node.id);
+    const label = node.title || "无标题";
+    const message = descendants > 0
+      ? `删除「${label}」及其下 ${descendants} 个子节点？`
+      : `删除「${label}」？`;
+    if (!window.confirm(message)) return;
+    try {
+      const res = await callOp<{ deletedIds: string[] }>("node.delete", { nodeId: node.id }, token);
+      if (activeNode && res.deletedIds.includes(activeNode.id)) setActiveNode(null);
+      refreshNodes();
+    } catch (e) {
+      setNotice(e instanceof Error ? `删除失败：${e.message}` : "删除失败");
+    }
+  }
+
   const tree = useMemo(() => buildTree(nodes), [nodes]);
 
   const docTitle = liveTitle ?? activeNode?.title ?? "";
@@ -314,6 +330,7 @@ export default function Shell({ token, onLogout }: Props) {
                       })
                     }
                     onSelect={selectNode}
+                    onDelete={(n) => void deleteNode(n)}
                   />
                 ))
               )}
@@ -505,6 +522,24 @@ function buildTree(nodes: NavNode[]): TreeEntry[] {
   return walk(null);
 }
 
+function countDescendants(nodes: NavNode[], rootId: string): number {
+  const children = new Map<string, string[]>();
+  for (const n of nodes) {
+    if (!n.parentId) continue;
+    const list = children.get(n.parentId) ?? [];
+    list.push(n.id);
+    children.set(n.parentId, list);
+  }
+  let count = 0;
+  const stack = [...(children.get(rootId) ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    count++;
+    stack.push(...(children.get(id) ?? []));
+  }
+  return count;
+}
+
 function TreeRow({
   entry,
   depth,
@@ -513,6 +548,7 @@ function TreeRow({
   activeId,
   onToggle,
   onSelect,
+  onDelete,
 }: {
   entry: TreeEntry;
   depth: number;
@@ -521,6 +557,7 @@ function TreeRow({
   activeId: string | null;
   onToggle: (id: string) => void;
   onSelect: (node: NavNode) => void;
+  onDelete: (node: NavNode) => void;
 }) {
   const { node, children } = entry;
   const hasChildren = children.length > 0;
@@ -555,6 +592,20 @@ function TreeRow({
           <DocIcon className={styles.navIcon} />
         )}
         {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
+        {!collapsed && (
+          <button
+            className={styles.rowDelete}
+            aria-label={`删除「${node.title || "无标题"}」`}
+            title="删除"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(node);
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <TrashIcon />
+          </button>
+        )}
       </li>
       {hasChildren && !folded &&
         children.map((child) => (
@@ -567,6 +618,7 @@ function TreeRow({
             activeId={activeId}
             onToggle={onToggle}
             onSelect={onSelect}
+            onDelete={onDelete}
           />
         ))}
     </>
@@ -673,6 +725,14 @@ function LogoutIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
     </svg>
   );
 }

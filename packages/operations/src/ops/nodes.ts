@@ -413,3 +413,46 @@ export const nodeUpdateTitle = defineOp({
     return { node: toNodeView(updated.rows[0]!) };
   },
 });
+
+export const nodeDelete = defineOp({
+  name: "node.delete",
+  title: "删除节点",
+  description:
+    "删除节点及其全部子节点（软删除：标记 deleted_at，数据保留可恢复）。" +
+    "删除后 node.list / node.get / 搜索都不再返回这些节点。高风险操作，会记录审计。",
+  input: z.object({ nodeId: z.string() }),
+  output: z.object({
+    nodeId: z.string(),
+    deletedIds: z.array(z.string()),
+    count: z.number(),
+  }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 3,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    // 软删除不会触发外键级联，子孙节点要自己沿 parent_id 找出来一并标记
+    const deleted = await c.query<{ id: string }>(
+      `with recursive t as (
+         select id from nodes where id = $1
+         union all
+         select n.id from nodes n join t on n.parent_id = t.id where n.deleted_at is null
+       )
+       update nodes set deleted_at = now(), updated_by = $2, updated_at = now()
+        where id in (select id from t) and deleted_at is null
+        returning id`,
+      [input.nodeId, ctx.principal.id],
+    );
+    const deletedIds = deleted.rows.map((r) => r.id);
+    await recordChange(c, ctx, {
+      op: "node.delete",
+      riskClass: 3,
+      nodeId: input.nodeId,
+      payload: { nodeId: input.nodeId, title: row.title, deletedIds, count: deletedIds.length },
+      inverse: { kind: "node.restore", nodeIds: deletedIds },
+    });
+    return { nodeId: input.nodeId, deletedIds, count: deletedIds.length };
+  },
+});

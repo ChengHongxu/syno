@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { assertAccess } from "./policy.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
 
-import { nodeCreate, nodeGet, nodeList, nodeMove, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
+import { nodeCreate, nodeDelete, nodeGet, nodeList, nodeMove, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
 import { spaceCreate, spaceList } from "./ops/spaces.js";
 import { collectionQuery, recordCreate, recordUpdate } from "./ops/collections.js";
 import { search } from "./ops/search.js";
@@ -30,6 +30,7 @@ const ALL: AnyOp[] = [
   nodeSetBlocks,
   nodeUpdateTitle,
   nodeMove,
+  nodeDelete,
   collectionQuery,
   recordCreate,
   recordUpdate,

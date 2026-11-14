@@ -191,6 +191,30 @@
 
 .chevron svg { transition: transform 120ms; }
 
+/* 删除按钮只在悬停 / 键盘聚焦时出现，平时不占视觉 */
+.rowDelete {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--ink-3);
+  border-radius: 3px;
+  opacity: 0;
+}
+
+.navItem:hover .rowDelete,
+.navItem:focus-within .rowDelete,
+.rowDelete:focus-visible { opacity: 1; }
+
+.rowDelete:hover { color: var(--ink); background: var(--hairline); }
+
+@media (hover: none) {
+  .rowDelete { opacity: 0.6; }
+}
+
 .navEmpty {
   padding: 6px 16px;
   font-size: 12px;
