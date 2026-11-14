@@ -149,7 +149,9 @@ function liftHeadings(root: HTMLElement): void {
  * 判断要保守：误判的代价是把用户的纯文本改写了，所以至少要有两处块级标记。
  */
 export function pasteNodesFromText(text: string, schema: import("@tiptap/pm/model").Schema): import("@tiptap/pm/model").Node[] {
-  const normalized = text.replace(/\r\n?/g, "\n");
+  const raw = text.replace(/\r\n?/g, "\n");
+  const stripped = stripPastedFrontmatter(raw);
+  const normalized = looksLikeMarkdown(stripped) ? stripped : raw;
   if (looksLikeMarkdown(normalized)) {
     const input = markdownToInput(normalized);
     if (input.length > 0) {
@@ -182,6 +184,33 @@ export function looksLikeMarkdown(text: string): boolean {
     if (hits >= 2) return true;
   }
   return false;
+}
+
+/**
+ * 去掉开头的 YAML frontmatter。粘贴没有地方放这些键值，
+ * 留着会变成一条分隔线加一个 setext 标题。只认值全是 `key: value` 的块，
+ * 免得把以分隔线开头的正文吞掉。
+ */
+export function stripPastedFrontmatter(text: string): string {
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
+  if (!match) return normalized;
+  const lines = match[1]!.split("\n").filter((l) => l.trim());
+  if (lines.length === 0 || !lines.every((l) => /^([^:\s][^:]*):(\s|$)|^\s+\S|^\s*-\s/.test(l))) return normalized;
+  return normalized.slice(match[0].length);
+}
+
+/**
+ * slice 是否只有扁平段落（没有标题、列表、代码块、表格等结构）。
+ * 纯文本粘贴、VS Code 这类只给等宽 div 的 HTML 解析出来都是这样；
+ * 这时文本若是 Markdown，按 Markdown 解析才是用户想要的。
+ */
+export function isFlatSlice(slice: Slice): boolean {
+  let flat = true;
+  slice.content.forEach((node) => {
+    if (node.type.name !== "paragraph") flat = false;
+  });
+  return flat;
 }
 
 export function isEmptySlice(slice: Slice): boolean {
@@ -222,10 +251,15 @@ export const Clipboard = Extension.create({
           },
 
           handlePaste(view: EditorView, event: ClipboardEvent, slice: Slice): boolean {
-            if (!isEmptySlice(slice)) return false;
-            // 解析没产出东西：退回纯文本，至少别让粘贴变成删除
             const text = event.clipboardData?.getData("text/plain") ?? "";
             if (!text.trim()) return false;
+            // 代码块里粘贴就是源码，原样进去
+            if (view.state.selection.$from.parent.type.spec.code) return false;
+            // 两种情况改走纯文本：解析没产出东西（别让粘贴变成删除）；
+            // 或者剪贴板里的 HTML 只是纯文本外壳、而文本本身是 Markdown 源码
+            if (!isEmptySlice(slice) && !(isFlatSlice(slice) && looksLikeMarkdown(stripPastedFrontmatter(text)))) {
+              return false;
+            }
             const { schema } = view.state;
             const nodes = pasteNodesFromText(text, schema);
             if (nodes.length === 0) return false;

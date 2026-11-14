@@ -328,6 +328,14 @@ export function markdownToInput(markdown: string): InputBlock[] {
  */
 let refDefs = new Map<string, string>();
 
+/**
+ * 容器块至少要有一个子块：单独一行 `>` 在 Markdown 里是合法的空引用，
+ * 但 schema 里空容器投影不出来，整篇文档会打不开。补一个空段落。
+ */
+function orEmptyParagraph(blocks: InputBlock[]): InputBlock[] {
+  return blocks.length > 0 ? blocks : [{ type: "paragraph", content: [] }];
+}
+
 function collectRefDefs(lines: string[]): Map<string, string> {
   const defs = new Map<string, string>();
   let fence: string | null = null;
@@ -452,7 +460,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         i++;
       }
       const callout = /^\[!([a-zA-Z]+)\]\s*$/.exec(inner[0]!.trim());
-      const nested = parseBlocks(callout ? inner.slice(1) : inner, 0, 0).blocks;
+      const nested = orEmptyParagraph(parseBlocks(callout ? inner.slice(1) : inner, 0, 0).blocks);
       blocks.push(
         callout
           ? { type: "callout", props: { tone: normalizeTone(callout[1]!) }, children: nested }
@@ -485,7 +493,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       blocks.push({
         type: "toggle",
         props: { summary, open },
-        children: parseBlocks(inner, 0, 0).blocks,
+        children: orEmptyParagraph(parseBlocks(inner, 0, 0).blocks),
       });
       continue;
     }
@@ -987,12 +995,21 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
 type MarkSpec = string | { type: string; attrs: Record<string, unknown> };
 
 /** 给一组内联节点追加一个 mark（不改原数组） */
+/**
+ * 给一段内联加 mark。schema 里 code 排斥其他所有 mark（`**`x`**` 叠出来的
+ * bold+code 投影时会报错），所以遇到行内代码：链接保留、代码样式让位，
+ * 免得丢掉地址；粗体、斜体这类只是样式，让给代码。
+ */
 function applyMark(nodes: InlineNode[], mark: MarkSpec): InlineNode[] {
-  return nodes.map((n) =>
-    n.type === "hardBreak"
-      ? n
-      : { ...n, marks: [...(n.marks ?? []), mark] as InlineNode["marks"] },
-  );
+  return nodes.map((n) => {
+    if (n.type === "hardBreak") return n;
+    const marks = (n.marks ?? []) as MarkSpec[];
+    if (marks.includes("code")) {
+      if (typeof mark === "string") return n;
+      return { ...n, marks: [...marks.filter((m) => m !== "code"), mark] as InlineNode["marks"] };
+    }
+    return { ...n, marks: [...marks, mark] as InlineNode["marks"] };
+  });
 }
 
 type EmphasisMatch = { inner: string; marks: MarkSpec[]; end: number };

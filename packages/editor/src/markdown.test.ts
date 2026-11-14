@@ -503,3 +503,19 @@ test("gist：HTML 属性里的网址不当裸链接，空地址链接只留文�
   assert.deepEqual(marksOf(empty[0]), []);
   assert.equal(hrefOf(empty.find((n) => n.text === "test link")), "#");
 });
+
+test("单独一行 > 的空引用：补空段落，空容器会让整篇文档投影失败", () => {
+  const blocks = markdownToInput("| a | b |\n| --- | --- |\n| 1 | 2 |\n\n> \n\n### 下一节\n");
+  assert.deepEqual(blocks.map((b) => b.type), ["table", "blockquote", "heading"]);
+  assert.deepEqual(blocks[1]!.children, [{ type: "paragraph", content: [] }]);
+  const toggle = markdownToInput("<details>\n</details>\n");
+  assert.equal(toggle[0]!.children!.length, 1);
+});
+
+test("行内代码外面套粗体/链接：code 排斥其他 mark，粗体让位、链接保留", () => {
+  const bold = parseInline("**`--cores 1`**");
+  assert.deepEqual(marksOf(bold[0]), ["code"]);
+  const link = parseInline("[`all`](#大模型测试)");
+  assert.deepEqual(marksOf(link[0]), ["link"]);
+  assert.equal(hrefOf(link[0]), "#大模型测试");
+});

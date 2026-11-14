@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { DOMParser as PMParser, Fragment, Slice } from "@tiptap/pm/model";
-import { normalizePastedHtml, isEmptySlice, looksLikeMarkdown, pasteNodesFromText } from "./clipboard.js";
+import { normalizePastedHtml, isEmptySlice, isFlatSlice, looksLikeMarkdown, pasteNodesFromText, stripPastedFrontmatter } from "./clipboard.js";
 import { getSchema } from "./schema.js";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -125,4 +125,25 @@ test("isEmptySlice：单个空段落算空，有文字就不算", () => {
   assert.equal(isEmptySlice(filled), false);
 
   assert.equal(isEmptySlice(Slice.empty), true);
+});
+
+test("纯文本粘贴：开头的 YAML frontmatter 去掉，不变成分隔线和标题", () => {
+  const schema = getSchema();
+  const md = "---\ntitle: YAML Front Matter\ndescription: x\n---\n\n# Editor.md\n\n# 换行TEST\n\n1\n2\n";
+  const nodes = pasteNodesFromText(md, schema);
+  assert.deepEqual(nodes.map((n) => n.type.name), ["heading", "heading", "paragraph"]);
+  assert.equal(nodes[0]!.textContent, "Editor.md");
+});
+
+test("stripPastedFrontmatter：以分隔线开头的正文不当 frontmatter", () => {
+  const text = "---\n普通一段话\n---\n";
+  assert.equal(stripPastedFrontmatter(text), text);
+});
+
+test("isFlatSlice：只有段落才算扁平，有标题就不是", () => {
+  const schema = getSchema();
+  const p = schema.nodes["paragraph"]!.create(null, schema.text("# 标题"));
+  const h = schema.nodes["heading"]!.create({ level: 1 }, schema.text("标题"));
+  assert.equal(isFlatSlice(new Slice(Fragment.from([p, p]), 0, 0)), true);
+  assert.equal(isFlatSlice(new Slice(Fragment.from([h, p]), 0, 0)), false);
 });
