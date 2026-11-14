@@ -258,7 +258,7 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
       if (has("underline")) piece = `<u>${piece}</u>`;
       if (link) {
         const href = linkHref(link);
-        piece = href ? `[${piece}](${href})` : piece;
+        piece = href ? `[${piece}](${linkDest(href)})` : piece;
       }
     }
     out += piece;
@@ -279,7 +279,14 @@ function linkHref(m: unknown): string {
 
 /** 段落内的转义：只转义会被重新解析成标记的字符 */
 function escapeInline(text: string): string {
-  return text.replace(/([\\`*_[\]<>])/g, "\\$1");
+  return text
+    .replace(/([\\`*_[\]<>])/g, "\\$1")
+    .replace(/&(?=#\d{1,7};|#[xX][0-9a-fA-F]{1,6};|[a-zA-Z][a-zA-Z0-9]{1,31};)/g, "\\&");
+}
+
+/** 链接地址含空白或括号不配平时用 <> 包住，否则重新解析会断在半路 */
+function linkDest(href: string): string {
+  return /[\s<>]/.test(href) || count(href, "(") !== count(href, ")") ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
 }
 
 /** 行首的 #、-、+、>、数字加点会被当成块标记，转义掉 */
@@ -306,8 +313,45 @@ function clampLevel(value: unknown): number {
  */
 export function markdownToInput(markdown: string): InputBlock[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const { blocks } = parseBlocks(lines, 0, 0);
-  return blocks;
+  refDefs = collectRefDefs(lines);
+  try {
+    return parseBlocks(lines, 0, 0).blocks;
+  } finally {
+    refDefs = new Map();
+  }
+}
+
+/**
+ * 引用式链接的定义 `[id]: url "title"`。定义可以写在使用之后，所以先扫一遍；
+ * 定义行本身不是正文，就地清成空行。围栏代码块里的不算。
+ * 只在一次 markdownToInput 调用期间有值，调用结束即清空。
+ */
+let refDefs = new Map<string, string>();
+
+function collectRefDefs(lines: string[]): Map<string, string> {
+  const defs = new Map<string, string>();
+  let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const f = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (f) {
+      if (fence === null) fence = f[1]!;
+      else if (f[1]!.startsWith(fence)) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const m = /^ {0,3}\[((?:\\.|[^\]\\])+)\]:\s*(<[^>]*>|\S+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/.exec(line);
+    if (!m) continue;
+    const label = normalizeLabel(m[1]!);
+    const dest = m[2]!.startsWith("<") ? m[2]!.slice(1, -1) : m[2]!;
+    if (!defs.has(label)) defs.set(label, unescapePunct(dest));
+    lines[i] = "";
+  }
+  return defs;
+}
+
+function normalizeLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 interface ParseResult {
@@ -331,6 +375,20 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
     }
     const indent = countIndent(raw);
     if (indent < minIndent) break;
+
+    // 缩进代码块：比本层多缩进 4 格。不能打断段落，所以只在空行之后认
+    if (indent >= minIndent + 4 && i > 0 && lines[i - 1]!.trim() === "") {
+      const body: string[] = [];
+      while (i < lines.length) {
+        const l = lines[i]!;
+        if (l.trim() !== "" && countIndent(l) < minIndent + 4) break;
+        body.push(l.trim() === "" ? "" : stripColumns(l, minIndent + 4));
+        i++;
+      }
+      while (body.length > 0 && body[body.length - 1] === "") body.pop();
+      blocks.push({ type: "codeBlock", props: {}, content: [{ type: "text", text: body.join("\n") }] });
+      continue;
+    }
 
     const line = raw.slice(indent);
 
@@ -433,12 +491,9 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
     }
 
     // 图片：独占一行的 ![alt](src)
-    const image = /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.exec(line);
-    if (image) {
-      blocks.push({
-        type: "image",
-        props: { src: image[2]!, alt: unescapeInline(image[1]!) },
-      });
+    const image = line.startsWith("![") ? matchLink(line, 1) : null;
+    if (image && line.slice(image.end).trim() === "") {
+      blocks.push(imageBlock(image));
       i++;
       continue;
     }
@@ -460,15 +515,25 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 段落：连续非空、非块标记的行合并，行尾两空格算软换行
-    const para: InlineNode[] = [];
+    // 段落：连续非空、非块标记的行合并，行与行之间算软换行
+    const texts: string[] = [];
+    let setext = 0;
     while (i < lines.length) {
       const l = lines[i]!;
       if (l.trim() === "") break;
       const li = countIndent(l);
       if (li < minIndent) break;
       const text = l.slice(li);
-      // 段落到下一个块标记为止；段落自身不能以块标记开头
+      // Setext 标题：段落下面一行全是 = 或 -，整段就是 1 / 2 级标题。
+      // 必须先于块标记判断，否则 --- 会被当成分隔线
+      if (texts.length > 0) {
+        const under = /^ {0,3}(=+|-+)\s*$/.exec(l.slice(minIndent));
+        if (under) {
+          setext = under[1]![0] === "=" ? 1 : 2;
+          i++;
+          break;
+        }
+      }
       // 段落到下一个块标记为止；段落自身不能以块标记开头。
       // 表格要单独探一行分隔行，块 ID 注释也要单独认（它不是正文）。
       if (
@@ -478,12 +543,32 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       ) {
         break;
       }
-      if (para.length > 0) para.push({ type: "hardBreak" });
-      para.push(...parseInline(text.replace(/\s+$/, "")));
+      texts.push(text.replace(/\s+$/, ""));
       i++;
     }
-    if (para.length > 0) blocks.push({ type: "paragraph", content: para });
-    else i++; // 防御：不认识的行走一步，避免死循环
+    if (texts.length === 0) {
+      i++; // 防御：不认识的行走一步，避免死循环
+      continue;
+    }
+    if (setext) {
+      blocks.push({ type: "heading", props: { level: setext }, content: parseInline(texts.join(" ")) });
+      continue;
+    }
+    // 整段只有图片（徽章一排、或图片外面包一层链接）：拆成图片块。
+    // 图片块没有链接属性，外层链接只能舍掉 —— 图比链接要紧
+    const images = splitImages(texts.join(" "));
+    if (images) {
+      blocks.push(...images);
+      continue;
+    }
+    const para: InlineNode[] = [];
+    texts.forEach((t, k) => {
+      if (k > 0) para.push({ type: "hardBreak" });
+      // 行尾反斜杠是显式换行；末行的反斜杠后面没有行可换，按字面保留
+      const hard = k < texts.length - 1 && /(^|[^\\])(\\\\)*\\$/.test(t);
+      para.push(...parseInline(hard ? t.slice(0, -1) : t));
+    });
+    blocks.push({ type: "paragraph", content: para });
   }
 
   return { blocks, next: i };
@@ -596,10 +681,6 @@ function normalizeTone(raw: string): string {
   return ["note", "info", "warn", "danger", "success"].includes(tone) ? tone : "note";
 }
 
-function unescapeInline(text: string): string {
-  return text.replace(/\\([\\`*_[\]<>|])/g, "$1");
-}
-
 /** 按未转义的 | 切一行；首尾的空段来自表格边框，不是单元格 */
 function splitRow(line: string): string[] {
   const cells: string[] = [];
@@ -646,7 +727,7 @@ function parseTable(lines: string[], start: number, indent: number): { block: In
     const parts = text.split(/<br\s*\/?>/i);
     return {
       type: "tableCell",
-      children: parts.map((p) => ({ type: "paragraph", content: parseInline(unescapeInline(p.trim())) })),
+      children: parts.map((p) => ({ type: "paragraph", content: parseInline(p.trim().replace(/\\\|/g, "|")) })),
     };
   };
   const row = (cells: string[]): InputBlock => ({
@@ -673,10 +754,101 @@ function countIndent(line: string): number {
   return n;
 }
 
+/** 去掉行首 cols 列的缩进（按 countIndent 的列宽算），多出来的空白属于内容 */
+function stripColumns(line: string, cols: number): string {
+  let n = 0;
+  let k = 0;
+  while (k < line.length && n < cols && (line[k] === " " || line[k] === "\t")) {
+    n += line[k] === "\t" ? 2 : 1;
+    k++;
+  }
+  return line.slice(k);
+}
+
+/**
+ * 一段文字若只由图片组成（可以被链接包着，之间只有空白），返回图片块；
+ * 否则返回 null，交给正文处理。
+ */
+function splitImages(text: string): InputBlock[] | null {
+  const blocks: InputBlock[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (/\s/.test(text[i]!)) {
+      i++;
+      continue;
+    }
+    let img: LinkMatch | null = null;
+    if (text[i] === "!") img = matchLink(text, i + 1);
+    else if (text[i] === "[") {
+      // [![alt](src)](href)：链接文字本身必须恰好是一张图
+      const outer = matchLink(text, i);
+      if (outer && outer.text.startsWith("!")) {
+        const inner = matchLink(outer.text, 1);
+        if (inner && inner.end === outer.text.length) {
+          blocks.push(imageBlock(inner));
+          i = outer.end;
+          continue;
+        }
+      }
+      return null;
+    }
+    if (!img) return null;
+    blocks.push(imageBlock(img));
+    i = img.end;
+  }
+  return blocks.length > 0 ? blocks : null;
+}
+
+function imageBlock(m: LinkMatch): InputBlock {
+  return { type: "image", props: { src: m.href, alt: unescapePunct(m.text) } };
+}
+
+/** CommonMark：反斜杠只转义 ASCII 标点，其余情况按字面保留 */
+const ASCII_PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+
+function unescapePunct(text: string): string {
+  return text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, "$1");
+}
+
+/**
+ * HTML 实体。只收常用的一批：完整表两千多项，放进编辑器包不划算；
+ * 不认识的实体按字面保留，不会丢字。
+ */
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  copy: "©", reg: "®", trade: "™", hellip: "…", mdash: "—", ndash: "–",
+  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", laquo: "«", raquo: "»",
+  middot: "·", bull: "•", deg: "°", plusmn: "±", times: "×", divide: "÷",
+  sup1: "¹", sup2: "²", sup3: "³", frac14: "¼", frac12: "½", frac34: "¾",
+  iexcl: "¡", iquest: "¿", cent: "¢", pound: "£", yen: "¥", euro: "€", curren: "¤",
+  sect: "§", para: "¶", uml: "¨", macr: "¯", acute: "´", cedil: "¸",
+  brvbar: "¦", not: "¬", shy: "­", ordf: "ª", ordm: "º", micro: "µ",
+  larr: "←", rarr: "→", uarr: "↑", darr: "↓", harr: "↔",
+  le: "≤", ge: "≥", ne: "≠", asymp: "≈", infin: "∞",
+};
+
+const ENTITY_RE = /^&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/;
+
+/** 从 start 处匹配一个实体，返回解码后的字符与结束位置 */
+function matchEntity(text: string, start: number): { value: string; end: number } | null {
+  const m = ENTITY_RE.exec(text.slice(start));
+  if (!m) return null;
+  let value: string | undefined;
+  if (m[3] !== undefined) value = ENTITIES[m[3]];
+  else {
+    const code = m[1] !== undefined ? parseInt(m[1], 10) : parseInt(m[2]!, 16);
+    value = code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "�";
+  }
+  return value === undefined ? null : { value, end: start + m[0].length };
+}
+
 /* ------------------------------ 内联解析 ------------------------------ */
 
-/** Markdown 内联 → InlineNode[] */
-export function parseInline(text: string): InlineNode[] {
+/**
+ * Markdown 内联 → InlineNode[]
+ * @param inLink 正在解析链接文字：里面不再认自动链接，免得一段字挂两个 link mark
+ */
+export function parseInline(text: string, inLink = false): InlineNode[] {
   const out: InlineNode[] = [];
   let i = 0;
   let buffer = "";
@@ -687,12 +859,17 @@ export function parseInline(text: string): InlineNode[] {
       buffer = "";
     }
   };
+  const pushLink = (label: InlineNode[], href: string) => {
+    flush();
+    // [x]() 这种空地址点了没去处，只留文字
+    out.push(...(href ? applyMark(label, { type: "link", attrs: { href } }) : label));
+  };
 
   while (i < text.length) {
     const ch = text[i]!;
 
-    // 反斜杠转义
-    if (ch === "\\" && i + 1 < text.length) {
+    // 反斜杠转义：只对 ASCII 标点生效，\sqrt 这类按字面保留
+    if (ch === "\\" && i + 1 < text.length && ASCII_PUNCT.test(text[i + 1]!)) {
       buffer += text[i + 1]!;
       i += 2;
       continue;
@@ -711,25 +888,77 @@ export function parseInline(text: string): InlineNode[] {
         i = close + run.length;
         continue;
       }
+      // 没有配对的反引号串整段按字面，免得后面的 ` 被拆开再配
+      buffer += run;
+      i += run.length;
+      continue;
+    }
+
+    // HTML 实体：&copy; &#169; &#xA9;
+    if (ch === "&") {
+      const entity = matchEntity(text, i);
+      if (entity) {
+        buffer += entity.value;
+        i = entity.end;
+        continue;
+      }
+    }
+
+    // 自动链接 <https://…> / <a@b.c>
+    if (ch === "<") {
+      const auto = /^<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*|[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)>/.exec(
+        text.slice(i),
+      );
+      if (auto) {
+        const target = auto[1]!;
+        const href = target.includes(":") ? target : `mailto:${target}`;
+        if (inLink) buffer += target;
+        else pushLink([{ type: "text", text: target }], href);
+        i += auto[0].length;
+        continue;
+      }
+    }
+
+    // GFM 裸链接：https://… / www.… / 邮箱，必须在词首；跟在 =" 后面是 HTML 属性，不算
+    if (!inLink && !/[\p{L}\p{N}._+\-="']/u.test(text[i - 1] ?? "")) {
+      const bare = matchBareLink(text, i);
+      if (bare) {
+        pushLink([{ type: "text", text: bare.text }], bare.href);
+        i = bare.end;
+        continue;
+      }
     }
 
     // 粗体 / 斜体 / 删除线
     const emphasis = matchEmphasis(text, i);
     if (emphasis) {
       flush();
-      const inner = parseInline(emphasis.inner);
-      out.push(...applyMark(inner, emphasis.mark));
+      let inner = parseInline(emphasis.inner, inLink);
+      for (const mark of emphasis.marks) inner = applyMark(inner, mark);
+      out.push(...inner);
       i = emphasis.end;
       continue;
     }
 
-    // 链接 [text](href)
+    // 行内图片：正文里放不下图片块，退成指向图片的链接，文字用 alt
+    if (ch === "!" && text[i + 1] === "[") {
+      const img = matchLink(text, i + 1);
+      if (img) {
+        const alt = unescapePunct(img.text) || img.href;
+        if (inLink) buffer += alt;
+        else pushLink([{ type: "text", text: alt }], img.href);
+        i = img.end;
+        continue;
+      }
+    }
+
+    // 链接 [text](href "title") / [text][id] / [text][] / [id]
     if (ch === "[") {
-      const link = matchLink(text, i);
+      const link = matchLink(text, i) ?? matchRefLink(text, i);
       if (link) {
-        flush();
-        const inner = parseInline(link.text);
-        out.push(...applyMark(inner, { type: "link", attrs: { href: link.href } }));
+        const label = parseInline(link.text, true);
+        if (inLink) out.push(...(flush(), label));
+        else pushLink(label, link.href);
         i = link.end;
         continue;
       }
@@ -740,7 +969,7 @@ export function parseInline(text: string): InlineNode[] {
       const close = text.indexOf("</u>", i + 3);
       if (close > 0) {
         flush();
-        const inner = parseInline(text.slice(i + 3, close));
+        const inner = parseInline(text.slice(i + 3, close), inLink);
         out.push(...applyMark(inner, "underline"));
         i = close + 4;
         continue;
@@ -766,33 +995,42 @@ function applyMark(nodes: InlineNode[], mark: MarkSpec): InlineNode[] {
   );
 }
 
-function matchEmphasis(
-  text: string,
-  start: number,
-): { inner: string; mark: MarkSpec; end: number } | null {
-  // 顺序很重要：~~ 与 ** 都要先于单字符 * 判断
-  const patterns: Array<{ token: string; mark: MarkSpec }> = [
-    { token: "**", mark: "bold" },
-    { token: "__", mark: "bold" },
-    { token: "~~", mark: "strike" },
-    { token: "*", mark: "italic" },
-    { token: "_", mark: "italic" },
+type EmphasisMatch = { inner: string; marks: MarkSpec[]; end: number };
+
+function matchEmphasis(text: string, start: number): EmphasisMatch | null {
+  // 长的先试：*** 先于 **，** 先于 *
+  const patterns: Array<{ token: string; marks: MarkSpec[] }> = [
+    { token: "***", marks: ["bold", "italic"] },
+    { token: "___", marks: ["bold", "italic"] },
+    { token: "**", marks: ["bold"] },
+    { token: "__", marks: ["bold"] },
+    { token: "~~", marks: ["strike"] },
+    { token: "*", marks: ["italic"] },
+    { token: "_", marks: ["italic"] },
   ];
-  for (const { token, mark } of patterns) {
+  for (const { token, marks } of patterns) {
     if (!text.startsWith(token, start)) continue;
     const from = start + token.length;
-    if (from >= text.length) continue;
+    // 开标记后紧跟空白不算；_ 在词中间（snake_case）也不算
+    if (from >= text.length || /\s/.test(text[from]!)) continue;
+    if (token[0] === "_" && isWordChar(text[start - 1])) continue;
     const close = findClosing(text, token, from);
     if (close < 0) continue;
-    const inner = text.slice(from, close);
-    if (inner.trim() === "") continue;
-    return { inner, mark, end: close + token.length };
+    return { inner: text.slice(from, close), marks, end: close + token.length };
   }
   return null;
 }
 
-/** 找配对的结束标记，跳过转义字符；不允许跨行 */
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
+}
+
+/**
+ * 找配对的结束标记：跳过转义和行内代码；不允许跨行。
+ * 结束处的同字符串长度必须恰好等于标记长度，`*a **b** c*` 里的 ** 不会被单 * 配走。
+ */
 function findClosing(text: string, token: string, from: number): number {
+  const mark = token[0]!;
   let i = from;
   while (i < text.length) {
     const ch = text[i]!;
@@ -801,24 +1039,145 @@ function findClosing(text: string, token: string, from: number): number {
       continue;
     }
     if (ch === "\n") return -1;
-    if (text.startsWith(token, i)) return i;
+    if (ch === "`") {
+      const run = /^`+/.exec(text.slice(i))![0];
+      const close = text.indexOf(run, i + run.length);
+      i = close > 0 ? close + run.length : i + run.length;
+      continue;
+    }
+    if (ch === mark) {
+      let runEnd = i;
+      while (text[runEnd] === mark) runEnd++;
+      const ok =
+        runEnd - i === token.length &&
+        !/\s/.test(text[i - 1]!) &&
+        !(mark === "_" && isWordChar(text[runEnd]));
+      if (ok) return i;
+      i = runEnd;
+      continue;
+    }
     i++;
   }
   return -1;
 }
 
-function matchLink(
-  text: string,
-  start: number,
-): { text: string; href: string; end: number } | null {
-  const close = text.indexOf("]", start + 1);
-  if (close < 0) return null;
-  if (text[close + 1] !== "(") return null;
-  const hrefEnd = text.indexOf(")", close + 2);
-  if (hrefEnd < 0) return null;
-  return {
-    text: text.slice(start + 1, close),
-    href: text.slice(close + 2, hrefEnd).trim(),
-    end: hrefEnd + 1,
+type LinkMatch = { text: string; href: string; end: number };
+
+/** 从 start 处的 [ 找配对的 ]，允许嵌套与转义；返回 ] 的位置 */
+function matchBracket(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "[") depth++;
+    else if (ch === "]" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** [text](dest "title")：dest 可用 <> 包起来，括号需配平；title 只解析不保留 */
+function matchLink(text: string, start: number): LinkMatch | null {
+  const close = matchBracket(text, start);
+  if (close < 0 || text[close + 1] !== "(") return null;
+  let i = close + 2;
+  const skipSpace = () => {
+    while (i < text.length && /\s/.test(text[i]!)) i++;
   };
+
+  skipSpace();
+  let dest = "";
+  if (text[i] === "<") {
+    const end = text.indexOf(">", i + 1);
+    if (end < 0) return null;
+    dest = text.slice(i + 1, end);
+    if (/[<\n]/.test(dest)) return null;
+    i = end + 1;
+  } else {
+    let depth = 0;
+    const begin = i;
+    while (i < text.length) {
+      const ch = text[i]!;
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 2;
+        continue;
+      }
+      if (/\s/.test(ch)) break;
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (depth === 0) break;
+        depth--;
+      }
+      i++;
+    }
+    if (depth !== 0) return null;
+    dest = text.slice(begin, i);
+  }
+
+  const beforeTitle = i;
+  skipSpace();
+  const opener = text[i];
+  if (i > beforeTitle && (opener === '"' || opener === "'" || opener === "(")) {
+    const closer = opener === "(" ? ")" : opener;
+    i++;
+    while (i < text.length && text[i] !== closer) i += text[i] === "\\" ? 2 : 1;
+    if (i >= text.length) return null;
+    i++;
+    skipSpace();
+  }
+  if (text[i] !== ")") return null;
+  return { text: text.slice(start + 1, close), href: unescapePunct(dest), end: i + 1 };
+}
+
+/** 引用链接 [text][id] / [text][] / [id]，只认文中定义过的标签 */
+function matchRefLink(text: string, start: number): LinkMatch | null {
+  const close = matchBracket(text, start);
+  if (close < 0) return null;
+  const label = text.slice(start + 1, close);
+  if (text[close + 1] === "[") {
+    const end = text.indexOf("]", close + 2);
+    if (end < 0) return null;
+    const id = text.slice(close + 2, end);
+    if (id.includes("[")) return null;
+    const href = refDefs.get(normalizeLabel(id || label));
+    return href === undefined ? null : { text: label, href, end: end + 1 };
+  }
+  const href = refDefs.get(normalizeLabel(label));
+  return href === undefined ? null : { text: label, href, end: close + 1 };
+}
+
+// 裸链接遇到空白、<、全角标点即止，中文句子里的网址不会吞掉后面的逗号
+const BARE_URL_RE = /(?:https?:\/\/|www\.)[^\s<　-〿＀-￯]+/y;
+const BARE_EMAIL_RE = /[a-zA-Z0-9._+-]+@[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+/y;
+
+/** GFM 自动链接扩展：https://…、www.…、邮箱 */
+function matchBareLink(text: string, start: number): { text: string; href: string; end: number } | null {
+  BARE_URL_RE.lastIndex = start;
+  const url = BARE_URL_RE.exec(text);
+  if (url) {
+    let t = url[0];
+    // 句末标点不算网址；右括号只在没配对时去掉
+    for (;;) {
+      if (/[?!.,:*_~'"]$/.test(t)) t = t.slice(0, -1);
+      else if (t.endsWith(")") && count(t, "(") < count(t, ")")) t = t.slice(0, -1);
+      else break;
+    }
+    const host = t.replace(/^https?:\/\//, "");
+    if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.?[a-zA-Z0-9_-]*/.test(host) || host === "" || host === "www.") return null;
+    return { text: t, href: t.startsWith("www.") ? `http://${t}` : t, end: start + t.length };
+  }
+  BARE_EMAIL_RE.lastIndex = start;
+  const email = BARE_EMAIL_RE.exec(text);
+  if (email) {
+    const t = email[0].replace(/\.+$/, "");
+    if (/[-_]$/.test(t)) return null;
+    return { text: t, href: `mailto:${t}`, end: start + t.length };
+  }
+  return null;
+}
+
+function count(text: string, ch: string): number {
+  return text.split(ch).length - 1;
 }

@@ -376,3 +376,130 @@ test("块 ID 注释不会把前一段吞成同一段", () => {
   const md = "正文一\n<!-- b:01ARZ3NDEKTSV4RRFFQ69G5FAV -->\n";
   assert.equal(markdownToInput(md).length, 1);
 });
+
+/* ------------------- 来自 Editor.md 测试文档（gist）的写法 ------------------- */
+
+const marksOf = (n: { marks?: unknown[] } | undefined) =>
+  (n?.marks ?? []).map((m) => (typeof m === "string" ? m : (m as { type: string }).type));
+const hrefOf = (n: { marks?: unknown[] } | undefined) =>
+  ((n?.marks ?? []).find((m) => typeof m !== "string") as { attrs?: { href?: string } } | undefined)?.attrs?.href;
+const plain = (nodes: { text?: string }[]) => nodes.map((n) => n.text ?? "").join("");
+
+test("gist：setext 标题（=== / ---）", () => {
+  const blocks = markdownToInput("This is an H1\n=============\n\nThis is an H2\n-------------\n");
+  assert.deepEqual(
+    blocks.map((b) => [b.type, b.props?.["level"], plain(b.content ?? [])]),
+    [
+      ["heading", 1, "This is an H1"],
+      ["heading", 2, "This is an H2"],
+    ],
+  );
+  // 段落前空行后的 --- 仍是分隔线
+  assert.equal(markdownToInput("正文\n\n---\n")[1]!.type, "horizontalRule");
+});
+
+test("gist：一行多张图、图片外包链接 → 多个图片块", () => {
+  const blocks = markdownToInput("![](a.svg) ![b](b.svg)\n\n[![](c.jpg)](https://x.com/c.jpg \"封面\")\n");
+  assert.deepEqual(
+    blocks.map((b) => [b.type, b.props?.["src"], b.props?.["alt"]]),
+    [
+      ["image", "a.svg", ""],
+      ["image", "b.svg", "b"],
+      ["image", "c.jpg", ""],
+    ],
+  );
+});
+
+test("gist：链接标题不混进地址，括号配平", () => {
+  const nodes = parseInline('[带标题](http://localhost/ "标题") 与 [维基](https://w.org/A_(b))');
+  assert.equal(hrefOf(nodes[0]), "http://localhost/");
+  assert.equal(hrefOf(nodes.find((n) => n.text === "维基")), "https://w.org/A_(b)");
+});
+
+test("gist：引用链接，定义行不进正文", () => {
+  const blocks = markdownToInput("[锚点链接][anchor-id] 与 [Anchor-ID]\n\n[anchor-id]: http://www.this-anchor-link.com/\n");
+  assert.equal(blocks.length, 1);
+  const links = blocks[0]!.content!.filter((n) => marksOf(n).includes("link"));
+  assert.deepEqual(
+    links.map((n) => [n.text, hrefOf(n)]),
+    [
+      ["锚点链接", "http://www.this-anchor-link.com/"],
+      ["Anchor-ID", "http://www.this-anchor-link.com/"],
+    ],
+  );
+  // 没定义的 [x] 原样保留
+  assert.equal(plain(markdownToInput("[TOC]")[0]!.content!), "[TOC]");
+});
+
+test("gist：<url> 自动链接与 GFM 裸链接、邮箱", () => {
+  const nodes = parseInline("直接链接：<https://github.com> 与 https://baidu.com。邮箱 test.test@gmail.com");
+  const links = nodes.filter((n) => marksOf(n).includes("link")).map((n) => [n.text, hrefOf(n)]);
+  assert.deepEqual(links, [
+    ["https://github.com", "https://github.com"],
+    ["https://baidu.com", "https://baidu.com"],
+    ["test.test@gmail.com", "mailto:test.test@gmail.com"],
+  ]);
+  // 链接文字里的网址不再套一层
+  const inner = parseInline("[https://a.com](https://b.com)");
+  assert.equal(inner.length, 1);
+  assert.equal(hrefOf(inner[0]), "https://b.com");
+});
+
+test("gist：缩进代码块；缩进不能打断段落", () => {
+  const blocks = markdownToInput("说明：\n\n    <?php\n        echo 1;\n    ?>\n\n正文\n    续行\n");
+  assert.equal(blocks[1]!.type, "codeBlock");
+  assert.equal(plain(blocks[1]!.content!), "<?php\n    echo 1;\n?>");
+  assert.equal(blocks[2]!.type, "paragraph");
+  assert.match(plain(blocks[2]!.content!), /续行/);
+});
+
+test("gist：反斜杠只转义 ASCII 标点；行尾反斜杠是硬换行", () => {
+  assert.equal(plain(parseInline("\\sqrt{3x} 与 \\*星\\*")), "\\sqrt{3x} 与 *星*");
+  const p = markdownToInput("q\\\nd\n")[0]!;
+  assert.deepEqual(
+    p.content!.map((n) => n.type),
+    ["text", "hardBreak", "text"],
+  );
+  assert.equal(plain(p.content!), "qd");
+});
+
+test("gist：HTML 实体解码，未知实体与代码里的实体原样保留", () => {
+  assert.equal(plain(parseInline("&copy; &amp; &lt; X&sup2; &#169; &#xA9; &nosuch;")), "© & < X² © © &nosuch;");
+  assert.equal(parseInline("`&amp;`")[0]!.text, "&amp;");
+});
+
+test("gist：***粗斜体***、___粗斜体___、snake_case 不变斜体", () => {
+  for (const md of ["***粗斜体***", "___粗斜体___"]) {
+    const nodes = parseInline(md);
+    assert.equal(nodes.length, 1, md);
+    assert.deepEqual(marksOf(nodes[0]).sort(), ["bold", "italic"], md);
+  }
+  const snake = parseInline("snake_case_name 与 _斜_");
+  assert.equal(snake[0]!.text, "snake_case_name 与 ");
+  assert.deepEqual(marksOf(snake[0]), []);
+  assert.deepEqual(marksOf(snake[1]), ["italic"]);
+});
+
+test("往返：字面的 &copy; 与含空格的链接地址不走样", () => {
+  const after = roundTrip([
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "写作 &copy; 即 " },
+        { type: "text", text: "链接", marks: [{ type: "link", attrs: { href: "a b(.md" } }] },
+      ],
+    },
+  ]);
+  const content = after.blocks[after.root[0]!]!.content;
+  assert.equal(content[0]!.text, "写作 &copy; 即 ");
+  assert.equal(hrefOf(content[1]), "a b(.md");
+});
+
+test("gist：HTML 属性里的网址不当裸链接，空地址链接只留文字", () => {
+  const html = parseInline('<a href="https://oschina.net">hhh</a>');
+  assert.equal(html.some((n) => marksOf(n).includes("link")), false);
+  assert.equal(plain(html), '<a href="https://oschina.net">hhh</a>');
+  const empty = parseInline("[links]() 与 [test link](#)");
+  assert.deepEqual(marksOf(empty[0]), []);
+  assert.equal(hrefOf(empty.find((n) => n.text === "test link")), "#");
+});
