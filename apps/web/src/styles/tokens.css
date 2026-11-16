@@ -59,11 +59,11 @@
   --radius-pill: 999px;  /* 胶囊 · 01 圆角阶梯 */
 
   /* === 阴影 === */
-  /* 浅色浮层 / 卡片阴影量不到（01），保留 Syno 现值，见 REQUESTS.md */
+  /* 浮层 / 卡片阴影自带 1px 描边环（01 实测 --c-shaMDPriOut / --c-shaOutSm） */
   --shadow-sm:   0 1px 2px rgba(25,26,23,.06);
   --shadow-md:   0 2px 6px rgba(25,26,23,.08);
-  --shadow-pop:  0 1px 2px rgba(25,26,23,.06), 0 8px 24px -8px rgba(25,26,23,.18);
-  --shadow-card: 0 2px 6px rgba(25,26,23,.08);  /* 浅色量不到，暂借 --shadow-md，见 REQUESTS.md */
+  --shadow-pop:  rgba(28,19,1,0.11) 0 0 0 1px, rgba(0,0,0,0.102) 0 14px 28px -6px, rgba(0,0,0,0.059) 0 2px 4px -1px;  /* 01 --c-shaMDPriOut */
+  --shadow-card: rgba(42,28,0,0.07) 0 0 0 1px, rgba(0,0,0,0.039) 0 2px 4px 0;  /* 01 --c-shaOutSm */
 
   /* === 字体系统 === */
   --font-ui:   "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
@@ -77,8 +77,17 @@
   --dur-mid:   150ms;  /* 透明度（块手柄淡入）· 01 */
   --dur-slow:  200ms;  /* 背景 / 位移 · 01 */
 
-  /* === 标签 10 色 === */
-  /* 浅色量不到（08 只量了暗色），浅色不定义专属值，见 REQUESTS.md */
+  /* === 标签 10 色：底 / 字（08 补测 light：--ca-<色>BacTerTra / --c-<色>TexPri，对比度均 ≥ 5.7:1） === */
+  --tag-default-bg: rgba(42,28,0,0.07);       --tag-default-ink: #2c2c2b;  /* 08 实测（未开始） */
+  --tag-gray-bg:    rgba(28,19,1,0.11);       --tag-gray-ink:    #494846;  /* 08 实测（待处理） */
+  --tag-brown-bg:   rgba(127,51,0,0.157);     --tag-brown-ink:   #584437;  /* 08 CSS 变量 --ca-broBacTerTra / --c-broTexPri */ /* 推断 */
+  --tag-orange-bg:  rgba(196,88,0,0.204);     --tag-orange-ink:  #6a4222;  /* 08 实测（后端） */
+  --tag-yellow-bg:  rgba(209,156,0,0.282);    --tag-yellow-ink:  #655121;  /* 08 CSS 变量 --ca-yelBacTerTra / --c-yelTexPri */ /* 推断 */
+  --tag-green-bg:   rgba(0,96,38,0.157);      --tag-green-ink:   #2a533c;  /* 08 实测（已完成） */
+  --tag-blue-bg:    rgba(0,118,217,0.204);    --tag-blue-ink:    #264a72;  /* 08 实测（进行中） */
+  --tag-purple-bg:  rgba(92,0,163,0.141);     --tag-purple-ink:  #553b69;  /* 08 实测（前端） */
+  --tag-pink-bg:    rgba(183,0,78,0.153);     --tag-pink-ink:    #68354e;  /* 08 实测（设计） */
+  --tag-red-bg:     rgba(206,24,0,0.165);     --tag-red-ink:     #6d3531;  /* 08 CSS 变量 --ca-redBacTerTra / --c-redTexPri */ /* 推断 */
 
   /* === 布局尺寸 === */
   --rail-w:   270px;  /* 侧栏宽 · 02 */
