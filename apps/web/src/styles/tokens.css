@@ -1,28 +1,45 @@
 /* Syno Design System Tokens - 完整版本
-   基于 design-system/syno/MASTER.md v1.0 */
+   基于 design-system/syno/MASTER.md v1.0
+   Phase B：按 Notion 实测值校准（.tmp/notion-specs/GAP.md 2.5，T-01..T-23） */
 :root {
   /* === 色彩系统 - 纸墨色系 === */
 
   /* 纸 - 暖色调底色 */
-  --paper:        #FBFAF7;  /* 画布底色 */
-  --surface:      #FFFFFF;  /* 卡片、弹层、侧栏 */
-  --surface-sunk: #F3F1EC;  /* 代码块、输入框、表头 */
-  --hairline:     #E4E1DA;  /* 唯一的分隔线颜色 */
+  --paper:        #ffffff;  /* 画布底色 · 01 bacPri */
+  --surface:      #ffffff;  /* 卡片、弹层 · 01 bacEle */
+  --surface-sunk: #f9f8f7;  /* 侧栏底 · 01 bacSec */
+  --hover:        rgba(33,27,23,0.05);  /* hover 底 / 行内代码底 · 01 bacIntTra */
+  --hairline:     #e6e5e3;  /* 主边框 · 01 borPri */
+  --hairline-soft:   rgba(42,28,0,0.07);  /* 半透明分隔线 · 01 borSecTra */
+  --hairline-strong: #1b150030;           /* 半透明强边框 · 01 borStrTra */
 
   /* 墨 - 文字层次 */
-  --ink:   #191A17;  /* 正文 */
-  --ink-2: #4A4D47;  /* 次级文字、图标 */
-  --ink-3: #6B6E68;  /* 占位、元信息、时间戳 */
+  --ink:   #2c2c2b;  /* 正文 · 01 texPri */
+  --ink-2: #75726e;  /* 次级文字、图标 · 01 texSec 为 #7d7a75，在 --paper 上 4.27:1，取沿同色相加深后同时满足 --paper 与 --surface-sunk 4.5:1 的最近值，见 REQUESTS.md */
+  --ink-3: #75726f;  /* 占位、元信息 · 01 texTer 为 #a19e99，在白底上 2.67:1，取满足 4.5:1 的最近值，见 REQUESTS.md */
+  --ink-4: #bcbab6;  /* 禁用 · 01 texDis */
 
   /* Agent - 唯一彩色 */
   --agent:      #0F7A6C;  /* 深青绿：Agent 痕迹、身份 */
   --agent-wash: #E8F2EF;  /* Agent 块背景、高亮底色 */
   --agent-ink:  #0B5A50;  /* Agent 相关文字 */
 
+  /* 强调与焦点 */
+  --accent:    #2783de;  /* 强调蓝：勾选框、条件 chip · 01 bluTexAccPri */
+  --focus:     #2383e2;  /* 焦点蓝 · 01 */
+  --selection: rgba(35,131,226,0.2);  /* 文本选区 · 01，推断为选区 */ /* 推断 */
+
+  /* 代码 */
+  --code-ink: #cf5148;                  /* 行内代码字色 · 01 redTexSec */
+  --code-bg:  rgba(66,35,3,0.03);       /* 代码块底 · 01 graBacPriTra */
+
   /* 语义色 */
   --danger: #B3261E;  /* 删除、不可逆操作 */
   --warn:   #9A5B00;  /* L2 风险、待审 */
   --ok:     #2E6B3A;  /* 已批准、已验证 */
+
+  /* 遮罩 */
+  --overlay: #0f0f0f99;  /* 模态遮罩 · 01 modUndBac */
 
   /* === 间距系统（8px 基准）=== */
   --space-2xs: 2px;   /* 微调 */
@@ -35,15 +52,18 @@
   --space-3xl: 48px;  /* 页面顶部留白 */
 
   /* === 圆角 === */
-  --radius-sm: 3px;   /* 按钮、徽章 */
-  --radius-md: 6px;   /* 卡片、输入框 */
-  --radius-lg: 10px;  /* 弹层、模态框 */
-  --radius:    6px;   /* 默认圆角（向后兼容） */
+  --radius-sm:   4px;    /* 按钮、徽章 · 01 圆角阶梯 */
+  --radius-md:   6px;    /* 卡片、输入框 */
+  --radius-lg:   10px;   /* 弹层、模态框 */
+  --radius:      6px;    /* 默认圆角（向后兼容） */
+  --radius-pill: 999px;  /* 胶囊 · 01 圆角阶梯 */
 
   /* === 阴影 === */
-  --shadow-sm:  0 1px 2px rgba(25,26,23,.06);
-  --shadow-md:  0 2px 6px rgba(25,26,23,.08);
-  --shadow-pop: 0 1px 2px rgba(25,26,23,.06), 0 8px 24px -8px rgba(25,26,23,.18);
+  /* 浅色浮层 / 卡片阴影量不到（01），保留 Syno 现值，见 REQUESTS.md */
+  --shadow-sm:   0 1px 2px rgba(25,26,23,.06);
+  --shadow-md:   0 2px 6px rgba(25,26,23,.08);
+  --shadow-pop:  0 1px 2px rgba(25,26,23,.06), 0 8px 24px -8px rgba(25,26,23,.18);
+  --shadow-card: 0 2px 6px rgba(25,26,23,.08);  /* 浅色量不到，暂借 --shadow-md，见 REQUESTS.md */
 
   /* === 字体系统 === */
   --font-ui:   "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
@@ -51,37 +71,72 @@
   --font-prose:"Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif; /* 向后兼容 */
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
 
+  /* === 动效时长 === */
+  --dur-hover: 20ms;   /* hover 背景 · 01，ease-in */
+  --dur-fast:  100ms;  /* 背景过渡 · 01 */
+  --dur-mid:   150ms;  /* 透明度（块手柄淡入）· 01 */
+  --dur-slow:  200ms;  /* 背景 / 位移 · 01 */
+
+  /* === 标签 10 色 === */
+  /* 浅色量不到（08 只量了暗色），浅色不定义专属值，见 REQUESTS.md */
+
   /* === 布局尺寸 === */
-  --rail-w:   264px;
-  --rail-sm:   48px;
+  --rail-w:   270px;  /* 侧栏宽 · 02 */
+  --rail-sm:   48px;  /* 收起图标栏，拍板#3 不动 */
   --panel-w:  320px;
 }
 
 /* === 深色模式（OS 偏好 + 显式切换） === */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --paper:        #16171A;  /* 夜读纸 */
-    --surface:      #1D1F22;
-    --surface-sunk: #0F1012;
-    --hairline:     #2A2C2F;
+    --paper:        #191919;  /* 01 bacPri */
+    --surface:      #202020;  /* 01 bacEle */
+    --surface-sunk: #202020;  /* 01 bacSec */
+    --hover:        rgba(255,255,255,0.055);  /* 01 bacIntTra */
+    --hairline:     #383836;  /* 01 borPri */
+    --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
+    --hairline-strong: #fffceb4e;                /* 01 borStrTra */
 
-    --ink:   #E8E6E1;  /* 正文提亮 */
-    --ink-2: #9B9994;
-    --ink-3: #848280;  /* WCAG AA 达标 4.5:1 */
+    --ink:   #f0efed;  /* 01 texPri */
+    --ink-2: #ada9a3;  /* 01 texSec */
+    --ink-3: #898782;  /* 01 texTer 为 #7d7a75，在 --paper 上 4.11:1，取满足 4.5:1 的最近值，见 REQUESTS.md */
+    --ink-4: #5f5e59;  /* 01 texDis */
 
     --agent:      #5FC7B6;  /* Agent 色提亮 */
     --agent-wash: #1A3430;
     --agent-ink:  #7FD9CA;
 
+    --accent:    #2783de;  /* 01 bluTexAccPri */
+    --focus:     #2383e2;  /* 01 */
+    --selection: rgba(35,131,226,0.2);       /* 01，推断为选区 */ /* 推断 */
+    --block-selected: rgba(35,131,226,0.14); /* 块选中底 · 06，仅暗色 */
+
+    --code-ink: #cf5148;                  /* 01 redTexSec */
+    --code-bg:  rgba(252,252,252,0.03);   /* 01 graBacPriTra */
+
     --danger: #E57373;
     --warn:   #F4A836;
     --ok:     #66BB6A;
 
-    /* 深色下阴影不能沿用亮色那三档：rgba(25,26,23,…) 落在 #16171A 上
-       等于没画。改成纯黑加更高的不透明度，靠「更深」而不是「更暗」分层 */
-    --shadow-sm:  0 1px 2px rgba(0,0,0,.5);
-    --shadow-md:  0 2px 6px rgba(0,0,0,.55);
-    --shadow-pop: 0 1px 2px rgba(0,0,0,.45), 0 8px 24px -8px rgba(0,0,0,.7);
+    --overlay: #0f0f0fcc;  /* 01 modUndBac */
+
+    /* 暗色浮层 / 卡片阴影自带 1px 描边环（01）。用了它的组件要去掉自己的 1px border，避免双线 */
+    --shadow-sm:   0 1px 2px rgba(0,0,0,.5);
+    --shadow-md:   0 2px 6px rgba(0,0,0,.55);
+    --shadow-pop:  rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.2) 0 14px 28px -6px, rgba(25,25,25,0.118) 0 2px 4px -1px;  /* 01 */
+    --shadow-card: rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.08) 0 4px 12px -2px;  /* 01 */
+
+    /* 标签 10 色：底 / 字（08 颜色表，dark） */
+    --tag-default-bg: rgba(255,255,243,0.082);  --tag-default-ink: #f0efed;  /* 08；字色推断 = texPri */ /* 推断 */
+    --tag-gray-bg:    rgba(255,252,235,0.306);  --tag-gray-ink:    #f0efed;  /* 08 */
+    --tag-brown-bg:   rgba(255,184,132,0.365);  --tag-brown-ink:   #f5ede9;  /* 08；字色来自 CSS 变量，未见渲染标签 */ /* 推断 */
+    --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
+    --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+    --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
+    --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
+    --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
+    --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
+    --tag-red-bg:     rgba(255,116,105,0.525);  --tag-red-ink:     #fce9e7;  /* 08；字色来自 CSS 变量 */ /* 推断 */
 
     color-scheme: dark;
   }
@@ -89,21 +144,43 @@
 
 :root[data-theme="dark"] {
   /* 显式切换深色模式（覆盖 OS 偏好） */
-  --paper:        #16171A;
-  --surface:      #1D1F22;
-  --surface-sunk: #0F1012;
-  --hairline:     #2A2C2F;
-  --ink:          #E8E6E1;
-  --ink-2:        #9B9994;
-  --ink-3:        #848280;
+  --paper:        #191919;  /* 01 bacPri */
+  --surface:      #202020;  /* 01 bacEle */
+  --surface-sunk: #202020;  /* 01 bacSec */
+  --hover:        rgba(255,255,255,0.055);  /* 01 bacIntTra */
+  --hairline:     #383836;  /* 01 borPri */
+  --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
+  --hairline-strong: #fffceb4e;                /* 01 borStrTra */
+  --ink:          #f0efed;  /* 01 texPri */
+  --ink-2:        #ada9a3;  /* 01 texSec */
+  --ink-3:        #898782;  /* 01 texTer 为 #7d7a75，取满足 4.5:1 的最近值，见 REQUESTS.md */
+  --ink-4:        #5f5e59;  /* 01 texDis */
   --agent:        #5FC7B6;
   --agent-wash:   #1A3430;
   --agent-ink:    #7FD9CA;
+  --accent:       #2783de;  /* 01 bluTexAccPri */
+  --focus:        #2383e2;  /* 01 */
+  --selection:    rgba(35,131,226,0.2);       /* 01，推断为选区 */ /* 推断 */
+  --block-selected: rgba(35,131,226,0.14);    /* 06，仅暗色 */
+  --code-ink:     #cf5148;  /* 01 redTexSec */
+  --code-bg:      rgba(252,252,252,0.03);  /* 01 graBacPriTra */
   --danger:       #E57373;
   --warn:         #F4A836;
   --ok:           #66BB6A;
+  --overlay:      #0f0f0fcc;  /* 01 modUndBac */
   --shadow-sm:    0 1px 2px rgba(0,0,0,.5);
   --shadow-md:    0 2px 6px rgba(0,0,0,.55);
-  --shadow-pop:   0 1px 2px rgba(0,0,0,.45), 0 8px 24px -8px rgba(0,0,0,.7);
+  --shadow-pop:   rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.2) 0 14px 28px -6px, rgba(25,25,25,0.118) 0 2px 4px -1px;  /* 01 */
+  --shadow-card:  rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.08) 0 4px 12px -2px;  /* 01 */
+  --tag-default-bg: rgba(255,255,243,0.082);  --tag-default-ink: #f0efed;  /* 08；字色推断 = texPri */ /* 推断 */
+  --tag-gray-bg:    rgba(255,252,235,0.306);  --tag-gray-ink:    #f0efed;  /* 08 */
+  --tag-brown-bg:   rgba(255,184,132,0.365);  --tag-brown-ink:   #f5ede9;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+  --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
+  --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+  --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
+  --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
+  --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
+  --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
+  --tag-red-bg:     rgba(255,116,105,0.525);  --tag-red-ink:     #fce9e7;  /* 08；字色来自 CSS 变量 */ /* 推断 */
   color-scheme: dark;
 }
