@@ -1,0 +1,88 @@
+/* 作者边注：正文左侧 64px 的落点区。定位基准是 .body，滚动由外层负责 */
+
+.gutter {
+  position: absolute;
+  top: 0;
+  left: 0;
+  /* 撑满 .body 的高度：.body 只有内容高度，竖标不会跑出正文 */
+  width: 0;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* 一段连续同作者的块。left 落在边注中线上：.body 左边是 64px 边注，
+   把手占 -22 ~ -6，这里取 -52 ~ -32，两者不打架 */
+.mark {
+  position: absolute;
+  left: -52px;
+  width: 20px;
+  min-height: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.chip {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+  /* 竖标从圆牌下沿起画，不必再给圆牌留白 */
+  margin-bottom: 2px;
+  transition: transform 100ms ease, box-shadow 100ms ease;
+}
+
+.chip:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 3px var(--agent-wash);
+}
+
+.rail {
+  flex: 1;
+  width: 2px;
+  min-height: 2px;
+  border-radius: 1px;
+}
+
+/* Agent：实色圆牌，一眼能从这里认出来是谁在写 */
+.mark[data-agent="true"] .chip {
+  background: var(--agent);
+  color: #fff;
+}
+
+.mark[data-agent="true"] .rail {
+  background: color-mix(in srgb, var(--agent) 55%, transparent);
+}
+
+/* 另一位人类：描边圆牌，和 Agent 区分开，但不抢眼 */
+.mark[data-agent="false"] .chip {
+  background: var(--surface);
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.mark[data-agent="false"] .rail {
+  background: var(--hairline);
+}
+
+/* 边注收到 30px 时（手机、窄画布）圆牌会压到把手，整层撤掉，
+   退回块内边线 —— AuthorTrace 的 class 仍在，边线由 EditorPane 那条规则画 */
+@container canvas (max-width: 600px) {
+  .gutter { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip { transition: none; }
+  .chip:hover { transform: none; }
+}

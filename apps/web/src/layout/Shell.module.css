@@ -48,24 +48,53 @@
 
 .iconBtn,
 .collapseBtn,
+.themeBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: background 100ms ease, color 100ms ease, transform 50ms ease;
+  cursor: pointer;
+}
+
+.themeBtn:hover {
+  background: var(--surface);
+  color: var(--agent-ink);
+  transform: scale(1.05);
+}
+
+.themeBtn:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+}
+
 .logoutBtn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
   color: var(--ink-3);
   flex-shrink: 0;
-  transition: background 120ms, color 120ms;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  cursor: pointer;
 }
 
 .iconBtn:hover,
 .collapseBtn:hover,
 .logoutBtn:hover {
-  background: var(--hairline);
-  color: var(--ink);
+  background: var(--surface);
+  color: var(--agent-ink);
+  transform: scale(1.05);
 }
+
+.iconBtn:active,
+.collapseBtn:active,
 
 .iconBtn:disabled {
   opacity: 0.4;
@@ -73,22 +102,27 @@
 }
 
 .searchBox {
-  margin: 10px 10px 4px;
+  margin: var(--space-md) var(--space-md) var(--space-xs);
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
   background: var(--surface);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   color: var(--ink-3);
   font-size: 12px;
   text-align: left;
   flex-shrink: 0;
-  transition: border-color 120ms;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  cursor: pointer;
 }
 
-.searchBox:hover { border-color: var(--ink-2); }
+.searchBox:hover {
+  border-color: var(--agent);
+  background: var(--agent-wash);
+  color: var(--ink);
+}
 
 .searchBox kbd {
   margin-left: auto;
@@ -96,9 +130,10 @@
   font-family: var(--font-mono);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
-  border-radius: 3px;
-  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
   color: var(--ink-3);
+  font-weight: 500;
 }
 
 .navTree {
@@ -129,9 +164,9 @@
 .navItem {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--space-sm);
   width: 100%;
-  padding: 5px 16px 5px 14px;
+  padding: var(--space-xs) var(--space-lg) var(--space-xs) 14px;
   border-left: 2px solid transparent;
   font-size: 13px;
   color: var(--ink-2);
@@ -139,18 +174,23 @@
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
-  transition: background 100ms, color 100ms;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, transform 50ms ease;
 }
 
 .navItem:hover {
-  background: var(--hairline);
+  background: var(--surface);
   color: var(--ink);
+}
+
+.navItem:active {
+  transform: translateX(2px);
 }
 
 .navItem[aria-selected="true"] {
   background: var(--surface);
-  color: var(--ink);
+  color: var(--agent-ink);
   border-left-color: var(--agent);
+  font-weight: 500;
 }
 
 .navItem:focus-visible {
@@ -189,7 +229,7 @@
 
 .chevron:hover { color: var(--ink); background: var(--hairline); }
 
-.chevron svg { transition: transform 120ms; }
+.chevron svg { transition: transform 100ms ease; }
 
 /* 删除按钮只在悬停 / 键盘聚焦时出现，平时不占视觉 */
 .rowDelete {
@@ -321,22 +361,24 @@
 .actionBtn {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: var(--radius);
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
-  transition: background 120ms, color 120ms;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  cursor: pointer;
 }
 
 .actionBtn:hover:not(:disabled),
 .actionBtn[aria-pressed="true"],
 .actionBtn[aria-expanded="true"] {
-  background: var(--hairline);
-  color: var(--ink);
+  background: var(--surface-sunk);
+  color: var(--agent-ink);
 }
+
 
 .actionBtn:disabled {
   opacity: 0.4;
@@ -360,9 +402,9 @@
 
 .noticeClose {
   margin-left: auto;
-  padding: 0 4px;
-  font-size: 16px;
-  line-height: 1;
+  display: grid;
+  place-items: center;
+  padding: 2px;
   color: var(--ink-3);
 }
 
@@ -394,9 +436,10 @@
   scrollbar-color: var(--hairline) transparent;
 }
 
-/* 集合视图：表格比正文宽，容器不做窄栏限制 */
+/* 集合视图：表格比正文宽，容器不做窄栏限制。
+   上限只用来防止超宽屏上一行拉到上千像素难扫读，常规窗口是铺满的 */
 .collectionPane {
-  max-width: 1120px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 36px 8px 0;
 }
@@ -409,6 +452,43 @@
   letter-spacing: -0.02em;
   color: var(--ink);
   margin: 0 0 24px;
+}
+
+/* 骨架屏：占住正文的最终位置，避免 chunk 到位后整页跳一下 */
+.editorSkeleton {
+  padding: 48px 0 96px;
+  max-width: 720px;
+}
+
+.skelTitle {
+  width: 46%;
+  height: 30px;
+  margin-bottom: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  animation: skel-breathe 1.4s ease-in-out infinite;
+}
+
+.skelLine {
+  height: 12px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  animation: skel-breathe 1.4s ease-in-out infinite;
+}
+
+/* 依次错开：整块一起明暗会像闪烁，错开才读得出「正在填」的节奏 */
+.skelLine:nth-child(2) { animation-delay: 0ms; }
+.skelLine:nth-child(3) { animation-delay: 80ms; }
+.skelLine:nth-child(4) { animation-delay: 160ms; }
+.skelLine:nth-child(5) { animation-delay: 240ms; }
+.skelLine:nth-child(6) { animation-delay: 320ms; }
+.skelLine:nth-child(7) { animation-delay: 400ms; }
+.skelLine:nth-child(8) { animation-delay: 480ms; }
+
+@keyframes skel-breathe {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.45; }
 }
 
 .emptyState {
@@ -428,6 +508,56 @@
   font-size: 13px;
   color: var(--ink-3);
   line-height: 1.7;
+}
+
+/* 空状态的三个入口：并排，窄屏自动折行 */
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.emptyAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease, transform 50ms ease;
+}
+
+.emptyAction:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--agent);
+  background: var(--agent-wash);
+}
+
+.emptyAction:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 2px;
+}
+
+.emptyAction:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.emptyAction svg { flex: none; }
+
+.emptyHint {
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
 /* 导出：按钮 + 块 ID 档位小菜单 */
@@ -491,12 +621,26 @@
     box-shadow: var(--shadow-pop);
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 180ms ease-out, visibility 0s 180ms;
+    /* 关闭时先滑出再隐藏：visibility 用 0s 延时等到 transform 走完，
+       否则抽屉会在动画中途消失。这是唯一一处有意超过 100ms 的时长 */
+    transition: transform 100ms ease-out, visibility 0s 100ms;
+  }
+
+  /* 侧滑关闭的接管范围：抽屉自身和每个后代都声明 pan-y。
+     touch-action 是「按下时」由浏览器判定的，而且取的是命中元素到滚动容器
+     这一串的交集 —— 只在 .rail 上写，内层的 .navTree（overflow: auto）会
+     先接走横向拖动并发出 pointercancel，手势就丢了。pan-y 让纵向滚动照常
+     由浏览器处理，横向留给 pointermove */
+  .rail,
+  .rail *,
+  .main[data-panel-open="true"] > aside,
+  .main[data-panel-open="true"] > aside * {
+    touch-action: pan-y pinch-zoom;
   }
   .shell[data-drawer-open="true"] .rail {
     transform: none;
     visibility: visible;
-    transition: transform 180ms ease-out;
+    transition: transform 100ms ease-out;
   }
   .main[data-panel-open="true"] {
     grid-template-columns: minmax(0, 1fr);
@@ -511,9 +655,74 @@
   .topbar { padding-left: 16px; }
 }
 
+/* 手机：面板从右侧滑出改成底部抽屉。
+   右侧抽屉在 375px 屏上把正文盖掉一大半；底部抽屉只占下半屏，
+   还能一边看正文一边翻审计记录。面板只在打开时挂载（Shell.tsx），
+   所以入场用 keyframes，不用 transition —— 元素一出生就是可见的 */
+@media (max-width: 767px) {
+  .main[data-panel-open="true"] > aside {
+    inset: auto 0 0 0;
+    width: auto;
+    height: min(75dvh, 640px);
+    border-left: none;
+    border-top: 1px solid var(--hairline);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.16);
+    overflow: hidden;
+    animation: sheetIn 200ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  /* 抓握条本身在 AuditPanel.module.css 里定义（它要知道自己被当成抽屉了）。
+     这里只负责把它的 touch-action 放开：竖直拖动要在抓握条上就交给
+     pointermove，否则浏览器先按滚动接走，指针事件直接被 cancel */
+  .main[data-panel-open="true"] > aside > [data-grab] {
+    display: block;
+    flex: none;
+    touch-action: none;
+  }
+  .main[data-panel-open="true"] > aside > [data-grab] + * {
+    margin-top: 2px;
+  }
+}
+
+@keyframes sheetIn {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .main[data-panel-open="true"] > aside {
+    animation: none;
+  }
+}
+
 @media (max-width: 640px) {
+  /* 窄屏遮罩一开就是抽屉，空状态在正文里，上面那段 120px 会把入口挤出首屏 */
+  .emptyState { margin-top: 56px; padding: 0 4px; }
+  .emptyAction { flex: 1 1 140px; justify-content: center; }
   .topbar { padding: 8px 12px; }
   .actionBtn { padding: 5px 7px; }
   .actionBtn > span { display: none; }
   .canvasScroll { padding: 0 16px 64px; }
+}
+
+/* 触摸设备：桌面为了紧凑把折叠箭头、删除按钮压到 14/18px，鼠标点得到，
+   手指点不到。粗指针下扩到 44px 的可点区域，图标本身不变。
+   只在 (pointer: coarse) 生效，鼠标端布局保持原样。 */
+@media (pointer: coarse) {
+  .chevron, .rowDelete {
+    width: 44px;
+    height: 44px;
+    margin-block: -8px; /* 行高同步放大后，保持行内不再被撑开 */
+  }
+  .chevron { margin-left: -20px; } /* 抵消多出来的宽度，行首对齐不变 */
+  .rowDelete { opacity: 1; } /* 没有 hover，常显 */
+  .actionBtn {
+    min-height: 44px;
+    padding: 0 var(--space-md);
+  }
+  .navItem {
+    min-height: 44px;
+    padding-block: 6px;
+  }
 }

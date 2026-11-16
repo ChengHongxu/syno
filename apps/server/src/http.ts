@@ -3,6 +3,7 @@ import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
 import type { OperationRegistry, OpContext } from "@syno/operations";
 import { resolveBearer } from "./auth.js";
+import { readFileBytes } from "@syno/operations";
 import { handleMcp } from "./mcp.js";
 import { createCollab } from "./collab.js";
 import { getSchema } from "@syno/editor";
@@ -49,6 +50,23 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     } catch (e) {
       return sendError(reply, e);
     }
+  });
+
+  // 文件下载：<img>/<a> 带不了 Authorization 头，所以前端先用 fetch 取 blob 再展示。
+  // 这里仍要求 Bearer —— 文件内容按工作空间隔离。
+  app.get("/api/files/:id", async (req, reply) => {
+    const auth = await resolve(req.headers.authorization);
+    if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+    const fileId = (req.params as { id: string }).id;
+    const file = await readFileBytes(fileId, auth.principal.workspace_id, (sql, params) =>
+      pool.query(sql, params),
+    );
+    if (!file) return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
+    return reply
+      .header("content-type", file.mime)
+      .header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      .header("cache-control", "private, max-age=31536000, immutable")
+      .send(file.data);
   });
 
   app.post("/mcp", async (req, reply) => {

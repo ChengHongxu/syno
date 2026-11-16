@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./SearchPalette.module.css";
 
@@ -8,6 +8,9 @@ interface Hit {
   spaceId: string;
   updatedAt: string;
   snippet: string;
+  blockId?: string | null;
+  /** 服务端给出的命中位置：标题优先展示，正文命中打标 */
+  matchIn?: "title" | "body";
 }
 
 interface Props {
@@ -29,10 +32,12 @@ interface Props {
 export default function SearchPalette({ open, token, onClose, onPick }: Props) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
+  const [recents, setRecents] = useState<Hit[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
 
   // 打开时聚焦并清空；关闭时保留输入会让下次打开看到上次的旧结果
@@ -43,7 +48,28 @@ export default function SearchPalette({ open, token, onClose, onPick }: Props) {
     setActive(0);
     setError(null);
     inputRef.current?.focus();
-  }, [open]);
+    // 空查询时给最近编辑的文档，比「输入关键词」更接近用户想找的东西
+    callOp<{ nodes: { id: string; title: string; spaceId: string; updatedAt: string }[] }>(
+      "node.list",
+      { limit: 8 },
+      token,
+    )
+      .then((d) =>
+        setRecents(
+          [...d.nodes]
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .map((n) => ({
+              nodeId: n.id,
+              title: n.title,
+              spaceId: n.spaceId,
+              updatedAt: n.updatedAt,
+              snippet: "",
+              matchIn: "title" as const,
+            })),
+        ),
+      )
+      .catch(() => setRecents([]));
+  }, [open, token]);
 
   // 检索（防抖 + 序号防乱序）
   useEffect(() => {
@@ -86,25 +112,53 @@ export default function SearchPalette({ open, token, onClose, onPick }: Props) {
     [onPick, onClose],
   );
 
+  const terms = useMemo(() => tokenize(query), [query]);
+  const empty = query.trim() === "";
+  // 列表顺序只在这里算一次：键盘上下键、回车、渲染都读 rows。
+  // 分组标签只是视觉切分，一旦各自遍历就可能对不上号
+  const rows = useMemo(() => (empty ? recents : orderHits(hits)), [empty, recents, hits]);
+
+  useEffect(() => { setActive(0); }, [rows.length, empty]);
+
+  // Esc 挂在 document 上：焦点可能已经落到结果项或页面其他地方，
+  // 只监听输入框会让 Esc「时灵时不灵」
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
       return;
     }
-    if (hits.length === 0) return;
+    if (rows.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((i) => (i + 1) % hits.length);
+      setActive((i) => (i + 1) % rows.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((i) => (i - 1 + hits.length) % hits.length);
+      setActive((i) => (i - 1 + rows.length) % rows.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const hit = hits[active];
+      const hit = rows[active] ?? rows[0];
       if (hit) pick(hit);
     }
   }
+
+  // 键盘移动后把选中项滚进视口，否则长列表里光标会跑到视野外
+  useEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
+    el?.scrollIntoView({ block: "nearest" });
+  }, [active, rows]);
 
   if (!open) return null;
 
@@ -133,30 +187,33 @@ export default function SearchPalette({ open, token, onClose, onPick }: Props) {
           <kbd className={styles.esc}>Esc</kbd>
         </div>
 
-        <div className={styles.results} role="listbox" aria-label="检索结果">
+        <div ref={listRef} className={styles.results} role="listbox" aria-label="检索结果">
           {error ? (
             <p className={styles.hint}>{error}</p>
-          ) : query.trim() === "" ? (
-            <p className={styles.hint}>输入关键词开始检索</p>
-          ) : loading && hits.length === 0 ? (
-            <p className={styles.hint}>检索中…</p>
-          ) : hits.length === 0 ? (
-            <p className={styles.hint}>没有匹配的文档</p>
+          ) : rows.length === 0 ? (
+            <p className={styles.hint}>
+              {empty ? "输入关键词开始检索" : loading ? "检索中…" : "没有匹配的文档"}
+            </p>
           ) : (
-            hits.map((h, i) => (
-              <button
-                key={h.nodeId}
-                role="option"
-                aria-selected={i === active}
-                className={styles.hit}
-                data-active={String(i === active)}
-                onMouseEnter={() => setActive(i)}
-                onClick={() => pick(h)}
-              >
-                <span className={styles.hitTitle}>{h.title || "无标题"}</span>
-                <span className={styles.hitSnippet}>{h.snippet}</span>
-              </button>
-            ))
+            <>
+              <p className={styles.groupLabel}>
+                {empty ? "最近编辑" : rows[0]?.matchIn === "body" ? "正文命中" : "标题命中"}
+              </p>
+              {rows.map((h, i) => (
+                <Fragment key={`${h.nodeId}:${h.blockId ?? "t"}`}>
+                  {!empty && i > 0 && h.matchIn === "body" && rows[i - 1]?.matchIn !== "body" && (
+                    <p className={styles.groupLabel}>正文命中</p>
+                  )}
+                  <ResultRow
+                    hit={h}
+                    terms={terms}
+                    active={i === active}
+                    onHover={() => setActive(i)}
+                    onPick={() => pick(h)}
+                  />
+                </Fragment>
+              ))}
+            </>
           )}
         </div>
       </div>
@@ -170,5 +227,87 @@ function SearchIcon() {
       <circle cx="11" cy="11" r="7" />
       <line x1="16.5" y1="16.5" x2="21" y2="21" />
     </svg>
+  );
+}
+
+/** 与多词 AND 的切词规则保持一致 */
+function tokenize(q: string): string[] {
+  return q.split(/\s+/).map((t) => t.trim()).filter(Boolean).slice(0, 5);
+}
+
+/**
+ * 把命中词包成 <mark>。只做字面匹配，且忽略大小写差异之外的一切——
+ * 不做分词，中文按子串命中就够用。
+ */
+function highlight(text: string, terms: string[]): React.ReactNode {
+  if (terms.length === 0 || !text) return text;
+  const lower = text.toLowerCase();
+  const ranges: [number, number][] = [];
+  for (const t of terms) {
+    const needle = t.toLowerCase();
+    let from = 0;
+    while (needle && from <= lower.length) {
+      const idx = lower.indexOf(needle, from);
+      if (idx < 0) break;
+      ranges.push([idx, idx + needle.length]);
+      from = idx + needle.length;
+    }
+  }
+  if (ranges.length === 0) return text;
+  ranges.sort((a, b) => a[0] - b[0]);
+  // 合并重叠区间，免得嵌套 <mark>
+  const merged: [number, number][] = [];
+  for (const r of ranges) {
+    const last = merged.at(-1);
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([...r] as [number, number]);
+  }
+  const out: React.ReactNode[] = [];
+  let at = 0;
+  merged.forEach(([from, to], i) => {
+    if (from > at) out.push(text.slice(at, from));
+    out.push(<mark key={i}>{text.slice(from, to)}</mark>);
+    at = to;
+  });
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+/**
+ * 标题命中排在正文命中前面；组内保持服务端顺序（那里已经按相关度排过）。
+ * 服务端的分数本来就是标题 > 正文，这里再排一次是为了不依赖分数细节。
+ */
+function orderHits(hits: Hit[]): Hit[] {
+  return [...hits].sort((a, b) => Number(a.matchIn === "body") - Number(b.matchIn === "body"));
+}
+
+function ResultRow({
+  hit,
+  terms,
+  active,
+  onHover,
+  onPick,
+}: {
+  hit: Hit;
+  terms: string[];
+  active: boolean;
+  onHover: () => void;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      role="option"
+      aria-selected={active}
+      className={styles.hit}
+      data-active={String(active)}
+      onMouseEnter={onHover}
+      onClick={onPick}
+    >
+      <span className={styles.hitTitle}>
+        <span className={styles.hitTitleText}>{highlight(hit.title || "无标题", terms)}</span>
+        {hit.matchIn === "body" && <span className={styles.badge}>正文</span>}
+      </span>
+      {hit.snippet && <span className={styles.hitSnippet}>{highlight(hit.snippet, terms)}</span>}
+    </button>
   );
 }

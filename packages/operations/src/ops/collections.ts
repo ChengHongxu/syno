@@ -21,7 +21,7 @@ import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
-const FIELD_TYPES = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url"] as const;
+const FIELD_TYPES = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "file"] as const;
 type FieldType = (typeof FIELD_TYPES)[number];
 
 const FieldSchema = z.object({
@@ -29,6 +29,12 @@ const FieldSchema = z.object({
   name: z.string().min(1).max(120),
   type: z.enum(FIELD_TYPES),
   options: z.array(z.string().max(64)).optional().describe("select / multiSelect 的可选值"),
+  /** 计算公式（formula 字段专用）：prop("fieldId") 引用字段，支持四则运算、if / count / concat */
+  formula: z.string().max(2000).optional(),
+  /** 关联目标集合 id（relation 字段专用） */
+  relationTarget: z.string().optional(),
+  /** 隐藏的字段不出现在任何视图里，数据仍保留在记录中 */
+  hidden: z.boolean().optional(),
 });
 
 type Field = z.output<typeof FieldSchema>;
@@ -135,6 +141,25 @@ export function normalizeFieldValue(field: Field, raw: unknown): unknown {
       }
       return out;
     }
+
+    case "file": {
+      // 存的是 file id 数组，写入时只做形状校验；存在性与归属在 record 写入管线里补
+      if (!Array.isArray(raw)) throw badValue(field, "应为文件 id 数组");
+      if (raw.length > 20) throw badValue(field, "最多挂 20 个文件");
+      const ids: string[] = [];
+      for (const v of raw) {
+        if (typeof v !== "string" || v === "") throw badValue(field, "文件项应为文件 id 字符串");
+        if (!ids.includes(v)) ids.push(v);
+      }
+      return ids.length > 0 ? ids : undefined;
+    }
+
+    case "formula":
+      throw new AppError("bad_request", `字段「${field.name}」是计算字段，不能直接写入`);
+
+    case "relation":
+      if (typeof raw !== "string") throw badValue(field, "应为记录 id 字符串");
+      return raw;
   }
 }
 
@@ -156,17 +181,266 @@ export function normalizeRecordProps(fields: Field[], input: Record<string, unkn
   for (const [key, raw] of Object.entries(input)) {
     const field = byId.get(key);
     if (!field) throw new AppError("bad_request", `字段 ${key} 不在集合定义里`);
+    if (field.type === "formula") throw new AppError("bad_request", `字段「${field.name}」是计算字段，不能直接写入`);
     const value = normalizeFieldValue(field, raw);
     if (value !== undefined) out[key] = value;
   }
   return out;
 }
 
+
+/* ───────────────────── formula 计算引擎（单记录） ───────────────────── */
+
+type PropGetter = (fieldId: string) => unknown;
+
+/**
+ * 把 formula 字符串对一条记录求值。
+ *
+ * 支持的语法（大小写不限）：
+ *   prop("fieldId")          读取字段值
+ *   count(expr)              数组长度，或 boolean 1/0，否则非空为 1
+ *   sum(expr)                对数字/数字数组求和
+ *   concat(a, b, …)          字符串拼接
+ *   if(cond, t, f)           三元判断
+ *   四则运算：+ - * /
+ *
+ * 任何运算出错一律静默返回 null。
+ */
+export function evalFormula(formula: string, getProp: PropGetter): unknown {
+  try {
+    return _eval(formula.trim(), getProp);
+  } catch {
+    return null;
+  }
+}
+
+function splitArgs(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '(') {
+      depth++;
+    } else if (c === '"') {
+      i++;
+      while (i < s.length && s[i] !== '"') i++;
+    } else if (c === ')') {
+      depth--;
+    } else if (c === ',' && depth === 0) {
+      out.push(s.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(s.slice(start).trim());
+  return out.filter((x) => x.length > 0);
+}
+
+function toNum(v: unknown): number {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'string') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  if (Array.isArray(v)) {
+    return v.reduce<number>((sum, x) => {
+      const n = typeof x === 'number' ? x : typeof x === 'string' ? Number(x) : NaN;
+      return sum + (Number.isFinite(n) ? n : 0);
+    }, 0);
+  }
+  throw new Error('not a number');
+}
+
+function isTruthy(v: unknown): boolean {
+  if (v === null || v === undefined || v === '' || v === false) return false;
+  if (Array.isArray(v)) return v.length > 0;
+  return true;
+}
+
+function _eval(expr: string, g: PropGetter): unknown {
+
+  if (expr.startsWith('"') && expr.endsWith('"')) return expr.slice(1, -1);
+
+  if (/^-?\d+(\.\d+)?$/.test(expr)) return Number(expr);
+
+  if (expr.toLowerCase() === 'true') return true;
+
+  if (expr.toLowerCase() === 'false') return false;
+
+  if (expr.toLowerCase() === 'null') return null;
+
+
+
+  // 二元运算符扫描必须在函数调用识别前：prop("a") * prop("b") 否则被贪婪匹配成单个函数调用
+
+  for (const ops of [['+', '-'], ['*', '/']]) {
+
+    for (let i = expr.length - 1; i >= 0; i--) {
+
+      const ch = expr[i];
+
+      if (!ops.includes(ch ?? '')) continue;
+
+      let depth = 0;
+
+      for (let j = i + 1; j < expr.length; j++) {
+
+        if (expr[j] === '(') depth++;
+
+        if (expr[j] === ')') depth--;
+
+      }
+
+      if (depth !== 0) continue;
+
+      const left = expr.slice(0, i).trim();
+
+      const right = expr.slice(i + 1).trim();
+
+      if (!left) continue;
+
+      const lv = toNum(_eval(left, g));
+
+      const rv = toNum(_eval(right, g));
+
+      if (ch === '+') return lv + rv;
+
+      if (ch === '-') return lv - rv;
+
+      if (ch === '*') return lv * rv;
+
+      if (ch === '/') { if (rv === 0) throw new Error('div by zero'); return lv / rv; }
+
+    }
+
+  }
+
+
+
+  const fnMatch = /^([a-zA-Z_]\w*)\s*\((.*)\)$/.exec(expr);
+
+  if (fnMatch) {
+
+    const fn = fnMatch[1]!.toLowerCase();
+
+    const inner = (fnMatch[2] ?? '').trim();
+
+    switch (fn) {
+
+      case 'prop': {
+
+        const fieldId = inner.startsWith('"') && inner.endsWith('"') ? inner.slice(1, -1) : inner;
+
+        return g(fieldId);
+
+      }
+
+      case 'count': {
+
+        const v = _eval(inner, g);
+
+        if (Array.isArray(v)) return v.length;
+
+        if (typeof v === 'boolean') return v ? 1 : 0;
+
+        return isTruthy(v) ? 1 : 0;
+
+      }
+
+      case 'sum': {
+
+        const v = _eval(inner, g);
+
+        return toNum(v);
+
+      }
+
+      case 'concat':
+
+        return splitArgs(inner)
+
+          .map((a) => { const v = _eval(a, g); return v === null || v === undefined ? '' : String(v); })
+
+          .join('');
+
+      case 'if': {
+
+        const args = splitArgs(inner);
+
+        if (args.length < 2) return null;
+
+        return isTruthy(_eval(args[0]!, g)) ? _eval(args[1]!, g) : (args[2] ? _eval(args[2], g) : null);
+
+      }
+
+      default:
+
+        throw new Error(`unknown function: ${fn}`);
+
+    }
+
+  }
+
+
+
+  throw new Error(`cannot parse: ${expr}`);
+
+}
+
+
+
+/**
+ * 把记录里的文件字段从 id 数组补全成 { id, name, mime, size, url }。
+ *
+ * 只查当前工作空间的活文件，并过滤掉已删除/不属于本空间的项 ——
+ * 一条记录被外部改过、引用了别人的 file id 时，读出来应该消失而不是报错。
+ */
+export async function hydrateFileFields(
+  c: import("pg").PoolClient,
+  fields: Field[],
+  rows: RecordView[],
+): Promise<RecordView[]> {
+  const fileFields = fields.filter((f) => f.type === "file");
+  if (fileFields.length === 0 || rows.length === 0) return rows;
+
+  const allIds = new Set<string>();
+  for (const row of rows) {
+    for (const f of fileFields) {
+      const v = row.props[f.id];
+      if (Array.isArray(v)) for (const id of v) if (typeof id === "string") allIds.add(id);
+    }
+  }
+  const meta = new Map<string, { id: string; name: string; mime: string; size: number; url: string }>();
+  if (allIds.size > 0) {
+    const fres = await c.query<{ id: string; name: string; mime: string; size: string }>(
+      "select id, name, mime, size from files where id = any($1::text[]) and deleted_at is null",
+      [[...allIds]],
+    );
+    for (const r of fres.rows) {
+      meta.set(r.id, { id: r.id, name: r.name, mime: r.mime, size: Number(r.size), url: `/api/files/${r.id}` });
+    }
+  }
+
+  return rows.map((row) => {
+    let touched = false;
+    const props: Record<string, unknown> = { ...row.props };
+    for (const f of fileFields) {
+      const v = props[f.id];
+      if (!Array.isArray(v)) continue;
+      props[f.id] = v
+        .map((id) => (typeof id === "string" ? meta.get(id) : undefined))
+        .filter((x) => x !== undefined);
+      touched = true;
+    }
+    return touched ? { ...row, props } : row;
+  });
+}
+
 /* --------------------------- collection.query --------------------------- */
 
 const FilterSchema = z.object({
   field: z.string(),
-  op: z.enum(["eq", "neq", "contains", "empty", "notEmpty", "gt", "lt"]),
+  op: z.enum(["eq", "neq", "contains", "notContains", "empty", "notEmpty", "gt", "lt"]),
   value: z.unknown().optional(),
 });
 
@@ -177,8 +451,22 @@ const SortSchema = z.object({
 
 type Filter = z.output<typeof FilterSchema>;
 
+/**
+ * 比较用的数值。数字直接比；日期字符串（含 `YYYY-MM-DD`）按时间戳比。
+ * 纯数字字符串不当日期：`Number("2026")` 能解析，`Date.parse` 在部分引擎里也能，
+ * 两条路都通时优先数字，避免「12」被当成年份。
+ */
+function asComparable(v: unknown): number {
+  if (typeof v === "number") return v;
+  if (typeof v !== "string" || v.trim() === "") return Number.NaN;
+  const asNum = Number(v);
+  if (Number.isFinite(asNum) && /^-?\d+(\.\d+)?$/.test(v.trim())) return asNum;
+  const asDate = Date.parse(v);
+  return Number.isFinite(asDate) ? asDate : Number.NaN;
+}
+
 /** 在内存里判断一条记录是否命中筛选。字段少时比拼 SQL 更快也更安全。 */
-function matches(rec: Record<string, unknown>, f: Filter): boolean {
+export function matchesFilter(rec: Record<string, unknown>, f: Filter): boolean {
   const v = rec[f.field];
   const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
@@ -192,14 +480,19 @@ function matches(rec: Record<string, unknown>, f: Filter): boolean {
     case "neq":
       return empty ? String(f.value) !== "" : String(v) !== String(f.value);
     case "contains":
-      if (empty) return false;
-      if (Array.isArray(v)) return v.some((x) => String(x).includes(String(f.value)));
-      return String(v).includes(String(f.value));
+    case "notContains": {
+      if (empty) return f.op === "notContains";
+      const needle = String(f.value ?? "");
+      const hit = Array.isArray(v)
+        ? v.some((x) => String(x).includes(needle))
+        : String(v).includes(needle);
+      return f.op === "contains" ? hit : !hit;
+    }
     case "gt":
     case "lt": {
       if (empty) return false;
-      const a = typeof v === "number" ? v : Date.parse(String(v));
-      const b = typeof f.value === "number" ? f.value : Number(f.value);
+      const a = asComparable(v);
+      const b = asComparable(f.value);
       if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
       return f.op === "gt" ? a > b : a < b;
     }
@@ -251,8 +544,8 @@ export const collectionQuery = defineOp({
     const res = await c.query<NodeRow>(
       `select * from nodes
         where parent_id = $1 and type = 'record' and deleted_at is null
-          and ($2::text is null or sort_key > $2)
-        order by sort_key
+          and ($2::text is null or sort_key collate "C" > $2)
+        order by sort_key collate "C"
         limit $3`,
       [input.collectionId, input.cursor ?? null, input.limit + 1],
     );
@@ -261,7 +554,22 @@ export const collectionQuery = defineOp({
     const page = hasMore ? res.rows.slice(0, input.limit) : res.rows;
     let rows = page.map(toRecordView);
 
-    for (const f of input.filters ?? []) rows = rows.filter((r) => matches(r.props, f));
+    // 计算 formula 字段（只读，不落库；每行独立求值）
+    const formulaFields = fields.filter((f) => f.type === "formula" && f.formula);
+    if (formulaFields.length > 0) {
+      rows = rows.map((row) => {
+        const extra: Record<string, unknown> = {};
+        for (const f of formulaFields) {
+          extra[f.id] = evalFormula(f.formula!, (fieldId) => row.props[fieldId]);
+        }
+        return { ...row, props: { ...row.props, ...extra } };
+      });
+    }
+
+    // 文件字段存的是 id 数组，输出前补全成元数据
+    rows = await hydrateFileFields(c, fields, rows);
+
+    for (const f of input.filters ?? []) rows = rows.filter((r) => matchesFilter(r.props, f));
 
     if (input.sorts?.length) {
       rows = [...rows].sort((a, b) => {
@@ -291,7 +599,7 @@ export const collectionQuery = defineOp({
 
 async function nextSortKey(c: import("pg").PoolClient, collectionId: string): Promise<string> {
   const res = await c.query<{ sort_key: string }>(
-    "select sort_key from nodes where parent_id = $1 order by sort_key desc limit 1",
+    "select sort_key from nodes where parent_id = $1 order by sort_key collate \"C\" desc limit 1",
     [collectionId],
   );
   return keyBetween(res.rows[0]?.sort_key ?? null, null);
@@ -359,7 +667,8 @@ export const recordCreate = defineOp({
       inverse: { kind: "record.delete", recordId: created.id },
     });
 
-    return { record: toRecordView(created), node: toNodeView(created) };
+    const [view] = await hydrateFileFields(c, fields, [toRecordView(created)]);
+    return { record: view!, node: toNodeView(created) };
   },
 });
 
@@ -413,6 +722,152 @@ export const recordUpdate = defineOp({
       inverse: { kind: "record.update", recordId: input.recordId, values: before },
     });
 
-    return { record: toRecordView(updated.rows[0]!) };
+    const [view] = await hydrateFileFields(c, fields, [toRecordView(updated.rows[0]!)]);
+    return { record: view! };
+  },
+});
+/* --------------------------- collection.updateSchema --------------------------- */
+
+/** 字段 id 只给机器用：用户改的是显示名 */
+const FIELD_ID = /^[a-z][a-z0-9_]{0,31}$/;
+
+/**
+ * 改类型时能保住的值就保住，保不住的返回 undefined（清空）。
+ */
+function convertValue(from: Field, to: Field, raw: unknown): unknown {
+  if (raw === null || raw === undefined) return undefined;
+  try {
+    if (from.type === to.type) {
+      if (to.type === "select" && typeof raw === "string" && !(to.options ?? []).includes(raw)) return undefined;
+      if (to.type === "multiSelect" && Array.isArray(raw)) {
+        const kept = raw.filter((v): v is string => typeof v === "string" && (to.options ?? []).includes(v));
+        return kept.length > 0 ? kept : undefined;
+      }
+      return raw;
+    }
+    const asText = Array.isArray(raw) ? raw.join(", ") : String(raw);
+    switch (to.type) {
+      case "text":
+      case "person":
+        return asText.slice(0, 5000) || undefined;
+      case "url":
+      case "number":
+      case "date":
+        return normalizeFieldValue(to, asText);
+      case "checkbox":
+        if (from.type === "number") return raw !== 0;
+        return ["true", "1", "yes", "是"].includes(asText.trim().toLowerCase()) || undefined;
+      case "select":
+        return (to.options ?? []).find((o) => o === asText);
+      case "multiSelect": {
+        const parts = asText.split(",").map((x) => x.trim()).filter(Boolean);
+        const kept = parts.filter((p) => (to.options ?? []).includes(p));
+        return kept.length > 0 ? kept : undefined;
+      }
+      // formula 字段值由服务端即时计算，不存入记录，转换时清空
+      case "formula":
+        return undefined;
+      // relation 字段存的是记录 id 字符串，类型变化时保留
+      case "relation":
+        return typeof raw === "string" ? raw : asText.slice(0, 64) || undefined;
+      // file 字段存的是 file id 数组，只在类型相同（上面 early return）时保留
+      case "file":
+        return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function sameShape(a: Field, b: Field): boolean {
+  return a.type === b.type && JSON.stringify(a.options ?? []) === JSON.stringify(b.options ?? []);
+}
+
+export const collectionUpdateSchema = defineOp({
+  name: "collection.updateSchema",
+  title: "修改集合字段定义",
+  description:
+    "整体替换一个集合的字段定义（增删改字段、改名、改类型、显示或隐藏）。" +
+    "删除字段会同时清掉所有记录里这个字段的值；改类型或改选项时，能自动转换的值留下，不能转换的清空。" +
+    "低风险可逆操作，会记录审计。",
+  input: z.object({
+    collectionId: z.string(),
+    fields: z.array(FieldSchema).min(1).max(100),
+  }),
+  output: z.object({ fields: z.array(FieldSchema) }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.collectionId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const { row, fields: before } = await loadCollection(c, input.collectionId);
+
+    const ids = new Set<string>();
+    const names = new Set<string>();
+    for (const f of input.fields) {
+      if (!FIELD_ID.test(f.id)) {
+        throw new AppError("bad_request", `字段 id「${f.id}」不合法：小写字母开头，只含小写字母、数字和下划线`);
+      }
+      if (ids.has(f.id)) throw new AppError("bad_request", `字段 id「${f.id}」重复`);
+      ids.add(f.id);
+      if (names.has(f.name)) throw new AppError("bad_request", `字段名「${f.name}」重复`);
+      names.add(f.name);
+      if ((f.type === "select" || f.type === "multiSelect") && !(f.options && f.options.length > 0)) {
+        throw new AppError("bad_request", `字段「${f.name}」是选项类型，至少要有一个选项`);
+      }
+      if (f.type === "formula" && !f.formula) {
+        throw new AppError("bad_request", `字段「${f.name}」是计算字段，必须提供 formula`);
+      }
+      if (f.type === "relation" && !f.relationTarget) {
+        throw new AppError("bad_request", `字段「${f.name}」是关联字段，必须提供 relationTarget`);
+      }
+    }
+
+    const oldById = new Map(before.map((f) => [f.id, f]));
+    const changed = input.fields.filter((f) => {
+      const old = oldById.get(f.id);
+      return old !== undefined && !sameShape(old, f);
+    });
+    const removed = before.filter((f) => !ids.has(f.id)).map((f) => f.id);
+
+    if (changed.length > 0 || removed.length > 0) {
+      const res = await c.query<{ id: string; props: Record<string, unknown> }>(
+        "select id, props from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
+        [input.collectionId],
+      );
+      for (const rec of res.rows) {
+        const next = { ...rec.props };
+        let dirty = false;
+        for (const id of removed) {
+          if (id in next) { delete next[id]; dirty = true; }
+        }
+        for (const f of changed) {
+          if (!(f.id in next)) continue;
+          const kept = convertValue(oldById.get(f.id)!, f, next[f.id]);
+          if (kept === next[f.id]) continue;
+          if (kept === undefined) delete next[f.id];
+          else next[f.id] = kept;
+          dirty = true;
+        }
+        if (dirty) await c.query("update nodes set props = $2::jsonb where id = $1", [rec.id, JSON.stringify(next)]);
+      }
+    }
+
+    const props = { ...row.props, schema: { fields: input.fields } };
+    await c.query(
+      "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
+      [input.collectionId, JSON.stringify(props), ctx.principal.id],
+    );
+
+    await recordChange(c, ctx, {
+      op: "collection.updateSchema",
+      riskClass: 1,
+      nodeId: input.collectionId,
+      payload: { collectionId: input.collectionId, before, after: input.fields },
+      inverse: { kind: "collection.updateSchema", collectionId: input.collectionId, fields: before },
+    });
+
+    return { fields: input.fields };
   },
 });

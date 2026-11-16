@@ -14,6 +14,19 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- 首帧之前定主题。放在模块之前同步执行：等 bundle 下载完再设，
+         暗色偏好的用户每次刷新都会先看到一帧白底。读不到就什么都不做，
+         CSS 的 prefers-color-scheme 接管 -->
+    <script>
+      (function () {
+        try {
+          var p = localStorage.getItem('syno-theme');
+          if (p === 'light' || p === 'dark') {
+            document.documentElement.setAttribute('data-theme', p);
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

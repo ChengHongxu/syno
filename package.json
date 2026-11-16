@@ -14,6 +14,7 @@
     "typecheck": "tsc -b --pretty false",
     "verify:frontend": "tsx scripts/verify-frontend.ts",
     "verify:all": "tsx scripts/verify-all.ts",
+    "verify:editor": "tsx scripts/verify-editor.ts",
     "test:e2e": "tsx scripts/test-mcp-e2e.ts",
     "test:inbox": "tsx scripts/test-proposal-inbox.ts",
     "smoke": "bash scripts/smoke.sh",

@@ -20,6 +20,82 @@
   position: relative;
 }
 
+/* 空文档引导。绝对定位盖在正文上，pointer-events 全关：
+   点击穿透到编辑区，光标落在第一行，输入第一个字就消失。
+   不从文档里塞节点，所以不进 Yjs、不参与协同、不触发保存 */
+.emptyGuide {
+  position: absolute;
+  inset-inline: 0;
+  /* 第一行正文的位置：字号 16px × 行高 1.65 ≈ 26px，留一点呼吸 */
+  top: 30px;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-lg);
+  padding: var(--space-md) 0;
+  pointer-events: none;
+  user-select: none;
+  animation: emptyGuideIn 240ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes emptyGuideIn {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.emptyGuideIcon {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+}
+
+.emptyGuideText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.emptyGuideTitle {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.emptyGuideHint {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.emptyGuideHint kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--ink-2);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emptyGuide { animation: none; }
+}
+
+
 /* 块元素统一间距 */
 .wrap :global(.tiptap) > * + * {
   margin-top: 0.75em;
@@ -27,9 +103,9 @@
 
 /* 块级 hover 效果 */
 .wrap :global(.tiptap) > *:hover {
-  background: rgba(0, 0, 0, 0.02);
-  transition: background 200ms ease;
-  border-radius: 4px;
+  background: var(--surface-sunk);
+  transition: background 100ms ease, transform 50ms ease;
+  border-radius: var(--radius-sm);
 }
 
 .wrap :global(.tiptap) {
@@ -52,31 +128,41 @@
   border-left: 3px solid var(--agent);
   background: var(--agent-wash);
   margin: 0.85em 0;
-  padding: 12px 16px;
+  padding: var(--space-md) var(--space-lg);
   color: var(--ink);
   font-style: normal;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  transition: background 100ms ease, transform 50ms ease;
 }
 
 /* 行内代码 */
 .wrap :global(.tiptap) :not(pre) > code {
   font-family: var(--font-mono);
-  font-size: 0.95em;
+  font-size: 0.9em;
   background: var(--surface-sunk);
-  border: none;
-  border-radius: 3px;
-  padding: 0.2em 0.4em;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  padding: 0.15em 0.4em;
+  color: var(--agent-ink);
+  font-weight: 500;
 }
 
 .wrap :global(.tiptap) pre {
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
-  border-radius: 6px;
-  padding: 16px;
+  border-radius: var(--radius-md);
+  padding: var(--space-lg);
   overflow-x: auto;
   margin: 1em 0;
   font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.6;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  transition: box-shadow 100ms ease, transform 50ms ease;
+}
+
+.wrap :global(.tiptap) pre:hover {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
 }
 
 .wrap :global(.tiptap) pre code { background: none; padding: 0; }
@@ -120,28 +206,35 @@
   width: 18px;
   height: 18px;
   min-width: 18px;
-  border: 1.5px solid var(--hairline);
-  border-radius: 4px;
+  border: 2px solid var(--hairline);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   appearance: none;
   background: var(--surface);
   position: relative;
   margin: 0;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+}
+
+.wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:hover {
+  border-color: var(--agent);
+  background: var(--agent-wash);
 }
 
 .wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked {
   background: var(--agent);
   border-color: var(--agent);
+  transform: scale(1.05);
 }
 
 .wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked::after {
   content: "";
   position: absolute;
   left: 5px;
-  top: 2px;
-  width: 5px;
+  top: 1px;
+  width: 4px;
   height: 9px;
-  border: solid var(--surface);
+  border: solid white;
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
@@ -151,20 +244,24 @@
   text-decoration: line-through;
 }
 
-/* 作者痕迹：class 由 AuthorTrace 插件按主体类型打上，author 本身是 ULID 前缀判断无效 */
+/* 作者痕迹：class 由 AuthorTrace 插件按主体类型打上，author 本身是 ULID 前缀判断无效。
+   宽画布上由 AuthorGutter 画在左侧边注，块内不再叠一条边线；
+   边注收窄到 30px 时整层撤掉，这里退回块内边线，标记不丢 */
 
-/* 他人写的块 */
-.wrap :global(.tiptap) :global(.is-other-human) {
-  border-left: 2px solid var(--hairline);
-  padding-left: 10px;
-  margin-left: -12px;
-}
+@container canvas (max-width: 600px) {
+  /* 他人写的块 */
+  .wrap :global(.tiptap) :global(.is-other-human) {
+    border-left: 2px solid var(--hairline);
+    padding-left: 10px;
+    margin-left: -12px;
+  }
 
-/* Agent 写的块 */
-.wrap :global(.tiptap) :global(.is-agent) {
-  border-left: 2px solid var(--agent);
-  padding-left: 10px;
-  margin-left: -12px;
+  /* Agent 写的块 */
+  .wrap :global(.tiptap) :global(.is-agent) {
+    border-left: 2px solid var(--agent);
+    padding-left: 10px;
+    margin-left: -12px;
+  }
 }
 
 /* Agent 写入且未审阅（M2 的 pending 状态会打这个 class） */
@@ -180,10 +277,16 @@
 
 .wrap :global(.tiptap) [data-type="callout"] {
   margin: 1em 0;
-  padding: 12px 14px 12px 16px;
-  border-radius: var(--radius);
-  border-left: 2px solid var(--hairline);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border-left: 3px solid var(--hairline);
   background: var(--surface-sunk);
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+}
+
+.wrap :global(.tiptap) [data-type="callout"]:hover {
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
 .wrap :global(.tiptap) [data-type="callout"][data-tone="info"]    { border-left-color: var(--agent); }
@@ -221,15 +324,23 @@
 .wrap :global(.tiptap) td {
   position: relative;
   border: 1px solid var(--hairline);
-  padding: 6px 10px;
+  padding: var(--space-sm) var(--space-md);
   vertical-align: top;
-  min-width: 60px;
+  min-width: 80px;
+  transition: background 100ms ease, transform 50ms ease;
+}
+
+.wrap :global(.tiptap) td:hover {
+  background: var(--surface-sunk);
 }
 
 .wrap :global(.tiptap) th {
   background: var(--surface-sunk);
-  font-weight: 500;
+  font-weight: 600;
   text-align: left;
+  color: var(--ink);
+  font-size: 13px;
+  letter-spacing: 0.01em;
 }
 
 /* 选中的单元格：用 outline 而不是背景色，避免盖住内容 */
@@ -245,14 +356,45 @@
 .wrap :global(.tiptap) img {
   max-width: 100%;
   height: auto;
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
   display: block;
   margin: 1em 0;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.wrap :global(.tiptap) img:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  transform: translateY(-1px);
 }
 
 .wrap :global(.tiptap) img:global(.ProseMirror-selectednode) {
-  outline: 2px solid var(--agent);
-  outline-offset: 2px;
+  outline: 3px solid var(--agent);
+  outline-offset: 3px;
+  box-shadow: 0 4px 12px rgba(15, 122, 108, 0.2);
+}
+
+/* 加载失败：ImageFallback 在收到的 error 事件上打 data-broken，
+   src 保持原样不动（它是 schema 属性，改了会被当成一次真实编辑写回文档）。
+   这里把浏览器的碎图标换成一块虚线占位，alt 文字用 muted 色显示出来，
+   让人知道这里是哪张图没加载出来 */
+.wrap :global(.tiptap) img[data-broken="1"] {
+  min-height: 120px;
+  padding: var(--space-lg);
+  background: var(--surface-sunk);
+  border: 1px dashed var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.wrap :global(.tiptap) img[data-broken="1"]:hover {
+  box-shadow: none;
+  transform: none;
+  border-color: var(--ink-3);
 }
 
 /* 连接状态条 */

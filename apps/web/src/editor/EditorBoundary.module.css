@@ -1,0 +1,52 @@
+/* 编辑区渲染失败时的兜底：仍然占住正文的位置，不把整页变成白屏 */
+
+.fallback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 64px auto 0;
+  max-width: 520px;
+  padding: var(--space-xl);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+
+.fallback strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.fallback span {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.retry {
+  align-self: flex-start;
+  margin-top: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.retry:hover {
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+}
+
+/* 原始错误只在排查时需要，压到最小但不藏起来 */
+.detail {
+  margin-top: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  word-break: break-word;
+}

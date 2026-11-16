@@ -1,0 +1,165 @@
+/* Input 组件样式 - 基于 Syno 设计系统 */
+
+.input-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.input-label {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.input-label-required::after {
+  content: " *";
+  color: var(--danger);
+}
+
+.input-container {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input {
+  width: 100%;
+  padding: 8px 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  transition: border-color 100ms ease, background 100ms ease;
+}
+
+/* === 五态设计 === */
+
+.input::placeholder {
+  color: var(--ink-3);
+}
+
+.input:hover:not(:disabled):not(:focus) {
+  border-color: var(--ink-2);
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--agent);
+  background: var(--surface);
+}
+
+.input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* === 错误状态 === */
+
+.input-error {
+  border-color: var(--danger);
+}
+
+.input-error:focus {
+  border-color: var(--danger);
+}
+
+.input-helper {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.input-error-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+/* === 图标槽位 === */
+
+.input-icon-left {
+  position: absolute;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.input-icon-right {
+  position: absolute;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2);
+}
+
+.input-has-icon-left {
+  padding-left: 36px;
+}
+
+.input-has-icon-right {
+  padding-right: 36px;
+}
+
+/* === 尺寸变体 === */
+
+.input-sm {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.input-sm.input-has-icon-left {
+  padding-left: 32px;
+}
+
+.input-sm.input-has-icon-right {
+  padding-right: 32px;
+}
+
+.input-lg {
+  padding: 10px 14px;
+  font-size: 14px;
+}
+
+.input-lg.input-has-icon-left {
+  padding-left: 40px;
+}
+
+.input-lg.input-has-icon-right {
+  padding-right: 40px;
+}
+
+/* === 响应式 === */
+
+@media (max-width: 768px) {
+  /* 移动端增加触摸目标 */
+  .input {
+    min-height: 44px;
+    font-size: 16px; /* 防止 iOS 自动缩放 */
+  }
+
+  .input-sm {
+    min-height: 44px;
+    font-size: 14px;
+  }
+}
+
+/* === 无障碍 === */
+
+@media (prefers-reduced-motion: reduce) {
+  .input {
+    transition: none;
+  }
+}

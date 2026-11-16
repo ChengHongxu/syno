@@ -8,32 +8,33 @@
   align-items: flex-start;
   justify-content: center;
   padding-top: 10vh;
-  background: rgb(25 26 23 / 0.4);
-  backdrop-filter: blur(4px);
-  animation: fadeIn 120ms ease-out;
+  background: rgb(25 26 23 / 0.5);
+  backdrop-filter: blur(6px);
+  animation: fadeIn 150ms ease-out;
 }
 
 .panel {
   display: flex;
   flex-direction: column;
-  width: min(600px, calc(100vw - 32px));
-  max-height: min(60vh, 460px);
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(60vh, 480px);
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-pop);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
   overflow: hidden;
-  animation: liftIn 140ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  animation: liftIn 200ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .inputRow {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
+  gap: var(--space-md);
+  padding: var(--space-lg) var(--space-lg);
   border-bottom: 1px solid var(--hairline);
   color: var(--ink-3);
   flex-shrink: 0;
+  background: var(--surface);
 }
 
 .input {
@@ -44,9 +45,13 @@
   background: transparent;
   border: none;
   outline: none;
+  font-weight: 500;
 }
 
-.input::placeholder { color: var(--ink-3); }
+.input::placeholder {
+  color: var(--ink-3);
+  font-weight: 400;
+}
 
 /* 全局焦点环的选择器更具体，会盖过上面的 outline: none。
    面板里只有这一个输入框，光标本身就说明焦点在这里，不再套框 */
@@ -55,53 +60,110 @@
 .esc {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
-  border-radius: 4px;
-  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  padding: 3px 7px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
 }
 
 .results {
   flex: 1;
   overflow-y: auto;
-  padding: 6px;
+  padding: var(--space-sm);
   scrollbar-width: thin;
   scrollbar-color: var(--hairline) transparent;
 }
 
 .hint {
   margin: 0;
-  padding: 18px 12px;
+  padding: var(--space-xl) var(--space-lg);
   font-size: 13px;
   color: var(--ink-3);
   text-align: center;
+  line-height: 1.5;
 }
 
 .hit {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   width: 100%;
-  padding: 9px 10px;
+  padding: var(--space-md) var(--space-md);
   text-align: left;
   border: none;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
   cursor: pointer;
+  transition: background-color 100ms ease, transform 50ms ease;
 }
 
-.hit[data-active="true"] {
+.hit:hover {
   background: var(--surface-sunk);
 }
 
+.hit[data-active="true"] {
+  background: var(--agent-wash);
+}
+
 .hitTitle {
-  font-size: 13.5px;
-  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink);
+  line-height: 1.3;
+}
+
+/* 标题过长时截断的是这一层，徽章留在行尾不被挤掉 */
+.hitTitleText {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+
+/* 「正文」只是提示命中位置，不用强调色，免得每条结果都像告警 */
+.badge {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 var(--space-xs);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+}
+
+/* 命中词：底色跟随 Agent 色但只占很淡的一层，正文命中也能一眼扫到 */
+mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  font-weight: inherit;
+}
+
+.groupLabel {
+  margin: var(--space-md) var(--space-md) var(--space-2xs);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.groupLabel:first-child {
+  margin-top: var(--space-xs);
+}
+
+.hit[data-active="true"] .hitTitle {
+  color: var(--agent-ink);
 }
 
 .hitSnippet {
@@ -110,6 +172,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.4;
 }
 
 /* 键盘选中时把背景色拉满，避免和 hover 混淆 */
@@ -128,6 +191,14 @@
   to   { opacity: 1; transform: translateY(0); }
 }
 
+/* 手机上没有 hover，行高就是触控目标；给足 44px */
+@media (max-width: 640px) {
+  .hit { min-height: 44px; justify-content: center; }
+  .hitTitle { font-size: 15px; }
+  .hitSnippet { font-size: 12.5px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .backdrop, .panel { animation: none; }
+  .hit { transition: none; }
 }

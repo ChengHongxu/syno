@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { NodeRow } from "@syno/db";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
+import { clearOutgoingLinks, queryBacklinks, syncNodeLinks } from "../links.js";
+import { subjectOf } from "../policy.js";
 import {
   EMPTY_TREE,
   InputBlockSchema,
@@ -12,8 +14,21 @@ import {
   treeText,
   type BlockTree,
 } from "@syno/blocks";
+import { getSchema, validateTree } from "@syno/editor";
 
 const NodeTypeSchema = z.enum(["doc", "collection", "record", "view", "canvas", "file", "link"]);
+
+/**
+ * 写入前的最后一道校验：块树必须在编辑器里打得开。
+ *
+ * normalizeTree 只保证结构自洽（id、父子引用），它不知道哪种块允许为空。
+ * 一个空的 bulletList（比如调用方把子项写在了不认识的字段上，被 zod 静默丢弃）
+ * 会顺利落库，直到有人打开这篇文档、codec 才报「容器块 bulletList 为空」——
+ * 那时文档已经存坏了。写入点校验，把错误挡在产生它的那次调用里。
+ */
+function assertOpenable(tree: BlockTree): void {
+  validateTree(tree, getSchema());
+}
 
 /** 返回给 Agent / UI 的精简节点视图 */
 export interface NodeView {
@@ -51,8 +66,8 @@ async function nextSortKey(
 ): Promise<string> {
   const res = await c.query<{ sort_key: string }>(
     parentId
-      ? "select sort_key from nodes where space_id = $1 and parent_id = $2 order by sort_key desc limit 1"
-      : "select sort_key from nodes where space_id = $1 and parent_id is null order by sort_key desc limit 1",
+      ? "select sort_key from nodes where space_id = $1 and parent_id = $2 order by sort_key collate \"C\" desc limit 1"
+      : "select sort_key from nodes where space_id = $1 and parent_id is null order by sort_key collate \"C\" desc limit 1",
     parentId ? [spaceId, parentId] : [spaceId],
   );
   return keyBetween(res.rows[0]?.sort_key ?? null, null);
@@ -105,6 +120,7 @@ export const nodeCreate = defineOp({
 
     const tree: BlockTree | null =
       input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
+    if (tree) assertOpenable(tree);
     const id = ulid();
     const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
 
@@ -214,8 +230,8 @@ export const nodeList = defineOp({
         where workspace_id = $1 and deleted_at is null
           and ($2::text is null or space_id = $2)
           and ($3::text is null or parent_id = $3)
-          and ($4::text is null or (sort_key, id) > ($4, $5))
-        order by sort_key, id
+          and ($4::text is null or (sort_key collate "C", id) > ($4, $5))
+        order by sort_key collate "C", id
         limit $6`,
       [
         ctx.principal.workspace_id,
@@ -280,6 +296,7 @@ export const nodeSetBlocks = defineOp({
 
     const before: BlockTree = isBlockTree(row.doc) ? row.doc : EMPTY_TREE;
     const after = normalizeTree(input.blocks, ctx.principal.id);
+    assertOpenable(after);
     const diff = diffTrees(before, after);
 
     const updated = await c.query<NodeRow>(
@@ -287,6 +304,9 @@ export const nodeSetBlocks = defineOp({
         where id = $1 returning *`,
       [input.nodeId, JSON.stringify(after), ctx.principal.id],
     );
+
+    // 出链索引跟着正文一起重建：删掉旧的、按新树插入
+    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after);
 
     const change = await recordChange(c, ctx, {
       op: "node.setBlocks",
@@ -414,6 +434,62 @@ export const nodeUpdateTitle = defineOp({
   },
 });
 
+/**
+ * 反向链接：谁在这篇文档里提到了我。
+ *
+ * 索引由 node.setBlocks 维护，这里只读。目标节点本身要过一次 ACL；
+ * 来源文档各自再过一次（在 SQL 里），避免「他引用了我不代表他有权被看见」的反向泄漏。
+ */
+export const nodeBacklinks = defineOp({
+  name: "node.backlinks",
+  title: "查看反向链接",
+  description:
+    "列出引用了指定节点的文档及引用位置（块级）。内部链接写在正文里，形式是 href 为 /p/<nodeId> 的链接。" +
+    "回答「这篇文档被谁提到过」时用它。只读操作，结果已按权限过滤。",
+  input: z.object({
+    nodeId: z.string(),
+    limit: z.number().int().min(1).max(100).default(30),
+  }),
+  output: z.object({
+    nodeId: z.string(),
+    backlinks: z.array(
+      z.object({
+        sourceNodeId: z.string(),
+        title: z.string(),
+        blockId: z.string(),
+        snippet: z.string(),
+        spaceId: z.string(),
+        updatedAt: z.string(),
+      }),
+    ),
+  }),
+  relation: "viewer",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const rows = await queryBacklinks(
+      c,
+      ctx.principal.workspace_id,
+      input.nodeId,
+      subjectOf(ctx.principal.id),
+      input.limit,
+    );
+    return {
+      nodeId: input.nodeId,
+      backlinks: rows.map((r) => ({
+        sourceNodeId: r.sourceNodeId,
+        title: r.title,
+        blockId: r.blockId,
+        snippet: r.snippet,
+        spaceId: r.spaceId,
+        updatedAt: r.updatedAt.toISOString(),
+      })),
+    };
+  },
+});
+
 export const nodeDelete = defineOp({
   name: "node.delete",
   title: "删除节点",
@@ -446,6 +522,8 @@ export const nodeDelete = defineOp({
       [input.nodeId, ctx.principal.id],
     );
     const deletedIds = deleted.rows.map((r) => r.id);
+    // 出链索引同步清理；入链（别人指向这些节点）保留，恢复后自动生效
+    await clearOutgoingLinks(c, deletedIds);
     await recordChange(c, ctx, {
       op: "node.delete",
       riskClass: 3,
@@ -454,5 +532,54 @@ export const nodeDelete = defineOp({
       inverse: { kind: "node.restore", nodeIds: deletedIds },
     });
     return { nodeId: input.nodeId, deletedIds, count: deletedIds.length };
+  },
+});
+
+export const nodeRestore = defineOp({
+  name: "node.restore",
+  title: "恢复节点",
+  description:
+    "恢复一次 node.delete 删掉的节点：根节点和同一次删除里一并标记的子孙节点。" +
+    "节点未被删除时返回 bad_request。",
+  input: z.object({ nodeId: z.string() }),
+  output: z.object({
+    nodeId: z.string(),
+    restoredIds: z.array(z.string()),
+    count: z.number(),
+  }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId, includeDeleted: true }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const root = await c.query<{ title: string | null; deleted_at: Date | null }>(
+      "select title, deleted_at from nodes where id = $1",
+      [input.nodeId],
+    );
+    const row = root.rows[0];
+    if (!row) throw new AppError("not_found", "节点不存在");
+    if (!row.deleted_at) throw new AppError("bad_request", "节点未被删除，无需恢复");
+    // 同一次删除在一个事务里完成，deleted_at 相同；早先单独删掉的子孙保持删除状态
+    const restored = await c.query<{ id: string }>(
+      `with recursive t as (
+         select id from nodes where id = $1
+         union all
+         select n.id from nodes n join t on n.parent_id = t.id where n.deleted_at = $2
+       )
+       update nodes set deleted_at = null, updated_by = $3, updated_at = now()
+        where id in (select id from t)
+        returning id`,
+      [input.nodeId, row.deleted_at, ctx.principal.id],
+    );
+    const restoredIds = restored.rows.map((r) => r.id);
+    await recordChange(c, ctx, {
+      op: "node.restore",
+      riskClass: 1,
+      nodeId: input.nodeId,
+      payload: { nodeId: input.nodeId, title: row.title, restoredIds, count: restoredIds.length },
+      inverse: { kind: "node.delete", nodeId: input.nodeId },
+    });
+    return { nodeId: input.nodeId, restoredIds, count: restoredIds.length };
   },
 });

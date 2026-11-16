@@ -1,0 +1,1391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Syno Design Prototype - Notion Style</title>
+<style>
+/* ===== Design Tokens - Notion Style ===== */
+:root {
+  /* Notion's neutral palette - warm paper tones */
+  --bg-base: #FFFFFF;
+  --bg-elevated: #FFFFFF;
+  --bg-hover: rgba(55, 53, 47, 0.08);
+  --bg-selected: rgba(35, 131, 226, 0.12);
+  --bg-wash: #F7F6F3;
+
+  /* Text hierarchy */
+  --text-primary: #37352F;
+  --text-secondary: #6F6F6F;
+  --text-tertiary: #979797;
+  --text-placeholder: #BEBBB6;
+
+  /* Notion's subtle borders */
+  --border-light: rgba(55, 53, 47, 0.09);
+  --border-medium: rgba(55, 53, 47, 0.16);
+
+  /* Accent - Notion blue */
+  --accent-primary: #2383E2;
+  --accent-hover: #1F7BD8;
+  --accent-wash: #E8F3FC;
+
+  /* Semantic colors */
+  --red: #E03E3E;
+  --orange: #D9730D;
+  --yellow: #DFAB01;
+  --green: #0F7B6C;
+  --blue: #0B6E99;
+  --purple: #6940A5;
+
+  /* Spacing scale - Notion's 4px base */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+
+  /* Typography - Notion's default system */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, Courier, monospace;
+
+  /* Shadows - Notion's subtle depth */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 2px 6px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-panel: 0 0 0 1px var(--border-light), 0 4px 12px rgba(0, 0, 0, 0.1);
+
+  /* Radii - Notion's 3px standard */
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-base: #191919;
+    --bg-elevated: #252525;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-selected: rgba(35, 131, 226, 0.3);
+    --bg-wash: #1E1E1E;
+    --text-primary: #E9E9E7;
+    --text-secondary: #9B9A97;
+    --text-tertiary: #6C6C6C;
+    --text-placeholder: #5A5A5A;
+    --border-light: rgba(255, 255, 255, 0.055);
+    --border-medium: rgba(255, 255, 255, 0.09);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg-base: #191919;
+  --bg-elevated: #252525;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-selected: rgba(35, 131, 226, 0.3);
+  --bg-wash: #1E1E1E;
+  --text-primary: #E9E9E7;
+  --text-secondary: #9B9A97;
+  --text-tertiary: #6C6C6C;
+  --text-placeholder: #5A5A5A;
+  --border-light: rgba(255, 255, 255, 0.055);
+  --border-medium: rgba(255, 255, 255, 0.09);
+  color-scheme: dark;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+/* ===== Three Column Layout ===== */
+.app-layout {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+}
+
+/* Left Rail - Navigation */
+.rail {
+  width: 260px;
+  background: var(--bg-wash);
+  border-right: 1px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.rail-header {
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: 1px solid var(--border-light);
+}
+
+.workspace-switcher {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 100ms;
+}
+
+.workspace-switcher:hover {
+  background: var(--bg-hover);
+}
+
+.workspace-icon {
+  width: 22px;
+  height: 22px;
+  background: linear-gradient(135deg, var(--accent-primary), var(--purple));
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workspace-name {
+  flex: 1;
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.rail-nav {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-sm);
+}
+
+.nav-section {
+  margin-bottom: var(--space-lg);
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 14px;
+  transition: background 100ms;
+  position: relative;
+}
+
+.nav-item:hover {
+  background: var(--bg-hover);
+}
+
+.nav-item.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.nav-item-icon {
+  width: 18px;
+  height: 18px;
+  opacity: 0.6;
+}
+
+.nav-item.active .nav-item-icon {
+  opacity: 1;
+}
+
+.nav-item-expand {
+  margin-left: auto;
+  font-size: 10px;
+  opacity: 0.4;
+}
+
+.nav-children {
+  margin-left: var(--space-lg);
+  margin-top: var(--space-xs);
+}
+
+/* Center Canvas */
+.canvas {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-base);
+  overflow: hidden;
+}
+
+.canvas-header {
+  padding: var(--space-sm) var(--space-2xl);
+  border-bottom: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-height: 45px;
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.breadcrumb-separator {
+  opacity: 0.5;
+}
+
+.canvas-actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--space-sm);
+}
+
+.btn {
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  transition: background 100ms;
+  font-family: var(--font-sans);
+}
+
+.btn:hover {
+  background: var(--bg-hover);
+}
+
+.btn-primary {
+  background: var(--accent-primary);
+  color: white;
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.canvas-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-2xl);
+}
+
+/* Document Editor */
+.document {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+.document-title {
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.2;
+  margin-bottom: var(--space-2xl);
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  width: 100%;
+  resize: none;
+  font-family: var(--font-sans);
+}
+
+.document-title::placeholder {
+  color: var(--text-placeholder);
+}
+
+/* Block System */
+.block {
+  position: relative;
+  margin-bottom: 2px;
+  padding: 3px 0;
+  transition: background 50ms;
+}
+
+.block:hover {
+  background: var(--bg-hover);
+}
+
+.block:hover .block-handle {
+  opacity: 1;
+}
+
+.block-handle {
+  position: absolute;
+  left: -28px;
+  top: 5px;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 150ms;
+  color: var(--text-tertiary);
+}
+
+.block-handle:active {
+  cursor: grabbing;
+}
+
+.block-content {
+  min-height: 28px;
+  padding: 4px 2px;
+  outline: none;
+}
+
+.block-content:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-placeholder);
+}
+
+.block-h1 {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-top: var(--space-2xl);
+  margin-bottom: var(--space-md);
+}
+
+.block-h2 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: var(--space-xl);
+  margin-bottom: var(--space-sm);
+}
+
+.block-h3 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: var(--space-lg);
+}
+
+.block-p {
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.block-code {
+  background: var(--bg-wash);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: var(--space-lg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+.block-callout {
+  display: flex;
+  gap: var(--space-md);
+  background: var(--bg-wash);
+  border-radius: var(--radius-sm);
+  padding: var(--space-lg);
+  align-items: flex-start;
+}
+
+.callout-icon {
+  font-size: 20px;
+  flex-shrink: 0;
+}
+
+.callout-content {
+  flex: 1;
+}
+
+/* Slash Menu */
+.slash-menu {
+  position: absolute;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
+  width: 280px;
+  max-height: 400px;
+  overflow-y: auto;
+  padding: var(--space-xs);
+  z-index: 100;
+}
+
+.slash-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 50ms;
+}
+
+.slash-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.slash-menu-item.selected {
+  background: var(--bg-selected);
+}
+
+.slash-menu-icon {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-wash);
+  border-radius: var(--radius-sm);
+  font-size: 20px;
+}
+
+.slash-menu-text {
+  flex: 1;
+}
+
+.slash-menu-title {
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.slash-menu-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Database Views */
+.database-container {
+  margin: var(--space-2xl) 0;
+}
+
+.database-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  margin-bottom: var(--space-lg);
+  border-bottom: 1px solid var(--border-light);
+  padding-bottom: var(--space-sm);
+}
+
+.database-views {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.view-tab {
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  transition: background 100ms;
+  font-family: var(--font-sans);
+}
+
+.view-tab:hover {
+  background: var(--bg-hover);
+}
+
+.view-tab.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.database-toolbar {
+  margin-left: auto;
+  display: flex;
+  gap: var(--space-sm);
+}
+
+/* Table View */
+.table-view {
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.table-header {
+  display: grid;
+  grid-template-columns: 40px repeat(auto-fit, minmax(150px, 1fr));
+  background: var(--bg-wash);
+  border-bottom: 1px solid var(--border-light);
+}
+
+.table-cell {
+  padding: var(--space-sm) var(--space-md);
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-weight: 500;
+  border-right: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.table-cell:last-child {
+  border-right: none;
+}
+
+.table-row {
+  display: grid;
+  grid-template-columns: 40px repeat(auto-fit, minmax(150px, 1fr));
+  border-bottom: 1px solid var(--border-light);
+  transition: background 50ms;
+  cursor: pointer;
+}
+
+.table-row:hover {
+  background: var(--bg-hover);
+}
+
+.table-row:last-child {
+  border-bottom: none;
+}
+
+.table-row-cell {
+  padding: var(--space-sm) var(--space-md);
+  font-size: 14px;
+  border-right: 1px solid var(--border-light);
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.table-row-cell:last-child {
+  border-right: none;
+}
+
+.checkbox {
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--border-medium);
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 100ms;
+}
+
+.checkbox:hover {
+  background: var(--bg-hover);
+}
+
+.checkbox.checked {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  position: relative;
+}
+
+.checkbox.checked::after {
+  content: '✓';
+  color: white;
+  font-size: 12px;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* Kanban View */
+.kanban-view {
+  display: flex;
+  gap: var(--space-lg);
+  overflow-x: auto;
+  padding-bottom: var(--space-lg);
+}
+
+.kanban-column {
+  min-width: 280px;
+  background: var(--bg-wash);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+}
+
+.kanban-column-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-md);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.kanban-column-count {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.kanban-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.kanban-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: var(--space-md);
+  cursor: pointer;
+  transition: all 100ms;
+}
+
+.kanban-card:hover {
+  border-color: var(--border-medium);
+  box-shadow: var(--shadow-sm);
+}
+
+.kanban-card-title {
+  font-size: 14px;
+  margin-bottom: var(--space-sm);
+  color: var(--text-primary);
+}
+
+.kanban-card-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.tag {
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tag-red { background: rgba(224, 62, 62, 0.15); color: var(--red); }
+.tag-orange { background: rgba(217, 115, 13, 0.15); color: var(--orange); }
+.tag-yellow { background: rgba(223, 171, 1, 0.15); color: var(--yellow); }
+.tag-green { background: rgba(15, 123, 108, 0.15); color: var(--green); }
+.tag-blue { background: rgba(11, 110, 153, 0.15); color: var(--blue); }
+.tag-purple { background: rgba(105, 64, 165, 0.15); color: var(--purple); }
+
+/* Right Panel */
+.panel {
+  width: 320px;
+  background: var(--bg-wash);
+  border-left: 1px solid var(--border-light);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.panel-header {
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-lg);
+}
+
+.panel-section {
+  margin-bottom: var(--space-xl);
+}
+
+.panel-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: var(--space-md);
+}
+
+.backlink-item {
+  padding: var(--space-sm);
+  border-radius: var(--radius-sm);
+  margin-bottom: var(--space-xs);
+  cursor: pointer;
+  transition: background 100ms;
+}
+
+.backlink-item:hover {
+  background: var(--bg-hover);
+}
+
+.backlink-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  margin-bottom: var(--space-xs);
+}
+
+.backlink-context {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+/* Theme Toggle */
+.theme-toggle {
+  position: fixed;
+  bottom: var(--space-lg);
+  right: var(--space-lg);
+  width: 40px;
+  height: 40px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-light);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-lg);
+  z-index: 1000;
+  transition: all 150ms;
+}
+
+.theme-toggle:hover {
+  transform: scale(1.1);
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-medium);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
+
+/* View Mode Controls */
+.view-mode-controls {
+  position: fixed;
+  top: var(--space-lg);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  padding: var(--space-xs);
+  display: flex;
+  gap: var(--space-xs);
+  box-shadow: var(--shadow-lg);
+  z-index: 1000;
+}
+
+.view-mode-btn {
+  padding: var(--space-sm) var(--space-lg);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 100ms;
+  font-family: var(--font-sans);
+}
+
+.view-mode-btn.active {
+  background: var(--accent-primary);
+  color: white;
+}
+
+.view-mode-btn:not(.active):hover {
+  background: var(--bg-hover);
+}
+</style>
+</head>
+<body>
+  <!-- View Mode Controls -->
+  <div class="view-mode-controls">
+    <button class="view-mode-btn active" onclick="showView('editor')">📝 编辑器</button>
+    <button class="view-mode-btn" onclick="showView('table')">📊 表格视图</button>
+    <button class="view-mode-btn" onclick="showView('kanban')">📋 看板视图</button>
+  </div>
+
+  <div class="app-layout">
+    <!-- Left Rail Navigation -->
+    <div class="rail">
+      <div class="rail-header">
+        <div class="workspace-switcher">
+          <div class="workspace-icon">S</div>
+          <div class="workspace-name">我的工作空间</div>
+          <span>▼</span>
+        </div>
+      </div>
+
+      <div class="rail-nav">
+        <div class="nav-section">
+          <div class="nav-item">
+            <span class="nav-item-icon">🔍</span>
+            <span>搜索</span>
+            <span class="nav-item-expand">⌘K</span>
+          </div>
+          <div class="nav-item">
+            <span class="nav-item-icon">📥</span>
+            <span>收件箱</span>
+            <span class="tag tag-blue">3</span>
+          </div>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-item active">
+            <span class="nav-item-icon">📄</span>
+            <span>产品设计文档</span>
+          </div>
+          <div class="nav-children">
+            <div class="nav-item">
+              <span class="nav-item-icon">📝</span>
+              <span>需求分析</span>
+            </div>
+            <div class="nav-item">
+              <span class="nav-item-icon">🎨</span>
+              <span>UI 设计规范</span>
+            </div>
+          </div>
+
+          <div class="nav-item">
+            <span class="nav-item-icon">📊</span>
+            <span>项目任务</span>
+            <span class="nav-item-expand">▶</span>
+          </div>
+
+          <div class="nav-item">
+            <span class="nav-item-icon">📚</span>
+            <span>知识库</span>
+            <span class="nav-item-expand">▶</span>
+          </div>
+
+          <div class="nav-item">
+            <span class="nav-item-icon">🗓️</span>
+            <span>会议记录</span>
+          </div>
+        </div>
+
+        <div class="nav-section">
+          <div style="padding: var(--space-sm); color: var(--text-tertiary); font-size: 12px; font-weight: 600;">Agent 在线</div>
+          <div class="nav-item">
+            <span class="nav-item-icon">🤖</span>
+            <span>Claude Assistant</span>
+            <span style="width: 8px; height: 8px; background: var(--green); border-radius: 50%;"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center Canvas -->
+    <div class="canvas">
+      <div class="canvas-header">
+        <div class="breadcrumb">
+          <span>工作空间</span>
+          <span class="breadcrumb-separator">/</span>
+          <span>产品设计文档</span>
+        </div>
+        <div class="canvas-actions">
+          <button class="btn">分享</button>
+          <button class="btn">•••</button>
+        </div>
+      </div>
+
+      <div class="canvas-body">
+        <!-- Editor View -->
+        <div id="editor-view" class="document">
+          <textarea class="document-title" placeholder="无标题" rows="1">Syno 产品设计文档</textarea>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-p" contenteditable="true" data-placeholder="输入 / 呼出菜单">
+              这是一个模拟 Notion 交互的设计原型。演示了块编辑器、数据库视图和整体布局。
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-h2" contenteditable="true">核心功能模块</div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-p" contenteditable="true">
+              1. 块编辑器 - 支持拖拽、多选、斜杠菜单
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-p" contenteditable="true">
+              2. 数据库 - 表格视图、看板视图、日历视图
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-p" contenteditable="true">
+              3. 协作 - 实时同步、评论、@提及
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-h2" contenteditable="true">设计要点</div>
+          </div>
+
+          <div class="block block-callout">
+            <div class="callout-icon">💡</div>
+            <div class="callout-content">
+              <div class="block-content" contenteditable="true">
+                所有交互都应该流畅且符合直觉。Hover 状态、点击反馈、拖拽预览都需要精心打磨。
+              </div>
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-code" contenteditable="true">
+// 示例代码块
+const createBlock = (type) => {
+  return {
+    id: generateId(),
+    type,
+    content: '',
+    children: []
+  }
+}
+            </div>
+          </div>
+
+          <div class="block">
+            <div class="block-handle">⋮⋮</div>
+            <div class="block-content block-p" contenteditable="true" data-placeholder="继续书写..."></div>
+          </div>
+        </div>
+
+        <!-- Table View -->
+        <div id="table-view" class="database-container" style="display: none;">
+          <div class="database-header">
+            <div class="database-views">
+              <button class="view-tab active">
+                <span>📊</span>
+                <span>任务表格</span>
+              </button>
+              <button class="view-tab">
+                <span>📅</span>
+                <span>时间线</span>
+              </button>
+            </div>
+            <div class="database-toolbar">
+              <button class="btn">筛选</button>
+              <button class="btn">排序</button>
+              <button class="btn">+ 新建</button>
+            </div>
+          </div>
+
+          <div class="table-view">
+            <div class="table-header">
+              <div class="table-cell"></div>
+              <div class="table-cell">任务名称</div>
+              <div class="table-cell">状态</div>
+              <div class="table-cell">优先级</div>
+              <div class="table-cell">负责人</div>
+              <div class="table-cell">截止日期</div>
+            </div>
+
+            <div class="table-row">
+              <div class="table-row-cell">
+                <div class="checkbox"></div>
+              </div>
+              <div class="table-row-cell">实现编辑器基础功能</div>
+              <div class="table-row-cell">
+                <span class="tag tag-green">进行中</span>
+              </div>
+              <div class="table-row-cell">
+                <span class="tag tag-red">高</span>
+              </div>
+              <div class="table-row-cell">张三</div>
+              <div class="table-row-cell">2024-12-20</div>
+            </div>
+
+            <div class="table-row">
+              <div class="table-row-cell">
+                <div class="checkbox checked"></div>
+              </div>
+              <div class="table-row-cell">设计数据库schema</div>
+              <div class="table-row-cell">
+                <span class="tag tag-blue">已完成</span>
+              </div>
+              <div class="table-row-cell">
+                <span class="tag tag-orange">中</span>
+              </div>
+              <div class="table-row-cell">李四</div>
+              <div class="table-row-cell">2024-12-15</div>
+            </div>
+
+            <div class="table-row">
+              <div class="table-row-cell">
+                <div class="checkbox"></div>
+              </div>
+              <div class="table-row-cell">UI 设计规范文档</div>
+              <div class="table-row-cell">
+                <span class="tag tag-purple">待开始</span>
+              </div>
+              <div class="table-row-cell">
+                <span class="tag tag-yellow">低</span>
+              </div>
+              <div class="table-row-cell">王五</div>
+              <div class="table-row-cell">2024-12-25</div>
+            </div>
+
+            <div class="table-row">
+              <div class="table-row-cell">
+                <div class="checkbox"></div>
+              </div>
+              <div class="table-row-cell">实现看板视图</div>
+              <div class="table-row-cell">
+                <span class="tag tag-green">进行中</span>
+              </div>
+              <div class="table-row-cell">
+                <span class="tag tag-orange">中</span>
+              </div>
+              <div class="table-row-cell">张三</div>
+              <div class="table-row-cell">2024-12-22</div>
+            </div>
+
+            <div class="table-row">
+              <div class="table-row-cell">
+                <div class="checkbox"></div>
+              </div>
+              <div class="table-row-cell">Agent 权限系统</div>
+              <div class="table-row-cell">
+                <span class="tag tag-purple">待开始</span>
+              </div>
+              <div class="table-row-cell">
+                <span class="tag tag-red">高</span>
+              </div>
+              <div class="table-row-cell">李四</div>
+              <div class="table-row-cell">2024-12-30</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Kanban View -->
+        <div id="kanban-view" class="database-container" style="display: none;">
+          <div class="database-header">
+            <div class="database-views">
+              <button class="view-tab active">
+                <span>📋</span>
+                <span>任务看板</span>
+              </button>
+            </div>
+            <div class="database-toolbar">
+              <button class="btn">分组</button>
+              <button class="btn">+ 新建</button>
+            </div>
+          </div>
+
+          <div class="kanban-view">
+            <div class="kanban-column">
+              <div class="kanban-column-header">
+                <span class="tag tag-purple">待开始</span>
+                <span class="kanban-column-count">2</span>
+              </div>
+              <div class="kanban-cards">
+                <div class="kanban-card">
+                  <div class="kanban-card-title">UI 设计规范文档</div>
+                  <div class="kanban-card-meta">
+                    <span class="tag tag-yellow">低</span>
+                    <span>王五</span>
+                    <span>12/25</span>
+                  </div>
+                </div>
+                <div class="kanban-card">
+                  <div class="kanban-card-title">Agent 权限系统</div>
+                  <div class="kanban-card-meta">
+                    <span class="tag tag-red">高</span>
+                    <span>李四</span>
+                    <span>12/30</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="kanban-column">
+              <div class="kanban-column-header">
+                <span class="tag tag-green">进行中</span>
+                <span class="kanban-column-count">2</span>
+              </div>
+              <div class="kanban-cards">
+                <div class="kanban-card">
+                  <div class="kanban-card-title">实现编辑器基础功能</div>
+                  <div class="kanban-card-meta">
+                    <span class="tag tag-red">高</span>
+                    <span>张三</span>
+                    <span>12/20</span>
+                  </div>
+                </div>
+                <div class="kanban-card">
+                  <div class="kanban-card-title">实现看板视图</div>
+                  <div class="kanban-card-meta">
+                    <span class="tag tag-orange">中</span>
+                    <span>张三</span>
+                    <span>12/22</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="kanban-column">
+              <div class="kanban-column-header">
+                <span class="tag tag-blue">已完成</span>
+                <span class="kanban-column-count">1</span>
+              </div>
+              <div class="kanban-cards">
+                <div class="kanban-card">
+                  <div class="kanban-card-title">设计数据库schema</div>
+                  <div class="kanban-card-meta">
+                    <span class="tag tag-orange">中</span>
+                    <span>李四</span>
+                    <span>12/15</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Panel -->
+    <div class="panel">
+      <div class="panel-header">
+        <span>反向链接</span>
+        <button class="btn" style="padding: var(--space-xs);">✕</button>
+      </div>
+      <div class="panel-body">
+        <div class="panel-section">
+          <div class="panel-section-title">链接到此页面</div>
+          <div class="backlink-item">
+            <div class="backlink-title">技术架构文档</div>
+            <div class="backlink-context">
+              ...参考 <mark style="background: var(--accent-wash);">产品设计文档</mark> 中的功能模块划分...
+            </div>
+          </div>
+          <div class="backlink-item">
+            <div class="backlink-title">开发计划</div>
+            <div class="backlink-context">
+              ...基于 <mark style="background: var(--accent-wash);">产品设计文档</mark> 制定的里程碑...
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="panel-section-title">提及</div>
+          <div class="backlink-item">
+            <div class="backlink-title">周会纪要</div>
+            <div class="backlink-context">
+              讨论了产品设计的细节，需要补充文档...
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Theme Toggle -->
+  <div class="theme-toggle" onclick="toggleTheme()" title="切换主题">
+    <span id="theme-icon">🌙</span>
+  </div>
+
+  <script>
+    // Theme toggle
+    function toggleTheme() {
+      const root = document.documentElement;
+      const icon = document.getElementById('theme-icon');
+      if (root.hasAttribute('data-theme')) {
+        root.removeAttribute('data-theme');
+        icon.textContent = '🌙';
+      } else {
+        root.setAttribute('data-theme', 'dark');
+        icon.textContent = '☀️';
+      }
+    }
+
+    // View switching
+    function showView(view) {
+      // Hide all views
+      document.getElementById('editor-view').style.display = 'none';
+      document.getElementById('table-view').style.display = 'none';
+      document.getElementById('kanban-view').style.display = 'none';
+
+      // Show selected view
+      if (view === 'editor') {
+        document.getElementById('editor-view').style.display = 'block';
+      } else if (view === 'table') {
+        document.getElementById('table-view').style.display = 'block';
+      } else if (view === 'kanban') {
+        document.getElementById('kanban-view').style.display = 'block';
+      }
+
+      // Update button states
+      const buttons = document.querySelectorAll('.view-mode-btn');
+      buttons.forEach(btn => btn.classList.remove('active'));
+      event.target.classList.add('active');
+    }
+
+    // Checkbox toggle
+    document.querySelectorAll('.checkbox').forEach(cb => {
+      cb.addEventListener('click', (e) => {
+        e.stopPropagation();
+        cb.classList.toggle('checked');
+      });
+    });
+
+    // Auto-resize title textarea
+    const titleTextarea = document.querySelector('.document-title');
+    titleTextarea.addEventListener('input', function() {
+      this.style.height = 'auto';
+      this.style.height = this.scrollHeight + 'px';
+    });
+
+    // Block content placeholder handling
+    document.querySelectorAll('[contenteditable="true"]').forEach(el => {
+      el.addEventListener('focus', function() {
+        if (this.textContent.trim() === '') {
+          this.textContent = '';
+        }
+      });
+      el.addEventListener('blur', function() {
+        if (this.textContent.trim() === '') {
+          this.innerHTML = '';
+        }
+      });
+    });
+
+    // Slash menu simulation (press "/" in any block)
+    let slashMenu = null;
+    document.querySelectorAll('.block-content[contenteditable="true"]').forEach(block => {
+      block.addEventListener('keydown', function(e) {
+        if (e.key === '/') {
+          setTimeout(() => showSlashMenu(block), 10);
+        } else if (slashMenu && e.key === 'Escape') {
+          removeSlashMenu();
+        }
+      });
+    });
+
+    function showSlashMenu(target) {
+      removeSlashMenu();
+
+      const menu = document.createElement('div');
+      menu.className = 'slash-menu';
+      menu.innerHTML = `
+        <div class="slash-menu-item selected">
+          <div class="slash-menu-icon">H1</div>
+          <div class="slash-menu-text">
+            <div class="slash-menu-title">标题 1</div>
+            <div class="slash-menu-desc">大标题</div>
+          </div>
+        </div>
+        <div class="slash-menu-item">
+          <div class="slash-menu-icon">H2</div>
+          <div class="slash-menu-text">
+            <div class="slash-menu-title">标题 2</div>
+            <div class="slash-menu-desc">中标题</div>
+          </div>
+        </div>
+        <div class="slash-menu-item">
+          <div class="slash-menu-icon">📝</div>
+          <div class="slash-menu-text">
+            <div class="slash-menu-title">正文</div>
+            <div class="slash-menu-desc">普通段落</div>
+          </div>
+        </div>
+        <div class="slash-menu-item">
+          <div class="slash-menu-icon">💡</div>
+          <div class="slash-menu-text">
+            <div class="slash-menu-title">标注</div>
+            <div class="slash-menu-desc">突出显示的内容块</div>
+          </div>
+        </div>
+        <div class="slash-menu-item">
+          <div class="slash-menu-icon">📊</div>
+          <div class="slash-menu-text">
+            <div class="slash-menu-title">数据库</div>
+            <div class="slash-menu-desc">表格、看板、日历</div>
+          </div>
+        </div>
+        <div class="slash-menu-item">
+          <div class="slash-menu-icon">💻</div>
+          <div class="slash-menu-text">
+            <div class="slash-menu-title">代码</div>
+            <div class="slash-menu-desc">带语法高亮的代码块</div>
+          </div>
+        </div>
+      `;
+
+      const rect = target.getBoundingClientRect();
+      menu.style.position = 'fixed';
+      menu.style.top = rect.bottom + 'px';
+      menu.style.left = rect.left + 'px';
+
+      document.body.appendChild(menu);
+      slashMenu = menu;
+
+      // Close on click outside
+      setTimeout(() => {
+        document.addEventListener('click', removeSlashMenu);
+      }, 100);
+    }
+
+    function removeSlashMenu() {
+      if (slashMenu) {
+        slashMenu.remove();
+        slashMenu = null;
+        document.removeEventListener('click', removeSlashMenu);
+      }
+    }
+
+    // Initialize
+    document.addEventListener('DOMContentLoaded', () => {
+      // Set initial theme based on system preference
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        document.getElementById('theme-icon').textContent = '☀️';
+      }
+    });
+  </script>
+</body>
+</html>

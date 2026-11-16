@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import Shell from "./layout/Shell.tsx";
 import LoginPage from "./pages/LoginPage.tsx";
 import { resetPrincipalCache } from "./lib/api.ts";
@@ -8,7 +8,23 @@ export interface Session {
   token: string;
 }
 
+// 展示页只给开发时看，不该进首屏包
+const ComponentShowcase = lazy(() =>
+  import("./pages/ComponentShowcase.tsx").then((m) => ({ default: m.ComponentShowcase })),
+);
+
 export default function App() {
+  // URL 带 ?showcase 参数时显示组件展示页
+  const showComponentShowcase = window.location.search.includes('showcase');
+
+  if (showComponentShowcase) {
+    return (
+      <Suspense fallback={null}>
+        <ComponentShowcase />
+      </Suspense>
+    );
+  }
+
   const [session, setSession] = useState<Session | null>(() => {
     const t = sessionStorage.getItem("syno_token");
     return t ? { token: t } : null;

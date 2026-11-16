@@ -7,16 +7,27 @@
  * 旧的 Y.Doc，下一次落库会把导入结果覆盖回去）；二是覆盖式导入
  * 在块级 diff 里表现为「整篇删除 + 整篇新增」，审计读不出人话。
  */
-import {
-  getSchema,
-  markdownToInputWithReport,
-  treeToMarkdown,
-  validateTree,
-  type BlockIdExport,
-  type MarkdownWarning,
-} from "@syno/editor";
+import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import { isBlockTree, normalizeTree, type BlockTree, type InputBlock } from "@syno/blocks";
 import { callOp } from "./api.ts";
+
+/**
+ * 编辑器模块的按需加载入口。
+ *
+ * 这个文件的调用方是 Shell —— 首屏就要 import 它（导出菜单、导入按钮都在
+ * 外壳上）。如果在这里静态 import @syno/editor，整个 603 kB 的编辑器栈就会
+ * 被拖进首屏：EditorPane 的 lazy() 再怎么写也拦不住，因为模块图里已经有
+ * 一条静态边。实测首屏加载第 5ms 就开始下 editor chunk。
+ *
+ * 导入导出都是用户点出来的动作，等那一下再取模块完全来得及。
+ * 同一个 Promise 复用，并发导入不会重复加载。
+ */
+type EditorModule = typeof import("@syno/editor");
+let editorModule: Promise<EditorModule> | null = null;
+function loadEditor(): Promise<EditorModule> {
+  editorModule ??= import("@syno/editor");
+  return editorModule;
+}
 
 interface NodeView {
   id: string;
@@ -42,6 +53,7 @@ export async function exportMarkdown(
     token,
   );
   const tree: BlockTree | null = isBlockTree(data.doc) ? data.doc : null;
+  const { treeToMarkdown } = await loadEditor();
   return {
     title: data.node.title || "无标题",
     markdown: tree ? treeToMarkdown(tree, { blockIds }) : "",
@@ -74,7 +86,7 @@ export async function importMarkdown(
   spaceId: string,
   token: string,
 ): Promise<{ node: NodeView; warnings: MarkdownWarning[] }> {
-  const { blocks, title, warnings } = prepareImport(await file.text(), file.name);
+  const { blocks, title, warnings } = await prepareImport(await file.text(), file.name);
   const data = await callOp<{ node: NodeView }>(
     "node.create",
     { spaceId, type: "doc", title, blocks },
@@ -179,7 +191,7 @@ async function importFile(
   parentId: string,
   token: string,
 ): Promise<{ node: NodeView; warnings: MarkdownWarning[] }> {
-  const prepared = prepareImport(await file.text(), file.name);
+  const prepared = await prepareImport(await file.text(), file.name);
   const data = await callOp<{ node: NodeView }>(
     "node.create",
     {
@@ -243,9 +255,10 @@ export interface PreparedImport {
  * 解析结果先按编辑器 schema 校验一遍：打不开的块树不该写进库，
  * 否则用户只看到一篇空文档，不知道哪里出了问题。
  */
-export function prepareImport(markdown: string, filename: string): PreparedImport {
+export async function prepareImport(markdown: string, filename: string): Promise<PreparedImport> {
   const filenameTitle = filename.replace(/\.(md|markdown|txt)$/i, "") || "导入的文档";
   const { body, frontmatter } = stripFrontmatter(markdown);
+  const { getSchema, markdownToInputWithReport, validateTree } = await loadEditor();
   const { blocks, warnings } = markdownToInputWithReport(body);
 
   // 空文件照常导入；有字却一块都没认出来，多半是格式问题，直接说

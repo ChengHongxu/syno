@@ -15,6 +15,7 @@
     "@syno/blocks": "workspace:*",
     "@syno/editor": "workspace:*",
     "@syno/shared": "workspace:*",
+    "@syno/ui": "workspace:*",
     "@tiptap/core": "^3.33.1",
     "@tiptap/extension-collaboration": "^3.33.1",
     "@tiptap/extension-list": "^3.33.1",

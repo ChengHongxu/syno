@@ -8,37 +8,105 @@
   justify-content: center;
   padding: 0;
   border: none;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-3);
   cursor: grab;
   touch-action: none;
-  /* 悬停淡入，不做位移，避免跟着鼠标抖 */
-  animation: handleIn 120ms ease-out;
+  transition: background 100ms ease, color 100ms ease, opacity 100ms ease, transform 50ms ease;
+  animation: handleIn 150ms ease-out;
 }
 
 .handle:hover {
   background: var(--surface-sunk);
-  color: var(--ink-2);
+  color: var(--ink);
 }
 
 .handle:focus-visible {
   outline: 2px solid var(--agent);
-  outline-offset: 1px;
+  outline-offset: 2px;
+}
+
+.handle:active {
+  background: var(--hairline);
+  color: var(--ink);
 }
 
 .handle[data-dragging="true"] {
   cursor: grabbing;
-  background: var(--surface-sunk);
-  color: var(--ink);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  opacity: 0.9;
 }
 
 @keyframes handleIn {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
-/* 插入位置指示线：一条 2px 的墨线，落在两块之间 */
+/* 插入位置指示线：2px 青绿色线，落在两块之间 */
+/* 拖拽预览。fixed 定位跟着指针走，不参与正文布局；
+   pointer-events: none 保证它永远盖不住插入线，也挡不住 pointerup */
+.ghost {
+  position: fixed;
+  z-index: 30;
+  max-width: 420px;
+  overflow: hidden;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  opacity: 0.72;
+  pointer-events: none;
+  /* 内容是从正文克隆来的，字号与行距要跟着正文，不能退回 UI 字体 */
+  font-family: var(--font-prose);
+  color: var(--ink);
+  transform: rotate(-0.6deg);
+}
+
+/* 克隆进来的块本身可能带着 hover 底色或边注留白，清掉只留内容 */
+.ghost :global([data-block-id]) {
+  margin: 0 !important;
+  padding: 0 !important;
+  background: none !important;
+  border: none !important;
+}
+
+.ghost :global(.is-agent),
+.ghost :global(.is-other-human) {
+  border-left: none !important;
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+}
+
+.ghostCount {
+  display: block;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--agent);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  width: fit-content;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ghost {
+    transform: none;
+  }
+  .wrap :global([data-drag-source="true"]) {
+    transition: none;
+  }
+}
+
 .dropLine {
   position: absolute;
   z-index: 19;
@@ -47,43 +115,46 @@
   background: var(--agent);
   border-radius: 1px;
   pointer-events: none;
+  box-shadow: 0 0 4px var(--agent);
 }
 
 .dropLine::before {
   content: "";
   position: absolute;
   left: -4px;
-  top: -2px;
-  width: 6px;
-  height: 6px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--agent);
+  box-shadow: 0 0 6px var(--agent);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .handle { animation: none; }
+  .handle {
+    animation: none;
+    transition: none;
+  }
 }
 
 /* ── 多块选区 ── */
 
-/* 选中的块：一层极淡的底 + 左侧墨线。
-   不用蓝色的浏览器选区色 —— 这里选的是「块」而不是字符，
-   和文本选区（::selection）必须一眼能分开。 */
+/* 选中的块：淡背景 + 左侧 Agent 色标记线 */
 :global(.tiptap) :global(.is-block-selected) {
   position: relative;
-  background: var(--surface-sunk);
-  border-radius: var(--radius);
-  transition: background 90ms ease-out;
+  background: var(--agent-wash);
+  border-radius: var(--radius-sm);
+  transition: background 100ms ease-out, transform 50ms ease;
 }
 
 :global(.tiptap) :global(.is-block-selected)::before {
   content: "";
   position: absolute;
-  left: -8px;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  border-radius: 1px;
+  left: -10px;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  border-radius: 2px;
   background: var(--agent);
 }
 
@@ -98,14 +169,25 @@
   z-index: 21;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
+  gap: var(--space-xs);
+  padding: var(--space-xs);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
   transform: translateY(-100%);
-  animation: handleIn 120ms ease-out;
+  animation: barIn 150ms ease-out;
+}
+
+@keyframes barIn {
+  from {
+    opacity: 0;
+    transform: translateY(-100%) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-100%) scale(1);
+  }
 }
 
 /* 第一块贴着容器上沿时翻到它下方，否则操作条会被滚动区裁掉 */
@@ -113,19 +195,38 @@
   transform: none;
 }
 
+.bar[data-flip="true"] {
+  animation: barInFlip 150ms ease-out;
+}
+
+@keyframes barInFlip {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .barBtn {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  justify-content: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  min-width: 32px;
+  min-height: 32px;
   border: none;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-2);
-  font-size: 12px;
-  font-family: inherit;
+  font-size: 13px;
+  font-family: var(--font-ui);
   cursor: pointer;
   white-space: nowrap;
+  transition: background 100ms ease, color 100ms ease, transform 50ms ease;
 }
 
 .barBtn:hover:not(:disabled) {
@@ -133,32 +234,67 @@
   color: var(--ink);
 }
 
+
+.barBtn:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+}
+
 .barBtn:disabled {
   color: var(--ink-3);
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .barBtn[data-danger="true"]:hover:not(:disabled) {
+  background: rgba(179, 38, 30, 0.1);
   color: var(--danger);
 }
 
+.barBtn[data-danger="true"]:active:not(:disabled) {
+  background: rgba(179, 38, 30, 0.15);
+}
+
 .barCount {
-  padding: 0 6px 0 8px;
-  font-size: 11px;
-  color: var(--ink-3);
+  padding: 0 var(--space-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .barSep {
   width: 1px;
-  height: 14px;
+  height: 16px;
   background: var(--hairline);
-  margin: 0 2px;
+  margin: 0 var(--space-xs);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :global(.tiptap) :global(.is-block-selected) { transition: none; }
-  .bar { animation: none; }
+  :global(.tiptap) :global(.is-block-selected) {
+    transition: none;
+  }
+  .bar,
+  .barBtn {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* 触屏：没有悬停，把手靠点正文唤出（见 BlockHandle 的 onTouchUp）。
+   32px 的按钮和 22px 的把手都够不到 44px 的触控建议尺寸，这里放大命中区 */
+@media (hover: none), (pointer: coarse) {
+  /* 把手视觉尺寸由内联样式定死（要跟块首行对齐），命中区靠伪元素往外借：
+     向左借满，向上下一并撑开，右侧不越界 —— 右边就是正文，盖住会误触 */
+  .handle::after {
+    content: "";
+    position: absolute;
+    inset: -11px -2px -11px -11px;
+  }
+
+  .barBtn {
+    min-width: 40px;
+    min-height: 40px;
+  }
 }

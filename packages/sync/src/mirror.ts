@@ -223,7 +223,7 @@ async function loadNodes(pool: Pool, spaceId: string): Promise<MirrorNode[]> {
        from nodes n
        join spaces s on s.id = n.space_id
       where n.space_id = $1 and n.deleted_at is null
-      order by n.sort_key`,
+      order by n.sort_key collate "C"`,
     [spaceId],
   );
   return res.rows.map((r) => ({

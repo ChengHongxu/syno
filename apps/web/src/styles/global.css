@@ -49,11 +49,23 @@ button {
   background: none;
   font-size: inherit;
   color: inherit;
+  /* 按压反馈统一在这里，各组件不必各写一份 :active。
+     transform 单独用 50ms：按下要立刻有回应，和过渡时长不是一件事 */
+  transition: transform 50ms ease;
+}
+
+/* 按下去缩小 2%：触觉上像真的按到了东西。
+   禁用态和 reduced-motion 下不动 —— 前者点了没反应，动一下是误导；
+   后者是用户的明确偏好。 */
+@media (prefers-reduced-motion: no-preference) {
+  button:active:not(:disabled) {
+    transform: scale(0.98);
+  }
 }
 
 /* 交互过渡基准：transform + opacity，不动 layout */
 @media (prefers-reduced-motion: no-preference) {
   .transition {
-    transition: opacity 150ms ease, transform 150ms ease;
+    transition: opacity 100ms ease, transform 100ms ease;
   }
 }

@@ -1,13 +1,81 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import styles from "./Shell.module.css";
-import EditorPane from "../editor/EditorPane.tsx";
 import { callOp } from "../lib/api.ts";
+import { putCachedDocMeta } from "../lib/doc-cache.ts";
+import { XIcon, SunIcon, MoonIcon, MonitorIcon } from "../components/icons.tsx";
+import { applyThemePref, nextThemePref, readThemePref, THEME_LABEL, type ThemePref } from "../lib/theme.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
+import EditorBoundary from "../editor/EditorBoundary.tsx";
 import TableView from "../editor/collection/TableView.tsx";
+import KanbanView from "../editor/collection/KanbanView.tsx";
+import ListView from "../editor/collection/ListView.tsx";
 import AuditPanel from "./AuditPanel.tsx";
 import ProposalInbox from "../proposals/ProposalInbox.tsx";
+
+// 编辑器栈（Tiptap/ProseMirror/Yjs/Hocuspocus）比应用其余部分加起来还大，
+// 而登录后第一屏通常先看集合或空状态。按需加载：打开文档时才请求。
+//
+// 这里不用 lazy()：lazy 的 payload 要到首次读取时才开始解析，即使 chunk
+// 已经预取好了，首次渲染仍会挂起一次再重试 —— 实测这段白等 300ms，
+// 而且此刻主线程是空闲的，纯粹是调度上的往返。模块到手就直接把组件
+// 放进 state，打开文档时同步挂载。
+type EditorPaneComponent = typeof import("../editor/EditorPane.tsx").default;
+let editorPaneModule: EditorPaneComponent | null = null;
+let editorPaneLoading: Promise<EditorPaneComponent> | null = null;
+
+function loadEditorPane(): Promise<EditorPaneComponent> {
+  editorPaneLoading ??= import("../editor/EditorPane.tsx").then((m) => (editorPaneModule = m.default));
+  return editorPaneLoading;
+}
+
+/** 编辑器组件本身；模块还没到手时返回 null，由调用方显示骨架屏 */
+function useEditorPaneComponent(): EditorPaneComponent | null {
+  const [Comp, setComp] = useState<EditorPaneComponent | null>(() => editorPaneModule);
+  useEffect(() => {
+    if (Comp) return;
+    let cancelled = false;
+    // 加载失败保持骨架屏，不把整个外壳拖垮；下一次打开会重试。
+    // catch 必须挂在同一个链上：loadEditorPane 缓存的是原始 Promise，
+    // 单独再 catch 一次既不会消除 rejection，也会多挂一个回调
+    loadEditorPane()
+      .then((c) => { if (!cancelled) setComp(() => c); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [Comp]);
+  return Comp;
+}
+
+/** 空闲时预取编辑器 chunk。浏览器缓存命中后，打开文档不必再等下载与解析 */
+function useIdleEditorPrefetch(): void {
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const run = () => {
+      if (cancelled) return;
+      // 失败就当作没预取过：真正打开时 useEditorPaneComponent 会再试一次，
+      // 这里吞掉错误，否则会变成未处理的 rejection
+      void loadEditorPane().catch(() => {});
+    };
+    // requestIdleCallback 在 Safari 上缺席，退化成短 timeout：
+    // 目的只是「别抢首帧」，不是精确的空闲判定
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    if (ric) {
+      const handle = ric(run, { timeout: 3000 });
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback?.(handle);
+      };
+    }
+    timer = window.setTimeout(run, 1200);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+}
 
 interface NavNode {
   id: string;
@@ -72,7 +140,12 @@ function useNarrow(): boolean {
 /** 三栏骨架：Rail + Canvas + Panel（互斥抽屉） */
 export default function Shell({ token, onLogout }: Props) {
   const narrow = useNarrow();
+  useIdleEditorPrefetch();
+  const EditorPaneComponent = useEditorPaneComponent();
   const [railCollapsed, setRailCollapsed] = useState(false);
+  // 主题偏好。初值从 localStorage 读；首帧的 data-theme 已由 index.html
+  // 的内联脚本设过，这里只负责按钮状态与后续切换
+  const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
   // 窄屏下侧栏不占列，改成浮层抽屉；折叠成 48px 图标条只在宽屏有意义
   const [drawerOpen, setDrawerOpen] = useState(false);
   const collapsed = railCollapsed && !narrow;
@@ -92,6 +165,12 @@ export default function Shell({ token, onLogout }: Props) {
   const [progress, setProgress] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [collectionView, setCollectionView] = useState<"table" | "kanban" | "list">("table");
+  // 窄屏抽屉侧滑：只认手指；记录起点与目标元素，横向为主才接管
+  const swipeRef = useRef<{ kind: "rail" | "panel"; el: HTMLElement; x: number; y: number; claimed: boolean; axis: "x" | "y" } | null>(null);
+  // 收尾动画的定时器：手势中途再次按下要先取消，否则上一段会把这一段的样式清掉
+  const swipeTimer = useRef<number | null>(null);
+  const lastSwipeEnd = useRef(0);
 
   useEffect(() => {
     callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
@@ -122,6 +201,45 @@ export default function Shell({ token, onLogout }: Props) {
 
   useEffect(() => { refreshNodes(); }, [refreshNodes]);
 
+  /**
+   * 预取相邻文档的元信息。
+   *
+   * 打开一篇之后，按侧栏顺序把前后各两篇的标题与空间取回来。
+   * 目的是让「翻下一篇」不必等 node.get 的往返 —— 正文仍然要等协作同步，
+   * 但标题、面包屑、页面选择器的空间字段可以立即就位。
+   *
+   * 只在空闲时做；列表变化或切文档都会重排，取回的结果写进缓存，
+   * 打开时 EditorPane 会先按缓存渲染。
+   */
+  useEffect(() => {
+    if (!activeNode || activeNode.type === "collection" || activeNode.type === "record") return;
+    const idx = nodes.findIndex((n) => n.id === activeNode.id);
+    if (idx < 0) return;
+    const around = [nodes[idx - 1], nodes[idx + 1], nodes[idx - 2], nodes[idx + 2]]
+      .filter((n): n is NavNode => !!n && n.type !== "collection" && n.type !== "record");
+
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      for (const n of around) {
+        callOp<{ node: { id: string; title: string; spaceId: string } }>(
+          "node.get",
+          { nodeId: n.id, includeDoc: false },
+          token,
+        )
+          .then((data) => { if (!cancelled) putCachedDocMeta(data.node); })
+          .catch(() => {});
+      }
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    if (ric) {
+      const h = ric(run, { timeout: 2000 });
+      return () => { cancelled = true; window.cancelIdleCallback?.(h); };
+    }
+    const t = window.setTimeout(run, 800);
+    return () => { cancelled = true; window.clearTimeout(t); };
+  }, [activeNode, nodes, token]);
+
   // 窄屏下两个抽屉互斥：同时只开一个，另一个让位
   const toggleRail = useCallback(() => {
     if (!narrow) {
@@ -143,6 +261,114 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
 
   const overlayOpen = narrow && (drawerOpen || panelOpen);
+
+  /**
+   * 抽屉侧滑关闭。
+   *
+   * 方向：侧栏只能向左滑；面板在 768px 以上从右滑出、只能向右滑，
+   * 到手机宽度变成底部抽屉，只能向下滑。
+   *
+   * 方向判定放在位移超过 12px 之后再做，而且「非关闭方向」的分量更大时直接放弃 ——
+   * 抽屉里全是可滚动列表，一上来就抢手势的话，竖滑翻列表会变成关抽屉。
+   */
+  function onSwipeStart(e: ReactPointerEvent) {
+    if (!narrow || e.pointerType === "mouse") return;
+    if (swipeTimer.current !== null) { window.clearTimeout(swipeTimer.current); swipeTimer.current = null; }
+    // 按 aria-label 认元素，不用 closest("nav") —— 顶栏的面包屑也是 <nav>，
+    // 抽屉开着时点它会把手势挂到错的元素上
+    const target = e.target as HTMLElement;
+    const rail = drawerOpen ? target.closest('nav[aria-label="工作区导航"]') : null;
+    const panel = !rail && panelOpen ? target.closest('aside[aria-label="详情面板"]') : null;
+    const el = (rail ?? panel) as HTMLElement | null;
+    if (!el) return;
+    const kind = rail ? "rail" : "panel";
+    // 与 Shell.module.css 的底部抽屉断点一致：767px 及以下面板是底部抽屉。
+    // 竖直手势只从抓握条起算 —— 抽屉里是滚动的审计列表，任何地方都能下滑的话，
+    // 想往上翻记录会变成关面板。抓握条自带 touch-action: none，手势才留得住
+    const sheet =
+      kind === "panel" &&
+      window.matchMedia("(max-width: 767px)").matches &&
+      !!target.closest("[data-grab]");
+    swipeRef.current = { kind, el, x: e.clientX, y: e.clientY, claimed: false, axis: sheet ? "y" : "x" };
+  }
+
+  function onSwipeMove(e: ReactPointerEvent) {
+    const s = swipeRef.current;
+    if (!s) return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    const along = s.axis === "y" ? dy : dx;
+    const across = s.axis === "y" ? dx : dy;
+    if (!s.claimed) {
+      if (Math.abs(along) < 12) return;
+      if (Math.abs(along) <= Math.abs(across) * 1.2) return;
+      // 只有一个关闭方向：侧栏向左、底部抽屉向下、右侧面板向右
+      if (s.axis === "y" ? along < 0 : s.kind === "rail" ? along > 0 : along < 0) return;
+      s.claimed = true;
+      // 只用 CSS 接管：抽屉和它的每个后代都声明对应方向的 pan（见 Shell.module.css）。
+      // 运行时改内联样式没用 —— touch-action 在手指按下那一刻就定好了，
+      // 之后再改不会撤销浏览器已经认领的滚动
+      s.el.style.transition = "none";
+    }
+    const offset = s.axis === "y" ? Math.max(0, dy) : s.kind === "rail" ? Math.min(0, dx) : Math.max(0, dx);
+    s.el.style.transform = s.axis === "y" ? `translateY(${offset}px)` : `translateX(${offset}px)`;
+  }
+
+  /**
+   * 收尾：要么滑出去关掉，要么弹回原位。
+   *
+   * 不能「清掉内联 transform 再调 closeOverlays」—— 内联样式一清，元素先按
+   * 打开态（transform: none）渲染一帧，然后 CSS 才把它推到关闭位，看着就是
+   * 先弹回再消失。所以先自己动画到关闭位，等状态提交后再撤掉内联样式。
+   *
+   * 底部抽屉不用这套：它在关闭时就被卸载（Shell.tsx 的 panelOpen && <AuditPanel/>），
+   * 直接 closeOverlays 即可，卸载本身就是收起
+   */
+  function onSwipeEnd(e: ReactPointerEvent) {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (!s) return;
+    if (!s.claimed) return;
+    lastSwipeEnd.current = Date.now();
+    // pointercancel 的两个坐标都是 0。拿它算位移会得到一个巨大的「滑了很远」，
+    // 于是才拖了 40px 也把抽屉关掉。取消一律按弹回处理
+    const cancelled = e.type === "pointercancel";
+    const delta = cancelled ? 0 : s.axis === "y" ? e.clientY - s.y : e.clientX - s.x;
+    const size = s.axis === "y" ? s.el.offsetHeight || 400 : s.el.offsetWidth || 320;
+    const far = delta > Math.max(56, size * 0.3);
+
+    if (s.axis === "y") {
+      if (far) { closeOverlays(); return; }
+      s.el.style.transition = "transform 160ms ease-out";
+      s.el.style.transform = "translateY(0)";
+      swipeTimer.current = window.setTimeout(() => {
+        swipeTimer.current = null;
+        s.el.style.transition = "";
+        s.el.style.transform = "";
+      }, 170);
+      return;
+    }
+
+    const sign = s.kind === "rail" ? -1 : 1;
+    s.el.style.transition = "transform 160ms ease-out";
+    s.el.style.transform = `translateX(${far ? sign * size : 0}px)`;
+    if (!far) {
+      swipeTimer.current = window.setTimeout(() => {
+        swipeTimer.current = null;
+        s.el.style.transition = "";
+        s.el.style.transform = "";
+      }, 170);
+      return;
+    }
+    closeOverlays();
+    // 等 React 把 data-drawer-open 提交下去（此时 CSS 已指向关闭位），
+    // 再撤内联样式，位置才接得上
+    swipeTimer.current = window.setTimeout(() => {
+      swipeTimer.current = null;
+      s.el.style.transition = "";
+      s.el.style.transform = "";
+    }, 170);
+  }
 
   // ⌘\ 折叠侧栏 / ⌘K 检索 / ⌘⇧I 面板 / Esc 关闭窄屏抽屉
   useEffect(() => {
@@ -174,15 +400,31 @@ export default function Shell({ token, onLogout }: Props) {
     setDrawerOpen(false);
   }, []);
 
+  const openRef = useRef<((id: string) => void) | null>(null);
   const openById = useCallback(
     (nodeId: string) => {
       const known = nodes.find((n) => n.id === nodeId);
       if (known) {
+        // 侧栏列表里也有记录节点；它不是可编辑的文档，跳过它打开所属集合
+        if (known.type === "record" && known.parentId) {
+          openRef.current?.(known.parentId);
+          return;
+        }
         selectNode(known);
         return;
       }
-      callOp<{ node: NavNode }>("node.get", { nodeId, includeDoc: false }, token)
+      callOp<{ node: NavNode & { type: string; parentId: string | null } }>(
+        "node.get",
+        { nodeId, includeDoc: false },
+        token,
+      )
         .then((data) => {
+          // 记录没有自己的正文，塞进编辑器只会得到「没有权限打开」。
+          // 它是集合里的一行，打开它等于打开那个集合
+          if (data.node.type === "record" && data.node.parentId) {
+            openRef.current?.(data.node.parentId);
+            return;
+          }
           setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
           selectNode(data.node);
         })
@@ -190,6 +432,7 @@ export default function Shell({ token, onLogout }: Props) {
     },
     [nodes, selectNode, token],
   );
+  openRef.current = openById;
 
   async function createDoc() {
     if (!defaultSpaceId || creating) return;
@@ -305,7 +548,23 @@ export default function Shell({ token, onLogout }: Props) {
   const docTitle = liveTitle ?? activeNode?.title ?? "";
 
   return (
-    <div className={styles.shell} data-rail-collapsed={String(collapsed)} data-drawer-open={String(narrow && drawerOpen)}>
+    <div
+      className={styles.shell}
+      data-rail-collapsed={String(collapsed)}
+      data-drawer-open={String(narrow && drawerOpen)}
+      onPointerDown={onSwipeStart}
+      onPointerMove={onSwipeMove}
+      onPointerUp={onSwipeEnd}
+      onPointerCancel={onSwipeEnd}
+      onClickCapture={(e) => {
+        // 侧滑结束时手指落点常常就在某个导航项上，浏览器随后会补一个 click。
+        // 那一下不该选中它，否则滑一下抽屉还会跳一篇文档
+        if (Date.now() - lastSwipeEnd.current < 300) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
       {/* ── Rail ── */}
       <nav className={styles.rail} aria-label="工作区导航">
         <div className={styles.railTop}>
@@ -376,7 +635,7 @@ export default function Shell({ token, onLogout }: Props) {
                         return next;
                       })
                     }
-                    onSelect={selectNode}
+                    onSelect={(n) => openById(n.id)}
                     onDelete={(n) => void deleteNode(n)}
                   />
                 ))
@@ -393,6 +652,19 @@ export default function Shell({ token, onLogout }: Props) {
               <span className={styles.agentCount}>在线</span>
             </div>
           )}
+          <button
+            className={styles.themeBtn}
+            onClick={() => {
+              const next = nextThemePref(themePref);
+              setThemePref(next);
+              applyThemePref(next);
+            }}
+            title={`${THEME_LABEL[themePref]}（点击切换）`}
+            aria-label={THEME_LABEL[themePref]}
+            data-theme-pref={themePref}
+          >
+            {themePref === "light" ? <SunIcon /> : themePref === "dark" ? <MoonIcon /> : <MonitorIcon />}
+          </button>
           <button className={styles.logoutBtn} onClick={onLogout} title="退出登录" aria-label="退出登录">
             <LogoutIcon />
           </button>
@@ -424,6 +696,38 @@ export default function Shell({ token, onLogout }: Props) {
               )}
             </nav>
             <span className={styles.spacer} />
+
+            {activeNode?.type === "collection" && (
+              <>
+                <button
+                  className={styles.actionBtn}
+                  onClick={() => setCollectionView("table")}
+                  aria-pressed={collectionView === "table"}
+                  title="表格视图"
+                >
+                  <TableIcon />
+                  <span>表格</span>
+                </button>
+                <button
+                  className={styles.actionBtn}
+                  onClick={() => setCollectionView("kanban")}
+                  aria-pressed={collectionView === "kanban"}
+                  title="看板视图"
+                >
+                  <KanbanIcon />
+                  <span>看板</span>
+                </button>
+                <button
+                  className={styles.actionBtn}
+                  onClick={() => setCollectionView("list")}
+                  aria-pressed={collectionView === "list"}
+                  title="列表视图"
+                >
+                  <ListIcon />
+                  <span>列表</span>
+                </button>
+              </>
+            )}
 
             <input ref={fileInputRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={onPickFile} hidden />
             <input
@@ -508,7 +812,7 @@ export default function Shell({ token, onLogout }: Props) {
                 )}
                 {notice.hint && <div className={styles.noticeHint}>{notice.hint}</div>}
               </div>
-              <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示">×</button>
+              <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示" type="button"><XIcon size={20} /></button>
             </div>
           )}
 
@@ -517,16 +821,66 @@ export default function Shell({ token, onLogout }: Props) {
               activeNode.type === "collection" ? (
                 <div className={styles.collectionPane}>
                   <h1 className={styles.collectionTitle}>{docTitle || "未命名集合"}</h1>
-                  <TableView key={activeNode.id} collectionId={activeNode.id} token={token} />
+                  {collectionView === "table" ? (
+                    <TableView key={activeNode.id} collectionId={activeNode.id} token={token} />
+                  ) : collectionView === "kanban" ? (
+                    <KanbanView key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} />
+                  ) : (
+                    <ListView key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} />
+                  )}
                 </div>
               ) : (
-                <EditorPane key={activeNode.id} nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} />
+                <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>
+                  {EditorPaneComponent ? (
+                    <EditorPaneComponent nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} onOpenNode={openById} />
+                  ) : (
+                    <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
+                      <div className={styles.skelTitle} />
+                      {[92, 78, 86, 64, 90, 72, 48].map((w, i) => (
+                        <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
+                      ))}
+                    </div>
+                  )}
+                </EditorBoundary>
               )
             ) : (
               <div className={styles.emptyState}>
-                <p className={styles.emptyTitle}>{narrow ? "打开侧栏选择文档" : "选择左侧文档开始编辑"}</p>
+                <p className={styles.emptyTitle}>
+                  {nodes.length === 0
+                    ? (narrow ? "从侧栏开始" : "从一个空白页面开始")
+                    : (narrow ? "打开侧栏选择文档" : "选择左侧文档开始编辑")}
+                </p>
                 <p className={styles.emptyBody}>
-                  还没有文档？点左上角的加号新建一篇，或从顶栏导入 Markdown。
+                  {nodes.length === 0
+                    ? "新工作空间还是空的。新建一篇写起来，或把现有的 Markdown 带进来。"
+                    : "也可以直接新建一篇，或者从 Markdown 导入。"}
+                </p>
+                <div className={styles.emptyActions}>
+                  <button
+                    className={styles.emptyAction}
+                    onClick={() => void createDoc()}
+                    disabled={creating || !defaultSpaceId}
+                  >
+                    <PlusIcon />
+                    <span>新建文档</span>
+                  </button>
+                  <button
+                    className={styles.emptyAction}
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!defaultSpaceId || busy !== null}
+                  >
+                    <ImportIcon />
+                    <span>导入 Markdown</span>
+                  </button>
+                  <button className={styles.emptyAction} onClick={() => setSearchOpen(true)}>
+                    <SearchIcon />
+                    <span>检索已有文档</span>
+                  </button>
+                </div>
+                <p className={styles.emptyHint}>
+                  {nodes.length === 0
+                    ? "导入支持单篇 Markdown，也支持整个文件夹（按目录树建文档）。"
+                    : "检索框（⌘K）能搜到全部文档正文。"}
                 </p>
               </div>
             )}
@@ -559,10 +913,6 @@ export default function Shell({ token, onLogout }: Props) {
           token={token}
           onClose={() => setInboxOpen(false)}
         />
-      )}
-
-      {activeNode?.type === "collection" && (
-        <TableView nodeId={activeNode.id} token={token} />
       )}
     </div>
   );
@@ -640,6 +990,9 @@ function TreeRow({
         tabIndex={0}
         onKeyDown={(e) => e.key === "Enter" && onSelect(node)}
         title={node.title || "无标题"}
+        // 标题会重复（同名文档、导入的副本）。给行留一个稳定的锚点，
+        // 自动化测试和预取都要能把「这一行」和某个节点对上
+        data-node-id={node.id}
       >
         {hasChildren && !collapsed ? (
           <button
@@ -815,6 +1168,38 @@ function ChevronIcon({ open }: { open: boolean }) {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={{ transform: open ? "rotate(90deg)" : "none" }}>
       <polyline points="9 6 15 12 9 18" />
+    </svg>
+  );
+}
+
+function TableIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+      <line x1="9" y1="10" x2="9" y2="20" />
+    </svg>
+  );
+}
+
+function ListIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <line x1="8" y1="6" x2="21" y2="6" />
+      <line x1="8" y1="12" x2="21" y2="12" />
+      <line x1="8" y1="18" x2="21" y2="18" />
+      <line x1="3" y1="6" x2="3.01" y2="6" />
+      <line x1="3" y1="12" x2="3.01" y2="12" />
+      <line x1="3" y1="18" x2="3.01" y2="18" />
+    </svg>
+  );
+}
+
+function KanbanIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="3" width="7" height="18" rx="1" />
+      <rect x="14" y="3" width="7" height="10" rx="1" />
     </svg>
   );
 }

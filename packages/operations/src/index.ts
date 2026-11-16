@@ -5,19 +5,21 @@ import type { PoolClient } from "pg";
 import { assertAccess } from "./policy.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
 
-import { nodeCreate, nodeDelete, nodeGet, nodeList, nodeMove, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
+import { nodeBacklinks, nodeCreate, nodeDelete, nodeGet, nodeList, nodeMove, nodeRestore, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
 import { spaceCreate, spaceList } from "./ops/spaces.js";
-import { collectionQuery, recordCreate, recordUpdate } from "./ops/collections.js";
+import { collectionQuery, collectionUpdateSchema, recordCreate, recordUpdate } from "./ops/collections.js";
 import { search } from "./ops/search.js";
 import { changeList, changeVerify } from "./ops/changes.js";
 import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantList, grantRevoke } from "./ops/grants.js";
 import { proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
+import { fileDelete, fileGet, fileUpload } from "./ops/files.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
 export { assertAccess, subjectOf } from "./policy.js";
 export { recordChange } from "./audit.js";
+export { readFileBytes, filesDir } from "./ops/files.js";
 export { createProposal, approveProposal, rejectProposal, listProposals } from "./proposal.js";
 
 /** 注册表：所有操作的唯一目录。新增操作只能加到这里。 */
@@ -32,8 +34,11 @@ const ALL: AnyOp[] = [
   nodeSetBlocks,
   nodeUpdateTitle,
   nodeMove,
+  nodeBacklinks,
   nodeDelete,
+  nodeRestore,
   collectionQuery,
+  collectionUpdateSchema,
   recordCreate,
   recordUpdate,
   search,
@@ -45,6 +50,9 @@ const ALL: AnyOp[] = [
   proposalList,
   proposalApprove,
   proposalReject,
+  fileUpload,
+  fileGet,
+  fileDelete,
 ];
 
 export class OperationRegistry {

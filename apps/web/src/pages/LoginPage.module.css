@@ -50,12 +50,18 @@
   border-radius: var(--radius);
   background: var(--surface-sunk);
   color: var(--ink);
-  transition: border-color 150ms ease;
+  transition: border-color 100ms ease, transform 50ms ease;
 }
 
 .input:focus {
   outline: none;
   border-color: var(--agent);
+}
+
+/* 键盘进来时给一个真正的环：只换边框颜色，焦点落在两个输入框之间时几乎看不出来 */
+.input:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
 }
 
 .error {
@@ -74,7 +80,7 @@
   font-weight: 500;
   font-size: 14px;
   border-radius: var(--radius);
-  transition: opacity 150ms ease;
+  transition: opacity 100ms ease, transform 50ms ease;
 }
 
 .btn:hover:not(:disabled) {

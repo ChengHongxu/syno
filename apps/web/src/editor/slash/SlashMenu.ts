@@ -3,99 +3,120 @@ import Suggestion, { type SuggestionProps, type SuggestionKeyDownProps } from "@
 import { ReactRenderer } from "@tiptap/react";
 import tippy, { type Instance as TippyInstance } from "tippy.js";
 import SlashMenuList from "./SlashMenuList.tsx";
+import { requestPagePicker } from "../nodelink/NodeLink.tsx";
+import type { SlashIconName } from "../../components/icons.tsx";
+
+/** 菜单分组。顺序即渲染顺序，过滤后空组不显示 */
+export type SlashGroup = "基础块" | "媒体" | "数据库";
+
+export const SLASH_GROUP_ORDER: readonly SlashGroup[] = ["基础块", "媒体", "数据库"];
 
 export interface SlashCommand {
   title: string;
   description: string;
-  icon: string;
+  /** 图标名，渲染时在 components/icons.tsx 里查表（这里不能写 JSX） */
+  icon: SlashIconName;
+  /** 分组标题。过滤时按组收拢，同组连续 */
+  group: SlashGroup;
   command: (props: SuggestionProps) => void;
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
     title: "正文",
+    group: "基础块",
     description: "普通段落",
-    icon: "¶",
+    icon: "paragraph",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setParagraph().run();
     },
   },
   {
     title: "标题 1",
+    group: "基础块",
     description: "大标题",
-    icon: "H1",
+    icon: "heading1",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHeading({ level: 1 }).run();
     },
   },
   {
     title: "标题 2",
+    group: "基础块",
     description: "中标题",
-    icon: "H2",
+    icon: "heading2",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHeading({ level: 2 }).run();
     },
   },
   {
     title: "标题 3",
+    group: "基础块",
     description: "小标题",
-    icon: "H3",
+    icon: "heading3",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHeading({ level: 3 }).run();
     },
   },
   {
     title: "无序列表",
+    group: "基础块",
     description: "项目符号列表",
-    icon: "•",
+    icon: "bulletList",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleBulletList().run();
     },
   },
   {
     title: "有序列表",
+    group: "基础块",
     description: "编号列表",
-    icon: "1.",
+    icon: "orderedList",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleOrderedList().run();
     },
   },
   {
     title: "待办",
+    group: "基础块",
     description: "任务列表",
-    icon: "☐",
+    icon: "taskList",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleTaskList().run();
     },
   },
   {
     title: "引用",
+    group: "基础块",
     description: "块引用",
-    icon: "“",
+    icon: "quote",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setBlockquote().run();
     },
   },
   {
     title: "代码块",
+    group: "基础块",
     description: "等宽代码",
-    icon: "</>",
+    icon: "code",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setCodeBlock().run();
     },
   },
   {
     title: "分隔线",
+    group: "基础块",
     description: "水平分隔",
-    icon: "—",
+    icon: "divider",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHorizontalRule().run();
     },
   },
   {
     title: "强调块",
+    group: "基础块",
     description: "带色调的提示框",
-    icon: "!",
+    icon: "callout",
     command: ({ editor, range }) => {
       editor
         .chain()
@@ -111,8 +132,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     title: "折叠块",
+    group: "基础块",
     description: "可收起的正文",
-    icon: "▸",
+    icon: "toggle",
     command: ({ editor, range }) => {
       editor
         .chain()
@@ -127,17 +149,30 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    title: "页面引用",
+    group: "数据库",
+    description: "链接到另一篇文档",
+    icon: "pageLink",
+    command: ({ editor, range }) => {
+      // 斜杠串先删掉，插入点落在原位置；选择器随后打开
+      editor.chain().focus().deleteRange(range).run();
+      requestPagePicker(editor, { from: range.from, to: range.from });
+    },
+  },
+  {
     title: "表格",
+    group: "数据库",
     description: "3×3 表格",
-    icon: "▦",
+    icon: "table",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
     },
   },
   {
     title: "图片",
+    group: "媒体",
     description: "按 URL 插入",
-    icon: "▣",
+    icon: "image",
     command: ({ editor, range }) => {
       // 只收 URL：base64 会把正文撑成几 MB，而正文要整体进 JSONB 与 Yjs
       const src = window.prompt("图片地址（http/https）");
@@ -206,6 +241,11 @@ export const SlashMenu = Extension.create({
                 interactive: true,
                 trigger: "manual",
                 placement: "bottom-start",
+                // tippy 默认的 .tippy-box 自带 #333 背景 + 圆角，包在菜单外面
+                // 会露出一圈深色边。外观全由 SlashMenuList 的 .list 负责，
+                // 这里只给它一个主题名，由样式表把默认主题清零
+                theme: "syno-menu",
+                arrow: false,
               });
             },
             onUpdate(props: SuggestionProps) {
