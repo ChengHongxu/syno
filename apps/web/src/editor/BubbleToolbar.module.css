@@ -3,8 +3,9 @@
   align-items: center;
   gap: 2px;
   background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  /* 06 格式浮层圆角 14px，token 阶梯没有 14，取最近的 --radius-lg（10）；
+     暗色 --shadow-pop 自带 1px 描边环，不再加 border，避免双线 */
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
   padding: 4px 6px;
   /* 保证它浮在编辑区内所有绝对定位层之上 */
@@ -25,16 +26,16 @@
   color: var(--ink-2);
   font-size: 13px;
   font-family: var(--font-ui);
-  transition: background 120ms ease, color 120ms ease;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
 .btn:hover {
-  background: var(--surface-sunk);
+  background: var(--hover);
   color: var(--ink);
 }
 
 .btn:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 

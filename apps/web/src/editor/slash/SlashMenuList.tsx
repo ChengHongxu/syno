@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { SuggestionProps, SuggestionKeyDownProps } from "@tiptap/suggestion";
 import { SLASH_GROUP_ORDER, type SlashCommand } from "./SlashMenu.ts";
 import { SLASH_ICONS } from "../../components/icons.tsx";
@@ -14,9 +14,16 @@ export interface SlashMenuListHandle {
 
 const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
   const [selected, setSelected] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
 
   // 每次 items 变化，重置选中
   useEffect(() => { setSelected(0); }, [props.items]);
+
+  // 键盘移动高亮时把当前项滚进可视区；06 的菜单是固定高度滚动区
+  useEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-index="${selected}"]`);
+    el?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
 
   useImperativeHandle(ref, () => ({
     onKeyDown({ event }: SuggestionKeyDownProps) {
@@ -40,7 +47,8 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
   }));
 
   if (!props.items.length) {
-    return <div className={styles.list}><p className={styles.empty}>没有匹配的块类型</p></div>;
+    // 06：无结果时浮层缩到 40px 高
+    return <div className={styles.list} data-empty="true"><p className={styles.empty}>没有匹配的块类型</p></div>;
   }
 
   // 分组只是视觉收拢：选中索引仍然是在整个 items 上的连续下标，
@@ -52,7 +60,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
     .filter((row) => row.rows.length > 0);
 
   return (
-    <div className={styles.list} role="listbox" aria-label="块类型">
+    <div ref={listRef} className={styles.list} role="listbox" aria-label="块类型">
       {groups.map(({ g, rows }) => (
         <div key={g} className={styles.group} role="group" aria-label={g}>
           <p className={styles.groupLabel}>{g}</p>
@@ -62,13 +70,15 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
               <button
                 key={item.title}
                 role="option"
+                data-index={i}
                 aria-selected={i === selected}
                 className={`${styles.item} ${i === selected ? styles.selected : ""}`}
                 onClick={() => props.command(item)}
                 onMouseEnter={() => setSelected(i)}
               >
                 <span className={styles.icon} aria-hidden>
-                  <Icon />
+                  {/* 06：斜杠菜单图标 20px */}
+                  <Icon size={20} />
                 </span>
                 <span className={styles.text}>
                   <span className={styles.title}>{item.title}</span>

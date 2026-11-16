@@ -42,7 +42,13 @@ interface DropState {
   ghost: { x: number; y: number; height: number; html: string; count: number } | null;
 }
 
-const HANDLE_W = 22;
+/* 06 实测：⋮⋮ 18×24 位于正文栏左缘 −28px，+ 24×24 紧贴其左（间隙 0），
+   图标 20px。位置按栏左缘相对定位，不写死边注区宽度（GAP.md 第 3 节）。 */
+const HANDLE_W = 18;
+const HANDLE_H = 24;
+const ADD_W = 24;
+const ADD_H = 24;
+const HANDLE_INSET = 28;
 
 /**
  * editor 是否还挂着一个活着的 view。
@@ -245,7 +251,7 @@ export default function BlockHandle({ editor, containerRef }: Props) {
       const c = container.getBoundingClientRect();
       const r = firstEl.getBoundingClientRect();
       // 操作条的实际高度渲染后才量得准（触屏按钮更大）；首帧退回桌面尺寸的估计值
-      const barH = barRef.current?.offsetHeight || 34;
+      const barH = barRef.current?.offsetHeight || 38;
       const above = r.top - c.top;
       const flip = above < barH + 12;
       // 可视带（相对容器）。钳制在它里面：条锚在第一块上，多选一长，
@@ -553,10 +559,11 @@ export default function BlockHandle({ editor, containerRef }: Props) {
             type="button"
             className={styles.addBtn}
             style={{
-              top: hover.top + Math.max(0, (hover.height - HANDLE_W) / 2),
-              left: hover.textLeft - HANDLE_W * 2 - 10,
-              width: HANDLE_W,
-              height: HANDLE_W,
+              // 06：顶部与块文字对齐，不按块高居中
+              top: hover.top,
+              left: hover.textLeft - HANDLE_INSET - ADD_W,
+              width: ADD_W,
+              height: ADD_H,
             }}
             onMouseDown={(e) => { e.preventDefault(); }}
             onClick={() => {
@@ -583,10 +590,11 @@ export default function BlockHandle({ editor, containerRef }: Props) {
             ref={handleRef}
             className={styles.handle}
             style={{
-              top: hover.top + Math.max(0, (hover.height - HANDLE_W) / 2),
-              left: hover.textLeft - HANDLE_W - 6,
+              // 06：顶部与块文字对齐，不按块高居中
+              top: hover.top,
+              left: hover.textLeft - HANDLE_INSET,
               width: HANDLE_W,
-              height: HANDLE_W,
+              height: HANDLE_H,
             }}
             onPointerDown={onPointerDown}
             aria-label="拖动块"
@@ -666,7 +674,7 @@ function dropTarget(
 
 function GripIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
       <circle cx="9" cy="6" r="1.6" />
       <circle cx="15" cy="6" r="1.6" />
       <circle cx="9" cy="12" r="1.6" />
@@ -679,7 +687,7 @@ function GripIcon() {
 
 function PlusIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
       <line x1="12" y1="5" x2="12" y2="19" />
       <line x1="5" y1="12" x2="19" y2="12" />
     </svg>

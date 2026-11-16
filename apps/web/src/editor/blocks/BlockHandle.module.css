@@ -1,4 +1,5 @@
-/* 块拖拽把手 —— 锚在正文块左侧的边注区（EditorPane 预留的 64px） */
+/* 块拖拽把手 —— 锚在正文块左侧。位置由 BlockHandle.tsx 按正文栏左缘相对定位
+   （栏边 −28px 放 ⋮⋮，+ 紧贴其左），不写死边注区宽度，见 GAP.md 第 3 节。 */
 
 .addBtn {
   position: absolute;
@@ -8,21 +9,22 @@
   justify-content: center;
   padding: 0;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-sm);  /* 06 圆角 4 */
   background: transparent;
   color: var(--ink-3);
   cursor: pointer;
-  transition: background 100ms ease, color 100ms ease, opacity 100ms ease;
-  animation: handleIn 150ms ease-out;
+  /* 06：hover 底 20ms ease-in；容器淡入见 handleIn */
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+  animation: handleIn var(--dur-slow) ease-out;
 }
 
 .addBtn:hover {
-  background: var(--surface-sunk);
+  background: var(--hover);
   color: var(--ink);
 }
 
 .addBtn:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -44,17 +46,18 @@
   color: var(--ink-3);
   cursor: grab;
   touch-action: none;
-  transition: background 100ms ease, color 100ms ease, opacity 100ms ease, transform 50ms ease;
-  animation: handleIn 150ms ease-out;
+  /* 06：hover 底 20ms ease-in */
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+  animation: handleIn var(--dur-slow) ease-out;
 }
 
 .handle:hover {
-  background: var(--surface-sunk);
+  background: var(--hover);
   color: var(--ink);
 }
 
 .handle:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -70,15 +73,10 @@
   opacity: 0.9;
 }
 
+/* 06：淡入 200ms ease-out，无缩放 */
 @keyframes handleIn {
-  from {
-    opacity: 0;
-    transform: scale(0.9);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* 插入位置指示线：2px 青绿色线，落在两块之间 */
@@ -98,7 +96,8 @@
   /* 内容是从正文克隆来的，字号与行距要跟着正文，不能退回 UI 字体 */
   font-family: var(--font-prose);
   color: var(--ink);
-  transform: rotate(-0.6deg);
+  /* 06 未量块拖拽预览；去掉旋转属推断（GAP.md H-06） */
+  transform: none;  /* 推断 */
 }
 
 /* 克隆进来的块本身可能带着 hover 底色或边注留白，清掉只留内容 */
@@ -118,11 +117,11 @@
 
 .ghostCount {
   display: block;
-  margin-top: 4px;
-  padding: 2px 6px;
-  border-radius: 999px;
+  margin-top: var(--space-xs);
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: var(--radius-pill);
   background: var(--agent);
-  color: #fff;
+  color: var(--paper);
   font-family: var(--font-ui);
   font-size: 11px;
   font-weight: 600;
@@ -138,15 +137,15 @@
   }
 }
 
+/* H-05：06 量不到指示线几何，几何不动；只把颜色从 --agent 换成焦点蓝（推断，GAP.md） */
 .dropLine {
   position: absolute;
   z-index: 19;
   height: 2px;
   margin-top: -1px;
-  background: var(--agent);
+  background: var(--focus);  /* 推断 */
   border-radius: 1px;
   pointer-events: none;
-  box-shadow: 0 0 4px var(--agent);
 }
 
 .dropLine::before {
@@ -157,8 +156,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--agent);
-  box-shadow: 0 0 6px var(--agent);
+  background: var(--focus);  /* 推断 */
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -174,23 +172,28 @@
 
 /* ── 多块选区 ── */
 
-/* 选中的块：淡背景 + 左侧 Agent 色标记线 */
+/* 选中的块：06 实测选中底 rgba(35,131,226,0.14)、圆角 4、左右各缩 2px。
+   浅色 --block-selected 量不到（06 只量了暗色），见 REQUESTS.md；
+   没有这个 token 时退回 --selection（同色相的浅色语义值，属推断）。
+   不再画左侧标记线：那和 Agent 写入痕迹（.is-agent 左线）同形。 */
 :global(.tiptap) :global(.is-block-selected) {
   position: relative;
-  background: var(--agent-wash);
+  /* z-index 0 建立层叠上下文，让 ::before 的 z-index -1 停在块内，
+     不会沉到正文底色后面 */
+  z-index: 0;
   border-radius: var(--radius-sm);
-  transition: background 100ms ease-out, transform 50ms ease;
+  transition: background var(--dur-fast) ease-out;
 }
 
 :global(.tiptap) :global(.is-block-selected)::before {
   content: "";
   position: absolute;
-  left: -10px;
-  top: 2px;
-  bottom: 2px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--agent);
+  /* inset 2px：比块左右各缩 2px（06） */
+  inset: 0 var(--space-2xs);
+  border-radius: var(--radius-sm);
+  background: var(--block-selected, var(--selection));
+  pointer-events: none;
+  z-index: -1;
 }
 
 :global(.tiptap) :global(.is-block-selected)::selection,
@@ -206,8 +209,9 @@
   align-items: center;
   gap: var(--space-xs);
   padding: var(--space-xs);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  /* 06 浮层统一：底 --surface、圆角 10、--shadow-pop。暗色阴影自带 1px 描边环，
+     这里不再加 border，避免双线；浅色阴影量不到，沿用 token 现值 */
+  border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
   transform: translateY(-100%);
@@ -251,27 +255,27 @@
   justify-content: center;
   gap: var(--space-xs);
   padding: var(--space-xs) var(--space-sm);
-  min-width: 32px;
-  min-height: 32px;
+  min-width: 28px;
+  min-height: 28px;  /* 06：块菜单项 28px 高 */
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);  /* 06：菜单项圆角 6 */
   background: transparent;
   color: var(--ink-2);
   font-size: 13px;
   font-family: var(--font-ui);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 100ms ease, color 100ms ease, transform 50ms ease;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
 .barBtn:hover:not(:disabled) {
-  background: var(--surface-sunk);
+  background: var(--hover);
   color: var(--ink);
 }
 
 
 .barBtn:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -282,12 +286,12 @@
 }
 
 .barBtn[data-danger="true"]:hover:not(:disabled) {
-  background: rgba(179, 38, 30, 0.1);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
 }
 
 .barBtn[data-danger="true"]:active:not(:disabled) {
-  background: rgba(179, 38, 30, 0.15);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
 }
 
 .barCount {
@@ -318,14 +322,19 @@
 }
 
 /* 触屏：没有悬停，把手靠点正文唤出（见 BlockHandle 的 onTouchUp）。
-   32px 的按钮和 22px 的把手都够不到 44px 的触控建议尺寸，这里放大命中区 */
+   视觉尺寸按 06（⋮⋮ 18×24、+ 24×24），够不到 44px 的触控建议尺寸，
+   命中区靠伪元素往外借，向左借满、上下撑开，右侧不越界 —— 右边就是正文 */
 @media (hover: none), (pointer: coarse) {
-  /* 把手视觉尺寸由内联样式定死（要跟块首行对齐），命中区靠伪元素往外借：
-     向左借满，向上下一并撑开，右侧不越界 —— 右边就是正文，盖住会误触 */
   .handle::after {
     content: "";
     position: absolute;
-    inset: -11px -2px -11px -11px;
+    inset: -10px -2px -10px -13px;
+  }
+
+  .addBtn::after {
+    content: "";
+    position: absolute;
+    inset: -10px 0 -10px -10px;
   }
 
   .barBtn {
