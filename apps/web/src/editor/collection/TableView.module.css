@@ -3,22 +3,23 @@
 .wrap {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-width: min(1100px, 100%);
-  margin: 0 auto;
+  gap: var(--space-md);
+  /* 宽度由上层 .collectionPane 定，这里不再设上限：
+     两层各卡一个 max-width 时，表格永远比容器窄一截 */
 }
 
 .hint {
-  padding: 48px 0;
+  padding: var(--space-3xl) 0;
   text-align: center;
   font-size: 13px;
   color: var(--ink-3);
+  line-height: 1.5;
 }
 
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-md);
   font-size: 12px;
   color: var(--ink-3);
 }
@@ -43,23 +44,37 @@
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color 100ms ease, transform 50ms ease;
 }
 
-.clearSort:hover { color: var(--ink-2); }
+.clearSort:hover {
+  color: var(--agent-ink);
+}
+
 
 .addBtn {
-  padding: 5px 10px;
+  padding: var(--space-xs) var(--space-md);
   font-size: 12px;
+  font-weight: 500;
   color: var(--ink-2);
   background: var(--surface);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
 }
 
-.addBtn:hover { background: var(--surface-sunk); border-color: var(--ink-3); }
-.addBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.addBtn:hover {
+  background: var(--surface-sunk);
+  border-color: var(--agent);
+  color: var(--ink);
+}
+
+
+.addBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .scroller {
   overflow-x: auto;
@@ -76,14 +91,16 @@
 }
 
 .table th {
-  position: sticky; /* 同时作为列宽拖拽条的定位基准 */
+  position: sticky;
   top: 0;
   z-index: 1;
   text-align: left;
-  font-weight: 500;
-  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+  color: var(--ink);
   background: var(--paper);
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 2px solid var(--hairline);
   white-space: nowrap;
 }
 
@@ -91,7 +108,7 @@
 .resizer {
   position: absolute;
   top: 0;
-  right: -4px;
+  right: 0;
   width: 9px;
   height: 100%;
   cursor: col-resize;
@@ -100,15 +117,17 @@
   z-index: 2;
 }
 
+/* 竖线贴着列右缘。手柄整块留在单元格内 —— 伸出去 4px 会让 .scroller
+   永远多出一条 4px 的横向滚动条 */
 .resizer::after {
   content: "";
   position: absolute;
   top: 20%;
-  left: 4px;
+  right: 0;
   width: 1px;
   height: 60%;
   background: transparent;
-  transition: background 120ms ease;
+  transition: background 100ms ease, transform 50ms ease;
 }
 
 .resizer:hover::after,
@@ -125,18 +144,26 @@
 .thBtn {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-xs);
   width: 100%;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-md);
   font: inherit;
   color: inherit;
   background: none;
   border: none;
   cursor: pointer;
+  transition: color 100ms ease, transform 50ms ease;
 }
 
-.thBtn:hover { color: var(--ink); }
-.sortMark { color: var(--agent); font-size: 11px; }
+.thBtn:hover {
+  color: var(--agent-ink);
+}
+
+.sortMark {
+  color: var(--agent);
+  font-size: 11px;
+  font-weight: 600;
+}
 
 .table td {
   padding: 0;
@@ -145,7 +172,10 @@
 }
 
 .table tr:last-child td { border-bottom: none; }
-.table tbody tr:hover { background: var(--surface-sunk); }
+.table tbody tr:hover {
+  background: var(--agent-wash);
+  transition: background 100ms ease, transform 50ms ease;
+}
 
 /* 数字列右对齐 + 等宽数字，便于扫读 */
 .table th[data-type="number"],
@@ -166,16 +196,20 @@
   display: block;
   width: 100%;
   min-width: 96px;
-  padding: 7px 10px;
+  padding: var(--space-sm) var(--space-md);
   font: inherit;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   background: transparent;
   border: none;
   outline: none;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
 }
 
-.input:hover { background: var(--surface); }
+.input:hover {
+  background: var(--surface);
+}
+
 .input:focus {
   background: var(--surface);
   box-shadow: inset 0 0 0 2px var(--agent);
@@ -185,49 +219,245 @@ td[data-type="number"] .input { text-align: right; }
 
 .select {
   width: 100%;
-  padding: 7px 8px;
+  padding: var(--space-sm) var(--space-sm);
   font: inherit;
   color: var(--ink);
   background: transparent;
   border: none;
   outline: none;
   cursor: pointer;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
 }
 
-.select:focus { box-shadow: inset 0 0 0 2px var(--agent); background: var(--surface); }
+.select:hover {
+  background: var(--surface);
+}
+
+.select:focus {
+  box-shadow: inset 0 0 0 2px var(--agent);
+  background: var(--surface);
+}
 
 .check {
   display: block;
   margin: 0 auto;
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   accent-color: var(--agent);
   cursor: pointer;
+  transition: transform 100ms ease;
+}
+
+.check:hover {
+  transform: scale(1.1);
 }
 
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 5px 8px;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
 }
 
 .chip {
-  padding: 1px 7px;
+  padding: 2px 8px;
   font-size: 11px;
-  color: var(--ink-3);
+  font-weight: 500;
+  color: var(--ink-2);
   background: transparent;
   border: 1px solid var(--hairline);
   border-radius: 999px;
   cursor: pointer;
-  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
 }
+
+.chip:hover {
+  border-color: var(--agent);
+  color: var(--ink);
+}
+
 
 .chip[data-on="true"] {
   color: var(--agent-ink);
   background: var(--agent-wash);
   border-color: var(--agent);
+  font-weight: 600;
 }
 
-.chip:hover { border-color: var(--ink-3); }
-.chip[data-on="true"]:hover { border-color: var(--agent); }
+.chip[data-on="true"]:hover {
+  border-color: var(--agent);
+  background: var(--agent);
+  color: white;
+}
+
+/* ------------------------------ 字段设置 ------------------------------ */
+.ghostBtn {
+  padding: 4px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ghostBtn:hover { background: var(--agent-wash); color: var(--ink); }
+.ghostBtn:focus-visible,
+.iconBtn:focus-visible,
+.dangerBtn:focus-visible,
+.optionsBox:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 10vh 16px 16px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.dialog {
+  width: min(520px, 100%);
+  max-height: 78vh;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.dialogHead,
+.dialogFoot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+}
+.dialogHead { border-bottom: 1px solid var(--hairline); }
+.dialogFoot { flex-wrap: wrap; border-top: 1px solid var(--hairline); position: sticky; bottom: 0; background: var(--surface); }
+.dialogError { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--danger); }
+.dialogHead h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
+
+.iconBtn {
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.iconBtn:hover:not(:disabled) { background: var(--agent-wash); color: var(--ink); }
+.iconBtn:disabled { opacity: 0.4; cursor: default; }
+
+.fieldList { display: flex; flex-direction: column; padding: var(--space-xs) 0; }
+.fieldRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 4px var(--space-md);
+}
+.fieldMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.fieldMain:hover { background: var(--agent-wash); }
+.fieldMain:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
+.fieldName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; }
+.fieldType { flex-shrink: 0; font-size: 11px; color: var(--ink-3); }
+.fieldHidden .fieldName { color: var(--ink-3); text-decoration: line-through; }
+/* 删除确认出现时抖一下：危险操作不该悄无声息地接管那一行 */
+.confirmDel {
+  color: var(--danger);
+  font-size: 12px;
+  white-space: nowrap;
+  animation: confirmShake 300ms ease;
+}
+
+@keyframes confirmShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+  80% { transform: translateX(-1px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirmDel { animation: none; }
+}
+.dangerBtn {
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--danger);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dangerBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, black);
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0 var(--space-md) var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  background: var(--agent-wash);
+}
+.editorLabel { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.optionsBox {
+  min-height: 72px;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.typeHint { margin: 0; font-size: 11px; color: var(--ink-3); }
+
+/* 链接单元格：地址可编辑，旁边是打开按钮 */
+.urlCell { display: flex; align-items: center; padding-right: 4px; }
+.urlCell .input { flex: 1; min-width: 0; color: var(--agent-ink); text-decoration: underline; text-decoration-color: var(--hairline); text-underline-offset: 3px; }
+.urlCell .input:focus { color: var(--ink); text-decoration: none; }
+
+.formulaCell { display: block; padding: 0 8px; font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 触摸设备：列宽拖拽手柄桌面只有 9px，手指按不准 */
+@media (pointer: coarse) {
+  .resizer {
+    width: 24px;
+    right: -8px;
+  }
+}
+
+/* 筛选按钮与浮层：浮层相对它定位 */
+.filterWrap { position: relative; }
+
+/* 有生效条件时按钮用 Agent 色标出来，否则表格少了几行用户会以为数据丢了 */
+.ghostBtn[data-active] {
+  color: var(--agent-ink);
+  background: var(--agent-wash);
+}
+
+/* 多字段排序的优先级角标 */
+.sortMark sup {
+  margin-left: 1px;
+  font-size: 9px;
+  vertical-align: super;
+}

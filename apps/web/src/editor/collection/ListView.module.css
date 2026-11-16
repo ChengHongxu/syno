@@ -1,0 +1,287 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.search {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 320px;
+  height: 30px;
+  padding: 0 var(--space-sm);
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+}
+
+.search:focus-visible,
+.select:focus-visible,
+.check:focus-visible,
+.rowMain:focus-visible,
+.ghostBtn:focus-visible,
+.primaryBtn:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+}
+
+.filter {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.select {
+  height: 30px;
+  padding: 0 var(--space-sm);
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.count {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.notice {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--danger);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xl);
+  font-size: 14px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.batch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  font-size: 13px;
+  color: var(--ink-2);
+  background: var(--agent-wash);
+  border-radius: var(--radius-md);
+}
+
+.batchCount {
+  font-weight: 600;
+  color: var(--agent-ink);
+}
+
+.primaryBtn,
+.ghostBtn {
+  height: 28px;
+  padding: 0 var(--space-md);
+  font: inherit;
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.primaryBtn {
+  color: var(--surface);
+  background: var(--agent);
+  border: 1px solid var(--agent);
+}
+
+.primaryBtn:hover:not(:disabled) {
+  /* 填充色按钮没有边框可选，只能压暗一档 —— 用 color-mix 保证在深色主题下也跟着走 */
+  background: color-mix(in srgb, var(--agent) 88%, black);
+  border-color: color-mix(in srgb, var(--agent) 88%, black);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ghostBtn {
+  color: var(--ink-2);
+  background: transparent;
+  border: 1px solid var(--hairline);
+}
+
+.ghostBtn:hover {
+  background: var(--surface-sunk);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--hairline);
+}
+
+.headRow,
+.row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 0 var(--space-xs);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.headRow {
+  height: 28px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.row {
+  height: 32px;
+}
+
+.row:hover {
+  background: var(--surface-sunk);
+}
+
+.row[data-selected="true"] {
+  background: var(--agent-wash);
+}
+
+.check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--agent);
+  cursor: pointer;
+}
+
+.rowMain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.badges {
+  display: flex;
+  flex: 0 1 auto;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.headTime,
+.time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+@media (max-width: 600px) {
+  .search { max-width: none; flex-basis: 100%; }
+  .count { margin-left: 0; }
+  .headTime,
+  .time { display: none; }
+  .headRow,
+  .row { grid-template-columns: 20px minmax(0, 1fr); }
+}
+
+.dangerBtn {
+  height: 28px;
+  padding: 0 var(--space-md);
+  font: inherit;
+  font-size: 13px;
+  color: var(--danger);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.dangerBtn:hover {
+  background: var(--surface-sunk);
+}
+
+.dangerBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* 删除后的撤销提示：固定在视口底部，不挤动列表 */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--space-lg) + env(safe-area-inset-bottom, 0px));
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  max-width: calc(100vw - 32px);
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
+  font-size: 13px;
+  color: var(--surface);
+  background: var(--ink);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  transform: translateX(-50%);
+}
+
+.toastBtn {
+  height: 28px;
+  padding: 0 var(--space-sm);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.toastBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

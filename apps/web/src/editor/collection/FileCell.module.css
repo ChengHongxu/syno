@@ -1,0 +1,100 @@
+/* 文件字段控件：表格单元格与详情弹窗共用 */
+
+.cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  border: 1px solid var(--line, var(--surface-sunk));
+}
+
+.chip:hover {
+  border-color: var(--agent, var(--ink-3));
+}
+
+.chipName {
+  padding: 1px 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.7;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chipName:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.chipName:focus-visible,
+.chipRemove:focus-visible,
+.addBtn:focus-visible {
+  outline: 2px solid var(--agent, var(--ink-2));
+  outline-offset: 1px;
+}
+
+.chipRemove {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.chipRemove:hover {
+  background: color-mix(in srgb, var(--warn, #b4543a) 16%, transparent);
+  color: var(--warn, #b4543a);
+}
+
+.addBtn {
+  padding: 1px 6px;
+  border: 1px dashed var(--line, var(--ink-3));
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.7;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.addBtn:hover:not(:disabled) {
+  color: var(--ink-2);
+  border-color: var(--ink-3);
+}
+
+.addBtn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.hiddenInput {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip,
+  .addBtn {
+    transition: none;
+  }
+}
