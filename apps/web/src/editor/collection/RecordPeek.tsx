@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import { FileCell } from "./FileCell.tsx";
 import styles from "./RecordPeek.module.css";
-import { ExternalLinkIcon, XIcon } from "../../components/icons.tsx";
+import { ExternalLinkIcon } from "../../components/icons.tsx";
+import { DateValue, OptionValue, TypeIcon, formatDate, tagColor } from "./PropertyCells.tsx";
 
 export type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "file";
 
@@ -29,10 +30,9 @@ export interface RecordRow {
 /** 卡片上的字段摘要：单选/多选渲染成标签，日期渲染成文字 */
 export function CardBadge({ field, value }: { field: Field; value: unknown }) {
   if (value === undefined || value === null || value === "") return null;
-  if (field.type === "date" && typeof value === "string") {
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return null;
-    return <span className={styles.cardDate}>{d.toLocaleDateString()}</span>;
+  if (field.type === "date") {
+    const text = formatDate(value);
+    return text ? <span className={styles.cardDate}>{text}</span> : null;
   }
   const items = Array.isArray(value) ? value.map(String) : [String(value)];
   if (items.length === 0) return null;
@@ -46,19 +46,19 @@ export function CardBadge({ field, value }: { field: Field; value: unknown }) {
 }
 
 /**
- * 选项的色调。字段没存颜色，按选项在字段里的位置轮换三个 token 色，
- * 同一个选项在看板和弹窗里颜色一致。
+ * 选项的色调：和表格、peek 用同一套 10 色序号映射（D-19），
+ * 同一个选项在看板、列表、表格里颜色一致。
  */
 export function toneOf(field: Field, option: string): string {
-  const tones = ["agent", "warn", "ok"];
-  const idx = (field.options ?? []).indexOf(option);
-  return tones[(idx < 0 ? 0 : idx) % tones.length] ?? "agent";
+  return tagColor(field.options, option);
 }
 
 /**
- * 卡片详情弹窗（record peek）。
- * 每个字段即时保存：选择类点了就写，文本类失焦时写。
- * 保存失败把错误交给外层顶栏提示，输入内容留在弹窗里可以重试。
+ * 侧边 peek（D-25，拍板#4 / 10 实测）：贴右缘、宽为视口一半、满高、无遮罩，
+ * 左侧表格保持可见可操作。每个字段即时保存：选择类点了就写，文本类失焦时写。
+ * 保存失败把错误交给外层顶栏提示，输入内容留在面板里可以重试。
+ *
+ * 和右侧 320 宽审计面板的互斥要改 Shell 的状态，本轮不在 C4a 范围，见 REQUESTS.md。
  */
 export function RecordPeek({
   record,
@@ -67,6 +67,8 @@ export function RecordPeek({
   onSaved,
   onError,
   onClose,
+  onPrev,
+  onNext,
 }: {
   record: RecordRow | null;
   fields: Field[];
@@ -74,7 +76,12 @@ export function RecordPeek({
   onSaved: (r: RecordRow) => void;
   onError: (msg: string | null) => void;
   onClose: () => void;
+  /** 上一条 / 下一条（D-26）；不传则按钮禁用 */
+  onPrev?: () => void;
+  onNext?: () => void;
 }) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -82,6 +89,11 @@ export function RecordPeek({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // 打开时把焦点交给面板，键盘用户不用从页面顶部 Tab 过来
+  useEffect(() => {
+    closeRef.current?.focus({ preventScroll: true });
+  }, []);
 
   if (!record) return null;
 
@@ -103,29 +115,41 @@ export function RecordPeek({
   }
 
   return (
-    <div
-      className={styles.overlay}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      role="dialog"
-      aria-modal="true"
-      aria-label={record.title || "无标题"}
-    >
-      <div className={styles.peek}>
-        <div className={styles.peekHeader}>
-          <h2 className={styles.peekTitle}>{record.title || "无标题"}</h2>
-          <button className={styles.peekClose} onClick={onClose} aria-label="关闭" type="button"><XIcon size={20} /></button>
+    <aside className={styles.peek} role="dialog" aria-modal="false" aria-label={record.title || "无标题"}>
+      <div className={styles.peekTop}>
+        <div className={styles.topGroup}>
+          <button ref={closeRef} className={styles.topBtn} onClick={onClose} aria-label="关闭侧边预览" title="关闭（Esc）" type="button">
+            <CloseSideIcon />
+          </button>
         </div>
-        <div className={styles.peekBody}>
+        <div className={styles.topGroup}>
+          <button className={styles.topBtn} data-dim onClick={onPrev} disabled={!onPrev} aria-label="上一条" title="上一条" type="button">
+            <ChevronIcon dir="up" />
+          </button>
+          <button className={styles.topBtn} data-dim onClick={onNext} disabled={!onNext} aria-label="下一条" title="下一条" type="button">
+            <ChevronIcon dir="down" />
+          </button>
+        </div>
+      </div>
+      <div className={styles.peekScroll}>
+        <h2 className={styles.peekTitle}>{record.title || "无标题"}</h2>
+        <div className={styles.props}>
           {fields.map((field) => (
-            <div key={field.id} className={styles.peekField}>
-              <label className={styles.peekLabel}>{field.name}</label>
-              <PeekControl
-                field={field}
-                value={record.props[field.id]}
-                token={token}
-                onSave={(v) => save(field.id, v)}
-                onError={onError}
-              />
+            <div key={field.id} className={styles.propRow}>
+              <div className={styles.propLabel}>
+                <TypeIcon type={field.type} className={styles.propIcon} />
+                <span className={styles.propName}>{field.name}</span>
+              </div>
+              <div className={styles.propValue} data-type={field.type}>
+                <PeekControl
+                  key={record.id}
+                  field={field}
+                  value={record.props[field.id]}
+                  token={token}
+                  onSave={(v) => save(field.id, v)}
+                  onError={onError}
+                />
+              </div>
             </div>
           ))}
         </div>
@@ -133,11 +157,11 @@ export function RecordPeek({
           更新于 {new Date(record.updatedAt).toLocaleString()}
         </div>
       </div>
-    </div>
+    </aside>
   );
 }
 
-/** 弹窗里的字段控件：选择类立即保存，文本类失焦保存 */
+/** 面板里的字段控件：选择类立即保存，文本类失焦保存；空值显示「空白」（10） */
 function PeekControl({
   field,
   value,
@@ -167,51 +191,32 @@ function PeekControl({
 
   if (field.type === "select") {
     return (
-      <select
-        className={styles.peekInput}
-        value={typeof value === "string" ? value : ""}
-        onChange={(e) => void onSave(e.target.value === "" ? null : e.target.value)}
-        aria-label={field.name}
-      >
-        <option value="">—</option>
-        {options.map((o) => <option key={o} value={o}>{o}</option>)}
-      </select>
+      <OptionValue
+        label={field.name}
+        options={options}
+        selected={typeof value === "string" && value !== "" ? [value] : []}
+        multi={false}
+        placeholder="空白"
+        onChange={(next) => onSave(next[0] ?? null)}
+      />
     );
   }
 
   if (field.type === "multiSelect") {
-    const selected = Array.isArray(value) ? value.map(String) : [];
     return (
-      <div className={styles.peekChips} role="group" aria-label={field.name}>
-        {options.map((o) => {
-          const on = selected.includes(o);
-          return (
-            <button
-              key={o}
-              type="button"
-              className={styles.peekChip}
-              data-on={String(on)}
-              aria-pressed={on}
-              onClick={() => void onSave(on ? selected.filter((v) => v !== o) : [...selected, o])}
-            >
-              {o}
-            </button>
-          );
-        })}
-      </div>
+      <OptionValue
+        label={field.name}
+        options={options}
+        selected={Array.isArray(value) ? value.map(String) : []}
+        multi
+        placeholder="空白"
+        onChange={(next) => onSave(next)}
+      />
     );
   }
 
   if (field.type === "date") {
-    return (
-      <input
-        type="date"
-        className={styles.peekInput}
-        defaultValue={toDateInput(value)}
-        onChange={(e) => void onSave(e.target.value || null)}
-        aria-label={field.name}
-      />
-    );
+    return <DateValue value={value} label={field.name} placeholder="空白" onSave={(v) => onSave(v || null)} />;
   }
 
   if (field.type === "file") {
@@ -229,8 +234,12 @@ function PeekControl({
 
   if (field.type === "formula") {
     // 计算字段只读：显示服务端返回的计算结果
-    const display = value === null || value === undefined ? "—" : String(value);
-    return <span className={styles.peekFormula} aria-label={field.name}>{display}</span>;
+    const empty = value === null || value === undefined || value === "";
+    return (
+      <span className={styles.peekFormula} data-empty={empty || undefined} aria-label={field.name}>
+        {empty ? "空白" : String(value)}
+      </span>
+    );
   }
 
   if (field.type === "relation") {
@@ -299,6 +308,7 @@ function PeekText({
       data-peek={label}
       type={type}
       value={value}
+      placeholder="空白"
       onChange={(e) => setValue(e.target.value)}
       onBlur={() => void commit()}
       onKeyDown={(e) => {
@@ -356,11 +366,24 @@ export function UrlOpen({ value }: { value: unknown }) {
   );
 }
 
-/** ISO 日期 → <input type="date"> 需要的 YYYY-MM-DD（按本地时区） */
-function toDateInput(raw: unknown): string {
-  if (typeof raw !== "string") return "";
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/* 10：顶部按钮 24×24，图标 16 */
+const TOP_ICON = {
+  width: 16,
+  height: 16,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  "aria-hidden": true,
+};
+
+/** 10：关闭按钮是「»」形，表示收回右侧 */
+function CloseSideIcon() {
+  return <svg {...TOP_ICON}><path d="m6 17 5-5-5-5M13 17l5-5-5-5" /></svg>;
+}
+
+function ChevronIcon({ dir }: { dir: "up" | "down" }) {
+  return <svg {...TOP_ICON}>{dir === "up" ? <path d="m18 15-6-6-6 6" /> : <path d="m6 9 6 6 6-6" />}</svg>;
 }

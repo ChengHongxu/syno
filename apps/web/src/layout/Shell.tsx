@@ -9,9 +9,7 @@ import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from ".
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
-import TableView from "../editor/collection/TableView.tsx";
-import KanbanView from "../editor/collection/KanbanView.tsx";
-import ListView from "../editor/collection/ListView.tsx";
+import CollectionPane from "../editor/collection/CollectionPane.tsx";
 import AuditPanel from "./AuditPanel.tsx";
 import ProposalInbox from "../proposals/ProposalInbox.tsx";
 
@@ -170,7 +168,6 @@ export default function Shell({ token, onLogout }: Props) {
   const [showMenu, setShowMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState<string | null>(null);
-  const [collectionView, setCollectionView] = useState<"table" | "kanban" | "list">("table");
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
   const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
@@ -829,38 +826,6 @@ export default function Shell({ token, onLogout }: Props) {
             </nav>
             <span className={styles.spacer} />
 
-            {activeNode?.type === "collection" && (
-              <>
-                <button
-                  className={styles.actionBtn}
-                  onClick={() => setCollectionView("table")}
-                  aria-pressed={collectionView === "table"}
-                  title="表格视图"
-                >
-                  <TableIcon />
-                  <span>表格</span>
-                </button>
-                <button
-                  className={styles.actionBtn}
-                  onClick={() => setCollectionView("kanban")}
-                  aria-pressed={collectionView === "kanban"}
-                  title="看板视图"
-                >
-                  <KanbanIcon />
-                  <span>看板</span>
-                </button>
-                <button
-                  className={styles.actionBtn}
-                  onClick={() => setCollectionView("list")}
-                  aria-pressed={collectionView === "list"}
-                  title="列表视图"
-                >
-                  <ListIcon />
-                  <span>列表</span>
-                </button>
-              </>
-            )}
-
             <input ref={fileInputRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={onPickFile} hidden />
             <input
               ref={vaultInputRef}
@@ -973,13 +938,8 @@ export default function Shell({ token, onLogout }: Props) {
               activeNode.type === "collection" ? (
                 <div className={styles.collectionPane}>
                   <h1 className={styles.collectionTitle}>{docTitle || "未命名集合"}</h1>
-                  {collectionView === "table" ? (
-                    <TableView key={activeNode.id} collectionId={activeNode.id} token={token} />
-                  ) : collectionView === "kanban" ? (
-                    <KanbanView key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} />
-                  ) : (
-                    <ListView key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} />
-                  )}
+                  {/* 视图切换已下移到集合组件内（D-13 / D-14） */}
+                  <CollectionPane key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} />
                 </div>
               ) : (
                 <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>
@@ -1409,38 +1369,6 @@ function TrashIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-    </svg>
-  );
-}
-
-function TableIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-      <line x1="9" y1="10" x2="9" y2="20" />
-    </svg>
-  );
-}
-
-function ListIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="8" y1="6" x2="21" y2="6" />
-      <line x1="8" y1="12" x2="21" y2="12" />
-      <line x1="8" y1="18" x2="21" y2="18" />
-      <line x1="3" y1="6" x2="3.01" y2="6" />
-      <line x1="3" y1="12" x2="3.01" y2="12" />
-      <line x1="3" y1="18" x2="3.01" y2="18" />
-    </svg>
-  );
-}
-
-function KanbanIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="3" width="7" height="18" rx="1" />
-      <rect x="14" y="3" width="7" height="10" rx="1" />
     </svg>
   );
 }

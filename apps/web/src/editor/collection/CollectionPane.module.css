@@ -1,0 +1,50 @@
+/* 集合内容区：标题下方的视图 tab（D-13，07 实测） */
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* 07：tab 78.6×32，padding 6px 12px，radius 20（胶囊），14/500，图标 20×20，间距 ≈1px */
+.viewTabs {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.viewTab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: 32px;
+  min-width: 78px; /* 07 实测 78.6，推断取整 */
+  padding: 6px var(--space-md);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out;
+}
+
+.viewTab:hover { background: var(--hover); }
+
+.viewTab[aria-selected="true"] {
+  background: var(--hover); /* 07 选中底 = bg.hover */
+  color: var(--ink);
+}
+
+.viewTab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viewTab { transition: none; }
+}

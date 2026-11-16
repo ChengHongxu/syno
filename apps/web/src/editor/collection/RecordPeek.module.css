@@ -1,18 +1,26 @@
-/* 记录字段标签与详情弹窗：看板、列表视图共用 */
+/* 记录字段标签与侧边 peek：看板、列表、表格视图共用 */
 
+/* 卡片上的选项标签：和表格同一套 10 色序号映射（D-19）；尺寸留给看板（D-33 归 C4b） */
 .tag {
   padding: 1px 6px;
   font-size: 11px;
   font-weight: 500;
   line-height: 1.6;
   border-radius: var(--radius-sm);
-  background: var(--surface-sunk);
-  color: var(--ink-2);
+  /* 10 色只在暗色量到；浅色统一落到中性 hover 底，见 REQUESTS.md Phase C4a */
+  background: var(--tag-default-bg, var(--hover));
+  color: var(--tag-default-ink, var(--ink));
 }
 
-.tag[data-tone="agent"] { background: var(--agent-wash); color: var(--agent-ink); }
-.tag[data-tone="warn"]  { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
-.tag[data-tone="ok"]    { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.tag[data-tone="gray"]   { background: var(--tag-gray-bg, var(--hover));   color: var(--tag-gray-ink, var(--ink)); }
+.tag[data-tone="brown"]  { background: var(--tag-brown-bg, var(--hover));  color: var(--tag-brown-ink, var(--ink)); }
+.tag[data-tone="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
+.tag[data-tone="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
+.tag[data-tone="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
+.tag[data-tone="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
+.tag[data-tone="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
+.tag[data-tone="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }
+.tag[data-tone="red"]    { background: var(--tag-red-bg, var(--hover));    color: var(--tag-red-ink, var(--ink)); }
 
 .cardDate {
   font-size: 11px;
@@ -21,213 +29,199 @@
   color: var(--ink-3);
 }
 
-/* === 卡片详情弹窗 === */
+/* === 侧边 peek（D-25，10 实测） === */
 
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: color-mix(in srgb, var(--ink) 50%, transparent);
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-lg);
-  animation: peek-fade-in 150ms ease;
-}
-
-@keyframes peek-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
+/* 宽 = 视口 50%，满高，贴右缘，无遮罩；底色同侧栏，shadow.card 分隔，无圆角 */
 .peek {
-  width: 100%;
-  max-width: 520px;
-  max-height: 90vh;
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-pop);
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 100;
+  width: 50vw;
   display: flex;
   flex-direction: column;
-  animation: peek-scale-in 150ms ease;
+  background: var(--surface-sunk); /* 10：底 = bg.sidebar */
+  box-shadow: var(--shadow-card);
+  font-family: var(--font-ui);
+  color: var(--ink);
+  animation: peek-slide-in var(--dur-slow) ease; /* 10：transform 200ms，从右缘滑入 */
 }
 
-@keyframes peek-scale-in {
-  from { opacity: 0; transform: scale(0.96) translateY(8px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+@keyframes peek-slide-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
 }
 
-.peekHeader {
+/* 10：左组「关闭」与右组「上一条 / 下一条」，按钮 24×24，y = 10 */
+.peekTop {
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-md);
-  padding: var(--space-xl);
-  padding-bottom: var(--space-lg);
-  border-bottom: 1px solid var(--hairline);
+  gap: var(--space-lg); /* 10 实测组间 17px，取最近的 16 */
+  padding: calc(var(--space-sm) + var(--space-2xs)) var(--space-md);
 }
 
+.topGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+}
+
+.topBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md); /* 10 radius 6 */
+  background: transparent;
+  color: var(--ink); /* 10：关闭 = 主文字色 */
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.topBtn[data-dim] { color: var(--ink-2); } /* 10：上一条 / 下一条是次级色 */
+.topBtn:hover:not(:disabled) { background: var(--hover); }
+.topBtn:disabled { color: var(--ink-4); cursor: default; }
+.topBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* 10：标题 x = 面板左 + 76 */
+.peekScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 calc(var(--space-3xl) + var(--space-xl) + var(--space-xs)) var(--space-3xl);
+}
+
+/* 10：标题 32 / 700 / 38.4（拍板#8：peek 标题 700） */
 .peekTitle {
-  font-family: var(--font-ui);
-  font-size: 18px;
-  font-weight: 600;
+  margin: var(--space-xl) 0 var(--space-lg);
+  font-family: var(--font-prose);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.2;
   color: var(--ink);
-  line-height: 1.3;
-  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 10：属性行高 34，行间 4 */
+.props {
+  display: flex;
+  flex-direction: column;
+}
+
+.propRow {
+  display: flex;
+  align-items: flex-start;
+  min-height: 34px;
+  margin-bottom: var(--space-xs);
+}
+
+/* 10：标签列宽 160，padding 0 6px，radius 6；图标 16 + 6px + 14/20 次要色 */
+.propLabel {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--space-xs) + var(--space-2xs));
+  width: 160px;
+  height: 34px;
+  padding: 0 calc(var(--space-xs) + var(--space-2xs));
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink-2);
+  transition: background var(--dur-hover) ease-in; /* 10：20ms ease-in */
+}
+
+.propLabel:hover { background: var(--hover); }
+
+.propIcon { flex: none; }
+
+.propName {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.peekClose {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--ink-2);
-  border-radius: var(--radius-sm);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 100ms ease, color 100ms ease, transform 50ms ease;
-}
-
-.peekClose:hover {
-  background: var(--surface-sunk);
-  color: var(--ink);
-}
-
-.peekClose:focus-visible {
-  outline: 2px solid var(--agent);
-  outline-offset: 2px;
-}
-
-.peekBody {
+/* 10：值列从标签右侧 +4 开始，padding 6，radius 4，14 / 21 */
+.propValue {
   flex: 1;
-  overflow-y: auto;
-  padding: var(--space-xl);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-lg);
-}
-
-.peekField {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-}
-
-.peekLabel {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-3);
+  min-width: 0;
+  margin-left: var(--space-xs);
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ink);
+  /* 交给 PropertyCells 的值按钮 */
+  --cell-h: 34px;
+  --cell-pad: calc(var(--space-xs) + var(--space-2xs));
+  --cell-radius: var(--radius-sm);
 }
 
 .peekInput {
   display: block;
   width: 100%;
-  padding: var(--space-sm) var(--space-md);
+  height: 34px;
+  padding: 0 calc(var(--space-xs) + var(--space-2xs));
   font: inherit;
   color: var(--ink);
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline);
+  background: transparent;
+  border: none;
   border-radius: var(--radius-sm);
   font-variant-numeric: tabular-nums;
+  transition: background var(--dur-hover) ease-in;
 }
 
-.peekInput:hover { background: var(--surface); }
+.peekInput::placeholder { color: var(--ink-3); } /* 10：空值「空白」= text.tertiary */
+.peekInput:hover { background: var(--hover); }
 
 .peekInput:focus {
   background: var(--surface);
   outline: none;
-  box-shadow: inset 0 0 0 2px var(--agent);
+  box-shadow: inset 0 0 0 2px var(--focus);
 }
-
-.peekCheck:hover { accent-color: color-mix(in srgb, var(--agent) 85%, black); }
 
 .peekCheck {
-  width: 16px;
+  display: block;
+  width: 16px; /* 08 复选框 16×16 */
   height: 16px;
-  accent-color: var(--agent);
+  margin: calc(var(--space-sm) + var(--space-2xs) - 1px) calc(var(--space-xs) + var(--space-2xs)); /* 在 34 高的行里垂直居中 */
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
-.peekChips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xs);
-}
-
-.peekChip {
-  padding: 2px 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: transparent;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.peekChip:hover {
-  border-color: var(--agent);
+.peekFormula {
+  display: block;
+  padding: calc(var(--space-xs) + var(--space-2xs));
   color: var(--ink);
 }
 
-.peekChip[data-on="true"] {
-  background: var(--agent-wash);
-  color: var(--agent-ink);
-  border-color: transparent;
-}
+.peekFormula[data-empty] { color: var(--ink-3); }
 
 .peekFooter {
-  padding: var(--space-md) var(--space-xl);
-  border-top: 1px solid var(--hairline);
-  font-size: 11px;
-  font-family: var(--font-mono);
+  margin-top: var(--space-xl);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--hairline-soft);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
 
 @media (max-width: 768px) {
-  /* 窄屏做成底部抽屉：从下沿升起、贴住底边，拇指够得着关闭按钮，
-     也不像居中弹窗那样在上下两侧漏出背景。滚动区域留给 .peekBody，
-     头部和底部按钮不动 */
-  .overlay {
-    align-items: flex-end;
-    justify-content: stretch;
-    padding: 0;
-  }
-
-  .peek {
-    width: 100%;
-    max-width: none;
-    max-height: min(92vh, 92dvh);
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    animation: peek-sheet-in 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
-  }
-
-  .peekHeader { padding: var(--space-lg); padding-bottom: var(--space-md); }
-  .peekBody { padding: var(--space-lg); }
-  .peekFooter { padding: var(--space-md) var(--space-lg); }
-}
-
-@keyframes peek-sheet-in {
-  from { transform: translateY(16px); opacity: 0; }
-  to   { transform: translateY(0); opacity: 1; }
+  /* 窄屏半屏放不下属性列：铺满宽度 */
+  .peek { width: 100%; }
+  .peekScroll { padding: 0 var(--space-lg) var(--space-xl); }
+  .propLabel { width: 120px; } /* 推断：窄屏缩短标签列 */
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay,
   .peek,
-  .peekClose {
+  .topBtn,
+  .propLabel,
+  .peekInput {
     animation: none;
     transition: none;
   }
@@ -235,7 +229,7 @@
 
 /* 链接字段：输入框 + 新窗口打开 */
 .urlRow { display: flex; align-items: center; gap: var(--space-xs); }
-.urlRow .peekInput { flex: 1; min-width: 0; }
+.urlRow .peekInput { flex: 1; min-width: 0; color: var(--accent); }
 .urlOpen {
   flex-shrink: 0;
   display: inline-flex;
@@ -247,8 +241,6 @@
   color: var(--ink-2);
   text-decoration: none;
 }
-.urlOpen:hover { background: var(--agent-wash); color: var(--agent-ink); }
-.urlOpen:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
+.urlOpen:hover { background: var(--hover); color: var(--ink); }
+.urlOpen:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .urlOpen img { display: block; width: 14px; height: 14px; }
-
-.peekFormula { display: block; font-size: 13px; color: var(--ink-2); min-height: 28px; padding: 4px 0; }

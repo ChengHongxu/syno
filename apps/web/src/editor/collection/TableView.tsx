@@ -3,6 +3,7 @@ import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
 import { RecordPeek, UrlOpen } from "./RecordPeek.tsx";
 import { FileCell } from "./FileCell.tsx";
+import { DateValue, OptionValue, TypeIcon } from "./PropertyCells.tsx";
 import { XIcon } from "../../components/icons.tsx";
 import { FilterPanel, toQueryFilters, type FilterRule } from "./FilterPanel.tsx";
 
@@ -47,7 +48,12 @@ function widthKey(collectionId: string): string {
   return `syno:colwidths:${collectionId}`;
 }
 
-const MIN_COL_WIDTH = 72;
+const MIN_COL_WIDTH = 100; /* 07 最小列宽 100 */
+/** 07：标题列默认 200，其他列 140 */
+const TITLE_COL_WIDTH = 200;
+const COL_WIDTH = 140;
+/** 表头末尾「+ / …」那一列的宽度：两个 28 按钮 + 内边距（推断） */
+const TAIL_COL_WIDTH = 72;
 const MAX_COL_WIDTH = 640;
 
 /**
@@ -114,7 +120,8 @@ export default function TableView({ collectionId, token }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // "new"：从表头 + 进来，面板打开时直接新建一个字段
+  const [settingsOpen, setSettingsOpen] = useState<false | "edit" | "new">(false);
   const [widths, setWidths] = useState<Record<string, number>>(() => loadWidths(collectionId));
 
   const load = useCallback(async () => {
@@ -215,6 +222,13 @@ export default function TableView({ collectionId, token }: Props) {
   }
 
   const activeFilters = queryFilters.length;
+  const peekIndex = selectedRecord ? rows.findIndex((r) => r.id === selectedRecord.id) : -1;
+
+  function colWidth(fieldId: string, index: number): number {
+    return widths[fieldId] ?? (index === 0 ? TITLE_COL_WIDTH : COL_WIDTH);
+  }
+  // 固定布局：表宽 = 各列宽之和，列宽才真正等于设定值（07 表格不撑满容器）
+  const tableWidth = shown.reduce((sum, f, i) => sum + colWidth(f.id, i), 0) + TAIL_COL_WIDTH;
 
   if (loading && rows.length === 0) {
     return <p className={styles.hint}>加载集合…</p>;
@@ -234,8 +248,11 @@ export default function TableView({ collectionId, token }: Props) {
             aria-haspopup="dialog"
             aria-expanded={filterOpen}
             data-active={activeFilters > 0 || undefined}
+            aria-label={activeFilters > 0 ? `筛选（${activeFilters} 条生效）` : "筛选"}
+            title="筛选"
           >
-            {activeFilters > 0 ? `筛选 · ${activeFilters}` : "筛选"}
+            <FilterIcon />
+            {activeFilters > 0 && <span className={styles.badge}>{activeFilters}</span>}
           </button>
           {filterOpen && (
             <FilterPanel
@@ -258,10 +275,12 @@ export default function TableView({ collectionId, token }: Props) {
         <span className={styles.spacer} />
         <button
           className={styles.ghostBtn}
-          onClick={() => setSettingsOpen(true)}
+          onClick={() => setSettingsOpen("edit")}
           aria-haspopup="dialog"
+          aria-label="字段设置"
+          title="字段设置"
         >
-          字段设置
+          <SlidersIcon />
         </button>
         <button className={styles.addBtn} onClick={addRow} disabled={adding}>
           {adding ? "新增中…" : "＋ 新增记录"}
@@ -269,11 +288,12 @@ export default function TableView({ collectionId, token }: Props) {
       </header>
 
       <div className={styles.scroller}>
-        <table className={styles.table}>
+        <table className={styles.table} style={{ width: tableWidth }}>
           <colgroup>
-            {shown.map((f) => (
-              <col key={f.id} style={widths[f.id] ? { width: widths[f.id] } : undefined} />
+            {shown.map((f, fi) => (
+              <col key={f.id} style={{ width: colWidth(f.id, fi) }} />
             ))}
+            <col style={{ width: TAIL_COL_WIDTH }} />
           </colgroup>
           <thead>
             <tr>
@@ -284,7 +304,8 @@ export default function TableView({ collectionId, token }: Props) {
                     onClick={(e) => toggleSort(f.id, e.shiftKey)}
                     title="点击排序；按住 Shift 追加次级排序"
                   >
-                    <span>{f.name}</span>
+                    <TypeIcon type={f.type} className={styles.typeIcon} />
+                    <span className={styles.thName}>{f.name}</span>
                     <SortMark sorts={sorts} fieldId={f.id} />
                   </button>
                   <ColumnResizer
@@ -295,29 +316,51 @@ export default function TableView({ collectionId, token }: Props) {
                   />
                 </th>
               ))}
+              {/* D-11：表头最右的 + 和 …（07）。字段的增改仍走现有字段设置面板 */}
+              <th className={styles.tailTh}>
+                <span className={styles.tailBtns}>
+                  <button className={styles.tailBtn} onClick={() => setSettingsOpen("new")} aria-label="添加字段" title="添加字段" type="button">
+                    <PlusIcon />
+                  </button>
+                  <button className={styles.tailBtn} onClick={() => setSettingsOpen("edit")} aria-label="字段设置" title="字段设置" type="button">
+                    <DotsIcon />
+                  </button>
+                </span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={Math.max(1, shown.length)} className={styles.emptyCell}>
-                  {activeFilters > 0 ? "没有符合筛选条件的记录。" : "还没有记录。点右上角「新增记录」开始。"}
+                {/* D-23：保留表头，下方 144 高的居中区域 + 两个描边按钮（12） */}
+                <td colSpan={shown.length + 1} className={styles.emptyCell}>
+                  <div className={styles.emptyBox}>
+                    <p className={styles.emptyText}>{activeFilters > 0 ? "没有符合筛选条件的记录" : "还没有记录"}</p>
+                    <div className={styles.emptyActions}>
+                      {activeFilters > 0 && (
+                        <button className={styles.outlineBtn} onClick={() => setFilters([])} type="button">清除筛选</button>
+                      )}
+                      <button className={styles.outlineBtn} onClick={addRow} disabled={adding} type="button">
+                        <PlusIcon /> 新记录
+                      </button>
+                    </div>
+                  </div>
                 </td>
               </tr>
             ) : (
               rows.map((r) => (
-                <tr key={r.id}>
+                <tr key={r.id} data-peek={selectedRecord?.id === r.id || undefined}>
                   {shown.map((f, fi) => (
                     <td key={f.id} data-type={f.type} className={fi === 0 ? styles.firstCell : undefined}>
                       {fi === 0 && (
                         <button
-                          className={styles.expandBtn}
-                          onClick={() => setSelectedRecord(r)}
-                          title="打开记录"
-                          aria-label={`打开 ${r.title || "无标题"}`}
+                          className={styles.openBtn}
+                          onClick={() => setSelectedRecord(selectedRecord?.id === r.id ? null : r)}
+                          aria-label={selectedRecord?.id === r.id ? "关闭侧边预览" : `在侧边预览中打开 ${r.title || "无标题"}`}
                           type="button"
                         >
-                          ↗
+                          <OpenIcon />
+                          {selectedRecord?.id === r.id ? "关闭" : "打开"}
                         </button>
                       )}
                       <Cell
@@ -329,8 +372,20 @@ export default function TableView({ collectionId, token }: Props) {
                       />
                     </td>
                   ))}
+                  <td className={styles.tailTd} />
                 </tr>
               ))
+            )}
+            {rows.length > 0 && (
+              <tr>
+                {/* D-10：表尾「+ 新记录」行（07 高 37），工具栏按钮保留 */}
+                <td colSpan={shown.length + 1} className={styles.newRowCell}>
+                  <button className={styles.newRowBtn} onClick={addRow} disabled={adding} type="button">
+                    <PlusIcon />
+                    {adding ? "新增中…" : "新记录"}
+                  </button>
+                </td>
+              </tr>
             )}
           </tbody>
         </table>
@@ -338,6 +393,7 @@ export default function TableView({ collectionId, token }: Props) {
       {settingsOpen && (
         <FieldSettings
           fields={fields}
+          startWithNew={settingsOpen === "new"}
           token={token}
           collectionId={collectionId}
           onClose={() => setSettingsOpen(false)}
@@ -355,6 +411,8 @@ export default function TableView({ collectionId, token }: Props) {
           }}
           onError={setError}
           onClose={() => setSelectedRecord(null)}
+          onPrev={peekIndex > 0 ? () => setSelectedRecord(rows[peekIndex - 1] ?? null) : undefined}
+          onNext={peekIndex >= 0 && peekIndex < rows.length - 1 ? () => setSelectedRecord(rows[peekIndex + 1] ?? null) : undefined}
         />
       )}
     </div>
@@ -390,15 +448,21 @@ function slugId(name: string, taken: Set<string>): string {
 
 interface SettingsProps {
   fields: Field[];
+  /** 从表头 + 打开时直接追加一个新字段并进入编辑 */
+  startWithNew?: boolean;
   token: string;
   collectionId: string;
   onClose: () => void;
   onSaved: (fields: Field[]) => void;
 }
 
-function FieldSettings({ fields, token, collectionId, onClose, onSaved }: SettingsProps) {
-  const [draft, setDraft] = useState<Field[]>(() => fields.map((f) => ({ ...f })));
-  const [editing, setEditing] = useState<string | null>(null);
+function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onSaved }: SettingsProps) {
+  const [initialNew] = useState(() => (startWithNew ? slugId("新字段", new Set(fields.map((f) => f.id))) : null));
+  const [draft, setDraft] = useState<Field[]>(() => {
+    const base = fields.map((f) => ({ ...f }));
+    return initialNew ? [...base, { id: initialNew, name: "新字段", type: "text" as const }] : base;
+  });
+  const [editing, setEditing] = useState<string | null>(initialNew);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // 错误显示在面板里：工具栏的提示被遮罩挡住看不到
@@ -732,40 +796,33 @@ function Cell({ field, row, token, onSaved, onError }: CellProps) {
         />
       );
 
-    case "select": {
-      const options = field.options ?? [];
+    case "select":
+      // D-17：标签显示、空值留白，点开 300 宽下拉（08）
       return (
-        <select
-          className={styles.select}
-          value={typeof raw === "string" ? raw : ""}
-          onChange={(e) => void save(e.target.value)}
-          aria-label={field.name}
-        >
-          <option value="">—</option>
-          {options.map((o) => <option key={o} value={o}>{o}</option>)}
-        </select>
+        <OptionValue
+          label={field.name}
+          options={field.options ?? []}
+          selected={typeof raw === "string" && raw !== "" ? [raw] : []}
+          multi={false}
+          onChange={(next) => save(next[0] ?? "")}
+        />
       );
-    }
 
     case "multiSelect":
+      // D-18：只显示已选标签，编辑走同一个下拉
       return (
-        <MultiSelectCell
-          field={field}
-          value={Array.isArray(raw) ? raw.map(String) : []}
-          onSave={save}
+        <OptionValue
+          label={field.name}
+          options={field.options ?? []}
+          selected={Array.isArray(raw) ? raw.map(String) : []}
+          multi
+          onChange={(next) => save(next)}
         />
       );
 
     case "date":
-      return (
-        <input
-          type="date"
-          className={styles.input}
-          defaultValue={toDateInput(raw)}
-          onChange={(e) => void save(e.target.value)}
-          aria-label={field.name}
-        />
-      );
+      // D-16：中文日期、空值留白；选择器仍是原生的（退一步做法）
+      return <DateValue value={raw} label={field.name} onSave={(v) => save(v)} />;
 
     case "number":
       return (
@@ -899,46 +956,6 @@ function TextCell({
   );
 }
 
-function MultiSelectCell({
-  field,
-  value,
-  onSave,
-}: {
-  field: Field;
-  value: string[];
-  onSave: (v: string[]) => unknown;
-}) {
-  const options = field.options ?? [];
-  return (
-    <div className={styles.chips} role="group" aria-label={field.name}>
-      {options.map((o) => {
-        const on = value.includes(o);
-        return (
-          <button
-            key={o}
-            type="button"
-            className={styles.chip}
-            data-on={String(on)}
-            aria-pressed={on}
-            onClick={() => void onSave(on ? value.filter((v) => v !== o) : [...value, o])}
-          >
-            {o}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/** ISO 日期 → <input type="date"> 需要的 YYYY-MM-DD（按本地时区） */
-function toDateInput(raw: unknown): string {
-  if (typeof raw !== "string") return "";
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 /**
  * 把焦点移到上/下一行同一列的可编辑控件。
  * 按 DOM 结构找而不是维护一张坐标表：行会因排序、筛选重排，DOM 才是当下真实的顺序。
@@ -951,4 +968,38 @@ function focusSibling(from: HTMLElement, dir: 1 | -1) {
   const target = (dir === 1 ? tr.nextElementSibling : tr.previousElementSibling) as HTMLTableRowElement | null;
   const cell = target?.children[col];
   cell?.querySelector<HTMLElement>("input, select, button, [tabindex]")?.focus();
+}
+
+/* ------------------------------ 图标 ------------------------------ */
+
+const ICON = {
+  width: 16,
+  height: 16,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  "aria-hidden": true,
+};
+
+function FilterIcon() {
+  return <svg {...ICON}><path d="M3 5h18M6 12h12M10 19h4" /></svg>;
+}
+
+function SlidersIcon() {
+  return <svg {...ICON}><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>;
+}
+
+function PlusIcon() {
+  return <svg {...ICON}><path d="M12 5v14M5 12h14" /></svg>;
+}
+
+function DotsIcon() {
+  return <svg {...ICON}><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>;
+}
+
+function OpenIcon() {
+  return <svg {...ICON}><path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" /></svg>;
 }

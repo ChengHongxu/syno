@@ -1,0 +1,210 @@
+/* 表格与侧边 peek 共用的属性值控件（08 / 10 实测） */
+
+/* ---------- 标签（08：高 20，radius 4，padding 0 6px，14px，间距 8） ---------- */
+
+.tags {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm); /* 08 多个标签间距 8 */
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  max-width: 100%;
+  height: 20px; /* 08 标签高 20 */
+  padding: 0 calc(var(--space-xs) + var(--space-2xs)); /* 08 padding 0 6px */
+  border-radius: var(--radius-sm); /* 08 radius 4 */
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+  /* 10 色只在暗色量到（tokens.css 只在暗色定义 --tag-*）；
+     浅色统一落到中性 hover 底 + 正文色，见 REQUESTS.md Phase C4a */
+  background: var(--tag-default-bg, var(--hover));
+  color: var(--tag-default-ink, var(--ink));
+}
+
+.tag[data-color="gray"]   { background: var(--tag-gray-bg, var(--hover));   color: var(--tag-gray-ink, var(--ink)); }
+.tag[data-color="brown"]  { background: var(--tag-brown-bg, var(--hover));  color: var(--tag-brown-ink, var(--ink)); }
+.tag[data-color="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
+.tag[data-color="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
+.tag[data-color="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
+.tag[data-color="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
+.tag[data-color="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
+.tag[data-color="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }
+.tag[data-color="red"]    { background: var(--tag-red-bg, var(--hover));    color: var(--tag-red-ink, var(--ink)); }
+
+.tagText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 08 多选编辑区：标签 padding 0 0 0 6px，右侧 20×20 × 按钮 */
+.tag[data-removable] { padding-right: 0; }
+
+.tagRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.tagRemove:hover { opacity: 1; background: var(--hover); }
+.tagRemove:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* ---------- 值按钮：表格里是整格，peek 里是值列 ---------- */
+
+.cellBox {
+  position: relative;
+  min-width: 0;
+}
+
+.valueBtn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  /* 表格默认值；peek 通过这三个组件变量改成 34 高、6px 内边距、圆角 4（10） */
+  min-height: var(--cell-h, 35px); /* 07 单行高 36，含 1px 底线 */
+  padding: var(--cell-pad, 7px var(--space-sm)); /* 07 为 7.5px 8px，底线计入行高后取 7px */
+  border: none;
+  border-radius: var(--cell-radius, 0);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.valueBtn:hover { background: var(--hover); }
+.valueBtn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
+
+.valueText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 10：peek 里空值显示「空白」，第三级文字色；表格里不传占位，什么都不显示（08） */
+.placeholder { color: var(--ink-3); }
+
+/* 原生日期控件只用来弹选择器：贴在格子底边、不可见，选择器因此出现在格子下方 */
+.dateNative {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---------- 下拉（08：300 宽，盖住格子左上角） ---------- */
+
+.popover {
+  position: fixed;
+  z-index: 120; /* 高于侧边 peek（100） */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border-radius: var(--radius-md); /* 08 编辑弹层 radius 6 */
+  box-shadow: var(--shadow-pop); /* 08 shadow.popover */
+  font-family: var(--font-ui);
+  font-size: 14px;
+  color: var(--ink);
+}
+
+/* 08 顶部输入区：padding 4px，内行 5.25px 8px，底部 1px 分隔 */
+.popInput {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 38px; /* 08 实测 38.5 */
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--hover);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.search {
+  flex: 1;
+  min-width: 80px; /* 推断：留够输入几个字的宽度 */
+  height: 28px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  line-height: 20px;
+}
+
+.search::placeholder { color: var(--ink-3); }
+
+/* 08 分组头：12px / 500，次要色，padding 0 8px，margin 6px 0 8px */
+.groupHead {
+  margin: calc(var(--space-xs) + var(--space-2xs)) 0 var(--space-sm);
+  padding: 0 var(--space-md);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--ink-2);
+}
+
+/* 08 列表 padding 4px，gap 1px */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0 var(--space-xs) var(--space-xs);
+  list-style: none;
+  overflow-y: auto;
+}
+
+/* 08 选项 28 高，radius 6，padding 0 8px，gap 8 */
+.option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 28px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.option[data-active] {
+  background: var(--hover); /* 08 高亮底 = bg.hover */
+}
+
+.check {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-2);
+}
+
+.noMatch {
+  padding: var(--space-xs) var(--space-sm);
+  color: var(--ink-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .valueBtn { transition: none; }
+}
