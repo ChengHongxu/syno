@@ -75,16 +75,23 @@ export default function ProposalDiff({ proposalId, token }: Props) {
 
   const change = changes[0];
 
+  if (!change) {
+    return (
+      <div className={styles.container}>
+        <h4 className={styles.title}>变更内容</h4>
+        <p className={styles.empty}>无变更内容</p>
+      </div>
+    );
+  }
+
   return (
     <div className={styles.container}>
       <h4 className={styles.title}>变更内容</h4>
       {nodeTitle && <p className={styles.nodeTitle}>文档：{nodeTitle}</p>}
 
-      {change.op === "node.setBlocks" && change.payload.blocks && (
+      {change.op === "node.setBlocks" && change.payload.blocks ? (
         <BlocksDiff blocks={change.payload.blocks as Block[]} />
-      )}
-
-      {change.op !== "node.setBlocks" && (
+      ) : (
         <pre className={styles.rawPayload}>
           {JSON.stringify(change.payload, null, 2)}
         </pre>

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff from "./ProposalDiff.tsx";
+import { XIcon } from "../components/icons.tsx";
 
 interface Proposal {
   id: string;
@@ -83,7 +84,7 @@ export default function ProposalInbox({ token, onClose }: Props) {
       <div className={styles.container}>
         <header className={styles.header}>
           <h2>收件箱</h2>
-          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">×</button>
+          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button"><XIcon /></button>
         </header>
         <p className={styles.loading}>加载中…</p>
       </div>
@@ -95,7 +96,7 @@ export default function ProposalInbox({ token, onClose }: Props) {
       <div className={styles.container}>
         <header className={styles.header}>
           <h2>收件箱</h2>
-          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">×</button>
+          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button"><XIcon /></button>
         </header>
         <p className={styles.error}>{error}</p>
         <button onClick={loadProposals}>重试</button>
@@ -108,7 +109,7 @@ export default function ProposalInbox({ token, onClose }: Props) {
       <header className={styles.header}>
         <h2>收件箱</h2>
         <span className={styles.badge}>{proposals.length}</span>
-        <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">×</button>
+        <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button"><XIcon /></button>
       </header>
 
       {proposals.length === 0 ? (

@@ -1,52 +1,58 @@
 .container {
-  margin-top: 16px;
+  margin-top: var(--space-lg);
 }
 
 .title {
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-sm);
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-text);
+  color: var(--ink);
+  letter-spacing: 0.01em;
 }
 
 .nodeTitle {
-  margin: 0 0 12px;
+  margin: 0 0 var(--space-md);
   font-size: 13px;
-  color: var(--color-text-muted);
+  color: var(--ink-2);
+  line-height: 1.5;
 }
 
 .loading,
 .empty {
-  padding: 16px;
+  padding: var(--space-lg);
   text-align: center;
   font-size: 13px;
-  color: var(--color-text-muted);
+  color: var(--ink-3);
+  line-height: 1.6;
 }
 
 .diff {
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
   overflow: hidden;
+  background: var(--surface);
 }
 
 .diffHeader {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 12px;
-  background: var(--color-hover);
-  border-bottom: 1px solid var(--color-border);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--surface-sunk);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .diffLabel {
   font-size: 12px;
-  font-weight: 500;
-  color: var(--color-text);
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: 0.01em;
 }
 
 .diffCount {
   font-size: 11px;
-  color: var(--color-text-muted);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .blockList {
@@ -57,9 +63,14 @@
 .block {
   display: flex;
   align-items: baseline;
-  gap: 12px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-border);
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--hairline);
+  transition: background 100ms ease, transform 50ms ease;
+}
+
+.block:hover {
+  background: var(--surface-sunk);
 }
 
 .block:last-child {
@@ -70,15 +81,17 @@
   flex-shrink: 0;
   width: 80px;
   font-size: 11px;
-  font-weight: 500;
-  color: var(--color-accent);
+  font-weight: 600;
+  color: var(--agent-ink);
   text-transform: lowercase;
+  letter-spacing: 0.02em;
 }
 
 .blockContent {
   flex: 1;
   font-size: 13px;
-  color: var(--color-text);
+  color: var(--ink);
+  line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -89,20 +102,22 @@
 }
 
 .block[data-type="code"] .blockContent {
-  font-family: monospace;
-  background: var(--color-hover);
-  padding: 2px 4px;
-  border-radius: 3px;
+  font-family: var(--font-mono);
+  background: var(--surface-sunk);
+  padding: 2px var(--space-xs);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
 }
 
 .rawPayload {
   margin: 0;
-  padding: 12px;
-  background: var(--color-hover);
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
+  padding: var(--space-md);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
   font-size: 12px;
-  font-family: monospace;
-  color: var(--color-text);
+  font-family: var(--font-mono);
+  color: var(--ink);
+  line-height: 1.6;
   overflow-x: auto;
 }

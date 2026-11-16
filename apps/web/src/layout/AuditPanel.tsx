@@ -38,6 +38,7 @@ const OP_LABEL: Record<string, string> = {
   "node.updateTitle": "改标题",
   "node.move": "移动",
   "node.delete": "删除",
+  "node.restore": "恢复",
   "record.create": "新建记录",
   "record.update": "改记录",
   "grant.create": "授权",
@@ -81,6 +82,10 @@ export default function AuditPanel({ token, nodeId, nodeTitle }: Props) {
 
   return (
     <aside className={styles.panel} aria-label="详情面板">
+      {/* 手机上的底部抽屉抓握条。桌面隐藏（见 Shell.module.css 窄屏块）。
+          单独一个元素而不是 aside::before：只有元素自己能把 touch-action
+          设成 none，竖直拖动才不会被浏览器先当成滚动接走 */}
+      <div className={styles.grab} data-grab aria-hidden />
       <div className={styles.tabs} role="tablist">
         {TABS.map((t) => (
           <button
