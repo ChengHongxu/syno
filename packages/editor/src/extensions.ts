@@ -5,7 +5,7 @@
  * extensions。任何一处单独拼装 extension 列表，都会让 schema 悄悄分叉，
  * 最后表现为「本地能打开、服务端解析失败」这类最难查的问题。
  */
-import { Extension, type Extensions } from "@tiptap/core";
+import { Extension, mergeAttributes, type Extensions } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { ImeGuard } from "./ime-guard.js";
@@ -15,6 +15,7 @@ import { TableKit } from "@tiptap/extension-table";
 import { Callout } from "./blocks/callout.js";
 import { Toggle } from "./blocks/toggle.js";
 import { Clipboard } from "./clipboard.js";
+import { ImageFallback } from "./image-fallback.js";
 
 /** 块节点的三个溯源属性。它们不是排版信息，是审计信息。 */
 export const BLOCK_ID = "blockId";
@@ -98,8 +99,20 @@ export function synoExtensions(): Extensions {
     TaskList,
     TaskItem.configure({ nested: true }),
     // 图片只收 URL：base64 会让一节正文膨胀成几 MB，
-    // 而块树要整体进 JSONB 与 Yjs 增量，代价不可接受
-    Image.configure({ inline: false, allowBase64: false }),
+    // 而块树要整体进 JSONB 与 Yjs 增量，代价不可接受。
+    // 属性仍是 src/alt/title（Yjs 与 Markdown 只看这几个），
+    // 只在渲染时补 lazy / async —— 长文档往下翻，不进视口的图不下载
+    Image.extend({
+      renderHTML({ HTMLAttributes }) {
+        return [
+          "img",
+          mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+            loading: "lazy",
+            decoding: "async",
+          }),
+        ];
+      },
+    }).configure({ inline: false, allowBase64: false }),
     TableKit.configure({ table: { resizable: true } }),
     Callout,
     Toggle,
@@ -107,6 +120,9 @@ export function synoExtensions(): Extensions {
     BlockIdAssigner,
     ImeGuard,
     Clipboard,
+    // 只加 DOM 标记，不动 schema —— 服务端校验用同一份列表，多一个
+    // 「会给节点加属性」的扩展会让两端解析结果不一致
+    ImageFallback,
   ];
 }
 

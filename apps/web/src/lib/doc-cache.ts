@@ -1,0 +1,32 @@
+/**
+ * 文档元信息的进程内缓存。
+ *
+ * 打开文档时编辑器要发一次 node.get 才能画出标题 —— 而侧栏本来就已经
+ * 知道这篇文档叫什么。多等一次往返换来的是「点开之后标题先空一下」，
+ * 这正是操作看起来慢的主要原因，而不是正文（正文本来就要等协作同步）。
+ *
+ * 这里存下已经拿到的元信息，打开时先按缓存渲染，取回新值再覆盖。
+ * 预取相邻文档也写进同一张表：翻到下一篇时也能立刻有标题。
+ */
+export interface DocMeta {
+  id: string;
+  title: string;
+  spaceId: string;
+}
+
+const cache = new Map<string, DocMeta>();
+
+export function getCachedDocMeta(id: string): DocMeta | null {
+  return cache.get(id) ?? null;
+}
+
+export function putCachedDocMeta(meta: DocMeta): void {
+  // 只缓存有 id 的；空标题也缓存，占位符本来就由界面决定怎么显示
+  if (!meta.id) return;
+  cache.set(meta.id, meta);
+}
+
+/** 文档被删除或改名后，旧标题不该继续出现 */
+export function forgetCachedDocMeta(id: string): void {
+  cache.delete(id);
+}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as Y from "yjs";
 import { normalizeTree } from "@syno/blocks";
 import { getSchema } from "./schema.js";
-import { replaceYDoc, treeToYDoc, yDocToTree } from "./ydoc.js";
+import { replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "./ydoc.js";
 
 const schema = getSchema();
 
@@ -31,6 +31,39 @@ test("块树 → Y.Doc → 块树：结构与 ID 一致", () => {
 
 test("空 Y.Doc → 空块树（不伪造段落）", () => {
   assert.deepEqual(yDocToTree(new Y.Doc(), schema), { version: 1, root: [], blocks: {} });
+});
+
+test("同一 clientId 重复播种：内容不叠，块 ID 不重复", () => {
+  // 服务端在协作二进制缺失时会重新播种。clientID 随机时，重播的整棵树
+  // 会被当成「另一个客户端插入的同样内容」合并进来，块 ID 重复后整篇
+  // 文档再也落不了库。固定 clientID 让重播与已有结构完全重合，合并是空操作
+  const tree = sampleTree();
+  const clientId = seedClientId("01M7CA1BAX3XP1YGVH93AZPEH4");
+  const updates = [0, 1, 2].map(() => Y.encodeStateAsUpdate(treeToYDoc(tree, schema, { clientId })));
+
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.mergeUpdates(updates));
+
+  assert.equal(doc.getXmlFragment("content").length, tree.root.length);
+  assert.deepEqual(yDocToTree(doc, schema).root, tree.root);
+});
+
+test("随机 clientID 重复播种会叠出重复块 ID（固定 ID 要防的就是这个）", () => {
+  const tree = sampleTree();
+  const updates = [0, 1, 2].map(() => Y.encodeStateAsUpdate(treeToYDoc(tree, schema)));
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.mergeUpdates(updates));
+
+  assert.throws(() => yDocToTree(doc, schema), /重复的块 ID/);
+});
+
+test("seedClientId：同一 nodeId 稳定，不同 nodeId 不同", () => {
+  assert.equal(seedClientId("01M7CA1BAX3XP1YGVH93AZPEH4"), seedClientId("01M7CA1BAX3XP1YGVH93AZPEH4"));
+  assert.notEqual(seedClientId("01M7CA1BAX3XP1YGVH93AZPEH4"), seedClientId("01M7FJMCCQJ4Z0ZG809X80442N"));
+  for (const id of ["01M7CA1BAX3XP1YGVH93AZPEH4", "01M7FJMCCQJ4Z0ZG809X80442N", "x"]) {
+    const v = seedClientId(id);
+    assert.ok(Number.isInteger(v) && v > 0 && v <= 0xffffffff);
+  }
 });
 
 test("两端并发编辑不同块 → 合并后两边改动都在", () => {
