@@ -5,8 +5,24 @@
 
 import { chromium } from 'playwright';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const TOKEN = 'syno_pat_YErIOMza5qvBhgGpVJkQagAfb9IkMsw8y-_t9dwaJAs';
+/** token 优先取 TOKEN，其次读仓库根的 .tokens（与 verify-editor 一致） */
+function readToken(): string {
+  if (process.env.TOKEN) return process.env.TOKEN;
+  try {
+    const line = readFileSync(join(process.cwd(), '.tokens'), 'utf-8')
+      .split('\n')
+      .find((l) => l.startsWith('HUMAN_PAT='));
+    const token = line?.slice('HUMAN_PAT='.length).trim();
+    if (token) return token;
+  } catch {
+    // 没有 .tokens 就走下面的报错
+  }
+  throw new Error('缺少 token：设置 TOKEN，或在仓库根目录准备 .tokens（HUMAN_PAT=…）');
+}
+
+const TOKEN = readToken();
 
 async function main() {
   const markdown = readFileSync('/tmp/markdown-test.md', 'utf-8');
