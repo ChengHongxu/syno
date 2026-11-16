@@ -1,15 +1,22 @@
 services:
   postgres:
-    # M1 起改用 paradedb/paradedb:0.26.6-pg17 以获得 pg_search + jieba + 向量
+    # 检索目前只用到 pg_trgm（0001 已建），未装 pg_search / pgvector。
+    # 需要中文分词或向量检索时再换 paradedb/paradedb:0.26.6-pg17。
     image: postgres:18-alpine
     environment:
       POSTGRES_USER: syno
       POSTGRES_PASSWORD: syno
       POSTGRES_DB: syno
+      # initdb 建 syno_owner 用；与 .env 里 DATABASE_URL 的密码保持一致
+      SYNO_OWNER_PASSWORD: ${SYNO_OWNER_PASSWORD:?在 .env 里设置 SYNO_OWNER_PASSWORD}
+      # PG18 把 data 子目录挪到了 /var/lib/postgresql/{version}/，
+      # 显式指定 PGDATA 让它继续用旧约定，与卷挂载路径对齐
+      PGDATA: /var/lib/postgresql/data
     ports:
       - "55432:5432"
     volumes:
       - syno_pg:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U syno -d syno"]
       interval: 3s
