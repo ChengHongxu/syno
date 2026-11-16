@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
-import { UrlOpen } from "./RecordPeek.tsx";
+import { RecordPeek, UrlOpen } from "./RecordPeek.tsx";
 import { FileCell } from "./FileCell.tsx";
 import { XIcon } from "../../components/icons.tsx";
 import { FilterPanel, toQueryFilters, type FilterRule } from "./FilterPanel.tsx";
@@ -90,8 +90,23 @@ export default function TableView({ collectionId, token }: Props) {
   // 字段设置面板要拿到全部字段；表格只画可见的
   const shown = fields.filter((f) => !f.hidden);
   const [rows, setRows] = useState<RecordRow[]>([]);
-  const [sorts, setSorts] = useState<SortRule[]>([]);
-  const [filters, setFilters] = useState<FilterRule[]>([]);
+  const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
+
+  const storageKeyFilters = `syno-col-filters-${collectionId}`;
+  const storageKeySorts = `syno-col-sorts-${collectionId}`;
+
+  const [sorts, setSorts] = useState<SortRule[]>(() => {
+    try {
+      const saved = localStorage.getItem(`syno-col-sorts-${collectionId}`);
+      return saved ? (JSON.parse(saved) as SortRule[]) : [];
+    } catch { return []; }
+  });
+  const [filters, setFilters] = useState<FilterRule[]>(() => {
+    try {
+      const saved = localStorage.getItem(`syno-col-filters-${collectionId}`);
+      return saved ? (JSON.parse(saved) as FilterRule[]) : [];
+    } catch { return []; }
+  });
   // 文本条件逐字输入时不该每个字打一次请求；选择类变化也走同一个防抖，代价只有 250ms
   const [queryFilters, setQueryFilters] = useState<ReturnType<typeof toQueryFilters>>([]);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -136,6 +151,14 @@ export default function TableView({ collectionId, token }: Props) {
     }, 250);
     return () => window.clearTimeout(t);
   }, [filters, fields]);
+
+  useEffect(() => {
+    try { localStorage.setItem(storageKeyFilters, JSON.stringify(filters)); } catch { /* 存不进去不影响使用 */ }
+  }, [filters, storageKeyFilters]);
+
+  useEffect(() => {
+    try { localStorage.setItem(storageKeySorts, JSON.stringify(sorts)); } catch { /* 存不进去不影响使用 */ }
+  }, [sorts, storageKeySorts]);
 
   async function addRow() {
     if (adding) return;
@@ -284,8 +307,19 @@ export default function TableView({ collectionId, token }: Props) {
             ) : (
               rows.map((r) => (
                 <tr key={r.id}>
-                  {shown.map((f) => (
-                    <td key={f.id} data-type={f.type}>
+                  {shown.map((f, fi) => (
+                    <td key={f.id} data-type={f.type} className={fi === 0 ? styles.firstCell : undefined}>
+                      {fi === 0 && (
+                        <button
+                          className={styles.expandBtn}
+                          onClick={() => setSelectedRecord(r)}
+                          title="打开记录"
+                          aria-label={`打开 ${r.title || "无标题"}`}
+                          type="button"
+                        >
+                          ↗
+                        </button>
+                      )}
                       <Cell
                         field={f}
                         row={r}
@@ -308,6 +342,19 @@ export default function TableView({ collectionId, token }: Props) {
           collectionId={collectionId}
           onClose={() => setSettingsOpen(false)}
           onSaved={(next) => { setFields(next); setError(null); }}
+        />
+      )}
+      {selectedRecord && (
+        <RecordPeek
+          record={selectedRecord}
+          fields={shown}
+          token={token}
+          onSaved={(updated) => {
+            saved(updated);
+            setSelectedRecord(updated);
+          }}
+          onError={setError}
+          onClose={() => setSelectedRecord(null)}
         />
       )}
     </div>

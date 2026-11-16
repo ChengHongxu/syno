@@ -66,6 +66,6 @@ button {
 /* 交互过渡基准：transform + opacity，不动 layout */
 @media (prefers-reduced-motion: no-preference) {
   .transition {
-    transition: opacity 100ms ease, transform 100ms ease;
+    transition: opacity 150ms ease, transform 150ms ease;
   }
 }

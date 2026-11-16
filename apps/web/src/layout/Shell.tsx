@@ -162,6 +162,8 @@ export default function Shell({ token, onLogout }: Props) {
   const vaultInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -369,6 +371,25 @@ export default function Shell({ token, onLogout }: Props) {
       s.el.style.transform = "";
     }, 170);
   }
+
+  // ⋯ 菜单点外面关闭 / Escape 也关
+  useEffect(() => {
+    if (!showMenu) return;
+    const handler = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setShowMenu(false);
+      }
+    };
+    const keyHandler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowMenu(false);
+    };
+    document.addEventListener("mousedown", handler);
+    document.addEventListener("keydown", keyHandler);
+    return () => {
+      document.removeEventListener("mousedown", handler);
+      document.removeEventListener("keydown", keyHandler);
+    };
+  }, [showMenu]);
 
   // ⌘\ 折叠侧栏 / ⌘K 检索 / ⌘⇧I 面板 / Esc 关闭窄屏抽屉
   useEffect(() => {
@@ -738,62 +759,82 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickVault}
               hidden
             />
-            <button
-              className={styles.actionBtn}
-              onClick={() => fileInputRef.current?.click()}
-              disabled={!defaultSpaceId || busy !== null}
-              title="导入 Markdown（新建文档）"
-            >
-              <ImportIcon />
-              <span>导入</span>
-            </button>
-            <button
-              className={styles.actionBtn}
-              onClick={() => vaultInputRef.current?.click()}
-              disabled={!defaultSpaceId || busy !== null}
-              title="导入 Obsidian vault（选择文件夹）"
-            >
-              <VaultIcon />
-              <span>Vault</span>
-            </button>
-            <div className={styles.exportWrap}>
+            <div className={styles.menuWrap} ref={menuRef}>
               <button
-                className={styles.actionBtn}
-                onClick={() => setExportMenuOpen((v) => !v)}
-                disabled={!activeNode || busy !== null}
+                className={styles.menuBtn}
+                onClick={() => setShowMenu((v) => !v)}
                 aria-haspopup="menu"
-                aria-expanded={exportMenuOpen}
+                aria-expanded={showMenu}
+                title="更多操作"
+                aria-label="更多操作"
               >
-                <ExportIcon />
-                <span>导出</span>
+                <MoreIcon />
               </button>
-              {exportMenuOpen && (
-                <div className={styles.exportMenu} role="menu">
-                  <p className={styles.exportLabel}>块 ID 注释</p>
-                  <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("none")}>
-                    <span>不导出</span>
-                    <span className={styles.exportHint}>干净的标准 Markdown</span>
+              {showMenu && (
+                <div className={styles.menu} role="menu">
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); fileInputRef.current?.click(); }}
+                    disabled={!defaultSpaceId || busy !== null}
+                    title="导入 Markdown（新建文档）"
+                  >
+                    <ImportIcon />
+                    <span>导入</span>
                   </button>
-                  <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("referenced")}>
-                    <span>仅被引用的块</span>
-                    <span className={styles.exportHint}>默认，块引用需要它</span>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); vaultInputRef.current?.click(); }}
+                    disabled={!defaultSpaceId || busy !== null}
+                    title="导入 Obsidian vault（选择文件夹）"
+                  >
+                    <VaultIcon />
+                    <span>Vault</span>
                   </button>
-                  <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("all")}>
-                    <span>全部块</span>
-                    <span className={styles.exportHint}>每块都带 ID 注释</span>
+                  <div className={styles.exportWrap}>
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onClick={() => setExportMenuOpen((v) => !v)}
+                      disabled={!activeNode || busy !== null}
+                      aria-haspopup="menu"
+                      aria-expanded={exportMenuOpen}
+                    >
+                      <ExportIcon />
+                      <span>导出</span>
+                    </button>
+                    {exportMenuOpen && (
+                      <div className={styles.exportMenu} role="menu">
+                        <p className={styles.exportLabel}>块 ID 注释</p>
+                        <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("none")}>
+                          <span>不导出</span>
+                          <span className={styles.exportHint}>干净的标准 Markdown</span>
+                        </button>
+                        <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("referenced")}>
+                          <span>仅被引用的块</span>
+                          <span className={styles.exportHint}>默认，块引用需要它</span>
+                        </button>
+                        <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("all")}>
+                          <span>全部块</span>
+                          <span className={styles.exportHint}>每块都带 ID 注释</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); togglePanel(); }}
+                    aria-pressed={panelOpen}
+                    title="审计面板 (⌘⇧I)"
+                  >
+                    <PanelIcon />
+                    <span>审计</span>
                   </button>
                 </div>
               )}
             </div>
-            <button
-              className={styles.actionBtn}
-              onClick={togglePanel}
-              aria-pressed={panelOpen}
-              title="审计面板 (⌘⇧I)"
-            >
-              <PanelIcon />
-              <span>审计</span>
-            </button>
           </header>
 
           {progress && (
@@ -1200,6 +1241,16 @@ function KanbanIcon() {
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <rect x="3" y="3" width="7" height="18" rx="1" />
       <rect x="14" y="3" width="7" height="10" rx="1" />
+    </svg>
+  );
+}
+
+function MoreIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden>
+      <circle cx="5" cy="12" r="2" />
+      <circle cx="12" cy="12" r="2" />
+      <circle cx="19" cy="12" r="2" />
     </svg>
   );
 }

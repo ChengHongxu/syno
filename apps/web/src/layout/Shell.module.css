@@ -560,8 +560,81 @@
   color: var(--ink-3);
 }
 
-/* 导出：按钮 + 块 ID 档位小菜单 */
-.exportWrap { position: relative; display: inline-flex; }
+/* ⋯ 折叠菜单 */
+.menuWrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.menuBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  flex-shrink: 0;
+  transition: background 150ms ease, color 150ms ease, transform 50ms ease;
+  cursor: pointer;
+}
+
+.menuBtn:hover {
+  background: var(--surface-sunk);
+  color: var(--agent-ink);
+}
+
+.menuBtn:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 160px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--ink-2);
+  border-radius: var(--radius-sm);
+  transition: background 150ms ease, color 150ms ease, transform 50ms ease;
+  cursor: pointer;
+}
+
+.menuItem:hover:not(:disabled) {
+  background: var(--surface-sunk);
+  color: var(--ink);
+}
+
+.menuItem:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.menuItem:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: -1px;
+}
+
+/* 导出：按钮 + 块 ID 档位小菜单。
+   独立用时 inline-flex；嵌在 .menu 里时 width: 100% 撑满 */
+.exportWrap { position: relative; display: block; width: 100%; }
 
 .exportMenu {
   position: absolute;
@@ -604,7 +677,7 @@
   position: fixed;
   inset: 0;
   z-index: 30;
-  background: rgba(25, 26, 23, 0.32);
+  background: color-mix(in srgb, var(--ink) 32%, transparent);
 }
 
 /* 窄屏：侧栏与面板不占列，改成盖在正文上的抽屉（互斥，见 Shell.tsx） */

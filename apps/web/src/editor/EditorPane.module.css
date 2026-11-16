@@ -1,6 +1,6 @@
 /* 与 mockup .editor-wrap 一致。优化最大宽度与左右留白 */
 .wrap {
-  max-width: 900px;
+  max-width: min(68ch, 720px);
   margin: 0 auto;
   /* 左侧 64px 边注区供作者痕迹落点 */
   padding-left: 64px;
@@ -110,8 +110,8 @@
 
 .wrap :global(.tiptap) {
   font-family: var(--font-prose);
-  font-size: 16px;
-  line-height: 1.65;
+  font-size: 17px;
+  line-height: 1.9;
   color: var(--ink);
   word-break: auto-phrase;
   outline: none;
@@ -119,7 +119,7 @@
 }
 
 /* 段落间距优化：增加呼吸感 */
-.wrap :global(.tiptap) p { margin-bottom: 0.85em; }
+.wrap :global(.tiptap) p { margin-bottom: 0.85em; letter-spacing: 0.01em; }
 .wrap :global(.tiptap) h1 { font-size: 2.5rem; font-weight: 700; margin: 2rem 0 1rem; line-height: 1.2; letter-spacing: -0.02em; }
 .wrap :global(.tiptap) h2 { font-size: 1.875rem; font-weight: 700; margin: 1.5rem 0 0.75rem; line-height: 1.3; letter-spacing: -0.015em; }
 .wrap :global(.tiptap) h3 { font-size: 1.5rem; font-weight: 600; margin: 1.25rem 0 0.5rem; line-height: 1.4; }

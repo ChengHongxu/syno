@@ -461,3 +461,35 @@ td[data-type="number"] .input { text-align: right; }
   font-size: 9px;
   vertical-align: super;
 }
+
+/* 行首展开按钮：hover 行时才显，不占视觉空间 */
+.firstCell {
+  position: relative;
+  padding-left: 32px !important;
+}
+
+.expandBtn {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--ink-3);
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 150ms, background 150ms;
+  padding: 0;
+  line-height: 1;
+}
+
+tr:hover .expandBtn { opacity: 1; }
+.expandBtn:hover { background: var(--surface-sunk); color: var(--ink); }
+.expandBtn:focus-visible { opacity: 1; outline: 2px solid var(--agent); outline-offset: 1px; }
