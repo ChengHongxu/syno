@@ -1,6 +1,7 @@
 /* 数值对齐 docs/ui-skeleton-mockup.html，改动前先看那里 */
 
 .shell {
+  position: relative;
   display: grid;
   grid-template-columns: var(--rail-w) 1fr;
   grid-template-rows: 100dvh;
@@ -9,6 +10,23 @@
 
 .shell[data-rail-collapsed="true"] {
   grid-template-columns: var(--rail-sm) 1fr;
+}
+
+/* S-06：侧栏宽拖拽手柄，贴在侧栏右缘 */
+.railHandle {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  z-index: 15;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.railHandle:hover,
+.railHandle[data-dragging="true"] {
+  background: var(--agent);
 }
 
 /* ── Rail ── */
@@ -21,24 +39,26 @@
   overflow: hidden;
 }
 
+/* S-09 顶栏 44 高，侧栏头部同高，底线与顶栏底对齐 */
 .railTop {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 14px 16px 10px;
+  gap: var(--space-sm);
+  height: 44px;
+  padding: 0 var(--space-md);
   border-bottom: 1px solid var(--hairline);
   flex-shrink: 0;
 }
 
 .shell[data-rail-collapsed="true"] .railTop {
   justify-content: center;
-  padding: 14px 0 10px;
+  padding: 0;
 }
 
 .wordmark {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
@@ -54,21 +74,26 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--ink-3);
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
   flex-shrink: 0;
-  transition: background 100ms ease, color 100ms ease, transform 50ms ease;
+  /* S-14：hover 底 20ms ease-in，无缩放 */
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
   cursor: pointer;
 }
 
+.iconBtn svg,
+.collapseBtn svg,
+.themeBtn svg,
+.logoutBtn svg { width: 16px; height: 16px; }
+
 .themeBtn:hover {
-  background: var(--surface);
-  color: var(--agent-ink);
-  transform: scale(1.05);
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .themeBtn:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -78,19 +103,18 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--ink-3);
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
   flex-shrink: 0;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
   cursor: pointer;
 }
 
 .iconBtn:hover,
 .collapseBtn:hover,
 .logoutBtn:hover {
-  background: var(--surface);
-  color: var(--agent-ink);
-  transform: scale(1.05);
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .iconBtn:active,
@@ -101,39 +125,43 @@
   cursor: not-allowed;
 }
 
+/* S-05：246×32、圆角 8、1px 半透明边框、无填充、14px。
+   246 是 270 宽侧栏里的实测值；侧栏可拖宽（S-06），改成左右 12 的外边距，
+   270 宽时内容宽正好 246。
+   圆角 8 没有对应 token（--radius-lg 是 10），用最近的 token，见 REQUESTS。 */
 .searchBox {
   margin: var(--space-md) var(--space-md) var(--space-xs);
+  height: 32px;
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
+  padding: 0 var(--space-sm);
+  background: transparent;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-lg);
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 14px;
   text-align: left;
   flex-shrink: 0;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
   cursor: pointer;
 }
 
 .searchBox:hover {
-  border-color: var(--agent);
-  background: var(--agent-wash);
+  background: var(--hover);
   color: var(--ink);
 }
 
 .searchBox kbd {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11px;
   font-family: var(--font-mono);
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  padding: 2px 6px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
   color: var(--ink-3);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .navTree {
@@ -141,60 +169,66 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: 4px 0;
+  /* S-01：条目左右外边距 8px，节距 31px（30 高 + 1 行距） */
+  padding: var(--space-sm) var(--space-sm) var(--space-xs);
+  gap: 1px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline) transparent;
 }
 
+/* S-04：分区底线规格未列，按 GAP 建议不画线（推断） */
 .navSection {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0;
 }
 
 .navLabel {
-  padding: 4px 16px 2px;
-  font-size: 11px;
+  height: 30px;
+  padding: 0 var(--space-sm);
+  display: flex;
+  align-items: center;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
   color: var(--ink-3);
 }
 
-.navList { list-style: none; }
+.navList { list-style: none; display: flex; flex-direction: column; gap: 1px; }
 
 .navItem {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+  height: 30px;
   width: 100%;
-  padding: var(--space-xs) var(--space-lg) var(--space-xs) 14px;
-  border-left: 2px solid transparent;
-  font-size: 13px;
+  padding: 5px var(--space-sm);
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  line-height: 21px;
   color: var(--ink-2);
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, transform 50ms ease;
+  transition: background var(--dur-hover) ease-in;
 }
 
 .navItem:hover {
-  background: var(--surface);
+  background: var(--hover);
+}
+
+/* S-02：选中态与 hover 同底，字色提到正文色，无左线、字重不变。
+   --agent 只留给 Agent 写入（拍板#2） */
+.navItem[aria-selected="true"] {
+  background: var(--hover);
   color: var(--ink);
 }
 
-.navItem:active {
-  transform: translateX(2px);
-}
-
-.navItem[aria-selected="true"] {
-  background: var(--surface);
-  color: var(--agent-ink);
-  border-left-color: var(--agent);
-  font-weight: 500;
-}
-
 .navItem:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -205,59 +239,117 @@
 
 .navIcon {
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  opacity: 0.7;
+  width: 20px;
+  height: 20px;
+  color: var(--ink-2);
 }
 
 .navText {
   min-width: 0;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* S-07：箭头与图标同槽（20×20），折叠指向右，旋转 200ms ease-out */
 .chevron {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
   color: var(--ink-3);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
 }
 
-.chevron:hover { color: var(--ink); background: var(--hairline); }
+.chevron:hover { color: var(--ink); background: var(--hover); }
 
-.chevron svg { transition: transform 100ms ease; }
+.chevron svg { transition: transform var(--dur-slow) ease-out; }
 
-/* 删除按钮只在悬停 / 键盘聚焦时出现，平时不占视觉 */
-.rowDelete {
+/* S-07：图标与箭头同槽，行 hover 时互换（无子节点的行没有箭头可换） */
+.slot {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.slot .navIcon {
+  position: absolute;
+  inset: 0;
+  transition: opacity var(--dur-fast) ease-in-out;
+}
+
+.slot .chevron {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease-in-out, background var(--dur-fast) ease-in-out;
+}
+
+.navItem:hover .slot .navIcon,
+.navItem:focus-within .slot .navIcon { opacity: 0; }
+
+.navItem:hover .slot .chevron,
+.navItem:focus-within .slot .chevron { opacity: 1; }
+
+.shell[data-rail-collapsed="true"] .slot .chevron { display: none; }
+.shell[data-rail-collapsed="true"] .navItem:hover .slot .navIcon { opacity: 1; }
+
+/* S-08：行 hover 出 + 和 ⋯ 两个 20×20 按钮，平时不占视觉 */
+.rowAction {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-left: auto;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
-  color: var(--ink-3);
-  border-radius: 3px;
+  color: var(--ink-2);
+  border-radius: var(--radius-sm);
   opacity: 0;
+  transition: background var(--dur-fast) ease-in-out;
 }
 
-.navItem:hover .rowDelete,
-.navItem:focus-within .rowDelete,
-.rowDelete:focus-visible { opacity: 1; }
+.navItem:hover .rowAction,
+.navItem:focus-within .rowAction,
+.rowAction:focus-visible { opacity: 1; }
 
-.rowDelete:hover { color: var(--ink); background: var(--hairline); }
+.rowAction:hover { color: var(--ink); background: var(--hover); }
+
+/* 行内 ⋯ 菜单，贴在按钮正下方 */
+.rowMenu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 0;
+  z-index: 30;
+  min-width: 140px;
+  padding: 6px;
+  background: var(--surface);
+  border-radius: var(--radius-lg); /* 推断 */
+  box-shadow: var(--shadow-pop);
+}
+
+.rowMenu input {
+  width: 100%;
+  padding: 6px 8px;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
 
 @media (hover: none) {
-  .rowDelete { opacity: 0.6; }
+  .rowAction { opacity: 0.6; }
 }
 
 .navEmpty {
-  padding: 6px 16px;
-  font-size: 12px;
+  height: 30px;
+  padding: 0 var(--space-sm);
+  display: flex;
+  align-items: center;
+  font-size: 14px;
   color: var(--ink-3);
 }
 
@@ -323,60 +415,99 @@
 }
 
 /* ── Topbar ── */
+/* S-09：高 44，不透明，底色同页面，无底线无阴影 */
 .topbar {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 10px 24px 10px 48px;
-  border-bottom: 1px solid var(--hairline);
-  background: color-mix(in srgb, var(--paper) 85%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  gap: 2px;
+  height: 44px;
+  padding: 0 10px 0 var(--space-md);
+  background: var(--paper);
   position: relative;
   z-index: 10;
   flex-shrink: 0;
 }
 
+/* S-10：每项 24px 高、14px/16.8px、圆角 6、hover 底；当前项不浅于祖先 */
 .breadcrumb {
   display: flex;
   align-items: center;
-  gap: 4px;
   min-width: 0;
-  font-size: 12px;
-  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 16.8px;
+  color: var(--ink);
   white-space: nowrap;
 }
 
-.breadcrumbSep { color: var(--hairline); }
+.breadcrumbItem {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  max-width: 160px;
+  padding: 2px var(--space-sm);
+  line-height: 16.8px;
+  font-size: 14px;
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out;
+}
+
+.breadcrumbItem:hover { background: var(--hover); }
+
+.breadcrumbItem:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+
+/* S-12：分隔符 13px；浅色值量不到，沿用 --hairline（T-04，暗色正好是 #383836） */
+.breadcrumbSep { font-size: 13px; color: var(--hairline); }
 
 .breadcrumbCurrent {
+  max-width: 240px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--ink-3);
+  color: var(--ink);
+  cursor: default;
+}
+
+.breadcrumbCurrent:hover { background: none; }
+
+/* 浅色 --shadow-pop 不带描边环，补 1px 边框；暗色阴影自带，去掉边框 */
+:root:not([data-theme="dark"]) .menu,
+:root:not([data-theme="dark"]) .exportMenu,
+:root:not([data-theme="dark"]) .rowMenu {
+  border: 1px solid var(--hairline);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .menu,
+  :root:not([data-theme="light"]) .exportMenu,
+  :root:not([data-theme="light"]) .rowMenu { border: none; }
 }
 
 .spacer { flex: 1; }
 
+/* S-13：28 高，图标按钮 28×28，间距 2px（顶栏 gap），圆角 6。
+   带文字的按钮保持文字，padding 0 8px。 */
 .actionBtn {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-xs);
-  padding: var(--space-xs) var(--space-md);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 500;
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 400;
   color: var(--ink-2);
   white-space: nowrap;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  transition: background var(--dur-fast) ease-in-out, color var(--dur-fast) ease-in-out;
   cursor: pointer;
 }
 
 .actionBtn:hover:not(:disabled),
 .actionBtn[aria-pressed="true"],
 .actionBtn[aria-expanded="true"] {
-  background: var(--surface-sunk);
-  color: var(--agent-ink);
+  background: var(--hover);
+  color: var(--ink);
 }
 
 
@@ -444,10 +575,11 @@
   padding: 36px 8px 0;
 }
 
+/* S-15：整页库标题 700（拍板#8：文档标题、库标题、peek 标题 = 700） */
 .collectionTitle {
   font-family: var(--font-prose);
   font-size: 32px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1.25;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -570,25 +702,27 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-sm);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
   color: var(--ink-2);
   flex-shrink: 0;
-  transition: background 150ms ease, color 150ms ease, transform 50ms ease;
+  /* S-14：⋯ 按钮 hover 底 20ms ease-in */
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
   cursor: pointer;
 }
 
 .menuBtn:hover {
-  background: var(--surface-sunk);
-  color: var(--agent-ink);
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .menuBtn:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
+/* S-16：暗色浮层阴影自带 1px 描边环，不另加边框；圆角 10 为推断 */
 .menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -597,8 +731,7 @@
   min-width: 160px;
   padding: 6px;
   background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg); /* 推断 */
   box-shadow: var(--shadow-pop);
 }
 
@@ -608,17 +741,17 @@
   gap: var(--space-sm);
   width: 100%;
   padding: 7px 10px;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 400;
   text-align: left;
-  color: var(--ink-2);
-  border-radius: var(--radius-sm);
-  transition: background 150ms ease, color 150ms ease, transform 50ms ease;
+  color: var(--ink);
+  border-radius: var(--radius-md);
+  transition: background var(--dur-hover) ease-in;
   cursor: pointer;
 }
 
 .menuItem:hover:not(:disabled) {
-  background: var(--surface-sunk);
+  background: var(--hover);
   color: var(--ink);
 }
 
@@ -644,8 +777,7 @@
   min-width: 214px;
   padding: 6px;
   background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg); /* 推断 */
   box-shadow: var(--shadow-pop);
 }
 
@@ -661,10 +793,10 @@
   gap: 1px;
   width: 100%;
   padding: 6px 8px;
-  font-size: 12.5px;
+  font-size: 14px;
   text-align: left;
   color: var(--ink);
-  border-radius: var(--radius);
+  border-radius: var(--radius-md);
 }
 
 .exportItem:hover { background: var(--surface-sunk); }
@@ -686,6 +818,8 @@
   .shell[data-rail-collapsed="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
+  .railHandle { display: none; }
+
   .rail {
     position: fixed;
     inset: 0 auto 0 0;
@@ -773,8 +907,8 @@
   /* 窄屏遮罩一开就是抽屉，空状态在正文里，上面那段 120px 会把入口挤出首屏 */
   .emptyState { margin-top: 56px; padding: 0 4px; }
   .emptyAction { flex: 1 1 140px; justify-content: center; }
-  .topbar { padding: 8px 12px; }
-  .actionBtn { padding: 5px 7px; }
+  .topbar { padding: 0 var(--space-md); }
+  .actionBtn { padding: 0 var(--space-sm); }
   .actionBtn > span { display: none; }
   .canvasScroll { padding: 0 16px 64px; }
 }
@@ -783,19 +917,20 @@
    手指点不到。粗指针下扩到 44px 的可点区域，图标本身不变。
    只在 (pointer: coarse) 生效，鼠标端布局保持原样。 */
 @media (pointer: coarse) {
-  .chevron, .rowDelete {
+  /* 行高 30px，44px 的可点区会溢出；负外边距把溢出收回行内 */
+  .slot { width: 44px; height: 44px; margin-block: -7px; }
+  .chevron, .rowAction {
     width: 44px;
     height: 44px;
-    margin-block: -8px; /* 行高同步放大后，保持行内不再被撑开 */
+    margin-block: -7px;
   }
-  .chevron { margin-left: -20px; } /* 抵消多出来的宽度，行首对齐不变 */
-  .rowDelete { opacity: 1; } /* 没有 hover，常显 */
+  .chevron { margin-left: 0; }
+  .rowAction { opacity: 1; } /* 没有 hover，常显 */
   .actionBtn {
     min-height: 44px;
     padding: 0 var(--space-md);
   }
   .navItem {
     min-height: 44px;
-    padding-block: 6px;
   }
 }

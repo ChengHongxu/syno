@@ -143,6 +143,11 @@ export default function Shell({ token, onLogout }: Props) {
   useIdleEditorPrefetch();
   const EditorPaneComponent = useEditorPaneComponent();
   const [railCollapsed, setRailCollapsed] = useState(false);
+  // S-06：侧栏宽可拖 270–600，键盘步进 10px，记在 localStorage
+  const [railWidth, setRailWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(RAIL_WIDTH_KEY));
+    return clampRailWidth(saved);
+  });
   // 主题偏好。初值从 localStorage 读；首帧的 data-theme 已由 index.html
   // 的内联脚本设过，这里只负责按钮状态与后续切换
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
@@ -165,9 +170,11 @@ export default function Shell({ token, onLogout }: Props) {
   const [showMenu, setShowMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [progress, setProgress] = useState<string | null>(null);
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
-  const [inboxOpen, setInboxOpen] = useState(false);
   const [collectionView, setCollectionView] = useState<"table" | "kanban" | "list">("table");
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
+  const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
+  const [inboxOpen, setInboxOpen] = useState(false);
   // 窄屏抽屉侧滑：只认手指；记录起点与目标元素，横向为主才接管
   const swipeRef = useRef<{ kind: "rail" | "panel"; el: HTMLElement; x: number; y: number; claimed: boolean; axis: "x" | "y" } | null>(null);
   // 收尾动画的定时器：手势中途再次按下要先取消，否则上一段会把这一段的样式清掉
@@ -548,6 +555,41 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
+  async function createChild(parent: NavNode) {
+    if (creating) return;
+    setCreating(true);
+    try {
+      const data = await callOp<{ node: NavNode }>("node.create", {
+        parentId: parent.id,
+        type: "doc",
+        title: "",
+      }, token);
+      refreshNodes();
+      setCollapsedFolders((prev) => {
+        if (!prev.has(parent.id)) return prev;
+        const next = new Set(prev);
+        next.delete(parent.id);
+        return next;
+      });
+      setActiveNode(data.node);
+      setDrawerOpen(false);
+    } catch (e) {
+      setNotice({ title: `新建子页面失败：${errText(e)}` });
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function renameNode(node: NavNode, title: string) {
+    try {
+      await callOp("node.updateTitle", { nodeId: node.id, title }, token);
+      setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, title } : n)));
+      setActiveNode((cur) => (cur?.id === node.id ? { ...cur, title } : cur));
+    } catch (e) {
+      setNotice({ title: `重命名失败：${errText(e)}` });
+    }
+  }
+
   async function deleteNode(node: NavNode) {
     const descendants = countDescendants(nodes, node.id);
     const label = node.title || "无标题";
@@ -568,9 +610,25 @@ export default function Shell({ token, onLogout }: Props) {
 
   const docTitle = liveTitle ?? activeNode?.title ?? "";
 
+  // S-11：面包屑走完整祖先链。3 层以上的折叠规格量不到（REQUESTS），先全展开
+  const ancestors = useMemo(() => {
+    if (!activeNode) return [];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const chain: NavNode[] = [];
+    let parentId = activeNode.parentId ?? null;
+    while (parentId) {
+      const parent = byId.get(parentId);
+      if (!parent || chain.some((n) => n.id === parent.id)) break;
+      chain.unshift(parent);
+      parentId = parent.parentId ?? null;
+    }
+    return chain;
+  }, [activeNode, nodes]);
+
   return (
     <div
       className={styles.shell}
+      style={collapsed ? undefined : { ["--rail-w" as string]: `${railWidth}px` }}
       data-rail-collapsed={String(collapsed)}
       data-drawer-open={String(narrow && drawerOpen)}
       onPointerDown={onSwipeStart}
@@ -588,6 +646,43 @@ export default function Shell({ token, onLogout }: Props) {
     >
       {/* ── Rail ── */}
       <nav className={styles.rail} aria-label="工作区导航">
+        {!collapsed && !narrow && (
+          <div
+            className={styles.railHandle}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧栏宽度"
+            aria-valuemin={RAIL_WIDTH_MIN}
+            aria-valuemax={RAIL_WIDTH_MAX}
+            aria-valuenow={railWidth}
+            tabIndex={0}
+            onPointerDown={(e) => {
+              const startX = e.clientX;
+              const startW = railWidth;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              e.currentTarget.dataset.dragging = "true";
+              const move = (ev: PointerEvent) => setRailWidth(clampRailWidth(startW + ev.clientX - startX));
+              const up = (ev: PointerEvent) => {
+                e.currentTarget.dataset.dragging = "false";
+                e.currentTarget.removeEventListener("pointermove", move);
+                e.currentTarget.removeEventListener("pointerup", up);
+                localStorage.setItem(RAIL_WIDTH_KEY, String(clampRailWidth(startW + ev.clientX - startX)));
+              };
+              e.currentTarget.addEventListener("pointermove", move);
+              e.currentTarget.addEventListener("pointerup", up);
+            }}
+            onKeyDown={(e) => {
+              const step = e.key === "ArrowRight" ? 10 : e.key === "ArrowLeft" ? -10 : 0;
+              if (!step) return;
+              e.preventDefault();
+              setRailWidth((w) => {
+                const next = clampRailWidth(w + step);
+                localStorage.setItem(RAIL_WIDTH_KEY, String(next));
+                return next;
+              });
+            }}
+          />
+        )}
         <div className={styles.railTop}>
           {!collapsed && <span className={styles.wordmark}>{spaceName}</span>}
           {!collapsed && (
@@ -634,7 +729,7 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
-          <div className={styles.navSection} style={{ borderBottom: "none", flex: 1 }}>
+          <div className={styles.navSection} style={{ flex: 1 }}>
             {!collapsed && <p className={styles.navLabel}>空间</p>}
             <ul className={styles.navList} role="listbox" aria-label="文档列表">
               {nodes.length === 0 ? (
@@ -657,7 +752,11 @@ export default function Shell({ token, onLogout }: Props) {
                       })
                     }
                     onSelect={(n) => openById(n.id)}
+                    onCreateChild={(n) => void createChild(n)}
                     onDelete={(n) => void deleteNode(n)}
+                    onRename={(n, title) => void renameNode(n, title)}
+                    rowMenu={rowMenu}
+                    onRowMenu={setRowMenu}
                   />
                 ))
               )}
@@ -708,11 +807,23 @@ export default function Shell({ token, onLogout }: Props) {
               </button>
             )}
             <nav className={styles.breadcrumb} aria-label="当前位置">
-              <span>{spaceName}</span>
+              <button className={styles.breadcrumbItem} onClick={() => setActiveNode(null)}>
+                {spaceName}
+              </button>
+              {ancestors.map((a) => (
+                <span key={a.id} style={{ display: "contents" }}>
+                  <span className={styles.breadcrumbSep} aria-hidden>/</span>
+                  <button className={styles.breadcrumbItem} onClick={() => openById(a.id)}>
+                    {a.title || "无标题"}
+                  </button>
+                </span>
+              ))}
               {activeNode && (
                 <>
                   <span className={styles.breadcrumbSep} aria-hidden>/</span>
-                  <span className={styles.breadcrumbCurrent}>{docTitle || "无标题"}</span>
+                  <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`}>
+                    {docTitle || "无标题"}
+                  </span>
                 </>
               )}
             </nav>
@@ -1005,7 +1116,11 @@ function TreeRow({
   activeId,
   onToggle,
   onSelect,
+  onCreateChild,
   onDelete,
+  onRename,
+  rowMenu,
+  onRowMenu,
 }: {
   entry: TreeEntry;
   depth: number;
@@ -1014,19 +1129,41 @@ function TreeRow({
   activeId: string | null;
   onToggle: (id: string) => void;
   onSelect: (node: NavNode) => void;
+  onCreateChild: (node: NavNode) => void;
   onDelete: (node: NavNode) => void;
+  onRename: (node: NavNode, title: string) => void;
+  rowMenu: { nodeId: string; renaming: boolean } | null;
+  onRowMenu: (menu: { nodeId: string; renaming: boolean } | null) => void;
 }) {
   const { node, children } = entry;
   const hasChildren = children.length > 0;
   const folded = collapsedFolders.has(node.id);
+  const menuOpen = rowMenu?.nodeId === node.id;
+  const rowRef = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (e: MouseEvent) => {
+      if (rowRef.current && !rowRef.current.contains(e.target as Node)) onRowMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onRowMenu(null); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen, onRowMenu]);
 
   return (
     <>
       <li
+        ref={rowRef}
         role="option"
         aria-selected={activeId === node.id}
         className={styles.navItem}
-        style={{ paddingLeft: collapsed ? undefined : 14 + depth * 14 }}
+        // S-01：每深一层缩进 8px（推断，02 给的是「每层 +8px」）
+        style={{ paddingLeft: collapsed ? undefined : 8 + depth * 8, position: "relative" }}
         onClick={() => onSelect(node)}
         tabIndex={0}
         onKeyDown={(e) => e.key === "Enter" && onSelect(node)}
@@ -1036,16 +1173,24 @@ function TreeRow({
         data-node-id={node.id}
       >
         {hasChildren && !collapsed ? (
-          <button
-            className={styles.chevron}
-            aria-label={folded ? "展开" : "折叠"}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle(node.id);
-            }}
-          >
-            <ChevronIcon open={!folded} />
-          </button>
+          /* S-07：图标与箭头同槽，hover 时互换 */
+          <span className={styles.slot}>
+            {node.type === "collection" ? (
+              <CollectionIcon className={styles.navIcon} />
+            ) : (
+              <DocIcon className={styles.navIcon} />
+            )}
+            <button
+              className={styles.chevron}
+              aria-label={folded ? "展开" : "折叠"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle(node.id);
+              }}
+            >
+              <ChevronIcon open={!folded} />
+            </button>
+          </span>
         ) : node.type === "collection" ? (
           <CollectionIcon className={styles.navIcon} />
         ) : (
@@ -1053,18 +1198,69 @@ function TreeRow({
         )}
         {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
         {!collapsed && (
-          <button
-            className={styles.rowDelete}
-            aria-label={`删除「${node.title || "无标题"}」`}
-            title="删除"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(node);
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <TrashIcon />
-          </button>
+          <>
+            <button
+              className={styles.rowAction}
+              aria-label={`在「${node.title || "无标题"}」下新建子页面`}
+              title="新建子页面"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCreateChild(node);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <PlusIcon />
+            </button>
+            <button
+              className={styles.rowAction}
+              aria-label={`「${node.title || "无标题"}」的更多操作`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="更多操作"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <MoreIcon />
+            </button>
+            {menuOpen && (
+              <div className={styles.rowMenu} role="menu" onClick={(e) => e.stopPropagation()}>
+                {rowMenu.renaming ? (
+                  <input
+                    autoFocus
+                    defaultValue={node.title}
+                    aria-label="新标题"
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        onRename(node, e.currentTarget.value);
+                        onRowMenu(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <>
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onClick={() => onRowMenu({ nodeId: node.id, renaming: true })}
+                    >
+                      重命名
+                    </button>
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onClick={() => { onRowMenu(null); onDelete(node); }}
+                    >
+                      删除
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </>
         )}
       </li>
       {hasChildren && !folded &&
@@ -1078,11 +1274,23 @@ function TreeRow({
             activeId={activeId}
             onToggle={onToggle}
             onSelect={onSelect}
+            onCreateChild={onCreateChild}
             onDelete={onDelete}
+            onRename={onRename}
+            rowMenu={rowMenu}
+            onRowMenu={onRowMenu}
           />
         ))}
     </>
   );
+}
+
+const RAIL_WIDTH_KEY = "syno.railWidth";
+const RAIL_WIDTH_MIN = 270;
+const RAIL_WIDTH_MAX = 600;
+function clampRailWidth(n: number): number {
+  if (!Number.isFinite(n)) return RAIL_WIDTH_MIN;
+  return Math.min(RAIL_WIDTH_MAX, Math.max(RAIL_WIDTH_MIN, Math.round(n)));
 }
 
 /* ── 内联 SVG 图标（Lucide 风格） ── */
@@ -1205,14 +1413,6 @@ function TrashIcon() {
   );
 }
 
-function ChevronIcon({ open }: { open: boolean }) {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={{ transform: open ? "rotate(90deg)" : "none" }}>
-      <polyline points="9 6 15 12 9 18" />
-    </svg>
-  );
-}
-
 function TableIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -1241,6 +1441,15 @@ function KanbanIcon() {
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <rect x="3" y="3" width="7" height="18" rx="1" />
       <rect x="14" y="3" width="7" height="10" rx="1" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  // S-07：基准朝下，折叠时旋转 -90° 指向右
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={{ transform: open ? "none" : "rotate(-90deg)" }}>
+      <polyline points="6 9 12 15 18 9" />
     </svg>
   );
 }
