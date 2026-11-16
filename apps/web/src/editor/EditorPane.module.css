@@ -1,17 +1,29 @@
-/* 与 mockup .editor-wrap 一致。优化最大宽度与左右留白 */
+/* 正文栏宽（E-01，拍板#1）：固定 720px 居中（04）。
+   边注区处理：旧写法把 64px 边注 padding 算进 max-width，68ch 又在 17px 衬线下
+   先卡住，文字区实测只有 440px。现在 max-width 只约束文字栏本身（720px），
+   64px 边注不再占栏内 padding，改成栏外的左 margin（至少 64px，宽画布上
+   居中后远大于 64px）。AuthorGutter 的落点（.mark left:-52px）和 BlockHandle
+   的落点（textLeft - HANDLE_W - 6）都相对 .body 左缘向外偏移，不依赖 padding，
+   所以落点坐标不变，边注区仍在栏左侧 64px 内可用。窄画布由下面的 @container 收边。 */
 .wrap {
-  max-width: min(68ch, 720px);
+  max-width: 720px;
   margin: 0 auto;
-  /* 左侧 64px 边注区供作者痕迹落点 */
-  padding-left: 64px;
-  padding-right: 40px;
+  margin-left: max(64px, calc(50% - 360px));
   position: relative;
 }
 
-/* 画布窄于 600px（手机，或 1024 宽开着面板）时边注区收到把手刚好放得下：
-   把手 22px + 间距 6px。作者痕迹竖线向左借 12px，也在这个范围内 */
+/* 画布放不下「64px 边注 + 720 栏」时（< 64 + 720 + 16 = 800 左右），左侧仍保留
+   64px 边注（上面的 max() 自动落到 64），栏宽随画布收窄，右侧留 16px 不贴边。
+   门槛仍是 600：AuthorGutter 在 600 以下才整层撤掉（AuthorGutter.module.css），
+   边注收早了 .mark 的 -52px 会伸出画布 */
+@container canvas (max-width: 850px) {
+  .wrap { margin-right: 16px; }
+}
+
+/* 手机或开着审计面板时，边注收到把手刚好放得下：把手 22px + 间距 6px。
+   作者痕迹改由下面的块内边线兜底 */
 @container canvas (max-width: 600px) {
-  .wrap { padding-left: 30px; }
+  .wrap { margin-left: 30px; }
 }
 
 /* 编辑器正文排版 */
@@ -96,153 +108,290 @@
 }
 
 
-/* 块元素统一间距 */
-.wrap :global(.tiptap) > * + * {
-  margin-top: 0.75em;
+/* 块排版（Phase C2，按 .tmp/notion-specs/04、05 实测值；
+   04 的间距是在 16px 无衬线下量的，用到 17px 衬线上属推断，见各处标注） */
+
+/* 块间距单一来源：去掉 > * + * 的 margin-top 和 p 的 margin-bottom，
+   间距全部来自块内 padding（04）。Notion 是「6px 块包裹 + 2px 编辑区」两层，
+   Syno 的段落只有一层，所以合并成 8px：段→段视觉间距 16px = 8 + 8 */ /* 推断 */
+.wrap :global(.tiptap) > * {
+  margin: 0;
+  padding-top: 8px;     /* 推断：6 块包裹 + 2 编辑区 */
+  padding-bottom: 8px;  /* 推断：6 块包裹 + 2 编辑区 */
 }
 
-/* 块级 hover 效果 */
-.wrap :global(.tiptap) > *:hover {
-  background: var(--surface-sunk);
-  transition: background 100ms ease, transform 50ms ease;
-  border-radius: var(--radius-sm);
+.wrap :global(.tiptap) p {
+  margin: 0;
+  letter-spacing: normal;
 }
 
+/* 文档标题（E-05，拍板#8）：字重 700，40 / 48（04）。TitleEditor.module.css
+   不在 C2 的可改范围内，从这里覆盖（.wrap textarea 的优先级高于 .titleInput）。
+   Source Serif 4 只导入了 400/600，700 会落到 600 字面，见 REQUESTS.md */
+.wrap > :first-child textarea {
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 48px;
+  letter-spacing: normal;
+}
+
+/* 正文：保留衬线 17px（拍板#1），行高 1.9 → 约 1.6（E-02） */
 .wrap :global(.tiptap) {
   font-family: var(--font-prose);
   font-size: 17px;
-  line-height: 1.9;
+  line-height: 1.6;
   color: var(--ink);
   word-break: auto-phrase;
   outline: none;
   min-height: 60vh;
 }
 
-/* 段落间距优化：增加呼吸感 */
-.wrap :global(.tiptap) p { margin-bottom: 0.85em; letter-spacing: 0.01em; }
-.wrap :global(.tiptap) h1 { font-size: 2.5rem; font-weight: 700; margin: 2rem 0 1rem; line-height: 1.2; letter-spacing: -0.02em; }
-.wrap :global(.tiptap) h2 { font-size: 1.875rem; font-weight: 700; margin: 1.5rem 0 0.75rem; line-height: 1.3; letter-spacing: -0.015em; }
-.wrap :global(.tiptap) h3 { font-size: 1.5rem; font-weight: 600; margin: 1.25rem 0 0.5rem; line-height: 1.4; }
+/* 标题层级（E-04）：30/24/20、字重 600、行高 1.3（04），letter-spacing normal。
+   上间距 30/26/22、下 6（04）。04 的 px 是基于 16px 正文量的，17px 衬线下
+   是否等比放大属推断，按 GAP 建议先用原值 */ /* 推断 */
+.wrap :global(.tiptap) h1 {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: normal;
+  margin: 0;
+  padding-top: 32px;   /* 推断：30 块包裹 + 2 编辑区 */
+  padding-bottom: 8px; /* 推断：6 块包裹 + 2 编辑区 */
+}
+.wrap :global(.tiptap) h2 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: normal;
+  margin: 0;
+  padding-top: 28px;   /* 推断：26 块包裹 + 2 编辑区 */
+  padding-bottom: 8px; /* 推断：6 块包裹 + 2 编辑区 */
+}
+.wrap :global(.tiptap) h3 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: normal;
+  margin: 0;
+  padding-top: 24px;   /* 推断：22 块包裹 + 2 编辑区 */
+  padding-bottom: 8px; /* 推断：6 块包裹 + 2 编辑区 */
+}
 
+/* 引用（E-08，拍板#2）：--ink 色左竖条、无背景。
+   05 实测 computed 2.857px（DPR 1.75）对应 CSS 约 3px，属推断 */ /* 推断 */
 .wrap :global(.tiptap) blockquote {
-  border-left: 3px solid var(--agent);
-  background: var(--agent-wash);
-  margin: 0.85em 0;
-  padding: var(--space-md) var(--space-lg);
+  border-left: 3px solid var(--ink); /* 推断 */
+  background: none;
+  margin: 0;
+  padding: var(--space-sm) 14px;
   color: var(--ink);
   font-style: normal;
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  transition: background 100ms ease, transform 50ms ease;
+  border-radius: 0;
 }
 
-/* 行内代码 */
+/* 行内代码（E-10）。根因：这条规则一直能命中 p > code（Playwright 实测确认）。
+   GAP 里「回落默认 monospace、无底色」的读数来自度量脚本的 querySelector('code')，
+   它先命中了代码块里的 pre > code（代码块排在行内样式段落前面）；而 pre code
+   只清了底色和 padding，没设 font-family，于是吃到 UA 样式 code { font-family:
+   monospace }。修法：行内代码按 05 改值；pre code 显式 inherit 字体（见下）。
+   目标值来自 05：0.85em、padding 0.2em 0.4em、圆角 4、字色 --code-ink、底 --hover */
 .wrap :global(.tiptap) :not(pre) > code {
   font-family: var(--font-mono);
-  font-size: 0.9em;
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline);
+  font-size: 0.85em;
+  background: var(--hover);
+  border: none;
   border-radius: var(--radius-sm);
-  padding: 0.15em 0.4em;
-  color: var(--agent-ink);
-  font-weight: 500;
+  padding: 0.2em 0.4em;
+  color: var(--code-ink);
+  font-weight: 400;
 }
 
+/* 代码块（E-11）：圆角 10、无边框、3% 底 --code-bg，padding 24px 22px（+12），
+   13.6/20.4（05）。「+12」按 05 原样传递：外层 24/22 再加内层 12px 0 */ /* 推断 */
 .wrap :global(.tiptap) pre {
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  padding: var(--space-lg);
+  background: var(--code-bg);
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: 24px 22px 12px; /* 推断 */
   overflow-x: auto;
-  margin: 1em 0;
+  margin: 0;
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.6;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  transition: box-shadow 100ms ease, transform 50ms ease;
+  font-size: 13.6px;
+  line-height: 20.4px;
+  box-shadow: none;
 }
 
-.wrap :global(.tiptap) pre:hover {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+.wrap :global(.tiptap) pre code {
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
 }
 
-.wrap :global(.tiptap) pre code { background: none; padding: 0; }
-
+/* 链接（E-13）：字色同正文，1px 下划线（05 的 0.8px 是 DPR 1.75 下的 computed，
+   CSS 源值推断为 1px），offset 10%，opacity 0.7，hover 不变 */ /* 推断 */
 .wrap :global(.tiptap) a {
   color: inherit;
   text-decoration: underline;
-  text-underline-offset: 3px;
+  text-decoration-thickness: 1px; /* 推断 */
+  text-underline-offset: 10%;
+  opacity: 0.7;
 }
 
-.wrap :global(.tiptap) ul, .wrap :global(.tiptap) ol {
-  padding-left: 1.75rem;
-  margin: 0.5em 0;
+.wrap :global(.tiptap) a:hover { opacity: 0.7; }
+
+/* 加粗（E-14）：600（05）。Source Serif 4 的 600 子集已在 main.tsx 导入 */
+.wrap :global(.tiptap) strong { font-weight: 600; }
+
+/* 列表（E-15）：标记槽 24px + 文字左 padding 6px；每层嵌套 +32px（05）。
+   列表项上下 1px + 编辑区 2px，项→项视觉间距 6px；组首/组尾 6px（04）。
+   组首/组尾用列表容器补 5px（5 + 项 1 = 6），再加编辑区 2px */ /* 推断 */
+.wrap :global(.tiptap) ul,
+.wrap :global(.tiptap) ol {
+  padding-left: 0;
+  margin: 0;
+}
+
+.wrap :global(.tiptap) > ul,
+.wrap :global(.tiptap) > ol {
+  padding-top: 5px;    /* 推断 */
+  padding-bottom: 5px; /* 推断 */
 }
 
 .wrap :global(.tiptap) li {
-  margin: 0.25em 0;
+  margin: 0;
+  padding-top: 1px;    /* 推断 */
+  padding-bottom: 1px; /* 推断 */
   line-height: 1.6;
+  padding-left: 30px;
 }
 
-/* 待办事项样式优化 */
+/* 列表项与待办的文字层 = Notion 的编辑区，上下各 2px（04） */
+.wrap :global(.tiptap) li :global(p) { padding-top: 2px; padding-bottom: 2px; }
+
+.wrap :global(.tiptap) ul > li { list-style: none; }
+.wrap :global(.tiptap) ol > li { list-style: none; }
+
+.wrap :global(.tiptap) ul > li::before {
+  content: "•";
+  /* 05 写的是 24px Arial；没有对应字体 token，用 --font-ui，已记入 REQUESTS.md */
+  font-family: var(--font-ui);
+  font-size: 24px;
+  line-height: calc(17px * 1.6);
+  padding-top: 2px; /* 与文字层的编辑区 2px 对齐 */
+  color: var(--ink);
+  position: absolute;
+  width: 24px;
+  text-align: center;
+  margin-left: -30px;
+}
+
+.wrap :global(.tiptap) li li::before { content: "◦"; }
+.wrap :global(.tiptap) li li li::before { content: "▪"; }
+.wrap :global(.tiptap) li li li li::before { content: "•"; }
+
+.wrap :global(.tiptap) ol { counter-reset: syno-ol; }
+.wrap :global(.tiptap) ol > li { counter-increment: syno-ol; }
+.wrap :global(.tiptap) ol > li::before {
+  content: counter(syno-ol) ".";
+  font-family: var(--font-prose);
+  font-size: 17px;
+  line-height: 1.6;
+  padding-top: 2px; /* 与文字层的编辑区 2px 对齐 */
+  color: var(--ink);
+  position: absolute;
+  width: 24px;
+  text-align: center;
+  margin-left: -30px;
+}
+
+.wrap :global(.tiptap) ul ul,
+.wrap :global(.tiptap) ol ol,
+.wrap :global(.tiptap) ul ol,
+.wrap :global(.tiptap) ol ul { padding-left: 32px; }
+
+/* 待办（E-07）。根因：Tiptap 3 的 TaskItem 走 node view，只写 data-checked，
+   不写 data-type，所以旧选择器 li[data-type="taskItem"] 一条都匹配不到，
+   勾选框和文字按块级元素各占一行。实测 DOM：
+   ul[data-type=taskList] > li[data-checked] > label > input[type=checkbox] + div > p */
 .wrap :global(.tiptap) ul[data-type="taskList"] {
   list-style: none;
   padding-left: 0;
 }
 
-.wrap :global(.tiptap) li[data-type="taskItem"] {
+.wrap :global(.tiptap) ul[data-type="taskList"] > li {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 6px;
+  padding-left: 0;
 }
 
-.wrap :global(.tiptap) li[data-type="taskItem"] > label {
+.wrap :global(.tiptap) ul[data-type="taskList"] > li::before { content: none; }
+
+.wrap :global(.tiptap) ul[data-type="taskList"] > li > label {
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: calc(17px * 1.6);
+  margin-top: 2px; /* 与文字层的编辑区 2px 对齐 */
   cursor: pointer;
   user-select: none;
 }
 
-.wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  min-width: 18px;
-  border: 2px solid var(--hairline);
-  border-radius: var(--radius-sm);
+.wrap :global(.tiptap) ul[data-type="taskList"] input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  border: 1px solid var(--ink-2);
+  border-radius: 1.5px;
   cursor: pointer;
   appearance: none;
-  background: var(--surface);
+  background: transparent;
   position: relative;
   margin: 0;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
+  transition: background var(--dur-slow) ease-out, border-color var(--dur-slow) ease-out;
 }
 
-.wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:hover {
-  border-color: var(--agent);
-  background: var(--agent-wash);
+.wrap :global(.tiptap) ul[data-type="taskList"] input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: transparent;
 }
 
-.wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked {
-  background: var(--agent);
-  border-color: var(--agent);
-  transform: scale(1.05);
-}
-
-.wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked::after {
+.wrap :global(.tiptap) ul[data-type="taskList"] input[type="checkbox"]:checked::after {
   content: "";
   position: absolute;
-  left: 5px;
+  left: 4.5px;
   top: 1px;
   width: 4px;
-  height: 9px;
+  height: 8px;
+  /* 白勾：tokens.css 没有「强调色上的前景色」token（--paper 在暗色下是深色，
+     不能顶替），按规则不新增硬编码，沿用 HEAD 原有的 white，已记入 REQUESTS.md */
   border: solid white;
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
 
-.wrap :global(.tiptap) li[data-type="taskItem"] input[type="checkbox"]:checked ~ div {
-  color: var(--ink-3);
+/* 完成项：删除线 + 0.7 透明度（05） */
+.wrap :global(.tiptap) ul[data-type="taskList"] > li[data-checked="true"] > div {
   text-decoration: line-through;
+  opacity: 0.7;
 }
+
+/* 分割线（E-12）：1px 半透明条，上下各 6px（05），色值用 T-10 --hairline-soft */
+.wrap :global(.tiptap) hr {
+  border: none;
+  height: 1px;
+  background: var(--hairline-soft);
+  margin: 6px 0;
+  padding: 0;
+}
+
+/* 文本选区（E-18）：rgba(35,131,226,0.2)（01），值见 T-14 */
+.wrap :global(.tiptap) ::selection { background: var(--selection); }
 
 /* 作者痕迹：class 由 AuthorTrace 插件按主体类型打上，author 本身是 ULID 前缀判断无效。
    宽画布上由 AuthorGutter 画在左侧边注，块内不再叠一条边线；
@@ -275,40 +424,67 @@
 
 /* ── 新增块类型：callout / toggle / table / image ── */
 
+/* Callout（E-09，拍板#2）：灰底块、圆角 10、无左竖条，padding 12，hover 不变底。
+   浅底 #f9f8f7 即 --surface-sunk；暗底 rgb(56,56,54) 无对应 token（05 标推断），
+   记入 REQUESTS.md，暗色暂用 --surface-sunk */ /* 推断 */
 .wrap :global(.tiptap) [data-type="callout"] {
-  margin: 1em 0;
-  padding: var(--space-md) var(--space-lg);
-  border-radius: var(--radius-md);
-  border-left: 3px solid var(--hairline);
+  margin: 0;
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  border-left: none;
   background: var(--surface-sunk);
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
 }
 
-.wrap :global(.tiptap) [data-type="callout"]:hover {
-  background: var(--surface);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-}
+.wrap :global(.tiptap) [data-type="callout"] > *:first-child { margin-top: 0; padding-top: 0; }
+.wrap :global(.tiptap) [data-type="callout"] > *:last-child { margin-bottom: 0; padding-bottom: 0; }
 
-.wrap :global(.tiptap) [data-type="callout"][data-tone="info"]    { border-left-color: var(--agent); }
-.wrap :global(.tiptap) [data-type="callout"][data-tone="warn"]    { border-left-color: var(--warn); }
-.wrap :global(.tiptap) [data-type="callout"][data-tone="danger"]  { border-left-color: var(--danger); }
-.wrap :global(.tiptap) [data-type="callout"][data-tone="success"] { border-left-color: var(--ok); }
-
-.wrap :global(.tiptap) [data-type="callout"] > *:first-child { margin-top: 0; }
-.wrap :global(.tiptap) [data-type="callout"] > *:last-child { margin-bottom: 0; }
-
+/* Toggle（E-16）：24px 三角按钮，展开旋转 -90°（200ms），子块缩进 38px，无边框（05）。
+   三角用 CSS 画在 summary 的 ::before 上，不改 node view：summary 文字存在节点属性里，
+   由 renderHTML 输出，CSS 伪元素够用，不必为排版动 packages/editor 的 schema */
 .wrap :global(.tiptap) :global(.toggle-block) {
-  margin: 0.6em 0;
-  border-left: 1px dashed var(--hairline);
-  padding-left: 12px;
+  margin: 0;
+  border-left: none;
+  padding-left: 0;
 }
 
 .wrap :global(.tiptap) :global(.toggle-summary) {
-  font-weight: 500;
-  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  font-weight: 400;
+  color: var(--ink);
   padding: 2px 0;
   user-select: none;
+  cursor: pointer;
 }
+
+/* 24×24 三角按钮（05）：圆角 4，hover 底 --hover（20ms ease-in） */
+.wrap :global(.tiptap) :global(.toggle-caret) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-right: 6px;
+  border-radius: var(--radius-sm);
+  transition: background var(--dur-hover) ease-in;
+}
+
+.wrap :global(.tiptap) :global(.toggle-caret) svg {
+  display: block;
+  fill: var(--ink);
+  /* 收起时旋转 -90°（向右），200ms ease-out（05） */
+  transition: transform var(--dur-slow) ease-out;
+}
+
+.wrap :global(.tiptap) :global(.toggle-summary):hover :global(.toggle-caret) { background: var(--hover); }
+
+.wrap :global(.tiptap) :global(.toggle-block):not([open]) :global(.toggle-caret) svg {
+  transform: rotate(-90deg);
+}
+
+/* 子块缩进 38px（05） */
+.wrap :global(.tiptap) :global(.toggle-body) { padding-left: 38px; }
 
 .wrap :global(.tiptap) :global(.toggle-block):not([open]) :global(.toggle-body) { display: none; }
 
@@ -427,18 +603,19 @@
 .dot[data-status="connecting"] { background: var(--warn); }
 .dot[data-status="error"]     { background: var(--danger); }
 
-/* @ 提及标记：插入后渲染为行内 span，颜色跟随 agent 主题色 */
+/* @ 提及（E-17）：05 未单列行内提及，参照 08 关联显示：字重 500、字色同正文（推断）。
+   拍板#2：--agent 色只留给 Agent 写入 */ /* 推断 */
 .wrap :global(.mention) {
-  color: var(--agent);
+  color: var(--ink);
   font-weight: 500;
   cursor: pointer;
   border-radius: var(--radius-sm);
   padding: 0 2px;
-  transition: background 80ms ease;
+  transition: background var(--dur-hover) ease-in;
 }
 
 .wrap :global(.mention):hover {
-  background: var(--agent-wash);
+  background: var(--hover);
 }
 
 /* 文档打不开时的说明：替代一片空白 */

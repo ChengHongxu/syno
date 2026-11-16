@@ -53,7 +53,22 @@ export const Toggle = Node.create<ToggleOptions>({
         "data-type": "toggle",
         class: "toggle-block",
       }),
-      ["div", { class: "toggle-summary", contenteditable: "false" }, summary],
+      // 三角按钮（E-16）：24px 点击区 + 实心三角。方向与旋转由
+      // EditorPane.module.css 画，这里只给锚点，不动 schema 与 summary 属性
+      [
+        "div",
+        { class: "toggle-summary", contenteditable: "false" },
+        [
+          "span",
+          { class: "toggle-caret", "aria-hidden": "true" },
+          [
+            "http://www.w3.org/2000/svg svg",
+            { viewBox: "0 0 12 12", width: "12.8", height: "12.8" },
+            ["http://www.w3.org/2000/svg path", { d: "M2 4l4 5 4-5z" }],
+          ],
+        ],
+        summary,
+      ],
       ["div", { class: "toggle-body" }, 0],
     ];
   },
