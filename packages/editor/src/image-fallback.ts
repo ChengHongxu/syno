@@ -21,7 +21,17 @@ export const BROKEN_ATTR = "data-broken";
 /** 失败前的地址。不放进 `title`：title 是 schema 属性，改了同样会写回文档 */
 export const BROKEN_SRC_ATTR = "data-broken-src";
 
+/**
+ * ProseMirror 在行内原子节点（如 @ 提及）前插入的无 src 占位 img，
+ * 用来修正光标位置，不是图片内容。它天然「加载失败」，绝不能当破图处理，
+ * 否则会被画成 120px 高的占位块
+ */
+function isSeparator(img: HTMLImageElement) {
+  return img.classList.contains("ProseMirror-separator");
+}
+
 function markBroken(img: HTMLImageElement) {
+  if (isSeparator(img)) return;
   if (img.getAttribute(BROKEN_ATTR) === "1") return;
   img.setAttribute(BROKEN_ATTR, "1");
   // 空 src 说明图片还没开始加载（渲染中的中间态），不是失败

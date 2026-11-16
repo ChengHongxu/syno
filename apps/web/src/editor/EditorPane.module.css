@@ -529,7 +529,14 @@
   pointer-events: none;
 }
 
-.wrap :global(.tiptap) img {
+/* 排除 ProseMirror-separator：行内原子节点（@ 提及）前的无 src 占位 img，
+   吃到下面的块级 / 破图样式会被撑成一块灰色空盒 */
+.wrap :global(.tiptap) img:global(.ProseMirror-separator) {
+  all: revert;
+  display: inline;
+}
+
+.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)) {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-md);
@@ -539,12 +546,12 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
-.wrap :global(.tiptap) img:hover {
+.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)):hover {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   transform: translateY(-1px);
 }
 
-.wrap :global(.tiptap) img:global(.ProseMirror-selectednode) {
+.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)):global(.ProseMirror-selectednode) {
   outline: 3px solid var(--agent);
   outline-offset: 3px;
   box-shadow: 0 4px 12px rgba(15, 122, 108, 0.2);
@@ -554,7 +561,7 @@
    src 保持原样不动（它是 schema 属性，改了会被当成一次真实编辑写回文档）。
    这里把浏览器的碎图标换成一块虚线占位，alt 文字用 muted 色显示出来，
    让人知道这里是哪张图没加载出来 */
-.wrap :global(.tiptap) img[data-broken="1"] {
+.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator))[data-broken="1"] {
   min-height: 120px;
   padding: var(--space-lg);
   background: var(--surface-sunk);
@@ -567,7 +574,7 @@
   line-height: 1.5;
 }
 
-.wrap :global(.tiptap) img[data-broken="1"]:hover {
+.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator))[data-broken="1"]:hover {
   box-shadow: none;
   transform: none;
   border-color: var(--ink-3);

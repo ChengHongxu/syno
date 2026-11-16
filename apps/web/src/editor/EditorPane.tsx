@@ -250,7 +250,8 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
               class: "mention",
               "data-id": node.attrs.id,
             },
-            "@" + node.attrs.label,
+            // label 缺失（旧数据 / 无标题页）时不要拼出「@null」
+            "@" + (node.attrs.label || "未命名页面"),
           ];
         },
       }),
