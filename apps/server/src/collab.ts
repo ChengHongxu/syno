@@ -18,7 +18,7 @@ import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
 import { assertAccess, type OperationRegistry } from "@syno/operations";
 import { tx } from "@syno/db";
-import { treeToYDoc } from "@syno/editor";
+import { dedupeTopLevelBlocks, seedClientId, treeToYDoc } from "@syno/editor";
 import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { CollabStore, persistDocument } from "@syno/sync";
 import type { Config } from "./config.js";
@@ -91,12 +91,37 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         const state = await store.load(principal.workspace_id, nodeId);
         if (state) {
           Y.applyUpdate(document, state);
+          const removed = dedupeTopLevelBlocks(document);
+          if (removed.length > 0) {
+            console.warn(
+              `[collab] ${nodeId} 的协作二进制里有 ${removed.length} 个重复块，已就地删除；` +
+                "客户端镜像里的旧副本会随删除集一起失效",
+            );
+            await store.store(
+              principal.workspace_id,
+              nodeId,
+              Y.encodeStateAsUpdate(document),
+              principal.id,
+              null,
+            );
+          }
           return;
         }
-        // 首次协作：以存储里的块树为起点，块 ID 原样带进 Y.Doc
+        // 首次协作：以存储里的块树为起点，块 ID 原样带进 Y.Doc。
+        // clientID 由 nodeId 决定，二进制丢失后重播不会叠出第二份内容
         const tree: BlockTree = isBlockTree(meta.doc) ? meta.doc : { version: 1, root: [], blocks: {} };
-        const seed = treeToYDoc(tree, deps.schema);
+        const seed = treeToYDoc(tree, deps.schema, { clientId: seedClientId(nodeId) });
         Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
+        // 立刻落一次二进制：否则播种只活在内存里，第二个连上来的请求
+        // 读不到这一行，会再播一次。固定 clientID 让重复播种无害，
+        // 但没必要把这份临时的内容一直留到会话结束
+        await store.store(
+          principal.workspace_id,
+          nodeId,
+          Y.encodeStateAsUpdate(document),
+          principal.id,
+          null,
+        );
         return document;
       } catch (e) {
         // 只在服务端日志里出现的错误，用户看到的就是一篇空白文档。
@@ -113,6 +138,13 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       const nodeId = parseDocName(documentName);
       const principal = lastContext?.principal;
       if (!principal) return;
+
+      // 0) 内存里的这份可能已经被客户端镜像的旧副本污染过
+      //    （见 dedupeTopLevelBlocks 的说明）。落库前先清掉，否则投影必抛
+      const dropped = dedupeTopLevelBlocks(document);
+      if (dropped.length > 0) {
+        log(`dropped ${dropped.length} duplicate blocks in ${nodeId}`);
+      }
 
       // 1) 二进制：只用于重连恢复
       await store.store(
@@ -132,9 +164,21 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         if (r) {
           log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
         }
+        // 给这一篇文档的所有连接回一条回执。客户端只知道「WebSocket 连着」，
+        // 不知道「刚才的输入已经进库了」——这两件事在状态栏里必须分开显示，
+        // 否则用户看到「已同步」时其实还停在服务端内存里。
+        // r 为 null 表示投影结果与库里的块树逐块一致（常见的是一次没人编辑的
+        // 节流触发），那也算保存成功：不回执的话状态条会一直停在「保存中」
+        document.broadcastStateless(
+          JSON.stringify({ type: "persisted", nodeId, changeId: r?.changeId ?? null }),
+        );
       } catch (e) {
         // 落库失败不能丢二进制：下次 store 或重连还能再投影
         log(`persist failed for ${nodeId}: ${(e as Error).message}`);
+        // 失败也要说：客户端据此把状态条恢复到「已同步」而不是一直停在「保存中」
+        document.broadcastStateless(
+          JSON.stringify({ type: "persist-failed", nodeId, message: (e as Error).message }),
+        );
       }
     },
   });

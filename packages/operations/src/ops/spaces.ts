@@ -26,7 +26,7 @@ export const spaceList = defineOp({
   async execute(_input, ctx, c) {
     // target 用真实工作空间；权限由 assertAccess 在该对象上判定
     const res = await c.query<{ id: string; name: string; sort_key: string; created_at: Date }>(
-      "select id, name, sort_key, created_at from spaces where workspace_id = $1 order by sort_key",
+      "select id, name, sort_key, created_at from spaces where workspace_id = $1 order by sort_key collate \"C\"",
       [ctx.principal.workspace_id],
     );
     return {
@@ -54,7 +54,7 @@ export const spaceCreate = defineOp({
   async execute(input, ctx, c) {
     const id = ulid();
     const last = await c.query<{ sort_key: string }>(
-      "select sort_key from spaces where workspace_id = $1 order by sort_key desc limit 1",
+      "select sort_key from spaces where workspace_id = $1 order by sort_key collate \"C\" desc limit 1",
       [ctx.principal.workspace_id],
     );
     const sortKey = keyBetween(last.rows[0]?.sort_key ?? null, null);

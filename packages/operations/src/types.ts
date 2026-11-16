@@ -22,6 +22,8 @@ export type TargetType = "workspace" | "space" | "node";
 export interface Target {
   type: TargetType;
   id: string;
+  /** 目标节点允许已软删除（仅供恢复类操作使用） */
+  includeDeleted?: boolean;
 }
 
 /**

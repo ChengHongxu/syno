@@ -26,7 +26,7 @@ const pool = createPool(url);
 try {
   const spaces = spaceArg
     ? await pool.query<{ id: string; name: string }>("select id, name from spaces where id = $1", [spaceArg])
-    : await pool.query<{ id: string; name: string }>("select id, name from spaces order by sort_key");
+    : await pool.query<{ id: string; name: string }>("select id, name from spaces order by sort_key collate \"C\"");
 
   if (spaces.rows.length === 0) {
     console.log("没有可镜像的空间");

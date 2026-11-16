@@ -38,6 +38,7 @@ export const search = defineOp({
         updatedAt: z.string(),
         snippet: z.string(),
         blockId: z.string().nullable().describe("命中的块；命中标题时为 null"),
+        matchIn: z.enum(["title", "body"]).describe("命中位置；标题命中优先展示"),
       }),
     ),
   }),
@@ -47,7 +48,29 @@ export const search = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const like = `%${input.query.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    // 按空白切词，多词之间是 AND：搜「设计 评审」不会因为两个词分处不同段落而漏掉
+    const terms = input.query
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    if (terms.length === 0) return { hits: [] };
+
+    const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    // 每个词一组条件，参数位置在下面按序号拼
+    const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
+    const termSql = terms.map((t) => {
+      params.push(esc(t));
+      const i = params.length;
+      return `(n.title ilike $${i} or n.doc::text ilike $${i})`;
+    });
+    params.push(subjectOf(ctx.principal.id));
+    const subjectIdx = params.length;
+
+    // 候选多取一些再在内存里排序：SQL 里算不出「标题完全匹配」这种相关性，
+    // 全量拿又不现实，200 条足够覆盖一个词的常见结果
+    const pool = Math.min(input.limit * 10, 200);
+
     const res = await c.query<{
       id: string;
       title: string;
@@ -60,11 +83,11 @@ export const search = defineOp({
         where n.workspace_id = $1
           and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)
-          and (n.title ilike $3 or n.doc::text ilike $3)
+          and ${termSql.join(" and ")}
           and exists (
             select 1 from grants g
              where g.workspace_id = n.workspace_id
-               and g.subject = $4
+               and g.subject = $${subjectIdx}
                and g.object = any(array[
                      'node:' || n.id,
                      'space:' || n.space_id,
@@ -74,25 +97,45 @@ export const search = defineOp({
                and (g.expires_at is null or g.expires_at > now())
           )
         order by n.updated_at desc
-        limit $5`,
-      [ctx.principal.workspace_id, input.spaceId ?? null, like, subjectOf(ctx.principal.id), input.limit],
+        limit ${pool}`,
+      params,
     );
 
-    const needle = input.query.toLowerCase();
+    const needle = terms[0]!.toLowerCase();
+    const whole = input.query.toLowerCase();
+
+    const scored = res.rows.map((r) => {
+      const title = r.title.toLowerCase();
+      const hit = findBlock(isBlockTree(r.doc) ? r.doc : null, needle);
+      // 标题相关性：完全匹配 > 前缀 > 包含；都命中不了才按正文算
+      let score = 0;
+      let matchIn: "title" | "body" = "body";
+      if (title === whole) { score = 100; matchIn = "title"; }
+      else if (title.startsWith(whole)) { score = 60; matchIn = "title"; }
+      else if (title.includes(whole)) { score = 40; matchIn = "title"; }
+      else if (hit) score = 10;
+      return {
+        r,
+        hit,
+        score,
+        matchIn,
+      };
+    });
+
+    scored.sort((a, b) => b.score - a.score || b.r.updated_at.getTime() - a.r.updated_at.getTime());
 
     return {
-      hits: res.rows.map((r) => {
-        const hit = findBlock(isBlockTree(r.doc) ? r.doc : null, needle);
-        return {
-          nodeId: r.id,
-          title: r.title,
-          spaceId: r.space_id,
-          updatedAt: r.updated_at.toISOString(),
-          // 标题命中、或块树解析不出来时，退回标题 —— 总比切一段 JSON 强
-          snippet: hit?.snippet ?? r.title,
-          blockId: hit?.blockId ?? null,
-        };
-      }),
+      hits: scored.slice(0, input.limit).map(({ r, hit, matchIn }) => ({
+        nodeId: r.id,
+        title: r.title,
+        spaceId: r.space_id,
+        updatedAt: r.updated_at.toISOString(),
+        // 正文里也有同一段文字时，片段会和标题一模一样，那是噪音；
+        // 块树解析不出来时也不再退回标题 —— 标题就在上一行
+        snippet: hit && hit.snippet !== r.title ? hit.snippet : "",
+        blockId: hit?.blockId ?? null,
+        matchIn,
+      })),
     };
   },
 });

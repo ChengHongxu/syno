@@ -10,3 +10,4 @@ coverage/
 *.tsbuildinfo
 vault/
 misc/
+.data/

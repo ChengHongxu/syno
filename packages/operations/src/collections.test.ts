@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeFieldValue, normalizeRecordProps } from "./ops/collections.js";
+import { matchesFilter, normalizeFieldValue, normalizeRecordProps } from "./ops/collections.js";
 
 const F = {
   text: { id: "name", name: "名称", type: "text" as const },
@@ -90,4 +90,38 @@ test("记录：整包校验同时处理多字段并剔除空值", () => {
 test("记录：空的 select 被剔除而不是写成空串", () => {
   const props = normalizeRecordProps(ALL, { status: "" });
   assert.equal("status" in props, false);
+});
+
+
+test("筛选：文本包含 / 不包含，空值对不包含算命中", () => {
+  assert.equal(matchesFilter({ name: "写周报" }, { field: "name", op: "contains", value: "周报" }), true);
+  assert.equal(matchesFilter({ name: "写周报" }, { field: "name", op: "notContains", value: "月报" }), true);
+  assert.equal(matchesFilter({ name: "写周报" }, { field: "name", op: "contains", value: "月报" }), false);
+  assert.equal(matchesFilter({}, { field: "name", op: "notContains", value: "周报" }), true);
+  assert.equal(matchesFilter({}, { field: "name", op: "contains", value: "周报" }), false);
+});
+
+test("筛选：多选按成员包含，选项相等用 eq", () => {
+  assert.equal(matchesFilter({ tags: ["a", "b"] }, { field: "tags", op: "contains", value: "b" }), true);
+  assert.equal(matchesFilter({ tags: ["a", "b"] }, { field: "tags", op: "notContains", value: "c" }), true);
+  assert.equal(matchesFilter({ status: "进行中" }, { field: "status", op: "eq", value: "进行中" }), true);
+  assert.equal(matchesFilter({ status: "进行中" }, { field: "status", op: "neq", value: "完成" }), true);
+  assert.equal(matchesFilter({}, { field: "status", op: "empty" }), true);
+  assert.equal(matchesFilter({ status: "进行中" }, { field: "status", op: "notEmpty" }), true);
+});
+
+test("筛选：数字与日期都能 gt / lt，纯数字字符串不当日期", () => {
+  assert.equal(matchesFilter({ score: 7 }, { field: "score", op: "gt", value: 3 }), true);
+  assert.equal(matchesFilter({ score: 7 }, { field: "score", op: "lt", value: 3 }), false);
+  assert.equal(matchesFilter({ score: "12" }, { field: "score", op: "gt", value: 3 }), true);
+  assert.equal(matchesFilter({ score: "12" }, { field: "score", op: "lt", value: 100 }), true);
+  assert.equal(
+    matchesFilter({ due: "2026-11-20T00:00:00.000Z" }, { field: "due", op: "gt", value: "2026-11-15" }),
+    true,
+  );
+  assert.equal(
+    matchesFilter({ due: "2026-11-10T00:00:00.000Z" }, { field: "due", op: "lt", value: "2026-11-15" }),
+    true,
+  );
+  assert.equal(matchesFilter({}, { field: "due", op: "gt", value: "2026-11-15" }), false);
 });

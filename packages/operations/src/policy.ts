@@ -40,7 +40,7 @@ export async function assertAccess(
     );
     const row = node.rows[0];
     if (!row) throw new AppError("not_found", "节点不存在");
-    if (row.deleted_at) throw new AppError("not_found", "节点已删除");
+    if (row.deleted_at && !target.includeDeleted) throw new AppError("not_found", "节点已删除");
     chain = [`node:${target.id}`, `space:${row.space_id}`, `workspace:${row.workspace_id}`];
   }
 

@@ -167,6 +167,64 @@ export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
   return { added, removed, changed, before: beforeIds.size, after: afterIds.size };
 }
 
+/* ------------------------------ 内部链接 ------------------------------ */
+
+/**
+ * 内部链接的 href 形式：`/p/<nodeId>`。
+ *
+ * 用普通 link mark 承载，不新造内联节点类型——理由：
+ * 1. 编解码、剪贴板、markdown 导出（`[标题](/p/xxx)`）都已经支持 link mark；
+ * 2. 外部链接与内部链接走同一条通路，用户粘贴一个 `/p/` 地址也能变成页面引用；
+ * 3. 反链只需扫 marks，不必为每种语法各写一遍提取逻辑。
+ */
+export const NODE_REF_PREFIX = "/p/";
+
+/** 从 href 取被引用的节点 id；不是内部链接返回 null */
+export function nodeRefTarget(href: string): string | null {
+  if (!href.startsWith(NODE_REF_PREFIX)) return null;
+  const id = href.slice(NODE_REF_PREFIX.length).split(/[?#]/, 1)[0] ?? "";
+  return id.length > 0 && id.length <= 64 ? id : null;
+}
+
+export interface NodeRef {
+  targetNodeId: string;
+  blockId: string;
+  /** 链接文字，反链面板直接展示，不用回查 */
+  text: string;
+}
+
+function markHref(mark: InlineNode["marks"] extends (infer M)[] | undefined ? M : never): string | null {
+  if (typeof mark === "string") return null;
+  if (mark.type !== "link") return null;
+  const href = mark.attrs?.href;
+  return typeof href === "string" ? href : null;
+}
+
+/**
+ * 抽出块树里全部内部链接。同一块内重复引用同一个节点只算一次
+ * （反链面板按「哪个块提到了我」展示，重复没有信息量）。
+ */
+export function extractNodeRefs(tree: BlockTree): NodeRef[] {
+  const out: NodeRef[] = [];
+  for (const b of Object.values(tree.blocks)) {
+    // 一块里可以引用多个页面（同一个块的不同片段），逐个记；同一目标只留第一次
+    const texts = new Map<string, string>();
+    for (const n of b.content) {
+      if (n.type !== "text") continue;
+      for (const m of n.marks ?? []) {
+        const href = markHref(m);
+        const id = href ? nodeRefTarget(href) : null;
+        // 链接文字可能被拆成多个 text 节点（不同 mark 组合），拼起来才完整
+        if (id) texts.set(id, (texts.get(id) ?? "") + (n.text ?? ""));
+      }
+    }
+    for (const [target, text] of texts) {
+      out.push({ targetNodeId: target, blockId: b.id, text: text.trim() });
+    }
+  }
+  return out;
+}
+
 export function isBlockTree(value: unknown): value is BlockTree {
   if (!value || typeof value !== "object") return false;
   const t = value as Partial<BlockTree>;

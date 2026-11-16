@@ -4,7 +4,7 @@
  */
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -31,13 +31,17 @@ let humanId: string;
 
 before(async () => {
   await admin.connect();
-  const exists = await admin.query("select 1 from pg_database where datname = $1", [TEST_DB]);
-  if (exists.rowCount === 0) await admin.query(`create database ${TEST_DB}`);
+  // 每次从干净的库开始：迁移文件里有不带 if not exists 的建表（0003），
+  // 复用上一轮失败留下的库会在第一条就炸，而且看不出真正的失败原因
+  await admin.query(`drop database if exists ${TEST_DB} with (force)`);
+  await admin.query(`create database ${TEST_DB}`);
   pool = new pg.Pool({ connectionString: baseUrl.replace(/\/[^/]+$/, `/${TEST_DB}`) });
 
-  // 每个测试库独立建 schema：直接跑迁移文件，避免依赖迁移器的状态
+  // 每个测试库独立建 schema：直接跑迁移文件，避免依赖迁移器的状态。
+  // 按文件名全量执行 —— 手写清单会随新增迁移漂移，测试跑到一半才发现缺表
   const dir = join(here, "..", "..", "db", "migrations");
-  for (const f of ["0001_init.sql", "0002_collab.sql"]) {
+  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  for (const f of files) {
     await pool.query(readFileSync(join(dir, f), "utf8"));
   }
 
