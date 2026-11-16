@@ -1,60 +1,109 @@
-/* 纸与墨 — 设计 Token（来自 docs/03-design.md）
-   亮色 / 深色两套，不互相取反，单独调的 */
+/* Syno Design System Tokens - 完整版本
+   基于 design-system/syno/MASTER.md v1.0 */
 :root {
-  /* 纸 */
-  --paper:        #FBFAF7;
-  --surface:      #FFFFFF;
-  --surface-sunk: #F3F1EC;
-  --hairline:     #E4E1DA;
+  /* === 色彩系统 - 纸墨色系 === */
 
-  /* 墨 */
-  --ink:   #191A17;
-  --ink-2: #4A4D47;
-  --ink-3: #7C8079;
+  /* 纸 - 暖色调底色 */
+  --paper:        #FBFAF7;  /* 画布底色 */
+  --surface:      #FFFFFF;  /* 卡片、弹层、侧栏 */
+  --surface-sunk: #F3F1EC;  /* 代码块、输入框、表头 */
+  --hairline:     #E4E1DA;  /* 唯一的分隔线颜色 */
 
-  /* Agent */
-  --agent:      #0F7A6C;
-  --agent-wash: #E8F2EF;
-  --agent-ink:  #0B5A50;
+  /* 墨 - 文字层次 */
+  --ink:   #191A17;  /* 正文 */
+  --ink-2: #4A4D47;  /* 次级文字、图标 */
+  --ink-3: #7C8079;  /* 占位、元信息、时间戳 */
 
-  /* 语义 */
-  --danger: #B3261E;
-  --warn:   #9A5B00;
-  --ok:     #2E6B3A;
+  /* Agent - 唯一彩色 */
+  --agent:      #0F7A6C;  /* 深青绿：Agent 痕迹、身份 */
+  --agent-wash: #E8F2EF;  /* Agent 块背景、高亮底色 */
+  --agent-ink:  #0B5A50;  /* Agent 相关文字 */
 
-  /* 形态 */
-  --radius:     6px;
-  --radius-lg:  10px;
+  /* 语义色 */
+  --danger: #B3261E;  /* 删除、不可逆操作 */
+  --warn:   #9A5B00;  /* L2 风险、待审 */
+  --ok:     #2E6B3A;  /* 已批准、已验证 */
+
+  /* === 间距系统（8px 基准）=== */
+  --space-2xs: 2px;   /* 微调 */
+  --space-xs:  4px;   /* 图标与文字间隙 */
+  --space-sm:  8px;   /* 小组件内边距 */
+  --space-md:  12px;  /* 标准内边距 */
+  --space-lg:  16px;  /* 卡片内边距、段落间距 */
+  --space-xl:  24px;  /* 区块间距 */
+  --space-2xl: 32px;  /* 大区块间距 */
+  --space-3xl: 48px;  /* 页面顶部留白 */
+
+  /* === 圆角 === */
+  --radius-sm: 3px;   /* 按钮、徽章 */
+  --radius-md: 6px;   /* 卡片、输入框 */
+  --radius-lg: 10px;  /* 弹层、模态框 */
+  --radius:    6px;   /* 默认圆角（向后兼容） */
+
+  /* === 阴影 === */
+  --shadow-sm:  0 1px 2px rgba(25,26,23,.06);
+  --shadow-md:  0 2px 6px rgba(25,26,23,.08);
   --shadow-pop: 0 1px 2px rgba(25,26,23,.06), 0 8px 24px -8px rgba(25,26,23,.18);
 
-  /* 字体栈 */
+  /* === 字体系统 === */
   --font-ui:   "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-prose:"Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif;
+  --font-body: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif;
+  --font-prose:"Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif; /* 向后兼容 */
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
 
-  /* 尺寸 */
+  /* === 布局尺寸 === */
   --rail-w:   264px;
   --rail-sm:   48px;
   --panel-w:  320px;
 }
 
+/* === 深色模式（OS 偏好 + 显式切换） === */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --paper:        #16171A;
+  :root:not([data-theme="light"]) {
+    --paper:        #16171A;  /* 夜读纸 */
     --surface:      #1D1F22;
-    --surface-sunk: #131416;
-    --hairline:     #2C2F33;
+    --surface-sunk: #0F1012;
+    --hairline:     #2A2C2F;
 
-    --ink:   #E8E6E1;
-    --ink-2: #A8A69F;
-    --ink-3: #6B6D68;   /* 在深色下提亮到满足 4.5:1 */
+    --ink:   #E8E6E1;  /* 正文提亮 */
+    --ink-2: #9B9994;
+    --ink-3: #6C6A66;  /* 确保 4.5:1 对比度 */
 
-    --agent:      #5FC7B6;
-    --agent-wash: #0D2622;
-    --agent-ink:  #7DD9CA;
+    --agent:      #5FC7B6;  /* Agent 色提亮 */
+    --agent-wash: #1A3430;
+    --agent-ink:  #7FD9CA;
 
     --danger: #E57373;
     --warn:   #F4A836;
     --ok:     #66BB6A;
+
+    /* 深色下阴影不能沿用亮色那三档：rgba(25,26,23,…) 落在 #16171A 上
+       等于没画。改成纯黑加更高的不透明度，靠「更深」而不是「更暗」分层 */
+    --shadow-sm:  0 1px 2px rgba(0,0,0,.5);
+    --shadow-md:  0 2px 6px rgba(0,0,0,.55);
+    --shadow-pop: 0 1px 2px rgba(0,0,0,.45), 0 8px 24px -8px rgba(0,0,0,.7);
+
+    color-scheme: dark;
   }
+}
+
+:root[data-theme="dark"] {
+  /* 显式切换深色模式（覆盖 OS 偏好） */
+  --paper:        #16171A;
+  --surface:      #1D1F22;
+  --surface-sunk: #0F1012;
+  --hairline:     #2A2C2F;
+  --ink:          #E8E6E1;
+  --ink-2:        #9B9994;
+  --ink-3:        #6C6A66;
+  --agent:        #5FC7B6;
+  --agent-wash:   #1A3430;
+  --agent-ink:    #7FD9CA;
+  --danger:       #E57373;
+  --warn:         #F4A836;
+  --ok:           #66BB6A;
+  --shadow-sm:    0 1px 2px rgba(0,0,0,.5);
+  --shadow-md:    0 2px 6px rgba(0,0,0,.55);
+  --shadow-pop:   0 1px 2px rgba(0,0,0,.45), 0 8px 24px -8px rgba(0,0,0,.7);
+  color-scheme: dark;
 }

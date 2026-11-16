@@ -1,0 +1,280 @@
+/* Select 组件样式 - 基于 Syno 设计系统
+   自绘 combobox：触发器 + 搜索框 + 虚拟滚动列表。
+   行高固定 36px，Select.tsx 里按 ROW_H 算虚拟窗口，改这里要同步 ROW_H */
+
+.select {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.select-label {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.select-label-required::after {
+  content: " *";
+  color: var(--danger);
+}
+
+/* === 触发器 === */
+
+.select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px 6px 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color 100ms ease, background 100ms ease;
+}
+
+.select-trigger:hover:not(:disabled) {
+  border-color: var(--ink-2);
+}
+
+.select-trigger:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 2px;
+  border-color: var(--agent);
+}
+
+.select-trigger-open {
+  border-color: var(--agent);
+  background: var(--surface);
+}
+
+.select-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.select-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.select-placeholder {
+  color: var(--ink-3);
+}
+
+.select-icon {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 11px;
+  transition: transform 100ms ease;
+}
+
+.select-trigger-open .select-icon {
+  transform: rotate(180deg);
+}
+
+/* 多选的已选项。chip 不抢点击：点整条触发器才是开关 */
+.select-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* === 弹层 === */
+
+.select-pop {
+  position: absolute;
+  top: calc(100% - 20px + 4px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-xs);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+  animation: selectPopIn 120ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@keyframes selectPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.select-search {
+  margin: var(--space-xs);
+  padding: 6px 10px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+}
+
+.select-search::placeholder {
+  color: var(--ink-3);
+}
+
+.select-search:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 0;
+  border-color: var(--agent);
+}
+
+.select-list {
+  position: relative;
+  max-height: calc(8 * 36px);
+  overflow-y: auto;
+  padding: 0 var(--space-xs) var(--space-xs);
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.select-option-active:not(:disabled) {
+  background: var(--surface-sunk);
+}
+
+.select-option:hover:not(:disabled) {
+  background: var(--surface-sunk);
+}
+
+.select-option-selected {
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  font-weight: 500;
+}
+
+.select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.select-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-check {
+  flex: none;
+  color: var(--agent);
+  font-size: 12px;
+}
+
+.select-empty {
+  padding: var(--space-md) var(--space-sm);
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+/* === 错误与辅助 === */
+
+.select-error .select-trigger {
+  border-color: var(--danger);
+}
+
+.select-error .select-trigger:focus-visible {
+  outline-color: var(--danger);
+  border-color: var(--danger);
+}
+
+.select-error-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--danger);
+}
+
+.select-helper {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+/* === 尺寸变体 === */
+
+.select-sm .select-trigger {
+  min-height: 30px;
+  padding: 4px 8px 4px 10px;
+  font-size: 12px;
+}
+
+.select-lg .select-trigger {
+  min-height: 44px;
+  padding: 8px 12px 8px 14px;
+  font-size: 14px;
+}
+
+/* === 响应式：触屏上触发器和行都要够大 === */
+
+@media (max-width: 768px) {
+  .select-trigger {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .select-list {
+    max-height: 50vh;
+  }
+}
+
+/* === 无障碍 === */
+
+@media (prefers-reduced-motion: reduce) {
+  .select-trigger,
+  .select-icon,
+  .select-option,
+  .select-pop {
+    transition: none;
+    animation: none;
+  }
+}

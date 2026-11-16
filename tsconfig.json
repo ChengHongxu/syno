@@ -29,6 +29,7 @@
     "scripts/**/*.ts"
   ],
   "exclude": [
-    "apps/web"
+    "apps/web",
+    "packages/ui"
   ]
 }

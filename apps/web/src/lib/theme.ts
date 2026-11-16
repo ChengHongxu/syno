@@ -1,0 +1,51 @@
+/**
+ * 主题偏好：跟随系统 / 强制亮 / 强制暗。
+ *
+ * 三种状态映射到 `<html>` 上的 `data-theme`：
+ *   system  → 不写属性，CSS 的 `prefers-color-scheme` 说了算
+ *   light   → data-theme="light"（`@media … :root:not([data-theme="light"])` 因此不生效）
+ *   dark    → data-theme="dark"
+ *
+ * 首次绘制前的那一步在 `index.html` 的内联脚本里做：模块要等 bundle 下载
+ * 执行完，那时页面已经画过一帧，暗色偏好会闪白。这份文件只负责切换和读值。
+ */
+
+export type ThemePref = "system" | "light" | "dark";
+
+export const THEME_KEY = "syno-theme";
+
+/** 三个状态的展示文案，按钮 title 与无障碍标签共用 */
+export const THEME_LABEL: Record<ThemePref, string> = {
+  system: "主题：跟随系统",
+  light: "主题：亮色",
+  dark: "主题：暗色",
+};
+
+export function readThemePref(): ThemePref {
+  try {
+    const raw = localStorage.getItem(THEME_KEY);
+    if (raw === "light" || raw === "dark" || raw === "system") return raw;
+  } catch {
+    // 隐私模式 / 站点数据被禁：读不到就当跟随系统
+  }
+  return "system";
+}
+
+/** 把偏好写进 `<html data-theme>`，并记下来供下次启动用 */
+export function applyThemePref(pref: ThemePref): void {
+  const root = document.documentElement;
+  if (pref === "system") root.removeAttribute("data-theme");
+  else root.setAttribute("data-theme", pref);
+  try {
+    localStorage.setItem(THEME_KEY, pref);
+  } catch {
+    // 记不住就只在本次会话生效，不影响当前显示
+  }
+}
+
+/** 点一次换下一个：系统 → 亮 → 暗 → 系统 */
+export function nextThemePref(pref: ThemePref): ThemePref {
+  if (pref === "system") return "light";
+  if (pref === "light") return "dark";
+  return "system";
+}
