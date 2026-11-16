@@ -3,6 +3,7 @@ import { useEditor, EditorContent } from "@tiptap/react";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { AuthorTrace, AuthorTraceKey, synoExtensions, type AuthorTraceOptions } from "@syno/editor";
+import Link from "@tiptap/extension-link";
 import { collaborationField } from "./collab-field.ts";
 import { SlashMenu } from "./slash/SlashMenu.ts";
 import TitleEditor from "./TitleEditor.tsx";
@@ -13,6 +14,8 @@ import { BlockSelection } from "./blocks/BlockSelection.ts";
 import { NodeLink, PAGE_PICKER_EVENT, insertNodeLink, nodeRefId, type PagePickerRequest } from "./nodelink/NodeLink.tsx";
 import { PagePicker } from "./nodelink/PagePicker.tsx";
 import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
+import { BubbleToolbar } from "./BubbleToolbar.tsx";
+import { LinkDialog } from "./LinkDialog.tsx";
 import { callOp, getPrincipalId } from "../lib/api.ts";
 import { forgetCachedDocMeta, getCachedDocMeta, putCachedDocMeta } from "../lib/doc-cache.ts";
 import { openLocalMirror, type LocalMirror } from "./offline.ts";
@@ -85,6 +88,8 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
   const [docVersion, setDocVersion] = useState(0);
   // 正文是否为空（只有空段落）：空文档时显示引导层
   const [docEmpty, setDocEmpty] = useState(true);
+  // 行内链接对话框（BubbleToolbar 里的链接按钮或 ⌘K 有文字选区时打开）
+  const [showLinkDialog, setShowLinkDialog] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -221,6 +226,10 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
     immediatelyRender: false,
     extensions: [
       ...synoExtensions(),
+      // 行内链接 mark：BubbleToolbar 与 ⌘K 对话框都依赖它。
+      // openOnClick=false：编辑态点链接应跳转内部页面引用（见 handleClick），
+      // 而不是触发浏览器的默认「打开」行为
+      Link.configure({ openOnClick: false, autolink: true }),
       AuthorTrace.configure({ source: () => traceRef.current }),
       collaborationField(ydoc),
       SlashMenu,
@@ -240,6 +249,19 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
         event.preventDefault();
         onOpenNodeRef.current?.(id);
         return true;
+      },
+      handleKeyDown(_view, event) {
+        // ⌘K 有文字选区时打开行内链接对话框，无选区时让 Shell 的全局 ⌘K 接管
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+          const sel = _view.state.selection;
+          if (!sel.empty) {
+            event.preventDefault();
+            event.stopPropagation();
+            setShowLinkDialog(true);
+            return true;
+          }
+        }
+        return false;
       },
     },
   });
@@ -315,6 +337,12 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
         )}
         <div ref={bodyRef} className={styles.body}>
           <EditorContent editor={editor} />
+          {editor && (
+            <BubbleToolbar editor={editor} onLinkClick={() => setShowLinkDialog(true)} />
+          )}
+          {showLinkDialog && editor && (
+            <LinkDialog editor={editor} onClose={() => setShowLinkDialog(false)} />
+          )}
           {docEmpty && !loadError && editor && (
             <div className={styles.emptyGuide} aria-hidden>
               <div className={styles.emptyGuideIcon}>

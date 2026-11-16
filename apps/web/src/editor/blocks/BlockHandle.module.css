@@ -1,5 +1,36 @@
 /* 块拖拽把手 —— 锚在正文块左侧的边注区（EditorPane 预留的 64px） */
 
+.addBtn {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease, opacity 100ms ease;
+  animation: handleIn 150ms ease-out;
+}
+
+.addBtn:hover {
+  background: var(--surface-sunk);
+  color: var(--ink);
+}
+
+.addBtn:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 2px;
+}
+
+.addBtn:active {
+  background: var(--hairline);
+  color: var(--ink);
+}
+
 .handle {
   position: absolute;
   z-index: 20;
@@ -132,6 +163,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .handle {
+    animation: none;
+    transition: none;
+  }
+  .addBtn {
     animation: none;
     transition: none;
   }

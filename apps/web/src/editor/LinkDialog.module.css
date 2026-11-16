@@ -1,0 +1,110 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.dialog {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  padding: 16px 20px;
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+}
+
+.input {
+  border: 1.5px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  font-family: var(--font-ui);
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color 150ms ease;
+}
+
+.input:focus-visible {
+  border-color: var(--agent);
+  box-shadow: 0 0 0 3px var(--agent-wash);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 4px;
+  align-items: center;
+}
+
+.btnRemove {
+  margin-right: auto;
+  background: none;
+  border: none;
+  color: var(--danger);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  transition: background 120ms ease;
+}
+
+.btnRemove:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.btnCancel,
+.btnApply {
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  border: 1px solid var(--hairline);
+  transition: background 120ms ease;
+}
+
+.btnCancel {
+  background: var(--surface-sunk);
+  color: var(--ink-2);
+}
+
+.btnCancel:hover {
+  background: var(--hairline);
+  color: var(--ink);
+}
+
+.btnApply {
+  background: var(--agent);
+  color: #fff;
+  border-color: var(--agent);
+}
+
+.btnApply:hover {
+  opacity: 0.9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .input,
+  .btnRemove,
+  .btnCancel,
+  .btnApply {
+    transition: none;
+  }
+}

@@ -547,22 +547,55 @@ export default function BlockHandle({ editor, containerRef }: Props) {
         </div>
       )}
       {hover && (
-        <button
-          ref={handleRef}
-          className={styles.handle}
-          style={{
-            top: hover.top + Math.max(0, (hover.height - HANDLE_W) / 2),
-            left: hover.textLeft - HANDLE_W - 6,
-            width: HANDLE_W,
-            height: HANDLE_W,
-          }}
-          onPointerDown={onPointerDown}
-          aria-label="拖动块"
-          title="拖动调整块顺序"
-          data-dragging={String(drop !== null)}
-        >
-          <GripIcon />
-        </button>
+        <>
+          {/* "+" 插入按钮：悬停时出现在拖动把手左侧，点击在当前块之前插入空段落 */}
+          <button
+            type="button"
+            className={styles.addBtn}
+            style={{
+              top: hover.top + Math.max(0, (hover.height - HANDLE_W) / 2),
+              left: hover.textLeft - HANDLE_W * 2 - 10,
+              width: HANDLE_W,
+              height: HANDLE_W,
+            }}
+            onMouseDown={(e) => { e.preventDefault(); }}
+            onClick={() => {
+              if (!live(editor)) return;
+              const doc = editor.state.doc;
+              let targetPos: number | null = null;
+              doc.forEach((node, offset) => {
+                if (node.attrs["blockId"] === hover.blockId) targetPos = offset;
+              });
+              if (targetPos === null) return;
+              editor
+                .chain()
+                .insertContentAt(targetPos, { type: "paragraph" })
+                .focus(targetPos + 1)
+                .run();
+              setHover(null);
+            }}
+            aria-label="在此块前插入新段落"
+            title="插入块"
+          >
+            <PlusIcon />
+          </button>
+          <button
+            ref={handleRef}
+            className={styles.handle}
+            style={{
+              top: hover.top + Math.max(0, (hover.height - HANDLE_W) / 2),
+              left: hover.textLeft - HANDLE_W - 6,
+              width: HANDLE_W,
+              height: HANDLE_W,
+            }}
+            onPointerDown={onPointerDown}
+            aria-label="拖动块"
+            title="拖动调整块顺序"
+            data-dragging={String(drop !== null)}
+          >
+            <GripIcon />
+          </button>
+        </>
       )}
     </>
   );
@@ -640,6 +673,15 @@ function GripIcon() {
       <circle cx="15" cy="12" r="1.6" />
       <circle cx="9" cy="18" r="1.6" />
       <circle cx="15" cy="18" r="1.6" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <line x1="5" y1="12" x2="19" y2="12" />
     </svg>
   );
 }
