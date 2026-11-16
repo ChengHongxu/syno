@@ -1,9 +1,22 @@
-/* 集合内容区：标题下方的视图 tab（D-13，07 实测） */
+/* 集合内容区：标题下方的视图 tab（D-13，07 实测）与工具按钮（07 / 11 实测） */
 
 .pane {
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.topRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
 }
 
 /* 07：tab 78.6×32，padding 6px 12px，radius 20（胶囊），14/500，图标 20×20，间距 ≈1px */
@@ -19,8 +32,8 @@
   justify-content: center;
   gap: var(--space-xs);
   height: 32px;
-  min-width: 78px; /* 07 实测 78.6，推断取整 */
-  padding: 6px var(--space-md);
+  min-width: 78px; /* 07 实测 78.6，推断取整 */ /* 推断 */
+  padding: calc(var(--space-xs) + var(--space-2xs)) var(--space-md);
   border: none;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -45,6 +58,63 @@
   outline-offset: 2px;
 }
 
+.spacer {
+  flex: 1;
+}
+
+/* 07：右侧工具按钮组相邻间距 0（x 步进 28），28×28，radius 6，图标 16px */
+.tools {
+  display: flex;
+  align-items: center;
+}
+
+.anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out;
+}
+
+.toolBtn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+/* 11：有生效条件时只把按钮图标染成强调蓝，底色不变 */
+.toolBtn[data-active] {
+  color: var(--accent);
+}
+
+.toolBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.toolBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.slot {
+  display: inline-flex;
+  align-items: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .viewTab { transition: none; }
+  .viewTab,
+  .toolBtn {
+    transition: none;
+  }
 }

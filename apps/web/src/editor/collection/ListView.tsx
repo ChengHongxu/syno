@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./ListView.module.css";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
+import { useQueryFilters } from "./FilterPanel.tsx";
+import type { ViewQueryProps } from "./CollectionPane.tsx";
 
-interface Props {
+interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
   /** 批量修改后通知外层（侧栏树里记录也是节点，标题可能变） */
@@ -19,25 +21,21 @@ interface QueryResult {
 /** 删除是软删除，提示条停留这么久，期间可以撤销 */
 const UNDO_MS = 8000;
 
-/** 可以拿来筛选的字段：有固定选项的单选、多选，以及复选框 */
-function isFilterable(f: Field): boolean {
-  return f.type === "select" || f.type === "multiSelect" || f.type === "checkbox";
-}
-
-/** 筛选条件 → collection.query 的 filters。多选用 contains，其余用 eq。 */
-function toQueryFilter(field: Field, value: string) {
-  if (value === "__empty") return { field: field.id, op: "empty" as const };
-  if (field.type === "checkbox") return { field: field.id, op: "eq" as const, value: value === "true" };
-  return { field: field.id, op: field.type === "multiSelect" ? ("contains" as const) : ("eq" as const), value };
-}
-
 /**
  * 紧凑列表视图：一行一条记录，只显示标题和关键字段。
- * 搜索在本地按标题与文本字段过滤；字段筛选交给 collection.query，
- * 和 Agent 读到的结果一致。
+ * 搜索在本地按标题与文本字段过滤；筛选与排序由 CollectionPane 条件条统一交给 collection.query。
  */
-export default function ListView({ collectionId, token, onRecordsChanged }: Props) {
-  const [fields, setFields] = useState<Field[]>([]);
+export default function ListView({
+  collectionId,
+  token,
+  onRecordsChanged,
+  filters,
+  sorts,
+  onFilters,
+  onFields,
+}: Props) {
+  const [allFields, setAllFields] = useState<Field[]>([]);
+  const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
   const [records, setRecords] = useState<RecordRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -45,11 +43,6 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
   const [notice, setNotice] = useState<string | null>(null);
 
   const [search, setSearch] = useState("");
-  const [filterFieldId, setFilterFieldId] = useState("");
-  const [filterValue, setFilterValue] = useState("");
-  // 排序交给 collection.query：空值永远排最后，和 Agent 读到的顺序一致
-  const [sortFieldId, setSortFieldId] = useState("");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [peekId, setPeekId] = useState<string | null>(null);
   // 最近一次批量删除：撤销提示条要用到的 id
@@ -58,20 +51,24 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
 
   useEffect(() => () => window.clearTimeout(undoTimer.current), []);
 
-  const filterField = fields.find((f) => f.id === filterFieldId) ?? null;
-  const filterActive = filterField !== null && filterValue !== "";
+  const queryFilters = useQueryFilters(filters, allFields);
+  const filterActive = queryFilters.length > 0;
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const filters = filterActive && filterField ? [toQueryFilter(filterField, filterValue)] : undefined;
-      const sorts = sortFieldId ? [{ field: sortFieldId, dir: sortDir }] : undefined;
       const data = await callOp<QueryResult>(
         "collection.query",
-        { collectionId, limit: 200, ...(filters ? { filters } : {}), ...(sorts ? { sorts } : {}) },
+        {
+          collectionId,
+          limit: 200,
+          ...(queryFilters.length ? { filters: queryFilters } : {}),
+          ...(sorts.length ? { sorts } : {}),
+        },
         token,
       );
-      setFields(data.fields.filter((f) => !f.hidden)); // 隐藏的字段不进入视图
+      setAllFields(data.fields);
+      onFields(data.fields);
       setRecords(data.rows);
       setTotal(data.total);
       setError(null);
@@ -82,7 +79,7 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
     } finally {
       setLoading(false);
     }
-  }, [collectionId, token, filterActive, filterField, filterValue, sortFieldId, sortDir]);
+  }, [collectionId, token, queryFilters, sorts, onFields]);
 
   useEffect(() => {
     void load();
@@ -99,7 +96,6 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
   }, [records, fields, search]);
 
   const badgeFields = fields.filter((f) => f.type === "select" || f.type === "multiSelect" || f.type === "date");
-  const filterable = fields.filter(isFilterable);
   const selectedVisible = visible.filter((r) => selected.has(r.id));
   const allChecked = visible.length > 0 && selectedVisible.length === visible.length;
 
@@ -118,10 +114,7 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
 
   function clearFilters() {
     setSearch("");
-    setFilterFieldId("");
-    setFilterValue("");
-    setSortFieldId("");
-    setSortDir("asc");
+    onFilters([]);
   }
 
   const closePeek = useCallback(() => setPeekId(null), []);
@@ -161,8 +154,8 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
     void load();
   }
 
-  if (loading && fields.length === 0) return <div className={styles.state}>加载中…</div>;
-  if (error && fields.length === 0) {
+  if (loading && allFields.length === 0) return <div className={styles.state}>加载中…</div>;
+  if (error && allFields.length === 0) {
     return (
       <div className={styles.state}>
         <p className={styles.error}>{error}</p>
@@ -182,59 +175,6 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
           onChange={(e) => setSearch(e.target.value)}
           aria-label="搜索记录"
         />
-        {filterable.length > 0 && (
-          <div className={styles.filter}>
-            <select
-              className={styles.select}
-              value={filterFieldId}
-              onChange={(e) => { setFilterFieldId(e.target.value); setFilterValue(""); }}
-              aria-label="筛选字段"
-            >
-              <option value="">筛选字段…</option>
-              {filterable.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-            </select>
-            {filterField && (
-              <select
-                className={styles.select}
-                value={filterValue}
-                onChange={(e) => setFilterValue(e.target.value)}
-                aria-label="筛选值"
-              >
-                <option value="">任意值</option>
-                {filterField.type === "checkbox" ? (
-                  <>
-                    <option value="true">已勾选</option>
-                    <option value="false">未勾选</option>
-                  </>
-                ) : (
-                  (filterField.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)
-                )}
-                {filterField.type !== "checkbox" && <option value="__empty">为空</option>}
-              </select>
-            )}
-          </div>
-        )}
-        <div className={styles.filter}>
-          <select
-            className={styles.select}
-            value={sortFieldId}
-            onChange={(e) => setSortFieldId(e.target.value)}
-            aria-label="排序字段"
-          >
-            <option value="">排序字段…</option>
-            {fields.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-          </select>
-          {sortFieldId && (
-            <button
-              className={styles.ghostBtn}
-              type="button"
-              onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-              aria-label={sortDir === "asc" ? "当前升序，点击改为降序" : "当前降序，点击改为升序"}
-            >
-              {sortDir === "asc" ? "升序" : "降序"}
-            </button>
-          )}
-        </div>
         <span className={styles.count}>
           {search.trim() || filterActive ? `${visible.length} / ${total} 条` : `${total} 条`}
         </span>
@@ -262,7 +202,7 @@ export default function ListView({ collectionId, token, onRecordsChanged }: Prop
             if (failed === 0) setSelected(new Set());
             onRecordsChanged?.();
             // 改的正是筛选字段时，行可能已不再命中，重新查一次
-            if (filterActive && fieldId === filterFieldId) void load();
+            if (queryFilters.some((q) => q.field === fieldId)) void load();
           }}
           onDelete={deleteSelected}
           onClear={() => setSelected(new Set())}

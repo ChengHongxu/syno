@@ -5,7 +5,8 @@ import { RecordPeek, UrlOpen } from "./RecordPeek.tsx";
 import { FileCell } from "./FileCell.tsx";
 import { DateValue, OptionValue, TypeIcon } from "./PropertyCells.tsx";
 import { XIcon } from "../../components/icons.tsx";
-import { FilterPanel, toQueryFilters, type FilterRule } from "./FilterPanel.tsx";
+import { useQueryFilters, type SortRule } from "./FilterPanel.tsx";
+import type { ViewQueryProps } from "./CollectionPane.tsx";
 
 type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "file";
 
@@ -35,13 +36,10 @@ interface RecordRow {
   updatedAt: string;
 }
 
-interface Props {
+interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
 }
-
-/** 排序按数组顺序依次比较：第一条是主排序，Shift+点击列头追加次级排序 */
-type SortRule = { field: string; dir: "asc" | "desc" };
 
 /** 列宽的本地存储键。按集合分开存：不同集合的字段结构不同 */
 function widthKey(collectionId: string): string {
@@ -91,31 +89,22 @@ function loadWidths(collectionId: string): Record<string, number> {
  *    直接乐观写回会让失败的编辑看起来成功了。
  * 3. 新增行追加到末尾（sort_key 递增），因此已有行不会跳位。
  */
-export default function TableView({ collectionId, token }: Props) {
+export default function TableView({
+  collectionId,
+  token,
+  filters,
+  sorts,
+  onFilters,
+  onSorts,
+  onFields,
+}: Props) {
   const [fields, setFields] = useState<Field[]>([]);
   // 字段设置面板要拿到全部字段；表格只画可见的
   const shown = fields.filter((f) => !f.hidden);
   const [rows, setRows] = useState<RecordRow[]>([]);
   const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
 
-  const storageKeyFilters = `syno-col-filters-${collectionId}`;
-  const storageKeySorts = `syno-col-sorts-${collectionId}`;
-
-  const [sorts, setSorts] = useState<SortRule[]>(() => {
-    try {
-      const saved = localStorage.getItem(`syno-col-sorts-${collectionId}`);
-      return saved ? (JSON.parse(saved) as SortRule[]) : [];
-    } catch { return []; }
-  });
-  const [filters, setFilters] = useState<FilterRule[]>(() => {
-    try {
-      const saved = localStorage.getItem(`syno-col-filters-${collectionId}`);
-      return saved ? (JSON.parse(saved) as FilterRule[]) : [];
-    } catch { return []; }
-  });
-  // 文本条件逐字输入时不该每个字打一次请求；选择类变化也走同一个防抖，代价只有 250ms
-  const [queryFilters, setQueryFilters] = useState<ReturnType<typeof toQueryFilters>>([]);
-  const [filterOpen, setFilterOpen] = useState(false);
+  const queryFilters = useQueryFilters(filters, fields);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -138,6 +127,7 @@ export default function TableView({ collectionId, token }: Props) {
         token,
       );
       setFields(data.fields);
+      onFields(data.fields);
       setRows(data.rows);
       setTotal(data.total);
       setError(null);
@@ -146,26 +136,9 @@ export default function TableView({ collectionId, token }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [collectionId, token, sorts, queryFilters]);
+  }, [collectionId, token, sorts, queryFilters, onFields]);
 
   useEffect(() => { void load(); }, [load]);
-
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      const next = toQueryFilters(filters, fields);
-      // 内容没变就不换引用，免得多打一次请求
-      setQueryFilters((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-    }, 250);
-    return () => window.clearTimeout(t);
-  }, [filters, fields]);
-
-  useEffect(() => {
-    try { localStorage.setItem(storageKeyFilters, JSON.stringify(filters)); } catch { /* 存不进去不影响使用 */ }
-  }, [filters, storageKeyFilters]);
-
-  useEffect(() => {
-    try { localStorage.setItem(storageKeySorts, JSON.stringify(sorts)); } catch { /* 存不进去不影响使用 */ }
-  }, [sorts, storageKeySorts]);
 
   async function addRow() {
     if (adding) return;
@@ -211,14 +184,21 @@ export default function TableView({ collectionId, token }: Props) {
    * 按住 Shift 点击则在已有排序后追加（或循环这一列），实现多字段排序。
    */
   function toggleSort(fieldId: string, additive: boolean) {
-    setSorts((prev) => {
-      const cur = prev.find((s) => s.field === fieldId);
-      const nextDir: SortRule["dir"] | null = !cur ? "asc" : cur.dir === "asc" ? "desc" : null;
-      if (!additive) return nextDir ? [{ field: fieldId, dir: nextDir }] : [];
-      if (!cur) return [...prev, { field: fieldId, dir: "asc" }];
-      if (!nextDir) return prev.filter((s) => s.field !== fieldId);
-      return prev.map((s) => (s.field === fieldId ? { ...s, dir: nextDir } : s));
-    });
+    const cur = sorts.find((s) => s.field === fieldId);
+    const nextDir: SortRule["dir"] | null = !cur ? "asc" : cur.dir === "asc" ? "desc" : null;
+    if (!additive) {
+      onSorts(nextDir ? [{ field: fieldId, dir: nextDir }] : []);
+      return;
+    }
+    if (!cur) {
+      onSorts([...sorts, { field: fieldId, dir: "asc" }]);
+      return;
+    }
+    if (!nextDir) {
+      onSorts(sorts.filter((s) => s.field !== fieldId));
+      return;
+    }
+    onSorts(sorts.map((s) => (s.field === fieldId ? { ...s, dir: nextDir } : s)));
   }
 
   const activeFilters = queryFilters.length;
@@ -240,37 +220,9 @@ export default function TableView({ collectionId, token }: Props) {
   return (
     <div className={styles.wrap}>
       <header className={styles.toolbar}>
-        <div className={styles.filterWrap}>
-          <button
-            className={styles.ghostBtn}
-            data-filter-toggle
-            onClick={() => setFilterOpen((v) => !v)}
-            aria-haspopup="dialog"
-            aria-expanded={filterOpen}
-            data-active={activeFilters > 0 || undefined}
-            aria-label={activeFilters > 0 ? `筛选（${activeFilters} 条生效）` : "筛选"}
-            title="筛选"
-          >
-            <FilterIcon />
-            {activeFilters > 0 && <span className={styles.badge}>{activeFilters}</span>}
-          </button>
-          {filterOpen && (
-            <FilterPanel
-              fields={fields}
-              rules={filters}
-              onChange={setFilters}
-              onClose={() => setFilterOpen(false)}
-            />
-          )}
-        </div>
         <span className={styles.count}>
           {activeFilters > 0 ? `${rows.length} / ${total} 条记录` : `${rows.length} 条记录`}
         </span>
-        {sorts.length > 0 && (
-          <button className={styles.clearSort} onClick={() => setSorts([])}>
-            清除排序
-          </button>
-        )}
         {error && <span className={styles.error} role="alert">{error}</span>}
         <span className={styles.spacer} />
         <button
@@ -338,7 +290,7 @@ export default function TableView({ collectionId, token }: Props) {
                     <p className={styles.emptyText}>{activeFilters > 0 ? "没有符合筛选条件的记录" : "还没有记录"}</p>
                     <div className={styles.emptyActions}>
                       {activeFilters > 0 && (
-                        <button className={styles.outlineBtn} onClick={() => setFilters([])} type="button">清除筛选</button>
+                        <button className={styles.outlineBtn} onClick={() => onFilters([])} type="button">清除筛选</button>
                       )}
                       <button className={styles.outlineBtn} onClick={addRow} disabled={adding} type="button">
                         <PlusIcon /> 新记录
@@ -397,7 +349,7 @@ export default function TableView({ collectionId, token }: Props) {
           token={token}
           collectionId={collectionId}
           onClose={() => setSettingsOpen(false)}
-          onSaved={(next) => { setFields(next); setError(null); }}
+          onSaved={(next) => { setFields(next); onFields(next); setError(null); }}
         />
       )}
       {selectedRecord && (
@@ -983,10 +935,6 @@ const ICON = {
   strokeLinejoin: "round" as const,
   "aria-hidden": true,
 };
-
-function FilterIcon() {
-  return <svg {...ICON}><path d="M3 5h18M6 12h12M10 19h4" /></svg>;
-}
 
 function SlidersIcon() {
   return <svg {...ICON}><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>;

@@ -1,120 +1,378 @@
-/* 筛选面板：贴在工具栏「筛选」按钮下方的浮层 */
+/* 筛选 / 排序条件条与弹层（11 实测，拍板#9 D-39 / D-40） */
 
-.panel {
+/* ---------------- 条件条：视图 tab 下方 44 高，上方 1px 分隔 ---------------- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap; /* 条件多时换行，不用横向滚动：滚动容器会把 chip 弹层裁掉 */
+  gap: var(--space-sm); /* chip 间距 11 未给出，取 8 */ /* 推断 */
+  min-height: 44px; /* 11 筛选栏 44 高 */
+  padding: var(--space-sm) 0;
+  border-top: 1px solid var(--hairline); /* 11 分隔线像素 rgb(56,56,54) = borPri */
+  box-sizing: border-box;
+  font-family: var(--font-ui);
+}
+
+.anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+/* chip：24 高、radius 胶囊、padding 0 8、gap 6、14px */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--space-xs) + var(--space-2xs)); /* 11 gap 6 */
+  height: 24px;
+  max-width: 320px; /* 推断：值很长时截断，不把条件条撑出屏 */ /* 推断 */
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out;
+}
+
+/*
+ * 有值：11 底 rgba(67,155,255,0.24)、字 rgb(39,131,222)。
+ * 底用 --accent 按 24% 透明派生；字在 --accent 里掺 25% 正文色 ——
+ * 原值在两种主题下对比度都只有约 3:1，掺色后浅色、暗色都到 4.5:1（同 --ink-3 的处理），见 REQUESTS.md。
+ */
+.chip[data-tone="on"] {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: color-mix(in srgb, var(--accent) 75%, var(--ink));
+}
+.chip[data-tone="on"]:hover,
+.chip[data-tone="on"][data-open] {
+  background: color-mix(in srgb, var(--accent) 36%, transparent); /* 11 打开中的 chip 0.36 */
+}
+
+/* 无值：11 底 rgba(255,255,255,0.055) = bg.hover，字 rgb(173,169,163) = texSec */
+.chip[data-tone="off"] {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+.chip[data-tone="off"]:hover,
+.chip[data-tone="off"][data-open] {
+  box-shadow: inset 0 0 0 100px var(--hover); /* 推断：无值 chip hover 未测，再叠一层 hover 底 */
+}
+
+.chip:focus-visible,
+.addFilter:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.chipIcon { flex: none; width: 14px; height: 14px; } /* 推断：chip 内图标 14 */
+.chipName { font-weight: 500; overflow: hidden; text-overflow: ellipsis; } /* 11 属性名 500 */
+.chipValue { font-weight: 400; overflow: hidden; text-overflow: ellipsis; } /* 11 值 400 */
+.chevron { flex: none; opacity: 0.8; }
+
+/* 排序与筛选之间的竖线：11 宽 ≈0.6px、24 高 */
+.divider {
+  flex: none;
+  width: 1px;
+  height: 24px;
+  background: var(--hairline);
+}
+
+/* 「+ 筛选」：57.2×24，胶囊圆角，14px texTer，透明底 */
+.addFilter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  height: 24px;
+  padding: 0 var(--space-sm) 0 calc(var(--space-xs) + var(--space-2xs)); /* 11 实测 0 9 0 5，取最近 token 0 8 0 6，见 REQUESTS.md */
+  border: none;
+  border-radius: var(--radius-pill); /* 24 高配胶囊圆角 = 12px */
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out;
+}
+.addFilter:hover { background: var(--hover); }
+.addFilter:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ---------------- 弹层：bg.elevated、radius 10、shadow.popover ---------------- */
+
+.popover {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + var(--space-xs)); /* 11 y = 按钮底 + 4 */
   left: 0;
-  z-index: 20;
-  width: min(560px, calc(100vw - 32px));
-  padding: var(--space-md);
+  z-index: 40;
   display: flex;
   flex-direction: column;
-  gap: var(--space-md);
-  background: var(--surface);
-  border: 1px solid var(--hairline);
+  max-width: calc(100vw - 2 * var(--space-lg));
+  background: var(--surface); /* 11 rgb(37,37,37)；没有 elevated 档，沿用 C4a 的 --surface */
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink);
-  animation: filterIn 120ms cubic-bezier(0.32, 0.72, 0, 1);
+  text-align: left;
+  animation: popIn var(--dur-mid) cubic-bezier(0.32, 0.72, 0, 1);
+  transform-origin: top left;
+}
+.popover[data-align="right"] { left: auto; right: 0; transform-origin: top right; }
+
+/* 11：入场时宽 278.4 → 稳定 290，推断为 0.96 起的缩放入场 */ /* 推断 */
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
 }
 
-@keyframes filterIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+/* 属性选择器：290 宽 */
+.picker { width: 290px; }
+
+.searchRow,
+.valueRow {
+  padding: var(--space-sm) var(--space-sm) var(--space-xs);
 }
 
-.empty {
-  margin: 0;
-  color: var(--ink-3);
-  font-size: 12px;
-  line-height: 1.5;
+/* 搜索框：28 高，底 rgba(252,252,252,0.03)，radius 6，padding 3px 6px，聚焦蓝框 */
+.search {
+  display: block;
+  width: 100%;
+  height: 28px;
+  box-sizing: border-box;
+  padding: var(--space-2xs) calc(var(--space-xs) + var(--space-2xs));
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--code-bg); /* 暗色 = rgba(252,252,252,0.03)，与 11 同值 */
+  box-shadow: inset 0 0 0 1px var(--hairline-soft); /* 推断：浅色下底色太淡，加一圈弱描边才看得出是输入框 */
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
 }
+.search::placeholder { color: var(--ink-3); }
+.search:focus { box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 1px var(--focus); } /* 11 聚焦描边 */
 
-.rules {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.options {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  padding: var(--space-xs);
 }
 
-.rule {
+/* 选项：282×28，radius 6，图标 + 名称 14px */
+.option {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
-.join {
-  width: 20px;
-  flex: none;
-  font-size: 12px;
-  color: var(--ink-3);
-  text-align: right;
-}
-
-.control {
-  height: 30px;
-  min-width: 0;
-  flex: 1 1 120px;
+  width: 100%;
+  min-height: 28px;
   padding: 0 var(--space-sm);
-  font: inherit;
-  font-size: 13px;
-  color: var(--ink);
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-}
-
-.control:focus-visible {
-  outline: 2px solid var(--agent);
-  outline-offset: 0;
-  border-color: var(--agent);
-}
-
-.remove {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-  background: none;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
   cursor: pointer;
 }
+.option[data-active] { background: var(--hover); } /* 11 首项默认高亮 */
+.optionIcon { flex: none; color: var(--ink-2); }
+.optionText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.remove:hover { color: var(--danger); background: var(--surface-sunk); }
-.remove:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
+.noMatch {
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+  color: var(--ink-3);
+  font-size: 14px;
+}
 
-.footer {
+/* ---------------- 筛选 chip 弹层：260 宽 ---------------- */
+
+.chipPop { width: 260px; }
+
+.popHead {
   display: flex;
   align-items: center;
-  gap: var(--space-md);
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-sm) 0 var(--space-md);
+  font-size: 12px;
 }
 
-.add,
-.clear {
+.popField { color: var(--ink-3); white-space: nowrap; } /* 11「单选」12px texTer */
+
+/* 「是 ⌄」12px/500 texSec 的条件下拉：去掉原生外观，只留文字和箭头 */
+.opSelect,
+.opText {
+  height: 20px;
+  padding: 0 var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
   font: inherit;
   font-size: 12px;
-  background: none;
-  border: none;
-  padding: 0;
+  font-weight: 500;
   cursor: pointer;
 }
+.opText { cursor: default; display: inline-flex; align-items: center; }
+.opSelect:hover { background: var(--hover); }
+.opSelect:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.opSelect option { background: var(--surface); color: var(--ink); }
 
-.add { color: var(--agent-ink); font-weight: 500; }
-.add:disabled { opacity: 0.4; cursor: not-allowed; }
-.clear { color: var(--ink-3); text-decoration: underline; text-underline-offset: 3px; }
-.clear:hover { color: var(--danger); }
+.popSpacer { flex: 1; }
 
-.add:focus-visible,
-.clear:focus-visible { outline: 2px solid var(--agent); outline-offset: 2px; border-radius: 2px; }
+/* 「…」19×19（11）；放大到 24 方便点，图标仍 16 */ /* 推断 */
+.moreBtn,
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.moreBtn:hover,
+.iconBtn:hover { background: var(--hover); color: var(--ink); }
+.moreBtn:focus-visible,
+.iconBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+
+.menu {
+  position: absolute;
+  top: calc(100% + var(--space-xs));
+  right: 0;
+  z-index: 1;
+  min-width: 160px;
+  padding: var(--space-xs);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+}
+
+.menuItem,
+.footBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-2); /* 11「添加排序」「删除排序」14px texSec */
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.menuItem:hover,
+.footBtn:hover { background: var(--hover); }
+.menuItem[data-danger]:hover { color: var(--danger); }
+.footBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.menuItem:focus-visible,
+.footBtn:focus-visible,
+.valueOption:focus-visible,
+.option:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* 值选项：252×28，左侧 16px 复选框 + 标签 */
+.valueList {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: var(--space-xs);
+}
+
+.valueOption {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.valueOption:hover { background: var(--hover); }
+
+/* 08 复选框：16×16 radius 3，未选描边 borStrTra，选中 accent 蓝 */
+.check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: calc(var(--radius-sm) - 1px); /* 08 实测 3px */
+  box-shadow: inset 0 0 0 1.5px var(--hairline-strong);
+  color: var(--paper);
+  transition: background var(--dur-slow) ease-out;
+}
+.check[data-checked] { background: var(--accent); box-shadow: none; }
+
+/* ---------------- 排序弹层：322 宽 ---------------- */
+
+.sortPop { width: 322px; padding-top: var(--space-sm); }
+
+.sortRows {
+  list-style: none;
+  margin: 0;
+  padding: 0 var(--space-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.sortRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* 11：下拉 32 高，底 rgb(25,25,25)（= 暗色 --paper），radius 6，padding 0 8 */
+.dropdown {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--hairline-soft); /* 推断：浅色下 --paper 与弹层同白，加弱描边 */
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.dropdown:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.dropdown option { background: var(--surface); color: var(--ink); }
+
+.popFoot {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-xs);
+  padding: var(--space-xs);
+  border-top: 1px solid var(--hairline-soft);
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .panel { animation: none; }
+  .popover { animation: none; }
+  .chip, .addFilter, .check { transition: none; }
 }

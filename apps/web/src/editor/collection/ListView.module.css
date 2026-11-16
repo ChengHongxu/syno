@@ -31,13 +31,8 @@
 .rowMain:focus-visible,
 .ghostBtn:focus-visible,
 .primaryBtn:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
-}
-
-.filter {
-  display: flex;
-  gap: var(--space-xs);
 }
 
 .select {
@@ -88,13 +83,13 @@
   padding: var(--space-xs) var(--space-sm);
   font-size: 13px;
   color: var(--ink-2);
-  background: var(--agent-wash);
+  background: var(--selection);
   border-radius: var(--radius-md);
 }
 
 .batchCount {
   font-weight: 600;
-  color: var(--agent-ink);
+  color: var(--ink);
 }
 
 .primaryBtn,
@@ -108,15 +103,14 @@
 }
 
 .primaryBtn {
-  color: var(--surface);
-  background: var(--agent);
-  border: 1px solid var(--agent);
+  color: var(--paper);
+  background: var(--accent);
+  border: 1px solid var(--accent);
 }
 
 .primaryBtn:hover:not(:disabled) {
-  /* 填充色按钮没有边框可选，只能压暗一档 —— 用 color-mix 保证在深色主题下也跟着走 */
-  background: color-mix(in srgb, var(--agent) 88%, black);
-  border-color: color-mix(in srgb, var(--agent) 88%, black);
+  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  border-color: color-mix(in srgb, var(--accent) 88%, var(--ink));
 }
 
 .primaryBtn:disabled {
@@ -165,14 +159,14 @@
 }
 
 .row[data-selected="true"] {
-  background: var(--agent-wash);
+  background: var(--selection);
 }
 
 .check {
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--agent);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 

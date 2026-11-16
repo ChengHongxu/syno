@@ -35,23 +35,6 @@
   max-width: 40ch;
 }
 
-.clearSort {
-  font-size: 12px;
-  color: var(--ink-3);
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  transition: color 100ms ease, transform 50ms ease;
-}
-
-.clearSort:hover {
-  color: var(--agent-ink);
-}
-
-
 .addBtn {
   padding: 0 var(--space-sm);
   height: 28px; /* 07 新建按钮 28 高 */
@@ -66,8 +49,8 @@
 }
 
 .addBtn:hover {
-  background: var(--surface-sunk);
-  border-color: var(--agent);
+  background: var(--hover);
+  border-color: var(--hairline-strong);
   color: var(--ink);
 }
 
@@ -298,12 +281,6 @@
 .outlineBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .outlineBtn:disabled { opacity: 0.5; cursor: progress; }
 
-/* 筛选按钮上生效条件的数量 */
-.badge {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
 /* 单元格控件：无边框，hover/focus 时才显出「这里能编辑」 */
 .input {
   display: block;
@@ -515,15 +492,6 @@ td[data-type="number"] .input { text-align: right; }
     width: 24px;
     right: -10px;
   }
-}
-
-/* 筛选按钮与浮层：浮层相对它定位 */
-.filterWrap { position: relative; }
-
-/* 有生效条件时按钮标出来，否则表格少了几行用户会以为数据丢了 */
-.ghostBtn[data-active] {
-  color: var(--accent);
-  background: var(--hover);
 }
 
 /* 多字段排序的优先级角标 */
