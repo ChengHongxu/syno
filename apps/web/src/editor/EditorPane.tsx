@@ -4,8 +4,10 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { AuthorTrace, AuthorTraceKey, synoExtensions, type AuthorTraceOptions } from "@syno/editor";
 import Link from "@tiptap/extension-link";
+import Mention from "@tiptap/extension-mention";
 import { collaborationField } from "./collab-field.ts";
 import { SlashMenu } from "./slash/SlashMenu.ts";
+import { createMentionSuggestion } from "./mentionSuggestion.ts";
 import TitleEditor from "./TitleEditor.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
 import { AuthorGutter, type GutterAuthor } from "./AuthorGutter.tsx";
@@ -76,6 +78,14 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
   const [loadError, setLoadError] = useState<string | null>(null);
   // 作者痕迹要知道「谁是我、谁是 Agent」。取不到时 selfId 为空，插件不画任何标记。
   // 编辑器只建一次，插件经 ref 读取最新值；取到后发一个 meta 事务让它重算
+  // token ref：让 mentionSuggestion 的 items() 始终读最新 token，
+  // 不需要在 token 变化时重建 editor 实例
+  const tokenRef = useRef(token);
+  useEffect(() => { tokenRef.current = token; }, [token]);
+
+  // mention suggestion 在 editor 生命周期内只创建一次；getter 保证 token 活性
+  const mentionSuggestion = useRef(createMentionSuggestion(() => tokenRef.current)).current;
+
   const onOpenNodeRef = useRef(onOpenNode);
   useEffect(() => { onOpenNodeRef.current = onOpenNode; }, [onOpenNode]);
   const traceRef = useRef<AuthorTraceOptions>({ selfId: "", agentIds: new Set() });
@@ -230,6 +240,20 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
       // openOnClick=false：编辑态点链接应跳转内部页面引用（见 handleClick），
       // 而不是触发浏览器的默认「打开」行为
       Link.configure({ openOnClick: false, autolink: true }),
+      // @ 提及：输入 @ 触发页面搜索，选择后插入可点击的 @页面名 标记
+      Mention.configure({
+        suggestion: mentionSuggestion,
+        renderHTML({ node }) {
+          return [
+            "span",
+            {
+              class: "mention",
+              "data-id": node.attrs.id,
+            },
+            "@" + node.attrs.label,
+          ];
+        },
+      }),
       AuthorTrace.configure({ source: () => traceRef.current }),
       collaborationField(ydoc),
       SlashMenu,

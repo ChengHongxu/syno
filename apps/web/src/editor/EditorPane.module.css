@@ -427,6 +427,20 @@
 .dot[data-status="connecting"] { background: var(--warn); }
 .dot[data-status="error"]     { background: var(--danger); }
 
+/* @ 提及标记：插入后渲染为行内 span，颜色跟随 agent 主题色 */
+.wrap :global(.mention) {
+  color: var(--agent);
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  padding: 0 2px;
+  transition: background 80ms ease;
+}
+
+.wrap :global(.mention):hover {
+  background: var(--agent-wash);
+}
+
 /* 文档打不开时的说明：替代一片空白 */
 .loadError {
   display: flex;
