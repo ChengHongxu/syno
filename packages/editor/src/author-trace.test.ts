@@ -43,7 +43,8 @@ test("本人的块没有标记，Agent 与其他人类分别标出", () => {
     m.map((x) => x.index),
     [1, 2],
   );
-  assert.equal(m[0]!.cls, "is-agent");
+  // Agent 写的块还没有人类复核 → 叠加 pending（wash）
+  assert.equal(m[0]!.cls, "is-agent is-agent-pending");
   assert.equal(m[1]!.cls, "is-other-human");
 });
 
@@ -67,5 +68,31 @@ test("主体信息晚到时，带 meta 的空事务触发重算", () => {
 
   current = { selfId: SELF, agentIds: new Set([AGENT]) };
   const next = state.apply(state.tr.setMeta(AuthorTraceKey, true));
-  assert.deepEqual(marks(next), [{ index: 0, cls: "is-agent" }]);
+  assert.deepEqual(marks(next), [{ index: 0, cls: "is-agent is-agent-pending" }]);
+});
+
+test("人类编辑过的 Agent 块不再是 pending", () => {
+  const tree = normalizeTree(
+    [
+      { type: "paragraph", text: "a", author: AGENT, lastEdit: AGENT },
+      { type: "paragraph", text: "b", author: AGENT, lastEdit: SELF },
+      { type: "paragraph", text: "c", author: SELF, lastEdit: AGENT },
+    ],
+    SELF,
+  );
+  const schema = getSchema();
+  const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  const state = EditorState.create({
+    doc,
+    plugins: [authorTracePlugin(() => ({ selfId: SELF, agentIds: new Set([AGENT]) }))],
+  });
+  const m = marks(state);
+  // 第二块本人复核过 → 不标；第三块人类起草、Agent 改过 → 仍是未干墨迹
+  assert.deepEqual(
+    m.map((x) => [x.index, x.cls]),
+    [
+      [0, "is-agent is-agent-pending"],
+      [2, "is-agent is-agent-pending"],
+    ],
+  );
 });

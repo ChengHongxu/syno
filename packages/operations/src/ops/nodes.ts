@@ -8,9 +8,11 @@ import { subjectOf } from "../policy.js";
 import {
   EMPTY_TREE,
   InputBlockSchema,
+  BlockPatchSchema,
   diffTrees,
   isBlockTree,
   normalizeTree,
+  patchTree,
   treeText,
   type BlockTree,
 } from "@syno/blocks";
@@ -324,6 +326,94 @@ export const nodeSetBlocks = defineOp({
         },
       },
       // 逆操作存整棵树：撤销是一次新的写入，历史永不删
+      inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
+    });
+
+    return {
+      node: toNodeView(updated.rows[0]!),
+      diff,
+      changeId: change.id,
+    };
+  },
+});
+
+export const nodePatchBlocks = defineOp({
+  name: "node.patchBlocks",
+  title: "局部修改文档",
+  description:
+    "用一组块级补丁局部修改文档正文，不必回传整篇。支持四种操作：" +
+    "insert（在 parentId 下、afterId 之后插入一个块树）、update（改指定块的文本/内容/属性）、" +
+    "delete（删除指定块及其子块）、move（把块挪到新位置）。" +
+    "补丁按顺序原子应用，任一失败整批不生效。被改的块会标记最后编辑者，" +
+    "人类在正文左侧看到 Agent 的痕迹。" +
+    "改某块前建议用 node.get 拿到 blockId；update 可带 expectedText 防止覆盖他人刚做的编辑。",
+  input: z.object({
+    nodeId: z.string(),
+    patches: z.array(BlockPatchSchema).min(1).max(200).describe("按顺序应用的块级补丁"),
+    rationale: z.string().max(2000).optional().describe("为什么做这次修改；会进入审计与提案"),
+    expectedUpdatedAt: z
+      .string()
+      .optional()
+      .describe("乐观并发：若节点在此之后被改过则失败，避免覆盖他人修改"),
+  }),
+  output: z.object({
+    node: z.custom<NodeView>(),
+    diff: z.object({
+      added: z.array(z.string()),
+      removed: z.array(z.string()),
+      changed: z.array(z.string()),
+      before: z.number(),
+      after: z.number(),
+    }),
+    changeId: z.string(),
+  }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 2,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    if (row.type !== "doc") throw new AppError("bad_request", "只有 doc 类型节点有块树");
+
+    if (input.expectedUpdatedAt && row.updated_at.toISOString() !== input.expectedUpdatedAt) {
+      throw new AppError("conflict", "节点已被修改，请重新读取后再提交", {
+        currentUpdatedAt: row.updated_at.toISOString(),
+      });
+    }
+
+    const before: BlockTree = isBlockTree(row.doc) ? row.doc : EMPTY_TREE;
+    const after = patchTree(before, input.patches, ctx.principal.id);
+    assertOpenable(after);
+    const diff = diffTrees(before, after);
+    if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
+      throw new AppError("bad_request", "补丁没有产生任何改动");
+    }
+
+    const updated = await c.query<NodeRow>(
+      `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
+        where id = $1 returning *`,
+      [input.nodeId, JSON.stringify(after), ctx.principal.id],
+    );
+
+    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after);
+
+    const change = await recordChange(c, ctx, {
+      op: "node.patchBlocks",
+      riskClass: 2,
+      nodeId: input.nodeId,
+      payload: {
+        nodeId: input.nodeId,
+        rationale: input.rationale ?? null,
+        patches: input.patches,
+        diff: {
+          added: diff.added,
+          removed: diff.removed,
+          changed: diff.changed,
+          before: diff.before,
+          after: diff.after,
+        },
+      },
       inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
     });
 

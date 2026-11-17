@@ -411,14 +411,18 @@
     padding-left: 10px;
     margin-left: -12px;
   }
+
+  /* 窄画布上 wash 跟着块内边线走 */
+  .wrap :global(.tiptap) :global(.is-agent-pending) {
+    padding-left: 10px;
+    margin-left: -12px;
+  }
 }
 
-/* Agent 写入且未审阅（M2 的 pending 状态会打这个 class） */
+/* Agent 写入且未被人类复核：未干的墨。竖线仍是实线（虚线留给「Agent 建议」），
+   只在竖线外侧加一层 wash；人类下次编辑该块时 lastEdit 换成自己，wash 褪去 */
 .wrap :global(.tiptap) :global(.is-agent-pending) {
-  border-left: 2px dashed var(--agent);
-  padding-left: 10px;
-  margin-left: -12px;
-  background: color-mix(in srgb, var(--agent-wash) 50%, transparent);
+  background: color-mix(in srgb, var(--agent-wash) 60%, transparent);
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 

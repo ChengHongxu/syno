@@ -37,7 +37,14 @@ export interface Block {
   type: string;
   content: InlineNode[];
   props: Record<string, unknown>;
+  /** 首次作者：这块是谁创建的。决定痕迹层的「谁的笔迹」。 */
   author: string;
+  /**
+   * 最后编辑者。与 author 分开：人类起草的块被 Agent 改过，
+   * 痕迹层要画成「Agent 动过、尚未被人类再次确认」的未干墨迹。
+   * 旧数据没有这个字段，读取时按 author 兜底。
+   */
+  lastEdit?: string;
   children: string[];
 }
 
@@ -57,6 +64,8 @@ export const InputBlockSchema: z.ZodType<InputBlock> = z.lazy(() =>
     props: z.record(z.string(), z.unknown()).optional(),
     /** 块的作者。缺省时沿用调用者主体；协作落库会显式带上，保留逐块溯源。 */
     author: z.string().max(128).optional(),
+    /** 最后编辑者；缺省时与 author 相同。 */
+    lastEdit: z.string().max(128).optional(),
     children: z.array(InputBlockSchema).optional(),
   }),
 );
@@ -68,6 +77,7 @@ export interface InputBlock {
   content?: InlineNode[];
   props?: Record<string, unknown>;
   author?: string;
+  lastEdit?: string;
   children?: InputBlock[];
 }
 
@@ -102,6 +112,7 @@ export function normalizeTree(
         content,
         props: b.props ?? {},
         author: b.author ?? author,
+        lastEdit: b.lastEdit ?? b.author ?? author,
         children: childIds,
       };
       return id;
@@ -245,8 +256,160 @@ export function treeToInput(tree: BlockTree): InputBlock[] {
       content: b.content,
       props: b.props,
       author: b.author || undefined,
+      lastEdit: b.lastEdit || undefined,
       children: b.children.map(inputOf),
     };
   };
   return tree.root.map(inputOf);
+}
+
+/* ------------------------------ 块级补丁 ------------------------------ */
+
+/**
+ * 块级补丁：Agent 不必为改一行而回传整篇文档。
+ *
+ * 四种原语足够覆盖「整理待办」这类真实任务。全部按顺序应用，
+ * 任一失败整批失败 —— 半套补丁落库比不做更糟。
+ */
+export const BlockPatchSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("insert"),
+    /** 父块；省略或 null 表示顶层。 */
+    parentId: z.string().nullish(),
+    /** 插在哪个兄弟之后；省略表示追加到末尾。 */
+    afterId: z.string().nullish(),
+    block: InputBlockSchema,
+  }),
+  z.object({
+    op: z.literal("update"),
+    blockId: z.string(),
+    /** 只给要改的字段；type 变了按新类型校验。 */
+    type: z.string().min(1).max(64).optional(),
+    text: z.string().optional(),
+    content: z.array(InlineNodeSchema).optional(),
+    props: z.record(z.string(), z.unknown()).optional(),
+    /** 乐观并发：块当前文本必须匹配，否则拒绝（防覆盖他人刚做的编辑）。 */
+    expectedText: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal("delete"),
+    blockId: z.string(),
+  }),
+  z.object({
+    op: z.literal("move"),
+    blockId: z.string(),
+    parentId: z.string().nullish(),
+    afterId: z.string().nullish(),
+  }),
+]);
+
+export type BlockPatch = z.output<typeof BlockPatchSchema>;
+
+function cloneTree(tree: BlockTree): BlockTree {
+  const blocks: Record<string, Block> = {};
+  for (const [id, b] of Object.entries(tree.blocks)) {
+    blocks[id] = { ...b, content: [...b.content], props: { ...b.props }, children: [...b.children] };
+  }
+  return { version: 1, root: [...tree.root], blocks };
+}
+
+/** 某个 id 的全部后代（含自身），用于阻止把块移进自己的子树。 */
+function subtreeIds(tree: BlockTree, id: string): Set<string> {
+  const out = new Set<string>();
+  const visit = (cur: string) => {
+    if (out.has(cur)) return;
+    out.add(cur);
+    for (const child of tree.blocks[cur]?.children ?? []) visit(child);
+  };
+  visit(id);
+  return out;
+}
+
+/**
+ * 应用一批块级补丁，返回新树（不改入参）。
+ *
+ * editor 是本次编辑者：新增的块 author / lastEdit 都是它，
+ * 被修改的块只更新 lastEdit，author 保持「谁最初写的」不变。
+ */
+export function patchTree(
+  input: BlockTree,
+  patches: BlockPatch[],
+  editor: string,
+): BlockTree {
+  const tree = cloneTree(input);
+  const fail = (msg: string): never => {
+    throw new AppError("bad_request", msg);
+  };
+  const siblingsOf = (parentId: string | null | undefined): string[] => {
+    if (!parentId) return tree.root;
+    const parent = tree.blocks[parentId] ?? fail(`父块不存在: ${parentId}`);
+    return parent.children;
+  };
+
+  const insertInto = (parentId: string | null | undefined, afterId: string | null | undefined, block: InputBlock) => {
+    const siblings = siblingsOf(parentId);
+    const nested = normalizeTree([block], editor);
+    // normalizeTree 生成的是独立树；把其中的块并入当前树
+    const newId = nested.root[0] ?? fail("插入的块为空");
+    for (const [id, b] of Object.entries(nested.blocks)) {
+      if (tree.blocks[id]) fail(`块 ID 已存在: ${id}`);
+      tree.blocks[id] = b;
+    }
+    const at = afterId ? siblings.indexOf(afterId) : -1;
+    if (afterId && at < 0) fail(`afterId 不在同一层级: ${afterId}`);
+    siblings.splice(at < 0 ? siblings.length : at + 1, 0, newId);
+    return newId;
+  };
+
+  for (const p of patches) {
+    switch (p.op) {
+      case "insert": {
+        insertInto(p.parentId, p.afterId, p.block);
+        break;
+      }
+      case "update": {
+        const b = tree.blocks[p.blockId] ?? fail(`块不存在: ${p.blockId}`);
+        if (p.expectedText !== undefined && blockText(b) !== p.expectedText) {
+          fail(`块内容已变化，请重新读取后再改: ${p.blockId}`);
+        }
+        if (p.type !== undefined) b.type = p.type;
+        if (p.content !== undefined) b.content = p.content;
+        else if (p.text !== undefined) b.content = [{ type: "text", text: p.text }];
+        if (p.props !== undefined) b.props = p.props;
+        b.lastEdit = editor;
+        break;
+      }
+      case "delete": {
+        if (!tree.blocks[p.blockId]) fail(`块不存在: ${p.blockId}`);
+        for (const id of subtreeIds(tree, p.blockId)) delete tree.blocks[id];
+        const removeFrom = (list: string[]) => {
+          const i = list.indexOf(p.blockId);
+          if (i >= 0) list.splice(i, 1);
+        };
+        removeFrom(tree.root);
+        for (const b of Object.values(tree.blocks)) removeFrom(b.children);
+        break;
+      }
+      case "move": {
+        const b = tree.blocks[p.blockId] ?? fail(`块不存在: ${p.blockId}`);
+        if (p.parentId && subtreeIds(tree, p.blockId).has(p.parentId)) {
+          fail("不能把块移动到它自己的子树里");
+        }
+        if (p.parentId) siblingsOf(p.parentId); // 校验父块存在
+        const detach = (list: string[]) => {
+          const i = list.indexOf(p.blockId);
+          if (i >= 0) list.splice(i, 1);
+        };
+        detach(tree.root);
+        for (const other of Object.values(tree.blocks)) detach(other.children);
+        const siblings = siblingsOf(p.parentId);
+        const at = p.afterId ? siblings.indexOf(p.afterId) : -1;
+        if (p.afterId && at < 0) fail(`afterId 不在同一层级: ${p.afterId}`);
+        siblings.splice(at < 0 ? siblings.length : at + 1, 0, p.blockId);
+        b.lastEdit = editor;
+        break;
+      }
+    }
+  }
+  return tree;
 }

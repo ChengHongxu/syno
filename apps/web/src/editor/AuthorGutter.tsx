@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
-import { BLOCK_AUTHOR } from "@syno/editor";
+import { BLOCK_LAST_EDIT, inkOwner } from "@syno/editor";
 import styles from "./AuthorGutter.module.css";
 
 export interface GutterAuthor {
@@ -24,7 +24,10 @@ export interface GutterAuthor {
 interface Run {
   /** 段首块的 blockId：位置变了但块没变时，React 不会重建节点 */
   key: string;
+  /** 当前墨迹的主人：lastEdit 优先，旧数据退回 author */
   author: string;
+  /** Agent 改过、人类还没再碰過：竖线外侧加 wash（未干的墨） */
+  pending: boolean;
   top: number;
   height: number;
 }
@@ -58,12 +61,14 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       raf = 0;
       const base = container.getBoundingClientRect();
       const next: Run[] = [];
-      let open: { author: string; key: string; top: number; bottom: number } | null = null;
+      let open: { author: string; pending: boolean; key: string; top: number; bottom: number } | null =
+        null;
       const flush = () => {
         if (!open) return;
         next.push({
           key: open.key,
           author: open.author,
+          pending: open.pending,
           top: open.top - base.top,
           height: Math.max(0, open.bottom - open.top),
         });
@@ -71,7 +76,7 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       };
 
       editor.state.doc.forEach((node, offset) => {
-        const author = (node.attrs[BLOCK_AUTHOR] as string | null) ?? null;
+        const author = inkOwner(node);
         // 空作者表示沿用上一块，自成一类：既不画，也把前后两段同作者的块断开，
         // 否则一段竖标会跨过一整个来路不明的段落
         if (!author || author === selfId) {
@@ -84,13 +89,20 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
           return;
         }
         const rect = el.getBoundingClientRect();
-        if (open && open.author === author) {
+        const pending = (node.attrs[BLOCK_LAST_EDIT] as string | null) === author;
+        if (open && open.author === author && open.pending === pending) {
           open.bottom = rect.bottom;
           return;
         }
         flush();
         const id = (node.attrs.blockId as string | null) ?? null;
-        open = { author, key: id ?? `${author}-${next.length}`, top: rect.top, bottom: rect.bottom };
+        open = {
+          author,
+          pending,
+          key: id ?? `${author}-${next.length}`,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
       });
       flush();
 
@@ -132,18 +144,50 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
             key={run.key}
             className={styles.mark}
             data-agent={agent ? "true" : "false"}
+            data-pending={run.pending ? "true" : "false"}
             style={{ top: run.top, height: run.height }}
-            role="img"
-            aria-label={label}
           >
-            <span className={styles.chip} title={label}>
-              {initial(name)}
+            <span className={styles.chip} role="img" aria-label={label} tabIndex={0}>
+              {agent ? <AgentGlyph /> : initial(name)}
+              {/* 悬浮卡：谁、是 Agent 还是人、这块是否还没被人类确认 */}
+              <span className={styles.card} role="tooltip">
+                <span className={styles.cardName}>
+                  {agent && <AgentGlyph />}
+                  {name}
+                </span>
+                <span className={styles.cardMeta}>
+                  {agent ? "Agent" : "成员"} ·{" "}
+                  {run.pending ? "尚未被人类复核" : "已复核"}
+                </span>
+              </span>
             </span>
             <span className={styles.rail} />
           </div>
         );
       })}
     </div>
+  );
+}
+
+/** Agent 字形：11px 的 SVG（设计 §3.3 明确不用 emoji 当图标） */
+function AgentGlyph() {
+  return (
+    <svg
+      className={styles.glyph}
+      width="9"
+      height="9"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="1.6" fill="currentColor" />
+    </svg>
   );
 }
 

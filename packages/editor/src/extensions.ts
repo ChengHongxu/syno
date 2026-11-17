@@ -17,9 +17,10 @@ import { Toggle } from "./blocks/toggle.js";
 import { Clipboard } from "./clipboard.js";
 import { ImageFallback } from "./image-fallback.js";
 
-/** 块节点的三个溯源属性。它们不是排版信息，是审计信息。 */
+/** 块节点的溯源属性。它们不是排版信息，是审计信息。 */
 export const BLOCK_ID = "blockId";
 export const BLOCK_AUTHOR = "author";
+export const BLOCK_LAST_EDIT = "lastEdit";
 export const BLOCK_PROPS = "props";
 
 /**
@@ -73,6 +74,15 @@ export const BlockIdentity = Extension.create({
               // 只输出 data-author。Agent 与否要查主体表才知道，
               // 前缀判断永远是假（author 存的是 ULID），痕迹由 AuthorTrace 插件画。
               return who ? { "data-author": who } : {};
+            },
+            keepOnSplit: false,
+          },
+          [BLOCK_LAST_EDIT]: {
+            default: null,
+            parseHTML: (el) => el.getAttribute("data-last-edit"),
+            renderHTML: (attrs) => {
+              const who = attrs[BLOCK_LAST_EDIT] as string | undefined;
+              return who ? { "data-last-edit": who } : {};
             },
             keepOnSplit: false,
           },

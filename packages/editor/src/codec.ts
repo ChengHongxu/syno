@@ -15,7 +15,7 @@ import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { Transform } from "@tiptap/pm/transform";
 import type { Block, BlockTree, InlineNode } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
-import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
+import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_LAST_EDIT, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
 
 /**
  * 容器节点：内容只能是子块。
@@ -128,7 +128,7 @@ function propsOf(block: Block, schema: Schema): Record<string, unknown> {
   const props: Record<string, unknown> = { ...block.props };
   // 原生属性以 PM 节点属性为准，但存储里也保留一份，便于查询与 diff
   for (const key of Object.keys(spec?.spec.attrs ?? {})) {
-    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_PROPS) continue;
+    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_LAST_EDIT || key === BLOCK_PROPS) continue;
     if (props[key] === undefined && block.props[key] === undefined) props[key] = undefined;
   }
   for (const [key, value] of Object.entries(props)) if (value === undefined) delete props[key];
@@ -171,6 +171,7 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   }
   attrs[BLOCK_ID] = block.id;
   if (block.author) attrs[BLOCK_AUTHOR] = block.author;
+  if (block.lastEdit) attrs[BLOCK_LAST_EDIT] = block.lastEdit;
   if (Object.keys(block.props).length > 0) attrs[BLOCK_PROPS] = { ...block.props };
 
   const node: PMJsonNode = { type: block.type, attrs };
@@ -219,7 +220,7 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
   const props: Record<string, unknown> = { ...((node.attrs[BLOCK_PROPS] as Record<string, unknown> | null) ?? {}) };
   // 原生属性回写到 props，保证存储里可查询
   for (const [key, spec] of Object.entries(node.type.spec.attrs ?? {})) {
-    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_PROPS) continue;
+    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_LAST_EDIT || key === BLOCK_PROPS) continue;
     const value = node.attrs[key];
     if (value === undefined || value === null) continue;
     if (spec && JSON.stringify(spec.default) === JSON.stringify(value) && props[key] === undefined) {
@@ -238,6 +239,7 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
     content,
     props,
     author: (node.attrs[BLOCK_AUTHOR] as string | null) ?? authorFallback ?? "",
+    lastEdit: (node.attrs[BLOCK_LAST_EDIT] as string | null) ?? authorFallback ?? "",
     children,
   };
 }

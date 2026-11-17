@@ -50,7 +50,9 @@ export async function persistDocument(
   deps: PersistDeps,
   opts: PersistOptions,
 ): Promise<PersistResult | null> {
-  const projected = yDocToTree(opts.ydoc, deps.schema);
+  // authorFallback 只在节点没有 author 属性时兜底（例如从别处粘进来的块）。
+  // 有属性的块保留编辑时打上的作者，不被本次会话主体整体覆盖。
+  const projected = yDocToTree(opts.ydoc, deps.schema, { authorFallback: opts.principal.id });
   if (projected.root.length === 0) {
     // 空 Y.Doc 不能覆盖已有正文：这通常意味着加载失败，而不是用户删光了
     throw new EmptyDocError(opts.nodeId);

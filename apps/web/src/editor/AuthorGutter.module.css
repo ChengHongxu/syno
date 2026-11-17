@@ -86,3 +86,81 @@
   .chip { transition: none; }
   .chip:hover { transform: none; }
 }
+
+/* ── Agent 字形 / 未复核状态 / 悬浮卡（设计 §3.3） ───────────────── */
+
+.glyph { flex: none; }
+
+/* 竖线从 0 展开到 2px：只在状态变化时动（设计 §4.5），180ms */
+.mark[data-agent="true"] .rail {
+  animation: railIn 180ms ease-out;
+}
+@keyframes railIn {
+  from { width: 0; opacity: 0; }
+  to   { width: 2px; opacity: 1; }
+}
+
+/* Agent 写入且未被人类复核：未干的墨。wash 铺在竖线外侧（左侧） */
+.mark[data-pending="true"]::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--agent-wash) 60%, transparent);
+  z-index: -1;
+}
+
+/* 悬浮卡：默认不占位，hover/focus 才出现 */
+.card {
+  position: absolute;
+  left: 24px;
+  top: -4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 132px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--hairline), 0 4px 14px rgba(0, 0, 0, 0.1);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition: opacity var(--dur-hover) ease-in, transform var(--dur-hover) ease-in;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.mark:hover .card,
+.chip:focus-visible .card {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+.cardName {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.mark[data-agent="true"] .cardName .glyph { color: var(--agent); }
+
+.cardMeta {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mark[data-agent="true"] .rail { animation: none; }
+  .card { transition: none; transform: none; }
+}

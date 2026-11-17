@@ -2,7 +2,14 @@ import { useEffect, useState, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { AuthorTrace, AuthorTraceKey, synoExtensions, type AuthorTraceOptions } from "@syno/editor";
+import {
+  AuthorTrace,
+  AuthorTraceKey,
+  EditStamp,
+  inkOwner,
+  synoExtensions,
+  type AuthorTraceOptions,
+} from "@syno/editor";
 import Link from "@tiptap/extension-link";
 import Mention from "@tiptap/extension-mention";
 import { collaborationField } from "./collab-field.ts";
@@ -260,6 +267,8 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
         },
       }),
       AuthorTrace.configure({ source: () => traceRef.current }),
+      // 编辑戳：把「这块是谁最后改的」写进块属性，痕迹层与落库都依赖它
+      EditStamp.configure({ selfId: () => traceRef.current.selfId }),
       collaborationField(ydoc),
       SlashMenu,
       NodeLink,

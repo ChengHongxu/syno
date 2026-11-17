@@ -11,7 +11,8 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { BLOCK_AUTHOR, BLOCK_NODE_TYPES } from "./extensions.js";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { BLOCK_AUTHOR, BLOCK_LAST_EDIT, BLOCK_NODE_TYPES } from "./extensions.js";
 
 export const AuthorTraceKey = new PluginKey<DecorationSet>("authorTrace");
 
@@ -20,6 +21,20 @@ export interface AuthorTraceOptions {
   selfId: string;
   /** agent 类型主体的 id 集合 */
   agentIds: ReadonlySet<string>;
+}
+
+/**
+ * 这个块当前是谁的墨迹。
+ *
+ * lastEdit 优先：人类起草、Agent 改过的块，笔迹已经是 Agent 的了。
+ * 旧数据没有 lastEdit（M2-B 之前落库的块），退回 author。
+ */
+export function inkOwner(node: PMNode): string | null {
+  return (
+    (node.attrs[BLOCK_LAST_EDIT] as string | null) ??
+    (node.attrs[BLOCK_AUTHOR] as string | null) ??
+    null
+  );
 }
 
 /**
@@ -35,10 +50,20 @@ export function authorTracePlugin(source: () => AuthorTraceOptions): Plugin<Deco
       const decorations: Decoration[] = [];
       doc.descendants((node, pos) => {
         if (!BLOCK_NODE_TYPES.has(node.type.name)) return true;
-        const author = node.attrs[BLOCK_AUTHOR] as string | null;
-        if (!author || author === options.selfId) return false;
-        const cls = options.agentIds.has(author) ? "is-agent" : "is-other-human";
-        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: cls }));
+        const owner = inkOwner(node);
+        if (!owner || owner === options.selfId) return false;
+        if (options.agentIds.has(owner)) {
+          // is-agent：Agent 的笔迹；is-agent-pending：还没被人类碰过 ——
+          // 后者叠加 wash 底色，人类下次编辑该块时 lastEdit 换成自己，wash 退去。
+          const pending = (node.attrs[BLOCK_LAST_EDIT] as string | null) === owner;
+          decorations.push(
+            Decoration.node(pos, pos + node.nodeSize, {
+              class: pending ? "is-agent is-agent-pending" : "is-agent",
+            }),
+          );
+        } else {
+          decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "is-other-human" }));
+        }
         return false;
       });
       return DecorationSet.create(doc, decorations);

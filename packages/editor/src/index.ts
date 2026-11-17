@@ -9,3 +9,4 @@ export * from "./block-id-plugin.js";
 export * from "./markdown.js";
 export * from "./author-trace.js";
 export * from "./remote-change.js";
+export * from "./edit-stamp.js";
