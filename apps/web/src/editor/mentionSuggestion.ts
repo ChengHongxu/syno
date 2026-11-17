@@ -16,23 +16,48 @@ interface SearchHit {
  * EditorPane 保持 ref 的最新值，getter 每次都读最新的，和 AuthorTrace
  * 用 source: () => traceRef.current 的模式完全一致。
  */
-export function createMentionSuggestion(getToken: () => string): Partial<SuggestionOptions> {
+export function createMentionSuggestion(
+  getToken: () => string,
+  getCurrentNodeId?: () => string,
+): Partial<SuggestionOptions> {
   return {
     char: "@",
+    // 允许紧跟中文字符或全角标点（如「关联参考文档：@」）直接唤出提及菜单，无需先敲半角空格
+    allowedPrefixes: null,
 
     async items({ query }: { query: string }): Promise<MentionItem[]> {
       const q = query.trim();
-      if (!q) return [];
+      const selfId = getCurrentNodeId?.();
+      if (!q) {
+        try {
+          const data = await callOp<{
+            nodes: Array<{ id: string; title: string; type?: string; updatedAt?: string }>;
+          }>("node.list", { limit: 50 }, getToken());
+          return data.nodes
+            .filter((n) => n.type !== "record" && n.id !== selfId)
+            .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+            .slice(0, 8)
+            .map((n) => ({ id: n.id, label: n.title || "未命名页面" }));
+        } catch {
+          return [];
+        }
+      }
       try {
         const data = await callOp<{ hits: SearchHit[] }>(
           "search",
-          { query: q, limit: 8 },
+          { query: q, limit: 20 },
           getToken(),
         );
-        return data.hits
-          .filter((h) => h.title.toLowerCase().includes(q.toLowerCase()))
-          .slice(0, 8)
-          .map((h) => ({ id: h.nodeId, label: h.title }));
+        const seen = new Set<string>();
+        const result: MentionItem[] = [];
+        for (const h of data.hits) {
+          if (h.nodeId === selfId || seen.has(h.nodeId)) continue;
+          if (!h.title.toLowerCase().includes(q.toLowerCase())) continue;
+          seen.add(h.nodeId);
+          result.push({ id: h.nodeId, label: h.title || "未命名页面" });
+          if (result.length >= 8) break;
+        }
+        return result;
       } catch {
         return [];
       }

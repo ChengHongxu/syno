@@ -83,8 +83,12 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
   const tokenRef = useRef(token);
   useEffect(() => { tokenRef.current = token; }, [token]);
 
-  // mention suggestion 在 editor 生命周期内只创建一次；getter 保证 token 活性
-  const mentionSuggestion = useRef(createMentionSuggestion(() => tokenRef.current)).current;
+  // mention suggestion 在 editor 生命周期内只创建一次；getter 保证 token 与当前文档 ID 活性
+  const nodeIdRef = useRef(nodeId);
+  useEffect(() => { nodeIdRef.current = nodeId; }, [nodeId]);
+  const mentionSuggestion = useRef(
+    createMentionSuggestion(() => tokenRef.current, () => nodeIdRef.current),
+  ).current;
 
   const onOpenNodeRef = useRef(onOpenNode);
   useEffect(() => { onOpenNodeRef.current = onOpenNode; }, [onOpenNode]);

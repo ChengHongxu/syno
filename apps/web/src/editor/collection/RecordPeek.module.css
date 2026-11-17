@@ -96,15 +96,33 @@
   padding: 0 calc(var(--space-3xl) + var(--space-xl) + var(--space-xs)) var(--space-3xl);
 }
 
-/* 10：标题 32 / 700 / 38.4（拍板#8：peek 标题 700） */
+/* 10：标题 32 / 700 / 38.4（拍板#8：peek 标题 700），直接点击可编辑 */
 .peekTitle {
+  display: block;
+  width: 100%;
   margin: var(--space-xl) 0 var(--space-lg);
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
   font-family: var(--font-prose);
   font-size: 32px;
   font-weight: 700;
   line-height: 1.2;
   color: var(--ink);
+  border-radius: var(--radius-sm);
   overflow-wrap: anywhere;
+}
+
+.peekTitle::placeholder {
+  color: var(--ink-3);
+}
+
+.peekTitle:focus-visible {
+  box-shadow: 0 2px 0 0 var(--focus);
 }
 
 /* 10：属性行高 34，行间 4 */

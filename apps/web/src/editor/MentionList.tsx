@@ -31,10 +31,12 @@ const MentionList = forwardRef<MentionListHandle, Props>((props, ref) => {
   useImperativeHandle(ref, () => ({
     onKeyDown({ event }: SuggestionKeyDownProps) {
       if (event.key === "ArrowUp") {
+        if (!props.items.length) return true;
         setSelected((s) => (s - 1 + props.items.length) % props.items.length);
         return true;
       }
       if (event.key === "ArrowDown") {
+        if (!props.items.length) return true;
         setSelected((s) => (s + 1) % props.items.length);
         return true;
       }
@@ -42,19 +44,27 @@ const MentionList = forwardRef<MentionListHandle, Props>((props, ref) => {
         const item = props.items[selected];
         if (item) {
           props.command(item);
+          return true;
         }
-        return true;
+        return false;
       }
       return false;
     },
   }));
 
+  const hasQuery = Boolean(props.query?.trim());
+
   if (!props.items.length) {
-    return <div className={styles.list}><p className={styles.empty}>没有匹配的页面</p></div>;
+    return (
+      <div className={styles.list} data-empty="true">
+        <p className={styles.empty}>{hasQuery ? "没有匹配的页面" : "暂无可提及的页面"}</p>
+      </div>
+    );
   }
 
   return (
     <div className={styles.list} role="listbox" aria-label="提及页面">
+      <div className={styles.groupLabel}>{hasQuery ? "匹配页面" : "最近页面"}</div>
       {props.items.map((item, i) => (
         <button
           key={item.id}

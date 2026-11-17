@@ -28,10 +28,12 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
   useImperativeHandle(ref, () => ({
     onKeyDown({ event }: SuggestionKeyDownProps) {
       if (event.key === "ArrowUp") {
+        if (!props.items.length) return true;
         setSelected((s) => (s - 1 + props.items.length) % props.items.length);
         return true;
       }
       if (event.key === "ArrowDown") {
+        if (!props.items.length) return true;
         setSelected((s) => (s + 1) % props.items.length);
         return true;
       }
@@ -39,8 +41,9 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
         const item = props.items[selected];
         if (item) {
           props.command(item);
+          return true;
         }
-        return true;
+        return false;
       }
       return false;
     },

@@ -1,39 +1,51 @@
 .list {
-  min-width: 220px;
-  max-width: 300px;
+  min-width: 240px;
+  max-width: 324px;
   background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
-  padding: var(--space-xs) 0;
+  padding: var(--space-xs) var(--space-xs);
   overflow: hidden;
+  font-family: var(--font-ui);
+}
+
+.list[data-empty="true"] {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.groupLabel {
+  padding: var(--space-xs) var(--space-sm) var(--space-2xs);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 14.4px;
+  color: var(--ink-2);
 }
 
 .item {
   display: flex;
   align-items: center;
   width: 100%;
-  padding: 6px 12px;
+  height: var(--space-2xl);
+  padding: 0 var(--space-sm);
   border: none;
-  background: none;
+  border-radius: var(--radius-md);
+  background: transparent;
   cursor: pointer;
   text-align: left;
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink);
-  line-height: 1.4;
-  gap: 8px;
-  transition: background 80ms ease;
+  line-height: 1.3;
+  gap: var(--space-sm);
+  transition: background var(--dur-hover) ease-in;
 }
 
 .item:hover,
 .item.selected {
-  background: var(--surface-sunk);
-}
-
-.item.selected {
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .icon {
@@ -46,10 +58,6 @@
   font-size: 12px;
 }
 
-.item.selected .icon {
-  color: var(--agent);
-}
-
 .title {
   flex: 1;
   min-width: 0;
@@ -59,19 +67,26 @@
 }
 
 .empty {
-  padding: 8px 12px;
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-3);
 }
 
 .footer {
   display: flex;
-  gap: 10px;
-  padding: 5px 10px;
-  border-top: 1px solid var(--hairline);
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm) var(--space-2xs);
+  border-top: 1px solid var(--hairline-soft);
   margin-top: var(--space-xs);
   font-family: var(--font-ui);
   font-size: 11px;
   color: var(--ink-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item {
+    transition: none;
+  }
 }

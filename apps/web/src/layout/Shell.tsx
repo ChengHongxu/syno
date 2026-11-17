@@ -121,6 +121,33 @@ function describeWarning(w: MarkdownWarning): string {
 /** node.list 单页上限。侧栏翻页取全，见 refreshNodes */
 const NODE_PAGE = 200;
 
+/** 从地址栏读取当前打开的节点 ID（支持 ?n=<id> 与 /p/<id> 内部链接） */
+function readUrlNodeId(): string | null {
+  const q = new URLSearchParams(window.location.search).get("n")?.trim();
+  if (q) return q;
+  if (window.location.pathname.startsWith("/p/")) {
+    const seg = window.location.pathname.slice(3).split("/")[0]?.trim();
+    if (seg) return seg;
+  }
+  return null;
+}
+
+/** 将活动节点 ID 同步到地址栏，保证浏览器刷新、前进/后退保持在当前文档或集合 */
+function syncUrlNodeId(nodeId: string | null, mode: "push" | "replace" = "push"): void {
+  const url = new URL(window.location.href);
+  if (url.pathname.startsWith("/p/")) url.pathname = "/";
+  if (nodeId) {
+    url.searchParams.set("n", nodeId);
+  } else {
+    url.searchParams.delete("n");
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next === cur) return;
+  if (mode === "replace") window.history.replaceState(null, "", next);
+  else window.history.pushState(null, "", next);
+}
+
 /** 窄屏断点，与 Shell.module.css 末尾的 @media 一致 */
 const NARROW = "(max-width: 1023px)";
 
@@ -419,23 +446,30 @@ export default function Shell({ token, onLogout }: Props) {
     return () => window.removeEventListener("keydown", handler);
   }, [overlayOpen, closeOverlays, toggleRail, togglePanel]);
 
-  const selectNode = useCallback((node: NavNode) => {
+  const selectNode = useCallback((node: NavNode, historyMode: "push" | "replace" | "none" = "push") => {
     setActiveNode(node);
     setLiveTitle(null);
     setDrawerOpen(false);
+    if (historyMode !== "none") syncUrlNodeId(node.id, historyMode);
   }, []);
 
-  const openRef = useRef<((id: string) => void) | null>(null);
+  const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
+    setActiveNode(null);
+    setLiveTitle(null);
+    if (historyMode !== "none") syncUrlNodeId(null, historyMode);
+  }, []);
+
+  const openRef = useRef<((id: string, historyMode?: "push" | "replace" | "none") => void) | null>(null);
   const openById = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, historyMode: "push" | "replace" | "none" = "push") => {
       const known = nodes.find((n) => n.id === nodeId);
       if (known) {
         // 侧栏列表里也有记录节点；它不是可编辑的文档，跳过它打开所属集合
         if (known.type === "record" && known.parentId) {
-          openRef.current?.(known.parentId);
+          openRef.current?.(known.parentId, historyMode === "none" ? "replace" : historyMode);
           return;
         }
-        selectNode(known);
+        selectNode(known, historyMode);
         return;
       }
       callOp<{ node: NavNode & { type: string; parentId: string | null } }>(
@@ -447,17 +481,38 @@ export default function Shell({ token, onLogout }: Props) {
           // 记录没有自己的正文，塞进编辑器只会得到「没有权限打开」。
           // 它是集合里的一行，打开它等于打开那个集合
           if (data.node.type === "record" && data.node.parentId) {
-            openRef.current?.(data.node.parentId);
+            openRef.current?.(data.node.parentId, historyMode === "none" ? "replace" : historyMode);
             return;
           }
           setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
-          selectNode(data.node);
+          selectNode(data.node, historyMode);
         })
-        .catch((e) => setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" }));
+        .catch((e) => {
+          if (historyMode !== "push") clearActiveNode("replace");
+          setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" });
+        });
     },
-    [nodes, selectNode, token],
+    [nodes, selectNode, clearActiveNode, token],
   );
   openRef.current = openById;
+
+  // 首屏刷新恢复地址栏中的文档/集合，并响应浏览器前进/后退
+  useEffect(() => {
+    const initialId = readUrlNodeId();
+    if (initialId) {
+      openRef.current?.(initialId, "replace");
+    }
+    const onPopState = () => {
+      const id = readUrlNodeId();
+      if (!id) {
+        clearActiveNode("none");
+        return;
+      }
+      openRef.current?.(id, "none");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [token, clearActiveNode]);
 
   async function createDoc() {
     if (!defaultSpaceId || creating) return;
@@ -469,8 +524,7 @@ export default function Shell({ token, onLogout }: Props) {
         title: "",
       }, token);
       refreshNodes();
-      setActiveNode(data.node);
-      setDrawerOpen(false);
+      selectNode(data.node, "push");
     } catch (e) {
       setNotice({ title: `新建文档失败：${errText(e)}` });
     } finally {
@@ -568,8 +622,7 @@ export default function Shell({ token, onLogout }: Props) {
         next.delete(parent.id);
         return next;
       });
-      setActiveNode(data.node);
-      setDrawerOpen(false);
+      selectNode(data.node, "push");
     } catch (e) {
       setNotice({ title: `新建子页面失败：${errText(e)}` });
     } finally {
@@ -596,7 +649,7 @@ export default function Shell({ token, onLogout }: Props) {
     if (!window.confirm(message)) return;
     try {
       const res = await callOp<{ deletedIds: string[] }>("node.delete", { nodeId: node.id }, token);
-      if (activeNode && res.deletedIds.includes(activeNode.id)) setActiveNode(null);
+      if (activeNode && res.deletedIds.includes(activeNode.id)) clearActiveNode("replace");
       refreshNodes();
     } catch (e) {
       setNotice({ title: `删除失败：${errText(e)}` });
@@ -715,7 +768,7 @@ export default function Shell({ token, onLogout }: Props) {
           {!collapsed && (
             <div className={styles.navSection}>
               <p className={styles.navLabel}>导航</p>
-              <button className={styles.navItem} onClick={() => { setActiveNode(null); setDrawerOpen(false); }}>
+              <button className={styles.navItem} onClick={() => { clearActiveNode("push"); setDrawerOpen(false); }}>
                 <HomeIcon />
                 <span className={styles.navText}>首页</span>
               </button>
@@ -804,7 +857,7 @@ export default function Shell({ token, onLogout }: Props) {
               </button>
             )}
             <nav className={styles.breadcrumb} aria-label="当前位置">
-              <button className={styles.breadcrumbItem} onClick={() => setActiveNode(null)}>
+              <button className={styles.breadcrumbItem} onClick={() => clearActiveNode("push")}>
                 {spaceName}
               </button>
               {ancestors.map((a) => (

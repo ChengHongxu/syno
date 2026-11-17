@@ -80,11 +80,19 @@ export function RecordPeek({
   onPrev?: () => void;
   onNext?: () => void;
 }) {
+  const peekRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        // 关闭前先让面板内正在编辑的输入框失焦，触发即时保存，避免丢字
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && peekRef.current?.contains(active)) {
+          active.blur();
+        }
+        onClose();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -97,6 +105,15 @@ export function RecordPeek({
 
   if (!record) return null;
 
+  // 后端 deriveTitle 从第一个文本字段派生记录标题：顶部大标题直接绑定该字段，下方属性表不再重复展示
+  const titleField = fields.find((f) => f.type === "text") ?? null;
+  const propFields = fields.filter((f) => !f.hidden && f.id !== titleField?.id);
+  const initialTitle = titleField
+    ? (typeof record.props[titleField.id] === "string" && record.props[titleField.id] !== ""
+        ? String(record.props[titleField.id])
+        : record.title === "未命名记录" ? "" : record.title)
+    : (record.title === "未命名记录" ? "" : record.title);
+
   /** 返回是否保存成功；失败时文本框会退回上次保存的值 */
   async function save(fieldId: string, value: unknown): Promise<boolean> {
     if (!record) return false;
@@ -107,6 +124,7 @@ export function RecordPeek({
         token,
       );
       onSaved(data.record);
+      onError(null);
       return true;
     } catch (err) {
       onError(err instanceof Error ? err.message : "保存失败");
@@ -114,8 +132,39 @@ export function RecordPeek({
     }
   }
 
+  /** 顶部 32px 大标题直接改名，并与主标题文本字段双向同步 */
+  async function saveTitle(raw: string): Promise<boolean> {
+    if (!record) return false;
+    const trimmed = raw.trim();
+    const expectedTitle = trimmed || "未命名记录";
+    try {
+      if (titleField) {
+        const data = await callOp<{ record: RecordRow }>(
+          "record.update",
+          { recordId: record.id, values: { [titleField.id]: trimmed } },
+          token,
+        );
+        let nextRecord = data.record;
+        if (nextRecord.title !== expectedTitle) {
+          await callOp("node.updateTitle", { nodeId: record.id, title: expectedTitle }, token);
+          nextRecord = { ...nextRecord, title: expectedTitle };
+        }
+        onSaved(nextRecord);
+        onError(null);
+        return true;
+      }
+      await callOp("node.updateTitle", { nodeId: record.id, title: expectedTitle }, token);
+      onSaved({ ...record, title: expectedTitle, updatedAt: new Date().toISOString() });
+      onError(null);
+      return true;
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "保存标题失败");
+      return false;
+    }
+  }
+
   return (
-    <aside className={styles.peek} role="dialog" aria-modal="false" aria-label={record.title || "无标题"}>
+    <aside ref={peekRef} className={styles.peek} role="dialog" aria-modal="false" aria-label={record.title || "无标题"}>
       <div className={styles.peekTop}>
         <div className={styles.topGroup}>
           <button ref={closeRef} className={styles.topBtn} onClick={onClose} aria-label="关闭侧边预览" title="关闭（Esc）" type="button">
@@ -132,9 +181,14 @@ export function RecordPeek({
         </div>
       </div>
       <div className={styles.peekScroll}>
-        <h2 className={styles.peekTitle}>{record.title || "无标题"}</h2>
+        <PeekTitle
+          key={record.id}
+          initial={initialTitle}
+          label={titleField?.name ?? "记录标题"}
+          onCommit={saveTitle}
+        />
         <div className={styles.props}>
-          {fields.map((field) => (
+          {propFields.map((field) => (
             <div key={field.id} className={styles.propRow}>
               <div className={styles.propLabel}>
                 <TypeIcon type={field.type} className={styles.propIcon} />
@@ -268,6 +322,74 @@ function PeekControl({
       {text}
       <UrlOpen value={value} />
     </div>
+  );
+}
+
+function PeekTitle({
+  initial,
+  label,
+  onCommit,
+}: {
+  initial: string;
+  label: string;
+  onCommit: (v: string) => Promise<boolean>;
+}) {
+  const [value, setValue] = useState(initial);
+  const committedRef = useRef(initial);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  function resize() {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }
+
+  useEffect(() => {
+    if (document.activeElement === textareaRef.current) return;
+    setValue(initial);
+    committedRef.current = initial;
+  }, [initial]);
+
+  useEffect(() => {
+    resize();
+  }, [value]);
+
+  async function commit() {
+    const normalized = value.trim();
+    if (normalized === committedRef.current.trim()) {
+      if (value !== normalized) setValue(normalized);
+      return;
+    }
+    const previous = committedRef.current;
+    committedRef.current = normalized;
+    if (!(await onCommit(normalized))) {
+      committedRef.current = previous;
+      setValue(previous);
+    } else if (value !== normalized) {
+      setValue(normalized);
+    }
+  }
+
+  return (
+    <textarea
+      ref={textareaRef}
+      className={styles.peekTitle}
+      data-peek-title="true"
+      rows={1}
+      value={value}
+      placeholder="无标题"
+      aria-label={label}
+      spellCheck={false}
+      onChange={(e) => setValue(e.target.value.replace(/\n/g, ""))}
+      onBlur={() => void commit()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+    />
   );
 }
 

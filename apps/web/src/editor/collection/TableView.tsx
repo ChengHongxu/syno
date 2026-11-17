@@ -355,7 +355,7 @@ export default function TableView({
       {selectedRecord && (
         <RecordPeek
           record={selectedRecord}
-          fields={shown}
+          fields={fields}
           token={token}
           onSaved={(updated) => {
             saved(updated);

@@ -787,7 +787,7 @@ export default function KanbanView({
       {peekId && (
         <RecordPeek
           record={records.find((r) => r.id === peekId) ?? null}
-          fields={fields}
+          fields={allFields}
           token={token}
           onSaved={(updated) => {
             setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
