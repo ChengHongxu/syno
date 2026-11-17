@@ -412,3 +412,73 @@
 }
 .undoBtn:hover { background: var(--surface-sunk); color: var(--ink); }
 .undoBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── 授权范围 ─────────────────────────────────────────────────── */
+
+.grantList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.grantItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  font-size: 12px;
+}
+
+.grantRelation {
+  font-weight: 600;
+  color: var(--agent-ink);
+  background: var(--agent-wash);
+  padding: 1px 6px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.grantObject { flex: 1; min-width: 0; color: var(--ink-2); }
+
+.grantId {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.grantExpiry { font-size: 11px; color: var(--ink-3); flex-shrink: 0; }
+
+/* ── 最近变更 ─────────────────────────────────────────────────── */
+
+.changeList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.changeItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  font-size: 12px;
+}
+
+.changeOp { flex: 1; color: var(--ink); }
+
+.changeMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  color: var(--ink-3);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.riskBadge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--surface-sunk);
+  color: var(--ink-3);
+}
+.riskBadge[data-risk="2"] { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
+.riskBadge[data-risk="3"],
+.riskBadge[data-risk="4"] { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }

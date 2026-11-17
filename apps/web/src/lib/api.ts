@@ -49,7 +49,14 @@ export async function callOp<T>(
 
 /* ------------------------------ 主体缓存 ------------------------------ */
 
-let principalCache: { token: string; id: string } | null = null;
+export interface PrincipalSelf {
+  id: string;
+  kind: "human" | "agent" | "service";
+  handle: string;
+  displayName: string;
+}
+
+let principalCache: { token: string; self: PrincipalSelf } | null = null;
 
 /**
  * 当前 token 对应的主体 ID，进程内缓存一次。
@@ -58,10 +65,15 @@ let principalCache: { token: string; id: string } | null = null;
  * 所以按 token 缓存；token 变了（重新登录/换账号）自然重新取。
  */
 export async function getPrincipalId(token: string): Promise<string> {
-  if (principalCache?.token === token) return principalCache.id;
-  const data = await callOp<{ principal: { id: string } }>("principal.whoami", {}, token);
-  principalCache = { token, id: data.principal.id };
-  return data.principal.id;
+  return (await getPrincipalSelf(token)).id;
+}
+
+/** 完整的自身主体信息。同一个 token 只打一次网络请求。 */
+export async function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
+  if (principalCache?.token === token) return principalCache.self;
+  const data = await callOp<{ principal: PrincipalSelf }>("principal.whoami", {}, token);
+  principalCache = { token, self: data.principal };
+  return data.principal;
 }
 
 /** 退出登录时调用，避免下一个账号复用上一个账号的缓存键 */

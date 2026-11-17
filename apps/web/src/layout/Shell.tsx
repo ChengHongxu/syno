@@ -7,6 +7,7 @@ import { XIcon, SunIcon, MoonIcon, MonitorIcon } from "../components/icons.tsx";
 import { applyThemePref, nextThemePref, readThemePref, THEME_LABEL, type ThemePref } from "../lib/theme.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
+import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
 import CollectionPane from "../editor/collection/CollectionPane.tsx";
@@ -204,6 +205,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [agentPageOpen, setAgentPageOpen] = useState(false);
+  const [presence, setPresence] = useState<PresenceEntry[]>([]);
   // 窄屏抽屉侧滑：只认手指；记录起点与目标元素，横向为主才接管
   const swipeRef = useRef<{ kind: "rail" | "panel"; el: HTMLElement; x: number; y: number; claimed: boolean; axis: "x" | "y" } | null>(null);
   // 收尾动画的定时器：手势中途再次按下要先取消，否则上一段会把这一段的样式清掉
@@ -872,13 +874,28 @@ export default function Shell({ token, onLogout }: Props) {
         </div>
 
         <div className={styles.railBottom}>
-          {!collapsed && (
-            <div className={styles.agentStatus} title="知识助手通过 MCP 接入">
-              <span className={styles.agentDot} aria-hidden />
-              <span className={styles.agentLabel}>知识助手</span>
-              <span className={styles.agentCount}>在线</span>
-            </div>
-          )}
+          {!collapsed && (() => {
+            const agents = presence.filter((p) => p.kind === "agent");
+            const editing = agents.filter((p) => p.activity === "editing");
+            if (agents.length === 0) return null;
+            const label = editing.length > 0
+              ? `${editing[0]!.displayName}…`
+              : agents.length === 1
+              ? agents[0]!.displayName
+              : `${agents.length} 个 Agent`;
+            const title = agents.map((a) =>
+              `${a.displayName}（${a.activity === "editing" ? "正在写入" : "正在查看"}）`
+            ).join("、");
+            return (
+              <div className={styles.agentStatus} title={title}>
+                <span className={styles.agentDot} aria-hidden />
+                <span className={styles.agentLabel}>{label}</span>
+                <span className={styles.agentCount}>
+                  {editing.length > 0 ? "写入中" : "在线"}
+                </span>
+              </div>
+            );
+          })()}
           <button
             className={styles.themeBtn}
             onClick={() => {
@@ -1054,7 +1071,7 @@ export default function Shell({ token, onLogout }: Props) {
               ) : (
                 <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>
                   {EditorPaneComponent ? (
-                    <EditorPaneComponent nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} onOpenNode={openById} />
+                    <EditorPaneComponent nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} onOpenNode={openById} onPresenceChange={setPresence} />
                   ) : (
                     <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
                       <div className={styles.skelTitle} />

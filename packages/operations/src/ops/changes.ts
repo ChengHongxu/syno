@@ -29,6 +29,7 @@ export const changeList = defineOp({
   input: z.object({
     nodeId: z.string().optional(),
     sessionId: z.string().optional(),
+    principalId: z.string().optional(),
     limit: z.number().int().min(1).max(200).default(50),
   }),
   output: z.object({ changes: z.array(z.custom<ChangeView>()) }),
@@ -59,9 +60,16 @@ export const changeList = defineOp({
         where workspace_id = $1
           and ($2::text is null or node_id = $2)
           and ($3::text is null or session_id = $3)
+          and ($4::text is null or principal_id = $4)
         order by seq desc
-        limit $4`,
-      [ctx.principal.workspace_id, input.nodeId ?? null, input.sessionId ?? null, input.limit],
+        limit $5`,
+      [
+        ctx.principal.workspace_id,
+        input.nodeId ?? null,
+        input.sessionId ?? null,
+        input.principalId ?? null,
+        input.limit,
+      ],
     );
     return {
       changes: res.rows.map((r) => ({

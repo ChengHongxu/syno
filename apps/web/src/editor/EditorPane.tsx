@@ -25,7 +25,7 @@ import { PagePicker } from "./nodelink/PagePicker.tsx";
 import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
 import { LinkDialog } from "./LinkDialog.tsx";
-import { callOp, getPrincipalId } from "../lib/api.ts";
+import { callOp, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
 import { forgetCachedDocMeta, getCachedDocMeta, putCachedDocMeta } from "../lib/doc-cache.ts";
 import { openLocalMirror, type LocalMirror } from "./offline.ts";
 import styles from "./EditorPane.module.css";
@@ -44,6 +44,17 @@ interface Props {
   onTitleChange?: (title: string) => void;
   /** 跳到另一篇文档（反链面板、正文里的页面引用） */
   onOpenNode?: (nodeId: string) => void;
+  /** 当前文档的在线主体列表变化时回调，用于侧栏的"Agent 在线" */
+  onPresenceChange?: (present: PresenceEntry[]) => void;
+}
+
+/** awareness 上对外可见的在线主体条目。 */
+export interface PresenceEntry {
+  principalId: string;
+  kind: "human" | "agent" | "service";
+  displayName: string;
+  /** 当前活动：编辑 = 正在写入，只在线 = 正在查看。 */
+  activity: "viewing" | "editing";
 }
 
 /**
@@ -70,7 +81,7 @@ function statusLabel(status: ConnStatus, localReady: boolean, save: SaveState): 
 /**
  * 编辑窗格：标题 + Tiptap + Yjs + Hocuspocus。
  */
-export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }: Props) {
+export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, onPresenceChange }: Props) {
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   // 「已保存」只停一会儿就退回「已同步」，否则状态条一直挂着一个常驻的确认，
@@ -208,7 +219,18 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
       name: nodeId,
       document: ydoc,
       token,
-      onConnect() { setStatus("connected"); },
+      onConnect() {
+        setStatus("connected");
+        // 连上后把自己的信息写入 awareness，让同文档的其他连接看到
+        getPrincipalSelf(token)
+          .then((self) => {
+            provider.setAwarenessField("principalId", self.id);
+            provider.setAwarenessField("kind", self.kind);
+            provider.setAwarenessField("displayName", self.displayName);
+            provider.setAwarenessField("activity", "viewing");
+          })
+          .catch(() => {});
+      },
       // 服务端投影进库之后回一条 stateless 消息。载荷不是协议的一部分，
       // 解析失败就当没收到，不能让一条可选回执把连接搞挂
       onStateless({ payload }: { payload: string }) {
@@ -236,8 +258,50 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode }:
       },
     });
     providerRef.current = provider;
-    return () => { provider.destroy(); };
-  }, [nodeId, token, ydoc, localReady]);
+
+    // 把 awareness 变化翻译成 PresenceEntry[]，回调给外层。外层据此更新侧栏的"Agent 在线"。
+    const awareness = provider.awareness;
+    const emitPresence = () => {
+      if (!onPresenceChange || !awareness) return;
+      const states = awareness.getStates();
+      const entries: PresenceEntry[] = [];
+      for (const state of states.values()) {
+        const principalId = state["principalId"];
+        const kind = state["kind"];
+        const displayName = state["displayName"];
+        const activity = state["activity"];
+        if (typeof principalId === "string" && typeof displayName === "string") {
+          entries.push({
+            principalId,
+            kind: kind === "agent" || kind === "service" || kind === "human" ? kind : "human",
+            displayName,
+            activity: activity === "editing" ? "editing" : "viewing",
+          });
+        }
+      }
+      onPresenceChange(entries);
+    };
+    if (awareness) awareness.on("change", emitPresence);
+
+    // 本地事务发生时把 activity 升级为 editing；静置一段时间后回落到 viewing
+    let editingTimer: number | null = null;
+    const markEditing = () => {
+      provider.setAwarenessField("activity", "editing");
+      if (editingTimer !== null) window.clearTimeout(editingTimer);
+      editingTimer = window.setTimeout(() => {
+        provider.setAwarenessField("activity", "viewing");
+        editingTimer = null;
+      }, 2000);
+    };
+    ydoc.on("update", markEditing);
+
+    return () => {
+      if (awareness) awareness.off("change", emitPresence);
+      ydoc.off("update", markEditing);
+      if (editingTimer !== null) window.clearTimeout(editingTimer);
+      provider.destroy();
+    };
+  }, [nodeId, token, ydoc, localReady, onPresenceChange]);
 
   const editor = useEditor({
     // 默认值会在渲染阶段就 new 出 editor 并挂一个游离 div，同时起一个 1ms 的

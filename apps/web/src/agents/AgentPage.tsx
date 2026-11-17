@@ -25,6 +25,24 @@ interface Credential {
   active: boolean;
 }
 
+interface GrantView {
+  id: string;
+  subject: string;
+  relation: string;
+  object: string;
+  expiresAt: string | null;
+  grantedBy: string;
+}
+
+interface ChangeView {
+  id: string;
+  op: string;
+  nodeId: string | null;
+  sessionId: string | null;
+  riskClass: number;
+  createdAt: string;
+}
+
 interface SessionView {
   id: string;
   principalId: string;
@@ -186,6 +204,8 @@ function AgentDetail({
 }) {
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [sessions, setSessions] = useState<SessionView[]>([]);
+  const [grants, setGrants] = useState<GrantView[]>([]);
+  const [changes, setChanges] = useState<ChangeView[]>([]);
   const [creatingCred, setCreatingCred] = useState(false);
   const [credLabel, setCredLabel] = useState("");
   const [credExpiry, setCredExpiry] = useState("");
@@ -198,6 +218,8 @@ function AgentDetail({
   useEffect(() => {
     loadCredentials();
     loadSessions();
+    loadGrants();
+    loadChanges();
   }, [agent.id]);
 
   async function loadCredentials() {
@@ -218,6 +240,28 @@ function AgentDetail({
         token,
       );
       setSessions(data.sessions);
+    } catch { /* skip */ }
+  }
+
+  async function loadGrants() {
+    try {
+      const data = await callOp<{ grants: GrantView[] }>(
+        "grant.list",
+        { subject: `principal:${agent.id}` },
+        token,
+      );
+      setGrants(data.grants);
+    } catch { /* skip */ }
+  }
+
+  async function loadChanges() {
+    try {
+      const data = await callOp<{ changes: ChangeView[] }>(
+        "change.list",
+        { principalId: agent.id, limit: 20 },
+        token,
+      );
+      setChanges(data.changes);
     } catch { /* skip */ }
   }
 
@@ -437,11 +481,72 @@ function AgentDetail({
           ))}
         </ul>
       </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>授权范围</h3>
+        {grants.length === 0 ? (
+          <p className={styles.hint}>未授予任何权限</p>
+        ) : (
+          <ul className={styles.grantList}>
+            {grants.map((g) => {
+              const [objType, objId] = g.object.split(":");
+              const objLabel = objType === "space" ? "空间" : objType === "node" ? "文档" : g.object;
+              return (
+                <li key={g.id} className={styles.grantItem}>
+                  <span className={styles.grantRelation}>{RELATION_LABEL[g.relation] ?? g.relation}</span>
+                  <span className={styles.grantObject}>{objLabel} <code className={styles.grantId}>{objId?.slice(-6)}</code></span>
+                  {g.expiresAt && (
+                    <span className={styles.grantExpiry}>过期 {new Date(g.expiresAt).toLocaleDateString("zh-CN")}</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>最近变更</h3>
+        {changes.length === 0 ? (
+          <p className={styles.hint}>暂无变更记录</p>
+        ) : (
+          <ul className={styles.changeList}>
+            {changes.map((c) => (
+              <li key={c.id} className={styles.changeItem}>
+                <span className={styles.changeOp}>{OP_LABEL[c.op] ?? c.op}</span>
+                <span className={styles.changeMeta}>
+                  {relativeTime(c.createdAt)}
+                  {c.riskClass >= 2 && <span className={styles.riskBadge} data-risk={c.riskClass}>L{c.riskClass}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
 
-/* ── Shared helpers ───────────────────────────────────────────── */
+const RELATION_LABEL: Record<string, string> = {
+  viewer: "只读",
+  commenter: "评论",
+  editor: "编辑",
+  publisher: "发布",
+  owner: "所有者",
+  approver: "审批者",
+};
+
+const OP_LABEL: Record<string, string> = {
+  "node.create": "创建文档",
+  "node.setBlocks": "修改正文",
+  "node.patchBlocks": "块级修改",
+  "node.updateTitle": "改标题",
+  "node.move": "移动文档",
+  "node.delete": "删除文档",
+  "node.restore": "恢复文档",
+  "record.create": "新建记录",
+  "record.update": "改记录",
+};
 
 function TrustBadge({ level }: { level: number }) {
   return (
