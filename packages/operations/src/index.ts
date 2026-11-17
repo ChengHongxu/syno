@@ -14,6 +14,8 @@ import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantList, grantRevoke } from "./ops/grants.js";
 import { proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
 import { fileDelete, fileGet, fileUpload } from "./ops/files.js";
+import { agentCreate, agentUpdate } from "./ops/agents.js";
+import { sessionCreate, sessionClose, sessionUndo, sessionList } from "./ops/sessions.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
@@ -53,6 +55,13 @@ const ALL: AnyOp[] = [
   fileUpload,
   fileGet,
   fileDelete,
+  // M2-A: Agent 主体 + 会话
+  agentCreate,
+  agentUpdate,
+  sessionCreate,
+  sessionClose,
+  sessionUndo,
+  sessionList,
 ];
 
 export class OperationRegistry {

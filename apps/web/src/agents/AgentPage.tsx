@@ -1,0 +1,589 @@
+import { useState, useEffect, useCallback } from "react";
+import { callOp } from "../lib/api.ts";
+import { XIcon } from "../components/icons.tsx";
+import styles from "./AgentPage.module.css";
+
+interface AgentView {
+  id: string;
+  kind: "agent";
+  handle: string;
+  displayName: string;
+  agentKind: string | null;
+  ownerId: string;
+  trustLevel: number;
+  status: string;
+  createdAt: string;
+}
+
+interface Credential {
+  id: string;
+  label: string;
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  active: boolean;
+}
+
+interface SessionView {
+  id: string;
+  principalId: string;
+  title: string;
+  status: "open" | "closed" | "reverted";
+  startedAt: string;
+  closedAt: string | null;
+}
+
+interface Props {
+  token: string;
+  onClose: () => void;
+}
+
+type View = "list" | "create" | "detail";
+
+export default function AgentPage({ token, onClose }: Props) {
+  const [view, setView] = useState<View>("list");
+  const [agents, setAgents] = useState<AgentView[]>([]);
+  const [selected, setSelected] = useState<AgentView | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadAgents = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await callOp<{ principals: AgentView[] }>(
+        "principal.list",
+        { kind: "agent" },
+        token,
+      );
+      setAgents(data.principals);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => { loadAgents(); }, [loadAgents]);
+
+  function openDetail(agent: AgentView) {
+    setSelected(agent);
+    setView("detail");
+  }
+
+  return (
+    <div className={styles.overlay} role="dialog" aria-modal aria-label="Agent 管理">
+      <div className={styles.panel}>
+        <header className={styles.header}>
+          <h2 className={styles.title}>
+            {view === "list" && "Agent 管理"}
+            {view === "create" && "新建 Agent"}
+            {view === "detail" && (selected?.displayName ?? "Agent 详情")}
+          </h2>
+          <div className={styles.headerActions}>
+            {view === "list" && (
+              <button className={styles.createBtn} onClick={() => setView("create")}>
+                + 新建 Agent
+              </button>
+            )}
+            {view !== "list" && (
+              <button className={styles.backBtn} onClick={() => { setView("list"); setSelected(null); }}>
+                ← 返回
+              </button>
+            )}
+            <button className={styles.closeBtn} onClick={onClose} aria-label="关闭"><XIcon /></button>
+          </div>
+        </header>
+
+        <div className={styles.body}>
+          {view === "list" && (
+            <AgentList
+              agents={agents}
+              loading={loading}
+              error={error}
+              onRetry={loadAgents}
+              onSelect={openDetail}
+            />
+          )}
+          {view === "create" && (
+            <CreateAgentForm
+              token={token}
+              onCreated={(agent) => {
+                setAgents((prev) => [agent, ...prev]);
+                setSelected(agent);
+                setView("detail");
+              }}
+              onCancel={() => setView("list")}
+            />
+          )}
+          {view === "detail" && selected && (
+            <AgentDetail
+              agent={selected}
+              token={token}
+              onUpdated={(updated) => {
+                setSelected(updated);
+                setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
+              }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── List ─────────────────────────────────────────────────────── */
+
+function AgentList({
+  agents, loading, error, onRetry, onSelect,
+}: {
+  agents: AgentView[];
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onSelect: (a: AgentView) => void;
+}) {
+  if (loading) return <p className={styles.state}>加载中…</p>;
+  if (error) return (
+    <div className={styles.state}>
+      <p className={styles.errorText}>{error}</p>
+      <button onClick={onRetry}>重试</button>
+    </div>
+  );
+  if (agents.length === 0) return (
+    <div className={styles.empty}>
+      <p>还没有 Agent</p>
+      <p className={styles.emptyHint}>点击右上角「新建 Agent」创建第一个。</p>
+    </div>
+  );
+  return (
+    <ul className={styles.agentList}>
+      {agents.map((a) => (
+        <li key={a.id} className={styles.agentItem} onClick={() => onSelect(a)}>
+          <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
+          <div className={styles.agentMeta}>
+            <span className={styles.agentName}>{a.displayName}</span>
+            <span className={styles.agentHandle}>@{a.handle}</span>
+          </div>
+          <TrustBadge level={a.trustLevel} />
+          <StatusBadge status={a.status} />
+          <span className={styles.chevron}>›</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/* ── Detail ───────────────────────────────────────────────────── */
+
+function AgentDetail({
+  agent, token, onUpdated,
+}: {
+  agent: AgentView;
+  token: string;
+  onUpdated: (a: AgentView) => void;
+}) {
+  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [sessions, setSessions] = useState<SessionView[]>([]);
+  const [creatingCred, setCreatingCred] = useState(false);
+  const [credLabel, setCredLabel] = useState("");
+  const [credExpiry, setCredExpiry] = useState("");
+  const [newToken, setNewToken] = useState<string | null>(null);
+  const [updatingTrust, setUpdatingTrust] = useState(false);
+  const [trustDraft, setTrustDraft] = useState(agent.trustLevel);
+  const [undoingSession, setUndoingSession] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadCredentials();
+    loadSessions();
+  }, [agent.id]);
+
+  async function loadCredentials() {
+    try {
+      const res = await fetch(`/api/credentials?agentId=${agent.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json() as { credentials: Credential[] };
+      setCredentials(data.credentials);
+    } catch { /* skip */ }
+  }
+
+  async function loadSessions() {
+    try {
+      const data = await callOp<{ sessions: SessionView[] }>(
+        "session.list",
+        { principalId: agent.id, limit: 10 },
+        token,
+      );
+      setSessions(data.sessions);
+    } catch { /* skip */ }
+  }
+
+  async function createCredential(e: React.FormEvent) {
+    e.preventDefault();
+    setCreatingCred(true);
+    setError(null);
+    setNewToken(null);
+    try {
+      const res = await fetch("/api/credentials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          agentId: agent.id,
+          label: credLabel || `凭据 ${new Date().toLocaleDateString("zh-CN")}`,
+          expiresInHours: credExpiry ? Number(credExpiry) * 24 : undefined,
+        }),
+      });
+      const data = await res.json() as { token?: string; error?: { message: string } };
+      if (!res.ok) throw new Error(data.error?.message ?? "创建失败");
+      setNewToken(data.token ?? null);
+      setCredLabel("");
+      setCredExpiry("");
+      await loadCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingCred(false);
+    }
+  }
+
+  async function revokeCredential(credId: string) {
+    if (!window.confirm("确认吊销此凭据？吊销后立即失效。")) return;
+    try {
+      await fetch(`/api/credentials/${credId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      await loadCredentials();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function saveTrustLevel() {
+    if (trustDraft === agent.trustLevel) return;
+    setUpdatingTrust(true);
+    setError(null);
+    try {
+      const data = await callOp<{ agent: AgentView }>("agent.update", {
+        agentId: agent.id,
+        trustLevel: trustDraft,
+      }, token);
+      onUpdated(data.agent);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setTrustDraft(agent.trustLevel);
+    } finally {
+      setUpdatingTrust(false);
+    }
+  }
+
+  async function toggleStatus() {
+    const next = agent.status === "active" ? "suspended" : "active";
+    if (!window.confirm(`确认${next === "suspended" ? "暂停" : "恢复"} Agent @${agent.handle}？`)) return;
+    try {
+      const data = await callOp<{ agent: AgentView }>("agent.update", {
+        agentId: agent.id,
+        status: next,
+      }, token);
+      onUpdated(data.agent);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function undoSession(sessionId: string) {
+    if (!window.confirm("确认撤销整个会话？所有可逆变更将被回滚。")) return;
+    setUndoingSession(sessionId);
+    setError(null);
+    try {
+      await callOp("session.undo", { sessionId }, token);
+      await loadSessions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUndoingSession(null);
+    }
+  }
+
+  return (
+    <div className={styles.detail}>
+      {error && <p className={styles.errorText}>{error}</p>}
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>基本信息</h3>
+        <dl className={styles.meta}>
+          <dt>Handle</dt><dd>@{agent.handle}</dd>
+          <dt>类型</dt><dd>{agent.agentKind ?? "—"}</dd>
+          <dt>状态</dt><dd><StatusBadge status={agent.status} /></dd>
+          <dt>创建时间</dt><dd>{new Date(agent.createdAt).toLocaleString("zh-CN")}</dd>
+        </dl>
+        <button
+          className={agent.status === "active" ? styles.suspendBtn : styles.submitBtn}
+          onClick={toggleStatus}
+        >
+          {agent.status === "active" ? "暂停 Agent" : "恢复 Agent"}
+        </button>
+      </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>
+          信任等级：<strong>{trustDraft}</strong>
+        </h3>
+        <input
+          type="range"
+          min={0}
+          max={4}
+          value={trustDraft}
+          onChange={(e) => setTrustDraft(Number(e.target.value))}
+          className={styles.slider}
+        />
+        <p className={styles.hint}>
+          {trustDraft < 2
+            ? "L2+ 操作需人工审批"
+            : trustDraft === 2
+            ? "L2 操作自动执行，L3+ 需审批"
+            : "L3 以下自动执行（高信任）"}
+        </p>
+        {trustDraft !== agent.trustLevel && (
+          <button
+            className={styles.submitBtn}
+            onClick={saveTrustLevel}
+            disabled={updatingTrust}
+          >
+            {updatingTrust ? "保存中…" : "保存信任等级"}
+          </button>
+        )}
+      </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>凭据</h3>
+        {newToken && (
+          <div className={styles.tokenBox}>
+            <p className={styles.tokenWarn}>⚠ 此 token 仅显示一次，请立即复制保存：</p>
+            <code className={styles.tokenValue}>{newToken}</code>
+            <button className={styles.cancelBtn} onClick={() => setNewToken(null)}>已保存，关闭</button>
+          </div>
+        )}
+        <ul className={styles.credList}>
+          {credentials.map((cr) => (
+            <li key={cr.id} className={styles.credItem} data-active={String(cr.active)}>
+              <div className={styles.credMeta}>
+                <span className={styles.credLabel}>{cr.label || "（无标签）"}</span>
+                <span className={styles.credDetail}>
+                  {cr.lastUsedAt ? `最近使用 ${relativeTime(cr.lastUsedAt)}` : "从未使用"}
+                  {cr.expiresAt && ` · 过期 ${new Date(cr.expiresAt).toLocaleDateString("zh-CN")}`}
+                </span>
+              </div>
+              {cr.active && (
+                <button
+                  className={styles.revokeBtn}
+                  onClick={() => revokeCredential(cr.id)}
+                >
+                  吊销
+                </button>
+              )}
+              {!cr.active && <span className={styles.revokedTag}>已吊销</span>}
+            </li>
+          ))}
+          {credentials.length === 0 && <li className={styles.credEmpty}>暂无凭据</li>}
+        </ul>
+
+        <form className={styles.credForm} onSubmit={createCredential}>
+          <input
+            className={styles.inputSm}
+            value={credLabel}
+            onChange={(e) => setCredLabel(e.target.value)}
+            placeholder="标签（可选）"
+          />
+          <input
+            className={styles.inputSm}
+            type="number"
+            min={1}
+            value={credExpiry}
+            onChange={(e) => setCredExpiry(e.target.value)}
+            placeholder="有效天数（空=永久）"
+          />
+          <button type="submit" className={styles.submitBtn} disabled={creatingCred}>
+            {creatingCred ? "生成中…" : "生成新凭据"}
+          </button>
+        </form>
+      </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>最近会话</h3>
+        {sessions.length === 0 && <p className={styles.hint}>暂无会话记录</p>}
+        <ul className={styles.sessionList}>
+          {sessions.map((s) => (
+            <li key={s.id} className={styles.sessionItem}>
+              <div className={styles.sessionMeta}>
+                <span className={styles.sessionTitle}>{s.title}</span>
+                <span className={styles.sessionDetail}>
+                  {relativeTime(s.startedAt)} · <SessionStatusBadge status={s.status} />
+                </span>
+              </div>
+              {(s.status === "open" || s.status === "closed") && (
+                <button
+                  className={styles.undoBtn}
+                  onClick={() => undoSession(s.id)}
+                  disabled={undoingSession === s.id}
+                >
+                  {undoingSession === s.id ? "撤销中…" : "整体撤销"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+/* ── Shared helpers ───────────────────────────────────────────── */
+
+function TrustBadge({ level }: { level: number }) {
+  return (
+    <span className={styles.trustBadge} data-level={level > 1 ? "high" : level === 1 ? "mid" : "low"}>
+      L{level}
+    </span>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  return (
+    <span className={styles.statusBadge} data-status={status}>
+      {status === "active" ? "活跃" : status === "suspended" ? "已暂停" : status}
+    </span>
+  );
+}
+
+function SessionStatusBadge({ status }: { status: SessionView["status"] }) {
+  const label = { open: "进行中", closed: "已关闭", reverted: "已撤销" }[status];
+  return <span className={styles.sessionStatus} data-status={status}>{label}</span>;
+}
+
+function initial(name: string): string {
+  const ch = Array.from(name.trim())[0] ?? "?";
+  return /[a-z]/i.test(ch) ? ch.toUpperCase() : ch;
+}
+
+function relativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const min = Math.round(diff / 60000);
+  if (min < 1) return "刚刚";
+  if (min < 60) return `${min} 分钟前`;
+  const hour = Math.round(min / 60);
+  if (hour < 24) return `${hour} 小时前`;
+  return `${Math.round(hour / 24)} 天前`;
+}
+
+/* ── Create ───────────────────────────────────────────────────── */
+
+function CreateAgentForm({
+  token, onCreated, onCancel,
+}: {
+  token: string;
+  onCreated: (a: AgentView) => void;
+  onCancel: () => void;
+}) {
+  const [handle, setHandle] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [agentKind, setAgentKind] = useState("");
+  const [trustLevel, setTrustLevel] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      const data = await callOp<{ agent: AgentView }>("agent.create", {
+        handle,
+        displayName,
+        agentKind: agentKind || undefined,
+        trustLevel,
+      }, token);
+      onCreated(data.agent);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <form className={styles.form} onSubmit={submit}>
+      {error && <p className={styles.errorText}>{error}</p>}
+
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="ag-handle">Handle（唯一标识）</label>
+        <input
+          id="ag-handle"
+          className={styles.input}
+          value={handle}
+          onChange={(e) => setHandle(e.target.value)}
+          placeholder="my-agent"
+          pattern="[a-z0-9_-]+"
+          required
+          autoFocus
+        />
+        <span className={styles.hint}>只允许小写字母、数字、_ 和 -</span>
+      </div>
+
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="ag-name">显示名称</label>
+        <input
+          id="ag-name"
+          className={styles.input}
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
+          placeholder="代码整理助手"
+          required
+        />
+      </div>
+
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="ag-kind">Agent 类型（可选）</label>
+        <input
+          id="ag-kind"
+          className={styles.input}
+          value={agentKind}
+          onChange={(e) => setAgentKind(e.target.value)}
+          placeholder="claude-code / codex / custom"
+        />
+      </div>
+
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="ag-trust">
+          初始信任等级：<strong>{trustLevel}</strong>
+        </label>
+        <input
+          id="ag-trust"
+          type="range"
+          min={0}
+          max={4}
+          value={trustLevel}
+          onChange={(e) => setTrustLevel(Number(e.target.value))}
+          className={styles.slider}
+        />
+        <span className={styles.hint}>
+          {trustLevel < 2
+            ? "L2+ 操作需人工审批"
+            : trustLevel === 2
+            ? "L2 操作自动执行，L3+ 需审批"
+            : "L3 以下自动执行（高信任）"}
+        </span>
+      </div>
+
+      <div className={styles.formActions}>
+        <button type="button" className={styles.cancelBtn} onClick={onCancel}>取消</button>
+        <button type="submit" className={styles.submitBtn} disabled={submitting}>
+          {submitting ? "创建中…" : "创建 Agent"}
+        </button>
+      </div>
+    </form>
+  );
+}

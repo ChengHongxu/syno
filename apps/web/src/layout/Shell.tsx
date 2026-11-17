@@ -13,6 +13,7 @@ import CollectionPane from "../editor/collection/CollectionPane.tsx";
 import { DEFAULT_COLLECTION_FIELDS } from "../editor/collection/defaultSchema.ts";
 import AuditPanel from "./AuditPanel.tsx";
 import ProposalInbox from "../proposals/ProposalInbox.tsx";
+import AgentPage from "../agents/AgentPage.tsx";
 
 // 编辑器栈（Tiptap/ProseMirror/Yjs/Hocuspocus）比应用其余部分加起来还大，
 // 而登录后第一屏通常先看集合或空状态。按需加载：打开文档时才请求。
@@ -202,6 +203,7 @@ export default function Shell({ token, onLogout }: Props) {
   // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
   const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [agentPageOpen, setAgentPageOpen] = useState(false);
   // 窄屏抽屉侧滑：只认手指；记录起点与目标元素，横向为主才接管
   const swipeRef = useRef<{ kind: "rail" | "panel"; el: HTMLElement; x: number; y: number; claimed: boolean; axis: "x" | "y" } | null>(null);
   // 收尾动画的定时器：手势中途再次按下要先取消，否则上一段会把这一段的样式清掉
@@ -827,6 +829,10 @@ export default function Shell({ token, onLogout }: Props) {
                 <InboxIcon />
                 <span className={styles.navText}>收件箱</span>
               </button>
+              <button className={styles.navItem} onClick={() => { setAgentPageOpen(true); setDrawerOpen(false); }}>
+                <AgentIcon />
+                <span className={styles.navText}>Agent 管理</span>
+              </button>
             </div>
           )}
 
@@ -1128,6 +1134,13 @@ export default function Shell({ token, onLogout }: Props) {
         <ProposalInbox
           token={token}
           onClose={() => setInboxOpen(false)}
+        />
+      )}
+
+      {agentPageOpen && (
+        <AgentPage
+          token={token}
+          onClose={() => setAgentPageOpen(false)}
         />
       )}
     </div>
@@ -1457,6 +1470,18 @@ function InboxIcon() {
   return (
     <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+    </svg>
+  );
+}
+
+function AgentIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="11" width="18" height="10" rx="2" />
+      <circle cx="12" cy="5" r="2" />
+      <path d="M12 7v4" />
+      <line x1="8" y1="16" x2="8" y2="16" />
+      <line x1="16" y1="16" x2="16" y2="16" />
     </svg>
   );
 }
