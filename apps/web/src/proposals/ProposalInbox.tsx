@@ -8,6 +8,7 @@ interface Proposal {
   id: string;
   sessionId: string | null;
   authorId: string;
+  authorName: string;
   title: string;
   rationale: string | null;
   riskClass: number;
@@ -142,6 +143,8 @@ export default function ProposalInbox({ token, onClose }: Props) {
               <dl className={styles.meta}>
                 <dt>风险等级</dt>
                 <dd>L{selected.riskClass}</dd>
+                <dt>提交人</dt>
+                <dd>{selected.authorName}</dd>
                 <dt>提交时间</dt>
                 <dd>{new Date(selected.createdAt).toLocaleString("zh-CN")}</dd>
                 {selected.rationale && (

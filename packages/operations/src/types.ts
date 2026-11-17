@@ -2,6 +2,17 @@ import type { z } from "zod";
 import type { Pool, PoolClient } from "pg";
 import type { PrincipalRow } from "@syno/db";
 
+/**
+ * Re-execute an op inside an already-open PoolClient, bypassing the outer tx()
+ * wrapper and the needsApproval gate. Used by approveProposal to apply stored payloads.
+ */
+export type RawOpRunner = (
+  name: string,
+  input: unknown,
+  ctx: OpContext,
+  c: PoolClient,
+) => Promise<unknown>;
+
 /** 风险等级：0 只读，1 可逆低风险，2 需审阅，3 不可逆/高影响 */
 export type RiskClass = 0 | 1 | 2 | 3;
 
@@ -41,6 +52,11 @@ export interface OpContext {
   pool: Pool;
   traceId: string;
   audit: AuditTracker;
+  /**
+   * 在已开启的事务 PoolClient 内直接执行一个 op（不再套 tx/needsApproval）。
+   * 由 OperationRegistry.execute 在进入 tx 前注入，供 approveProposal 重放变更使用。
+   */
+  runOp?: RawOpRunner;
 }
 
 /**

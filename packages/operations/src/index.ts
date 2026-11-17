@@ -101,6 +101,24 @@ export class OperationRegistry {
     const input = parsed.data as never;
     const target = op.target(input, ctx);
 
+    // 注入 rawOp runner：供 approveProposal 在已开启的事务内重放存储的 payload，
+    // 绕过外层 tx() 包装和 needsApproval 分流，直接调用 op.execute。
+    const registry = this;
+    ctx.runOp = async (opName, rawOpInput, opCtx, c) => {
+      const innerOp = registry.get(opName);
+      const innerParsed = innerOp.input.safeParse(rawOpInput ?? {});
+      if (!innerParsed.success) {
+        throw new AppError("bad_request", `重放操作 ${opName} 输入校验失败`, innerParsed.error.issues);
+      }
+      const innerInput = innerParsed.data as never;
+      opCtx.audit.audited = false;
+      const out = await innerOp.execute(innerInput, opCtx, c);
+      if (innerOp.baseRisk >= 1 && !opCtx.audit.audited) {
+        throw new AppError("internal", `重放操作 ${opName} 未写入审计记录`);
+      }
+      return out;
+    };
+
     return tx(ctx.pool, async (c) => {
       await assertAccess(c, ctx.principal, op.relation, target);
 

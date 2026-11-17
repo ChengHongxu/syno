@@ -6,7 +6,9 @@ interface Change {
   id: string;
   op: string;
   nodeId: string | null;
+  status: string;
   payload: Record<string, unknown>;
+  createdAt: string;
 }
 
 interface Props {
@@ -26,42 +28,27 @@ export default function ProposalDiff({ proposalId, token }: Props) {
   async function loadChanges() {
     setLoading(true);
     try {
-      // 先获取提案详情
-      const proposalData = await callOp<{ proposals: Array<{ id: string; createdAt: string; workspaceId: string }> }>(
-        "proposal.list",
-        { status: "open", limit: 50 },
-        token,
-      );
-      const proposal = proposalData.proposals.find((p) => p.id === proposalId);
-      if (!proposal) throw new Error("Proposal not found");
-
-      // 获取关联的变更记录（通过时间窗口匹配）
+      // 直接通过 proposalId FK 过滤，无需时间窗口匹配
       const changeData = await callOp<{ changes: Change[] }>(
         "change.list",
-        { limit: 100 },
+        { proposalId, limit: 50 },
         token,
       );
+      setChanges(changeData.changes);
 
-      // 过滤出 pending_approval 且时间接近的变更
-      const proposalTime = new Date(proposal.createdAt).getTime();
-      const relatedChanges = changeData.changes.filter((c) => {
-        const changeTime = new Date((c as any).createdAt).getTime();
-        return (
-          (c as any).status === "pending_approval" &&
-          Math.abs(changeTime - proposalTime) < 2000
-        );
-      });
-
-      setChanges(relatedChanges);
-
-      // 获取节点标题
-      if (relatedChanges[0]?.nodeId) {
-        const nodeData = await callOp<{ node: { title: string } }>(
-          "node.get",
-          { nodeId: relatedChanges[0].nodeId, includeDoc: false },
-          token,
-        );
-        setNodeTitle(nodeData.node.title);
+      // 获取节点标题（取第一个有 nodeId 的变更）
+      const withNode = changeData.changes.find((c) => c.nodeId);
+      if (withNode?.nodeId) {
+        try {
+          const nodeData = await callOp<{ node: { title: string } }>(
+            "node.get",
+            { nodeId: withNode.nodeId, includeDoc: false },
+            token,
+          );
+          setNodeTitle(nodeData.node.title);
+        } catch {
+          // 节点可能已被删除，静默忽略
+        }
       }
     } catch (e) {
       console.error("Failed to load changes:", e);
@@ -74,15 +61,7 @@ export default function ProposalDiff({ proposalId, token }: Props) {
   if (changes.length === 0) return <p className={styles.empty}>无关联变更</p>;
 
   const change = changes[0];
-
-  if (!change) {
-    return (
-      <div className={styles.container}>
-        <h4 className={styles.title}>变更内容</h4>
-        <p className={styles.empty}>无变更内容</p>
-      </div>
-    );
-  }
+  if (!change) return <p className={styles.empty}>无关联变更</p>;
 
   return (
     <div className={styles.container}>
@@ -95,6 +74,12 @@ export default function ProposalDiff({ proposalId, token }: Props) {
         <pre className={styles.rawPayload}>
           {JSON.stringify(change.payload, null, 2)}
         </pre>
+      )}
+
+      {changes.length > 1 && (
+        <p className={styles.moreChanges}>
+          共 {changes.length} 个变更，显示第一个
+        </p>
       )}
     </div>
   );
@@ -120,7 +105,7 @@ function BlocksDiff({ blocks }: { blocks: Block[] }) {
           <div key={i} className={styles.block} data-type={block.type}>
             <span className={styles.blockType}>{block.type}</span>
             <span className={styles.blockContent}>
-              {block.text || block.checked !== undefined ? String(block.checked) : "(空)"}
+              {block.text ?? (block.checked !== undefined ? String(block.checked) : "(空)")}
             </span>
           </div>
         ))}
@@ -128,3 +113,4 @@ function BlocksDiff({ blocks }: { blocks: Block[] }) {
     </div>
   );
 }
+

@@ -66,6 +66,7 @@ export type ChangeRow = {
   credential_id: string | null;
   session_id: string | null;
   node_id: string | null;
+  proposal_id: string | null;
   op: string;
   risk_class: number;
   payload: Record<string, unknown>;

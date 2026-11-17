@@ -19,6 +19,7 @@ export const proposalList = defineOp({
         id: z.string(),
         sessionId: z.string().nullable(),
         authorId: z.string(),
+        authorName: z.string(),
         title: z.string(),
         rationale: z.string().nullable(),
         riskClass: z.number(),
@@ -41,6 +42,7 @@ export const proposalList = defineOp({
         id: r.id,
         sessionId: r.session_id,
         authorId: r.author_id,
+        authorName: r.author_name,
         title: r.title,
         rationale: r.rationale,
         riskClass: r.risk_class,
@@ -57,23 +59,28 @@ export const proposalApprove = defineOp({
   name: "proposal.approve",
   title: "批准提案",
   description:
-    "批准一个待审提案，执行其中的变更。只有 approver 或 owner 角色可以批准。" +
-    "批准后变更状态变为 applied，Agent 可以继续工作。" +
+    "批准一个待审提案，重新执行其中的变更。只有 approver 或 owner 角色可以批准。" +
+    "批准后变更将被真正执行，Agent 可以继续工作。" +
     "中风险操作，会记录审计。",
   input: z.object({
     proposalId: z.string(),
   }),
   output: z.object({
     ok: z.boolean(),
+    appliedCount: z.number(),
   }),
   relation: "approver",
-  target: (input) => ({ type: "workspace", id: input.proposalId }), // 实际需要查库拿 workspace_id
+  // 审批人必须在本工作空间有 approver 以上权限；用 principal.workspace_id 而不是
+  // proposalId（否则把提案 ID 当 workspace ID 查，永远 403）。
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
   baseRisk: 2,
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    await approveProposal(c, input.proposalId, ctx.principal.id);
-    return { ok: true };
+    // approveProposal 内部调用 ctx.runOp 重放变更，并自行写入 proposal.approve 审计记录
+    // → 满足 baseRisk >= 1 时 registry 要求的 ctx.audit.audited = true
+    const { appliedCount } = await approveProposal(c, ctx, input.proposalId);
+    return { ok: true, appliedCount };
   },
 });
 
@@ -92,12 +99,13 @@ export const proposalReject = defineOp({
     ok: z.boolean(),
   }),
   relation: "approver",
-  target: (input) => ({ type: "workspace", id: input.proposalId }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
   baseRisk: 2,
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    await rejectProposal(c, input.proposalId, ctx.principal.id, input.reason ?? null);
+    // rejectProposal 自行写入 proposal.reject 审计记录 → ctx.audit.audited = true
+    await rejectProposal(c, ctx, input.proposalId, input.reason ?? null);
     return { ok: true };
   },
 });

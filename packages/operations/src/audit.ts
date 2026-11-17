@@ -7,6 +7,7 @@ export interface RecordChangeInput {
   op: string;
   riskClass: RiskClass;
   nodeId: string | null;
+  proposalId?: string | null;
   payload: Record<string, unknown>;
   inverse: Record<string, unknown> | null;
   status?: "applied" | "pending_approval" | "rejected" | "reverted";
@@ -54,9 +55,9 @@ export async function recordChange(
   const id = ulid();
   const res = await c.query<ChangeRow>(
     `insert into changes
-      (id, workspace_id, principal_id, credential_id, session_id, node_id,
+      (id, workspace_id, principal_id, credential_id, session_id, node_id, proposal_id,
        op, risk_class, payload, inverse, status, prev_hash, hash)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14)
      returning *`,
     [
       id,
@@ -65,6 +66,7 @@ export async function recordChange(
       ctx.credentialId,
       ctx.sessionId,
       input.nodeId,
+      input.proposalId ?? null,
       input.op,
       input.riskClass,
       JSON.stringify(input.payload),
