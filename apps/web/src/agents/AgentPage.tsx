@@ -315,7 +315,7 @@ function AgentDetail({
       <section className={styles.section}>
         <h3 className={styles.sectionTitle}>基本信息</h3>
         <dl className={styles.meta}>
-          <dt>Handle</dt><dd>@{agent.handle}</dd>
+          <dt>标识</dt><dd>@{agent.handle}</dd>
           <dt>类型</dt><dd>{agent.agentKind ?? "—"}</dd>
           <dt>状态</dt><dd><StatusBadge status={agent.status} /></dd>
           <dt>创建时间</dt><dd>{agent.createdAt ? new Date(agent.createdAt).toLocaleString("zh-CN") : "—"}</dd>
@@ -519,7 +519,7 @@ function CreateAgentForm({
       {error && <p className={styles.errorText}>{error}</p>}
 
       <div className={styles.field}>
-        <label className={styles.label} htmlFor="ag-handle">Handle（唯一标识）</label>
+        <label className={styles.label} htmlFor="ag-handle">标识（唯一）</label>
         <input
           id="ag-handle"
           className={styles.input}
