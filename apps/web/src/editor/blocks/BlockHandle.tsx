@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { deleteBlocks, moveBlock, moveBlocks, moveBlocksBy, rangeIds, type BlockRange } from "@syno/editor";
 import { BlockSelectionKey, setBlockSelection } from "./BlockSelection.ts";
+import BlockActionMenu from "./BlockActionMenu.tsx";
 import styles from "./BlockHandle.module.css";
 
 interface Props {
@@ -90,6 +91,7 @@ export default function BlockHandle({ editor, containerRef }: Props) {
   const [hover, setHover] = useState<HoverState | null>(null);
   const [drop, setDrop] = useState<DropState | null>(null);
   const [run, setRun] = useState<RunState | null>(null);
+  const [menu, setMenu] = useState<{ blockId: string; anchor: DOMRect } | null>(null);
   const draggingIds = useRef<string[]>([]);
   // 拖拽期间 onUp 里要读最新落点；state 是渲染快照，读不到本次移动的结果
   const dropRef = useRef<DropState | null>(null);
@@ -410,7 +412,14 @@ export default function BlockHandle({ editor, containerRef }: Props) {
           }));
           setHover(hover);
         } else {
-          setHover(null);
+          // 鼠标点击把手：选中块并弹出块操作菜单（H-07）
+          editor.view.dispatch(setBlockSelection(editor.state, {
+            anchor: hover.blockId,
+            head: hover.blockId,
+          }));
+          const anchorRect = handleRef.current?.getBoundingClientRect() ?? new DOMRect();
+          setMenu({ blockId: hover.blockId, anchor: anchorRect });
+          setHover(hover);
         }
         return;
       }
@@ -597,13 +606,21 @@ export default function BlockHandle({ editor, containerRef }: Props) {
               height: HANDLE_H,
             }}
             onPointerDown={onPointerDown}
-            aria-label="拖动块"
-            title="拖动调整块顺序"
+            aria-label="拖动块或点击打开操作菜单"
+            title={`拖动调整块顺序\n点击打开操作菜单`}
             data-dragging={String(drop !== null)}
           >
             <GripIcon />
           </button>
         </>
+      )}
+      {menu && live(editor) && (
+        <BlockActionMenu
+          editor={editor}
+          blockId={menu.blockId}
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+        />
       )}
     </>
   );

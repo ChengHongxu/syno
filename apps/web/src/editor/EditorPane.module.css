@@ -552,9 +552,9 @@
 }
 
 .wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)):global(.ProseMirror-selectednode) {
-  outline: 3px solid var(--agent);
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
-  box-shadow: 0 4px 12px rgba(15, 122, 108, 0.2);
+  box-shadow: 0 4px 12px rgba(35, 131, 226, 0.2);
 }
 
 /* 加载失败：ImageFallback 在收到的 error 事件上打 data-broken，

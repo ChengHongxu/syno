@@ -8,6 +8,7 @@
  * 摘要因此是纯文本。想要在摘要里加粗，先放正文——M1 不做这个。
  */
 import { Node, mergeAttributes } from "@tiptap/core";
+import { Plugin } from "@tiptap/pm/state";
 
 export interface ToggleOptions {
   HTMLAttributes: Record<string, unknown>;
@@ -43,6 +44,50 @@ export const Toggle = Node.create<ToggleOptions>({
 
   parseHTML() {
     return [{ tag: 'div[data-type="toggle"]' }];
+  },
+
+  addProseMirrorPlugins() {
+    const type = this.type;
+    return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            mousedown(view, event) {
+              const target = event.target as HTMLElement | null;
+              if (!target?.closest(".toggle-caret")) return false;
+              const block = target.closest(".toggle-block") as HTMLElement | null;
+              if (!block) return false;
+              // posAtDOM on .toggle-block 本身不可靠：其首个子元素
+              // .toggle-summary 是 contenteditable=false，PM 无法从它推断位置。
+              // 改用 .toggle-body（内容洞所在）定位。
+              const body = block.querySelector(".toggle-body") as HTMLElement | null;
+              if (!body) return false;
+              const innerPos = view.posAtDOM(body, 0);
+              if (innerPos < 0) return false;
+              const $pos = view.state.doc.resolve(innerPos);
+              let togglePos = -1;
+              for (let d = $pos.depth; d >= 0; d--) {
+                if ($pos.node(d).type === type) {
+                  togglePos = $pos.before(d);
+                  break;
+                }
+              }
+              if (togglePos < 0) return false;
+              const toggleNode = view.state.doc.nodeAt(togglePos);
+              if (!toggleNode) return false;
+              const tr = view.state.tr.setNodeMarkup(
+                togglePos,
+                undefined,
+                { ...toggleNode.attrs, open: !toggleNode.attrs["open"] },
+              );
+              view.dispatch(tr);
+              event.preventDefault();
+              return true;
+            },
+          },
+        },
+      }),
+    ];
   },
 
   renderHTML({ node, HTMLAttributes }) {
