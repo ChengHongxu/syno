@@ -3,6 +3,8 @@ import { callOp } from "../../lib/api.ts";
 import styles from "./ListView.module.css";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { useQueryFilters } from "./FilterPanel.tsx";
+import { usePeekExclusion } from "./usePeekExclusion.ts";
+import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 
 interface Props extends ViewQueryProps {
@@ -10,6 +12,10 @@ interface Props extends ViewQueryProps {
   token: string;
   /** 批量修改后通知外层（侧栏树里记录也是节点，标题可能变） */
   onRecordsChanged?: () => void;
+  /** 自增信号：审计面板打开到 1 时清掉 Side Peek（D-25） */
+  peekCloseSignal?: number;
+  /** Side Peek 开关时通知外层（D-25 反向互斥） */
+  onPeekChange?: (open: boolean) => void;
 }
 
 interface QueryResult {
@@ -29,6 +35,8 @@ export default function ListView({
   collectionId,
   token,
   onRecordsChanged,
+  peekCloseSignal,
+  onPeekChange,
   filters,
   sorts,
   onFilters,
@@ -57,15 +65,17 @@ export default function ListView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await callOp<QueryResult>(
-        "collection.query",
-        {
-          collectionId,
-          limit: 200,
-          ...(queryFilters.length ? { filters: queryFilters } : {}),
-          ...(sorts.length ? { sorts } : {}),
-        },
-        token,
+      const data = await withDefaultSchema(collectionId, token, () =>
+        callOp<QueryResult>(
+          "collection.query",
+          {
+            collectionId,
+            limit: 200,
+            ...(queryFilters.length ? { filters: queryFilters } : {}),
+            ...(sorts.length ? { sorts } : {}),
+          },
+          token,
+        ),
       );
       setAllFields(data.fields);
       onFields(data.fields);
@@ -118,6 +128,14 @@ export default function ListView({
   }
 
   const closePeek = useCallback(() => setPeekId(null), []);
+
+  // Side Peek 与右侧审计面板互斥（D-25）
+  usePeekExclusion({
+    peekOpen: peekId !== null,
+    onPeekChange,
+    peekCloseSignal,
+    closePeek,
+  });
 
   async function deleteSelected() {
     const ids = selectedVisible.map((r) => r.id);

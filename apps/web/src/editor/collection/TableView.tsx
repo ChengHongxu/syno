@@ -6,6 +6,8 @@ import { FileCell } from "./FileCell.tsx";
 import { DateValue, OptionValue, TypeIcon } from "./PropertyCells.tsx";
 import { XIcon } from "../../components/icons.tsx";
 import { useQueryFilters, type SortRule } from "./FilterPanel.tsx";
+import { usePeekExclusion } from "./usePeekExclusion.ts";
+import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 
 type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "file";
@@ -39,6 +41,10 @@ interface RecordRow {
 interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
+  /** 审计面板打开时自增，用来收起本视图的 Side Peek（D-25） */
+  peekCloseSignal?: number;
+  /** Side Peek 开关变化时通知外层（D-25） */
+  onPeekChange?: (open: boolean) => void;
 }
 
 /** 列宽的本地存储键。按集合分开存：不同集合的字段结构不同 */
@@ -92,6 +98,8 @@ function loadWidths(collectionId: string): Record<string, number> {
 export default function TableView({
   collectionId,
   token,
+  peekCloseSignal,
+  onPeekChange,
   filters,
   sorts,
   onFilters,
@@ -103,6 +111,15 @@ export default function TableView({
   const shown = fields.filter((f) => !f.hidden);
   const [rows, setRows] = useState<RecordRow[]>([]);
   const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
+  const closePeek = useCallback(() => setSelectedRecord(null), []);
+
+  // Side Peek 与右侧审计面板互斥（D-25）
+  usePeekExclusion({
+    peekOpen: selectedRecord !== null,
+    onPeekChange,
+    peekCloseSignal,
+    closePeek,
+  });
 
   const queryFilters = useQueryFilters(filters, fields);
   const [total, setTotal] = useState(0);
@@ -116,15 +133,17 @@ export default function TableView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await callOp<{ fields: Field[]; rows: RecordRow[]; total: number }>(
-        "collection.query",
-        {
-          collectionId,
-          limit: 200,
-          sorts: sorts.length ? sorts : undefined,
-          filters: queryFilters.length ? queryFilters : undefined,
-        },
-        token,
+      const data = await withDefaultSchema(collectionId, token, () =>
+        callOp<{ fields: Field[]; rows: RecordRow[]; total: number }>(
+          "collection.query",
+          {
+            collectionId,
+            limit: 200,
+            sorts: sorts.length ? sorts : undefined,
+            filters: queryFilters.length ? queryFilters : undefined,
+          },
+          token,
+        ),
       );
       setFields(data.fields);
       onFields(data.fields);

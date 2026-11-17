@@ -812,6 +812,14 @@
   background: color-mix(in srgb, var(--ink) 32%, transparent);
 }
 
+/* 宽屏顶栏压在 Side Peek（z-index 100）之上：peek 从 44px 以下开始，
+   顶栏本身不与之重叠，但它的下拉菜单会往下伸进 peek 区域，层级不够
+   就点不到「更多操作 → 审计」。窄屏下面板走抽屉（z-index 40），
+   顶栏保持原层级不动 */
+@media (min-width: 1024px) {
+  .topbar { z-index: 110; }
+}
+
 /* 窄屏：侧栏与面板不占列，改成盖在正文上的抽屉（互斥，见 Shell.tsx） */
 @media (max-width: 1023px) {
   .shell,

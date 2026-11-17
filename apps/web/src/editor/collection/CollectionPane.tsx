@@ -83,10 +83,16 @@ export default function CollectionPane({
   collectionId,
   token,
   onRecordsChanged,
+  peekCloseSignal,
+  onPeekChange,
 }: {
   collectionId: string;
   token: string;
   onRecordsChanged: () => void;
+  /** 自增信号：审计面板打开到 1 时各视图清掉自己的 Side Peek（D-25） */
+  peekCloseSignal?: number;
+  /** 视图里点开 / 关闭 Side Peek 时通知外层（D-25 反向互斥） */
+  onPeekChange?: (open: boolean) => void;
 }) {
   const [view, setView] = useState<CollectionView>(() => loadView(collectionId));
   const filtersKey = `syno-col-filters-${collectionId}`;
@@ -246,11 +252,11 @@ export default function CollectionPane({
         )}
       </div>
       {view === "table" ? (
-        <TableView collectionId={collectionId} token={token} {...query} />
+        <TableView collectionId={collectionId} token={token} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
       ) : view === "kanban" ? (
-        <KanbanView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} toolbarSlot={slot} {...query} />
+        <KanbanView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} toolbarSlot={slot} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
       ) : (
-        <ListView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} {...query} />
+        <ListView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
       )}
     </div>
   );

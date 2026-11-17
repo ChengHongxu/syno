@@ -10,6 +10,7 @@ import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import SearchPalette from "../editor/search/SearchPalette.tsx";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
 import CollectionPane from "../editor/collection/CollectionPane.tsx";
+import { DEFAULT_COLLECTION_FIELDS } from "../editor/collection/defaultSchema.ts";
 import AuditPanel from "./AuditPanel.tsx";
 import ProposalInbox from "../proposals/ProposalInbox.tsx";
 
@@ -180,6 +181,8 @@ export default function Shell({ token, onLogout }: Props) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const collapsed = railCollapsed && !narrow;
   const [panelOpen, setPanelOpen] = useState(false);
+  // 自增信号：审计面板打开时通知集合视图关掉自己的 Side Peek（D-25）
+  const [peekCloseSignal, setPeekCloseSignal] = useState(0);
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
   const [nodes, setNodes] = useState<NavNode[]>([]);
   const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
@@ -284,9 +287,19 @@ export default function Shell({ token, onLogout }: Props) {
   }, [narrow]);
 
   const togglePanel = useCallback(() => {
-    setPanelOpen((v) => !v);
+    setPanelOpen((v) => {
+      // 打开审计面板时收起已打开的 Side Peek（D-25）：两者都在右侧，
+      // 同时开会叠在一起。信号是自增计数，视图侧看到变化就清掉自己的选中。
+      if (!v) setPeekCloseSignal((n) => n + 1);
+      return !v;
+    });
     if (narrow) setDrawerOpen(false);
   }, [narrow]);
+
+  // 反过来：集合里点开一条记录的 Side Peek 时收起审计面板（D-25）
+  const onPeekChange = useCallback((open: boolean) => {
+    if (open) setPanelOpen(false);
+  }, []);
 
   const closeOverlays = useCallback(() => {
     setDrawerOpen(false);
@@ -532,6 +545,33 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
+  /**
+   * 新建集合（D-24）：先建 collection 节点，再写入初始字段定义。
+   * 两步而不是一步：node.create 不收 schema，集合必须有合法的
+   * props.schema 才能 query，否则打开就报「集合缺少合法的字段定义」。
+   * 第二步失败时把集合删掉，避免侧栏留下一个点不开的空节点。
+   */
+  async function createCollection() {
+    if (!defaultSpaceId || creating) return;
+    setCreating(true);
+    try {
+      const data = await callOp<{ node: NavNode }>("node.create", {
+        spaceId: defaultSpaceId,
+        type: "collection",
+        title: "",
+        // schema 必须随节点创建写入：collection.updateSchema 要求集合
+        // 已有合法 schema，先建后补会拒绝
+        props: { schema: { fields: DEFAULT_COLLECTION_FIELDS } },
+      }, token);
+      refreshNodes();
+      selectNode(data.node, "push");
+    } catch (e) {
+      setNotice({ title: `新建集合失败：${errText(e)}` });
+    } finally {
+      setCreating(false);
+    }
+  }
+
   async function exportDoc(blockIds: BlockIdExport) {
     if (!activeNode || busy) return;
     setExportMenuOpen(false);
@@ -744,6 +784,17 @@ export default function Shell({ token, onLogout }: Props) {
               aria-label="新建文档"
             >
               <PlusIcon />
+            </button>
+          )}
+          {!collapsed && (
+            <button
+              className={styles.iconBtn}
+              onClick={createCollection}
+              disabled={creating || !defaultSpaceId}
+              title="新建集合"
+              aria-label="新建集合"
+            >
+              <CollectionIcon />
             </button>
           )}
           <button
@@ -992,7 +1043,7 @@ export default function Shell({ token, onLogout }: Props) {
                 <div className={styles.collectionPane}>
                   <h1 className={styles.collectionTitle}>{docTitle || "未命名集合"}</h1>
                   {/* 视图切换已下移到集合组件内（D-13 / D-14） */}
-                  <CollectionPane key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} />
+                  <CollectionPane key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
                 </div>
               ) : (
                 <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>

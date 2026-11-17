@@ -65,11 +65,16 @@ function toRecordView(r: NodeRow): RecordView {
   };
 }
 
-async function loadCollection(c: import("pg").PoolClient, collectionId: string): Promise<{ row: NodeRow; fields: Field[] }> {
+async function loadCollectionRow(c: import("pg").PoolClient, collectionId: string): Promise<NodeRow> {
   const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null", [collectionId]);
   const row = res.rows[0];
   if (!row) throw new AppError("not_found", "集合不存在");
   if (row.type !== "collection") throw new AppError("bad_request", "目标节点不是集合");
+  return row;
+}
+
+async function loadCollection(c: import("pg").PoolClient, collectionId: string): Promise<{ row: NodeRow; fields: Field[] }> {
+  const row = await loadCollectionRow(c, collectionId);
   const parsed = SchemaSchema.safeParse(row.props["schema"]);
   if (!parsed.success) {
     throw new AppError("bad_request", "集合缺少合法的字段定义（props.schema）", parsed.error.issues);
@@ -801,7 +806,11 @@ export const collectionUpdateSchema = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const { row, fields: before } = await loadCollection(c, input.collectionId);
+    // 这里只校验节点与会话，不要求已有 schema：新建集合时 schema 可能
+    // 完全不存在（历史数据或节点创建后字段定义未落库），本操作正是用来
+    // 建立字段定义的入口，缺 schema 时按空字段集处理。
+    const row = await loadCollectionRow(c, input.collectionId);
+    const before = SchemaSchema.safeParse(row.props["schema"]).data?.fields ?? [];
 
     const ids = new Set<string>();
     const names = new Set<string>();

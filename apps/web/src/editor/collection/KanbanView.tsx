@@ -5,6 +5,8 @@ import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
 import { useQueryFilters } from "./FilterPanel.tsx";
+import { usePeekExclusion } from "./usePeekExclusion.ts";
+import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 
 interface Props extends ViewQueryProps {
@@ -14,6 +16,10 @@ interface Props extends ViewQueryProps {
   onRecordsChanged?: () => void;
   /** CollectionPane 顶栏右侧挂槽：放置看板的搜索与视图设置按钮 */
   toolbarSlot?: HTMLDivElement | null;
+  /** 自增信号：审计面板打开到 1 时清掉 Side Peek（D-25） */
+  peekCloseSignal?: number;
+  /** Side Peek 开关时通知外层（D-25 反向互斥） */
+  onPeekChange?: (open: boolean) => void;
 }
 
 interface KanbanColumnData {
@@ -126,6 +132,8 @@ export default function KanbanView({
   token,
   onRecordsChanged,
   toolbarSlot,
+  peekCloseSignal,
+  onPeekChange,
   filters,
   sorts,
   onFilters,
@@ -141,6 +149,14 @@ export default function KanbanView({
   const [collapsedColumns, setCollapsedColumns] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
+  const closePeek = useCallback(() => setPeekId(null), []);
+  // Side Peek 与右侧审计面板互斥（D-25）
+  usePeekExclusion({
+    peekOpen: peekId !== null,
+    onPeekChange,
+    peekCloseSignal,
+    closePeek,
+  });
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [creatingCol, setCreatingCol] = useState<string | null>(null);
 
@@ -198,15 +214,17 @@ export default function KanbanView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await callOp<{ fields: Field[]; rows: RecordRow[] }>(
-        "collection.query",
-        {
-          collectionId,
-          limit: 200,
-          ...(queryFilters.length ? { filters: queryFilters } : {}),
-          ...(sorts.length ? { sorts } : {}),
-        },
-        token,
+      const data = await withDefaultSchema(collectionId, token, () =>
+        callOp<{ fields: Field[]; rows: RecordRow[] }>(
+          "collection.query",
+          {
+            collectionId,
+            limit: 200,
+            ...(queryFilters.length ? { filters: queryFilters } : {}),
+            ...(sorts.length ? { sorts } : {}),
+          },
+          token,
+        ),
       );
       setAllFields(data.fields);
       onFields(data.fields);
