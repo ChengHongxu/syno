@@ -11,6 +11,7 @@ export interface PrincipalView {
   trustLevel: number;
   status: string;
   lastActiveAt: string | null;
+  createdAt: string;
 }
 
 /**
@@ -43,9 +44,10 @@ export const principalList = defineOp({
       trust_level: number;
       status: string;
       last_active_at: Date | null;
+      created_at: Date;
     }>(
       `select p.id, p.kind, p.handle, p.display_name, p.owner_id, p.agent_kind,
-              p.trust_level, p.status,
+              p.trust_level, p.status, p.created_at,
               (select max(c.created_at) from changes c where c.principal_id = p.id) as last_active_at
          from principals p
         where p.workspace_id = $1
@@ -64,6 +66,7 @@ export const principalList = defineOp({
         trustLevel: r.trust_level,
         status: r.status,
         lastActiveAt: r.last_active_at ? r.last_active_at.toISOString() : null,
+        createdAt: r.created_at.toISOString(),
       })),
     };
   },
@@ -94,6 +97,7 @@ export const principalWhoami = defineOp({
         trustLevel: p.trust_level,
         status: p.status,
         lastActiveAt: null,
+        createdAt: (p as unknown as { created_at?: Date }).created_at?.toISOString() ?? new Date(0).toISOString(),
       },
     };
   },

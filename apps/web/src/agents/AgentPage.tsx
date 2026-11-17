@@ -318,7 +318,7 @@ function AgentDetail({
           <dt>Handle</dt><dd>@{agent.handle}</dd>
           <dt>类型</dt><dd>{agent.agentKind ?? "—"}</dd>
           <dt>状态</dt><dd><StatusBadge status={agent.status} /></dd>
-          <dt>创建时间</dt><dd>{new Date(agent.createdAt).toLocaleString("zh-CN")}</dd>
+          <dt>创建时间</dt><dd>{agent.createdAt ? new Date(agent.createdAt).toLocaleString("zh-CN") : "—"}</dd>
         </dl>
         <button
           className={agent.status === "active" ? styles.suspendBtn : styles.submitBtn}
