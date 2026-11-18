@@ -1,0 +1,136 @@
+/**
+ * 提案标题：让审阅人在收件箱里一眼看出「谁要对什么做什么」。
+ *
+ * op.title（如「删除节点」）只说了动作，没说对象——M3 验收要求人类 30 秒内看懂提案，
+ * 所以创建提案时把目标的名字、去向、影响面拼进标题。
+ * 查不到对象（已删除、ID 不存在）时退回 op.title，不能因为起标题失败而挡住提案。
+ */
+import type { PoolClient } from "pg";
+import type { AnyOp } from "./types.js";
+
+const MAX_NAME = 40;
+
+/** 名字截断并加书名号；空标题显示为「无标题」 */
+export function quoteName(raw: string | null | undefined): string {
+  const name = (raw ?? "").trim() || "无标题";
+  const chars = [...name];
+  return `「${chars.length > MAX_NAME ? chars.slice(0, MAX_NAME).join("") + "…" : name}」`;
+}
+
+async function nodeTitle(c: PoolClient, id: string): Promise<string | null> {
+  const r = await c.query<{ title: string }>("select title from nodes where id = $1", [id]);
+  return r.rows[0] ? quoteName(r.rows[0].title) : null;
+}
+
+async function spaceName(c: PoolClient, id: string): Promise<string | null> {
+  const r = await c.query<{ name: string }>("select name from spaces where id = $1", [id]);
+  return r.rows[0] ? quoteName(r.rows[0].name) : null;
+}
+
+async function principalName(c: PoolClient, subject: string): Promise<string | null> {
+  const id = subject.replace(/^principal:/, "");
+  const r = await c.query<{ display_name: string }>("select display_name from principals where id = $1", [id]);
+  return r.rows[0] ? r.rows[0].display_name : null;
+}
+
+async function objectName(c: PoolClient, object: string): Promise<string | null> {
+  const [type, id] = object.split(":");
+  if (!id) return null;
+  if (type === "node") return nodeTitle(c, id);
+  if (type === "space") return spaceName(c, id);
+  return null;
+}
+
+/** 未删除的子孙数量（node.delete 会连带软删除） */
+async function descendantCount(c: PoolClient, id: string): Promise<number> {
+  const r = await c.query<{ n: number }>(
+    `with recursive d as (
+       select id from nodes where parent_id = $1 and deleted_at is null
+       union all
+       select n.id from nodes n join d on n.parent_id = d.id where n.deleted_at is null
+     ) select count(*)::int as n from d`,
+    [id],
+  );
+  return r.rows[0]?.n ?? 0;
+}
+
+const RELATION_LABEL: Record<string, string> = {
+  viewer: "查看",
+  commenter: "评论",
+  approver: "审批",
+  editor: "编辑",
+  publisher: "发布",
+  owner: "所有者",
+};
+
+type Input = Record<string, unknown>;
+const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string | null> {
+  const nodeId = str(input.nodeId);
+  switch (op.name) {
+    case "node.delete": {
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      if (!name) return null;
+      const n = await descendantCount(c, nodeId);
+      return n > 0 ? `删除${name}（连同 ${n} 个子页面）` : `删除${name}`;
+    }
+    case "node.move": {
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      if (!name) return null;
+      const parentId = str(input.parentId);
+      const spaceId = str(input.spaceId);
+      const dest = parentId
+        ? await nodeTitle(c, parentId)
+        : spaceId
+          ? await spaceName(c, spaceId)
+          : input.parentId === null
+            ? "空间根目录"
+            : null;
+      return dest ? `移动${name}到${dest}` : `移动${name}`;
+    }
+    case "node.setBlocks": {
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      return name ? `替换${name}的正文` : null;
+    }
+    case "node.patchBlocks": {
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      const n = Array.isArray(input.patches) ? input.patches.length : 0;
+      return name ? `修改${name}的 ${n} 处内容` : null;
+    }
+    case "space.create": {
+      const name = str(input.name);
+      return name ? `新建空间${quoteName(name)}` : null;
+    }
+    case "grant.create":
+    case "grant.revoke": {
+      const subject = str(input.subject);
+      const object = str(input.object);
+      const relation = str(input.relation);
+      if (!subject || !object || !relation) return null;
+      const who = (await principalName(c, subject)) ?? "某主体";
+      const what = (await objectName(c, object)) ?? "该对象";
+      const role = RELATION_LABEL[relation] ?? relation;
+      return op.name === "grant.create"
+        ? `授予 ${who} 对${what}的${role}权限`
+        : `撤销 ${who} 对${what}的${role}权限`;
+    }
+    default: {
+      // 其余 op：动作 + 目标节点名（若有）
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      return name ? `${op.title}：${name}` : null;
+    }
+  }
+}
+
+/**
+ * 查询出错不在这里吞：同一事务里 SQL 失败后事务已 aborted，吞掉也写不进提案。
+ */
+export async function proposalTitle(op: AnyOp, input: unknown, c: PoolClient): Promise<string> {
+  return (await describe(op, (input ?? {}) as Input, c)) ?? op.title;
+}

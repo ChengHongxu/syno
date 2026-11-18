@@ -250,6 +250,21 @@ test("一键降级到 L0：统计清零，L2 重新进提案", async () => {
   assert.equal(await spaceCount(), before);
 });
 
+test("提案标题写明对象、去向与影响面", async () => {
+  const sid = (await pool.query<{ id: string }>("select id from spaces where workspace_id = $1 order by sort_key limit 1", [workspaceId])).rows[0]!.id;
+  const folder = ((await asHuman("node.create", { spaceId: sid, title: "归档夹" })) as { node: { id: string } }).node.id;
+  await asHuman("node.create", { parentId: folder, title: "旧记录" });
+
+  const del = (await asAgent("node.delete", { nodeId: folder })) as ProposalResult;
+  const mv = (await asAgent("node.move", { nodeId: docId, parentId: folder })) as ProposalResult;
+  const open = (await asHuman("proposal.list", { status: "open", limit: 50 })) as { proposals: ProposalItem[] };
+  const title = (id: string) => open.proposals.find((p) => p.id === id)?.title;
+
+  assert.equal(title(del.proposal.id), "删除「归档夹」（连同 1 个子页面）");
+  assert.equal(title(mv.proposal.id), "移动「被大量引用的设计文档」到「归档夹」");
+  assert.ok(open.proposals.some((p) => p.title === "新建空间「降级后再试」"), "space.create 标题带空间名");
+});
+
 test("审计链在整个流程后仍然完整", async () => {
   const res = (await asHuman("change.verify", {})) as { ok: boolean };
   assert.equal(res.ok, true);

@@ -4,6 +4,7 @@ import { tx } from "@syno/db";
 import type { PoolClient } from "pg";
 import { assertAccess } from "./policy.js";
 import { requiresProposal } from "./trust.js";
+import { proposalTitle } from "./proposal-title.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
 
 import { nodeBacklinks, nodeCreate, nodeDelete, nodeGet, nodeList, nodeMove, nodePatchBlocks, nodeRestore, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
@@ -156,7 +157,7 @@ export class OperationRegistry {
           c,
           ctx,
           [{ id: change.id, op: op.name, payload: input as Record<string, unknown>, nodeId: change.node_id }],
-          op.title,
+          await proposalTitle(op, input, c),
           (input as { rationale?: string }).rationale ?? null,
           op.baseRisk,
         );

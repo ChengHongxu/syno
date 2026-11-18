@@ -97,8 +97,8 @@ async function testPageLoad() {
   console.log(`✓ 页面标题: ${title}`);
 
   // 截图
-  await page.screenshot({ path: '/tmp/syno-page-load.png' });
-  console.log('✓ 页面截图已保存: /tmp/syno-page-load.png');
+  await page.screenshot({ path: '.tmp/syno-page-load.png' });
+  console.log('✓ 页面截图已保存: .tmp/syno-page-load.png');
 }
 
 async function testLogin() {
@@ -114,8 +114,7 @@ async function testLogin() {
 
   console.log('✓ 找到登录表单');
 
-  // 从环境变量或 .tokens 文件读取 token
-  const token = 'syno_pat_YErIOMza5qvBhgGpVJkQagAfb9IkMsw8y-_t9dwaJAs';
+  const token = readToken();
 
   // 输入 token
   await page.fill('input[type="password"]', token);
@@ -133,12 +132,12 @@ async function testLogin() {
 
   if (stillOnLogin) {
     console.log('⚠ 登录可能失败，仍在登录页面');
-    await page.screenshot({ path: '/tmp/syno-login-failed.png' });
+    await page.screenshot({ path: '.tmp/syno-login-failed.png' });
     return false;
   }
 
   console.log('✓ 登录成功');
-  await page.screenshot({ path: '/tmp/syno-after-login.png' });
+  await page.screenshot({ path: '.tmp/syno-after-login.png' });
   return true;
 }
 
@@ -157,8 +156,8 @@ async function testInboxButton() {
     console.log(`页面上共有 ${buttons.length} 个按钮`);
 
     // 截图帮助调试
-    await page.screenshot({ path: '/tmp/syno-no-inbox-button.png' });
-    console.log('✓ 调试截图: /tmp/syno-no-inbox-button.png');
+    await page.screenshot({ path: '.tmp/syno-no-inbox-button.png' });
+    console.log('✓ 调试截图: .tmp/syno-no-inbox-button.png');
 
     return false;
   }
@@ -171,8 +170,8 @@ async function testInboxButton() {
 
   // 等待收件箱面板出现
   await page.waitForTimeout(500);
-  await page.screenshot({ path: '/tmp/syno-inbox-opened.png' });
-  console.log('✓ 收件箱截图: /tmp/syno-inbox-opened.png');
+  await page.screenshot({ path: '.tmp/syno-inbox-opened.png' });
+  console.log('✓ 收件箱截图: .tmp/syno-inbox-opened.png');
 
   return true;
 }
@@ -232,8 +231,8 @@ async function testProposalInteraction() {
     console.log('✓ 详情面板已显示');
 
     // 截图
-    await page.screenshot({ path: '/tmp/syno-proposal-detail.png' });
-    console.log('✓ 提案详情截图: /tmp/syno-proposal-detail.png');
+    await page.screenshot({ path: '.tmp/syno-proposal-detail.png' });
+    console.log('✓ 提案详情截图: .tmp/syno-proposal-detail.png');
 
     // 查找批准/拒绝按钮
     const approveBtn = await page.locator('button:has-text("批准"), button:has-text("Approve")').first();
@@ -275,8 +274,7 @@ async function main() {
 
     const loggedIn = await testLogin();
     if (!loggedIn) {
-      console.log('\n⚠ 登录失败，跳过后续测试');
-      return;
+      throw new Error('登录失败：检查 .tokens 中的 HUMAN_PAT 是否仍有效');
     }
 
     const inboxOpened = await testInboxButton();
@@ -294,8 +292,8 @@ async function main() {
 
     // 失败时截图
     if (page) {
-      await page.screenshot({ path: '/tmp/syno-test-failure.png' });
-      console.log('失败截图: /tmp/syno-test-failure.png');
+      await page.screenshot({ path: '.tmp/syno-test-failure.png' });
+      console.log('失败截图: .tmp/syno-test-failure.png');
     }
 
     process.exit(1);

@@ -151,7 +151,7 @@ export default function ProposalInbox({ token, onClose }: Props) {
                   </span>
                 </div>
                 {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
-                <p className={styles.time}>{relativeTime(p.createdAt)}</p>
+                <p className={styles.time}>{p.authorName} · {relativeTime(p.createdAt)}</p>
               </li>
             ))}
           </ul>
