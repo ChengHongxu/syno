@@ -33,6 +33,28 @@ export {
   PROMOTE_MAX_REJECTIONS,
 } from "./trust.js";
 
+/** 需要审批时展示给审批人的理由字段 */
+const RATIONALE = z
+  .string()
+  .max(2000)
+  .optional()
+  .describe("为什么做这次操作；需要审批时会原样展示给审批人");
+
+/**
+ * Agent 可调用的 L2/L3 操作都可能转成提案。审批人要看到「为什么」，
+ * 所以统一补上可选的 rationale——否则 zod 会把 Agent 写的理由当未知字段剥掉。
+ * 已自带 rationale 的操作（setBlocks/patchBlocks）保持原样。
+ */
+function withRationale(op: AnyOp): AnyOp {
+  if (op.baseRisk < 2 || op.humanOnly) return op;
+  if (!(op.input instanceof z.ZodObject) || "rationale" in op.input.shape) return op;
+  return {
+    ...op,
+    input: op.input.extend({ rationale: RATIONALE }),
+    description: `${op.description}可带 rationale 说明理由，需要审批时会展示给审批人。`,
+  } as AnyOp;
+}
+
 /** 注册表：所有操作的唯一目录。新增操作只能加到这里。 */
 const ALL: AnyOp[] = [
   principalWhoami,
@@ -79,7 +101,8 @@ export class OperationRegistry {
   private readonly byName = new Map<string, AnyOp>();
 
   constructor(ops: AnyOp[] = ALL) {
-    for (const op of ops) {
+    for (const raw of ops) {
+      const op = withRationale(raw);
       const name = (op as { name: string }).name;
       if (this.byName.has(name)) throw new Error(`重复的操作名: ${name}`);
       this.byName.set(name, op);

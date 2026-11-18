@@ -145,6 +145,10 @@ export const nodeCreate = defineOp({
       ],
     );
 
+    if (tree) {
+      await syncNodeLinks(c, ctx.principal.workspace_id, id, tree);
+    }
+
     await recordChange(c, ctx, {
       op: "node.create",
       riskClass: 1,

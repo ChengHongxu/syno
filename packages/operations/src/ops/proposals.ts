@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { listProposals, approveProposal, rejectProposal } from "../proposal.js";
+import { describeProposal } from "../proposal-describe.js";
+import { subjectOf } from "../policy.js";
 
 export const proposalList = defineOp({
   name: "proposal.list",
@@ -31,6 +33,19 @@ export const proposalList = defineOp({
         reviewedAt: z.string().nullable(),
         rejectReason: z.string().nullable(),
         createdAt: z.string(),
+        changes: z
+          .array(
+            z.object({
+              op: z.string(),
+              effects: z.array(
+                z.object({
+                  kind: z.enum(["add", "remove", "change", "move", "info", "warn"]),
+                  text: z.string(),
+                }),
+              ),
+            }),
+          )
+          .describe("待审提案的逐条影响说明（按当前数据计算）；已处理的提案为空数组"),
       }),
     ),
   }),
@@ -47,8 +62,10 @@ export const proposalList = defineOp({
       input.limit,
       input.mine ? ctx.principal.id : null,
     );
-    return {
-      proposals: rows.map((r) => ({
+    const x = { c, workspaceId: ctx.principal.workspace_id, viewerSubject: subjectOf(ctx.principal.id) };
+    const proposals = [];
+    for (const r of rows) {
+      proposals.push({
         id: r.id,
         sessionId: r.session_id,
         authorId: r.author_id,
@@ -62,8 +79,11 @@ export const proposalList = defineOp({
         reviewedAt: r.reviewed_at?.toISOString() ?? null,
         rejectReason: r.reject_reason ?? null,
         createdAt: r.created_at.toISOString(),
-      })),
-    };
+        // 只给待审提案算：执行后再按当前数据描述会失真
+        changes: r.status === "open" ? await describeProposal(x, r.id) : [],
+      });
+    }
+    return { proposals };
   },
 });
 

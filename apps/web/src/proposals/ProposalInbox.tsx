@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
-import ProposalDiff from "./ProposalDiff.tsx";
+import ProposalDiff, { type ChangeDescription } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
 
 interface Proposal {
@@ -16,6 +16,7 @@ interface Proposal {
   reviewedBy: string | null;
   reviewedAt: string | null;
   createdAt: string;
+  changes: ChangeDescription[];
 }
 
 interface Props {
@@ -46,6 +47,13 @@ export default function ProposalInbox({ token, onClose }: Props) {
         token,
       );
       setProposals(data.proposals);
+      setSelected((prev) => {
+        if (prev) {
+          const match = data.proposals.find((p) => p.id === prev.id);
+          if (match) return match;
+        }
+        return data.proposals[0] ?? null;
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -68,7 +76,6 @@ export default function ProposalInbox({ token, onClose }: Props) {
           : null,
       );
       await loadProposals();
-      setSelected(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -84,7 +91,6 @@ export default function ProposalInbox({ token, onClose }: Props) {
       await callOp("proposal.reject", { proposalId, reason: reason || undefined }, token);
       setNotice(null);
       await loadProposals();
-      setSelected(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -174,7 +180,7 @@ export default function ProposalInbox({ token, onClose }: Props) {
                 )}
               </dl>
 
-              <ProposalDiff proposalId={selected.id} token={token} />
+              <ProposalDiff changes={selected.changes} />
 
               <div className={styles.actions}>
                 <button

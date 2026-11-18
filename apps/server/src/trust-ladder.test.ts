@@ -265,6 +265,72 @@ test("提案标题写明对象、去向与影响面", async () => {
   assert.ok(open.proposals.some((p) => p.title === "新建空间「降级后再试」"), "space.create 标题带空间名");
 });
 
+test("提案带上 Agent 的理由与逐条影响说明", async () => {
+  type Effect = { kind: string; text: string };
+  type Described = ProposalItem & { changes: { op: string; effects: Effect[] }[] };
+  const sid = (await pool.query<{ id: string }>("select id from spaces where workspace_id = $1 order by sort_key limit 1", [workspaceId])).rows[0]!.id;
+  const create = async (input: Record<string, unknown>) =>
+    ((await asHuman("node.create", { spaceId: sid, ...input })) as { node: { id: string } }).node.id;
+
+  const target = await create({
+    title: "接口规范",
+    blocks: [
+      { id: "keep", type: "paragraph", text: "保留的段落" },
+      { id: "old", type: "blockquote", children: [{ id: "old-1", type: "paragraph", text: "过时的说明" }] },
+      { id: "edit", type: "paragraph", text: "旧措辞" },
+    ],
+  });
+  await create({
+    title: "引用方",
+    blocks: [{ type: "paragraph", content: [{ type: "text", text: "见接口规范", marks: [{ type: "link", attrs: { href: `/p/${target}` } }] }] }],
+  });
+
+  const del = (await asAgent("node.delete", { nodeId: target, rationale: "已被 v2 取代" })) as ProposalResult;
+  const patch = (await asAgent("node.patchBlocks", {
+    nodeId: target,
+    rationale: "清理过时内容",
+    patches: [
+      { op: "delete", blockId: "old" },
+      { op: "update", blockId: "edit", text: "新措辞" },
+      { op: "insert", block: { type: "paragraph", text: "补充说明" } },
+    ],
+  })) as ProposalResult;
+
+  const open = (await asHuman("proposal.list", { status: "open", limit: 50 })) as { proposals: Described[] };
+  const find = (id: string) => open.proposals.find((p) => p.id === id)!;
+
+  const d = find(del.proposal.id);
+  assert.equal(d.rationale, "已被 v2 取代", "node.delete 本身没有 rationale 字段，注册表应统一补上");
+  assert.deepEqual(d.changes[0]!.effects, [
+    { kind: "remove", text: "「接口规范」移入回收站，可从回收站恢复" },
+    { kind: "warn", text: "被 1 篇文档引用（「引用方」），删除后这些链接会失效" },
+  ]);
+
+  const p = find(patch.proposal.id);
+  assert.equal(p.rationale, "清理过时内容");
+  assert.deepEqual(p.changes[0]!.effects, [
+    { kind: "remove", text: "删除：过时的说明（连同 1 个子块）" },
+    { kind: "change", text: "旧措辞 → 新措辞" },
+    { kind: "add", text: "插入：补充说明" },
+  ]);
+
+  // 已处理的提案不再按当前数据描述
+  await asHuman("proposal.reject", { proposalId: patch.proposal.id, reason: "先别动" });
+  const rejected = (await asHuman("proposal.list", { status: "rejected", limit: 50 })) as { proposals: Described[] };
+  assert.deepEqual(rejected.proposals.find((x) => x.id === patch.proposal.id)!.changes, []);
+});
+
+test("MCP 工具契约里，可转提案的操作都声明了 rationale", () => {
+  const tools = registry.toMcpTools() as { name: string; inputSchema: { properties: Record<string, unknown> } }[];
+  for (const name of ["node_delete", "node_move", "space_create"]) {
+    const t = tools.find((x) => x.name === name);
+    assert.ok(t, `缺少工具 ${name}`);
+    assert.ok("rationale" in t.inputSchema.properties, `${name} 应声明 rationale`);
+  }
+  const approve = tools.find((x) => x.name === "proposal_approve");
+  if (approve) assert.ok(!("rationale" in approve.inputSchema.properties), "humanOnly 操作不需要 rationale");
+});
+
 test("审计链在整个流程后仍然完整", async () => {
   const res = (await asHuman("change.verify", {})) as { ok: boolean };
   assert.equal(res.ok, true);

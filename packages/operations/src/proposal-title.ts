@@ -17,12 +17,12 @@ export function quoteName(raw: string | null | undefined): string {
   return `「${chars.length > MAX_NAME ? chars.slice(0, MAX_NAME).join("") + "…" : name}」`;
 }
 
-async function nodeTitle(c: PoolClient, id: string): Promise<string | null> {
+export async function nodeTitle(c: PoolClient, id: string): Promise<string | null> {
   const r = await c.query<{ title: string }>("select title from nodes where id = $1", [id]);
   return r.rows[0] ? quoteName(r.rows[0].title) : null;
 }
 
-async function spaceName(c: PoolClient, id: string): Promise<string | null> {
+export async function spaceName(c: PoolClient, id: string): Promise<string | null> {
   const r = await c.query<{ name: string }>("select name from spaces where id = $1", [id]);
   return r.rows[0] ? quoteName(r.rows[0].name) : null;
 }
@@ -42,7 +42,7 @@ async function objectName(c: PoolClient, object: string): Promise<string | null>
 }
 
 /** 未删除的子孙数量（node.delete 会连带软删除） */
-async function descendantCount(c: PoolClient, id: string): Promise<number> {
+export async function descendantCount(c: PoolClient, id: string): Promise<number> {
   const r = await c.query<{ n: number }>(
     `with recursive d as (
        select id from nodes where parent_id = $1 and deleted_at is null

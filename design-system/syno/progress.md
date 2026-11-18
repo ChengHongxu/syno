@@ -1611,3 +1611,21 @@ CDP 真触摸实测：375×812 下拖 240px 松手 → 卸载关闭；拖 30px �
 
 - 收件箱里提案标题用的是 op 名（「删除节点」），看不出目标是哪篇文档；之后把目标标题拼进去。
 - M3 其余项：风险分级引擎（敏感度 × 影响面）、部分接受、收件箱四类、授权矩阵 UI、OAuth、事件订阅。
+
+## M3 提案理由透传 + 收件箱可读变更说明（2026-11-18，已验收）
+
+补齐 M3 验收标准「人类在收件箱里 30 秒内看懂」的最后两块拼图：所有可转提案的操作统一支持 `rationale`，且收件箱详情不再裸露 JSON / `nodeId` 或横向溢出。
+
+### 做了什么
+
+- `packages/operations/src/index.ts`：注册表 `withRationale()` 自动为所有非 `humanOnly` 的 L2/L3 操作注入可选 `rationale` 字段，Zod 不再剥掉 `node.delete` / `node.move` / `space.create` 等操作的理由，MCP 工具契约同步暴露。
+- `packages/operations/src/ops/nodes.ts`：修复 `node.create` 创建带初始块树的文档时漏调 `syncNodeLinks` 的问题（否则初始外链/内链不会进入反向链接索引）。
+- `packages/operations/src/proposal-describe.ts` + `ops/proposals.ts`：为待审提案生成逐条中文影响说明 `changes[].effects`（`node.delete` 连带子页面与审阅人可见的反向链接失效告警、`node.move` 原位置→目标位置、`node.setBlocks` / `node.patchBlocks` 块级增删改前后对比、容器块提取子块摘要、`space.create` / `grant.create`）。
+- `apps/web/src/proposals/ProposalInbox.tsx` + `ProposalDiff.tsx` 及对应样式：去掉详情区原始 JSON 与额外请求，直接渲染中文「变更说明」卡片（`+` / `−` / `~` / `→` / `!` 标记 + 语义底色），打开收件箱默认选中首条待审提案，全部颜色/圆角/字号复用 `tokens.css` 变量，消除横向滚动溢出。
+
+### 验收
+
+- ✅ 单元与集成测试：`@syno/operations` 27/27、`@syno/server` 17/17（含 `trust-ladder.test.ts` 新增理由透传、逐条影响说明、MCP `rationale` 契约用例）、`pnpm typecheck`、`pnpm --filter @syno/web build` 全部通过。
+- ✅ 浏览器验收（Playwright，`.tmp/test-m3-describe.mjs`，21/21，截图在 `.tmp/shots/m3-describe/`）：1440×900 与 760×900 窄视口均无横向溢出、无 `nodeId`/JSON 裸露、无控制台报错；逐一核验删除（含子页面 + 反向链接失效告警）、块级补丁（删容器块 + 改文字 + 插入）、移动节点及历史遗留提案。
+- 验收数据保留（全程走 `OperationRegistry`，未读 `AGENT_PAT`）：「笔记」空间下目录「M3 验收 · 变更说明」（`01M7Q300H4C9V2NCEB7H2H5YVG`）及 `@m3-proposal-test` 发起的 3 条待审提案；造数脚本 `.tmp/seed-m3-describe.ts`。
+

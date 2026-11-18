@@ -1,0 +1,370 @@
+/**
+ * 提案变更说明：把 change.payload 翻译成审阅人看得懂的逐条影响。
+ *
+ * 标题（proposal-title.ts）回答「要做什么」，这里回答「具体会怎样」：
+ * 删除会连带哪些子页面、会让哪些引用失效；改正文增删改了哪几块、原文是什么。
+ * 审阅人不该看 JSON 里的 nodeId 去猜。
+ *
+ * 只对待审提案计算——描述基于「此刻」的数据，提案执行后再算会失真（子页面已删、原文已改）。
+ */
+import type { PoolClient } from "pg";
+import {
+  diffTrees,
+  isBlockTree,
+  normalizeTree,
+  EMPTY_TREE,
+  type BlockTree,
+  type InputBlock,
+} from "@syno/blocks";
+import { queryBacklinks } from "./links.js";
+import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
+
+export type EffectKind = "add" | "remove" | "change" | "move" | "info" | "warn";
+
+export interface ChangeEffect {
+  kind: EffectKind;
+  text: string;
+}
+
+export interface ChangeDescription {
+  op: string;
+  effects: ChangeEffect[];
+}
+
+const SNIPPET = 60;
+/** 每类最多列几条，余下合并为「另有 N 处」 */
+const MAX_LIST = 5;
+
+const BLOCK_TYPE_LABEL: Record<string, string> = {
+  paragraph: "段落",
+  heading: "标题",
+  blockquote: "引用",
+  codeBlock: "代码块",
+  horizontalRule: "分割线",
+  bulletList: "无序列表",
+  orderedList: "有序列表",
+  listItem: "列表项",
+  taskList: "待办列表",
+  taskItem: "待办项",
+  callout: "提示块",
+  toggle: "折叠块",
+  image: "图片",
+  table: "表格",
+  tableRow: "表格行",
+  tableCell: "单元格",
+  tableHeader: "表头单元格",
+};
+
+function typeLabel(t: string): string {
+  return BLOCK_TYPE_LABEL[t] ?? t;
+}
+
+function snippet(raw: string): string {
+  const t = raw.replace(/\s+/g, " ").trim();
+  if (!t) return "（空块）";
+  const chars = [...t];
+  return chars.length > SNIPPET ? chars.slice(0, SNIPPET).join("") + "…" : t;
+}
+
+function ownText(b: { type: string; content: { text?: string }[]; props?: Record<string, unknown> }): string {
+  const inline = b.content.map((n) => n.text ?? "").join("").trim();
+  if (inline) return inline;
+  if (b.type === "toggle" && typeof b.props?.summary === "string" && b.props.summary.trim()) {
+    return b.props.summary.trim();
+  }
+  if (b.type === "horizontalRule") return "分割线";
+  if (b.type === "image") {
+    const alt = typeof b.props?.alt === "string" ? b.props.alt.trim() : "";
+    return alt ? `图片：${alt}` : "图片";
+  }
+  return "";
+}
+
+function inputText(b: InputBlock): string {
+  const inline = (b.text ?? (b.content ?? []).map((n) => n.text ?? "").join("")).trim();
+  if (inline) return inline;
+  const own = ownText({ type: b.type, content: b.content ?? [], props: b.props });
+  if (own) return own;
+  return (b.children ?? []).map(inputText).filter(Boolean).join(" ");
+}
+
+function inputSubtreeSize(b: InputBlock): number {
+  return (b.children ?? []).reduce((n, c) => n + 1 + inputSubtreeSize(c), 0);
+}
+
+function names(list: string[]): string {
+  const shown = list.slice(0, MAX_LIST).join("、");
+  return list.length > MAX_LIST ? `${shown} 等 ${list.length} 个` : shown;
+}
+
+/** 列出前 MAX_LIST 条，超出部分合成一行 */
+function capped(effects: ChangeEffect[], kind: EffectKind, label: string): ChangeEffect[] {
+  if (effects.length <= MAX_LIST) return effects;
+  return [...effects.slice(0, MAX_LIST), { kind, text: `另有 ${effects.length - MAX_LIST} 处${label}` }];
+}
+
+async function loadDoc(c: PoolClient, nodeId: string): Promise<BlockTree> {
+  const r = await c.query<{ doc: unknown }>("select doc from nodes where id = $1", [nodeId]);
+  const doc = r.rows[0]?.doc;
+  return isBlockTree(doc) ? doc : EMPTY_TREE;
+}
+
+function subtreeSize(tree: BlockTree, id: string): number {
+  const b = tree.blocks[id];
+  if (!b) return 0;
+  return b.children.reduce((n, cid) => n + 1 + subtreeSize(tree, cid), 0);
+}
+
+function subtreeText(tree: BlockTree, id: string): string {
+  const b = tree.blocks[id];
+  if (!b) return "";
+  const own = ownText(b);
+  if (own) return own;
+  return b.children.map((cid) => subtreeText(tree, cid)).filter(Boolean).join(" ");
+}
+
+function blockSnippet(tree: BlockTree, id: string): string | null {
+  const b = tree.blocks[id];
+  return b ? snippet(subtreeText(tree, id)) : null;
+}
+
+/** 当前所在位置：父页面名，或空间根 */
+async function locationOf(c: PoolClient, nodeId: string): Promise<string | null> {
+  const r = await c.query<{ parent_id: string | null; space_id: string }>(
+    "select parent_id, space_id from nodes where id = $1",
+    [nodeId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  if (row.parent_id) return nodeTitle(c, row.parent_id);
+  const sp = await spaceName(c, row.space_id);
+  return sp ? `${sp}根目录` : null;
+}
+
+type Ctx = { c: PoolClient; workspaceId: string; viewerSubject: string };
+type Payload = Record<string, unknown>;
+const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+async function describeDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId) return [];
+  const out: ChangeEffect[] = [];
+  const name = (await nodeTitle(x.c, nodeId)) ?? "该页面";
+
+  const kids = await x.c.query<{ title: string }>(
+    `with recursive d as (
+       select id, title, 1 as depth from nodes where parent_id = $1 and deleted_at is null
+       union all
+       select n.id, n.title, d.depth + 1 from nodes n join d on n.parent_id = d.id where n.deleted_at is null
+     ) select title from d order by depth, title`,
+    [nodeId],
+  );
+  out.push({ kind: "remove", text: `${name}移入回收站，可从回收站恢复` });
+  if (kids.rows.length > 0) {
+    out.push({
+      kind: "remove",
+      text: `连带移入回收站：${names(kids.rows.map((r) => quoteName(r.title)))}`,
+    });
+  }
+
+  // 只列审阅人自己看得到的来源文档
+  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50);
+  const sources = [...new Map(refs.map((r) => [r.sourceNodeId, r.title])).values()].filter(Boolean);
+  if (sources.length > 0) {
+    out.push({
+      kind: "warn",
+      text: `被 ${sources.length} 篇文档引用（${names(sources.map((t) => quoteName(t)))}），删除后这些链接会失效`,
+    });
+  }
+  return out;
+}
+
+async function describeMove(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId) return [];
+  const from = (await locationOf(x.c, nodeId)) ?? "原位置";
+  const parentId = str(p.parentId);
+  const spaceId = str(p.spaceId);
+  let to: string | null = null;
+  if (parentId) {
+    to = await nodeTitle(x.c, parentId);
+  } else if (spaceId) {
+    const sp = await spaceName(x.c, spaceId);
+    to = sp ? `${sp}根目录` : null;
+  } else if (p.parentId === null) {
+    to = "空间根目录";
+  }
+  return [{ kind: "move", text: `从${from}移到${to ?? "新位置"}` }];
+}
+
+async function describeSetBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId || !Array.isArray(p.blocks)) return [];
+  const before = await loadDoc(x.c, nodeId);
+  let after: BlockTree;
+  try {
+    after = normalizeTree(p.blocks as InputBlock[], "proposal-preview");
+  } catch {
+    return [{ kind: "warn", text: "新正文结构无效（如块 id 重复），批准时会失败" }];
+  }
+  const d = diffTrees(before, after);
+  if (d.added.length + d.removed.length + d.changed.length === 0) {
+    return [{ kind: "info", text: "正文没有实际变化" }];
+  }
+  const isContentBlock = (tree: BlockTree, id: string): boolean => {
+    const b = tree.blocks[id];
+    return Boolean(b && (b.children.length === 0 || ownText(b) !== ""));
+  };
+  const addedIds = d.added.filter((id) => isContentBlock(after, id));
+  const removedIds = d.removed.filter((id) => isContentBlock(before, id));
+  const changedIds = d.changed.filter((id) => {
+    const a = before.blocks[id];
+    const b = after.blocks[id];
+    if (!a || !b) return false;
+    return (
+      a.type !== b.type ||
+      ownText(a) !== ownText(b) ||
+      JSON.stringify(a.props) !== JSON.stringify(b.props)
+    );
+  });
+
+  if (addedIds.length + removedIds.length + changedIds.length === 0) {
+    return [{ kind: "move", text: "调整了正文块的层级或顺序" }];
+  }
+  const added = addedIds.map((id) => ({ kind: "add" as const, text: `新增：${blockSnippet(after, id) ?? ""}` }));
+  const removed = removedIds.map((id) => ({ kind: "remove" as const, text: `删除：${blockSnippet(before, id) ?? ""}` }));
+  const changed = changedIds.map((id) => {
+    const a = before.blocks[id]!;
+    const b = after.blocks[id]!;
+    if (ownText(a) === ownText(b)) {
+      const notes = [
+        a.type !== b.type ? `改为${typeLabel(b.type)}` : "",
+        JSON.stringify(a.props) !== JSON.stringify(b.props)
+          ? typeof b.props.checked === "boolean"
+            ? b.props.checked
+              ? "标记为已完成"
+              : "标记为未完成"
+            : "修改属性"
+          : "",
+      ].filter(Boolean);
+      return { kind: "change" as const, text: `${blockSnippet(after, id)}（${notes.join("，") || "修改格式"}）` };
+    }
+    return {
+      kind: "change" as const,
+      text: `${blockSnippet(before, id)} → ${blockSnippet(after, id)}`,
+    };
+  });
+  return [
+    {
+      kind: "info",
+      text: `共新增 ${addedIds.length} 处，删除 ${removedIds.length} 处，修改 ${changedIds.length} 处`,
+    },
+    ...capped(removed, "remove", "删除"),
+    ...capped(changed, "change", "修改"),
+    ...capped(added, "add", "新增"),
+  ];
+}
+
+async function describePatchBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId || !Array.isArray(p.patches)) return [];
+  const tree = await loadDoc(x.c, nodeId);
+  const effects: ChangeEffect[] = [];
+  for (const raw of p.patches as Payload[]) {
+    const blockId = str(raw.blockId);
+    const current = blockId ? blockSnippet(tree, blockId) : null;
+    const old = current ?? "（本批新插入的块）";
+    switch (raw.op) {
+      case "insert": {
+        const b = raw.block as InputBlock | undefined;
+        const n = b ? inputSubtreeSize(b) : 0;
+        effects.push({
+          kind: "add",
+          text: `插入：${b ? snippet(inputText(b)) : "（空块）"}${n > 0 ? `（含 ${n} 个子块）` : ""}`,
+        });
+        break;
+      }
+      case "update": {
+        const hasText = typeof raw.text === "string" || Array.isArray(raw.content);
+        const next = typeof raw.text === "string"
+          ? snippet(raw.text)
+          : Array.isArray(raw.content)
+            ? snippet((raw.content as { text?: string }[]).map((n) => n.text ?? "").join(""))
+            : null;
+        const propsObj = raw.props as Record<string, unknown> | undefined;
+        const propNote = propsObj
+          ? typeof propsObj.checked === "boolean"
+            ? propsObj.checked
+              ? "标记为已完成"
+              : "标记为未完成"
+            : "修改属性"
+          : "";
+        const extra = [raw.type ? `改为${typeLabel(String(raw.type))}` : "", propNote]
+          .filter(Boolean)
+          .join("，");
+        effects.push({
+          kind: "change",
+          text: hasText ? `${old} → ${next}${extra ? `（${extra}）` : ""}` : `${old}：${extra || "无实质修改"}`,
+        });
+        break;
+      }
+      case "delete": {
+        const n = blockId ? subtreeSize(tree, blockId) : 0;
+        effects.push({ kind: "remove", text: `删除：${old}${n > 0 ? `（连同 ${n} 个子块）` : ""}` });
+        break;
+      }
+      case "move":
+        effects.push({ kind: "move", text: `挪动位置：${old}` });
+        break;
+    }
+  }
+  return capped(effects, "info", "修改");
+}
+
+async function describeGrant(_x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const hours = typeof p.expiresInHours === "number" ? p.expiresInHours : null;
+  return [
+    {
+      kind: "info",
+      text: hours ? `${hours} 小时后自动失效` : "长期有效，直到被撤销",
+    },
+  ];
+}
+
+export async function describeChange(x: Ctx, op: string, payload: Payload): Promise<ChangeDescription> {
+  let effects: ChangeEffect[] = [];
+  switch (op) {
+    case "node.delete":
+      effects = await describeDelete(x, payload);
+      break;
+    case "node.move":
+      effects = await describeMove(x, payload);
+      break;
+    case "node.setBlocks":
+      effects = await describeSetBlocks(x, payload);
+      break;
+    case "node.patchBlocks":
+      effects = await describePatchBlocks(x, payload);
+      break;
+    case "space.create": {
+      const name = str(payload.name);
+      effects = name ? [{ kind: "add", text: `新建空间${quoteName(name)}，发起人自动成为该空间所有者` }] : [];
+      break;
+    }
+    case "grant.create":
+      effects = await describeGrant(x, payload);
+      break;
+  }
+  return { op, effects };
+}
+
+/** 一条提案下所有变更的说明（按记录顺序） */
+export async function describeProposal(x: Ctx, proposalId: string): Promise<ChangeDescription[]> {
+  const r = await x.c.query<{ op: string; payload: Payload | null }>(
+    "select op, payload from changes where proposal_id = $1 order by created_at, id",
+    [proposalId],
+  );
+  const out: ChangeDescription[] = [];
+  for (const row of r.rows) out.push(await describeChange(x, row.op, row.payload ?? {}));
+  return out;
+}
