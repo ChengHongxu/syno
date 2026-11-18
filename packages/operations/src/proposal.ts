@@ -12,9 +12,19 @@
 
 import { ulid, AppError } from "@syno/shared";
 import type { PoolClient } from "pg";
-import type { ChangeRow, ProposalRow } from "@syno/db";
+import type { ChangeRow, PrincipalRow, ProposalRow } from "@syno/db";
 import type { OpContext } from "./types.js";
 import { recordChange } from "./audit.js";
+import { AUTO_EXECUTE_THRESHOLD, loadTrustStats, shouldPromote } from "./trust.js";
+
+/** 批准后若触发信任阶梯升级，返回升级详情 */
+export interface TrustPromotion {
+  agentId: string;
+  from: number;
+  to: number;
+  approvals: number;
+  rejections: number;
+}
 
 export interface ProposalWithChanges {
   proposal: ProposalRow;
@@ -58,15 +68,19 @@ export async function createProposal(
  *
  * ctx 是审批人的上下文。ctx.runOp 由 OperationRegistry.execute 在进入事务前注入，
  * 用于在已开启的事务内直接调用 op.execute，绕过 needsApproval 分流。
+ *
+ * 重放用的是**原作者**的身份（principal = 提案作者、session = 提案会话、proposalId = 本提案），
+ * 所以：①变更记录的 principal_id 是真正发起改动的 Agent，审批人只出现在 proposal.approve 记录里；
+ * ②重放仍受作者自身权限约束——审批不会把审批人的权限借给 Agent。
  */
 export async function approveProposal(
   c: PoolClient,
   ctx: OpContext,
   proposalId: string,
-): Promise<{ appliedCount: number }> {
+): Promise<{ appliedCount: number; promoted: TrustPromotion | null }> {
   const res = await c.query<ProposalRow>(
-    `select * from proposals where id = $1`,
-    [proposalId],
+    `select * from proposals where id = $1 and workspace_id = $2 for update`,
+    [proposalId, ctx.principal.workspace_id],
   );
   const proposal = res.rows[0];
 
@@ -89,9 +103,29 @@ export async function approveProposal(
     throw new AppError("internal", "approveProposal 需要 ctx.runOp，请通过 OperationRegistry 执行");
   }
 
-  // 重放每个待审变更
+  if (proposal.author_id === ctx.principal.id) {
+    throw new AppError("forbidden", "不能批准自己发起的提案");
+  }
+
+  const authorRes = await c.query<PrincipalRow>(
+    `select * from principals where id = $1`,
+    [proposal.author_id],
+  );
+  const author = authorRes.rows[0];
+  if (!author) throw new AppError("not_found", "提案作者不存在");
+
+  const replayCtx: OpContext = {
+    ...ctx,
+    principal: author,
+    credentialId: null,
+    sessionId: proposal.session_id,
+    proposalId,
+    audit: { audited: false },
+  };
+
+  // 重放每个待审变更（runOp 内部会按作者身份重新做权限判定）
   for (const change of pendingRes.rows) {
-    await ctx.runOp(change.op, change.payload, ctx, c);
+    await ctx.runOp(change.op, change.payload, replayCtx, c);
   }
 
   const appliedCount = pendingRes.rows.length;
@@ -109,12 +143,39 @@ export async function approveProposal(
     op: "proposal.approve",
     nodeId: null,
     riskClass: 2,
-    payload: { proposalId, appliedCount },
+    payload: { proposalId, appliedCount, authorId: proposal.author_id },
     inverse: null,
     status: "applied",
   });
 
-  return { appliedCount };
+  // 信任阶梯：本次批准已计入统计，满足条件则升级到自动执行阈值
+  let promoted: TrustPromotion | null = null;
+  if (author.kind === "agent") {
+    const stats = await loadTrustStats(c, author.id);
+    if (shouldPromote(author.trust_level, stats)) {
+      await c.query(`update principals set trust_level = $2 where id = $1`, [
+        author.id,
+        AUTO_EXECUTE_THRESHOLD,
+      ]);
+      promoted = {
+        agentId: author.id,
+        from: author.trust_level,
+        to: AUTO_EXECUTE_THRESHOLD,
+        approvals: stats.approvals,
+        rejections: stats.rejections,
+      };
+      await recordChange(c, ctx, {
+        op: "agent.trust.promote",
+        nodeId: null,
+        riskClass: 2,
+        payload: { ...promoted, trigger: "proposal.approve", proposalId },
+        inverse: { kind: "agent.update", agentId: author.id, trustLevel: author.trust_level },
+        status: "applied",
+      });
+    }
+  }
+
+  return { appliedCount, promoted };
 }
 
 /**
@@ -128,8 +189,8 @@ export async function rejectProposal(
   reason: string | null,
 ): Promise<void> {
   const res = await c.query<ProposalRow>(
-    `select * from proposals where id = $1`,
-    [proposalId],
+    `select * from proposals where id = $1 and workspace_id = $2 for update`,
+    [proposalId, ctx.principal.workspace_id],
   );
   const proposal = res.rows[0];
 
@@ -145,7 +206,7 @@ export async function rejectProposal(
   await c.query(
     `update proposals
      set status = 'rejected', reviewed_by = $1, reviewed_at = now(),
-         rationale = coalesce($3, rationale)
+         reject_reason = $3
      where id = $2`,
     [ctx.principal.id, proposalId, reason],
   );
@@ -162,27 +223,26 @@ export async function rejectProposal(
 }
 
 /**
- * 列出待审提案。
+ * 列出提案。authorId 非空时只返回该主体发起的（Agent 查看自己的审批结果用）。
  */
 export async function listProposals(
   c: PoolClient,
   workspaceId: string,
   status: string | null,
   limit: number,
-): Promise<Array<ProposalRow & { author_name: string }>> {
-  const res = await c.query<ProposalRow & { author_name: string }>(
-    status
-      ? `select p.*, pr.display_name as author_name
-         from proposals p
-         join principals pr on pr.id = p.author_id
-         where p.workspace_id = $1 and p.status = $2
-         order by p.created_at desc limit $3`
-      : `select p.*, pr.display_name as author_name
-         from proposals p
-         join principals pr on pr.id = p.author_id
-         where p.workspace_id = $1
-         order by p.created_at desc limit $2`,
-    status ? [workspaceId, status, limit] : [workspaceId, limit],
+  authorId: string | null = null,
+): Promise<Array<ProposalRow & { author_name: string; reviewer_name: string | null }>> {
+  const res = await c.query<ProposalRow & { author_name: string; reviewer_name: string | null }>(
+    `select p.*, pr.display_name as author_name, rv.display_name as reviewer_name
+       from proposals p
+       join principals pr on pr.id = p.author_id
+       left join principals rv on rv.id = p.reviewed_by
+      where p.workspace_id = $1
+        and ($2::text is null or p.status = $2)
+        and ($3::text is null or p.author_id = $3)
+      order by p.created_at desc
+      limit $4`,
+    [workspaceId, status, authorId, limit],
   );
 
   return res.rows;

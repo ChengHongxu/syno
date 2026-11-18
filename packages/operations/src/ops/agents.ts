@@ -3,6 +3,12 @@ import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import type { PrincipalRow } from "@syno/db";
+import {
+  AUTO_EXECUTE_THRESHOLD,
+  PROMOTE_MAX_REJECTIONS,
+  PROMOTE_MIN_APPROVALS,
+  loadTrustStats,
+} from "../trust.js";
 
 // token 生成（mintToken）在 server 包，避免循环依赖，不在此 import。
 // credential.create 的 token 明文由 HTTP 层负责生成并返回给调用方；
@@ -133,7 +139,8 @@ export const agentUpdate = defineOp({
   description:
     "修改 Agent 的信任等级（0–4）或状态（active/suspended）。" +
     "只有该 Agent 的 owner 或工作空间 owner 可以操作。" +
-    "trust_level 控制 Agent 能否不经审批直接执行 L2+ 操作（阈值为 2）。",
+    `trust_level ≥ ${AUTO_EXECUTE_THRESHOLD} 时 L2 操作不经审批直接执行；L3 无论等级一律审批。` +
+    "调低等级视为降级：信任阶梯的批准/驳回计数从此刻重新开始。",
   input: z.object({
     agentId: z.string(),
     trustLevel: z.number().int().min(0).max(4).optional(),
@@ -146,10 +153,8 @@ export const agentUpdate = defineOp({
   baseRisk: 2,
   reversible: true,
   mcp: false,
+  humanOnly: true,
   async execute(input, ctx, c) {
-    if (ctx.principal.kind === "agent") {
-      throw new AppError("forbidden", "Agent 不能修改主体信息");
-    }
     const row = await c.query<PrincipalRow & { created_at: Date }>(
       "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
       [input.agentId, ctx.principal.workspace_id],
@@ -177,9 +182,11 @@ export const agentUpdate = defineOp({
 
     const before = { trustLevel: agent.trust_level, status: agent.status, displayName: agent.display_name };
 
+    // 降级：重置信任阶梯的统计窗口
     const updated = await c.query<PrincipalRow & { created_at: Date }>(
       `update principals set
-         trust_level  = coalesce($2, trust_level),
+         trust_reset_at = case when $2::smallint < trust_level then now() else trust_reset_at end,
+         trust_level  = coalesce($2::smallint, trust_level),
          status       = coalesce($3, status),
          display_name = coalesce($4, display_name)
        where id = $1 returning *`,
@@ -191,8 +198,9 @@ export const agentUpdate = defineOp({
       ],
     );
 
+    const demoted = input.trustLevel !== undefined && input.trustLevel < agent.trust_level;
     await recordChange(c, ctx, {
-      op: "agent.update",
+      op: demoted ? "agent.trust.demote" : "agent.update",
       riskClass: 2,
       nodeId: null,
       payload: { agentId: input.agentId, before, after: input },
@@ -200,5 +208,60 @@ export const agentUpdate = defineOp({
     });
 
     return { agent: toAgentView(updated.rows[0]!) };
+  },
+});
+
+export interface TrustStatusView {
+  agentId: string;
+  trustLevel: number;
+  /** 当前 L2 操作是否自动执行 */
+  autoExecuteL2: boolean;
+  threshold: number;
+  approvals: number;
+  rejections: number;
+  minApprovals: number;
+  maxRejections: number;
+  /** 统计窗口起点（最近一次降级）；null = 从未降级 */
+  resetAt: string | null;
+}
+
+/** 信任阶梯进度：Agent 离自动执行还差多少次批准。人类和 Agent 自己都可查。 */
+export const agentTrustStatus = defineOp({
+  name: "agent.trustStatus",
+  title: "查看信任阶梯进度",
+  description:
+    "返回 Agent 的信任等级、L2 是否自动执行，以及自上次降级以来的批准/驳回次数和升级门槛。" +
+    `规则：被批准 ≥ ${PROMOTE_MIN_APPROVALS} 次且被驳回 < ${PROMOTE_MAX_REJECTIONS} 次时，` +
+    `自动升到 L${AUTO_EXECUTE_THRESHOLD}（L2 操作免审批）；L3 操作始终需要审批。` +
+    "不传 agentId 时查询自己。只读操作。",
+  input: z.object({ agentId: z.string().optional() }),
+  output: z.object({ status: z.custom<TrustStatusView>() }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const agentId = input.agentId ?? ctx.principal.id;
+    const row = await c.query<PrincipalRow>(
+      "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
+      [agentId, ctx.principal.workspace_id],
+    );
+    const agent = row.rows[0];
+    if (!agent) throw new AppError("not_found", "Agent 不存在");
+    const stats = await loadTrustStats(c, agentId);
+    return {
+      status: {
+        agentId,
+        trustLevel: agent.trust_level,
+        autoExecuteL2: agent.trust_level >= AUTO_EXECUTE_THRESHOLD,
+        threshold: AUTO_EXECUTE_THRESHOLD,
+        approvals: stats.approvals,
+        rejections: stats.rejections,
+        minApprovals: PROMOTE_MIN_APPROVALS,
+        maxRejections: PROMOTE_MAX_REJECTIONS,
+        resetAt: stats.resetAt?.toISOString() ?? null,
+      },
+    };
   },
 });

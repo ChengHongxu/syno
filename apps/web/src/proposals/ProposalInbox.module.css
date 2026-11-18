@@ -79,6 +79,30 @@
   color: var(--danger);
 }
 
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  margin: var(--space-md) var(--space-xl) 0;
+  padding: var(--space-sm) var(--space-md);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--agent-ink);
+  background: var(--agent-wash);
+  border-radius: var(--radius-sm);
+}
+.notice span { flex: 1; }
+.noticeClose {
+  display: inline-flex;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: var(--agent-ink);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.noticeClose:hover { background: var(--hover); }
+
 .layout {
   display: flex;
   flex: 1;

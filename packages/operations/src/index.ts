@@ -3,6 +3,7 @@ import { AppError, ulid } from "@syno/shared";
 import { tx } from "@syno/db";
 import type { PoolClient } from "pg";
 import { assertAccess } from "./policy.js";
+import { requiresProposal } from "./trust.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
 
 import { nodeBacklinks, nodeCreate, nodeDelete, nodeGet, nodeList, nodeMove, nodePatchBlocks, nodeRestore, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
@@ -14,7 +15,7 @@ import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantList, grantRevoke } from "./ops/grants.js";
 import { proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
 import { fileDelete, fileGet, fileUpload } from "./ops/files.js";
-import { agentCreate, agentUpdate } from "./ops/agents.js";
+import { agentCreate, agentTrustStatus, agentUpdate } from "./ops/agents.js";
 import { sessionCreate, sessionClose, sessionUndo, sessionList } from "./ops/sessions.js";
 
 export * from "./types.js";
@@ -23,6 +24,13 @@ export { assertAccess, subjectOf } from "./policy.js";
 export { recordChange } from "./audit.js";
 export { readFileBytes, filesDir } from "./ops/files.js";
 export { createProposal, approveProposal, rejectProposal, listProposals } from "./proposal.js";
+export {
+  requiresProposal,
+  shouldPromote,
+  AUTO_EXECUTE_THRESHOLD,
+  PROMOTE_MIN_APPROVALS,
+  PROMOTE_MAX_REJECTIONS,
+} from "./trust.js";
 
 /** 注册表：所有操作的唯一目录。新增操作只能加到这里。 */
 const ALL: AnyOp[] = [
@@ -59,6 +67,7 @@ const ALL: AnyOp[] = [
   // M2-A: Agent 主体 + 会话
   agentCreate,
   agentUpdate,
+  agentTrustStatus,
   sessionCreate,
   sessionClose,
   sessionUndo,
@@ -90,7 +99,7 @@ export class OperationRegistry {
    * 执行一次操作。这是所有入口（REST / MCP / 未来的 UI、自动化）的唯一通道：
    * 校验输入 → 解析目标 → 判定权限 → 风险分级 → 事务内执行 → 校验是否留痕。
    *
-   * L2+ 风险且 Agent trust_level < 2：生成提案而不执行
+   * Agent 的 L3 一律、L2 在 trust_level 未达阈值时：生成提案而不执行（见 trust.ts）
    */
   async execute(name: string, rawInput: unknown, ctx: OpContext): Promise<unknown> {
     const op = this.get(name);
@@ -111,6 +120,8 @@ export class OperationRegistry {
         throw new AppError("bad_request", `重放操作 ${opName} 输入校验失败`, innerParsed.error.issues);
       }
       const innerInput = innerParsed.data as never;
+      // 按重放身份（提案作者）重新判定权限：Agent 在提案期间可能被暂停或收回授权
+      await assertAccess(c, opCtx.principal, innerOp.relation, innerOp.target(innerInput, opCtx));
       opCtx.audit.audited = false;
       const out = await innerOp.execute(innerInput, opCtx, c);
       if (innerOp.baseRisk >= 1 && !opCtx.audit.audited) {
@@ -119,13 +130,14 @@ export class OperationRegistry {
       return out;
     };
 
+    if (op.humanOnly && ctx.principal.kind === "agent") {
+      throw new AppError("forbidden", `${op.title}只能由人类操作`);
+    }
+
     return tx(ctx.pool, async (c) => {
       await assertAccess(c, ctx.principal, op.relation, target);
 
-      const needsApproval =
-        op.baseRisk >= 2 &&
-        ctx.principal.kind === "agent" &&
-        ctx.principal.trust_level < 2;
+      const needsApproval = requiresProposal(ctx.principal, op.baseRisk);
 
       if (needsApproval) {
         const { createProposal } = await import("./proposal.js");
@@ -155,7 +167,9 @@ export class OperationRegistry {
           proposal: {
             id: proposalId,
             status: "pending_approval",
-            message: "操作需要审批，请等待 approver 批准",
+            message:
+              "操作需要人工审批，尚未执行。可调用 proposal.list（mine: true）查看审批结果；" +
+              "若被驳回，rejectReason 字段给出理由，可据此修改后重新提交。",
           },
         };
       }

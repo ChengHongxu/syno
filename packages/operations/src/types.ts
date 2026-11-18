@@ -57,6 +57,11 @@ export interface OpContext {
    * 由 OperationRegistry.execute 在进入 tx 前注入，供 approveProposal 重放变更使用。
    */
   runOp?: RawOpRunner;
+  /**
+   * 当前执行归属的提案。approveProposal 重放时设置，
+   * recordChange 据此把产生的变更记录关联到提案（changes.proposal_id）。
+   */
+  proposalId?: string | null;
 }
 
 /**
@@ -83,6 +88,11 @@ export interface OpDef<
   reversible: boolean;
   /** 是否暴露为 MCP 工具 */
   mcp: boolean;
+  /**
+   * 只允许人类/服务主体调用。在提案闸门之前检查——否则 Agent 的调用会先被转成提案，
+   * 等人类批准时才失败。用于审批、改 Agent 信任等级这类治理动作。
+   */
+  humanOnly?: boolean;
   execute: (
     input: z.output<I>,
     ctx: OpContext,

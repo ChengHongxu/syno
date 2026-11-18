@@ -1586,3 +1586,28 @@ CDP 真触摸实测：375×812 下拖 240px 松手 → 卸载关闭；拖 30px �
 但前端（字节序）和数据库（en_US）对顺序的理解不一致。
 修复需要迁移：`sort_key` 列改为 `collate "C"`（nodes、spaces，连同索引），并给
 现有重复键重新排键。这会改变现有数据的顺序，先停下等确认。
+
+## M3-B 信任阶梯 + 驳回理由回传（2026-11-18，已验收）
+
+对应 `docs/04-roadmap.md` M3 的「信任阶梯：批准 N 次后自动执行；可一键降级」和验收条「驳回理由回传给 Agent」。
+
+### 做了什么
+
+- migration 0011：`proposals.reject_reason`（驳回理由单独存，不覆盖 Agent 写的 rationale）、`principals.trust_reset_at`（统计窗口起点）。
+- `packages/operations/src/trust.ts`：规则集中在一处——自上次降级以来被批准 ≥ 10 次且被驳回 < 2 次 → 自动升到 L3；L3 起 L2 操作免审批，L3 操作无论等级一律审批。
+- `proposal.approve` 返回 `promoted`，升级写 `agent.trust.promote` 审计；`agent.update` 调低等级写 `agent.trust.demote` 并重置统计窗口。
+- 新 op `agent.trustStatus`（人类和 Agent 自己都能查进度）；`proposal.list` 支持 `mine`，返回 `rejectReason`。
+- `humanOnly`：审批、改信任等级只允许人类，检查放在提案闸门之前（否则 Agent 的调用会先变成提案）。
+- 批准以提案作者身份重放；作者被暂停时批准失败、提案保持待审。
+- 前端：收件箱批准后提示升级；驳回时填理由。Agent 详情页显示进度条、统计窗口和「一键降级到 L0」。
+
+### 验收
+
+- ✅ 集成测试 `apps/server/src/trust-ladder.test.ts`（临时库，8/8）：L0 时 L2 进提案；L3 删除进提案，驳回后文档仍在、理由回传；Agent 不能批准、不能改自己的等级；作者被暂停时批准失败；批准满 10 次升到 L3；L3 时 L2 直接执行、L3 仍进提案；降级后计数清零；审计链完整。server 14/14、operations 27/27、typecheck 通过。
+- ✅ 浏览器（Playwright，`.tmp/test-m3b.mjs`，21/21，截图在 `.tmp/shots/m3b/`）：进度条 9/10 → 收件箱批准第 10 次提示「从 L0 升到 L3」→ 驳回「删除高引用文档」并填理由（库里 `reject_reason` 有值，文档未删）→ 详情页「已获自动执行资格」→ 一键降级后显示 0/10、「统计自上次降级…起」，审计有 `agent.trust.demote`。
+- 验收数据保留：Agent @trust-ladder（`01M7PS6772K8M3GF5ZH04X6951`），侧栏「信任阶梯验收」文件夹；造数脚本 `.tmp/seed-m3b-trust.ts`。
+
+### 未做
+
+- 收件箱里提案标题用的是 op 名（「删除节点」），看不出目标是哪篇文档；之后把目标标题拼进去。
+- M3 其余项：风险分级引擎（敏感度 × 影响面）、部分接受、收件箱四类、授权矩阵 UI、OAuth、事件订阅。

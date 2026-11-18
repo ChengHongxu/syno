@@ -7,10 +7,12 @@ export const proposalList = defineOp({
   title: "列出提案",
   description:
     "列出工作空间内的提案（待审/已批准/已拒绝）。" +
-    "Agent 可用此查看自己提交的提案是否被批准；人类用此查看收件箱中的待审项。" +
-    "只读操作。",
+    "Agent 提交的操作被转为提案后，用 mine: true 查看自己的提案是否被批准；" +
+    "被驳回的提案 rejectReason 字段给出人类的驳回理由，应据此调整后再提交。" +
+    "人类用此查看收件箱中的待审项。只读操作。",
   input: z.object({
     status: z.enum(["open", "approved", "rejected"]).optional(),
+    mine: z.boolean().optional().describe("只看当前主体自己发起的提案"),
     limit: z.number().int().min(1).max(100).default(20),
   }),
   output: z.object({
@@ -25,7 +27,9 @@ export const proposalList = defineOp({
         riskClass: z.number(),
         status: z.string(),
         reviewedBy: z.string().nullable(),
+        reviewerName: z.string().nullable(),
         reviewedAt: z.string().nullable(),
+        rejectReason: z.string().nullable(),
         createdAt: z.string(),
       }),
     ),
@@ -36,7 +40,13 @@ export const proposalList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const rows = await listProposals(c, ctx.principal.workspace_id, input.status ?? null, input.limit);
+    const rows = await listProposals(
+      c,
+      ctx.principal.workspace_id,
+      input.status ?? null,
+      input.limit,
+      input.mine ? ctx.principal.id : null,
+    );
     return {
       proposals: rows.map((r) => ({
         id: r.id,
@@ -48,7 +58,9 @@ export const proposalList = defineOp({
         riskClass: r.risk_class,
         status: r.status,
         reviewedBy: r.reviewed_by,
+        reviewerName: r.reviewer_name,
         reviewedAt: r.reviewed_at?.toISOString() ?? null,
+        rejectReason: r.reject_reason ?? null,
         createdAt: r.created_at.toISOString(),
       })),
     };
@@ -60,7 +72,7 @@ export const proposalApprove = defineOp({
   title: "批准提案",
   description:
     "批准一个待审提案，重新执行其中的变更。只有 approver 或 owner 角色可以批准。" +
-    "批准后变更将被真正执行，Agent 可以继续工作。" +
+    "批准后变更以提案作者的身份被真正执行；若该 Agent 满足信任阶梯条件会自动升级。" +
     "中风险操作，会记录审计。",
   input: z.object({
     proposalId: z.string(),
@@ -68,6 +80,9 @@ export const proposalApprove = defineOp({
   output: z.object({
     ok: z.boolean(),
     appliedCount: z.number(),
+    promoted: z
+      .object({ agentId: z.string(), from: z.number(), to: z.number(), approvals: z.number(), rejections: z.number() })
+      .nullable(),
   }),
   relation: "approver",
   // 审批人必须在本工作空间有 approver 以上权限；用 principal.workspace_id 而不是
@@ -76,11 +91,13 @@ export const proposalApprove = defineOp({
   baseRisk: 2,
   reversible: false,
   mcp: true,
+  // 审批是人类的职责：Agent 不能批准/驳回任何提案（产品论证 §2.4）
+  humanOnly: true,
   async execute(input, ctx, c) {
     // approveProposal 内部调用 ctx.runOp 重放变更，并自行写入 proposal.approve 审计记录
     // → 满足 baseRisk >= 1 时 registry 要求的 ctx.audit.audited = true
-    const { appliedCount } = await approveProposal(c, ctx, input.proposalId);
-    return { ok: true, appliedCount };
+    const { appliedCount, promoted } = await approveProposal(c, ctx, input.proposalId);
+    return { ok: true, appliedCount, promoted };
   },
 });
 
@@ -103,9 +120,10 @@ export const proposalReject = defineOp({
   baseRisk: 2,
   reversible: false,
   mcp: true,
+  humanOnly: true,
   async execute(input, ctx, c) {
     // rejectProposal 自行写入 proposal.reject 审计记录 → ctx.audit.audited = true
-    await rejectProposal(c, ctx, input.proposalId, input.reason ?? null);
+    await rejectProposal(c, ctx, input.proposalId, input.reason?.trim() || null);
     return { ok: true };
   },
 });

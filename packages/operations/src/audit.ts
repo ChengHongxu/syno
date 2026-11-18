@@ -66,7 +66,7 @@ export async function recordChange(
       ctx.credentialId,
       ctx.sessionId,
       input.nodeId,
-      input.proposalId ?? null,
+      input.proposalId ?? ctx.proposalId ?? null,
       input.op,
       input.riskClass,
       JSON.stringify(input.payload),

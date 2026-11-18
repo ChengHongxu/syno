@@ -29,6 +29,8 @@ export default function ProposalInbox({ token, onClose }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  /** 批准后的提示（如触发信任阶梯升级） */
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     loadProposals();
@@ -55,7 +57,16 @@ export default function ProposalInbox({ token, onClose }: Props) {
     if (!window.confirm("确认批准此提案？")) return;
     setActionLoading(true);
     try {
-      await callOp("proposal.approve", { proposalId }, token);
+      const author = proposals.find((p) => p.id === proposalId)?.authorName ?? "该 Agent";
+      const res = await callOp<{
+        appliedCount: number;
+        promoted: { from: number; to: number; approvals: number } | null;
+      }>("proposal.approve", { proposalId }, token);
+      setNotice(
+        res.promoted
+          ? `已批准。${author} 累计获批 ${res.promoted.approvals} 次，信任等级自动从 L${res.promoted.from} 升到 L${res.promoted.to}，此后 L2 操作免审批（可在 Agent 页一键降级）。`
+          : null,
+      );
       await loadProposals();
       setSelected(null);
     } catch (e) {
@@ -66,11 +77,12 @@ export default function ProposalInbox({ token, onClose }: Props) {
   }
 
   async function rejectProposal(proposalId: string) {
-    const reason = window.prompt("拒绝理由（可选）：");
+    const reason = window.prompt("驳回理由（可选，会回传给 Agent 供其修改后重提）：");
     if (reason === null) return;
     setActionLoading(true);
     try {
       await callOp("proposal.reject", { proposalId, reason: reason || undefined }, token);
+      setNotice(null);
       await loadProposals();
       setSelected(null);
     } catch (e) {
@@ -112,6 +124,13 @@ export default function ProposalInbox({ token, onClose }: Props) {
         <span className={styles.badge}>{proposals.length}</span>
         <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button"><XIcon /></button>
       </header>
+
+      {notice && (
+        <div className={styles.notice} role="status">
+          <span>{notice}</span>
+          <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示" type="button"><XIcon /></button>
+        </div>
+      )}
 
       {proposals.length === 0 ? (
         <p className={styles.empty}>暂无待审批提案</p>

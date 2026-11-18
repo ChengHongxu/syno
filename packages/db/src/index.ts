@@ -36,6 +36,8 @@ export type PrincipalRow = {
   owner_id: string | null;
   agent_kind: string | null;
   trust_level: number;
+  /** 信任阶梯统计窗口起点（最近一次降级时间）；null 表示从未降级 */
+  trust_reset_at?: Date | null;
   quota: Record<string, unknown>;
   status: "active" | "suspended" | "revoked";
 };
@@ -88,6 +90,8 @@ export type ProposalRow = {
   status: "open" | "approved" | "rejected" | "partial" | "applied";
   reviewed_by: string | null;
   reviewed_at: Date | null;
+  /** 驳回理由（migration 0011），与 Agent 写的 rationale 分开存 */
+  reject_reason: string | null;
   created_at: Date;
 };
 

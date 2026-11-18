@@ -52,6 +52,24 @@ interface SessionView {
   closedAt: string | null;
 }
 
+interface TrustStatus {
+  trustLevel: number;
+  autoExecuteL2: boolean;
+  threshold: number;
+  approvals: number;
+  rejections: number;
+  minApprovals: number;
+  maxRejections: number;
+  resetAt: string | null;
+}
+
+/** 信任等级对应的审批行为说明（与 packages/operations/src/trust.ts 一致） */
+function trustHint(level: number, threshold = 3): string {
+  return level < threshold
+    ? `L2 操作需人工审批；达到 L${threshold} 后免审批。L3 操作始终需要审批`
+    : "L2 操作自动执行；L3 操作仍需人工审批";
+}
+
 interface Props {
   token: string;
   onClose: () => void;
@@ -213,6 +231,7 @@ function AgentDetail({
   const [updatingTrust, setUpdatingTrust] = useState(false);
   const [trustDraft, setTrustDraft] = useState(agent.trustLevel);
   const [undoingSession, setUndoingSession] = useState<string | null>(null);
+  const [trustStatus, setTrustStatus] = useState<TrustStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -220,7 +239,23 @@ function AgentDetail({
     loadSessions();
     loadGrants();
     loadChanges();
+    loadTrustStatus();
   }, [agent.id]);
+
+  useEffect(() => {
+    setTrustDraft(agent.trustLevel);
+  }, [agent.trustLevel]);
+
+  async function loadTrustStatus() {
+    try {
+      const data = await callOp<{ status: TrustStatus }>(
+        "agent.trustStatus",
+        { agentId: agent.id },
+        token,
+      );
+      setTrustStatus(data.status);
+    } catch { /* skip */ }
+  }
 
   async function loadCredentials() {
     try {
@@ -316,9 +351,33 @@ function AgentDetail({
         trustLevel: trustDraft,
       }, token);
       onUpdated(data.agent);
+      await loadTrustStatus();
+      await loadChanges();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setTrustDraft(agent.trustLevel);
+    } finally {
+      setUpdatingTrust(false);
+    }
+  }
+
+  async function demoteToZero() {
+    if (!window.confirm(
+      `确认把 @${agent.handle} 降级到 L0？\n此后所有 L2+ 操作都需人工审批，信任阶梯的批准计数从零开始。`,
+    )) return;
+    setUpdatingTrust(true);
+    setError(null);
+    try {
+      const data = await callOp<{ agent: AgentView }>("agent.update", {
+        agentId: agent.id,
+        trustLevel: 0,
+      }, token);
+      onUpdated(data.agent);
+      setTrustDraft(0);
+      await loadTrustStatus();
+      await loadChanges();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setUpdatingTrust(false);
     }
@@ -384,22 +443,51 @@ function AgentDetail({
           onChange={(e) => setTrustDraft(Number(e.target.value))}
           className={styles.slider}
         />
-        <p className={styles.hint}>
-          {trustDraft < 2
-            ? "L2+ 操作需人工审批"
-            : trustDraft === 2
-            ? "L2 操作自动执行，L3+ 需审批"
-            : "L3 以下自动执行（高信任）"}
-        </p>
-        {trustDraft !== agent.trustLevel && (
-          <button
-            className={styles.submitBtn}
-            onClick={saveTrustLevel}
-            disabled={updatingTrust}
-          >
-            {updatingTrust ? "保存中…" : "保存信任等级"}
-          </button>
+        <p className={styles.hint}>{trustHint(trustDraft, trustStatus?.threshold)}</p>
+        {trustStatus && (
+          <div className={styles.ladder}>
+            {trustStatus.autoExecuteL2 ? (
+              <p className={styles.ladderLine}>已获自动执行资格</p>
+            ) : (
+              <>
+                <div className={styles.ladderBar}>
+                  <div
+                    className={styles.ladderFill}
+                    data-blocked={String(trustStatus.rejections >= trustStatus.maxRejections)}
+                    style={{ width: `${Math.min(100, (trustStatus.approvals / trustStatus.minApprovals) * 100)}%` }}
+                  />
+                </div>
+                <p className={styles.ladderLine}>
+                  批准 {trustStatus.approvals} / {trustStatus.minApprovals} 次 · 驳回 {trustStatus.rejections} 次
+                  {trustStatus.rejections >= trustStatus.maxRejections
+                    ? `（已达 ${trustStatus.maxRejections} 次，暂不会自动升级）`
+                    : `（少于 ${trustStatus.maxRejections} 次即可升到 L${trustStatus.threshold}）`}
+                </p>
+              </>
+            )}
+            <p className={styles.hint}>
+              {trustStatus.resetAt
+                ? `统计自上次降级 ${new Date(trustStatus.resetAt).toLocaleString("zh-CN")} 起`
+                : "统计自创建起（从未降级）"}
+            </p>
+          </div>
         )}
+        <div className={styles.trustActions}>
+          {trustDraft !== agent.trustLevel && (
+            <button
+              className={styles.submitBtn}
+              onClick={saveTrustLevel}
+              disabled={updatingTrust}
+            >
+              {updatingTrust ? "保存中…" : "保存信任等级"}
+            </button>
+          )}
+          {agent.trustLevel > 0 && (
+            <button className={styles.suspendBtn} onClick={demoteToZero} disabled={updatingTrust}>
+              一键降级到 L0
+            </button>
+          )}
+        </div>
       </section>
 
       <section className={styles.section}>
@@ -550,7 +638,7 @@ const OP_LABEL: Record<string, string> = {
 
 function TrustBadge({ level }: { level: number }) {
   return (
-    <span className={styles.trustBadge} data-level={level > 1 ? "high" : level === 1 ? "mid" : "low"}>
+    <span className={styles.trustBadge} data-level={level >= 3 ? "high" : level >= 1 ? "mid" : "low"}>
       L{level}
     </span>
   );
@@ -674,13 +762,7 @@ function CreateAgentForm({
           onChange={(e) => setTrustLevel(Number(e.target.value))}
           className={styles.slider}
         />
-        <span className={styles.hint}>
-          {trustLevel < 2
-            ? "L2+ 操作需人工审批"
-            : trustLevel === 2
-            ? "L2 操作自动执行，L3+ 需审批"
-            : "L3 以下自动执行（高信任）"}
-        </span>
+        <span className={styles.hint}>{trustHint(trustLevel)}</span>
       </div>
 
       <div className={styles.formActions}>
