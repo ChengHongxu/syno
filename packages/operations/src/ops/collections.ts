@@ -15,16 +15,23 @@
  *    够用；全量读回客户端是另一种形式的故障。
  */
 import { AppError, keyBetween, ulid } from "@syno/shared";
+import { normalizeTree } from "@syno/blocks";
+import { markdownToInput } from "@syno/editor";
 import { z } from "zod";
 import type { NodeRow } from "@syno/db";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
+import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
+import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
-const FIELD_TYPES = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "file"] as const;
+const FIELD_TYPES = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "rollup", "file"] as const;
 type FieldType = (typeof FIELD_TYPES)[number];
 
-const FieldSchema = z.object({
+export const ROLLUP_FNS = ["count", "sum", "avg", "min", "max", "values", "checked"] as const;
+export type RollupFn = (typeof ROLLUP_FNS)[number];
+
+export const FieldSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(120),
   type: z.enum(FIELD_TYPES),
@@ -33,15 +40,33 @@ const FieldSchema = z.object({
   formula: z.string().max(2000).optional(),
   /** 关联目标集合 id（relation 字段专用） */
   relationTarget: z.string().optional(),
+  /** 汇总依赖的本集合 relation 字段 id（rollup 字段专用） */
+  rollupRelation: z.string().optional(),
+  /** 汇总读取的目标集合字段 id（rollup 字段专用，count 时可省略或填 title） */
+  rollupTargetField: z.string().optional(),
+  /** 汇总聚合函数（rollup 字段专用） */
+  rollupFn: z.enum(ROLLUP_FNS).optional(),
   /** 隐藏的字段不出现在任何视图里，数据仍保留在记录中 */
   hidden: z.boolean().optional(),
+  /** 敏感字段（如薪资、密钥、合同金额）：Agent 修改该列值或字段结构时自动抬升风险等级 */
+  sensitive: z.boolean().optional().describe("敏感字段：Agent 修改该列值或结构时自动抬升风险等级"),
 });
 
-type Field = z.output<typeof FieldSchema>;
+export type CollectionField = z.output<typeof FieldSchema>;
+type Field = CollectionField;
 
-const SchemaSchema = z.object({
+export const RecordTemplateSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(120),
+  values: z.record(z.string(), z.unknown()).default({}),
+  bodyMarkdown: z.string().max(50_000).default(""),
+});
+export type RecordTemplate = z.output<typeof RecordTemplateSchema>;
+
+export const CollectionSchemaSchema = z.object({
   fields: z.array(FieldSchema).max(100),
 });
+const SchemaSchema = CollectionSchemaSchema;
 
 export interface RecordView {
   id: string;
@@ -73,13 +98,18 @@ async function loadCollectionRow(c: import("pg").PoolClient, collectionId: strin
   return row;
 }
 
-async function loadCollection(c: import("pg").PoolClient, collectionId: string): Promise<{ row: NodeRow; fields: Field[] }> {
+async function loadCollection(
+  c: import("pg").PoolClient,
+  collectionId: string,
+): Promise<{ row: NodeRow; fields: Field[]; templates: RecordTemplate[] }> {
   const row = await loadCollectionRow(c, collectionId);
   const parsed = SchemaSchema.safeParse(row.props["schema"]);
   if (!parsed.success) {
     throw new AppError("bad_request", "集合缺少合法的字段定义（props.schema）", parsed.error.issues);
   }
-  return { row, fields: parsed.data.fields };
+  const tplParsed = z.array(RecordTemplateSchema).safeParse(row.props["templates"]);
+  const templates = tplParsed.success ? tplParsed.data : [];
+  return { row, fields: parsed.data.fields, templates };
 }
 
 /* --------------------------- 字段值校验 --------------------------- */
@@ -160,12 +190,88 @@ export function normalizeFieldValue(field: Field, raw: unknown): unknown {
     }
 
     case "formula":
-      throw new AppError("bad_request", `字段「${field.name}」是计算字段，不能直接写入`);
+    case "rollup":
+      throw new AppError("bad_request", `字段「${field.name}」是只读派生字段，不能直接写入`);
 
-    case "relation":
-      if (typeof raw !== "string") throw badValue(field, "应为记录 id 字符串");
-      return raw;
+    case "relation": {
+      if (typeof raw === "string") {
+        const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+        const deduped = [...new Set(parts)];
+        if (deduped.length === 0) return undefined;
+        return deduped.length === 1 ? deduped[0] : deduped;
+      }
+      if (Array.isArray(raw)) {
+        const ids: string[] = [];
+        for (const v of raw) {
+          if (typeof v !== "string") throw badValue(field, "关联项应为记录 id 字符串");
+          const trimmed = v.trim();
+          if (trimmed && !ids.includes(trimmed)) ids.push(trimmed);
+        }
+        if (ids.length === 0) return undefined;
+        return ids.length === 1 ? ids[0] : ids;
+      }
+      throw badValue(field, "应为记录 id 字符串或字符串数组");
+    }
   }
+}
+
+export function extractRelationIds(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    return [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
+  }
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean))];
+  }
+  return [];
+}
+
+/**
+ * 计算单行记录上某个 rollup 汇总字段的值。
+ */
+export function computeRollupValue(
+  fn: RollupFn,
+  targets: Array<{ title: string; props: Record<string, unknown> }>,
+  targetFieldId?: string,
+): unknown {
+  if (fn === "count") return targets.length;
+  if (fn === "checked") {
+    if (!targetFieldId) return 0;
+    return targets.filter((t) => t.props[targetFieldId] === true).length;
+  }
+  const readVal = (t: { title: string; props: Record<string, unknown> }) =>
+    !targetFieldId || targetFieldId === "title" ? t.title : t.props[targetFieldId];
+
+  if (fn === "values") {
+    const out: string[] = [];
+    for (const t of targets) {
+      const v = readVal(t);
+      if (v === undefined || v === null || v === "") continue;
+      if (Array.isArray(v)) {
+        for (const item of v) {
+          const s = String(item).trim();
+          if (s && !out.includes(s)) out.push(s);
+        }
+      } else {
+        const s = String(v).trim();
+        if (s && !out.includes(s)) out.push(s);
+      }
+    }
+    return out.join(", ");
+  }
+
+  const nums: number[] = [];
+  for (const t of targets) {
+    const v = readVal(t);
+    if (v === undefined || v === null || v === "") continue;
+    const n = typeof v === "number" ? v : Number(v);
+    if (Number.isFinite(n)) nums.push(n);
+  }
+  if (fn === "sum") return Math.round(nums.reduce((a, b) => a + b, 0) * 10000) / 10000;
+  if (nums.length === 0) return null;
+  if (fn === "avg") return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100;
+  if (fn === "min") return Math.min(...nums);
+  if (fn === "max") return Math.max(...nums);
+  return null;
 }
 
 function assertOption(field: Field, value: string): void {
@@ -186,7 +292,9 @@ export function normalizeRecordProps(fields: Field[], input: Record<string, unkn
   for (const [key, raw] of Object.entries(input)) {
     const field = byId.get(key);
     if (!field) throw new AppError("bad_request", `字段 ${key} 不在集合定义里`);
-    if (field.type === "formula") throw new AppError("bad_request", `字段「${field.name}」是计算字段，不能直接写入`);
+    if (field.type === "formula" || field.type === "rollup") {
+      throw new AppError("bad_request", `字段「${field.name}」是只读派生字段，不能直接写入`);
+    }
     const value = normalizeFieldValue(field, raw);
     if (value !== undefined) out[key] = value;
   }
@@ -516,6 +624,70 @@ function compare(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b), "zh-Hans-CN");
 }
 
+async function enrichRecordsWithDerived(
+  c: import("pg").PoolClient,
+  workspaceId: string,
+  principalId: string,
+  fields: Field[],
+  inputRows: RecordView[],
+): Promise<{ rows: RecordView[]; relationTitles: Record<string, string> }> {
+  let rows = inputRows;
+  const relationFields = fields.filter((f) => f.type === "relation");
+  const rollupFields = fields.filter((f) => f.type === "rollup" && f.rollupRelation);
+  const relationTitles: Record<string, string> = {};
+
+  if (relationFields.length > 0 || rollupFields.length > 0) {
+    const targetIds = new Set<string>();
+    for (const row of rows) {
+      for (const rf of relationFields) {
+        for (const id of extractRelationIds(row.props[rf.id])) targetIds.add(id);
+      }
+    }
+    const targetMap = new Map<string, { title: string; props: Record<string, unknown> }>();
+    if (targetIds.size > 0) {
+      const relRes = await c.query<{ id: string; title: string; props: Record<string, unknown> }>(
+        `select n.id, n.title, n.props from nodes n
+          where n.workspace_id = $1 and n.id = any($2::text[]) and n.type = 'record' and n.deleted_at is null
+            and ${nodeViewerAclExistsSql("$3", "n")}`,
+        [workspaceId, [...targetIds], subjectOf(principalId)],
+      );
+      for (const r of relRes.rows) {
+        targetMap.set(r.id, { title: r.title, props: r.props });
+        relationTitles[r.id] = r.title;
+      }
+    }
+    if (rollupFields.length > 0) {
+      rows = rows.map((row) => {
+        const extra: Record<string, unknown> = {};
+        for (const f of rollupFields) {
+          const linkedIds = extractRelationIds(row.props[f.rollupRelation!]);
+          const linked = linkedIds
+            .map((id) => targetMap.get(id))
+            .filter((x): x is { title: string; props: Record<string, unknown> } => Boolean(x));
+          extra[f.id] = computeRollupValue(f.rollupFn ?? "count", linked, f.rollupTargetField);
+        }
+        return { ...row, props: { ...row.props, ...extra } };
+      });
+    }
+  }
+
+  // 计算 formula 字段（只读，不落库；在 rollup 之后求值以允许公式引用汇总列）
+  const formulaFields = fields.filter((f) => f.type === "formula" && f.formula);
+  if (formulaFields.length > 0) {
+    rows = rows.map((row) => {
+      const extra: Record<string, unknown> = {};
+      for (const f of formulaFields) {
+        extra[f.id] = evalFormula(f.formula!, (fieldId) => row.props[fieldId]);
+      }
+      return { ...row, props: { ...row.props, ...extra } };
+    });
+  }
+
+  // 文件字段存的是 id 数组，输出前补全成元数据
+  rows = await hydrateFileFields(c, fields, rows);
+  return { rows, relationTitles };
+}
+
 export const collectionQuery = defineOp({
   name: "collection.query",
   title: "查询集合记录",
@@ -535,14 +707,16 @@ export const collectionQuery = defineOp({
     rows: z.array(z.custom<RecordView>()),
     nextCursor: z.string().nullable(),
     total: z.number(),
+    templates: z.array(RecordTemplateSchema).optional(),
+    relationTitles: z.record(z.string(), z.string()).optional(),
   }),
   relation: "viewer",
   target: (input) => ({ type: "node", id: input.collectionId }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
-  async execute(input, _ctx, c) {
-    const { fields } = await loadCollection(c, input.collectionId);
+  async execute(input, ctx, c) {
+    const { fields, templates } = await loadCollection(c, input.collectionId);
 
     // 游标按 sort_key 取下一页；字段筛选与排序在内存里做，
     // 因为字段值都在同一列 JSONB 里，前端一页 50 行足够快。
@@ -557,22 +731,15 @@ export const collectionQuery = defineOp({
 
     const hasMore = res.rows.length > input.limit;
     const page = hasMore ? res.rows.slice(0, input.limit) : res.rows;
-    let rows = page.map(toRecordView);
-
-    // 计算 formula 字段（只读，不落库；每行独立求值）
-    const formulaFields = fields.filter((f) => f.type === "formula" && f.formula);
-    if (formulaFields.length > 0) {
-      rows = rows.map((row) => {
-        const extra: Record<string, unknown> = {};
-        for (const f of formulaFields) {
-          extra[f.id] = evalFormula(f.formula!, (fieldId) => row.props[fieldId]);
-        }
-        return { ...row, props: { ...row.props, ...extra } };
-      });
-    }
-
-    // 文件字段存的是 id 数组，输出前补全成元数据
-    rows = await hydrateFileFields(c, fields, rows);
+    const enriched = await enrichRecordsWithDerived(
+      c,
+      ctx.principal.workspace_id,
+      ctx.principal.id,
+      fields,
+      page.map(toRecordView),
+    );
+    let rows = enriched.rows;
+    const relationTitles = enriched.relationTitles;
 
     for (const f of input.filters ?? []) rows = rows.filter((r) => matchesFilter(r.props, f));
 
@@ -596,6 +763,8 @@ export const collectionQuery = defineOp({
       rows,
       nextCursor: hasMore ? (page[page.length - 1]?.sort_key ?? null) : null,
       total: Number(countRes.rows[0]?.n ?? 0),
+      templates,
+      relationTitles,
     };
   },
 });
@@ -633,23 +802,48 @@ export const recordCreate = defineOp({
   input: z.object({
     collectionId: z.string(),
     values: z.record(z.string(), z.unknown()).default({}),
+    templateId: z.string().optional().describe("可选：套用的记录模板 ID，自动填充预设字段与正文"),
+    bodyMarkdown: z.string().max(50_000).optional().describe("可选：记录详情页初始 Markdown 正文"),
   }),
-  output: z.object({ record: z.custom<RecordView>(), node: z.custom<NodeView>() }),
+  output: z.object({
+    record: z.custom<RecordView>(),
+    node: z.custom<NodeView>(),
+    relationTitles: z.record(z.string(), z.string()).optional(),
+  }),
   relation: "editor",
   target: (input) => ({ type: "node", id: input.collectionId }),
   baseRisk: 1,
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const { row: collection, fields } = await loadCollection(c, input.collectionId);
-    const props = normalizeRecordProps(fields, input.values);
+    const { row: collection, fields, templates } = await loadCollection(c, input.collectionId);
+    let mergedValues: Record<string, unknown> = { ...input.values };
+    let bodyMd = input.bodyMarkdown ?? "";
+    if (input.templateId) {
+      const tpl = templates.find((t) => t.id === input.templateId);
+      if (!tpl) throw new AppError("not_found", "记录模板不存在");
+      const validIds = new Set(fields.filter((f) => f.type !== "formula" && f.type !== "rollup").map((f) => f.id));
+      const baseFromTpl: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(tpl.values)) {
+        if (validIds.has(k)) baseFromTpl[k] = v;
+      }
+      mergedValues = { ...baseFromTpl, ...input.values };
+      if (input.bodyMarkdown === undefined && tpl.bodyMarkdown) {
+        bodyMd = tpl.bodyMarkdown;
+      }
+    }
+    const props = normalizeRecordProps(fields, mergedValues);
     const title = deriveTitle(fields, props, "未命名记录");
     const sortKey = await nextSortKey(c, input.collectionId);
+    const parsedTree = bodyMd.trim()
+      ? normalizeTree(markdownToInput(bodyMd), ctx.principal.id)
+      : null;
+    const docJson = parsedTree ? JSON.stringify(parsedTree) : null;
 
     const res = await c.query<NodeRow>(
       `insert into nodes
-        (id, workspace_id, space_id, parent_id, type, title, props, sort_key, created_by, updated_by)
-       values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7,$8,$8)
+        (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+       values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$9)
        returning *`,
       [
         ulid(),
@@ -658,22 +852,38 @@ export const recordCreate = defineOp({
         input.collectionId,
         title,
         JSON.stringify(props),
+        docJson,
         sortKey,
         ctx.principal.id,
       ],
     );
     const created = res.rows[0]!;
+    await syncRecordRelationEdges(c, ctx.principal.workspace_id, created.id, fields, props, ctx.principal.id);
+    if (parsedTree) {
+      await syncNodeLinks(c, ctx.principal.workspace_id, created.id, parsedTree, ctx.principal.id);
+    }
 
     await recordChange(c, ctx, {
       op: "record.create",
       riskClass: 1,
       nodeId: created.id,
-      payload: { recordId: created.id, collectionId: input.collectionId, values: props },
+      payload: {
+        recordId: created.id,
+        collectionId: input.collectionId,
+        values: props,
+        templateId: input.templateId ?? null,
+      },
       inverse: { kind: "record.delete", recordId: created.id },
     });
 
-    const [view] = await hydrateFileFields(c, fields, [toRecordView(created)]);
-    return { record: view!, node: toNodeView(created) };
+    const enriched = await enrichRecordsWithDerived(
+      c,
+      ctx.principal.workspace_id,
+      ctx.principal.id,
+      fields,
+      [toRecordView(created)],
+    );
+    return { record: enriched.rows[0]!, node: toNodeView(created), relationTitles: enriched.relationTitles };
   },
 });
 
@@ -689,7 +899,10 @@ export const recordUpdate = defineOp({
     recordId: z.string(),
     values: z.record(z.string(), z.unknown()),
   }),
-  output: z.object({ record: z.custom<RecordView>() }),
+  output: z.object({
+    record: z.custom<RecordView>(),
+    relationTitles: z.record(z.string(), z.string()).optional(),
+  }),
   relation: "editor",
   target: (input) => ({ type: "node", id: input.recordId }),
   baseRisk: 1,
@@ -718,6 +931,7 @@ export const recordUpdate = defineOp({
         where id = $1 returning *`,
       [input.recordId, JSON.stringify(merged), title, ctx.principal.id],
     );
+    await syncRecordRelationEdges(c, ctx.principal.workspace_id, input.recordId, fields, merged, ctx.principal.id);
 
     await recordChange(c, ctx, {
       op: "record.update",
@@ -727,8 +941,14 @@ export const recordUpdate = defineOp({
       inverse: { kind: "record.update", recordId: input.recordId, values: before },
     });
 
-    const [view] = await hydrateFileFields(c, fields, [toRecordView(updated.rows[0]!)]);
-    return { record: view! };
+    const enriched = await enrichRecordsWithDerived(
+      c,
+      ctx.principal.workspace_id,
+      ctx.principal.id,
+      fields,
+      [toRecordView(updated.rows[0]!)],
+    );
+    return { record: enriched.rows[0]!, relationTitles: enriched.relationTitles };
   },
 });
 /* --------------------------- collection.updateSchema --------------------------- */
@@ -769,12 +989,13 @@ function convertValue(from: Field, to: Field, raw: unknown): unknown {
         const kept = parts.filter((p) => (to.options ?? []).includes(p));
         return kept.length > 0 ? kept : undefined;
       }
-      // formula 字段值由服务端即时计算，不存入记录，转换时清空
+      // formula / rollup 字段值由服务端即时计算，不存入记录，转换时清空
       case "formula":
+      case "rollup":
         return undefined;
-      // relation 字段存的是记录 id 字符串，类型变化时保留
+      // relation 字段存的是记录 id 或数组，类型变化时保留
       case "relation":
-        return typeof raw === "string" ? raw : asText.slice(0, 64) || undefined;
+        return normalizeFieldValue(to, raw);
       // file 字段存的是 file id 数组，只在类型相同（上面 early return）时保留
       case "file":
         return undefined;
@@ -782,6 +1003,14 @@ function convertValue(from: Field, to: Field, raw: unknown): unknown {
   } catch {
     return undefined;
   }
+}
+
+export function convertFieldValue(from: Field, to: Field, raw: unknown): unknown {
+  return convertValue(from, to, raw);
+}
+
+export function sameFieldValueShape(a: Field, b: Field): boolean {
+  return sameShape(a, b);
 }
 
 function sameShape(a: Field, b: Field): boolean {
@@ -831,6 +1060,15 @@ export const collectionUpdateSchema = defineOp({
       if (f.type === "relation" && !f.relationTarget) {
         throw new AppError("bad_request", `字段「${f.name}」是关联字段，必须提供 relationTarget`);
       }
+      if (f.type === "rollup") {
+        if (!f.rollupRelation) {
+          throw new AppError("bad_request", `字段「${f.name}」是汇总字段，必须指定 rollupRelation`);
+        }
+        const relField = input.fields.find((x) => x.id === f.rollupRelation && x.type === "relation");
+        if (!relField) {
+          throw new AppError("bad_request", `汇总字段「${f.name}」引用的关联字段「${f.rollupRelation}」不存在或不是 relation 类型`);
+        }
+      }
     }
 
     const oldById = new Map(before.map((f) => [f.id, f]));
@@ -878,5 +1116,99 @@ export const collectionUpdateSchema = defineOp({
     });
 
     return { fields: input.fields };
+  },
+});
+
+/* ---------------------------- 记录模板（Record Templates） ---------------------------- */
+
+export const collectionSaveTemplate = defineOp({
+  name: "collection.saveTemplate",
+  title: "保存集合记录模板",
+  description:
+    "在集合中新建或更新一个记录模板（预设字段值 + 初始 Markdown 正文）。" +
+    "之后调用 record.create 传入 templateId 即可按模板一键创建记录。",
+  input: z.object({
+    collectionId: z.string(),
+    id: z.string().min(1).max(64).optional().describe("编辑已有模板时传模板 id；省略则新建"),
+    name: z.string().trim().min(1).max(120),
+    values: z.record(z.string(), z.unknown()).default({}),
+    bodyMarkdown: z.string().max(50_000).default(""),
+  }),
+  output: z.object({
+    template: RecordTemplateSchema,
+    templates: z.array(RecordTemplateSchema),
+  }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.collectionId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const { row, fields, templates: before } = await loadCollection(c, input.collectionId);
+    const normalizedValues = normalizeRecordProps(fields, input.values);
+    const id = input.id ?? ulid();
+    const tpl: RecordTemplate = {
+      id,
+      name: input.name,
+      values: normalizedValues,
+      bodyMarkdown: input.bodyMarkdown,
+    };
+    const idx = before.findIndex((t) => t.id === id);
+    const next = idx >= 0 ? before.map((t, i) => (i === idx ? tpl : t)) : [...before, tpl];
+
+    const nextProps = { ...row.props, templates: next };
+    await c.query(
+      "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
+      [input.collectionId, JSON.stringify(nextProps), ctx.principal.id],
+    );
+
+    await recordChange(c, ctx, {
+      op: "collection.saveTemplate",
+      riskClass: 1,
+      nodeId: input.collectionId,
+      payload: { collectionId: input.collectionId, template: tpl },
+      inverse: { kind: "collection.restoreTemplates", collectionId: input.collectionId, templates: before },
+    });
+
+    return { template: tpl, templates: next };
+  },
+});
+
+export const collectionDeleteTemplate = defineOp({
+  name: "collection.deleteTemplate",
+  title: "删除集合记录模板",
+  description: "从集合中移除指定的记录模板（不影响已创建的记录）。",
+  input: z.object({
+    collectionId: z.string(),
+    templateId: z.string().min(1).max(64),
+  }),
+  output: z.object({ templates: z.array(RecordTemplateSchema) }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.collectionId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const { row, templates: before } = await loadCollection(c, input.collectionId);
+    const next = before.filter((t) => t.id !== input.templateId);
+    if (next.length === before.length) {
+      throw new AppError("not_found", "记录模板不存在");
+    }
+
+    const nextProps = { ...row.props, templates: next };
+    await c.query(
+      "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
+      [input.collectionId, JSON.stringify(nextProps), ctx.principal.id],
+    );
+
+    await recordChange(c, ctx, {
+      op: "collection.deleteTemplate",
+      riskClass: 1,
+      nodeId: input.collectionId,
+      payload: { collectionId: input.collectionId, templateId: input.templateId },
+      inverse: { kind: "collection.restoreTemplates", collectionId: input.collectionId, templates: before },
+    });
+
+    return { templates: next };
   },
 });

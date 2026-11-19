@@ -119,6 +119,42 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
         ? `授予 ${who} 对${what}的${role}权限`
         : `撤销 ${who} 对${what}的${role}权限`;
     }
+    case "node.create": {
+      const title = str(input.title);
+      const kind = input.type === "collection" ? "集合" : "页面";
+      return title ? `新建${kind}${quoteName(title)}` : `新建${kind}`;
+    }
+    case "node.updateTitle": {
+      if (!nodeId) return null;
+      const oldName = await nodeTitle(c, nodeId);
+      const next = str(input.title);
+      if (!oldName) return null;
+      return next !== null ? `重命名${oldName}为${quoteName(next)}` : `重命名${oldName}`;
+    }
+    case "record.create": {
+      const colId = str(input.collectionId);
+      if (!colId) return null;
+      const col = await nodeTitle(c, colId);
+      return col ? `在${col}中新建记录` : null;
+    }
+    case "record.update": {
+      const recId = str(input.recordId);
+      if (!recId) return null;
+      const rec = await nodeTitle(c, recId);
+      return rec ? `修改记录${rec}` : null;
+    }
+    case "collection.updateSchema": {
+      const colId = str(input.collectionId);
+      if (!colId) return null;
+      const col = await nodeTitle(c, colId);
+      return col ? `修改集合${col}的字段定义` : null;
+    }
+    case "file.delete": {
+      const fileId = str(input.fileId);
+      if (!fileId) return null;
+      const r = await c.query<{ name: string }>("select name from files where id = $1", [fileId]);
+      return r.rows[0] ? `删除文件${quoteName(r.rows[0].name)}` : null;
+    }
     default: {
       // 其余 op：动作 + 目标节点名（若有）
       if (!nodeId) return null;

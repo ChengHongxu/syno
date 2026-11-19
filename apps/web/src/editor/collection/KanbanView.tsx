@@ -159,6 +159,7 @@ export default function KanbanView({
   });
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [creatingCol, setCreatingCol] = useState<string | null>(null);
+  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
 
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -215,7 +216,7 @@ export default function KanbanView({
     setLoading(true);
     try {
       const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<{ fields: Field[]; rows: RecordRow[] }>(
+        callOp<{ fields: Field[]; rows: RecordRow[]; relationTitles?: Record<string, string> }>(
           "collection.query",
           {
             collectionId,
@@ -229,6 +230,7 @@ export default function KanbanView({
       setAllFields(data.fields);
       onFields(data.fields);
       setRecords(data.rows);
+      setRelationTitles(data.relationTitles ?? {});
       setError(null);
 
       const selectFields = data.fields.filter((f) => !f.hidden && f.type === "select");
@@ -806,6 +808,8 @@ export default function KanbanView({
         <RecordPeek
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
+          relationTitles={relationTitles}
+          onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
           token={token}
           onSaved={(updated) => {
             setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));

@@ -15,6 +15,7 @@ import type { Schema } from "@tiptap/pm/model";
 import type { BlockTree } from "@syno/blocks";
 import { docToTree, treeToDoc } from "./codec.js";
 import { BLOCK_ID } from "./extensions.js";
+import { ulid } from "@syno/shared";
 
 export const FRAGMENT = "content";
 
@@ -89,20 +90,35 @@ export function replaceYDoc(tree: BlockTree, schema: Schema, ydoc: Y.Doc): void 
  */
 export function dedupeTopLevelBlocks(ydoc: Y.Doc): string[] {
   const fragment = ydoc.getXmlFragment(FRAGMENT);
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
   const extra: number[] = [];
+  const reid: number[] = [];
   const removed: string[] = [];
   for (let i = 0; i < fragment.length; i++) {
     const child = fragment.get(i);
     if (!(child instanceof Y.XmlElement)) continue;
     const id = child.getAttribute(BLOCK_ID);
     if (!id) continue;
-    if (seen.has(id)) { extra.push(i); removed.push(id); }
-    else seen.add(id);
+    const sig = `${child.nodeName}:${child.toString()}`;
+    const prevSig = seen.get(id);
+    if (prevSig === undefined) {
+      seen.set(id, sig);
+    } else if (prevSig === sig) {
+      // 完全同构同内容的重复播种副本 → 删除副本
+      extra.push(i);
+      removed.push(id);
+    } else {
+      // 内容不同的撞号块（如段首拆分或粘贴副本）→ 绝不删用户正文，改签发新块 ID
+      reid.push(i);
+    }
   }
-  if (extra.length === 0) return removed;
-  // 从后往前删，前面的下标才不会被带偏
+  if (extra.length === 0 && reid.length === 0) return removed;
+  // 先改号再从后往前删，确保下标不被带偏
   ydoc.transact(() => {
+    for (const i of reid) {
+      const child = fragment.get(i);
+      if (child instanceof Y.XmlElement) child.setAttribute(BLOCK_ID, ulid());
+    }
     for (const i of extra.reverse()) fragment.delete(i, 1);
   });
   return removed;

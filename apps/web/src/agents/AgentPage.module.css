@@ -329,6 +329,16 @@
 .sessionStatus[data-status="open"]     { color: var(--agent-ink); }
 .sessionStatus[data-status="closed"]   { color: var(--ink-3); }
 .sessionStatus[data-status="reverted"] { color: var(--ink-2); }
+.sessionStatus[data-status="failed"]   { color: var(--danger); }
+.sessionError {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--danger);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 /* ── Form ─────────────────────────────────────────────────────── */
 
@@ -441,6 +451,35 @@
 
 /* ── 授权范围 ─────────────────────────────────────────────────── */
 
+.sectionHeadRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-xs);
+}
+
+.sectionHeadRow .sectionTitle {
+  margin-bottom: 0;
+}
+
+.manageGrantBtn {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--surface-sunk);
+  color: var(--agent-ink);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.manageGrantBtn:hover {
+  background: var(--agent-wash);
+}
+
 .grantList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 
 .grantItem {
@@ -508,3 +547,169 @@
 .riskBadge[data-risk="2"] { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .riskBadge[data-risk="3"],
 .riskBadge[data-risk="4"] { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+
+/* ── 远程 MCP OAuth 2.1 安装即授权卡 ──────────────────────────── */
+
+.listWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.oauthInstallCard {
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.oauthCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.oauthCardTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.oauthTag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+}
+
+.oauthCardDesc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.oauthEndpointRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.oauthEndpointCode {
+  flex: 1;
+  min-width: 160px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--agent-ink);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.oauthActionsRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.credTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+
+.credKindBadge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--ink-3);
+}
+
+.credKindBadge[data-kind="oauth"] {
+  background: var(--agent-wash);
+  border-color: transparent;
+  color: var(--agent-ink);
+}
+
+.quotaStatsRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+
+.quotaStatBox {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quotaStatLabel {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.quotaStatValue {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.quotaPresets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-sm);
+}
+
+.quotaPresetBtn {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink-2);
+  transition: background-color var(--dur-hover) ease, border-color var(--dur-hover) ease;
+}
+
+.quotaPresetBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.quotaInputsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+
+@media (max-width: 560px) {
+  .quotaStatsRow,
+  .quotaInputsGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+

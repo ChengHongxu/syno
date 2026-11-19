@@ -2,7 +2,11 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="同知" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>同知 Syno</title>
     <!-- 字体通过 @fontsource 本地加载，见 src/main.tsx -->
   </head>
@@ -15,9 +19,12 @@
       (function () {
         try {
           var p = localStorage.getItem('syno-theme');
+          var dark = p === 'dark' || (p !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
           if (p === 'light' || p === 'dark') {
             document.documentElement.setAttribute('data-theme', p);
           }
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#191919' : '#ffffff');
         } catch (e) {}
       })();
     </script>

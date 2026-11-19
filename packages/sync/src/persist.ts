@@ -99,5 +99,6 @@ export function makeContext(pool: Pool, principal: OpContext["principal"]): OpCo
     pool,
     traceId: `collab-${Date.now().toString(36)}`,
     audit: { audited: false },
+    fromCollab: true,
   };
 }

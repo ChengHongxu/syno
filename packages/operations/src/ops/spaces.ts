@@ -2,6 +2,7 @@ import { keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
+import { subjectOf } from "../policy.js";
 
 export interface SpaceView {
   id: string;
@@ -19,15 +20,36 @@ export const spaceList = defineOp({
   input: z.object({}),
   output: z.object({ spaces: z.array(z.custom<SpaceView>()) }),
   relation: "viewer",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
   async execute(_input, ctx, c) {
-    // target 用真实工作空间；权限由 assertAccess 在该对象上判定
     const res = await c.query<{ id: string; name: string; sort_key: string; created_at: Date }>(
-      "select id, name, sort_key, created_at from spaces where workspace_id = $1 order by sort_key collate \"C\"",
-      [ctx.principal.workspace_id],
+      `select s.id, s.name, s.sort_key, s.created_at
+         from spaces s
+        where s.workspace_id = $1
+          and (
+            exists (
+              select 1 from grants g
+               where g.workspace_id = s.workspace_id
+                 and g.subject = $2
+                 and g.object = any(array['workspace:' || s.workspace_id, 'space:' || s.id])
+                 and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
+                 and (g.expires_at is null or g.expires_at > now())
+            )
+            or exists (
+              select 1 from nodes n
+                join grants g on g.workspace_id = n.workspace_id and g.object = 'node:' || n.id
+               where n.space_id = s.id
+                 and n.deleted_at is null
+                 and g.subject = $2
+                 and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
+                 and (g.expires_at is null or g.expires_at > now())
+            )
+          )
+        order by s.sort_key collate "C"`,
+      [ctx.principal.workspace_id, subjectOf(ctx.principal.id)],
     );
     return {
       spaces: res.rows.map((r) => ({

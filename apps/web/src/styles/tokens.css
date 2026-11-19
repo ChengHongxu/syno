@@ -93,6 +93,8 @@
   --rail-w:   270px;  /* 侧栏宽 · 02 */
   --rail-sm:   48px;  /* 收起图标栏，拍板#3 不动 */
   --panel-w:  320px;
+
+  color-scheme: light;
 }
 
 /* === 深色模式（OS 偏好 + 显式切换） === */

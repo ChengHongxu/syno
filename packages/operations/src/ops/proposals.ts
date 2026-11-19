@@ -1,19 +1,192 @@
 import { z } from "zod";
-import { defineOp } from "../types.js";
-import { listProposals, approveProposal, rejectProposal } from "../proposal.js";
+import { AppError } from "@syno/shared";
+import { defineOp, type RiskClass } from "../types.js";
+import { createProposal, listProposals, approveProposal, rejectProposal } from "../proposal.js";
 import { describeProposal } from "../proposal-describe.js";
-import { subjectOf } from "../policy.js";
+import { assertAccess, subjectOf } from "../policy.js";
+import { assessOpRisk } from "../risk.js";
+import { proposalTitle } from "../proposal-title.js";
+import { recordChange } from "../audit.js";
+
+const EffectKindSchema = z.enum(["add", "remove", "change", "move", "info", "warn"]);
+
+const ProposalResolutionSchema = z.object({
+  acceptedCount: z.number(),
+  skippedCount: z.number(),
+  acceptedItems: z.array(z.string()),
+  skippedItems: z.array(z.string()),
+});
+
+export const proposalCreate = defineOp({
+  name: "proposal.create",
+  title: "提交变更提案",
+  description:
+    "主动提交一份包含 1 至多条写操作的变更提案（propose_change），不直接修改数据，" +
+    "送入收件箱由人类审阅、整批批准、按条目部分接受或驳回。" +
+    "适合：跨多篇文档/记录的成套整理、L3 已授信 Agent 在不确定时主动请人类把关。" +
+    "每条子操作会按提交者身份校验权限并计算动态风险等级。",
+  input: z.object({
+    title: z.string().min(1).max(200).optional().describe("可选自定义提案标题；省略时按所含变更自动生成"),
+    rationale: z.string().max(2000).optional().describe("为什么提交这组变更；会原样展示给审批人"),
+    changes: z
+      .array(
+        z.object({
+          op: z
+            .string()
+            .min(1)
+            .describe("要提议执行的写操作名（如 node.patchBlocks、record.update、node.delete，也兼容 MCP 下划线名）"),
+          input: z.record(z.string(), z.unknown()).describe("该子操作的输入参数"),
+        }),
+      )
+      .min(1)
+      .max(50)
+      .describe("按顺序打包进同一份提案的变更列表"),
+  }),
+  output: z.object({
+    proposal: z.object({
+      id: z.string(),
+      status: z.literal("pending_approval"),
+      changeCount: z.number(),
+      riskClass: z.number(),
+      baseRisk: z.number(),
+      riskReasons: z.array(z.string()),
+      message: z.string(),
+    }),
+  }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    if (!ctx.resolveOp) {
+      throw new AppError("internal", "proposal.create 需要通过 OperationRegistry 执行");
+    }
+
+    const recordedChanges: Array<{
+      id: string;
+      op: string;
+      payload: Record<string, unknown>;
+      nodeId: string | null;
+    }> = [];
+
+    let maxRisk: RiskClass = 1;
+    let maxBaseRisk: RiskClass = 1;
+    const reasons: string[] = [];
+    let firstTitle: string | null = null;
+
+    for (const [idx, item] of input.changes.entries()) {
+      const innerOp = ctx.resolveOp(item.op);
+      if (!innerOp) {
+        throw new AppError("bad_request", `第 ${idx + 1} 项使用了未知操作: ${item.op}`);
+      }
+      if (innerOp.baseRisk < 1) {
+        throw new AppError("bad_request", `只读操作 ${innerOp.name} 无需放入变更提案`);
+      }
+      if (innerOp.humanOnly) {
+        throw new AppError("forbidden", `${innerOp.title}只能由人类直接执行，不能放入提案`);
+      }
+      if (innerOp.name.startsWith("proposal.") || innerOp.name.startsWith("session.")) {
+        throw new AppError("bad_request", `治理与会话操作 ${innerOp.name} 不能嵌套放入提案`);
+      }
+
+      const parsed = innerOp.input.safeParse(item.input ?? {});
+      if (!parsed.success) {
+        throw new AppError(
+          "bad_request",
+          `第 ${idx + 1} 项操作（${innerOp.name}）参数校验失败`,
+          parsed.error.issues,
+        );
+      }
+      const innerInput = parsed.data as never;
+      const innerTarget = innerOp.target(innerInput, ctx);
+      await assertAccess(c, ctx.principal, innerOp.relation, innerTarget);
+
+      const assessment = await assessOpRisk(c, innerOp, innerInput, ctx);
+      if (assessment.risk > maxRisk) maxRisk = assessment.risk;
+      if (assessment.baseRisk > maxBaseRisk) maxBaseRisk = assessment.baseRisk;
+      for (const r of assessment.reasons) {
+        if (!reasons.includes(r)) reasons.push(r);
+      }
+
+      if (idx === 0) {
+        firstTitle = await proposalTitle(innerOp, innerInput, c);
+      }
+
+      const targetNodeId =
+        innerTarget.type === "node"
+          ? innerTarget.id
+          : ((innerInput as { nodeId?: string }).nodeId ?? null);
+
+      const prevEffective = ctx.effectiveRisk;
+      ctx.effectiveRisk = assessment.risk;
+      try {
+        const change = await recordChange(c, ctx, {
+          op: innerOp.name,
+          nodeId: targetNodeId,
+          riskClass: assessment.risk,
+          payload: innerInput as Record<string, unknown>,
+          inverse: null,
+          status: "pending_approval",
+        });
+        recordedChanges.push({
+          id: change.id,
+          op: innerOp.name,
+          payload: innerInput as Record<string, unknown>,
+          nodeId: change.node_id,
+        });
+      } finally {
+        ctx.effectiveRisk = prevEffective;
+      }
+    }
+
+    const customTitle = input.title?.trim();
+    const finalTitle = customTitle
+      ? customTitle
+      : recordedChanges.length === 1
+        ? (firstTitle ?? "变更提案")
+        : `${firstTitle ?? "批量变更"} 等 ${recordedChanges.length} 项变更`;
+
+    const proposalId = await createProposal(
+      c,
+      ctx,
+      recordedChanges,
+      finalTitle,
+      input.rationale?.trim() || null,
+      maxRisk,
+      maxBaseRisk,
+      reasons,
+    );
+
+    ctx.audit.audited = true;
+
+    return {
+      proposal: {
+        id: proposalId,
+        status: "pending_approval" as const,
+        changeCount: recordedChanges.length,
+        riskClass: maxRisk,
+        baseRisk: maxBaseRisk,
+        riskReasons: reasons,
+        message:
+          "变更提案已提交至收件箱，尚未执行。可调用 proposal.list（mine: true）查看结果：" +
+          "status 为 approved 表示全部接受，partial 表示部分接受（详见 resolution 与 rejectReason），rejected 表示已驳回。",
+      },
+    };
+  },
+});
 
 export const proposalList = defineOp({
   name: "proposal.list",
   title: "列出提案",
   description:
-    "列出工作空间内的提案（待审/已批准/已拒绝）。" +
-    "Agent 提交的操作被转为提案后，用 mine: true 查看自己的提案是否被批准；" +
-    "被驳回的提案 rejectReason 字段给出人类的驳回理由，应据此调整后再提交。" +
-    "人类用此查看收件箱中的待审项。只读操作。",
+    "列出工作空间内的提案（待审 open / 已批准 approved / 部分接受 partial / 已驳回 rejected）。" +
+    "Agent 提交的操作被转为提案后，用 mine: true 查看自己的提案处理结果：" +
+    "partial 时 resolution 列出已接受条目与已跳过条目，rejectReason 给出人类的说明；" +
+    "rejected 时 rejectReason 给出驳回理由，应据此调整后再提交。" +
+    "人类用此查看收件箱中的待审项与历史记录。只读操作。",
   input: z.object({
-    status: z.enum(["open", "approved", "rejected"]).optional(),
+    status: z.enum(["open", "approved", "rejected", "partial"]).optional(),
     mine: z.boolean().optional().describe("只看当前主体自己发起的提案"),
     limit: z.number().int().min(1).max(100).default(20),
   }),
@@ -27,30 +200,48 @@ export const proposalList = defineOp({
         title: z.string(),
         rationale: z.string().nullable(),
         riskClass: z.number(),
+        baseRisk: z.number().describe("操作声明的基础风险等级；若小于 riskClass 说明被风险分级引擎抬升"),
+        riskReasons: z.array(z.string()).describe("触发高风险或自动抬升的中文原因"),
         status: z.string(),
         reviewedBy: z.string().nullable(),
         reviewerName: z.string().nullable(),
         reviewedAt: z.string().nullable(),
         rejectReason: z.string().nullable(),
+        resolution: ProposalResolutionSchema.nullable().describe("部分接受时的已执行/已跳过条目明细"),
         createdAt: z.string(),
         changes: z
           .array(
             z.object({
+              changeId: z.string(),
               op: z.string(),
+              targetTitle: z.string().optional(),
               effects: z.array(
                 z.object({
-                  kind: z.enum(["add", "remove", "change", "move", "info", "warn"]),
+                  kind: EffectKindSchema,
                   text: z.string(),
                 }),
               ),
+              items: z
+                .array(
+                  z.object({
+                    key: z.string(),
+                    kind: EffectKindSchema,
+                    text: z.string(),
+                  }),
+                )
+                .optional(),
             }),
           )
-          .describe("待审提案的逐条影响说明（按当前数据计算）；已处理的提案为空数组"),
+          .describe("待审提案的逐条影响说明与可勾选子项（按当前数据计算）；已处理的提案为空数组"),
       }),
     ),
   }),
   relation: "viewer",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (input, ctx) => ({
+    type: "workspace",
+    id: ctx.principal.workspace_id,
+    anyScope: input.mine === true,
+  }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
@@ -73,11 +264,14 @@ export const proposalList = defineOp({
         title: r.title,
         rationale: r.rationale,
         riskClass: r.risk_class,
+        baseRisk: r.base_risk ?? r.risk_class,
+        riskReasons: Array.isArray(r.risk_reasons) ? r.risk_reasons : [],
         status: r.status,
         reviewedBy: r.reviewed_by,
         reviewerName: r.reviewer_name,
         reviewedAt: r.reviewed_at?.toISOString() ?? null,
         rejectReason: r.reject_reason ?? null,
+        resolution: r.resolution ?? null,
         createdAt: r.created_at.toISOString(),
         // 只给待审提案算：执行后再按当前数据描述会失真
         changes: r.status === "open" ? await describeProposal(x, r.id) : [],
@@ -91,33 +285,58 @@ export const proposalApprove = defineOp({
   name: "proposal.approve",
   title: "批准提案",
   description:
-    "批准一个待审提案，重新执行其中的变更。只有 approver 或 owner 角色可以批准。" +
-    "批准后变更以提案作者的身份被真正执行；若该 Agent 满足信任阶梯条件会自动升级。" +
-    "中风险操作，会记录审计。",
+    "批准或部分接受一个待审提案，执行其中勾选的变更。只有 approver 或 owner 角色可以调用。" +
+    "不传 selections 时整批批准（status = approved，计入信任阶梯）；" +
+    "传入 selections 时仅执行勾选的变更条目或子项，其余跳过（status = partial，可通过 reason 回传跳过说明）。" +
+    "变更以提案作者的身份执行并记录哈希审计。",
   input: z.object({
     proposalId: z.string(),
+    selections: z
+      .array(
+        z.object({
+          changeId: z.string().describe("要执行的变更记录 ID（来自 proposal.list 的 changes[].changeId）"),
+          itemKeys: z
+            .array(z.string())
+            .min(1)
+            .optional()
+            .describe("可选：仅接受该变更下的部分子项键（来自 changes[].items[].key）；省略表示整条变更全部接受"),
+        }),
+      )
+      .min(1)
+      .optional()
+      .describe("可选：按条目部分接受；省略时批准提案中的全部变更"),
+    reason: z
+      .string()
+      .max(500)
+      .optional()
+      .describe("部分接受时附带给 Agent 的说明（例如为什么跳过其余条目）"),
   }),
   output: z.object({
     ok: z.boolean(),
+    status: z.enum(["approved", "partial"]),
     appliedCount: z.number(),
+    resolution: ProposalResolutionSchema.nullable(),
     promoted: z
       .object({ agentId: z.string(), from: z.number(), to: z.number(), approvals: z.number(), rejections: z.number() })
       .nullable(),
   }),
   relation: "approver",
-  // 审批人必须在本工作空间有 approver 以上权限；用 principal.workspace_id 而不是
-  // proposalId（否则把提案 ID 当 workspace ID 查，永远 403）。
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
   baseRisk: 2,
   reversible: false,
   mcp: true,
-  // 审批是人类的职责：Agent 不能批准/驳回任何提案（产品论证 §2.4）
   humanOnly: true,
   async execute(input, ctx, c) {
-    // approveProposal 内部调用 ctx.runOp 重放变更，并自行写入 proposal.approve 审计记录
-    // → 满足 baseRisk >= 1 时 registry 要求的 ctx.audit.audited = true
-    const { appliedCount, promoted } = await approveProposal(c, ctx, input.proposalId);
-    return { ok: true, appliedCount, promoted };
+    const { status, appliedCount, resolution, promoted } = await approveProposal(
+      c,
+      ctx,
+      input.proposalId,
+      {
+        selections: input.selections,
+        reason: input.reason,
+      },
+    );
+    return { ok: true, status, appliedCount, resolution, promoted };
   },
 });
 
@@ -142,7 +361,6 @@ export const proposalReject = defineOp({
   mcp: true,
   humanOnly: true,
   async execute(input, ctx, c) {
-    // rejectProposal 自行写入 proposal.reject 审计记录 → ctx.audit.audited = true
     await rejectProposal(c, ctx, input.proposalId, input.reason?.trim() || null);
     return { ok: true };
   },

@@ -8,7 +8,7 @@
  * 在块级 diff 里表现为「整篇删除 + 整篇新增」，审计读不出人话。
  */
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
-import { isBlockTree, normalizeTree, type BlockTree, type InputBlock } from "@syno/blocks";
+import type { BlockTree, InputBlock } from "@syno/blocks";
 import { callOp } from "./api.ts";
 
 /**
@@ -27,6 +27,17 @@ let editorModule: Promise<EditorModule> | null = null;
 function loadEditor(): Promise<EditorModule> {
   editorModule ??= import("@syno/editor");
   return editorModule;
+}
+
+/**
+ * @syno/blocks 同理按需取：它静态依赖 zod（约 26 kB gzip），
+ * 首屏的外壳只需要导入/导出按钮，不需要块树校验。
+ */
+type BlocksModule = typeof import("@syno/blocks");
+let blocksModule: Promise<BlocksModule> | null = null;
+function loadBlocks(): Promise<BlocksModule> {
+  blocksModule ??= import("@syno/blocks");
+  return blocksModule;
 }
 
 interface NodeView {
@@ -52,12 +63,28 @@ export async function exportMarkdown(
     { nodeId, includeDoc: true },
     token,
   );
+  const { isBlockTree } = await loadBlocks();
   const tree: BlockTree | null = isBlockTree(data.doc) ? data.doc : null;
+  if (!tree) {
+    return { title: data.node.title || "无标题", markdown: "" };
+  }
   const { treeToMarkdown } = await loadEditor();
   return {
     title: data.node.title || "无标题",
-    markdown: tree ? treeToMarkdown(tree, { blockIds }) : "",
+    markdown: treeToMarkdown(tree, { blockIds }),
   };
+}
+
+/** 将 Markdown 正文解析为块树并保存到节点（用于集合记录侧边预览的正文编辑） */
+export async function saveNodeMarkdown(
+  nodeId: string,
+  markdown: string,
+  token: string,
+): Promise<void> {
+  const { markdownToInput } = await loadEditor();
+  const parsed = markdown.trim() ? markdownToInput(markdown) : [];
+  const blocks: InputBlock[] = parsed.length > 0 ? parsed : [{ type: "paragraph", text: "" }];
+  await callOp("node.setBlocks", { nodeId, blocks }, token);
 }
 
 /** 触发浏览器下载。用 Blob + <a download>，不依赖任何后端端点。 */
@@ -258,7 +285,7 @@ export interface PreparedImport {
 export async function prepareImport(markdown: string, filename: string): Promise<PreparedImport> {
   const filenameTitle = filename.replace(/\.(md|markdown|txt)$/i, "") || "导入的文档";
   const { body, frontmatter } = stripFrontmatter(markdown);
-  const { getSchema, markdownToInputWithReport, validateTree } = await loadEditor();
+  const [{ getSchema, markdownToInputWithReport, validateTree }, { normalizeTree }] = await Promise.all([loadEditor(), loadBlocks()]);
   const { blocks, warnings } = markdownToInputWithReport(body);
 
   // 空文件照常导入；有字却一块都没认出来，多半是格式问题，直接说

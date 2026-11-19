@@ -22,7 +22,10 @@ import { mkdir, readdir, readFile, rename, rmdir, unlink, writeFile } from "node
 import { join, relative, resolve, sep } from "node:path";
 import type { Pool } from "pg";
 import { isBlockTree, type BlockTree } from "@syno/blocks";
-import { treeToMarkdown } from "@syno/editor";
+import { markdownToInput, treeToMarkdown } from "@syno/editor";
+import { sha256Hex, ulid } from "@syno/shared";
+import { readFileBytes, type OpContext, type OperationRegistry } from "@syno/operations";
+import type { PrincipalRow } from "@syno/db";
 
 export interface MirrorNode {
   id: string;
@@ -43,20 +46,28 @@ export interface MirrorResult {
   /** 本次删掉的旧文件（上一轮写过、这一轮不再存在） */
   removed: number;
   files: string[];
+  /** 开启 preserveExternalEdits 时检测到被外部修改而未覆盖的相对路径 */
+  externalModified?: string[];
 }
 
-/**
- * 上一轮写过哪些文件。落盘但不暴露给用户：它只为「精确删除」服务。
- *
- * 为什么要清单而不是「删掉目录里所有多余的 .md」：vault 很可能会被
- * 人放进别的工具打开，用户也可能自己往里搁笔记。只有我们亲手写过的
- * 文件才归我们删；清单之外的任何文件一律不碰。
- */
+export interface MirrorOptions {
+  /** 为 true 时，若磁盘文件的 sha256 与上次镜像写出不一致，则跳过覆盖以免冲掉用户的外部编辑 */
+  preserveExternalEdits?: boolean;
+}
+
+export interface ManifestEntry {
+  nodeId: string;
+  type: string;
+  title: string;
+  sha256: string;
+}
+
 const MANIFEST = ".syno-mirror.json";
 
 interface Manifest {
   spaceId: string;
   files: string[];
+  entries?: Record<string, ManifestEntry>;
 }
 
 /**
@@ -66,12 +77,22 @@ interface Manifest {
  * 文件的全量写通常在百毫秒级，换来的是「目录内容永远等于当前真相」。
  * 真正需要增量的场景（上万文档）应该换成熟的任务队列，而不是在这里猜。
  */
-export async function mirrorSpace(pool: Pool, spaceId: string, root: string): Promise<MirrorResult> {
+export async function mirrorSpace(
+  pool: Pool,
+  spaceId: string,
+  root: string,
+  opts: MirrorOptions = {},
+): Promise<MirrorResult> {
   const dir = resolve(root);
   await mkdir(dir, { recursive: true });
 
+  const prevManifest = await readManifest(dir, spaceId);
+  const prevEntries = prevManifest?.entries ?? {};
+
   const nodes = await loadNodes(pool, spaceId);
   const files: string[] = [];
+  const entries: Record<string, ManifestEntry> = {};
+  const externalModified: string[] = [];
   let skipped = 0;
 
   // 先按父节点分组，保证集合下的 record 写进集合目录
@@ -104,18 +125,50 @@ export async function mirrorSpace(pool: Pool, spaceId: string, root: string): Pr
       }
 
       const file = uniquePath(used, current, `${safeName(node.title || "无标题")}.md`);
+      const rel = toPosix(relative(dir, file));
+      const bodyHash = sha256Hex(body);
+
+      if (opts.preserveExternalEdits && prevEntries[rel]) {
+        try {
+          const onDisk = await readFile(file, "utf8");
+          const diskHash = sha256Hex(onDisk);
+          if (diskHash !== prevEntries[rel]!.sha256 && diskHash !== bodyHash) {
+            externalModified.push(rel);
+            files.push(rel);
+            entries[rel] = prevEntries[rel]!;
+            skipped++;
+            continue;
+          }
+        } catch {
+          // 文件缺失则照常写出
+        }
+      }
+
       await writeAtomic(file, body);
       // 相对 vault 根，而不是当前目录：清单要能跨层级定位文件
-      files.push(toPosix(relative(dir, file)));
+      files.push(rel);
+      entries[rel] = {
+        nodeId: node.id,
+        type: node.type,
+        title: node.title || "无标题",
+        sha256: bodyHash,
+      };
     }
   };
 
   await walk(null, dir);
 
   const removed = await pruneStale(dir, spaceId, files);
-  await writeManifest(dir, spaceId, files);
+  await writeManifest(dir, spaceId, files, entries);
 
-  return { root: dir, written: files.length, skipped, removed, files };
+  return {
+    root: dir,
+    written: files.length - externalModified.length,
+    skipped,
+    removed,
+    files,
+    externalModified,
+  };
 }
 
 /**
@@ -167,15 +220,187 @@ async function readManifest(dir: string, spaceId: string): Promise<Manifest | nu
     const parsed = JSON.parse(raw) as Partial<Manifest>;
     // 换了空间就当作没有清单：宁可多留一轮，也不要拿别人的清单删自己的文件
     if (parsed.spaceId !== spaceId || !Array.isArray(parsed.files)) return null;
-    return { spaceId, files: parsed.files.filter((f): f is string => typeof f === "string") };
+    return {
+      spaceId,
+      files: parsed.files.filter((f): f is string => typeof f === "string"),
+      entries: parsed.entries && typeof parsed.entries === "object" ? parsed.entries : {},
+    };
   } catch {
     return null;
   }
 }
 
-async function writeManifest(dir: string, spaceId: string, files: string[]): Promise<void> {
-  const manifest: Manifest = { spaceId, files: [...files].sort() };
+async function writeManifest(
+  dir: string,
+  spaceId: string,
+  files: string[],
+  entries: Record<string, ManifestEntry>,
+): Promise<void> {
+  const manifest: Manifest = { spaceId, files: [...files].sort(), entries };
   await writeAtomic(join(dir, MANIFEST), JSON.stringify(manifest, null, 2) + "\n");
+}
+
+/**
+ * 将工作空间内未删除的二进制附件镜像写出到 `<vaultRoot>/_attachments/`。
+ */
+export async function mirrorAttachments(
+  pool: Pool,
+  workspaceId: string,
+  vaultRoot: string,
+): Promise<{ written: number; files: string[] }> {
+  const attDir = join(resolve(vaultRoot), "_attachments");
+  await mkdir(attDir, { recursive: true });
+  const res = await pool.query<{ id: string; name: string }>(
+    "select id, name from files where workspace_id = $1 and deleted_at is null order by created_at asc",
+    [workspaceId],
+  );
+  const writtenFiles: string[] = [];
+  for (const row of res.rows) {
+    const loaded = await readFileBytes(row.id, workspaceId, (sql, params) => pool.query(sql, params));
+    if (!loaded) continue;
+    const outName = `${row.id}_${safeName(row.name)}`;
+    const outPath = join(attDir, outName);
+    const tmp = `${outPath}.tmp-${process.pid}`;
+    await writeFile(tmp, loaded.data);
+    await rename(tmp, outPath);
+    writtenFiles.push(outName);
+  }
+  return { written: writtenFiles.length, files: writtenFiles };
+}
+
+export interface ExternalMirrorChange {
+  kind: "update" | "create";
+  relPath: string;
+  nodeId: string | null;
+  title: string;
+  markdown: string;
+}
+
+/**
+ * 扫描空间镜像目录中的外部改动（清单内哈希漂移的文档 + 用户新建的顶层/目录外 Markdown）。
+ */
+export async function detectExternalMirrorChanges(
+  spaceDir: string,
+  spaceId: string,
+): Promise<ExternalMirrorChange[]> {
+  const dir = resolve(spaceDir);
+  const manifest = await readManifest(dir, spaceId);
+  if (!manifest) return [];
+  const entries = manifest.entries ?? {};
+  const changes: ExternalMirrorChange[] = [];
+
+  for (const [rel, meta] of Object.entries(entries)) {
+    if (meta.type !== "doc") continue;
+    const abs = resolve(dir, rel);
+    if (!isInsideRoot(dir, abs)) continue;
+    try {
+      const content = await readFile(abs, "utf8");
+      if (sha256Hex(content) !== meta.sha256) {
+        changes.push({
+          kind: "update",
+          relPath: rel,
+          nodeId: meta.nodeId,
+          title: meta.title,
+          markdown: content,
+        });
+      }
+    } catch {
+      // 外部删除不自动删库内节点
+    }
+  }
+
+  // 检查根目录新增的 .md 文件（不在清单内）
+  try {
+    const topItems = await readdir(dir, { withFileTypes: true });
+    for (const item of topItems) {
+      if (!item.isFile() || !item.name.endsWith(".md") || item.name.startsWith(".")) continue;
+      if (entries[item.name] || manifest.files.includes(item.name)) continue;
+      const abs = join(dir, item.name);
+      const content = await readFile(abs, "utf8");
+      changes.push({
+        kind: "create",
+        relPath: item.name,
+        nodeId: null,
+        title: item.name.slice(0, -3),
+        markdown: content,
+      });
+    }
+  } catch {
+    // 目录不存在则跳过
+  }
+
+  return changes;
+}
+
+/**
+ * 将本地镜像目录中检测到的外部 Markdown 改动封装为「导入提案」送入收件箱审阅。
+ */
+export async function proposeMirrorImports(
+  pool: Pool,
+  registry: OperationRegistry,
+  principal: PrincipalRow,
+  spaceDir: string,
+  spaceId: string,
+): Promise<Array<{ proposalId: string; file: string; kind: "update" | "create" }>> {
+  const detected = await detectExternalMirrorChanges(spaceDir, spaceId);
+  const created: Array<{ proposalId: string; file: string; kind: "update" | "create" }> = [];
+
+  for (const item of detected) {
+    const blocks = markdownToInput(item.markdown);
+    const ctx: OpContext = {
+      principal,
+      credentialId: null,
+      sessionId: null,
+      pool,
+      traceId: `mirror-import-${ulid()}`,
+      audit: { audited: false },
+    };
+
+    if (item.kind === "update" && item.nodeId) {
+      const res = (await registry.execute(
+        "proposal.create",
+        {
+          title: `导入本地镜像外部改动：《${item.title}》`,
+          rationale: `检测到本地镜像文件 ${item.relPath} 在外部编辑器中被修改，提交导入提案供人工审阅确认。`,
+          changes: [
+            {
+              op: "node.setBlocks",
+              input: {
+                nodeId: item.nodeId,
+                blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
+                rationale: `从本地镜像 ${item.relPath} 导入外部修改`,
+              },
+            },
+          ],
+        },
+        ctx,
+      )) as { proposal: { id: string } };
+      created.push({ proposalId: res.proposal.id, file: item.relPath, kind: "update" });
+    } else if (item.kind === "create") {
+      const res = (await registry.execute(
+        "proposal.create",
+        {
+          title: `从本地镜像导入新文档：《${item.title}》`,
+          rationale: `检测到本地镜像目录新增文件 ${item.relPath}，提交导入提案创建对应文档。`,
+          changes: [
+            {
+              op: "node.create",
+              input: {
+                spaceId,
+                type: "doc",
+                title: item.title,
+                blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
+              },
+            },
+          ],
+        },
+        ctx,
+      )) as { proposal: { id: string } };
+      created.push({ proposalId: res.proposal.id, file: item.relPath, kind: "create" });
+    }
+  }
+
+  return created;
 }
 
 function toPosix(p: string): string {

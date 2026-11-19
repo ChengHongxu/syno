@@ -8,7 +8,7 @@
  * 值形状：服务端读出来是 [{ id, name, mime, size, url }]，写入时只取 id。
  */
 import { useRef, useState } from "react";
-import { callOp } from "../../lib/api.ts";
+import { authHeaders, callOp } from "../../lib/api.ts";
 import styles from "./FileCell.module.css";
 import { XIcon } from "../../components/icons.tsx";
 
@@ -149,7 +149,7 @@ export async function downloadFile(
   onError: (msg: string | null) => void,
 ): Promise<void> {
   try {
-    const res = await fetch(file.url, { headers: { authorization: `Bearer ${token}` } });
+    const res = await fetch(file.url, { credentials: "include", headers: authHeaders(token) });
     if (!res.ok) throw new Error(res.status === 404 ? "文件已不存在" : "下载失败");
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

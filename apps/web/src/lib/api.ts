@@ -1,6 +1,6 @@
 /**
  * lib/api.ts — 对 /api/ops/:name 的薄封装。
- * 避免在组件里散落 fetch + header 组合。
+ * 同时兼容 Bearer 访问令牌与同站 HttpOnly 会话 Cookie（token === "cookie"）。
  */
 
 export interface ApiError {
@@ -19,6 +19,11 @@ export class SynoApiError extends Error {
   }
 }
 
+export function authHeaders(token: string): Record<string, string> {
+  if (!token || token === "cookie") return {};
+  return { authorization: `Bearer ${token}` };
+}
+
 export async function callOp<T>(
   name: string,
   body: unknown,
@@ -26,9 +31,10 @@ export async function callOp<T>(
 ): Promise<T> {
   const res = await fetch(`/api/ops/${name}`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "content-type": "application/json",
-      authorization: `Bearer ${token}`,
+      ...authHeaders(token),
     },
     body: JSON.stringify(body),
   });
@@ -54,6 +60,7 @@ export interface PrincipalSelf {
   kind: "human" | "agent" | "service";
   handle: string;
   displayName: string;
+  email?: string | null;
 }
 
 let principalCache: { token: string; self: PrincipalSelf } | null = null;

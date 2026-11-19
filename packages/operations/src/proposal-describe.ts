@@ -18,6 +18,7 @@ import {
 } from "@syno/blocks";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
+import { CollectionSchemaSchema, sameFieldValueShape } from "./ops/collections.js";
 
 export type EffectKind = "add" | "remove" | "change" | "move" | "info" | "warn";
 
@@ -26,9 +27,24 @@ export interface ChangeEffect {
   text: string;
 }
 
+/**
+ * 单条变更内部可按条目勾选接受的子项（如 node.patchBlocks 的单条补丁、
+ * record.update 的单个字段、collection.updateSchema 的单列增删改）。
+ */
+export interface SelectableItem {
+  key: string;
+  kind: EffectKind;
+  text: string;
+}
+
 export interface ChangeDescription {
+  changeId: string;
   op: string;
+  /** 目标对象名称（已带书名号，如「接口规范」），便于多变更提案区分卡片对象 */
+  targetTitle?: string;
   effects: ChangeEffect[];
+  /** 当单条变更包含 >= 2 个可独立接受的子项时返回完整子项列表 */
+  items?: SelectableItem[];
 }
 
 const SNIPPET = 60;
@@ -265,12 +281,13 @@ async function describeSetBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   ];
 }
 
-async function describePatchBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+async function describePatchBlocksItems(x: Ctx, p: Payload): Promise<SelectableItem[]> {
   const nodeId = str(p.nodeId);
   if (!nodeId || !Array.isArray(p.patches)) return [];
   const tree = await loadDoc(x.c, nodeId);
-  const effects: ChangeEffect[] = [];
-  for (const raw of p.patches as Payload[]) {
+  const items: SelectableItem[] = [];
+  for (const [idx, raw] of (p.patches as Payload[]).entries()) {
+    const key = String(idx);
     const blockId = str(raw.blockId);
     const current = blockId ? blockSnippet(tree, blockId) : null;
     const old = current ?? "（本批新插入的块）";
@@ -278,7 +295,8 @@ async function describePatchBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> 
       case "insert": {
         const b = raw.block as InputBlock | undefined;
         const n = b ? inputSubtreeSize(b) : 0;
-        effects.push({
+        items.push({
+          key,
           kind: "add",
           text: `插入：${b ? snippet(inputText(b)) : "（空块）"}${n > 0 ? `（含 ${n} 个子块）` : ""}`,
         });
@@ -302,7 +320,8 @@ async function describePatchBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> 
         const extra = [raw.type ? `改为${typeLabel(String(raw.type))}` : "", propNote]
           .filter(Boolean)
           .join("，");
-        effects.push({
+        items.push({
+          key,
           kind: "change",
           text: hasText ? `${old} → ${next}${extra ? `（${extra}）` : ""}` : `${old}：${extra || "无实质修改"}`,
         });
@@ -310,15 +329,15 @@ async function describePatchBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> 
       }
       case "delete": {
         const n = blockId ? subtreeSize(tree, blockId) : 0;
-        effects.push({ kind: "remove", text: `删除：${old}${n > 0 ? `（连同 ${n} 个子块）` : ""}` });
+        items.push({ key, kind: "remove", text: `删除：${old}${n > 0 ? `（连同 ${n} 个子块）` : ""}` });
         break;
       }
       case "move":
-        effects.push({ kind: "move", text: `挪动位置：${old}` });
+        items.push({ key, kind: "move", text: `挪动位置：${old}` });
         break;
     }
   }
-  return capped(effects, "info", "修改");
+  return items;
 }
 
 async function describeGrant(_x: Ctx, p: Payload): Promise<ChangeEffect[]> {
@@ -331,9 +350,211 @@ async function describeGrant(_x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   ];
 }
 
-export async function describeChange(x: Ctx, op: string, payload: Payload): Promise<ChangeDescription> {
+function formatCellValue(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "（空）";
+  if (Array.isArray(v)) return v.length === 0 ? "（空）" : snippet(v.map(String).join("、"));
+  if (typeof v === "boolean") return v ? "是" : "否";
+  return snippet(String(v));
+}
+
+async function describeUpdateTitle(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId) return [];
+  const oldName = (await nodeTitle(x.c, nodeId)) ?? "「无标题」";
+  const nextName = quoteName(typeof p.title === "string" ? p.title : "");
+  const out: ChangeEffect[] = [{ kind: "change", text: `标题：${oldName} → ${nextName}` }];
+  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50);
+  const sources = [...new Map(refs.map((r) => [r.sourceNodeId, r.title])).values()].filter(Boolean);
+  if (sources.length > 0) {
+    out.push({
+      kind: "info",
+      text: `当前被 ${sources.length} 篇文档引用（${names(sources.map((t) => quoteName(t)))}）`,
+    });
+  }
+  return out;
+}
+
+async function describeRecordCreate(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const colId = str(p.collectionId);
+  const values = (p.values ?? {}) as Payload;
+  if (!colId) return [];
+  const colRes = await x.c.query<{ title: string; props: Payload }>(
+    "select title, props from nodes where id = $1",
+    [colId],
+  );
+  const fields = CollectionSchemaSchema.safeParse(colRes.rows[0]?.props?.schema).data?.fields ?? [];
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const effects: ChangeEffect[] = [];
+  for (const [k, v] of Object.entries(values)) {
+    if (v === null || v === undefined || v === "") continue;
+    const f = byId.get(k);
+    const label = quoteName(f?.name ?? k);
+    const sens = f?.sensitive ? "（敏感字段）" : "";
+    effects.push({ kind: "add", text: `填写${label}${sens}：${formatCellValue(v)}` });
+  }
+  return capped(effects, "add", "字段赋值");
+}
+
+async function describeRecordUpdateItems(x: Ctx, p: Payload): Promise<SelectableItem[]> {
+  const recId = str(p.recordId);
+  const values = (p.values ?? {}) as Payload;
+  if (!recId) return [];
+  const recRes = await x.c.query<{ parent_id: string | null; props: Payload }>(
+    "select parent_id, props from nodes where id = $1",
+    [recId],
+  );
+  const rec = recRes.rows[0];
+  if (!rec) return [];
+  const colRes = rec.parent_id
+    ? await x.c.query<{ props: Payload }>("select props from nodes where id = $1", [rec.parent_id])
+    : { rows: [] };
+  const fields = CollectionSchemaSchema.safeParse(colRes.rows[0]?.props?.schema).data?.fields ?? [];
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const items: SelectableItem[] = [];
+  for (const [k, v] of Object.entries(values)) {
+    const f = byId.get(k);
+    const label = quoteName(f?.name ?? k);
+    const sens = f?.sensitive ? "（敏感字段）" : "";
+    const oldVal = formatCellValue(rec.props?.[k]);
+    const newVal = formatCellValue(v);
+    items.push({ key: k, kind: "change", text: `${label}${sens}：${oldVal} → ${newVal}` });
+  }
+  return items;
+}
+
+async function describeUpdateSchemaItems(x: Ctx, p: Payload): Promise<SelectableItem[]> {
+  const colId = str(p.collectionId);
+  if (!colId || !Array.isArray(p.fields)) return [];
+  const colRes = await x.c.query<{ props: Payload }>("select props from nodes where id = $1", [colId]);
+  const before = CollectionSchemaSchema.safeParse(colRes.rows[0]?.props?.schema).data?.fields ?? [];
+  const parsedAfter = CollectionSchemaSchema.safeParse({ fields: p.fields });
+  if (!parsedAfter.success) return [];
+  const after = parsedAfter.data.fields;
+  const oldById = new Map(before.map((f) => [f.id, f]));
+  const afterById = new Map(after.map((f) => [f.id, f]));
+
+  const recCountRes = await x.c.query<{ n: number }>(
+    "select count(*)::int as n from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
+    [colId],
+  );
+  const recCount = recCountRes.rows[0]?.n ?? 0;
+
+  const items: SelectableItem[] = [];
+  for (const rf of before.filter((f) => !afterById.has(f.id))) {
+    items.push({
+      key: `remove:${rf.id}`,
+      kind: "remove",
+      text: `删除字段${quoteName(rf.name)}${rf.sensitive ? "（敏感字段）" : ""}${
+        recCount > 0 ? `，集合现有 ${recCount} 条记录中的该列值将被清空` : ""
+      }`,
+    });
+  }
+  for (const af of after) {
+    const old = oldById.get(af.id);
+    if (!old) {
+      items.push({
+        key: `add:${af.id}`,
+        kind: "add",
+        text: `新增字段${quoteName(af.name)}（${af.type}${af.sensitive ? "，敏感字段" : ""}）`,
+      });
+      continue;
+    }
+    const notes: string[] = [];
+    if (old.name !== af.name) notes.push(`改名为${quoteName(af.name)}`);
+    if (!sameFieldValueShape(old, af)) notes.push(`类型/选项改为 ${af.type}`);
+    if (Boolean(old.sensitive) !== Boolean(af.sensitive)) {
+      notes.push(af.sensitive ? "设为敏感字段" : "取消敏感字段保护");
+    }
+    if (Boolean(old.hidden) !== Boolean(af.hidden)) {
+      notes.push(af.hidden ? "设为隐藏" : "设为显示");
+    }
+    if (notes.length > 0) {
+      items.push({ key: `mod:${af.id}`, kind: "change", text: `字段${quoteName(old.name)}：${notes.join("，")}` });
+    }
+  }
+  return items;
+}
+
+async function describeNodeCreate(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const kindLabel = p.type === "collection" ? "集合" : "页面";
+  const name = quoteName(str(p.title) ?? "");
+  const parentId = str(p.parentId);
+  const sid = str(p.spaceId);
+  const where = parentId
+    ? await nodeTitle(x.c, parentId)
+    : sid
+      ? await spaceName(x.c, sid)
+      : null;
+  const blocks = Array.isArray(p.blocks) ? (p.blocks as InputBlock[]) : [];
+  const blockCount = blocks.reduce((n, b) => n + 1 + inputSubtreeSize(b), 0);
+  const suffix = blockCount > 0 ? `（含 ${blockCount} 个初始块）` : "";
+  return [
+    {
+      kind: "add",
+      text: where ? `在${where}下新建${kindLabel}${name}${suffix}` : `新建${kindLabel}${name}${suffix}`,
+    },
+  ];
+}
+
+async function describeFileDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
+  const fileId = str(p.fileId);
+  if (!fileId) return [];
+  const fRes = await x.c.query<{ name: string }>("select name from files where id = $1", [fileId]);
+  const name = fRes.rows[0] ? quoteName(fRes.rows[0].name) : "该文件";
+  const refRes = await x.c.query<{ n: number }>(
+    `select count(*)::int as n from nodes
+      where workspace_id = $1 and deleted_at is null
+        and (position($2 in coalesce(doc::text, '')) > 0 or position($2 in coalesce(props::text, '')) > 0)`,
+    [x.workspaceId, fileId],
+  );
+  const refs = refRes.rows[0]?.n ?? 0;
+  const out: ChangeEffect[] = [{ kind: "remove", text: `软删除附件${name}，查询与嵌入链接不再返回该文件` }];
+  if (refs > 0) {
+    out.push({ kind: "warn", text: `当前正被 ${refs} 个页面或记录引用，删除后附件将无法显示` });
+  }
+  return out;
+}
+
+async function resolveTargetTitle(c: PoolClient, op: string, p: Payload): Promise<string | undefined> {
+  const nid = str(p.nodeId) ?? str(p.recordId) ?? str(p.collectionId);
+  if (nid) {
+    const t = await nodeTitle(c, nid);
+    if (t) return t;
+  }
+  if (op === "node.create") {
+    const t = str(p.title);
+    if (t) return quoteName(t);
+  }
+  if (op === "space.create") {
+    const n = str(p.name);
+    if (n) return quoteName(n);
+  }
+  if (op === "file.delete") {
+    const fid = str(p.fileId);
+    if (fid) {
+      const r = await c.query<{ name: string }>("select name from files where id = $1", [fid]);
+      if (r.rows[0]) return quoteName(r.rows[0].name);
+    }
+  }
+  return undefined;
+}
+
+function toEffects(items: SelectableItem[]): ChangeEffect[] {
+  return items.map(({ kind, text }) => ({ kind, text }));
+}
+
+export async function describeChange(
+  x: Ctx,
+  op: string,
+  payload: Payload,
+  changeId: string = "",
+): Promise<ChangeDescription> {
   let effects: ChangeEffect[] = [];
+  let items: SelectableItem[] | undefined;
   switch (op) {
+    case "node.create":
+      effects = await describeNodeCreate(x, payload);
+      break;
     case "node.delete":
       effects = await describeDelete(x, payload);
       break;
@@ -343,8 +564,32 @@ export async function describeChange(x: Ctx, op: string, payload: Payload): Prom
     case "node.setBlocks":
       effects = await describeSetBlocks(x, payload);
       break;
-    case "node.patchBlocks":
-      effects = await describePatchBlocks(x, payload);
+    case "node.patchBlocks": {
+      const patchItems = await describePatchBlocksItems(x, payload);
+      effects = capped(toEffects(patchItems), "info", "修改");
+      if (patchItems.length >= 2) items = patchItems;
+      break;
+    }
+    case "node.updateTitle":
+      effects = await describeUpdateTitle(x, payload);
+      break;
+    case "record.create":
+      effects = await describeRecordCreate(x, payload);
+      break;
+    case "record.update": {
+      const recItems = await describeRecordUpdateItems(x, payload);
+      effects = capped(toEffects(recItems), "change", "字段修改");
+      if (recItems.length >= 2) items = recItems;
+      break;
+    }
+    case "collection.updateSchema": {
+      const schemaItems = await describeUpdateSchemaItems(x, payload);
+      effects = capped(toEffects(schemaItems), "info", "字段调整");
+      if (schemaItems.length >= 2) items = schemaItems;
+      break;
+    }
+    case "file.delete":
+      effects = await describeFileDelete(x, payload);
       break;
     case "space.create": {
       const name = str(payload.name);
@@ -355,16 +600,23 @@ export async function describeChange(x: Ctx, op: string, payload: Payload): Prom
       effects = await describeGrant(x, payload);
       break;
   }
-  return { op, effects };
+  const targetTitle = await resolveTargetTitle(x.c, op, payload);
+  return {
+    changeId,
+    op,
+    ...(targetTitle ? { targetTitle } : {}),
+    effects,
+    ...(items ? { items } : {}),
+  };
 }
 
 /** 一条提案下所有变更的说明（按记录顺序） */
 export async function describeProposal(x: Ctx, proposalId: string): Promise<ChangeDescription[]> {
-  const r = await x.c.query<{ op: string; payload: Payload | null }>(
-    "select op, payload from changes where proposal_id = $1 order by created_at, id",
+  const r = await x.c.query<{ id: string; op: string; payload: Payload | null }>(
+    "select id, op, payload from changes where proposal_id = $1 and status = 'pending_approval' order by seq, id",
     [proposalId],
   );
   const out: ChangeDescription[] = [];
-  for (const row of r.rows) out.push(await describeChange(x, row.op, row.payload ?? {}));
+  for (const row of r.rows) out.push(await describeChange(x, row.op, row.payload ?? {}, row.id));
   return out;
 }

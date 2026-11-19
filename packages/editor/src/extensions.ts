@@ -14,6 +14,7 @@ import Image from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
 import { Callout } from "./blocks/callout.js";
 import { Toggle } from "./blocks/toggle.js";
+import { EmbedBlock } from "./blocks/embed-block.js";
 import { Clipboard } from "./clipboard.js";
 import { ImageFallback } from "./image-fallback.js";
 
@@ -52,6 +53,7 @@ export const BlockIdentity = Extension.create({
           "taskItem",
           "callout",
           "toggle",
+          "embedBlock",
           "image",
           "table",
           "tableRow",
@@ -126,6 +128,7 @@ export function synoExtensions(): Extensions {
     TableKit.configure({ table: { resizable: true } }),
     Callout,
     Toggle,
+    EmbedBlock,
     BlockIdentity,
     BlockIdAssigner,
     ImeGuard,
@@ -150,6 +153,7 @@ export const BLOCK_NODE_TYPES = new Set([
   "taskItem",
   "callout",
   "toggle",
+  "embedBlock",
   "image",
   // 表格结构节点也要带身份：否则 docToTree 递归到 tableRow 就断链，
   // 块的子树会整片丢失，而外层看起来一切正常

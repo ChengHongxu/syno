@@ -35,14 +35,25 @@ type TabId = (typeof TABS)[number]["id"];
 const OP_LABEL: Record<string, string> = {
   "node.create": "创建",
   "node.setBlocks": "修改正文",
+  "node.patchBlocks": "修改正文",
   "node.updateTitle": "改标题",
+  "node.setReviewState": "设置审阅状态",
   "node.move": "移动",
   "node.delete": "删除",
   "node.restore": "恢复",
   "record.create": "新建记录",
   "record.update": "改记录",
+  "collection.updateSchema": "改字段定义",
+  "file.delete": "删除文件",
+  "space.create": "创建空间",
   "grant.create": "授权",
   "grant.revoke": "撤销授权",
+  "oauth.authorize": "OAuth 安装授权",
+  "webhook.create": "创建事件订阅",
+  "webhook.update": "更新事件订阅",
+  "webhook.delete": "删除事件订阅",
+  "proposal.create": "提交提案",
+  "session.undo": "撤销会话",
 };
 
 /**

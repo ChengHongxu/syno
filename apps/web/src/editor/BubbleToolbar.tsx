@@ -1,3 +1,4 @@
+import { isTextSelection } from "@tiptap/core";
 import { BubbleMenu } from "@tiptap/react/menus";
 import type { Editor } from "@tiptap/react";
 import styles from "./BubbleToolbar.module.css";
@@ -25,6 +26,12 @@ export function BubbleToolbar({ editor, onLinkClick }: Props) {
     <BubbleMenu
       editor={editor}
       options={{ placement: "top", offset: 8 }}
+      shouldShow={({ state, from, to }) =>
+        isTextSelection(state.selection) &&
+        !state.selection.empty &&
+        state.doc.textBetween(from, to).length > 0 &&
+        !editor.isActive("codeBlock")
+      }
       className={styles.toolbar}
     >
       <button

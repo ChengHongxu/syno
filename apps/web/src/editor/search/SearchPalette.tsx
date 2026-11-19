@@ -232,7 +232,25 @@ function SearchIcon() {
 
 /** 与多词 AND 的切词规则保持一致 */
 function tokenize(q: string): string[] {
-  return q.split(/\s+/).map((t) => t.trim()).filter(Boolean).slice(0, 5);
+  const rawParts = q.split(/\s+/).map((t) => t.trim()).filter(Boolean);
+  const seg =
+    typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter("zh-CN", { granularity: "word" })
+      : null;
+  const out: string[] = [];
+  for (const part of rawParts) {
+    if (seg && part.length > 2 && /[一-鿿]/.test(part)) {
+      const words = [...seg.segment(part)]
+        .filter((s) => s.isWordLike)
+        .map((s) => s.segment.trim())
+        .filter(Boolean);
+      const multi = words.filter((w) => w.length >= 2 || !/[一-鿿]/.test(w));
+      out.push(...(multi.length > 0 ? multi : words));
+    } else {
+      out.push(part);
+    }
+  }
+  return [...new Set(out)].slice(0, 6);
 }
 
 /**

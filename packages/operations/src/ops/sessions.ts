@@ -2,12 +2,18 @@ import { AppError, ulid } from "@syno/shared";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
+import { clearOutgoingLinks, syncNodeLinks, syncRecordRelationEdges } from "../links.js";
+import { syncNodeMentions } from "../mentions.js";
 
 export interface SessionView {
   id: string;
   principalId: string;
   title: string;
-  status: "open" | "closed" | "reverted";
+  status: "open" | "closed" | "reverted" | "failed";
+  errorMessage: string | null;
+  failedOp: string | null;
+  targetNodeId: string | null;
+  acknowledgedAt: string | null;
   startedAt: string;
   closedAt: string | null;
 }
@@ -16,7 +22,11 @@ interface SessionRow {
   id: string;
   principal_id: string;
   title: string;
-  status: "open" | "closed" | "reverted";
+  status: "open" | "closed" | "reverted" | "failed";
+  error_message?: string | null;
+  failed_op?: string | null;
+  target_node_id?: string | null;
+  acknowledged_at?: Date | null;
   started_at: Date;
   closed_at: Date | null;
 }
@@ -27,6 +37,10 @@ function toSessionView(r: SessionRow): SessionView {
     principalId: r.principal_id,
     title: r.title,
     status: r.status,
+    errorMessage: r.error_message ?? null,
+    failedOp: r.failed_op ?? null,
+    targetNodeId: r.target_node_id ?? null,
+    acknowledgedAt: r.acknowledged_at ? r.acknowledged_at.toISOString() : null,
     startedAt: r.started_at.toISOString(),
     closedAt: r.closed_at ? r.closed_at.toISOString() : null,
   };
@@ -44,7 +58,7 @@ export const sessionCreate = defineOp({
   }),
   output: z.object({ session: z.custom<SessionView>() }),
   relation: "editor",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
@@ -72,7 +86,7 @@ export const sessionClose = defineOp({
   input: z.object({ sessionId: z.string() }),
   output: z.object({ session: z.custom<SessionView>() }),
   relation: "editor",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
@@ -150,18 +164,43 @@ export const sessionUndo = defineOp({
 
     let reverted = 0;
     let skipped = 0;
+    const revertedChangeIds: string[] = [];
 
     for (const ch of changes.rows) {
       if (!ch.inverse) { skipped++; continue; }
 
-      // 仅支持文档块树回滚：kind=node.restoreDoc
-      const inv = ch.inverse as { kind: string; nodeId?: string; doc?: unknown };
+      const inv = ch.inverse as {
+        kind: string;
+        nodeId?: string;
+        doc?: unknown;
+        spaceId?: string;
+        parentId?: string | null;
+        sortKey?: string;
+        title?: string;
+        reviewState?: string;
+        reviewDueAt?: string | null;
+        nodeIds?: string[];
+        recordId?: string;
+        values?: Record<string, unknown>;
+        collectionId?: string;
+        fields?: unknown[];
+        templates?: unknown[];
+        fileId?: string;
+      };
       if (inv.kind === "node.restoreDoc" && inv.nodeId && inv.doc) {
         await c.query(
           `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
             where id = $1`,
           [inv.nodeId, JSON.stringify(inv.doc), ctx.principal.id],
         );
+        await syncNodeLinks(c, ctx.principal.workspace_id, inv.nodeId, inv.doc);
+        await syncNodeMentions(c, ctx.principal.workspace_id, inv.nodeId, inv.doc, ctx.principal.id);
+        (ctx.externalDocUpdates ??= []).push({
+          workspaceId: ctx.principal.workspace_id,
+          nodeId: inv.nodeId,
+          doc: inv.doc,
+          editorId: ctx.principal.id,
+        });
         reverted++;
       } else if (inv.kind === "node.delete" && inv.nodeId) {
         await c.query(
@@ -169,42 +208,217 @@ export const sessionUndo = defineOp({
             where id = $1 and deleted_at is null`,
           [inv.nodeId, ctx.principal.id],
         );
+        await c.query("delete from node_links where workspace_id = $1 and source_node_id = $2", [
+          ctx.principal.workspace_id,
+          inv.nodeId,
+        ]);
         reverted++;
-      } else if (inv.kind === "node.restore" && Array.isArray((inv as unknown as { nodeIds?: string[] }).nodeIds)) {
-        const nodeIds = (inv as unknown as { nodeIds: string[] }).nodeIds;
-        await c.query(
+      } else if (inv.kind === "node.restore" && Array.isArray(inv.nodeIds)) {
+        const restored = await c.query<{ id: string; doc: unknown }>(
           `update nodes set deleted_at = null, updated_by = $2, updated_at = now()
-            where id = any($1::text[])`,
-          [nodeIds, ctx.principal.id],
+            where id = any($1::text[])
+            returning id, doc`,
+          [inv.nodeIds, ctx.principal.id],
+        );
+        for (const r of restored.rows) {
+          await syncNodeLinks(c, ctx.principal.workspace_id, r.id, r.doc);
+          await syncNodeMentions(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
+        }
+        reverted++;
+      } else if (inv.kind === "node.restorePlacement" && inv.nodeId && inv.spaceId && typeof inv.sortKey === "string") {
+        await c.query(
+          `update nodes
+              set space_id = $2, parent_id = $3, sort_key = $4, updated_by = $5, updated_at = now()
+            where id = $1`,
+          [inv.nodeId, inv.spaceId, inv.parentId ?? null, inv.sortKey, ctx.principal.id],
         );
         reverted++;
+      } else if (inv.kind === "node.updateTitle" && inv.nodeId && typeof inv.title === "string") {
+        await c.query(
+          `update nodes set title = $2, updated_by = $3, updated_at = now()
+            where id = $1`,
+          [inv.nodeId, inv.title, ctx.principal.id],
+        );
+        reverted++;
+      } else if (inv.kind === "node.setReviewState" && inv.nodeId && typeof inv.reviewState === "string") {
+        await c.query(
+          `update nodes
+              set review_state = $2,
+                  review_due_at = $3,
+                  updated_by = $4,
+                  updated_at = now()
+            where id = $1`,
+          [inv.nodeId, inv.reviewState, inv.reviewDueAt ?? null, ctx.principal.id],
+        );
+        reverted++;
+      } else if (inv.kind === "record.delete" && inv.recordId) {
+        await c.query(
+          `update nodes set deleted_at = now(), updated_by = $2, updated_at = now()
+            where id = $1 and deleted_at is null`,
+          [inv.recordId, ctx.principal.id],
+        );
+        await clearOutgoingLinks(c, [inv.recordId]);
+        reverted++;
+      } else if (inv.kind === "record.update" && inv.recordId && inv.values) {
+        const recRow = await c.query<{ parent_id: string | null }>(
+          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
+            where id = $1 returning parent_id`,
+          [inv.recordId, JSON.stringify(inv.values), ctx.principal.id],
+        );
+        const parentId = recRow.rows[0]?.parent_id;
+        if (parentId) {
+          const colRes = await c.query<{ props: Record<string, unknown> }>(
+            "select props from nodes where id = $1",
+            [parentId],
+          );
+          const schemaObj = colRes.rows[0]?.props?.["schema"] as { fields?: Array<{ id: string; name: string; type: string }> } | undefined;
+          await syncRecordRelationEdges(
+            c,
+            ctx.principal.workspace_id,
+            inv.recordId,
+            schemaObj?.fields ?? [],
+            inv.values as Record<string, unknown>,
+            ctx.principal.id,
+          );
+        }
+        reverted++;
+      } else if (inv.kind === "collection.updateSchema" && inv.collectionId && Array.isArray(inv.fields)) {
+        await c.query(
+          `update nodes
+              set props = jsonb_set(coalesce(props, '{}'::jsonb), '{schema,fields}', $2::jsonb, true),
+                  updated_by = $3,
+                  updated_at = now()
+            where id = $1`,
+          [inv.collectionId, JSON.stringify(inv.fields), ctx.principal.id],
+        );
+        reverted++;
+      } else if (inv.kind === "collection.restoreTemplates" && inv.collectionId && Array.isArray(inv.templates)) {
+        await c.query(
+          `update nodes
+              set props = jsonb_set(coalesce(props, '{}'::jsonb), '{templates}', $2::jsonb, true),
+                  updated_by = $3,
+                  updated_at = now()
+            where id = $1`,
+          [inv.collectionId, JSON.stringify(inv.templates), ctx.principal.id],
+        );
+        reverted++;
+      } else if (inv.kind === "file.delete" && inv.fileId) {
+        await c.query(
+          `update files set deleted_at = now()
+            where id = $1 and workspace_id = $2 and deleted_at is null`,
+          [inv.fileId, ctx.principal.workspace_id],
+        );
+        reverted++;
+      } else if (inv.kind === "file.restore" && inv.fileId) {
+        await c.query(
+          `update files set deleted_at = null
+            where id = $1 and workspace_id = $2`,
+          [inv.fileId, ctx.principal.workspace_id],
+        );
+        reverted++;
+      } else if (inv.kind === "space.remove" && inv.spaceId) {
+        const liveNodes = await c.query<{ cnt: string }>(
+          "select count(*)::text as cnt from nodes where space_id = $1 and deleted_at is null",
+          [inv.spaceId],
+        );
+        if (Number(liveNodes.rows[0]?.cnt ?? "0") === 0) {
+          await c.query("delete from spaces where id = $1 and workspace_id = $2", [
+            inv.spaceId,
+            ctx.principal.workspace_id,
+          ]);
+          reverted++;
+        } else {
+          skipped++;
+          continue;
+        }
       } else {
         skipped++;
         continue;
       }
 
-      // 把对应 change 标记为 reverted
-      await c.query(
-        "update changes set status = 'reverted' where id = $1",
-        [ch.id],
-      );
+      // 注意：changes.hash 包含 status 字段，审计链只追加不原地改 status（否则 change.verify 断链）
+      revertedChangeIds.push(ch.id);
     }
 
-    // 标记会话为已撤销，记录审计
+    // 标记会话为已撤销（若原先是失败任务，同步记为已在收件箱处理），记录审计
     await c.query(
-      "update agent_sessions set status = 'reverted', closed_at = now() where id = $1",
-      [input.sessionId],
+      `update agent_sessions
+          set status = 'reverted',
+              closed_at = coalesce(closed_at, now()),
+              acknowledged_at = coalesce(acknowledged_at, now()),
+              acknowledged_by = coalesce(acknowledged_by, $2)
+        where id = $1`,
+      [input.sessionId, ctx.principal.id],
     );
 
     await recordChange(c, ctx, {
       op: "session.undo",
       riskClass: 3,
       nodeId: null,
-      payload: { sessionId: input.sessionId, reverted, skipped },
+      payload: { sessionId: input.sessionId, reverted, skipped, revertedChangeIds },
       inverse: null,
     });
 
     return { reverted, skipped, sessionId: input.sessionId };
+  },
+});
+
+/** 标记一个 Agent 会话因错误中止（进入收件箱「失败任务」分栏，供人类排查或一键回滚）。 */
+export const sessionFail = defineOp({
+  name: "session.fail",
+  title: "报告 Agent 任务失败",
+  description:
+    "将进行中的 Agent 会话标记为 failed 并记录失败原因与出错操作。失败任务会进入收件箱「失败任务」分栏，" +
+    "供人类查看上下文、一键回滚该会话产生的部分变更或确认归档。",
+  input: z.object({
+    sessionId: z.string(),
+    errorMessage: z.string().min(1).max(2000).describe("人类可读的失败原因说明"),
+    failedOp: z.string().max(120).optional().describe("失败时正在执行的操作名（如 node.patchBlocks）"),
+    nodeId: z.string().optional().describe("失败时涉及的目标节点 ID（可选）"),
+  }),
+  output: z.object({ session: z.custom<SessionView>() }),
+  relation: "editor",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await c.query<SessionRow>(
+      "select * from agent_sessions where id = $1 and workspace_id = $2",
+      [input.sessionId, ctx.principal.workspace_id],
+    );
+    const session = row.rows[0];
+    if (!session) throw new AppError("not_found", "会话不存在");
+    if (session.status !== "open") {
+      throw new AppError("bad_request", `会话已是 ${session.status} 状态`);
+    }
+    if (ctx.principal.kind === "agent" && session.principal_id !== ctx.principal.id) {
+      throw new AppError("forbidden", "只能标记自己的会话失败");
+    }
+
+    let validNodeId: string | null = null;
+    if (input.nodeId) {
+      const n = await c.query<{ id: string }>(
+        "select id from nodes where id = $1 and workspace_id = $2",
+        [input.nodeId, ctx.principal.workspace_id],
+      );
+      validNodeId = n.rows[0]?.id ?? null;
+    }
+
+    const updated = await c.query<SessionRow>(
+      `update agent_sessions
+          set status = 'failed',
+              error_message = $2,
+              failed_op = $3,
+              target_node_id = $4,
+              acknowledged_at = null,
+              acknowledged_by = null,
+              closed_at = now()
+        where id = $1
+        returning *`,
+      [input.sessionId, input.errorMessage.trim(), input.failedOp ?? null, validNodeId],
+    );
+    return { session: toSessionView(updated.rows[0]!) };
   },
 });
 
@@ -216,7 +430,7 @@ export const sessionList = defineOp({
     "列出工作空间内最近的 Agent 会话，可按主体过滤。用于审计面板和 Agent 主页。只读操作。",
   input: z.object({
     principalId: z.string().optional(),
-    status: z.enum(["open", "closed", "reverted"]).optional(),
+    status: z.enum(["open", "closed", "reverted", "failed"]).optional(),
     limit: z.number().int().min(1).max(100).default(20),
   }),
   output: z.object({ sessions: z.array(z.custom<SessionView>()) }),

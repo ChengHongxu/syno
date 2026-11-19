@@ -1,7 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
-import { callOp } from "../lib/api.ts";
+import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import styles from "./AgentPage.module.css";
+
+interface AgentQuota {
+  maxWritesPerHour: number | null;
+  maxWritesPerDay: number | null;
+}
 
 interface AgentView {
   id: string;
@@ -11,13 +16,20 @@ interface AgentView {
   agentKind: string | null;
   ownerId: string;
   trustLevel: number;
+  quota?: AgentQuota;
+  writesLastHour?: number;
+  writesLastDay?: number;
   status: string;
   createdAt: string;
 }
 
 interface Credential {
   id: string;
+  kind?: string;
   label: string;
+  oauthResource?: string | null;
+  oauthScope?: string | null;
+  oauthClientName?: string | null;
   lastUsedAt: string | null;
   expiresAt: string | null;
   revokedAt: string | null;
@@ -30,6 +42,8 @@ interface GrantView {
   subject: string;
   relation: string;
   object: string;
+  objectType?: string;
+  objectTitle?: string;
   expiresAt: string | null;
   grantedBy: string;
 }
@@ -47,7 +61,9 @@ interface SessionView {
   id: string;
   principalId: string;
   title: string;
-  status: "open" | "closed" | "reverted";
+  status: "open" | "closed" | "reverted" | "failed";
+  errorMessage?: string | null;
+  failedOp?: string | null;
   startedAt: string;
   closedAt: string | null;
 }
@@ -73,11 +89,12 @@ function trustHint(level: number, threshold = 3): string {
 interface Props {
   token: string;
   onClose: () => void;
+  onOpenPermissions?: (agentId: string) => void;
 }
 
 type View = "list" | "create" | "detail";
 
-export default function AgentPage({ token, onClose }: Props) {
+export default function AgentPage({ token, onClose, onOpenPermissions }: Props) {
   const [view, setView] = useState<View>("list");
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [selected, setSelected] = useState<AgentView | null>(null);
@@ -135,6 +152,7 @@ export default function AgentPage({ token, onClose }: Props) {
         <div className={styles.body}>
           {view === "list" && (
             <AgentList
+              token={token}
               agents={agents}
               loading={loading}
               error={error}
@@ -157,6 +175,7 @@ export default function AgentPage({ token, onClose }: Props) {
             <AgentDetail
               agent={selected}
               token={token}
+              onOpenPermissions={onOpenPermissions}
               onUpdated={(updated) => {
                 setSelected(updated);
                 setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
@@ -171,54 +190,176 @@ export default function AgentPage({ token, onClose }: Props) {
 
 /* ── List ─────────────────────────────────────────────────────── */
 
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 function AgentList({
-  agents, loading, error, onRetry, onSelect,
+  token, agents, loading, error, onRetry, onSelect,
 }: {
+  token: string;
   agents: AgentView[];
   loading: boolean;
   error: string | null;
   onRetry: () => void;
   onSelect: (a: AgentView) => void;
 }) {
-  if (loading) return <p className={styles.state}>加载中…</p>;
-  if (error) return (
-    <div className={styles.state}>
-      <p className={styles.errorText}>{error}</p>
-      <button onClick={onRetry}>重试</button>
-    </div>
-  );
-  if (agents.length === 0) return (
-    <div className={styles.empty}>
-      <p>还没有 Agent</p>
-      <p className={styles.emptyHint}>点击右上角「新建 Agent」创建第一个。</p>
-    </div>
-  );
+  const [copiedMcp, setCopiedMcp] = useState(false);
+  const [launchingOAuth, setLaunchingOAuth] = useState(false);
+  const [oauthErr, setOauthErr] = useState<string | null>(null);
+  const [mcpEndpoint, setMcpEndpoint] = useState(`${window.location.origin}/mcp`);
+
+  useEffect(() => {
+    fetch("/.well-known/oauth-protected-resource")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { resource?: string } | null) => {
+        if (d?.resource) setMcpEndpoint(d.resource);
+      })
+      .catch(() => {});
+  }, []);
+
+  async function copyMcpUrl() {
+    try {
+      await navigator.clipboard.writeText(mcpEndpoint);
+      setCopiedMcp(true);
+      setTimeout(() => setCopiedMcp(false), 1800);
+    } catch {
+      /* ignore clipboard error */
+    }
+  }
+
+  async function launchOAuthInstallRehearsal() {
+    setLaunchingOAuth(true);
+    setOauthErr(null);
+    try {
+      const redirectUri = `${window.location.origin}/oauth/callback/demo`;
+      const regRes = await fetch("/oauth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Claude Code（远程 MCP 接入）",
+          redirect_uris: [redirectUri],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        }),
+      });
+      const regJson = await regRes.json() as { client_id?: string; error_description?: string };
+      if (!regRes.ok || !regJson.client_id) {
+        throw new Error(regJson.error_description ?? "动态客户端注册失败");
+      }
+
+      const rawVerifier = new Uint8Array(48);
+      crypto.getRandomValues(rawVerifier);
+      const codeVerifier = base64UrlEncode(rawVerifier);
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier));
+      const codeChallenge = base64UrlEncode(new Uint8Array(digest));
+      const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
+
+      sessionStorage.setItem("syno_token", token);
+      sessionStorage.setItem(
+        "syno_oauth_demo",
+        JSON.stringify({
+          clientId: regJson.client_id,
+          redirectUri,
+          codeVerifier,
+          resource: mcpEndpoint,
+          state,
+        }),
+      );
+
+      const authUrl = new URL("/oauth/authorize", window.location.origin);
+      authUrl.searchParams.set("response_type", "code");
+      authUrl.searchParams.set("client_id", regJson.client_id);
+      authUrl.searchParams.set("redirect_uri", redirectUri);
+      authUrl.searchParams.set("code_challenge", codeChallenge);
+      authUrl.searchParams.set("code_challenge_method", "S256");
+      authUrl.searchParams.set("resource", mcpEndpoint);
+      authUrl.searchParams.set("scope", "mcp:tools mcp:resources");
+      authUrl.searchParams.set("state", state);
+
+      window.location.assign(authUrl.toString());
+    } catch (e) {
+      setOauthErr(e instanceof Error ? e.message : String(e));
+      setLaunchingOAuth(false);
+    }
+  }
+
   return (
-    <ul className={styles.agentList}>
-      {agents.map((a) => (
-        <li key={a.id} className={styles.agentItem} onClick={() => onSelect(a)}>
-          <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
-          <div className={styles.agentMeta}>
-            <span className={styles.agentName}>{a.displayName}</span>
-            <span className={styles.agentHandle}>@{a.handle}</span>
-          </div>
-          <TrustBadge level={a.trustLevel} />
-          <StatusBadge status={a.status} />
-          <span className={styles.chevron}>›</span>
-        </li>
-      ))}
-    </ul>
+    <div className={styles.listWrap}>
+      <section className={styles.oauthInstallCard} aria-label="远程 MCP 安装即授权">
+        <div className={styles.oauthCardHead}>
+          <span className={styles.oauthCardTitle}>远程 MCP 接入 · 安装即授权</span>
+          <span className={styles.oauthTag}>OAuth 2.1 + DCR</span>
+        </div>
+        <p className={styles.oauthCardDesc}>
+          外部客户端连接下方地址时，自动经受保护资源元数据发现、动态客户端注册与 PKCE S256 拉起中文同意页，签发 15 分钟短时效令牌。
+        </p>
+        <div className={styles.oauthEndpointRow}>
+          <code className={styles.oauthEndpointCode}>{mcpEndpoint}</code>
+          <button type="button" className={styles.cancelBtn} onClick={copyMcpUrl}>
+            {copiedMcp ? "已复制" : "复制地址"}
+          </button>
+        </div>
+        {oauthErr && <p className={styles.errorText}>{oauthErr}</p>}
+        <div className={styles.oauthActionsRow}>
+          <button
+            type="button"
+            className={styles.submitBtn}
+            onClick={launchOAuthInstallRehearsal}
+            disabled={launchingOAuth}
+          >
+            {launchingOAuth ? "正在注册客户端…" : "演练外部客户端安装授权"}
+          </button>
+        </div>
+      </section>
+
+      {loading && <p className={styles.state}>加载中…</p>}
+      {!loading && error && (
+        <div className={styles.state}>
+          <p className={styles.errorText}>{error}</p>
+          <button onClick={onRetry}>重试</button>
+        </div>
+      )}
+      {!loading && !error && agents.length === 0 && (
+        <div className={styles.empty}>
+          <p>还没有 Agent</p>
+          <p className={styles.emptyHint}>点击右上角「新建 Agent」或使用上方「演练外部客户端安装授权」安装第一个。</p>
+        </div>
+      )}
+      {!loading && !error && agents.length > 0 && (
+        <ul className={styles.agentList}>
+          {agents.map((a) => (
+            <li key={a.id} className={styles.agentItem} onClick={() => onSelect(a)}>
+              <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
+              <div className={styles.agentMeta}>
+                <span className={styles.agentName}>{a.displayName}</span>
+                <span className={styles.agentHandle}>@{a.handle}</span>
+              </div>
+              <TrustBadge level={a.trustLevel} />
+              <StatusBadge status={a.status} />
+              <span className={styles.chevron}>›</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
 /* ── Detail ───────────────────────────────────────────────────── */
 
 function AgentDetail({
-  agent, token, onUpdated,
+  agent, token, onUpdated, onOpenPermissions,
 }: {
   agent: AgentView;
   token: string;
   onUpdated: (a: AgentView) => void;
+  onOpenPermissions?: (agentId: string) => void;
 }) {
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [sessions, setSessions] = useState<SessionView[]>([]);
@@ -230,6 +371,13 @@ function AgentDetail({
   const [newToken, setNewToken] = useState<string | null>(null);
   const [updatingTrust, setUpdatingTrust] = useState(false);
   const [trustDraft, setTrustDraft] = useState(agent.trustLevel);
+  const [quotaHourDraft, setQuotaHourDraft] = useState(
+    agent.quota?.maxWritesPerHour ? String(agent.quota.maxWritesPerHour) : "",
+  );
+  const [quotaDayDraft, setQuotaDayDraft] = useState(
+    agent.quota?.maxWritesPerDay ? String(agent.quota.maxWritesPerDay) : "",
+  );
+  const [savingQuota, setSavingQuota] = useState(false);
   const [undoingSession, setUndoingSession] = useState<string | null>(null);
   const [trustStatus, setTrustStatus] = useState<TrustStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -244,7 +392,9 @@ function AgentDetail({
 
   useEffect(() => {
     setTrustDraft(agent.trustLevel);
-  }, [agent.trustLevel]);
+    setQuotaHourDraft(agent.quota?.maxWritesPerHour ? String(agent.quota.maxWritesPerHour) : "");
+    setQuotaDayDraft(agent.quota?.maxWritesPerDay ? String(agent.quota.maxWritesPerDay) : "");
+  }, [agent.trustLevel, agent.quota?.maxWritesPerHour, agent.quota?.maxWritesPerDay]);
 
   async function loadTrustStatus() {
     try {
@@ -260,7 +410,8 @@ function AgentDetail({
   async function loadCredentials() {
     try {
       const res = await fetch(`/api/credentials?agentId=${agent.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: "include",
+        headers: authHeaders(token),
       });
       const data = await res.json() as { credentials: Credential[] };
       setCredentials(data.credentials);
@@ -308,7 +459,8 @@ function AgentDetail({
     try {
       const res = await fetch("/api/credentials", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...authHeaders(token) },
         body: JSON.stringify({
           agentId: agent.id,
           label: credLabel || `凭据 ${new Date().toLocaleDateString("zh-CN")}`,
@@ -333,7 +485,8 @@ function AgentDetail({
     try {
       await fetch(`/api/credentials/${credId}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: "include",
+        headers: authHeaders(token),
       });
       await loadCredentials();
     } catch (err) {
@@ -490,6 +643,114 @@ function AgentDetail({
         </div>
       </section>
 
+      <section className={styles.section} aria-label="操作配额">
+        <h3 className={styles.sectionTitle}>操作配额（防失控限流）</h3>
+        <div className={styles.quotaStatsRow}>
+          <div className={styles.quotaStatBox}>
+            <span className={styles.quotaStatLabel}>近 1 小时写操作</span>
+            <span className={styles.quotaStatValue}>
+              {agent.writesLastHour ?? 0} /{" "}
+              {agent.quota?.maxWritesPerHour ? `${agent.quota.maxWritesPerHour} 次` : "不限"}
+            </span>
+          </div>
+          <div className={styles.quotaStatBox}>
+            <span className={styles.quotaStatLabel}>近 24 小时写操作</span>
+            <span className={styles.quotaStatValue}>
+              {agent.writesLastDay ?? 0} /{" "}
+              {agent.quota?.maxWritesPerDay ? `${agent.quota.maxWritesPerDay} 次` : "不限"}
+            </span>
+          </div>
+        </div>
+        <div className={styles.quotaPresets}>
+          <button
+            type="button"
+            className={styles.quotaPresetBtn}
+            onClick={() => {
+              setQuotaHourDraft("");
+              setQuotaDayDraft("");
+            }}
+          >
+            不限制
+          </button>
+          <button
+            type="button"
+            className={styles.quotaPresetBtn}
+            onClick={() => {
+              setQuotaHourDraft("60");
+              setQuotaDayDraft("300");
+            }}
+          >
+            标准（60/时 · 300/天）
+          </button>
+          <button
+            type="button"
+            className={styles.quotaPresetBtn}
+            onClick={() => {
+              setQuotaHourDraft("15");
+              setQuotaDayDraft("60");
+            }}
+          >
+            严格（15/时 · 60/天）
+          </button>
+        </div>
+        <div className={styles.quotaInputsGrid}>
+          <label className={styles.fieldLabel}>
+            每小时写操作上限
+            <input
+              type="number"
+              min={1}
+              className={styles.input}
+              placeholder="留空表示不限制"
+              value={quotaHourDraft}
+              onChange={(e) => setQuotaHourDraft(e.target.value)}
+            />
+          </label>
+          <label className={styles.fieldLabel}>
+            每日写操作上限
+            <input
+              type="number"
+              min={1}
+              className={styles.input}
+              placeholder="留空表示不限制"
+              value={quotaDayDraft}
+              onChange={(e) => setQuotaDayDraft(e.target.value)}
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          className={styles.submitBtn}
+          disabled={savingQuota}
+          onClick={async () => {
+            setSavingQuota(true);
+            setError(null);
+            try {
+              const maxWritesPerHour = quotaHourDraft.trim() ? Number(quotaHourDraft.trim()) : null;
+              const maxWritesPerDay = quotaDayDraft.trim() ? Number(quotaDayDraft.trim()) : null;
+              const data = await callOp<{ agent: AgentView }>(
+                "agent.update",
+                {
+                  agentId: agent.id,
+                  quota: { maxWritesPerHour, maxWritesPerDay },
+                },
+                token,
+              );
+              onUpdated({
+                ...data.agent,
+                writesLastHour: agent.writesLastHour,
+                writesLastDay: agent.writesLastDay,
+              });
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            } finally {
+              setSavingQuota(false);
+            }
+          }}
+        >
+          {savingQuota ? "保存配额中…" : "保存操作配额"}
+        </button>
+      </section>
+
       <section className={styles.section}>
         <h3 className={styles.sectionTitle}>凭据</h3>
         {newToken && (
@@ -503,10 +764,16 @@ function AgentDetail({
           {credentials.map((cr) => (
             <li key={cr.id} className={styles.credItem} data-active={String(cr.active)}>
               <div className={styles.credMeta}>
-                <span className={styles.credLabel}>{cr.label || "（无标签）"}</span>
+                <div className={styles.credTitleRow}>
+                  <span className={styles.credLabel}>{cr.label || "（无标签）"}</span>
+                  <span className={styles.credKindBadge} data-kind={cr.kind ?? "pat"}>
+                    {cr.kind === "oauth" ? "OAuth 2.1 短时效" : "个人令牌"}
+                  </span>
+                </div>
                 <span className={styles.credDetail}>
                   {cr.lastUsedAt ? `最近使用 ${relativeTime(cr.lastUsedAt)}` : "从未使用"}
-                  {cr.expiresAt && ` · 过期 ${new Date(cr.expiresAt).toLocaleDateString("zh-CN")}`}
+                  {cr.expiresAt && ` · 过期 ${new Date(cr.expiresAt).toLocaleString("zh-CN")}`}
+                  {cr.oauthResource && ` · 受保护资源 ${cr.oauthResource}`}
                 </span>
               </div>
               {cr.active && (
@@ -517,7 +784,7 @@ function AgentDetail({
                   吊销
                 </button>
               )}
-              {!cr.active && <span className={styles.revokedTag}>已吊销</span>}
+              {!cr.active && <span className={styles.revokedTag}>{cr.revokedAt ? "已吊销" : "已过期"}</span>}
             </li>
           ))}
           {credentials.length === 0 && <li className={styles.credEmpty}>暂无凭据</li>}
@@ -555,8 +822,11 @@ function AgentDetail({
                 <span className={styles.sessionDetail}>
                   {relativeTime(s.startedAt)} · <SessionStatusBadge status={s.status} />
                 </span>
+                {s.status === "failed" && s.errorMessage && (
+                  <span className={styles.sessionError}>{s.errorMessage}</span>
+                )}
               </div>
-              {(s.status === "open" || s.status === "closed") && (
+              {(s.status === "open" || s.status === "closed" || s.status === "failed") && (
                 <button
                   className={styles.undoBtn}
                   onClick={() => undoSession(s.id)}
@@ -571,18 +841,39 @@ function AgentDetail({
       </section>
 
       <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>授权范围</h3>
+        <div className={styles.sectionHeadRow}>
+          <h3 className={styles.sectionTitle}>授权范围</h3>
+          {onOpenPermissions && (
+            <button
+              type="button"
+              className={styles.manageGrantBtn}
+              onClick={() => onOpenPermissions(agent.id)}
+            >
+              在权限矩阵中管理
+            </button>
+          )}
+        </div>
         {grants.length === 0 ? (
-          <p className={styles.hint}>未授予任何权限</p>
+          <p className={styles.hint}>未授予任何显式权限</p>
         ) : (
           <ul className={styles.grantList}>
             {grants.map((g) => {
               const [objType, objId] = g.object.split(":");
-              const objLabel = objType === "space" ? "空间" : objType === "node" ? "文档" : g.object;
+              const objLabel =
+                objType === "workspace"
+                  ? "工作空间"
+                  : objType === "space"
+                    ? "空间"
+                    : objType === "node"
+                      ? "文档"
+                      : g.object;
               return (
                 <li key={g.id} className={styles.grantItem}>
                   <span className={styles.grantRelation}>{RELATION_LABEL[g.relation] ?? g.relation}</span>
-                  <span className={styles.grantObject}>{objLabel} <code className={styles.grantId}>{objId?.slice(-6)}</code></span>
+                  <span className={styles.grantObject}>
+                    {objLabel}
+                    {g.objectTitle ? ` · ${g.objectTitle}` : <> <code className={styles.grantId}>{objId?.slice(-6)}</code></>}
+                  </span>
                   {g.expiresAt && (
                     <span className={styles.grantExpiry}>过期 {new Date(g.expiresAt).toLocaleDateString("zh-CN")}</span>
                   )}
@@ -629,11 +920,18 @@ const OP_LABEL: Record<string, string> = {
   "node.setBlocks": "修改正文",
   "node.patchBlocks": "块级修改",
   "node.updateTitle": "改标题",
+  "node.setReviewState": "设置审阅状态",
   "node.move": "移动文档",
   "node.delete": "删除文档",
   "node.restore": "恢复文档",
   "record.create": "新建记录",
   "record.update": "改记录",
+  "collection.updateSchema": "改字段定义",
+  "file.delete": "删除文件",
+  "space.create": "创建空间",
+  "proposal.create": "提交提案",
+  "oauth.authorize": "OAuth 安装授权",
+  "session.undo": "撤销会话",
 };
 
 function TrustBadge({ level }: { level: number }) {
@@ -653,7 +951,7 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 function SessionStatusBadge({ status }: { status: SessionView["status"] }) {
-  const label = { open: "进行中", closed: "已关闭", reverted: "已撤销" }[status];
+  const label = { open: "进行中", closed: "已关闭", reverted: "已撤销", failed: "已失败" }[status];
   return <span className={styles.sessionStatus} data-status={status}>{label}</span>;
 }
 

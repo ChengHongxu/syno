@@ -3,12 +3,28 @@ import { z } from "zod";
 import type { NodeRow } from "@syno/db";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { clearOutgoingLinks, queryBacklinks, syncNodeLinks } from "../links.js";
-import { subjectOf } from "../policy.js";
+import {
+  bindUncreatedEdges,
+  clearOutgoingLinks,
+  queryBacklinks,
+  queryNodeEdges,
+  syncNodeLinks,
+} from "../links.js";
+import { syncNodeMentions } from "../mentions.js";
+import { sweepExpiredNodes } from "./inbox.js";
+import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import {
+  assertPatchBlocksAllowed,
+  assertSetBlocksAllowed,
+  loadBulkDenyReadByNode,
+  loadEffectiveBlockRestrictions,
+  redactBlockTree,
+} from "../block-acl.js";
 import {
   EMPTY_TREE,
   InputBlockSchema,
   BlockPatchSchema,
+  blockText,
   diffTrees,
   isBlockTree,
   normalizeTree,
@@ -41,6 +57,8 @@ export interface NodeView {
   parentId: string | null;
   props: Record<string, unknown>;
   reviewState: string;
+  verifiedAt?: string | null;
+  reviewDueAt?: string | null;
   createdBy: string;
   updatedBy: string;
   updatedAt: string;
@@ -55,6 +73,8 @@ export function toNodeView(r: NodeRow): NodeView {
     parentId: r.parent_id,
     props: r.props,
     reviewState: r.review_state,
+    verifiedAt: r.verified_at ? r.verified_at.toISOString() : null,
+    reviewDueAt: r.review_due_at ? r.review_due_at.toISOString() : null,
     createdBy: r.created_by,
     updatedBy: r.updated_by,
     updatedAt: r.updated_at.toISOString(),
@@ -146,7 +166,11 @@ export const nodeCreate = defineOp({
     );
 
     if (tree) {
-      await syncNodeLinks(c, ctx.principal.workspace_id, id, tree);
+      await syncNodeLinks(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
+      await syncNodeMentions(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
+    }
+    if (input.type === "doc" && input.title.trim()) {
+      await bindUncreatedEdges(c, ctx.principal.workspace_id, id, input.title);
     }
 
     await recordChange(c, ctx, {
@@ -188,9 +212,14 @@ export const nodeGet = defineOp({
   baseRisk: 0,
   reversible: false,
   mcp: true,
-  async execute(input, _ctx, c) {
+  async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
-    const doc = input.includeDoc ? (isBlockTree(row.doc) ? row.doc : null) : null;
+    const rawDoc = input.includeDoc ? (isBlockTree(row.doc) ? row.doc : null) : null;
+    let doc = rawDoc;
+    if (rawDoc) {
+      const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
+      doc = redactBlockTree(rawDoc, denyRead);
+    }
     return {
       node: toNodeView(row),
       doc,
@@ -226,18 +255,22 @@ export const nodeList = defineOp({
       ? { type: "node", id: input.parentId }
       : input.spaceId
         ? { type: "space", id: input.spaceId }
-        : { type: "workspace", id: ctx.principal.workspace_id },
+        : { type: "workspace", id: ctx.principal.workspace_id, anyScope: true },
   baseRisk: 0,
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
+    if (!input.after) {
+      await sweepExpiredNodes(c, ctx.principal.workspace_id);
+    }
     const res = await c.query<NodeRow>(
-      `select * from nodes
-        where workspace_id = $1 and deleted_at is null
-          and ($2::text is null or space_id = $2)
-          and ($3::text is null or parent_id = $3)
-          and ($4::text is null or (sort_key collate "C", id) > ($4, $5))
-        order by sort_key collate "C", id
+      `select n.* from nodes n
+        where n.workspace_id = $1 and n.deleted_at is null
+          and ($2::text is null or n.space_id = $2)
+          and ($3::text is null or n.parent_id = $3)
+          and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
+          and ${nodeViewerAclExistsSql("$7", "n")}
+        order by n.sort_key collate "C", n.id
         limit $6`,
       [
         ctx.principal.workspace_id,
@@ -246,6 +279,7 @@ export const nodeList = defineOp({
         input.after?.sortKey ?? null,
         input.after?.id ?? null,
         input.limit,
+        subjectOf(ctx.principal.id),
       ],
     );
     const nodes = res.rows.map(toNodeView);
@@ -292,7 +326,9 @@ export const nodeSetBlocks = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
-    if (row.type !== "doc") throw new AppError("bad_request", "只有 doc 类型节点有块树");
+    if (row.type !== "doc" && row.type !== "record") {
+      throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
+    }
 
     if (input.expectedUpdatedAt && row.updated_at.toISOString() !== input.expectedUpdatedAt) {
       throw new AppError("conflict", "节点已被修改，请重新读取后再提交", {
@@ -304,6 +340,7 @@ export const nodeSetBlocks = defineOp({
     const after = normalizeTree(input.blocks, ctx.principal.id);
     assertOpenable(after);
     const diff = diffTrees(before, after);
+    await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff);
 
     const updated = await c.query<NodeRow>(
       `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
@@ -311,8 +348,17 @@ export const nodeSetBlocks = defineOp({
       [input.nodeId, JSON.stringify(after), ctx.principal.id],
     );
 
-    // 出链索引跟着正文一起重建：删掉旧的、按新树插入
-    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after);
+    // 出链与提及索引跟着正文一起重建
+    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
+    await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
+    if (!ctx.fromCollab) {
+      (ctx.externalDocUpdates ??= []).push({
+        workspaceId: ctx.principal.workspace_id,
+        nodeId: input.nodeId,
+        doc: after,
+        editorId: ctx.principal.id,
+      });
+    }
 
     const change = await recordChange(c, ctx, {
       op: "node.setBlocks",
@@ -378,7 +424,9 @@ export const nodePatchBlocks = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
-    if (row.type !== "doc") throw new AppError("bad_request", "只有 doc 类型节点有块树");
+    if (row.type !== "doc" && row.type !== "record") {
+      throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
+    }
 
     if (input.expectedUpdatedAt && row.updated_at.toISOString() !== input.expectedUpdatedAt) {
       throw new AppError("conflict", "节点已被修改，请重新读取后再提交", {
@@ -390,6 +438,7 @@ export const nodePatchBlocks = defineOp({
     const after = patchTree(before, input.patches, ctx.principal.id);
     assertOpenable(after);
     const diff = diffTrees(before, after);
+    await assertPatchBlocksAllowed(c, ctx.principal, input.nodeId, before, input.patches, diff);
     if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
       throw new AppError("bad_request", "补丁没有产生任何改动");
     }
@@ -400,7 +449,16 @@ export const nodePatchBlocks = defineOp({
       [input.nodeId, JSON.stringify(after), ctx.principal.id],
     );
 
-    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after);
+    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
+    await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
+    if (!ctx.fromCollab) {
+      (ctx.externalDocUpdates ??= []).push({
+        workspaceId: ctx.principal.workspace_id,
+        nodeId: input.nodeId,
+        doc: after,
+        editorId: ctx.principal.id,
+      });
+    }
 
     const change = await recordChange(c, ctx, {
       op: "node.patchBlocks",
@@ -517,6 +575,9 @@ export const nodeUpdateTitle = defineOp({
         where id = $1 returning *`,
       [input.nodeId, input.title, ctx.principal.id],
     );
+    if (row.type === "doc" && input.title.trim()) {
+      await bindUncreatedEdges(c, ctx.principal.workspace_id, input.nodeId, input.title);
+    }
     await recordChange(c, ctx, {
       op: "node.updateTitle",
       riskClass: 1,
@@ -551,6 +612,11 @@ export const nodeBacklinks = defineOp({
         sourceNodeId: z.string(),
         title: z.string(),
         blockId: z.string(),
+        kind: z.enum(["references", "block_ref", "embeds", "uncreated", "rel_field"]),
+        targetBlockId: z.string().nullable(),
+        fieldName: z.string().nullable(),
+        sourceType: z.string(),
+        sourceParentId: z.string().nullable(),
         snippet: z.string(),
         spaceId: z.string(),
         updatedAt: z.string(),
@@ -576,6 +642,11 @@ export const nodeBacklinks = defineOp({
         sourceNodeId: r.sourceNodeId,
         title: r.title,
         blockId: r.blockId,
+        kind: r.kind,
+        targetBlockId: r.targetBlockId,
+        fieldName: r.fieldName,
+        sourceType: r.sourceType,
+        sourceParentId: r.sourceParentId,
         snippet: r.snippet,
         spaceId: r.spaceId,
         updatedAt: r.updatedAt.toISOString(),
@@ -655,7 +726,7 @@ export const nodeRestore = defineOp({
     if (!row) throw new AppError("not_found", "节点不存在");
     if (!row.deleted_at) throw new AppError("bad_request", "节点未被删除，无需恢复");
     // 同一次删除在一个事务里完成，deleted_at 相同；早先单独删掉的子孙保持删除状态
-    const restored = await c.query<{ id: string }>(
+    const restored = await c.query<{ id: string; doc: unknown }>(
       `with recursive t as (
          select id from nodes where id = $1
          union all
@@ -663,10 +734,16 @@ export const nodeRestore = defineOp({
        )
        update nodes set deleted_at = null, updated_by = $3, updated_at = now()
         where id in (select id from t)
-        returning id`,
+        returning id, doc`,
       [input.nodeId, row.deleted_at, ctx.principal.id],
     );
     const restoredIds = restored.rows.map((r) => r.id);
+    for (const r of restored.rows) {
+      if (isBlockTree(r.doc)) {
+        await syncNodeLinks(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
+        await syncNodeMentions(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
+      }
+    }
     await recordChange(c, ctx, {
       op: "node.restore",
       riskClass: 1,
@@ -677,3 +754,244 @@ export const nodeRestore = defineOp({
     return { nodeId: input.nodeId, restoredIds, count: restoredIds.length };
   },
 });
+
+export const nodeSetReviewState = defineOp({
+  name: "node.setReviewState",
+  title: "设置节点审阅状态",
+  description:
+    "将文档或集合标记为「已验证（verified）」或恢复为「草稿（draft）」。" +
+    "已验证节点属于高敏感度权威知识，Agent 对其做任何修改都会被抬升为 L3 并强制走人工审批。" +
+    "仅限人类审阅人或所有者操作。",
+  input: z.object({
+    nodeId: z.string(),
+    reviewState: z.enum(["draft", "reviewed", "verified", "stale"]),
+    reviewDueAt: z
+      .string()
+      .nullable()
+      .optional()
+      .describe("可选的下次复盘到期时间（ISO 字符串）；到期后自动降级为 stale 进入收件箱"),
+  }),
+  output: z.object({ node: z.custom<NodeView>() }),
+  relation: "approver",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: false,
+  humanOnly: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    let nextDue: Date | null = row.review_due_at ?? null;
+    if (input.reviewDueAt !== undefined) {
+      if (input.reviewDueAt === null || input.reviewDueAt === "") {
+        nextDue = null;
+      } else {
+        const parsed = new Date(input.reviewDueAt);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new AppError("bad_request", "无效的复盘到期时间");
+        }
+        nextDue = parsed;
+      }
+    } else if (input.reviewState === "draft") {
+      nextDue = null;
+    }
+
+    const isVerified = input.reviewState === "verified";
+    const updated = await c.query<NodeRow>(
+      `update nodes
+          set review_state = $2,
+              verified_by = case when $4::boolean then $3 else verified_by end,
+              verified_at = case when $4::boolean then now() else verified_at end,
+              review_due_at = $5::timestamptz,
+              updated_by = $3,
+              updated_at = now()
+        where id = $1 returning *`,
+      [input.nodeId, input.reviewState, ctx.principal.id, isVerified, nextDue ? nextDue.toISOString() : null],
+    );
+    await recordChange(c, ctx, {
+      op: "node.setReviewState",
+      riskClass: 1,
+      nodeId: input.nodeId,
+      payload: {
+        nodeId: input.nodeId,
+        before: row.review_state,
+        after: input.reviewState,
+        reviewDueAt: nextDue ? nextDue.toISOString() : null,
+      },
+      inverse: {
+        kind: "node.setReviewState",
+        nodeId: input.nodeId,
+        reviewState: row.review_state,
+        reviewDueAt: row.review_due_at ? row.review_due_at.toISOString() : null,
+      },
+    });
+    return { node: toNodeView(updated.rows[0]!) };
+  },
+});
+
+/**
+ * 关系图谱查询（node.edges）：查询指定节点的全部出向与入向物化边（双链、块引用、同步嵌入、未创建页、集合关联字段）。
+ */
+export const nodeEdges = defineOp({
+  name: "node.edges",
+  title: "查询节点关系边",
+  description:
+    "查询指定节点的入向与出向物化关系边（edges），涵盖页面双链（references）、块级引用（block_ref）、" +
+    "同步嵌入块（embeds）、未创建页目标（uncreated）与集合记录关系字段（rel_field）。对端节点严格按阅读权限过滤。",
+  input: z.object({
+    nodeId: z.string(),
+    limit: z.number().int().min(1).max(100).default(50),
+  }),
+  output: z.object({
+    nodeId: z.string(),
+    edges: z.array(
+      z.object({
+        direction: z.enum(["incoming", "outgoing"]),
+        kind: z.enum(["references", "block_ref", "embeds", "uncreated", "rel_field"]),
+        counterpartNodeId: z.string().nullable(),
+        counterpartTitle: z.string(),
+        counterpartType: z.string(),
+        counterpartParentId: z.string().nullable(),
+        srcBlockId: z.string().nullable(),
+        dstBlockId: z.string().nullable(),
+        fieldName: z.string().nullable(),
+        snippet: z.string(),
+      }),
+    ),
+  }),
+  relation: "viewer",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const edges = await queryNodeEdges(
+      c,
+      ctx.principal.workspace_id,
+      input.nodeId,
+      subjectOf(ctx.principal.id),
+      input.limit,
+    );
+    return { nodeId: input.nodeId, edges };
+  },
+});
+
+/**
+ * 块级检索（block.search）：供编辑器的 `((` 块引用/同步嵌入选择器与 Agent MCP 定点查找块 ID。
+ */
+export const blockSearch = defineOp({
+  name: "block.search",
+  title: "检索块以供引用或嵌入",
+  description:
+    "在当前主体有阅读权限的文档中按块内容、文档标题或块 ID 前缀检索具体内容块，返回 nodeId、nodeTitle、blockId 与块摘录。" +
+    "用于插入 `((blockId))` 块级引用、同步嵌入块或定位 node.patchBlocks 的目标块 ID。",
+  input: z.object({
+    query: z.string().max(200).default(""),
+    spaceId: z.string().optional(),
+    limit: z.number().int().min(1).max(50).default(20),
+  }),
+  output: z.object({
+    blocks: z.array(
+      z.object({
+        nodeId: z.string(),
+        nodeTitle: z.string(),
+        spaceId: z.string(),
+        blockId: z.string(),
+        blockType: z.string(),
+        snippet: z.string(),
+      }),
+    ),
+  }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const q = input.query.trim();
+    const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    const subject = subjectOf(ctx.principal.id);
+
+    const res = q
+      ? await c.query<{ id: string; title: string; space_id: string; doc: unknown }>(
+          `select n.id, n.title, n.space_id, n.doc
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.type in ('doc', 'record')
+              and n.doc is not null
+              and (n.title ilike $2 or n.doc::text ilike $2)
+              and ${nodeViewerAclExistsSql("$3", "n")}
+            order by case when $4::text is not null and n.space_id = $4 then 0 else 1 end,
+                     n.updated_at desc
+            limit 40`,
+          [ctx.principal.workspace_id, esc(q), subject, input.spaceId ?? null],
+        )
+      : await c.query<{ id: string; title: string; space_id: string; doc: unknown }>(
+          `select n.id, n.title, n.space_id, n.doc
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.type = 'doc'
+              and n.doc is not null
+              and ${nodeViewerAclExistsSql("$2", "n")}
+            order by case when $3::text is not null and n.space_id = $3 then 0 else 1 end,
+                     n.updated_at desc
+            limit 15`,
+          [ctx.principal.workspace_id, subject, input.spaceId ?? null],
+        );
+
+    const denyReadMap = await loadBulkDenyReadByNode(
+      c,
+      ctx.principal,
+      res.rows.map((r) => r.id),
+    );
+    const lowerQ = q.toLowerCase();
+    const out: Array<{
+      nodeId: string;
+      nodeTitle: string;
+      spaceId: string;
+      blockId: string;
+      blockType: string;
+      snippet: string;
+    }> = [];
+
+    for (const row of res.rows) {
+      if (out.length >= input.limit) break;
+      if (!isBlockTree(row.doc)) continue;
+      const denySet = denyReadMap.get(row.id);
+      const tree = denySet ? redactBlockTree(row.doc as BlockTree, denySet) : (row.doc as BlockTree);
+      const titleMatched = lowerQ.length > 0 && row.title.toLowerCase().includes(lowerQ);
+
+      const visit = (ids: string[]) => {
+        for (const id of ids) {
+          if (out.length >= input.limit) return;
+          const b = tree.blocks[id];
+          if (!b) continue;
+          const text = blockText(b).replace(/\s+/g, " ").trim();
+          if (text.length > 0) {
+            const matched =
+              !lowerQ ||
+              titleMatched ||
+              text.toLowerCase().includes(lowerQ) ||
+              id.toLowerCase().includes(lowerQ);
+            if (matched) {
+              out.push({
+                nodeId: row.id,
+                nodeTitle: row.title || "未命名页面",
+                spaceId: row.space_id,
+                blockId: id,
+                blockType: b.type,
+                snippet: text.slice(0, 140),
+              });
+            }
+          }
+          if (b.children.length > 0) visit(b.children);
+        }
+      };
+      visit(tree.root);
+    }
+
+    return { blocks: out };
+  },
+});
+

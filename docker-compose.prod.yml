@@ -1,0 +1,65 @@
+# 同知 Syno 2C4G VPS 生产部署编排
+# 首次部署与日常一键升级：
+#   cp .env.example .env  # 配置强密码与 PUBLIC_BASE_URL
+#   pnpm syno:upgrade --docker # 自动迁移兼容性检查 → 备份 → 重建平滑拉起
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: syno
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: syno
+      SYNO_OWNER_PASSWORD: ${SYNO_OWNER_PASSWORD:?请在 .env 设置 SYNO_OWNER_PASSWORD}
+      PGDATA: /var/lib/postgresql/data
+    # 针对 2C4G VPS 的内存保守调优：留足内存给 Node / Hocuspocus 与 OS 页面缓存
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=60
+    volumes:
+      - syno_pg_prod:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syno -d syno"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  syno:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno
+      PORT: 8787
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8787}
+      SYNO_SERVE_WEB: "1"
+      SYNO_FILES_DIR: /data/files
+      SYNO_BACKUPS_DIR: /data/backups
+      NODE_OPTIONS: "--max-old-space-size=1024"
+    ports:
+      - "${SYNO_BIND_ADDR:-127.0.0.1}:${PORT:-8787}:8787"
+    volumes:
+      - syno_data_prod:/data
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+volumes:
+  syno_pg_prod:
+  syno_data_prod:

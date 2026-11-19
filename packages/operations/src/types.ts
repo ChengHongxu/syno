@@ -35,6 +35,11 @@ export interface Target {
   id: string;
   /** 目标节点允许已软删除（仅供恢复类操作使用） */
   includeDeleted?: boolean;
+  /**
+   * 允许工作空间内持有任意对象（workspace / space / node）有效授权的主体进入；
+   * 仅用于操作内部已逐行执行 ACL 过滤或仅读写主体自身数据的跨空间操作（如收件箱）。
+   */
+  anyScope?: boolean;
 }
 
 /**
@@ -58,10 +63,36 @@ export interface OpContext {
    */
   runOp?: RawOpRunner;
   /**
+   * 按标准操作名（如 node.patchBlocks）或 MCP 工具名（如 node_patchBlocks）解析已注册操作。
+   * 由 OperationRegistry.execute 注入，供 proposal.create 校验打包的子操作使用。
+   */
+  resolveOp?: (nameOrMcpName: string) => AnyOp | undefined;
+  /**
    * 当前执行归属的提案。approveProposal 重放时设置，
    * recordChange 据此把产生的变更记录关联到提案（changes.proposal_id）。
    */
   proposalId?: string | null;
+  /**
+   * 经风险分级引擎动态计算出的本次有效风险等级（max(baseRisk, sensitivity, blastRadius, reversibility)）。
+   * recordChange 用 max(input.riskClass, ctx.effectiveRisk) 写入审计链，确保抬升后的等级落入审计。
+   */
+  effectiveRisk?: RiskClass;
+  /** 标记来自 Yjs 协作落库管线的写入，避免反向覆盖在线 Y.Doc */
+  fromCollab?: boolean;
+  /** 事务内收集的非协作渠道正文变更，在事务提交后同步至协作层 */
+  externalDocUpdates?: Array<{
+    workspaceId: string;
+    nodeId: string;
+    doc: unknown;
+    editorId: string;
+  }>;
+  /** 由服务端注入：在事务提交后将外部正文变更合并回在线协作房间与 node_collab */
+  onExternalDocChange?: (
+    workspaceId: string,
+    nodeId: string,
+    doc: unknown,
+    editorId: string,
+  ) => void | Promise<void>;
 }
 
 /**

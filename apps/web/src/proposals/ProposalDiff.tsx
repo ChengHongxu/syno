@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import styles from "./ProposalDiff.module.css";
 
 export type EffectKind = "add" | "remove" | "change" | "move" | "info" | "warn";
@@ -7,9 +8,63 @@ export interface ChangeEffect {
   text: string;
 }
 
+export interface SelectableItem {
+  key: string;
+  kind: EffectKind;
+  text: string;
+}
+
 export interface ChangeDescription {
+  changeId: string;
   op: string;
+  targetTitle?: string;
   effects: ChangeEffect[];
+  items?: SelectableItem[];
+}
+
+export interface ProposalResolution {
+  acceptedCount: number;
+  skippedCount: number;
+  acceptedItems: string[];
+  skippedItems: string[];
+}
+
+/** 计算一份待审提案中所有可独立勾选的条目 ID 列表 */
+export function collectSelectableUnits(changes: ChangeDescription[]): string[] {
+  const units: string[] = [];
+  for (const ch of changes) {
+    if (ch.items && ch.items.length >= 2) {
+      for (const it of ch.items) {
+        units.push(`${ch.changeId}::${it.key}`);
+      }
+    } else if (ch.changeId) {
+      units.push(ch.changeId);
+    }
+  }
+  return units;
+}
+
+/** 把当前勾选的条目集合还原成 proposal.approve 所需的 selections 参数 */
+export function buildProposalSelections(
+  changes: ChangeDescription[],
+  selectedUnits: ReadonlySet<string>,
+): Array<{ changeId: string; itemKeys?: string[] }> {
+  const out: Array<{ changeId: string; itemKeys?: string[] }> = [];
+  for (const ch of changes) {
+    if (ch.items && ch.items.length >= 2) {
+      const chosenKeys = ch.items
+        .filter((it) => selectedUnits.has(`${ch.changeId}::${it.key}`))
+        .map((it) => it.key);
+      if (chosenKeys.length === ch.items.length) {
+        out.push({ changeId: ch.changeId });
+      } else if (chosenKeys.length > 0) {
+        out.push({ changeId: ch.changeId, itemKeys: chosenKeys });
+      }
+    } else if (selectedUnits.has(ch.changeId)) {
+      out.push({ changeId: ch.changeId });
+    }
+  }
+  return out;
 }
 
 const KIND_SIGIL: Record<EffectKind, string> = {
@@ -31,10 +86,16 @@ const KIND_LABEL: Record<EffectKind, string> = {
 };
 
 const OP_LABEL: Record<string, string> = {
+  "node.create": "新建页面",
   "node.delete": "删除页面",
   "node.move": "移动页面",
   "node.setBlocks": "替换正文",
   "node.patchBlocks": "修改正文",
+  "node.updateTitle": "重命名页面",
+  "record.create": "新建记录",
+  "record.update": "修改记录",
+  "collection.updateSchema": "修改字段定义",
+  "file.delete": "删除文件",
   "space.create": "创建空间",
   "grant.create": "授予权限",
   "grant.revoke": "撤销权限",
@@ -42,9 +103,55 @@ const OP_LABEL: Record<string, string> = {
 
 interface Props {
   changes: ChangeDescription[];
+  selectable?: boolean;
+  totalUnits?: number;
+  selectedUnits?: ReadonlySet<string>;
+  onToggleUnit?: (unitId: string) => void;
+  onToggleGroup?: (unitIds: string[], check: boolean) => void;
+  onSelectAll?: () => void;
+  onClearAll?: () => void;
 }
 
-export default function ProposalDiff({ changes }: Props) {
+function GroupCheckbox({
+  checked,
+  indeterminate,
+  onChange,
+  ariaLabel,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate]);
+
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      className={styles.checkbox}
+      checked={checked}
+      aria-label={ariaLabel}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+export default function ProposalDiff({
+  changes,
+  selectable = false,
+  totalUnits = 0,
+  selectedUnits,
+  onToggleUnit,
+  onToggleGroup,
+  onSelectAll,
+  onClearAll,
+}: Props) {
   if (!changes || changes.length === 0) {
     return (
       <section className={styles.container}>
@@ -54,20 +161,115 @@ export default function ProposalDiff({ changes }: Props) {
     );
   }
 
+  const chosenCount = selectedUnits?.size ?? 0;
+
   return (
     <section className={styles.container}>
-      <h4 className={styles.title}>变更说明</h4>
+      <div className={styles.headerBar}>
+        <h4 className={styles.title}>变更说明</h4>
+        {selectable && selectedUnits && (
+          <div className={styles.selectionToolbar} aria-label="条目选择栏">
+            <span className={styles.selectionSummary}>
+              已选 {chosenCount} / {totalUnits} 项
+            </span>
+            <button
+              type="button"
+              className={styles.quickBtn}
+              onClick={onSelectAll}
+              disabled={chosenCount === totalUnits}
+            >
+              全选
+            </button>
+            <button
+              type="button"
+              className={styles.quickBtn}
+              onClick={onClearAll}
+              disabled={chosenCount === 0}
+            >
+              全不选
+            </button>
+          </div>
+        )}
+      </div>
+
       <div className={styles.groups}>
         {changes.map((change, idx) => {
           const opName = OP_LABEL[change.op] ?? "变更项";
+          const headerText = change.targetTitle ? `${opName} · ${change.targetTitle}` : opName;
+          const hasSubItems = Boolean(change.items && change.items.length >= 2);
+          const groupUnitIds = hasSubItems
+            ? change.items!.map((it) => `${change.changeId}::${it.key}`)
+            : [change.changeId];
+          const groupCheckedCount = selectedUnits
+            ? groupUnitIds.filter((u) => selectedUnits.has(u)).length
+            : groupUnitIds.length;
+          const allGroupChecked = groupCheckedCount === groupUnitIds.length;
+          const someGroupChecked = groupCheckedCount > 0 && !allGroupChecked;
+          const showCardHeader = changes.length > 1;
+          const cardUnchecked = selectable && groupCheckedCount === 0;
+
           return (
-            <div key={idx} className={styles.card}>
-              {changes.length > 1 && (
+            <div
+              key={change.changeId || idx}
+              className={styles.card}
+              data-unchecked={cardUnchecked || undefined}
+            >
+              {showCardHeader && (
                 <div className={styles.cardHeader}>
-                  <span className={styles.cardLabel}>{opName}</span>
+                  {selectable && selectedUnits && onToggleGroup ? (
+                    <label className={styles.cardCheckLabel}>
+                      <GroupCheckbox
+                        checked={allGroupChecked}
+                        indeterminate={someGroupChecked}
+                        ariaLabel={`选择 ${headerText}`}
+                        onChange={(next) => onToggleGroup(groupUnitIds, next)}
+                      />
+                      <span className={styles.cardLabel}>{headerText}</span>
+                    </label>
+                  ) : (
+                    <span className={styles.cardLabel}>{headerText}</span>
+                  )}
+                  {selectable && hasSubItems && (
+                    <span className={styles.cardCount}>
+                      {groupCheckedCount} / {groupUnitIds.length}
+                    </span>
+                  )}
                 </div>
               )}
-              {change.effects.length === 0 ? (
+
+              {selectable && hasSubItems && selectedUnits && onToggleUnit ? (
+                <div className={styles.effectList}>
+                  {change.items!.map((item) => {
+                    const unitId = `${change.changeId}::${item.key}`;
+                    const checked = selectedUnits.has(unitId);
+                    return (
+                      <label
+                        key={item.key}
+                        className={styles.effectRow}
+                        data-kind={item.kind}
+                        data-selectable=""
+                        data-unchecked={!checked || undefined}
+                      >
+                        <input
+                          type="checkbox"
+                          className={styles.checkbox}
+                          checked={checked}
+                          onChange={() => onToggleUnit(unitId)}
+                        />
+                        <span
+                          className={styles.sigil}
+                          data-kind={item.kind}
+                          title={KIND_LABEL[item.kind]}
+                          aria-label={KIND_LABEL[item.kind]}
+                        >
+                          {KIND_SIGIL[item.kind]}
+                        </span>
+                        <span className={styles.effectText}>{item.text}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : change.effects.length === 0 ? (
                 <div className={styles.effectRow} data-kind="info">
                   <span className={styles.sigil} data-kind="info" aria-label="说明">
                     ·
@@ -94,6 +296,57 @@ export default function ProposalDiff({ changes }: Props) {
             </div>
           );
         })}
+      </div>
+    </section>
+  );
+}
+
+/** 已处理的「部分接受」提案明细回放视图 */
+export function ProposalResolutionView({ resolution }: { resolution: ProposalResolution }) {
+  return (
+    <section className={styles.container}>
+      <div className={styles.headerBar}>
+        <h4 className={styles.title}>部分接受明细</h4>
+        <span className={styles.selectionSummary}>
+          执行 {resolution.acceptedCount} 项 · 跳过 {resolution.skippedCount} 项
+        </span>
+      </div>
+      <div className={styles.groups}>
+        {resolution.acceptedItems.length > 0 && (
+          <div className={styles.card}>
+            <div className={styles.cardHeader}>
+              <span className={styles.cardLabel}>已接受并执行（{resolution.acceptedCount} 项）</span>
+            </div>
+            <div className={styles.effectList}>
+              {resolution.acceptedItems.map((text, idx) => (
+                <div key={idx} className={styles.effectRow} data-kind="add">
+                  <span className={styles.sigil} data-kind="add" aria-label="已执行">
+                    +
+                  </span>
+                  <span className={styles.effectText}>{text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {resolution.skippedItems.length > 0 && (
+          <div className={styles.card} data-unchecked="">
+            <div className={styles.cardHeader}>
+              <span className={styles.cardLabel}>未接受已跳过（{resolution.skippedCount} 项）</span>
+            </div>
+            <div className={styles.effectList}>
+              {resolution.skippedItems.map((text, idx) => (
+                <div key={idx} className={styles.effectRow} data-kind="remove" data-unchecked="">
+                  <span className={styles.sigil} data-kind="move" aria-label="已跳过">
+                    −
+                  </span>
+                  <span className={styles.effectText}>{text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import styles from "./CollectionPane.module.css";
 import TableView from "./TableView.tsx";
 import KanbanView from "./KanbanView.tsx";
+import CalendarView from "./CalendarView.tsx";
 import ListView from "./ListView.tsx";
 import {
   ConditionBar,
@@ -16,7 +17,7 @@ import {
   type SortRule,
 } from "./FilterPanel.tsx";
 
-export type CollectionView = "table" | "kanban" | "list";
+export type CollectionView = "table" | "kanban" | "calendar" | "list";
 
 /**
  * 当前视图、筛选、排序、条件条开关都按集合记在 localStorage（拍板#5：本轮持久化用本地存储，
@@ -29,7 +30,7 @@ function viewKey(collectionId: string): string {
 function loadView(collectionId: string): CollectionView {
   try {
     const v = localStorage.getItem(viewKey(collectionId));
-    return v === "kanban" || v === "list" ? v : "table";
+    return v === "kanban" || v === "calendar" || v === "list" ? v : "table";
   } catch {
     return "table"; // 隐私模式 / 存储被禁：只是刷新后回到表格
   }
@@ -59,6 +60,7 @@ const isSort = (x: unknown): boolean =>
 const VIEWS: { id: CollectionView; label: string }[] = [
   { id: "table", label: "表格" },
   { id: "kanban", label: "看板" },
+  { id: "calendar", label: "日历" },
   { id: "list", label: "列表" },
 ];
 
@@ -252,9 +254,11 @@ export default function CollectionPane({
         )}
       </div>
       {view === "table" ? (
-        <TableView collectionId={collectionId} token={token} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
+        <TableView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
       ) : view === "kanban" ? (
         <KanbanView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} toolbarSlot={slot} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
+      ) : view === "calendar" ? (
+        <CalendarView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
       ) : (
         <ListView collectionId={collectionId} token={token} onRecordsChanged={onRecordsChanged} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} {...query} />
       )}
@@ -279,6 +283,16 @@ function ViewIcon({ id }: { id: CollectionView }) {
       <svg {...common}>
         <rect x="3" y="3" width="7" height="18" rx="1" />
         <rect x="14" y="3" width="7" height="10" rx="1" />
+      </svg>
+    );
+  }
+  if (id === "calendar") {
+    return (
+      <svg {...common}>
+        <rect x="3" y="4" width="18" height="17" rx="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
       </svg>
     );
   }

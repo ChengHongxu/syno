@@ -12,6 +12,9 @@ export default defineConfig({
     },
   },
   build: {
+    // 编辑器 chunk 天生 > 500 kB（Tiptap + ProseMirror + Yjs），它按需加载、不进首屏。
+    // 真正的门槛是 scripts/check-budget.mjs 的首屏 / 打开文档预算，这里只消掉通用警告
+    chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {
         // 按依赖分组拆包：编辑器栈（Tiptap/ProseMirror/Yjs）只在打开文档时才需要，
@@ -21,8 +24,10 @@ export default defineConfig({
           // 编辑器栈连同它的传递依赖一起归组。少列一个就会形成
           // 「editor -> vendor -> editor」的循环：两边互相静态引用，Rollup
           // 无法保持加载顺序。orderedmap / rope-sequence / w3c-keyname 是
-          // ProseMirror 的依赖，lib0 是 Yjs 的
-          if (/node_modules\/\.pnpm\/(@tiptap|prosemirror-|orderedmap@|rope-sequence@|w3c-keyname@|yjs@|y-protocols@|lib0@|y-prosemirror@|y-indexeddb@|@hocuspocus)/.test(id)) return "editor";
+          // ProseMirror 的依赖，lib0 是 Yjs 的；tippy / popper / floating-ui / linkify /
+          // fast-equals / use-sync-external-store / @lifeomic 只被编辑器弹层、
+          // Tiptap React 绑定和 Hocuspocus 重连用，归进来后首屏不再需要 vendor
+          if (/node_modules\/\.pnpm\/(@tiptap|prosemirror-|orderedmap@|rope-sequence@|w3c-keyname@|yjs@|y-protocols@|lib0@|y-prosemirror@|y-indexeddb@|@hocuspocus|@lifeomic|tippy\.js@|@popperjs|@floating-ui|linkifyjs@|fast-equals@|use-sync-external-store@)/.test(id)) return "editor";
           if (/node_modules\/\.pnpm\/(react@|react-dom@|scheduler@)/.test(id)) return "react";
           if (/node_modules\/\.pnpm\/zod@/.test(id)) return "zod";
           return "vendor";
@@ -38,7 +43,30 @@ export default defineConfig({
         target: "ws://localhost:8787",
         ws: true,
       },
-      "/api": "http://localhost:8787",
+      "/api": {
+        target: "http://localhost:8787",
+        xfwd: true,
+      },
+      "/.well-known": {
+        target: "http://localhost:8787",
+        xfwd: true,
+      },
+      "/oauth": {
+        target: "http://localhost:8787",
+        xfwd: true,
+      },
+      "/mcp": {
+        target: "http://localhost:8787",
+        xfwd: true,
+      },
+      "/s/": {
+        target: "http://localhost:8787",
+        xfwd: true,
+      },
+      "/robots.txt": {
+        target: "http://localhost:8787",
+        xfwd: true,
+      },
       "/health": "http://localhost:8787",
     },
   },

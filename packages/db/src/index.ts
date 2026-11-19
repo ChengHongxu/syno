@@ -55,6 +55,9 @@ export type NodeRow = {
   created_by: string;
   updated_by: string;
   review_state: string;
+  verified_by?: string | null;
+  verified_at?: Date | null;
+  review_due_at?: Date | null;
   deleted_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -79,6 +82,13 @@ export type ChangeRow = {
   created_at: Date;
 };
 
+export type ProposalResolution = {
+  acceptedCount: number;
+  skippedCount: number;
+  acceptedItems: string[];
+  skippedItems: string[];
+};
+
 export type ProposalRow = {
   id: string;
   workspace_id: string;
@@ -87,11 +97,17 @@ export type ProposalRow = {
   title: string;
   rationale: string | null;
   risk_class: number;
+  /** 操作声明的基础风险等级（migration 0012） */
+  base_risk: number;
+  /** 触发抬升或高风险的中文原因列表（migration 0012） */
+  risk_reasons: string[];
   status: "open" | "approved" | "rejected" | "partial" | "applied";
   reviewed_by: string | null;
   reviewed_at: Date | null;
-  /** 驳回理由（migration 0011），与 Agent 写的 rationale 分开存 */
+  /** 驳回理由或部分接受说明（migration 0011），与 Agent 写的 rationale 分开存 */
   reject_reason: string | null;
+  /** 部分接受时的条目执行明细（migration 0013） */
+  resolution: ProposalResolution | null;
   created_at: Date;
 };
 

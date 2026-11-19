@@ -7,6 +7,8 @@ interface Props {
   initialTitle: string;
   token: string;
   onTitleChange?: (title: string) => void;
+  /** 沉浸阅读时只读 */
+  readOnly?: boolean;
 }
 
 /**
@@ -15,7 +17,7 @@ interface Props {
  * - blur 时防抖落库，空标题不写（保留占位符体验）
  * - Enter 聚焦到编辑器正文区域
  */
-export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange }: Props) {
+export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange, readOnly = false }: Props) {
   const [title, setTitle] = useState(initialTitle);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -78,6 +80,7 @@ export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange
         onKeyDown={handleKeyDown}
         onInput={resize}
         placeholder="无标题"
+        readOnly={readOnly}
         rows={1}
         aria-label="文档标题"
         spellCheck={false}

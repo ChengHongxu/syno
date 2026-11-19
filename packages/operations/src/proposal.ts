@@ -12,9 +12,11 @@
 
 import { ulid, AppError } from "@syno/shared";
 import type { PoolClient } from "pg";
-import type { ChangeRow, PrincipalRow, ProposalRow } from "@syno/db";
+import type { ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
 import type { OpContext } from "./types.js";
 import { recordChange } from "./audit.js";
+import { subjectOf } from "./policy.js";
+import { planProposalExecution, type ProposalSelection } from "./proposal-partial.js";
 import { AUTO_EXECUTE_THRESHOLD, loadTrustStats, shouldPromote } from "./trust.js";
 
 /** 批准后若触发信任阶梯升级，返回升级详情 */
@@ -24,6 +26,20 @@ export interface TrustPromotion {
   to: number;
   approvals: number;
   rejections: number;
+}
+
+export interface ApproveProposalOptions {
+  /** 按条目部分接受；省略或覆盖全量时按完整批准处理 */
+  selections?: ProposalSelection[];
+  /** 部分接受时回传给 Agent 的说明（解释为何跳过其余条目） */
+  reason?: string | null;
+}
+
+export interface ApproveProposalResult {
+  status: "approved" | "partial";
+  appliedCount: number;
+  resolution: ProposalResolution | null;
+  promoted: TrustPromotion | null;
 }
 
 export interface ProposalWithChanges {
@@ -42,13 +58,26 @@ export async function createProposal(
   title: string,
   rationale: string | null,
   riskClass: number,
+  baseRisk: number = riskClass,
+  riskReasons: string[] = [],
 ): Promise<string> {
   const proposalId = ulid();
 
   await c.query(
-    `insert into proposals (id, workspace_id, session_id, author_id, title, rationale, risk_class, status)
-     values ($1, $2, $3, $4, $5, $6, $7, 'open')`,
-    [proposalId, ctx.principal.workspace_id, ctx.sessionId, ctx.principal.id, title, rationale, riskClass],
+    `insert into proposals
+       (id, workspace_id, session_id, author_id, title, rationale, risk_class, base_risk, risk_reasons, status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'open')`,
+    [
+      proposalId,
+      ctx.principal.workspace_id,
+      ctx.sessionId,
+      ctx.principal.id,
+      title,
+      rationale,
+      riskClass,
+      baseRisk,
+      JSON.stringify(riskReasons),
+    ],
   );
 
   // 把变更记录的状态改为 pending_approval，并关联到提案（FK）
@@ -77,7 +106,8 @@ export async function approveProposal(
   c: PoolClient,
   ctx: OpContext,
   proposalId: string,
-): Promise<{ appliedCount: number; promoted: TrustPromotion | null }> {
+  options?: ApproveProposalOptions,
+): Promise<ApproveProposalResult> {
   const res = await c.query<ProposalRow>(
     `select * from proposals where id = $1 and workspace_id = $2 for update`,
     [proposalId, ctx.principal.workspace_id],
@@ -114,6 +144,15 @@ export async function approveProposal(
   const author = authorRes.rows[0];
   if (!author) throw new AppError("not_found", "提案作者不存在");
 
+  // 在重放修改数据库之前规划要执行的变更与载荷（并生成部分接受快照）
+  const plan = await planProposalExecution(
+    c,
+    ctx.principal.workspace_id,
+    subjectOf(ctx.principal.id),
+    pendingRes.rows,
+    options?.selections,
+  );
+
   const replayCtx: OpContext = {
     ...ctx,
     principal: author,
@@ -123,14 +162,44 @@ export async function approveProposal(
     audit: { audited: false },
   };
 
-  // 重放每个待审变更（runOp 内部会按作者身份重新做权限判定）
-  for (const change of pendingRes.rows) {
-    await ctx.runOp(change.op, change.payload, replayCtx, c);
+  // 重放每个被选中的变更（runOp 内部会按作者身份重新做权限与风险判定）
+  for (const item of plan.executions) {
+    await ctx.runOp(item.change.op, item.payload, replayCtx, c);
   }
 
-  const appliedCount = pendingRes.rows.length;
+  const appliedCount = plan.executions.length;
+  const finalStatus = plan.isPartial ? "partial" : "approved";
+  const note = options?.reason?.trim() || null;
 
-  // 更新提案状态
+  if (plan.isPartial) {
+    await c.query(
+      `update proposals
+       set status = 'partial', reviewed_by = $1, reviewed_at = now(),
+           reject_reason = $3, resolution = $4::jsonb
+       where id = $2`,
+      [ctx.principal.id, proposalId, note, JSON.stringify(plan.resolution)],
+    );
+
+    await recordChange(c, ctx, {
+      op: "proposal.partial",
+      nodeId: null,
+      riskClass: 2,
+      payload: {
+        proposalId,
+        appliedCount,
+        resolution: plan.resolution,
+        reason: note,
+        authorId: proposal.author_id,
+      },
+      inverse: null,
+      status: "applied",
+    });
+
+    // 部分接受说明仍需人工介入剔除不合适的改动，不计入自动升级的完整批准次数
+    return { status: "partial", appliedCount, resolution: plan.resolution, promoted: null };
+  }
+
+  // 完整批准：更新提案状态为 approved
   await c.query(
     `update proposals
      set status = 'approved', reviewed_by = $1, reviewed_at = now()
@@ -148,7 +217,7 @@ export async function approveProposal(
     status: "applied",
   });
 
-  // 信任阶梯：本次批准已计入统计，满足条件则升级到自动执行阈值
+  // 信任阶梯：本次完整批准已计入统计，满足条件则升级到自动执行阈值
   let promoted: TrustPromotion | null = null;
   if (author.kind === "agent") {
     const stats = await loadTrustStats(c, author.id);
@@ -175,7 +244,7 @@ export async function approveProposal(
     }
   }
 
-  return { appliedCount, promoted };
+  return { status: finalStatus, appliedCount, resolution: null, promoted };
 }
 
 /**

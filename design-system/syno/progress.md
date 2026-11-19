@@ -1629,3 +1629,316 @@ CDP 真触摸实测：375×812 下拖 240px 松手 → 卸载关闭；拖 30px �
 - ✅ 浏览器验收（Playwright，`.tmp/test-m3-describe.mjs`，21/21，截图在 `.tmp/shots/m3-describe/`）：1440×900 与 760×900 窄视口均无横向溢出、无 `nodeId`/JSON 裸露、无控制台报错；逐一核验删除（含子页面 + 反向链接失效告警）、块级补丁（删容器块 + 改文字 + 插入）、移动节点及历史遗留提案。
 - 验收数据保留（全程走 `OperationRegistry`，未读 `AGENT_PAT`）：「笔记」空间下目录「M3 验收 · 变更说明」（`01M7Q300H4C9V2NCEB7H2H5YVG`）及 `@m3-proposal-test` 发起的 3 条待审提案；造数脚本 `.tmp/seed-m3-describe.ts`。
 
+## M3 风险分级引擎（op × 敏感度 × 影响面 × 可逆性，2026-11-18，已验收）
+
+对应 `docs/04-roadmap.md` M3 第一项「风险分级引擎（op × 敏感度 × 影响面 × 可逆性）」与 `docs/02-architecture.md §6.3`。
+
+### 做了什么
+
+- migration 0012：`proposals` 新增 `base_risk` 与 `risk_reasons`（JSON 数组），完整保留操作基础等级与动态抬升依据。
+- `packages/operations/src/risk.ts`：纯判定函数 `computeRisk(signals)` + 事务内信号采集 `assessOpRisk(c, op, input, ctx)`，按 `max(baseRisk, sensitivity, blastRadius, reversibility)` 动态计算：
+  - **资源敏感度**：高引用节点（≥3 篇未删除文档引用）、已验证知识（`review_state = 'verified'`）、集合敏感字段（`FieldSchema.sensitive`，改记录/改字段结构升 L3，新建记录填值升 L2）。
+  - **影响面**：块级单次删除 ≥5 块、改动 ≥8 个已有块或总变更 ≥20 块升一级；`node.move` 连带移动 ≥3 个子页面升一级；`collection.updateSchema` 修改/删除字段升一级（波及 ≥10 条记录升 L3）。
+  - **可逆性**：静态 `reversible = false` 或动态会抹除已有数据（`collection.updateSchema` 删列/改类型清空现有记录单元格、`file.delete` 删除正被页面或记录引用的附件）一律抬升为 L3。
+- `OperationRegistry` + `audit.ts`：所有写操作（`baseRisk >= 1`）统一接入 `withRationale` 与动态风险判定；L1/L2 被抬升后连 L3 免审授信 Agent 也会强制转入提案，批准重放后写入的审计链 `risk_class` 同步记录抬升后的等级。
+- 新增 `node.setReviewState`（`humanOnly: true`、`approver` 权限），防止 Agent 自行取消或伪造「已验证」状态；补齐 `node.updateTitle` / `record.create` / `record.update` / `collection.updateSchema` / `file.delete` 的中文提案标题与逐条变更说明。
+- 前端：收件箱列表显示 `L1→L3` / `L2→L3` 抬升徽章，详情区展示「由 Lx 自动抬升」与中文原因标签；页面顶栏显示「已验证」胶囊并在「更多操作」菜单提供切换；表格列头与「字段设置」弹窗支持「敏感字段」标记与开关。全部复用 `tokens.css` 变量与纯中文文案。
+
+### 验收
+
+- ✅ 单元与集成测试：`@syno/operations` 36/36（含 `risk.test.ts` 9 条纯函数用例）、`@syno/server` 22/22（含 `risk-engine.test.ts` 5 条真实 Postgres 全链路用例 + 哈希审计链校验）、`pnpm typecheck`、`pnpm --filter @syno/web build` 全部通过。
+- ✅ 浏览器验收（Playwright，`.tmp/test-m3-risk.mjs`，27/27，截图在 `.tmp/shots/m3-risk/`）：逐一核验高引用+已验证（`L1→L3`）、敏感字段（`L1→L3`）、大范围删块（`L2→L3`）、删含数据列不可逆（`L1→L3`）四条提案在 1440×900 与 760×900 视口下无横向溢出、无英文字段名/JSON 泄露、无控制台报错；顶栏「标记为已验证 / 取消已验证」与集合「敏感字段」列头徽章及编辑器复选框实测通过。
+- 验收数据保留（全程走 `OperationRegistry`，未读 `AGENT_PAT`）：「笔记」空间下目录「M3 验收 · 风险分级引擎」（`01M7QDRT928E64MXN42J1R0BMM`）、L3 授信 Agent `@m3-risk-agent`（`01M7QDRT887B55BCDKKW1B5HSX`）及 4 条待审抬升提案；造数脚本 `.tmp/seed-m3-risk.ts`。
+
+## M3 提案部分接受与主动多变更提案（2026-11-18，已验收）
+
+对应 `docs/04-roadmap.md` M3「提案流：创建、diff、部分接受、批准、驳回」中的**部分接受**与 `docs/02-architecture.md §6.3` 的 `status = 'partial'` 及主动 `propose_change`（`proposal.create`）。
+
+### 做了什么
+
+- migration 0013：`proposals` 新增 `resolution jsonb`，持久化记录部分接受回执（`acceptedCount`、`skippedCount`、`acceptedItems`、`skippedItems`）。
+- `proposal.create`（MCP 暴露为 `proposal_create`）：支持任意 Agent（含 L3 已授信 Agent）主动把 1～50 条写操作打包成单份多变更提案送审而不直接落库；自动兼容点号操作名与 MCP 下划线名，拒绝只读（`baseRisk < 1`）、`humanOnly` 及嵌套 `proposal.*` / `session.*` 操作，并逐条校验权限与汇总最高动态风险等级及原因。
+- `proposal-partial.ts` + `proposal-describe.ts` + `proposal.ts`：
+  - `describeProposal` 为每条 `ChangeDescription` 输出 `changeId` 及细粒度可勾选子项 `items`（`node.patchBlocks` 逐块补丁、`record.update` 逐字段改值、`collection.updateSchema` 新增/改名/删列）。
+  - `proposal.approve` 新增可选 `selections` 与 `reason`（跳过说明）：支持多变更按卡片勾选，也支持单条操作内部按块/字段裁剪输入载荷（`narrowPatchBlocksPayload`、`narrowRecordUpdatePayload`、`narrowUpdateSchemaFields`）；若实际全选则自动归一为 `approved`，若有跳过则落为 `status = 'partial'`，仅重放已选部分（记在原 Agent 名下并保留块级 Agent 痕迹与会话可撤销性），未选部分回传 `resolution` 与 `rejectReason`，且 `partial` 不虚增自动升级信任计数。
+- 前端（`ProposalDiff.tsx`、`ProposalInbox.tsx` 及对应 `.module.css`）：
+  - 收件箱新增「待处理 / 已处理」筛选标签；已处理列表与详情支持 `部分接受` 胶囊徽章、跳过说明及「部分接受明细」（已接受并执行 vs 未接受已跳过）回放卡片。
+  - 多条目待审提案默认全选（主按钮「批准」），支持「全选 / 全不选」、卡片级半选（`indeterminate`）复选框与逐行勾选；一旦取消任意项，主按钮切换为青绿色「接受所选（X / Y）」并展开可选「部分接受说明」输入框；补齐 `≤640px` 窄屏上下分栏自适应，彻底消除窄屏横向挤压。
+
+### 验收
+
+- ✅ 单元与集成测试：`@syno/operations` 40/40（含 `proposal-partial.test.ts` 载荷裁剪纯函数用例）、`@syno/server` 26/26（含 `proposal-partial.test.ts` 4 条真实 Postgres 全链路用例：`proposal.create` 边界校验、块级部分接受+会话撤销、敏感字段/删列字段级部分接受、多变更混合部分接受+全选归一+哈希审计链校验）、`pnpm typecheck`、`pnpm --filter @syno/web build` 全部通过。
+- ✅ 浏览器验收（Playwright，`.tmp/test-m3-partial.mjs`，25/25，截图在 `.tmp/shots/m3-partial/`）：实测勾选「发布就绪与星海智造台账联动整编（共 3 处变更）」中 3/7 项并填写跳过说明提交部分接受，验证顶部反馈横幅、「已处理」部分接受明细回放、1440×900 与 390×844 窄屏零横向溢出零报错；打开文档与集合实测核验已选块（带 Agent 青绿侧边痕迹）与普通字段已生效，未选删块、压测修改、敏感字段原值 `480000` 及未勾选新建草稿全部原样保留。
+- 验收数据保留（全程走 `OperationRegistry`，未读 `AGENT_PAT`）：「笔记」空间下目录「M3 验收 · 提案部分接受」（`01M7QM7V844SCK9JAACSCKFAGC`）、L3 Agent `@m3-partial-agent`（`01M7QM7V7CNJ5ZZH51R7A1D2YM`）、已部分接受提案（`01M7QM7VBTNQ0ME7G08MK9TCJ7`，可在收件箱「已处理」查看）及保留在「待处理」供人工亲自勾选体验的多变更提案「双周复盘纪要与远航物流台账同步（供体验部分接受）」（`01M7QM7VA9BYVQ1K6V4PWTBQBD`）；造数脚本 `.tmp/seed-m3-partial.ts`。
+
+## M3 收件箱四类（待批提案、提及、过期知识、失败任务，2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M3「收件箱四类：待批提案、提及、过期知识、失败任务」与 `docs/01-product-thesis.md` 主动时效治理及可追溯会话回滚。
+
+### 做了什么
+
+- migration 0014（`packages/db/migrations/0014_inbox_four_categories.sql`）：
+  - 新建 `node_mentions`（块级主体提及索引，唯一键 `(source_node_id, block_id, target_principal_id)`，保留 `read_at`）。
+  - `nodes` 新增 `verified_by`、`verified_at`、`review_due_at`（复盘到期时间）。
+  - `agent_sessions` 状态扩展 `'failed'` 并新增 `error_message`、`failed_op`、`target_node_id`、`acknowledged_at`、`acknowledged_by`。
+- 块级提及抽取与增量同步（`@syno/blocks` `extractPrincipalMentions` + `packages/operations/src/mentions.ts` `syncNodeMentions`）：
+  - 同时识别 `/u/<principalId>` 内部链接与中文/空白旁 `@handle`（排除邮箱），在 `node.create`、`node.setBlocks`、`node.patchBlocks`、`session.undo` 时自动同步，原地改文案保留 `read_at` 不重复打扰，删块自动清理。
+- 过期知识巡检与批量复盘签署（`sweepExpiredNodes` + `inbox.reverifyStale` + `node.setReviewState`）：
+  - `review_due_at <= now()` 的节点在访问列表或收件箱时自动降级为 `stale` 进入收件箱；人类审阅人支持单篇/批量复盘确认（`inbox.reverifyStale`），校验节点级 `approver` 权限，恢复 `verified`、顺延下次复盘限期并写入可逆 `node.setReviewState` 哈希审计。
+- 失败任务上报、一键回滚与确认归档（`session.fail` + `session.undo` + `inbox.ackFailedTask`）：
+  - `session.fail`（暴露为 MCP `session_fail`）供 Agent 上报失败原因、中断操作与目标页面；人类在收件箱对含可逆写入的失败会话可「一键回滚会话变更」（调用 `session.undo` 撤回半截脏数据并自动归档消警），或单条/全部「确认归档」。
+- 权限隔离与契约完整性（`policy.ts` `Target.anyScope` + `ops/inbox.ts`）：
+  - 支持仅持有空间级 `viewer` 授权的外部协作者访问个人收件箱，同时在 SQL 层按节点/工作空间 ACL 严格隔离提及、过期知识与失败任务（含 `markMentionRead` 更新行数零侧信道泄露）；修复 OpenAPI JSON Schema 导出兼容性（`/api/openapi.json` 返回 200）。
+- 前端统一收件箱与配套入口（`ProposalInbox.tsx`、`Shell.tsx`、`AgentPage.tsx`、`AuditPanel.tsx`）：
+  - 侧栏「收件箱」按钮实时显示四类总待办数徽章；抽屉顶部切换「待批提案 / 提及 / 过期知识 / 失败任务」四栏并带各自待办数胶囊、二级筛选与批量操作栏；文档面包屑新增「已过期」徽章与顶栏 `⋯` 菜单「标记为已过期」；Agent 管理详情页「最近会话」支持显示「已失败」及错误原因。
+
+### 验收
+
+- ✅ 单元与集成测试：`@syno/blocks` 17/17、`@syno/operations` 全绿、`@syno/sync` 18/18、`@syno/server` 29/29（含 `inbox-four-categories.test.ts`：提及提取+保密空间 ACL 隔离+编辑保已读+批量已读、复盘到期自动转 `stale`+批量签署顺延、失败任务一键回滚脏块+批量归档+审计链 `change.verify` 校验）、`pnpm typecheck`、`pnpm --filter @syno/web build` 全部通过。
+- ✅ 浏览器验收（Playwright，`.tmp/verify-m3-inbox4.ts`，截图在 `.tmp/shots/inbox4-*.png`）：实测侧栏总计数联动、四类分栏切换、提及标为已读、过期知识勾选批量复盘确认顺延 90 天、失败任务一键回滚半截脏块并自动归档、单条确认归档、从收件箱跳转过期页面显示顶栏「已过期」徽章、Agent 详情页「已失败 / 已撤销」会话状态，1360×860 桌面与 390×844 手机窄屏零横向溢出、零 `console.error` / `pageerror`。
+- 验收数据保留（全程走 `OperationRegistry`，未读 `AGENT_PAT`）：「笔记」空间下目录「M3 验收 · 收件箱四类」（`01M7QW68D5MXNYJ9RX2M40FCP1`）、Agent `@m3-inbox-agent`（`01M7QW68CECY56P9G9AW7ZHAQ9`），收件箱四类分栏均保留可继续交互复核的真实待办与已处理样本；造数脚本 `.tmp/seed-m3-inbox4.ts`。
+
+## M3 授权矩阵 UI 与最小权限收敛（主体 × 资源 × 动作矩阵，继承链可见，2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M3 必选核心项「授权 UI：主体 × 资源 × 动作矩阵，继承链可见」与 `docs/02-architecture.md` Zanzibar 风格关系蕴含格及多级继承链模型。
+
+### 做了什么
+
+- 多级递归继承链与关系蕴含格升级（`packages/operations/src/policy.ts` + `access-matrix.ts`）：
+  - 关系格严谨区分正交职责：`owner(5) ⊃ publisher(4) ⊃ editor(3) ⊃ { commenter(2), approver(2) } ⊃ viewer(1)`，`commenter` 与 `approver` 同层正交互不蕴含。
+  - `node:<id>` 权限解析沿 `workspace:<id> → space:<id> → 全部父目录节点 node:<parentId> → 目标 node:<id>` 递归继承，目录级显式授权自动覆盖子页面并优先生效。
+  - 最小权限收敛（`anyScope: true`）：收回 Agent 默认全工作空间授权后，仅持有单空间或单目录授权的 Agent 仍可调用 `space.list`、`node.list`、`search` 并在结果层严格按节点 ACL 隔离，兄弟目录与保密空间完全不可见。
+- 矩阵与溯源操作契约（`packages/operations/src/ops/grants.ts`）：
+  - 新增 `grant.matrix`：返回按可读范围裁剪的资源层级树（工作空间 / 空间 / 多级目录与页面）、主体列表及每个单元格的直接关系、最终有效关系、来源（`direct / inherited / both / none`）、上级来源与过期时效。
+  - 新增 `grant.explain`：返回自顶向下的完整 `InheritanceStep[]` 继承链（标明每级授权人、过期时间及 `contributesEffective` 当前生效来源）、7 项平台动作能力矩阵（`allow = 直接执行` / `propose = 经提案审批` / `deny = 禁止`，综合有效关系 × Agent 信任等级 × `verified` 已验证抬升 × `humanOnly` 治理硬约束）以及可管理性判定。
+  - 增强 `grant.create`（支持 `replaceExisting` 原子替换与 `expiresInHours` 临时时效）与 `grant.revoke`（支持不传 `relation` 一键清空某主体在该资源上的全部显式授权），硬性拦截自改/自撤权限与向 Agent 授予 `owner / approver`，全程落哈希审计链。
+- 前端权限与授权工作台及三处入口联动（`PermissionsMatrix.tsx`、`PermissionsMatrix.module.css`、`Shell.tsx`、`AgentPage.tsx`）：
+  - 左侧矩阵网格支持主体类型分段筛选（全部 / Agent / 人类成员）、资源搜索、「仅看显式授权路径」开关、目录树折叠、方向键焦点导航，区分实心显式胶囊（含临时时效时钟图标）与虚线继承胶囊。
+  - 右侧溯源与配置栏提供零下拉框角色分段选择、时效预设（永久有效 / 24 小时 / 7 天 / 30 天）、上级覆盖定位跳转、内联二次确认、继承链时间轴（高亮「当前生效来源」）与 7 项动作综合判定说明。
+  - 接入三处打开入口：左侧栏「权限与授权」、文档顶栏 `⋯` 菜单「权限与继承链」（定点聚焦当前文档行）、Agent 管理详情「在权限矩阵中管理」（定点聚焦该 Agent 列，且「授权范围」升级显示资源中文标题）；顺带修复深层祖先面包屑长标题截断。
+
+### 验收
+
+- ✅ 单元与集成测试：`@syno/operations` 44/44（含 `access-matrix.test.ts`）、`@syno/server` 31/31（含 `permissions-matrix.test.ts`：单目录授权递归继承 + 兄弟文档/保密空间隔离 + `commenter/approver` 正交隔离 + 禁自改权限与禁向 Agent 授 `owner/approver` + `change.verify` 哈希链完整）、`pnpm typecheck`、`pnpm --filter @syno/web build` 全部通过。
+- ✅ 浏览器验收（Playwright，`.tmp/verify-m3-acl-matrix.ts`，截图在 `.tmp/shots/acl-matrix-*.png`）：实测三处入口打开定位、五级继承链溯源（「当前生效来源」高亮）与已验证页面 Agent 编辑升为「经提案审批」、当前登录者禁自改保护、人类「审批者」正交能力、交互式授予/回收显式授权（含二次确认与哈希审计提示），1360×860 桌面与 390×844 手机窄屏双分栏切换零横向溢出、零 `console.error` / `pageerror`。
+- 验收数据保留（全程走 `OperationRegistry`，未读 `AGENT_PAT`）：「笔记」空间下四层验收树「M3 验收 · 权限矩阵与继承链」（`01M7RN25Y7S3VNWAM7SHTARAMF`）→「研发规范专项目录」（`01M7RN25YM8RVMBQ7TAYZG183A`，向 `@m3-scoped-agent` 显式授予 7 天编辑权）→「生产发布门禁准则（已验证）」（`01M7RN7VXS18GE1CQS16HDASNY`）及同级「工程周会公开纪要」（`01M7RN7VYNM0TY5HD8QMNHV1B5`，浏览器交互向 `@m3-acl-interactive` 授予 30 天编辑权并保留），外加人类审阅协作者 `@m3-reviewer`（`01M7RN25W0NFJENWMM78QW0W3E`）；造数脚本 `.tmp/seed-m3-acl-matrix.ts`。
+
+## M3 事件订阅（Outbox → Webhook + 过滤 DSL）与 OAuth 2.1 + DCR（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M3 剩余两项：「事件订阅：outbox → webhook + 过滤 DSL」与「OAuth 2.1 + DCR，MCP 远程接入的『安装即授权』」。至此 **M3 治理全部 7 项圆满闭环**。
+
+### 做了什么
+
+- **事务性 Outbox → Webhook + 过滤 DSL**：
+  - 迁移 `0015_webhooks_outbox.sql`（`webhook_subscriptions`、`outbox_events`、`webhook_deliveries`）。
+  - `audit.ts` 在同事务写入 `changes` 时同步落 `outbox_events`；`webhook-filter.ts` 支持 `space / node / type / op / risk / actor / status` 过滤 DSL（含通配符、比较符、`!` 排除）；`webhook-dispatch.ts` 实现 DNS/私网 SSRF 拦截（测试演练可显式启用 `allowLocal`）、`whsec_` HMAC-SHA256 签名、指数退避重试与死信隔离。
+  - 前端 `apps/web/src/webhooks/WebhookPanel.tsx` 挂载于左侧栏「事件订阅」，提供创建订阅、一次性密钥展示、测试 Ping、投递日志与手动立即投递。
+- **OAuth 2.1 + DCR + CIMD（「安装即授权」）与 MCP Resources**：
+  - 迁移 `0016_oauth21_dcr.sql`（`oauth_clients`、`oauth_authorization_codes`、`oauth_tokens`）。
+  - `apps/server/src/oauth.ts` + `auth.ts` + `mcp.ts`：完整支持 RFC 9728 `/.well-known/oauth-protected-resource`、未认证 `/mcp` 返回 `401 WWW-Authenticate`、RFC 8414 `/.well-known/oauth-authorization-server`、RFC 7591 `/oauth/register` 动态客户端注册 + CIMD、强制 PKCE `S256`、RFC 8707 `resource` 受众强绑定、15 分钟短时效 `syno_oat_*` 访问令牌与 `syno_ort_*` 刷新轮换、授权码二次重放自动吊销及中文安装同意页（最小空间授权绑定独立 Agent 主体）。
+  - `mcp.ts` 补齐 `resources/list` 与 `resources/read`（`syno://workspace/{id}/tree`、`syno://node/{id}/md`、`syno://node/{id}/json`、`syno://schema/{collectionId}`）。
+
+### 验收
+
+- ✅ 单元与集成测试：`apps/server/src/webhooks-and-undo.test.ts`（3/3）与 `apps/server/src/oauth-mcp.test.ts`（3/3）全部通过。
+- ✅ 浏览器验收：
+  - `.tmp/verify-m3-webhooks.ts`（截图 `.tmp/shots/webhook-*.png`）：创建订阅、一次性 `whsec_` 密钥、HTTP 200 测试 Ping、真实 `node.create`（`01M7RTR5SY3H10066DSQD6Q2KM`，《M3 验收 · 事件订阅触发测试页》）触发 Outbox 投递，1360×860 桌面与 390×844 手机窄屏零横向溢出。
+  - `.tmp/verify-m3-oauth.ts`（截图 `.tmp/shots/oauth-*.png`）：从 Agent 管理面板「远程 MCP 接入 · 安装即授权」发起 DCR + PKCE S256 演练，中文同意页配置「M3 验收 · Claude 远程助手」（`@m3-oauth-claude`），批准后完成换票与 `/mcp` 实测连通，工作台核查 15 分钟 OAuth 2.1 短时效凭据与空间最小授权，桌面与 390×844 窄屏零横向溢出、零报错。
+
+## M4 集合多记录关联、汇总（Rollup）与记录模板（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M4：「字段：关系、文件、公式最小集、rollup」与「记录内联打开（peek）、记录模板」。
+
+### 做了什么
+
+- **多记录关联（`relation`）与行级 ACL 隔离**：
+  - `packages/operations/src/ops/collections.ts` 支持单条/多条记录 ID 归一化去重，抽取 `enrichRecordsWithDerived` 在 `collection.query`、`record.create`、`record.update` 中统一执行跨集合批量标题解析（`relationTitles`），并强制接入 `nodeViewerAclExistsSql` 保障跨空间行级权限隔离。
+  - 前端新增 `RelationPicker.tsx` / `RelationPicker.module.css`，在表格视图、Side Peek 与记录模板编辑器中提供带实时搜索的多记录选择器与 `↗ 标题` 胶囊展示；列设置支持直接下拉选择工作区目标集合。
+- **汇总字段（`rollup`）与公式联动**：
+  - 支持 `count / sum / avg / min / max / checked / values` 全部 7 类聚合，服务端在 `formula` 之前求值，允许公式直接引用汇总列（如 `prop("hours_sum") * 600`），单元格修改关联后无需刷新立即回传重算值。
+- **记录模板与记录块树正文**：
+  - 新增 `collection.saveTemplate`、`collection.deleteTemplate` 操作（支持 MCP 与 `session.undo` 反向恢复），`record.create` 支持 `templateId` 预设字段与 `bodyMarkdown` 初始化块树，`nodes.ts` 放开 `record` 节点的块树读写；前端新增 `TemplateSplitButton`、`TemplateManagerModal` 及 `RecordPeek` 内置 Markdown 正文编辑区。
+
+### 验收
+
+- ✅ 单元与集成测试：`@syno/operations`（50/50）与 `apps/server/src/m4-relations-templates.test.ts`（2/2，覆盖多记录关联、Rollup+Formula 联动、跨空间保密数据隔离、模板增删回滚与哈希链校验）全通过。
+- ✅ 浏览器验收（`.tmp/verify-m4-relations-templates.ts`，截图 `.tmp/shots/m4-rel-tpl-*.png`）：实测创建含关联预设与 Markdown 正文的「标准史诗规划模板」、一键从模板新建记录并自动展开 Side Peek、追加第 3 条关联任务实时重算汇总与成本、1360×860 桌面与 390×844 手机视口零横向溢出、零 `console.error` / `pageerror`。保留验收目录 `M4 验收 · 关联汇总与记录模板`（`01M7S653BZAQXC38WA6Q4MRSTH`）及子集合 `M4 研发任务池`（`01M7S653CZSVJC10W7K74T0EVY`）、`M4 史诗里程碑`（`01M7S653G70KVDPH4RA12KBKKC`）。
+
+## M4 集合日历视图（CalendarView，2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M4：「视图：看板、日历、列表（表格已在 M1）」。
+
+### 做了什么
+
+- 新增 `apps/web/src/editor/collection/CalendarView.tsx` 与 `CalendarView.module.css`，并在 `CollectionPane.tsx` 挂载第 4 个集合视图标签「日历」（复用外层筛选条、排序条与 `usePeekExclusion` 面板互斥）：
+  - 桌面端周一至周日 7 列月历网格，支持上月 / 下月 / 今天跳转、多日期字段切换（按集合持久化于 `localStorage`）；当集合尚无 `date` 字段时提供「+ 添加日期字段并开启日历」空状态一键初始化。
+  - 支持任意日期格 `+` 一键在该日新建记录并自动呼出 `RecordPeek` 编辑详情；「未排期」折叠抽屉展示未填日期记录，支持直接 HTML5 拖拽到目标日期格完成排期或跨日改期（调用 `record.update`）。
+  - 兼容纯日期 `T00:00:00.000Z` UTC 日期切片，避免跨时区前移一天；`@media (max-width: 720px)` 手机窄屏自动切换为单列日程流（Agenda），隐藏当月外空白格，杜绝 7 列挤压或横向溢出。
+
+### 验收
+
+- ✅ 类型检查与构建：`pnpm typecheck` 与 `pnpm --filter @syno/web build` 全通过。
+- ✅ 浏览器验收（`.tmp/verify-m4-calendar.ts`，截图 `.tmp/shots/m4-calendar-*.png`）：实测无日期字段集合一键补齐日期字段、当月 15 日 `+` 新建「v1.0 候选版冻结」、从未排期抽屉将「全量灰度观察窗口」拖拽排期至 22 日、上下月与今天切换、1360×860 桌面月历与 390×844 手机日程流零横向溢出、零 `console.error` / `pageerror`。保留验收集合 `M4 发布排期日历`（`01M7S6NS3Y5H7Y1YKX3VN4N1VA`）。
+
+## M4 双向链接图谱增强、关系物化（edges）与块级引用（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M4：「`[[双链]]` + 反向链接面板 + 未创建页」与「关系物化（edges）+ 块级引用（`((blockId))`）」。
+
+### 做了什么
+
+- **物化边表（`edges`）与四类图谱关系同步**：
+  - migration 0015 新增 `edges` 物化表及目标节点、目标块、未创建页归一化标题（`lower(trim(dst_uncreated_title))`）索引。
+  - `@syno/blocks` 抽取 `extractBlockEdges`（支持 `/p/<nodeId>` 普通双链、`/p/<nodeId>#<blockId>` 及纯文本 `((ULID))` 块引用、`embedBlock` 同步嵌入块、`/p/_uncreated?title=...` 未创建页），`@syno/operations` 在文档保存、集合关联字段更新、新建/重命名页面时实时维护 `edges`，实现**未创建页创建后自动绑定反向链接**（无需回源重存引用方）。
+  - 新增 `node.edges` 与 `block.search`（均在 SQL 层先行强制 `nodeViewerAclExistsSql` 隔离），升级 `node.backlinks` 返回结构化边类型（`references / block_ref / embeds / uncreated / rel_field`）。
+- **编辑器块级引用、同步嵌入与悬停预览**：
+  - `@syno/editor` 新增 `embedBlock` 节点及无损 Markdown 往返编解码（`![[p:nodeId#blockId]]`）。
+  - 前端新增 `BlockPicker.tsx`（输入 `((` 或斜杠菜单「块引用 / 同步嵌入块」呼出，支持 Tab 切换行内块引用与同步嵌入模式）、`EmbedBlockView.tsx`（跨文档实时嵌入预览与一键定位源块）、`LinkHoverPreview.tsx`（悬停预览页面摘要、目标块正文或待建页说明）。
+  - `PagePicker.tsx` 支持直接新建页面引用与插入虚线「未创建页」待建双链；点击虚线链接原地创建目标文档、改写链接并刷新侧栏；`BacklinksPanel.tsx` 接入 `persistedVersion` 信号实时展示分类关系徽章与未创建页出边；修复 `BubbleToolbar` 在原子节点选区误弹遮挡上方行的问题。
+
+### 验收
+
+- ✅ 单元与集成测试：`apps/server/src/m4-edges-and-blocks.test.ts`（覆盖 `((blockId))`、同步嵌入块、未创建页自动绑定、`rel_field` 集合关联边、跨空间保密数据反链/块检索零泄漏、Markdown 往返及审计链校验）通过。
+- ✅ 浏览器验收（`.tmp/verify-m4-link-graph.ts`，截图 `.tmp/shots/m4-graph-*.png`）：实测 `[[` 插入虚线未创建页、`((` 插入块级引用、`/embed` 插入同步嵌入块、悬停预览卡片、点击虚线链接自动创建并绑定反链、跨文档点击块引用定位及结构化反链徽章展示；1360×860 桌面与 390×844 手机视口零横向溢出、零 `console.error` / `pageerror`。保留验收目录 `M4 验收 · 关系图谱与块级引用`（`01M7S9CE02DFZEHMF3915PA1W7`）及 `M4 核心架构公理`（`01M7S9CE0ZC7CWS21H6FA24Z4A`）、`M4 图谱全景汇编`（`01M7S9CE2060CF4A1DXFTNW8E7`）、`M4 远期知识花园`。
+
+## M4 节点级权限 UI 与块级权限例外表（block_acl，2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M4 最后一项：「节点级权限 UI（块级权限只做「例外表」）」。至此 M4 全部条目收官。
+
+### 做了什么
+
+- **块级权限例外表（migration 0019 `block_acl`）与全链路强制执行**：
+  - `packages/operations/src/block-acl.ts` + `ops/block-acl.ts`：新增 `node.permissions`（单次查询返回本节点直接授权、上级目录/空间/工作空间继承链、可见块清单与块级例外规则）、`blockAcl.upsert`、`blockAcl.remove`（人类所有者专属，写入不可篡改审计链）。
+  - `deny_read`（隐藏块及其后代子树）：在 `node.get`、`block.search`、全文 `search`（含二次可见性校验防布尔侧信道探测）以及 Hocuspocus `/collab` 握手鉴权中全面收口；含隐藏块的文档禁止受限主体调用 `node.setBlocks` 整篇覆盖，防止误抹除隐藏块。
+  - `deny_write`（只读锁定块）：在 `node.patchBlocks` 与 `node.setBlocks` 中拦截针对锁定块及其子块的修改、移动或删除，同时放行同文档其余普通块的协作编辑。
+- **聚焦式节点权限与块例外抽屉（`NodePermissionsModal.tsx`）**：
+  - 顶栏与 `···` 菜单挂载快捷入口，分设「页面与成员权限」（直接增删改节点角色 + 查看继承来源）与「块级权限例外表」（按块预览下拉选择目标块、支持 `全部 Agent (agent:*)` 或指定成员/Agent、点击 `#块尾号` 在正文闪烁定位、一键跳转全局授权矩阵）。
+
+### 验收
+
+- ✅ 集成测试：`apps/server/src/m4-node-block-acl.test.ts`（覆盖节点直接授权、`deny_read` 跨 `node.get` / `block.search` / `search` 脱敏防探测、防整篇覆盖、`deny_write` 锁定拦截与普通块放行、移除恢复及审计链校验）通过。
+- ✅ 浏览器验收（`.tmp/verify-m4-node-block-acl.ts`，截图 `.tmp/shots/m4-bacl-*.png`）：实测顶栏「权限」打开面板、授予 `@pi` 节点编辑权、在块级例外表添加 `agent:*` 禁止读取与 `@pi` 禁止修改规则；1360×860 桌面与 390×844 手机视口零横向溢出、零 `console.error` / `pageerror`。保留验收文档 `M4 验收 · 节点权限与块级例外规范`（`01M7SBVFWPSHWX137BGS74N533`）及例外规则。
+
+## M5-1 公开分享页（SSR / SEO）+ 访客评论 + 空间分享、密码与有效期（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M5 前两项：「公开分享页（只读，SSR，SEO）+ 访客评论」与「空间分享链接、密码、有效期」。
+
+### 做了什么
+
+- **数据库与密码学底座（migration 0020 `share_links` / `share_comments`、`share-crypto.ts`）**：
+  - 支持页面级（可选 `include_children`）与整个空间级公开分享链接；访问密码采用 Argon2id 哈希存储并绑定 `password_version`（改密/清密即刻失效旧解锁 Cookie）；支持 `expires_at` 有效期、`allow_comments` 访客评论开关与 `allow_indexing` SEO 收录开关。
+  - 新增 6 个操作并纳入审计哈希链：`share.list`、`share.create`、`share.update`、`share.revoke`、`share.comments.list`、`share.comment.moderate`（写/治理操作要求 `publisher/owner` 且 `humanOnly: true`）。
+- **SSR 公开阅读与 SEO 引擎（`apps/server/src/share.ts`）**：
+  - `GET /s/:token` 与 `GET /s/:token/n/:nodeId` 服务端直出 HTML，完整渲染 Syno 全部块类型与只读集合数据表，生成目录 TOC、OpenGraph、Twitter Card、`<link rel="canonical">`、JSON-LD `Article`、`/s/:token/sitemap.xml` 与 `/robots.txt`；密码保护链接强制 `noindex, nofollow` 且不泄露正文。
+  - `POST /s/:token/unlock` 校验密码并签发 HttpOnly HMAC-SHA256 解锁 Cookie；`POST /s/:token/comments` 支持原生表单与 JSON 提交（含 IP 频控与蜜罐字段，联系方式 `author_contact` 仅对发布者可见，绝不出现在公开 HTML 中）。
+  - `GET /s/:token/files/:fileId` 仅放行被分享范围内节点实际引用的附件，杜绝工作空间附件枚举越权。
+- **分享管理抽屉 UI（`ShareModal.tsx` + `Shell.tsx`）**：
+  - 顶栏新增「分享」入口，三栏 Tab 分管「当前页面」「整个空间」「访客评论」，支持密码、有效期、评论与 SEO 开关、一键复制/打开、改密/取消密码、撤销链接及评论隐藏/恢复/删除；修复 Vite 代理前缀 `/s/` 避免劫持 `/src/`。
+
+### 验收
+
+- ✅ 集成测试：`apps/server/src/m5-public-share.test.ts`（3/3，覆盖 Agent 越权拒绝、SSR/SEO/Sitemap/robots.txt、附件隔离、访客评论防联系方式泄露与隐藏/恢复治理、空间加密分享解锁 Cookie/改密即时失效/撤销与过期 410 Gone）全通过。
+- ✅ 浏览器验收（`.tmp/verify-m5-public-share.ts`，截图 `.tmp/m5-share-*.png`）：实测发布者在 UI 创建页面公开分享与 7 天加密空间分享；无登录态隐身浏览器验证 SSR SEO 元信息、子页导航、深浅色切换、访客评论提交与私密联系方式不泄露、密码门禁错密拒绝/正密解锁，以及发布者在「访客评论」Tab 查看私密联系方式与治理入口。保留验收文档「M5 公开分享验收手册」及子页「M5 分享子页：部署说明」、两条分享链接与访客评论供用户复核。
+
+## M5-2 全库导出（md + json + 附件 .zip）与 Notion 导出包导入（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M5 第三项：「全库导出（md + json + 附件）+ 导入（Notion 导出 zip）」。
+
+### 做了什么
+
+- **零依赖标准 ZIP 编解码引擎（`apps/server/src/zip.ts`）**：
+  - 基于 Node 内置 `node:zlib`（DEFLATE / STORE）实现完整 ZIP 读写，支持 UTF-8 中文路径标志位（`Bit 11 / 0x0800`）、CRC32 校验、兼容 Notion/macOS 流式 Data Descriptor（从 Central Directory 解析尺寸）、内置 Zip Slip（`../`）路径穿越拦截与 Zip Bomb 条目/体积上限保护。
+- **全库导出与 Notion `.zip` 迁移引擎（`apps/server/src/portability.ts`）**：
+  - `GET /api/export/workspace.zip`（支持 `spaceId` 与 `blockIds=referenced|all|none`）：按当前主体权限与 `block_acl` 块级脱敏规则，打包输出 `manifest.json`（`syno-export/v1`）、`json/{spaces,nodes,edges,files}.json`、层级目录 `markdown/<空间>/.../*.md`（自动将 `/api/files/<id>` 改写为相对 `attachments/` 路径）、集合 `.csv` + `.schema.json` 以及 `attachments/` 原始附件字节。
+  - `POST /api/import/notion`：支持自动展开 Notion 嵌套 `Export-*-Part-*.zip`，剥离 32 位十六进制 ID 后缀，还原多级文件夹/页面树，上传本地图片/附件并改写正文 URL 为 `/api/files/<id>`，解析 RFC-4180 CSV 数据库并自动推断字段类型（`text`/`number`/`select`/`multiSelect`/`date`/`checkbox`/`url`），将行子页 `.md` 自动回填为对应 `record` 节点正文块，剥离重复首行 H1，重建内部文档 `/p/<nodeId>` 双链；全程经由 `OperationRegistry` 落库，保证审计哈希链完整。
+- **数据导出与迁移抽屉 UI（`apps/web/src/portability/PortabilityModal.tsx` + `Shell.tsx`）**：
+  - 顶栏 `···` 菜单新增「导入 Notion」与「全库导出」入口，双 Tab 抽屉复用 `tokens.css` 变量与中文文案，支持拖拽/选择 `.zip`、选择导出范围与块 ID 注释档位，展示导入 6 项统计卡片与警告明细，并自动刷新侧栏打开导入根节点。
+
+### 验收
+
+- ✅ 集成测试：`apps/server/src/m5-portability.test.ts`（2/2，覆盖 ZIP 中文路径往返与 Zip Slip 防护、嵌套 Notion `Part-1.zip` 导入含层级文档/图片附件/CSV 集合与行正文回填/内部双链重写、全库导出包完整性及 `change.verify` 审计链校验）全通过。
+- ✅ 浏览器验收（`.tmp/verify-m5-portability.ts`，截图 `.tmp/m5-portability-notion.png` / `.tmp/m5-portability-export.png`）：实测顶栏菜单进入「导入 Notion」上传嵌套 `.zip`，6 项统计（2 文档 / 1 集合 / 2 记录 / 1 附件 / 1 双链 / 0 跳过）准确展示；切至「全库导出（ZIP）」触发真实浏览器下载（`syno-export-syno-2026-11-19.zip`，含 69 文档、9 集合、26 记录、1 附件、11 条关系边），解包校验 `manifest.json`、`json/*.json`、`markdown/*.md`、集合 `.csv` 与 `attachments/` 均齐全，零 `pageerror`。保留导入目录 `Notion 导入 · m5-notion-sample (2026-11-19)` 供用户复核。
+
+## M5-3 备份/恢复脚本 + 升级迁移向后兼容策略 + 2C4G VPS 单命令升级（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M5 第四项与验收目标：「备份/恢复脚本；升级迁移的向后兼容策略」及「把实例部署到一台 2C4G 的 VPS，一条命令升级」。
+
+### 做了什么
+
+- **向后兼容迁移治理引擎（`packages/db/src/migrate.ts`）**：
+  - 实现 `lintMigrations()` 静态检查器，在迁移执行与升级前强制校验 Expand-and-Contract 只增不破策略：拦截 `DROP TABLE` / `DROP COLUMN` / `ALTER COLUMN TYPE` / `TRUNCATE` / 无默认值的 `ADD COLUMN ... NOT NULL` / `RENAME COLUMN` 等破坏性 DDL（支持 `-- syno:allow-breaking:` 显式豁免）。
+  - 实现 `getMigrationStatus()` 与 `migrate(..., { targetVersion })`，记录迁移 SHA-256 校验和漂移检测、当前/最新/待执行版本，并校验数据库与当前应用版本兼容性。
+- **全量备份、校验、恢复与一键安全升级脚本（`scripts/lib/ops-backup.ts`、`scripts/backup.ts`、`scripts/restore.ts`、`scripts/upgrade.ts`）**：
+  - `pnpm backup [--retain N] [--label xxx]`：自动识别宿主机或 Docker PostgreSQL 容器，使用 `pg_dump -Fc` 导出一致性快照并打包 `files.tar` 与 `manifest.json`（含 SHA-256 校验和、Schema 版本、表行数与审计链头），支持自动滚动保留最近 N 份。
+  - `pnpm restore <archive.tar.gz> [--verify-only | --yes]`：离线校验全部 SHA-256 防篡改；恢复数据库与附件后，自动执行增量向后兼容迁移（支持旧版本备份恢复到新版本应用自动平滑升级）并核对表行数与 SHA-256 审计链。
+  - `pnpm syno:upgrade [--pull] [--docker] [--dry-run]`：单条命令串联「向后兼容静态检查 → 预备份 → 事务迁移 → 类型/构建或 Docker 镜像重建拉起 → `/health` 探针与审计链校验」。
+- **2C4G VPS 生产部署栈与运维文档（`Dockerfile`、`docker-compose.prod.yml`、`docs/05-upgrade-and-backup.md`）**：
+  - 多阶段生产镜像单容器同时托管 API / Yjs 协同 / SSR 公开分享页 / 前端静态资源（`apps/server/src/system-ops.ts` SPA 托管），PostgreSQL 18 + Syno 内存预算控制在 2C4G VPS 安全水位内。
+- **系统运维状态接口与「备份与升级」抽屉 Tab（`apps/server/src/system-ops.ts`、`PortabilityModal.tsx`）**：
+  - `GET /health` 暴露数据库连通性、Schema 版本、待执行迁移数与版本兼容标志；`GET /api/system/status` 与 `POST /api/system/verify-audit`（仅工作空间人类所有者可调，Agent 403）提供在线查看迁移兼容状态、本地最新备份快照、一键校验 SHA-256 审计链及一键复制 5 条运维命令。
+
+### 验收
+
+- ✅ 集成测试：`apps/server/src/m5-backup-upgrade.test.ts`（2/2，覆盖 0001–0020 全量向后兼容静态检查与破坏性 DDL 拦截、模拟 0018 旧版实例快照备份 → 篡改 `.tar.gz` 触发 SHA-256 拒绝 → 恢复到空库自动平滑升级 0019+0020 并校验附件字节/审计链/权限边界）全通过。
+- ✅ 命令行实测：`pnpm backup --label m5-verify --retain 10` 成功生成 244 KB 全量备份包（`.data/backups/syno-backup-2026-11-19T09-19-33-812Z-m5-verify.tar.gz`，含 162 节点与 483 条审计记录）、`pnpm restore ... --verify-only` 校验通过、`pnpm syno:upgrade --dry-run` 预检通过。
+- ✅ 浏览器验收（`.tmp/verify-m5-ops.ts`，截图 `.tmp/m5-ops-status.png`）：实测顶栏 `···` 菜单进入「备份与升级」，正确展示 `0020_public_shares.sql (20/20)`、`✓ 全部符合 Expand-and-Contract`、`PostgreSQL 18.7`、最新备份文件名与一键复制命令，点击「立即校验审计哈希链」准确实时返回校验结果，零 `pageerror`。保留本地备份归档供用户复核。
+
+
+
+
+
+
+
+## M5-4 深色模式、移动端阅读 + 快速捕获（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M5 第五项：「深色模式、移动端阅读 + 快速捕获」。
+
+### 做了什么
+
+- **深色模式收尾**：`tokens.css` 浅色根补 `color-scheme: light`（表单控件、滚动条随主题）；`index.html` 首帧内联脚本同步设置 `<meta name="theme-color">`（浅 `#ffffff` / 深 `#191919`），`lib/theme.ts` 新增 `resolveEffectiveTheme` / `subscribeSystemTheme`，跟随系统时实时同步移动浏览器状态栏色；登录页右上角加主题切换胶囊（之前只能登录后切）。
+- **PWA 清单（`apps/web/public/manifest.webmanifest`）**：`display: standalone`、`viewport-fit=cover` 安全区、`share_target`（系统分享面板 → `capture_title/text/url`）与「快速捕获」桌面快捷方式（`/?capture=1`）。
+- **快速捕获（`apps/web/src/capture/`）**：
+  - `capture-blocks.ts` 纯函数拼块树（不拉编辑器包进首屏）：闪念 → 加粗时间戳段落；待办 → `taskList › taskItem(checked=false)`，每行一条、自动去掉手写 `- [ ]`；摘录 → `blockquote` + 来源链接（只收 http/https，`javascript:` 丢弃）。分享参数解析会把链接从正文里拆出并默认归为摘录。
+  - `QuickCapture.tsx`：宽屏居中浮层、手机底部抽屉（16px 字号防 iOS 缩放、44px 主按钮、安全区）；首次写入 `node.create` 建「收集箱」（`props.captureInbox=true`），之后 `node.patchBlocks` 追加，全部进审计哈希链、可撤销，收集箱被他人打开时经协作推送不冲突。
+  - 入口：侧栏「快速捕获 ⌥N」、全局 ⌥N（按 `e.code` 判定兼容 macOS 死键）、手机右下悬浮按钮（让开同步状态胶囊）、PWA 快捷方式、系统分享面板（读完参数立刻从地址栏抹掉防刷新重复弹）。
+- **沉浸阅读 / 移动端阅读**：顶栏「阅读 / 编辑」切换（偏好存 `localStorage.syno-reading`，手机首次默认阅读态）；`EditorPane` 新增 `readOnly`：`editor.setEditable(false)`、标题只读、收起块把手 / 气泡工具栏 / 空文档引导，外链在新标签打开；显示「约 N 分钟读完 · 字数」，顶栏下 2px 阅读进度条（scaleX 合成层）；画布 ≤600px 时阅读态取消左侧边注、正文 18px / 行高 1.85、标题 30px。
+
+### 验收
+
+- ✅ 单元测试：`apps/web/src/capture/capture-blocks.test.ts`（4/4，块树经 `normalizeTree` + `validateTree` + `treeToDoc` + `treeToMarkdown` 全链路投影）；`pnpm --filter @syno/web test` 27/27，`tsc --noEmit` 与 `vite build` 通过。
+- ✅ 浏览器验收（`.tmp/verify-m5-mobile.ts`）：
+  - 桌面 1440×900：⌥N 唤起 → 闪念 / 待办（⌘↵）/ 摘录各存一条 → 「打开收集箱」核对任务列表、引用块、来源链接；沉浸阅读下 `contenteditable=false`、标题 readonly、出现阅读时长，返回编辑恢复；主题切到深色 `--paper=#191919`、`theme-color=#191919`，刷新首帧仍为深色，还原跟随系统；清单 `share_target` / `shortcuts` 可取。
+  - iPhone 13（系统深色）：首次打开即沉浸阅读、正文 18px、无横向溢出；悬浮按钮 → 底部抽屉贴底，手机端闪念写入；模拟系统分享 `?capture_title=…&capture_text=… https://…` → 自动选中「摘录」并拆出链接、地址栏参数已抹除、保存后收集箱出现该链接。零 `pageerror`。
+  - 截图：`.tmp/m5-4-capture-desktop.png`、`m5-4-reading-desktop.png`、`m5-4-dark-desktop.png`、`m5-4-reading-mobile-dark.png`、`m5-4-capture-mobile-dark.png`、`m5-4-share-target-mobile.png`。
+- 保留验收数据：文档「收集箱」（`01M7SKK9TB4QBDSR1EBS5JC614`）及其中全部捕获条目。
+
+## M5-5 性能：块级懒渲染、预取、首屏预算（2026-11-19，已验收）
+
+对应 `docs/04-roadmap.md` M5 最后一项：「性能：块级懒渲染、预取、首屏预算」。
+
+### 做了什么
+
+- **块级懒渲染（`apps/web/src/editor/EditorPane.module.css`）**：在 `.tiptap > *`（顶层块）上加 `content-visibility: auto` + `contain-intrinsic-size: auto 43px`（首次估值取一行正文高度）。浏览器跳过视口外块的样式计算、布局与绘制，DOM / ProseMirror 状态完整保留，查找（⌘F）、选区、协作增量、块引用定位不受影响；`auto` 关键字让块渲染过一次后记住真实高度，滚动条稳定不跳。用 `@supports` 包裹（Safari 旧版 / Firefox < 125 自动退化），用 `@media print` 还原。已核对所有装饰（列表符号、待办勾、Agent 竖线、闪烁高亮）均在块自身盒子内，绘制隔离不裁切。
+- **首屏预算守卫（`apps/web/scripts/check-budget.mjs`、`apps/web/package.json`）**：`pnpm build` 末尾自动运行，递归遍历入口静态模块图，gzip 计量 JS 和 CSS，检测禁止出现在首屏图里的 chunk（editor-\*、EditorPane-\*、zod-\*、edit-stamp-\*），超预算或检测到违规即以非零退出码中断 CI。预算：首屏 JS 110 KB / CSS 14 KB / 打开文档增量 330 KB，当前实测 89 / 6 / 293 KB。
+- **模块分层拆包（`apps/web/vite.config.ts`、`apps/web/src/`）**：
+  - `@syno/blocks`（依赖 zod）在 `lib/doc-io.ts` 里改为动态 `import()`（`loadBlocks()`），与编辑器模块一起仅在用户触发导入/导出时加载，zod 离开首屏。
+  - `NodeLink.tsx` 里的 10 个纯函数（href 拼解、`scrollToAndFlashBlock`、`pendingBlockFocus` 管理）拆入 `editor/nodelink/node-ref.ts`（无 Tiptap 依赖），`NodePermissionsModal` 等首屏静态引入的组件改为从 `node-ref.ts` 取，`Extension.create()` 的副作用不再被拖进首屏。
+  - tippy / @popperjs / @floating-ui / linkifyjs / fast-equals / use-sync-external-store / @lifeomic 等编辑器弹层依赖归入 `editor` chunk；`tippy.js/dist/tippy.css` 移到 `EditorPane.tsx` 里引入（随编辑器 chunk 按需加载）。
+  - 11 个面板（`QuickCapture`、`SearchPalette`、`CollectionPane`、`AuditPanel`、`ProposalInbox`、`AgentPage`、`PermissionsMatrix`、`NodePermissionsModal`、`ShareModal`、`PortabilityModal`、`WebhookPanel`）全部改为 `lazy()` + `Suspense`，外壳首屏不引任何面板代码。
+  - 字体 CSS 换成 `latin` / `latin-ext` 子集（中文走系统字体，西里尔 / 希腊 / 越南语子集移出首屏 CSS）。
+- **空闲预取（`apps/web/src/layout/Shell.tsx`）**：
+  - 编辑器 chunk 在登录后以 `requestIdleCallback`（降级 setTimeout 1200ms）预取；
+  - 11 个面板 chunk 在登录后按概率顺序逐个空闲预取（省流量模式 `navigator.connection.saveData` 跳过）；
+  - 侧栏行悬停 80ms（或键盘聚焦）发出 `node.get（includeDoc:false）`，结果写进进程内元信息缓存，让点开时标题与面包屑从缓存同步画出。
+
+### 验收
+
+- ✅ 首屏预算：`pnpm build` 通过 `scripts/check-budget.mjs`；首屏 JS 89.4 KB gz / CSS 6.3 KB gz / 打开文档增量 293.1 KB gz；editor-\*、zod-\*、EditorPane-\* 均不在首屏静态图里。
+- ✅ `pnpm typecheck` 通过，`pnpm --filter @syno/web test` 27/27。
+- ✅ 浏览器验收（`.tmp/verify-m5-perf.ts`，跑在生产构建 vite preview :4173 上）：
+  - 登录页冷启动：首屏只下载 index.js (22 KB gz) + react (69 KB gz) + 两个 CSS，无 editor / zod chunk；
+  - 登录后空闲 30s 内 10 个面板 chunk 全部预取完成；
+  - 侧栏行悬停 80ms 后发出 `node.get（includeDoc:false）`；
+  - 800 块长文档打开耗时 194ms，`content-visibility=auto`、`contain-intrinsic-size=auto 43px` 已生效；整篇重排中位数懒渲染 0.6ms 对比全部渲染 2.3ms（节省约 73%）；`window.find` 能找到视口外最后一段；滚到底与中段均渲染正常，滚动条不跳；
+  - 检索面板（⌘K）/ 收件箱 / 集合视图均按需加载后正常打开；零 pageerror。
+  - 截图：`.tmp/m5-perf-1-login.png`、`m5-perf-2-longdoc-bottom.png`、`m5-perf-3-longdoc-mid.png`、`m5-perf-4-search.png`、`m5-perf-5-inbox.png`、`m5-perf-6-collection.png`。
+- 保留验收数据：长文档「M5 性能验收：长文档 800 块」及其 800 条块树内容。

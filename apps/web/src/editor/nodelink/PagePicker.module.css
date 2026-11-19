@@ -14,6 +14,56 @@
   overflow: hidden;
 }
 
+.modeBar {
+  display: flex;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-sunk);
+}
+
+.modeTab {
+  height: 26px;
+  padding: 0 var(--space-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.modeTab:hover {
+  background: var(--hover);
+}
+
+.modeTab[data-active="true"] {
+  background: var(--surface);
+  border-color: var(--hairline);
+  color: var(--agent-ink);
+  font-weight: 600;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+}
+
+.blockTag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  flex-shrink: 0;
+}
+
 .input {
   width: 100%;
   padding: var(--space-md) var(--space-lg);

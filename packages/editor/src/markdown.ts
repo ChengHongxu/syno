@@ -14,7 +14,7 @@
  * 这四类块是后补的，但必须补：镜像正是走 treeToMarkdown 落盘的，
  * 漏一种就等于该类型的文档在 vault 里变成空文件。
  */
-import type { Block, BlockTree, InlineNode, InputBlock } from "@syno/blocks";
+import { nodeRefBlockTarget, type Block, type BlockTree, type InlineNode, type InputBlock } from "@syno/blocks";
 
 /* ============================== 导出 ============================== */
 
@@ -50,14 +50,27 @@ export function treeToMarkdown(tree: BlockTree, options: MarkdownOptions = {}): 
   return out.join("").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
 }
 
-/** 收集文档里所有 `((blockId))` 指向的块 ID */
+/** 收集文档里所有 `((blockId))`、`/p/nodeId#blockId` 及 `embedBlock` 指向的块 ID */
 function referencedBlockIds(tree: BlockTree): Set<string> {
   const ids = new Set<string>();
   const scan = (text: string) => {
     for (const m of text.matchAll(/\(\(([0-9A-HJKMNP-TV-Z]{26})\)\)/g)) ids.add(m[1]!);
   };
   for (const block of Object.values(tree.blocks)) {
-    for (const node of block.content) if (node.text) scan(node.text);
+    if (block.type === "embedBlock") {
+      const bId = typeof block.props["targetBlockId"] === "string" ? block.props["targetBlockId"].trim() : "";
+      if (bId) ids.add(bId);
+      continue;
+    }
+    for (const node of block.content) {
+      if (node.text) scan(node.text);
+      for (const m of node.marks ?? []) {
+        const href = linkHref(m);
+        if (!href) continue;
+        const parsed = nodeRefBlockTarget(href);
+        if (parsed?.blockId) ids.add(parsed.blockId);
+      }
+    }
   }
   return ids;
 }
@@ -149,6 +162,16 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
     }
     case "table": {
       renderTable(tree, block, out);
+      return;
+    }
+    case "embedBlock": {
+      const nId = typeof block.props["targetNodeId"] === "string" ? block.props["targetNodeId"].trim() : "";
+      const bId = typeof block.props["targetBlockId"] === "string" ? block.props["targetBlockId"].trim() : "";
+      if (nId && bId) {
+        out.push(`${pad}![[p:${nId}#${bId}]]\n\n`);
+      } else if (bId) {
+        out.push(`${pad}![[#${bId}]]\n\n`);
+      }
       return;
     }
     default:
@@ -594,6 +617,20 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
+    // 同步块嵌入：![[p:<nodeId>#<blockId>]] 或 ![[#<blockId>]]
+    const embedMatch = /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.exec(line.trim());
+    if (embedMatch) {
+      blocks.push({
+        type: "embedBlock",
+        props: {
+          targetNodeId: embedMatch[1] ?? "",
+          targetBlockId: embedMatch[2]!,
+        },
+      });
+      i++;
+      continue;
+    }
+
     // 表格：首行含未转义的 |，且下一行是分隔行
     const table = parseTable(lines, i, indent);
     if (table) {
@@ -770,6 +807,7 @@ function isBlockStart(line: string): boolean {
     /^>\s?/.test(line) ||
     /^<details(\s[^>]*)?>\s*$/i.test(line) ||
     /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.test(line) ||
+    /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.test(line.trim()) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
     /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
   );

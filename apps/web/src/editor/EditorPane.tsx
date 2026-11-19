@@ -1,11 +1,15 @@
-import { useEffect, useState, useRef } from "react";
-import { useEditor, EditorContent } from "@tiptap/react";
+import { useEffect, useMemo, useState, useRef } from "react";
+// tippy 只给斜杠菜单 / @提及弹层用；放在编辑器里引入，别让它的 CSS 把
+// 整个 vendor chunk 拖进登录页和首屏
+import "tippy.js/dist/tippy.css";
+import { useEditor, EditorContent, ReactNodeViewRenderer } from "@tiptap/react";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import {
   AuthorTrace,
   AuthorTraceKey,
   EditStamp,
+  EmbedBlock,
   inkOwner,
   synoExtensions,
   type AuthorTraceOptions,
@@ -20,8 +24,31 @@ import BlockHandle from "./blocks/BlockHandle.tsx";
 import { AuthorGutter, type GutterAuthor } from "./AuthorGutter.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
 import { BlockSelection } from "./blocks/BlockSelection.ts";
-import { NodeLink, PAGE_PICKER_EVENT, insertNodeLink, nodeRefId, type PagePickerRequest } from "./nodelink/NodeLink.tsx";
+import {
+  BLOCK_PICKER_EVENT,
+  NodeLink,
+  PAGE_PICKER_EVENT,
+  consumePendingBlockFocus,
+  insertBlockRefLink,
+  insertEmbedBlock,
+  insertNodeLink,
+  insertUncreatedNodeLink,
+  nodeRefBlockTarget,
+  nodeRefHref,
+  scrollToAndFlashBlock,
+  setPendingBlockFocus,
+  uncreatedRefTitle,
+  type BlockPickerRequest,
+  type PagePickerRequest,
+} from "./nodelink/NodeLink.tsx";
 import { PagePicker } from "./nodelink/PagePicker.tsx";
+import { BlockPicker } from "./nodelink/BlockPicker.tsx";
+import {
+  EmbedBlockView,
+  invalidateNodePreviewCache,
+  updateEmbedRuntimeContext,
+} from "./nodelink/EmbedBlockView.tsx";
+import { LinkHoverPreview } from "./nodelink/LinkHoverPreview.tsx";
 import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
 import { LinkDialog } from "./LinkDialog.tsx";
@@ -44,8 +71,15 @@ interface Props {
   onTitleChange?: (title: string) => void;
   /** 跳到另一篇文档（反链面板、正文里的页面引用） */
   onOpenNode?: (nodeId: string) => void;
+  /** 新建未创建页后刷新侧栏目录树 */
+  onNodesChanged?: () => void;
   /** 当前文档的在线主体列表变化时回调，用于侧栏的"Agent 在线" */
   onPresenceChange?: (present: PresenceEntry[]) => void;
+  /**
+   * 沉浸阅读：正文与标题只读，收起块把手、气泡工具栏与空文档引导，
+   * 换成更舒展的阅读排版。协作连接照常保持，别人的修改仍实时可见。
+   */
+  readOnly?: boolean;
 }
 
 /** awareness 上对外可见的在线主体条目。 */
@@ -81,7 +115,17 @@ function statusLabel(status: ConnStatus, localReady: boolean, save: SaveState): 
 /**
  * 编辑窗格：标题 + Tiptap + Yjs + Hocuspocus。
  */
-export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, onPresenceChange }: Props) {
+export default function EditorPane({
+  nodeId,
+  token,
+  onTitleChange,
+  onOpenNode,
+  onNodesChanged,
+  onPresenceChange,
+  readOnly = false,
+}: Props) {
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   // 「已保存」只停一会儿就退回「已同步」，否则状态条一直挂着一个常驻的确认，
@@ -110,14 +154,20 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
 
   const onOpenNodeRef = useRef(onOpenNode);
   useEffect(() => { onOpenNodeRef.current = onOpenNode; }, [onOpenNode]);
+  const onNodesChangedRef = useRef(onNodesChanged);
+  useEffect(() => { onNodesChangedRef.current = onNodesChanged; }, [onNodesChanged]);
+  const nodeMetaRef = useRef(nodeMeta);
+  useEffect(() => { nodeMetaRef.current = nodeMeta; }, [nodeMeta]);
   const traceRef = useRef<AuthorTraceOptions>({ selfId: "", agentIds: new Set() });
   const [traceVersion, setTraceVersion] = useState(0);
   // 边注要显示「谁写的」，所以除 id 之外还要名字；先存下来，取不到名字时退回 id 尾号
   const [authors, setAuthors] = useState<ReadonlyMap<string, GutterAuthor>>(new Map());
-  // 页面选择器打开时的替换区间；null 表示关闭
+  // 页面选择器与块选择器打开时的替换区间；null 表示关闭
   const [picker, setPicker] = useState<{ from: number; to: number } | null>(null);
-  // 正文落库版号：反链面板据此刷新，不回读全文
+  const [blockPicker, setBlockPicker] = useState<BlockPickerRequest | null>(null);
+  // 正文变更版号（用于边注对齐）与落库确认版号（用于反向链接/未创建页出边刷新）
   const [docVersion, setDocVersion] = useState(0);
+  const [persistedVersion, setPersistedVersion] = useState(0);
   // 正文是否为空（只有空段落）：空文档时显示引导层
   const [docEmpty, setDocEmpty] = useState(true);
   // 行内链接对话框（BubbleToolbar 里的链接按钮或 ⌘K 有文字选区时打开）
@@ -214,6 +264,9 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
   useEffect(() => {
     if (!localReady) return;
     const wsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/collab`;
+    const mcpAgents = new Map<string, PresenceEntry & { expiresAt: number }>();
+    let emitPresenceFn: (() => void) | null = null;
+
     const provider = new HocuspocusProvider({
       url: wsUrl,
       name: nodeId,
@@ -231,13 +284,39 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
           })
           .catch(() => {});
       },
-      // 服务端投影进库之后回一条 stateless 消息。载荷不是协议的一部分，
-      // 解析失败就当没收到，不能让一条可选回执把连接搞挂
+      // 服务端投影进库或 MCP Agent 读写时回一条 stateless 消息
       onStateless({ payload }: { payload: string }) {
-        let msg: { type?: string };
+        let msg: {
+          type?: string;
+          entry?: {
+            principalId?: string;
+            displayName?: string;
+            activity?: string;
+            expiresAt?: number;
+          };
+        };
         try { msg = JSON.parse(payload); } catch { return; }
+        if (msg.type === "agent-presence" && msg.entry?.principalId && msg.entry.displayName) {
+          mcpAgents.set(msg.entry.principalId, {
+            principalId: msg.entry.principalId,
+            kind: "agent",
+            displayName: msg.entry.displayName,
+            activity: msg.entry.activity === "editing" ? "editing" : "viewing",
+            expiresAt: typeof msg.entry.expiresAt === "number" ? msg.entry.expiresAt : Date.now() + 15_000,
+          });
+          emitPresenceFn?.();
+          return;
+        }
+        if (msg.type === "external-doc-updated") {
+          setTraceVersion((v) => v + 1);
+          setPersistedVersion((v) => v + 1);
+          return;
+        }
         if (msg.type !== "persisted" && msg.type !== "persist-failed") return;
         setSaveState(msg.type === "persisted" ? "saved" : "failed");
+        if (msg.type === "persisted") {
+          setPersistedVersion((v) => v + 1);
+        }
         window.clearTimeout(savedTimer.current);
         // 失败留在状态条上更久：这是需要用户注意的信息
         savedTimer.current = window.setTimeout(
@@ -259,19 +338,19 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
     });
     providerRef.current = provider;
 
-    // 把 awareness 变化翻译成 PresenceEntry[]，回调给外层。外层据此更新侧栏的"Agent 在线"。
+    // 把 awareness + MCP 实时广播合并成 PresenceEntry[]，回调给外层。外层据此更新侧栏的"Agent 在线"。
     const awareness = provider.awareness;
     const emitPresence = () => {
       if (!onPresenceChange || !awareness) return;
       const states = awareness.getStates();
-      const entries: PresenceEntry[] = [];
+      const byId = new Map<string, PresenceEntry>();
       for (const state of states.values()) {
         const principalId = state["principalId"];
         const kind = state["kind"];
         const displayName = state["displayName"];
         const activity = state["activity"];
         if (typeof principalId === "string" && typeof displayName === "string") {
-          entries.push({
+          byId.set(principalId, {
             principalId,
             kind: kind === "agent" || kind === "service" || kind === "human" ? kind : "human",
             displayName,
@@ -279,9 +358,29 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
           });
         }
       }
-      onPresenceChange(entries);
+      const now = Date.now();
+      for (const [id, entry] of mcpAgents.entries()) {
+        if (entry.expiresAt <= now) {
+          mcpAgents.delete(id);
+          continue;
+        }
+        const prev = byId.get(id);
+        if (!prev || entry.activity === "editing") {
+          byId.set(id, {
+            principalId: entry.principalId,
+            kind: "agent",
+            displayName: entry.displayName,
+            activity: entry.activity,
+          });
+        }
+      }
+      onPresenceChange([...byId.values()]);
     };
+    emitPresenceFn = emitPresence;
     if (awareness) awareness.on("change", emitPresence);
+    const sweepTimer = window.setInterval(() => {
+      if (mcpAgents.size > 0) emitPresence();
+    }, 3000);
 
     // 本地事务发生时把 activity 升级为 editing；静置一段时间后回落到 viewing
     let editingTimer: number | null = null;
@@ -296,6 +395,7 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
     ydoc.on("update", markEditing);
 
     return () => {
+      window.clearInterval(sweepTimer);
       if (awareness) awareness.off("change", emitPresence);
       ydoc.off("update", markEditing);
       if (editingTimer !== null) window.clearTimeout(editingTimer);
@@ -310,7 +410,15 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
     // 就抛错并卸载整棵树。改成挂载后再创建，实例从出生起就是活的
     immediatelyRender: false,
     extensions: [
-      ...synoExtensions(),
+      ...synoExtensions().map((ext) =>
+        ext.name === "embedBlock"
+          ? EmbedBlock.extend({
+              addNodeView() {
+                return ReactNodeViewRenderer(EmbedBlockView);
+              },
+            })
+          : ext,
+      ),
       // 行内链接 mark：BubbleToolbar 与 ⌘K 对话框都依赖它。
       // openOnClick=false：编辑态点链接应跳转内部页面引用（见 handleClick），
       // 而不是触发浏览器的默认「打开」行为
@@ -342,14 +450,76 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
     ],
     editorProps: {
       attributes: { class: "tiptap", spellcheck: "false" },
-      handleClick(_view, _pos, event) {
-        // 页面引用在编辑态就该跳走；外部链接仍是普通链接，
-        // 编辑时点开新标签页会打断写作，所以只拦内部链接
+      handleClick(view, _pos, event) {
         const anchor = (event.target as HTMLElement | null)?.closest("a");
-        const id = nodeRefId(anchor?.getAttribute("href"));
-        if (!id) return false;
+        const href = anchor?.getAttribute("href");
+        if (!href) return false;
+
+        // 1. 点击虚线「未创建页面」链接：立即在当前空间创建该文档、把本文中的待建链接原地兑现为真实双链并打开
+        const uncreatedTitle = uncreatedRefTitle(href);
+        if (uncreatedTitle) {
+          event.preventDefault();
+          const curSpace = nodeMetaRef.current?.spaceId;
+          void callOp<{ node: { id: string; title: string } }>(
+            "node.create",
+            {
+              ...(curSpace ? { spaceId: curSpace } : {}),
+              type: "doc",
+              title: uncreatedTitle,
+            },
+            tokenRef.current,
+          )
+            .then((created) => {
+              const linkType = view.state.schema.marks["link"];
+              if (linkType && !view.isDestroyed) {
+                const tr = view.state.tr;
+                let mutated = false;
+                const nextHref = nodeRefHref(created.node.id);
+                view.state.doc.descendants((n, pos) => {
+                  if (!n.isText) return true;
+                  for (const m of n.marks) {
+                    if (m.type === linkType && m.attrs["href"] === href) {
+                      tr.removeMark(pos, pos + n.nodeSize, linkType);
+                      tr.addMark(pos, pos + n.nodeSize, linkType.create({ ...m.attrs, href: nextHref }));
+                      mutated = true;
+                    }
+                  }
+                  return true;
+                });
+                if (mutated) view.dispatch(tr);
+              }
+              onNodesChangedRef.current?.();
+              // 留出 250ms 让协作增量发往服务端后再切换视图
+              window.setTimeout(() => {
+                onOpenNodeRef.current?.(created.node.id);
+              }, 220);
+            })
+            .catch(() => {});
+          return true;
+        }
+
+        // 2. 点击页面引用或块级引用（/p/<nodeId> 或 /p/<nodeId>#<blockId>）
+        const parsed = nodeRefBlockTarget(href);
+        if (!parsed) {
+          // 阅读态下外链直接在新标签打开，不把当前文档顶掉
+          if (readOnlyRef.current && /^https?:\/\//i.test(href)) {
+            event.preventDefault();
+            window.open(href, "_blank", "noopener,noreferrer");
+            return true;
+          }
+          return false;
+        }
         event.preventDefault();
-        onOpenNodeRef.current?.(id);
+        if (parsed.nodeId === nodeIdRef.current) {
+          if (parsed.blockId) {
+            scrollToAndFlashBlock(bodyRef.current, parsed.blockId);
+          }
+          return true;
+        }
+        if (parsed.blockId) {
+          setPendingBlockFocus(parsed.nodeId, parsed.blockId);
+        }
+        onOpenNodeRef.current?.(parsed.nodeId);
         return true;
       },
       handleKeyDown(_view, event) {
@@ -373,13 +543,59 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
     editor.view.dispatch(editor.state.tr.setMeta(AuthorTraceKey, true).setMeta("addToHistory", false));
   }, [editor, traceVersion]);
 
-  // `[[` 或斜杠菜单打开页面选择器
+  // `[[` 或斜杠菜单打开页面选择器；`((` 或斜杠菜单打开块选择器
   useEffect(() => {
     if (!editor) return;
-    const onRequest = (r: PagePickerRequest) => setPicker(r);
-    editor.on(PAGE_PICKER_EVENT, onRequest);
-    return () => { editor.off(PAGE_PICKER_EVENT, onRequest); };
+    const onPage = (r: PagePickerRequest) => {
+      setBlockPicker(null);
+      setPicker(r);
+    };
+    const onBlock = (r: BlockPickerRequest) => {
+      setPicker(null);
+      setBlockPicker(r);
+    };
+    editor.on(PAGE_PICKER_EVENT, onPage);
+    editor.on(BLOCK_PICKER_EVENT, onBlock);
+    return () => {
+      editor.off(PAGE_PICKER_EVENT, onPage);
+      editor.off(BLOCK_PICKER_EVENT, onBlock);
+    };
   }, [editor]);
+
+  // 维护同步嵌入块的运行期上下文（token + 跨文档定位回调 + 版本号）
+  useEffect(() => {
+    updateEmbedRuntimeContext({
+      token,
+      version: docVersion,
+      onJump: (targetNodeId, targetBlockId) => {
+        if (targetNodeId === nodeIdRef.current) {
+          if (targetBlockId) scrollToAndFlashBlock(bodyRef.current, targetBlockId);
+          return;
+        }
+        if (targetBlockId) setPendingBlockFocus(targetNodeId, targetBlockId);
+        onOpenNodeRef.current?.(targetNodeId);
+      },
+    });
+  }, [token, docVersion]);
+
+  useEffect(() => {
+    if (saveState === "saved") invalidateNodePreviewCache(nodeId);
+  }, [saveState, nodeId]);
+
+  // 跨文档点击块引用跳转过来后，等待协作内容挂载出对应 data-block-id 并平滑滚动高亮
+  useEffect(() => {
+    const targetBlock = consumePendingBlockFocus(nodeId);
+    if (!targetBlock) return;
+    if (scrollToAndFlashBlock(bodyRef.current, targetBlock)) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries++;
+      if (scrollToAndFlashBlock(bodyRef.current, targetBlock) || tries >= 20) {
+        window.clearInterval(timer);
+      }
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [nodeId, docVersion]);
 
   // 正文变化后记一个版号，反链面板据此刷新。
   // 编辑期间每次按键都算 update，所以这里只累加，真正的防抖在面板里做。
@@ -396,6 +612,25 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
     setDocEmpty(editor.isEmpty);
     return () => { editor.off("update", sync); };
   }, [editor]);
+
+  // 阅读态 ↔ 编辑态。setEditable 只切 contenteditable，协作绑定不动
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (editor.isEditable === !readOnly) return;
+    editor.setEditable(!readOnly);
+    if (readOnly) (document.activeElement as HTMLElement | null)?.blur?.();
+  }, [editor, readOnly]);
+
+  // 阅读态的字数与预计时长：中文按 400 字/分钟，西文按 220 词/分钟
+  const readingStats = useMemo(() => {
+    if (!readOnly || !editor || editor.isDestroyed) return null;
+    const text = editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", " ");
+    const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
+    const words = (text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ").match(/[A-Za-z0-9][\w'-]*/g) ?? []).length;
+    const minutes = Math.max(1, Math.round(cjk / 400 + words / 220));
+    return { count: cjk + words, minutes };
+    // docVersion 驱动重算：正文每变一次跟着刷新
+  }, [readOnly, editor, docVersion]);
 
   // 本地改动 → 「保存中」。监听 ydoc 而不是 editor：编辑器只反映本文档，
   // 而 origin 能区分「我改的」和「远端合进来的」——远端改动不该反复闪「保存中」。
@@ -415,21 +650,31 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
 
   useEffect(() => () => { window.clearTimeout(savedTimer.current); }, []);
 
-  // 切换文档时清掉选择器
-  useEffect(() => { setPicker(null); }, [nodeId]);
+  // 切换文档时清掉选择器并重置落库版号
+  useEffect(() => {
+    setPicker(null);
+    setBlockPicker(null);
+    setPersistedVersion(0);
+  }, [nodeId]);
 
   useEffect(() => { return () => { ydoc.destroy(); }; }, [ydoc]);
 
   return (
     <>
-      <div className={styles.wrap}>
+      <div className={styles.wrap} data-reading={readOnly ? "true" : undefined}>
         {nodeMeta && (
           <TitleEditor
             nodeId={nodeId}
             initialTitle={nodeMeta.title}
             token={token}
+            readOnly={readOnly}
             onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
           />
+        )}
+        {readingStats && (
+          <p className={styles.readingMeta} data-testid="reading-meta">
+            沉浸阅读 · 约 {readingStats.minutes} 分钟读完 · {readingStats.count.toLocaleString("zh-CN")} 字
+          </p>
         )}
         {loadError && (
           <div className={styles.loadError} role="alert">
@@ -439,13 +684,13 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
         )}
         <div ref={bodyRef} className={styles.body}>
           <EditorContent editor={editor} />
-          {editor && (
+          {editor && !readOnly && (
             <BubbleToolbar editor={editor} onLinkClick={() => setShowLinkDialog(true)} />
           )}
           {showLinkDialog && editor && (
             <LinkDialog editor={editor} onClose={() => setShowLinkDialog(false)} />
           )}
-          {docEmpty && !loadError && editor && (
+          {docEmpty && !loadError && editor && !readOnly && (
             <div className={styles.emptyGuide} aria-hidden>
               <div className={styles.emptyGuideIcon}>
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -455,12 +700,12 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
               <div className={styles.emptyGuideText}>
                 <p className={styles.emptyGuideTitle}>开始写点什么</p>
                 <p className={styles.emptyGuideHint}>
-                  输入 <kbd>/</kbd> 插入块类型，<kbd>[[</kbd> 引用其他页面；<kbd>⌘K</kbd> 检索全文
+                  输入 <kbd>/</kbd> 插入块类型，<kbd>[[</kbd> 引用页面，<kbd>((</kbd> 引用块；<kbd>⌘K</kbd> 检索全文
                 </p>
               </div>
             </div>
           )}
-          <BlockHandle editor={editor} containerRef={bodyRef} />
+          {!readOnly && <BlockHandle editor={editor} containerRef={bodyRef} />}
           <AuthorGutter
             editor={editor}
             containerRef={bodyRef}
@@ -468,10 +713,11 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
             selfId={traceRef.current.selfId}
             authors={authors}
           />
+          <LinkHoverPreview containerRef={bodyRef} token={token} />
           <BacklinksPanel
             nodeId={nodeId}
             token={token}
-            version={docVersion}
+            version={persistedVersion}
             onOpenNode={(id) => onOpenNodeRef.current?.(id)}
           />
         </div>
@@ -480,11 +726,54 @@ export default function EditorPane({ nodeId, token, onTitleChange, onOpenNode, o
             token={token}
             spaceId={nodeMeta?.spaceId ?? null}
             range={picker}
+            onCreatedNode={() => onNodesChangedRef.current?.()}
             onPick={(node) => {
-              insertNodeLink(editor, picker, node);
+              const targetRange = picker;
               setPicker(null);
+              insertNodeLink(editor, targetRange, node);
+              window.requestAnimationFrame(() => {
+                if (!editor.isDestroyed) editor.commands.focus();
+              });
             }}
-            onClose={() => setPicker(null)}
+            onPickUncreated={(title) => {
+              const targetRange = picker;
+              setPicker(null);
+              insertUncreatedNodeLink(editor, targetRange, title);
+              window.requestAnimationFrame(() => {
+                if (!editor.isDestroyed) editor.commands.focus();
+              });
+            }}
+            onClose={() => {
+              setPicker(null);
+              window.requestAnimationFrame(() => {
+                if (!editor.isDestroyed) editor.commands.focus();
+              });
+            }}
+          />
+        )}
+        {blockPicker && editor && (
+          <BlockPicker
+            token={token}
+            spaceId={nodeMeta?.spaceId ?? null}
+            defaultMode={blockPicker.mode}
+            onPick={(hit, mode) => {
+              const targetRange = blockPicker;
+              setBlockPicker(null);
+              if (mode === "embed") {
+                insertEmbedBlock(editor, targetRange, { nodeId: hit.nodeId, blockId: hit.blockId });
+              } else {
+                insertBlockRefLink(editor, targetRange, hit);
+              }
+              window.requestAnimationFrame(() => {
+                if (!editor.isDestroyed) editor.commands.focus();
+              });
+            }}
+            onClose={() => {
+              setBlockPicker(null);
+              window.requestAnimationFrame(() => {
+                if (!editor.isDestroyed) editor.commands.focus();
+              });
+            }}
           />
         )}
       </div>

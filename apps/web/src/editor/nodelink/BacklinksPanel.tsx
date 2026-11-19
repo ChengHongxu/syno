@@ -1,21 +1,44 @@
 /**
- * 反向链接面板：谁引用了当前文档。
- *
- * 数据来自 node.backlinks（索引由 node.setBlocks 维护），这里不扫正文。
- * 刷新时机：`version` 变化后防抖 1.5s —— 用户在别处编辑时正文会不断落库，
- * 每次都打一次接口没有意义，而引用关系的变化本来就不需要秒级可见。
+ * 反向链接与结构化关系面板：谁引用、块级引用、同步嵌入或通过集合字段关联了当前文档，
+ * 同时展示当前文档中待兑现的「未创建页」目标。
  */
 import { useEffect, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
+import { setPendingBlockFocus } from "./node-ref.ts";
 import styles from "./BacklinksPanel.module.css";
 
 interface Backlink {
   sourceNodeId: string;
   title: string;
   blockId: string;
+  kind?: "references" | "block_ref" | "embeds" | "uncreated" | "rel_field";
+  targetBlockId?: string | null;
+  fieldName?: string | null;
+  sourceType?: string;
+  sourceParentId?: string | null;
   snippet: string;
   spaceId: string;
   updatedAt: string;
+}
+
+interface OutgoingUncreated {
+  title: string;
+  snippet: string;
+}
+
+function kindLabel(link: Backlink): string {
+  switch (link.kind) {
+    case "block_ref":
+      return link.targetBlockId ? `块引用 #${link.targetBlockId.slice(-6)}` : "块引用";
+    case "embeds":
+      return "同步嵌入";
+    case "rel_field":
+      return link.fieldName ? `集合关联 · ${link.fieldName}` : "集合关联";
+    case "uncreated":
+      return "待建已绑定";
+    default:
+      return "页面双链";
+  }
 }
 
 export function BacklinksPanel({
@@ -26,11 +49,11 @@ export function BacklinksPanel({
 }: {
   nodeId: string;
   token: string;
-  /** 正文落库版号；变化后重新拉取 */
   version: number;
   onOpenNode: (nodeId: string) => void;
 }) {
   const [links, setLinks] = useState<Backlink[]>([]);
+  const [uncreatedOut, setUncreatedOut] = useState<OutgoingUncreated[]>([]);
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
@@ -39,10 +62,25 @@ export function BacklinksPanel({
     const mine = ++seq.current;
     setState("loading");
     const t = setTimeout(() => {
-      callOp<{ backlinks: Backlink[] }>("node.backlinks", { nodeId, limit: 30 }, token)
-        .then((data) => {
+      Promise.all([
+        callOp<{ backlinks: Backlink[] }>("node.backlinks", { nodeId, limit: 30 }, token),
+        callOp<{
+          edges: Array<{
+            direction: "incoming" | "outgoing";
+            kind: string;
+            counterpartNodeId: string | null;
+            counterpartTitle: string;
+            snippet: string;
+          }>;
+        }>("node.edges", { nodeId, limit: 50 }, token).catch(() => ({ edges: [] })),
+      ])
+        .then(([backData, edgeData]) => {
           if (mine !== seq.current) return;
-          setLinks(data.backlinks);
+          setLinks(backData.backlinks);
+          const pending = edgeData.edges
+            .filter((e) => e.direction === "outgoing" && e.kind === "uncreated" && !e.counterpartNodeId)
+            .map((e) => ({ title: e.counterpartTitle, snippet: e.snippet }));
+          setUncreatedOut(pending);
           setState("idle");
           setError(null);
         })
@@ -51,30 +89,64 @@ export function BacklinksPanel({
           setState("error");
           setError(e instanceof Error ? e.message : "读取反向链接失败");
         });
-    }, version === 0 ? 0 : 1500);
+    }, version === 0 ? 0 : 120);
     return () => clearTimeout(t);
   }, [nodeId, token, version]);
 
-  // 一篇没有任何人引用的文档，面板不占版面
-  if (state !== "error" && links.length === 0) return null;
+  if (state !== "error" && links.length === 0 && uncreatedOut.length === 0) return null;
 
   return (
     <section className={styles.panel} aria-label="反向链接">
-      <h2 className={styles.heading}>
-        反向链接
-        <span className={styles.count}>{links.length}</span>
-      </h2>
-      {state === "error" && <p className={styles.empty}>{error}</p>}
-      <ul className={styles.list}>
-        {links.map((l) => (
-          <li key={`${l.sourceNodeId}:${l.blockId}`}>
-            <button type="button" className={styles.item} onClick={() => onOpenNode(l.sourceNodeId)}>
-              <span className={styles.title}>{l.title || "未命名页面"}</span>
-              {l.snippet && <span className={styles.snippet}>{l.snippet}</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
+      {links.length > 0 && (
+        <>
+          <h2 className={styles.heading}>
+            反向链接与关联关系
+            <span className={styles.count}>{links.length}</span>
+          </h2>
+          {state === "error" && <p className={styles.empty}>{error}</p>}
+          <ul className={styles.list}>
+            {links.map((l, idx) => (
+              <li key={`${l.sourceNodeId}:${l.blockId}:${l.kind ?? "ref"}:${idx}`}>
+                <button
+                  type="button"
+                  className={styles.item}
+                  onClick={() => {
+                    if (l.blockId && l.sourceType !== "record") {
+                      setPendingBlockFocus(l.sourceNodeId, l.blockId);
+                    }
+                    onOpenNode(l.sourceNodeId);
+                  }}
+                >
+                  <span className={styles.topRow}>
+                    <span className={styles.title}>{l.title || "未命名页面"}</span>
+                    <span className={styles.kindBadge} data-kind={l.kind ?? "references"}>
+                      {kindLabel(l)}
+                    </span>
+                  </span>
+                  {l.snippet && <span className={styles.snippet}>{l.snippet}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {uncreatedOut.length > 0 && (
+        <div className={styles.subSection}>
+          <h3 className={styles.subHeading}>
+            本文提及的未创建页面
+            <span className={styles.count}>{uncreatedOut.length}</span>
+          </h3>
+          <ul className={styles.list}>
+            {uncreatedOut.map((u, i) => (
+              <li key={`uncreated-${u.title}-${i}`} className={styles.uncreatedRow}>
+                <span className={styles.uncreatedTitle}>◌ {u.title}</span>
+                <span className={styles.uncreatedHint}>点击正文虚线链接即可创建</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }

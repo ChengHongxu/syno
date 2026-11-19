@@ -1,0 +1,250 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { callOp } from "../lib/api.ts";
+import { BoltIcon, XIcon } from "../components/icons.tsx";
+import {
+  buildCaptureBlocks,
+  captureIsEmpty,
+  CAPTURE_INBOX_PROP,
+  CAPTURE_INBOX_TITLE,
+  CAPTURE_KIND_LABEL,
+  type CaptureDraft,
+  type CaptureKind,
+} from "./capture-blocks.ts";
+import styles from "./QuickCapture.module.css";
+
+interface InboxCandidate {
+  id: string;
+  title: string;
+  type?: string;
+  props?: Record<string, unknown>;
+}
+
+interface Props {
+  token: string;
+  spaceId: string | null;
+  /** 侧栏已载入的节点；用来找已有的收集箱，省一次往返 */
+  nodes: InboxCandidate[];
+  initial?: Partial<CaptureDraft>;
+  onClose: () => void;
+  /** 收集箱新建或追加成功后：刷新侧栏 */
+  onSaved: (inboxId: string, created: boolean) => void;
+  onOpenInbox: (inboxId: string) => void;
+}
+
+const KINDS: CaptureKind[] = ["note", "todo", "quote"];
+
+const PLACEHOLDER: Record<CaptureKind, string> = {
+  note: "记下此刻的想法…",
+  todo: "每行一件事，例如：\n回复设计评审意见\n周五前提交周报",
+  quote: "粘贴想留下的原文…",
+};
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * 快速捕获：任何页面一键记下闪念 / 待办 / 摘录，统一落进「收集箱」文档。
+ *
+ * 写入走 node.create / node.patchBlocks，和其他编辑一样进审计哈希链、
+ * 可撤销；收集箱正被别人打开时，服务端会把追加推进协作文档，不会冲掉对方的编辑。
+ */
+export default function QuickCapture({ token, spaceId, nodes, initial, onClose, onSaved, onOpenInbox }: Props) {
+  const [kind, setKind] = useState<CaptureKind>(initial?.kind ?? "note");
+  const [text, setText] = useState(initial?.text ?? "");
+  const [sourceUrl, setSourceUrl] = useState(initial?.sourceUrl ?? "");
+  const [sourceTitle, setSourceTitle] = useState(initial?.sourceTitle ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ inboxId: string; count: number } | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    textRef.current?.focus();
+  }, [kind, saved]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const draft: CaptureDraft = { kind, text, sourceUrl, sourceTitle };
+  const empty = captureIsEmpty(draft);
+
+  async function findInbox(): Promise<string | null> {
+    const local = nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
+    if (local) return local.id;
+    // 侧栏可能还没载完（或收集箱刚被别处建出来），向服务端再确认一遍
+    if (!spaceId) return null;
+    let after: { sortKey: string; id: string } | undefined;
+    for (let i = 0; i < 20; i++) {
+      const page = await callOp<{
+        nodes: InboxCandidate[];
+        nextCursor: { sortKey: string; id: string } | null;
+      }>("node.list", { spaceId, limit: 200, after }, token);
+      const hit = page.nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
+      if (hit) return hit.id;
+      if (!page.nextCursor) break;
+      after = page.nextCursor;
+    }
+    return null;
+  }
+
+  async function submit(e?: FormEvent) {
+    e?.preventDefault();
+    if (empty || saving) return;
+    if (!spaceId) {
+      setError("工作空间还没加载好，请稍后再试。");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const blocks = buildCaptureBlocks(draft);
+      const inboxId = await findInbox();
+      let targetId: string;
+      let created = false;
+      if (inboxId) {
+        await callOp(
+          "node.patchBlocks",
+          {
+            nodeId: inboxId,
+            patches: blocks.map((block) => ({ op: "insert", block })),
+            rationale: `快速捕获：${CAPTURE_KIND_LABEL[kind]}`,
+          },
+          token,
+        );
+        targetId = inboxId;
+      } else {
+        const res = await callOp<{ node: { id: string } }>(
+          "node.create",
+          {
+            spaceId,
+            type: "doc",
+            title: CAPTURE_INBOX_TITLE,
+            props: { [CAPTURE_INBOX_PROP]: true },
+            blocks,
+          },
+          token,
+        );
+        targetId = res.node.id;
+        created = true;
+      }
+      onSaved(targetId, created);
+      setSaved((prev) => ({ inboxId: targetId, count: (prev?.count ?? 0) + 1 }));
+      setText("");
+      setSourceUrl("");
+      setSourceTitle("");
+    } catch (err) {
+      setError(`没有存进收集箱：${errText(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <div className={styles.backdrop} onClick={onClose} aria-hidden />
+      <div className={styles.sheet} role="dialog" aria-modal="true" aria-labelledby="quick-capture-title">
+        <div className={styles.grab} aria-hidden />
+        <header className={styles.header}>
+          <span className={styles.badge} aria-hidden>
+            <BoltIcon />
+          </span>
+          <div className={styles.titleGroup}>
+            <h2 id="quick-capture-title" className={styles.title}>快速捕获</h2>
+            <p className={styles.subtitle}>先记下来，稍后到「{CAPTURE_INBOX_TITLE}」里整理</p>
+          </div>
+          <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="关闭快速捕获">
+            <XIcon size={20} />
+          </button>
+        </header>
+
+        <form className={styles.body} onSubmit={submit}>
+          <div className={styles.kinds} role="radiogroup" aria-label="捕获类型">
+            {KINDS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={kind === k}
+                data-active={kind === k}
+                className={styles.kind}
+                onClick={() => setKind(k)}
+              >
+                {CAPTURE_KIND_LABEL[k]}
+              </button>
+            ))}
+          </div>
+
+          <textarea
+            ref={textRef}
+            className={styles.textarea}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+            placeholder={PLACEHOLDER[kind]}
+            rows={kind === "todo" ? 5 : 4}
+            aria-label={`${CAPTURE_KIND_LABEL[kind]}内容`}
+          />
+
+          {kind !== "todo" && (
+            <div className={styles.sourceRow}>
+              <input
+                className={styles.input}
+                type="url"
+                inputMode="url"
+                value={sourceUrl}
+                onChange={(e) => setSourceUrl(e.target.value)}
+                placeholder="来源链接（可选）"
+                aria-label="来源链接"
+              />
+              <input
+                className={styles.input}
+                value={sourceTitle}
+                onChange={(e) => setSourceTitle(e.target.value)}
+                placeholder="来源标题（可选）"
+                aria-label="来源标题"
+              />
+            </div>
+          )}
+
+          {error && <div className={styles.error} role="alert">{error}</div>}
+          {saved && !error && (
+            <div className={styles.success} role="status">
+              <span>已存入收集箱{saved.count > 1 ? `（本次共 ${saved.count} 条）` : ""}</span>
+              <button
+                type="button"
+                className={styles.linkBtn}
+                onClick={() => onOpenInbox(saved.inboxId)}
+              >
+                打开收集箱
+              </button>
+            </div>
+          )}
+
+          <footer className={styles.footer}>
+            <span className={styles.hint}>
+              <kbd>⌘</kbd>
+              <kbd>↵</kbd> 保存 · <kbd>Esc</kbd> 关闭
+            </span>
+            <button type="submit" className={styles.primaryBtn} disabled={empty || saving}>
+              {saving ? "保存中…" : "存入收集箱"}
+            </button>
+          </footer>
+        </form>
+      </div>
+    </>
+  );
+}

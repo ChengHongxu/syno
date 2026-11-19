@@ -1,0 +1,27 @@
+{
+  "name": "同知 Syno — 人机协作知识平台",
+  "short_name": "同知",
+  "description": "面向人机深度协作的知识工作台，支持离线阅读、暗色模式与移动端快速捕获。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "lang": "zh-CN",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "capture_title",
+      "text": "capture_text",
+      "url": "capture_url"
+    }
+  },
+  "shortcuts": [
+    {
+      "name": "快速捕获",
+      "short_name": "捕获",
+      "description": "立即记录一条闪念、待办或摘录到收集箱",
+      "url": "/?capture=1"
+    }
+  ]
+}

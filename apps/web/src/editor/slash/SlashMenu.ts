@@ -3,7 +3,7 @@ import Suggestion, { type SuggestionProps, type SuggestionKeyDownProps } from "@
 import { ReactRenderer } from "@tiptap/react";
 import tippy, { type Instance as TippyInstance } from "tippy.js";
 import SlashMenuList from "./SlashMenuList.tsx";
-import { requestPagePicker } from "../nodelink/NodeLink.tsx";
+import { requestBlockPicker, requestPagePicker } from "../nodelink/NodeLink.tsx";
 import type { SlashIconName } from "../../components/icons.tsx";
 
 /** 菜单分组。顺序即渲染顺序，过滤后空组不显示 */
@@ -172,6 +172,28 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       // 斜杠串先删掉，插入点落在原位置；选择器随后打开
       editor.chain().focus().deleteRange(range).run();
       requestPagePicker(editor, { from: range.from, to: range.from });
+    },
+  },
+  {
+    title: "块引用",
+    group: "数据库",
+    description: "引用任意文档的具体块 (( ))",
+    keywords: ["blockref", "block", "((", "块引用", "引用块"],
+    icon: "blockRef",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).run();
+      requestBlockPicker(editor, { from: range.from, to: range.from }, "ref");
+    },
+  },
+  {
+    title: "同步嵌入块",
+    group: "数据库",
+    description: "跨文档实时嵌入一个块的内容",
+    keywords: ["embed", "transclude", "transclusion", "嵌入", "同步块"],
+    icon: "embedBlock",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).run();
+      requestBlockPicker(editor, { from: range.from, to: range.from }, "embed");
     },
   },
   {

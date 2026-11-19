@@ -1,9 +1,9 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import Shell from "./layout/Shell.tsx";
 import LoginPage from "./pages/LoginPage.tsx";
-import { resetPrincipalCache } from "./lib/api.ts";
+import { authHeaders, resetPrincipalCache } from "./lib/api.ts";
 
-/** 极简的运行时会话状态。M1 只区分「有没有 token」。 */
+/** 运行时会话状态：支持 Bearer 访问令牌或 HttpOnly Cookie（token = "cookie"）。 */
 export interface Session {
   token: string;
 }
@@ -15,7 +15,37 @@ const ComponentShowcase = lazy(() =>
 
 export default function App() {
   // URL 带 ?showcase 参数时显示组件展示页
-  const showComponentShowcase = window.location.search.includes('showcase');
+  const showComponentShowcase = window.location.search.includes("showcase");
+
+  const [session, setSession] = useState<Session | null>(() => {
+    const t = sessionStorage.getItem("syno_token");
+    return t ? { token: t } : null;
+  });
+  const [checkingCookie, setCheckingCookie] = useState(() => !sessionStorage.getItem("syno_token"));
+
+  useEffect(() => {
+    if (session) {
+      setCheckingCookie(false);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/auth/status", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { session?: { id: string } | null } | null) => {
+        if (cancelled) return;
+        if (data?.session?.id) {
+          sessionStorage.setItem("syno_token", "cookie");
+          setSession({ token: "cookie" });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCheckingCookie(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
 
   if (showComponentShowcase) {
     return (
@@ -25,12 +55,8 @@ export default function App() {
     );
   }
 
-  const [session, setSession] = useState<Session | null>(() => {
-    const t = sessionStorage.getItem("syno_token");
-    return t ? { token: t } : null;
-  });
-
   if (!session) {
+    if (checkingCookie) return null;
     return (
       <LoginPage
         onLogin={(token) => {
@@ -45,8 +71,13 @@ export default function App() {
     <Shell
       token={session.token}
       onLogout={() => {
+        const cur = session.token;
+        void fetch("/api/auth/logout", {
+          method: "POST",
+          credentials: "include",
+          headers: authHeaders(cur),
+        }).catch(() => {});
         sessionStorage.removeItem("syno_token");
-        // 不清掉主体缓存，下一个账号可能拿到上一个账号的本地镜像键
         resetPrincipalCache();
         setSession(null);
       }}

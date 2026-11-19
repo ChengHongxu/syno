@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
+import { exportMarkdown, saveNodeMarkdown } from "../../lib/doc-io.ts";
 import { FileCell } from "./FileCell.tsx";
+import { RelationPicker, normalizeRelationArray } from "./RelationPicker.tsx";
 import styles from "./RecordPeek.module.css";
 import { ExternalLinkIcon } from "../../components/icons.tsx";
 import { DateValue, OptionValue, TypeIcon, formatDate, tagColor } from "./PropertyCells.tsx";
 
-export type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "file";
+export type RollupFn = "count" | "sum" | "avg" | "min" | "max" | "values" | "checked";
+export type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "rollup" | "file";
 
 export interface Field {
   id: string;
@@ -14,7 +17,11 @@ export interface Field {
   options?: string[];
   formula?: string;
   relationTarget?: string;
+  rollupRelation?: string;
+  rollupTargetField?: string;
+  rollupFn?: RollupFn;
   hidden?: boolean;
+  sensitive?: boolean;
 }
 
 export interface RecordRow {
@@ -27,12 +34,33 @@ export interface RecordRow {
   updatedAt: string;
 }
 
-/** 卡片上的字段摘要：单选/多选渲染成标签，日期渲染成文字 */
-export function CardBadge({ field, value }: { field: Field; value: unknown }) {
+/** 卡片上的字段摘要：单选/多选渲染成标签，日期渲染成文字，关联渲染标题 */
+export function CardBadge({
+  field,
+  value,
+  relationTitles,
+}: {
+  field: Field;
+  value: unknown;
+  relationTitles?: Record<string, string>;
+}) {
   if (value === undefined || value === null || value === "") return null;
   if (field.type === "date") {
     const text = formatDate(value);
     return text ? <span className={styles.cardDate}>{text}</span> : null;
+  }
+  if (field.type === "relation") {
+    const ids = normalizeRelationArray(value);
+    if (ids.length === 0) return null;
+    return (
+      <>
+        {ids.map((id) => (
+          <span key={id} className={styles.tag} data-tone="gray">
+            ↗ {relationTitles?.[id] ?? id.slice(-8)}
+          </span>
+        ))}
+      </>
+    );
   }
   const items = Array.isArray(value) ? value.map(String) : [String(value)];
   if (items.length === 0) return null;
@@ -63,6 +91,8 @@ export function toneOf(field: Field, option: string): string {
 export function RecordPeek({
   record,
   fields,
+  relationTitles,
+  onRelationTitles,
   token,
   onSaved,
   onError,
@@ -72,6 +102,8 @@ export function RecordPeek({
 }: {
   record: RecordRow | null;
   fields: Field[];
+  relationTitles?: Record<string, string>;
+  onRelationTitles?: (extra: Record<string, string>) => void;
   token: string;
   onSaved: (r: RecordRow) => void;
   onError: (msg: string | null) => void;
@@ -118,11 +150,14 @@ export function RecordPeek({
   async function save(fieldId: string, value: unknown): Promise<boolean> {
     if (!record) return false;
     try {
-      const data = await callOp<{ record: RecordRow }>(
+      const data = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
         "record.update",
         { recordId: record.id, values: { [fieldId]: value } },
         token,
       );
+      if (data.relationTitles && Object.keys(data.relationTitles).length > 0) {
+        onRelationTitles?.(data.relationTitles);
+      }
       onSaved(data.record);
       onError(null);
       return true;
@@ -182,7 +217,7 @@ export function RecordPeek({
       </div>
       <div className={styles.peekScroll}>
         <PeekTitle
-          key={record.id}
+          key={`title-${record.id}`}
           initial={initialTitle}
           label={titleField?.name ?? "记录标题"}
           onCommit={saveTitle}
@@ -199,6 +234,7 @@ export function RecordPeek({
                   key={record.id}
                   field={field}
                   value={record.props[field.id]}
+                  relationTitles={relationTitles}
                   token={token}
                   onSave={(v) => save(field.id, v)}
                   onError={onError}
@@ -207,6 +243,7 @@ export function RecordPeek({
             </div>
           ))}
         </div>
+        <PeekBody key={`body-${record.id}`} recordId={record.id} token={token} onError={onError} />
         <div className={styles.peekFooter}>
           更新于 {new Date(record.updatedAt).toLocaleString()}
         </div>
@@ -215,16 +252,92 @@ export function RecordPeek({
   );
 }
 
+/** 记录正文编辑区：展示记录模板写入的初始 Markdown 正文，失焦自动保存为块树 */
+function PeekBody({
+  recordId,
+  token,
+  onError,
+}: {
+  recordId: string;
+  token: string;
+  onError: (msg: string | null) => void;
+}) {
+  const [body, setBody] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const committedRef = useRef("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    exportMarkdown(recordId, token, "none")
+      .then((res) => {
+        if (cancelled) return;
+        setBody(res.markdown);
+        committedRef.current = res.markdown;
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBody("");
+          committedRef.current = "";
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [recordId, token]);
+
+  async function commit() {
+    if (body === committedRef.current) return;
+    const prev = committedRef.current;
+    committedRef.current = body;
+    try {
+      await saveNodeMarkdown(recordId, body, token);
+      onError(null);
+      setSavedAt("已保存");
+    } catch (err) {
+      committedRef.current = prev;
+      onError(err instanceof Error ? err.message : "保存记录正文失败");
+    }
+  }
+
+  return (
+    <div className={styles.peekBodySection}>
+      <div className={styles.peekBodyHeader}>
+        <span>记录正文（支持 Markdown）</span>
+        {savedAt && <span className={styles.peekBodyStatus}>{savedAt}</span>}
+      </div>
+      <textarea
+        className={styles.peekBodyTextarea}
+        aria-label="记录正文"
+        placeholder={loading ? "加载正文中…" : "点击输入记录备注、行动项或 Markdown 内容…"}
+        value={body}
+        disabled={loading}
+        onChange={(e) => {
+          setSavedAt(null);
+          setBody(e.target.value);
+        }}
+        onBlur={() => void commit()}
+      />
+    </div>
+  );
+}
+
 /** 面板里的字段控件：选择类立即保存，文本类失焦保存；空值显示「空白」（10） */
 function PeekControl({
   field,
   value,
+  relationTitles,
   token,
   onSave,
   onError,
 }: {
   field: Field;
   value: unknown;
+  relationTitles?: Record<string, string>;
   token: string;
   onSave: (v: unknown) => unknown;
   onError: (msg: string | null) => void;
@@ -286,8 +399,8 @@ function PeekControl({
     );
   }
 
-  if (field.type === "formula") {
-    // 计算字段只读：显示服务端返回的计算结果
+  if (field.type === "formula" || field.type === "rollup") {
+    // 计算 / 汇总字段只读：显示服务端返回的派生结果
     const empty = value === null || value === undefined || value === "";
     return (
       <span className={styles.peekFormula} data-empty={empty || undefined} aria-label={field.name}>
@@ -297,13 +410,15 @@ function PeekControl({
   }
 
   if (field.type === "relation") {
-    // 关联字段：显示 / 编辑关联记录 id（后续版本替换成搜索下拉）
     return (
-      <PeekText
-        initial={typeof value === "string" ? value : ""}
-        type="text"
+      <RelationPicker
         label={field.name}
-        onCommit={(v) => onSave(v === "" ? null : v)}
+        targetCollectionId={field.relationTarget}
+        value={value}
+        relationTitles={relationTitles}
+        placeholder="空白"
+        token={token}
+        onChange={(next) => onSave(next)}
       />
     );
   }

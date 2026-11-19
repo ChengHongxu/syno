@@ -14,6 +14,7 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { Transaction } from "@tiptap/pm/state";
+import { isRemoteChange } from "./remote-change.js";
 
 export const ImeGuardKey = new PluginKey<boolean>("imeGuard");
 
@@ -55,6 +56,7 @@ export const ImeGuard = Extension.create({
   name: "imeGuard",
 
   addProseMirrorPlugins() {
+    let domComposing = false;
     return [
       new Plugin<boolean>({
         key: ImeGuardKey,
@@ -68,19 +70,31 @@ export const ImeGuard = Extension.create({
           },
         },
 
-        // 通过 DOM 事件更新组合状态；view() 仅在浏览器环境下被调用。
+        // 通过捕获阶段同步记录真实浏览器组合状态，不在 compositionstart/end 内派发额外 tr，
+        // 避免打断浏览器原生预编辑选区与 ProseMirror endComposition 落字。
         view(editorView) {
-          const set = (v: boolean) =>
-            editorView.dispatch(editorView.state.tr.setMeta(ImeGuardKey, v));
-          editorView.dom.addEventListener("compositionstart", () => set(true));
-          editorView.dom.addEventListener("compositionend", () => set(false));
-          return {};
+          const onStart = () => {
+            domComposing = true;
+          };
+          const onEnd = () => {
+            domComposing = false;
+          };
+          editorView.dom.addEventListener("compositionstart", onStart, true);
+          editorView.dom.addEventListener("compositionend", onEnd, true);
+          return {
+            destroy() {
+              domComposing = false;
+              editorView.dom.removeEventListener("compositionstart", onStart, true);
+              editorView.dom.removeEventListener("compositionend", onEnd, true);
+            },
+          };
         },
 
         filterTransaction(tr, state) {
-          // 组合状态更新自身不被过滤
+          // 组合状态更新与远端 Yjs 同步绝不拦截
           if (tr.getMeta(ImeGuardKey) !== undefined) return true;
-          if (!ImeGuardKey.getState(state)) return true;
+          if (isRemoteChange(tr)) return true;
+          if (!domComposing && !ImeGuardKey.getState(state)) return true;
           return !shouldBlockDuringComposition(tr);
         },
       }),

@@ -251,6 +251,23 @@
   text-overflow: ellipsis;
 }
 
+.inboxBadge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--agent);
+  color: var(--paper);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* S-07：箭头与图标同槽（20×20），折叠指向右，旋转 200ms ease-out */
 .chevron {
   display: flex;
@@ -440,12 +457,15 @@
 }
 
 .breadcrumbItem {
-  display: flex;
-  align-items: center;
+  display: inline-block;
   height: 24px;
   max-width: 160px;
-  padding: 2px var(--space-sm);
-  line-height: 16.8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px var(--space-sm);
+  line-height: 18px;
   font-size: 14px;
   border-radius: var(--radius-md);
   color: var(--ink);
@@ -458,7 +478,7 @@
 .breadcrumbItem:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 
 /* S-12：分隔符 13px；浅色值量不到，沿用 --hairline（T-04，暗色正好是 #383836） */
-.breadcrumbSep { font-size: 13px; color: var(--hairline); }
+.breadcrumbSep { font-size: 13px; color: var(--hairline); flex-shrink: 0; }
 
 .breadcrumbCurrent {
   max-width: 240px;
@@ -470,6 +490,27 @@
 }
 
 .breadcrumbCurrent:hover { background: none; }
+
+.verifiedBadge,
+.staleBadge {
+  flex-shrink: 0;
+  margin-left: var(--space-xs);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.verifiedBadge {
+  background: var(--tag-green-bg);
+  color: var(--tag-green-ink);
+}
+
+.staleBadge {
+  background: var(--tag-orange-bg);
+  color: var(--tag-orange-ink);
+}
 
 /* 浅色 --shadow-pop 不带描边环，补 1px 边框；暗色阴影自带，去掉边框 */
 :root:not([data-theme="dark"]) .menu,
@@ -690,6 +731,35 @@
   margin-top: 18px;
   font-size: 12px;
   color: var(--ink-3);
+}
+
+/* 顶栏快捷操作按钮（权限、分享等） */
+.topbarActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.topbarActionBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.topbarActionBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 /* ⋯ 折叠菜单 */
@@ -941,4 +1011,68 @@
   .navItem {
     min-height: 44px;
   }
+}
+
+/* ── M5-4 快速捕获 / 沉浸阅读 ── */
+.navKbd {
+  margin-left: auto;
+  padding: 0 5px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--ink-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+}
+
+@media (pointer: coarse) {
+  .navKbd { display: none; }
+}
+
+.topbarActionBtn[data-active="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* 阅读进度：顶栏下一条 2px 细线，scaleX 走合成层，不触发布局 */
+.readProgress {
+  flex: none;
+  height: 2px;
+  background: transparent;
+  overflow: hidden;
+}
+
+.readProgressBar {
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--dur-fast) linear;
+}
+
+.captureFab {
+  position: fixed;
+  right: max(18px, env(safe-area-inset-right));
+  /* 让开编辑器右下角的同步状态胶囊（约 16px 起、高 30px） */
+  bottom: calc(64px + env(safe-area-inset-bottom));
+  z-index: 30;
+  width: 52px;
+  height: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+}
+
+.captureFab svg {
+  width: 22px;
+  height: 22px;
+}
+
+.captureFab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }

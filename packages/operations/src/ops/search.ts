@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { isBlockTree, type BlockTree } from "@syno/blocks";
+import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { defineOp } from "../types.js";
-import { subjectOf } from "../policy.js";
+import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { loadBulkDenyReadByNode, redactBlockTree } from "../block-acl.js";
 
 /**
  * 检索：标题 + 块文本的匹配，**ACL 先行过滤**。
@@ -43,17 +44,14 @@ export const search = defineOp({
     ),
   }),
   relation: "viewer",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    // 按空白切词，多词之间是 AND：搜「设计 评审」不会因为两个词分处不同段落而漏掉
-    const terms = input.query
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter(Boolean)
-      .slice(0, 5);
+    // 空白切词 + 中文 ICU 分词（Intl.Segmenter）：搜「设计看板」会自动切分为「设计」「看板」做多词 AND，
+    // 同时对连续完整短语匹配赋予更高相关性权重。
+    const terms = tokenizeQuery(input.query);
     if (terms.length === 0) return { hits: [] };
 
     const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
@@ -84,42 +82,49 @@ export const search = defineOp({
           and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)
           and ${termSql.join(" and ")}
-          and exists (
-            select 1 from grants g
-             where g.workspace_id = n.workspace_id
-               and g.subject = $${subjectIdx}
-               and g.object = any(array[
-                     'node:' || n.id,
-                     'space:' || n.space_id,
-                     'workspace:' || n.workspace_id
-                   ])
-               and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-               and (g.expires_at is null or g.expires_at > now())
-          )
+          and ${nodeViewerAclExistsSql(`$${subjectIdx}`, "n")}
         order by n.updated_at desc
         limit ${pool}`,
       params,
     );
 
-    const needle = terms[0]!.toLowerCase();
-    const whole = input.query.toLowerCase();
+    const denyReadMap = await loadBulkDenyReadByNode(
+      c,
+      ctx.principal,
+      res.rows.map((r) => r.id),
+    );
+    const whole = input.query.trim().toLowerCase();
 
-    const scored = res.rows.map((r) => {
+    const scored = res.rows.flatMap((r) => {
       const title = r.title.toLowerCase();
-      const hit = findBlock(isBlockTree(r.doc) ? r.doc : null, needle);
-      // 标题相关性：完全匹配 > 前缀 > 包含；都命中不了才按正文算
+      const rawTree = isBlockTree(r.doc) ? r.doc : null;
+      const denySet = denyReadMap.get(r.id);
+      const tree = rawTree && denySet ? redactBlockTree(rawTree, denySet) : rawTree;
+      // 若该文档存在 deny_read 脱敏，再次校验可见标题 + 可见正文是否仍满足全部检索词元，消除布尔侧信道
+      if (denySet && denySet.size > 0) {
+        const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}`;
+        if (!terms.every((t) => visibleText.includes(t.toLowerCase()))) {
+          return [];
+        }
+      }
+      const hit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
+      const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
+      // 标题相关性：完全匹配 > 前缀 > 整串包含 > 分词全部命中标题 > 正文整串命中 > 正文分词命中
       let score = 0;
       let matchIn: "title" | "body" = "body";
       if (title === whole) { score = 100; matchIn = "title"; }
       else if (title.startsWith(whole)) { score = 60; matchIn = "title"; }
-      else if (title.includes(whole)) { score = 40; matchIn = "title"; }
-      else if (hit) score = 10;
-      return {
+      else if (title.includes(whole)) { score = 45; matchIn = "title"; }
+      else if (allTermsInTitle) { score = 35; matchIn = "title"; }
+      else if (hit) {
+        score = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
+      }
+      return [{
         r,
         hit,
         score,
         matchIn,
-      };
+      }];
     });
 
     scored.sort((a, b) => b.score - a.score || b.r.updated_at.getTime() - a.r.updated_at.getTime());
@@ -139,6 +144,107 @@ export const search = defineOp({
     };
   },
 });
+
+const CJK_RE = /[一-鿿]/;
+const ZH_SEGMENTER =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("zh-CN", { granularity: "word" })
+    : null;
+
+/**
+ * 将检索词切分为最多 6 个检索词元：
+ * - 先按空白切分；
+ * - 对长度 > 2 且含中文的连续串，用 ICU 中文词典分词（如「设计看板」→ `["设计", "看板"]`）。
+ */
+export function tokenizeQuery(query: string): string[] {
+  const rawParts = query
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (w: string) => {
+    const key = w.toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(w);
+  };
+  for (const part of rawParts) {
+    if (ZH_SEGMENTER && part.length > 2 && CJK_RE.test(part)) {
+      const segs = [...ZH_SEGMENTER.segment(part)]
+        .filter((s) => s.isWordLike)
+        .map((s) => s.segment.trim())
+        .filter(Boolean);
+      const multiCharSegs = segs.filter((s) => s.length >= 2 || !CJK_RE.test(s));
+      const chosen = multiCharSegs.length > 0 ? multiCharSegs : segs;
+      for (const s of chosen) push(s);
+    } else {
+      push(part);
+    }
+    if (out.length >= 6) break;
+  }
+  return out.slice(0, 6);
+}
+
+function findBlockByTerms(tree: BlockTree | null, terms: string[]): BlockHit | null {
+  if (!tree || terms.length === 0) return null;
+  const lowered = terms.map((t) => t.toLowerCase());
+  const order = flatten(tree);
+  let best: { id: string; text: string; matched: number; firstIdx: number; firstLen: number; covered: Set<string> } | null = null;
+  const candidates: Array<{ id: string; text: string; low: string }> = [];
+  for (const id of order) {
+    const block = tree.blocks[id];
+    if (!block) continue;
+    const text = block.content.map((n) => n.text ?? " ").join("").replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const low = text.toLowerCase();
+    candidates.push({ id, text, low });
+    const covered = new Set<string>();
+    let firstIdx = -1;
+    let firstLen = 0;
+    for (const term of lowered) {
+      const idx = low.indexOf(term);
+      if (idx >= 0) {
+        covered.add(term);
+        if (firstIdx < 0 || idx < firstIdx) {
+          firstIdx = idx;
+          firstLen = term.length;
+        }
+      }
+    }
+    const matched = covered.size;
+    if (matched > 0 && (!best || matched > best.matched)) {
+      best = { id, text, matched, firstIdx, firstLen, covered };
+      if (matched === lowered.length) break;
+    }
+  }
+  if (!best) return null;
+  const sliceAround = (text: string, idx: number, len: number, padBefore = 24, padAfter = 45) => {
+    const from = Math.max(0, idx - padBefore);
+    const to = Math.min(text.length, idx + len + padAfter);
+    return `${from > 0 ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`;
+  };
+  const parts = [sliceAround(best.text, best.firstIdx, best.firstLen, 30, 60)];
+  if (best.covered.size < lowered.length) {
+    for (const term of lowered) {
+      if (best.covered.has(term)) continue;
+      for (const c of candidates) {
+        if (c.id === best.id) continue;
+        const idx = c.low.indexOf(term);
+        if (idx >= 0) {
+          parts.push(sliceAround(c.text, idx, term.length, 16, 28));
+          best.covered.add(term);
+          break;
+        }
+      }
+      if (parts.length >= 3) break;
+    }
+  }
+  return {
+    blockId: best.id,
+    snippet: parts.join(" · "),
+  };
+}
 
 export interface BlockHit {
   blockId: string;

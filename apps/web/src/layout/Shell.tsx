@@ -1,20 +1,99 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
+import type { ComponentType } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import styles from "./Shell.module.css";
-import { callOp } from "../lib/api.ts";
-import { putCachedDocMeta } from "../lib/doc-cache.ts";
-import { XIcon, SunIcon, MoonIcon, MonitorIcon } from "../components/icons.tsx";
-import { applyThemePref, nextThemePref, readThemePref, THEME_LABEL, type ThemePref } from "../lib/theme.ts";
+import { authHeaders, callOp } from "../lib/api.ts";
+import { getCachedDocMeta, putCachedDocMeta } from "../lib/doc-cache.ts";
+import { XIcon, SunIcon, MoonIcon, MonitorIcon, ShareIcon, BoltIcon, BookOpenIcon, EditIcon } from "../components/icons.tsx";
+import {
+  applyThemePref,
+  nextThemePref,
+  readThemePref,
+  subscribeSystemTheme,
+  THEME_LABEL,
+  type ThemePref,
+} from "../lib/theme.ts";
+import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
-import SearchPalette from "../editor/search/SearchPalette.tsx";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
-import CollectionPane from "../editor/collection/CollectionPane.tsx";
 import { DEFAULT_COLLECTION_FIELDS } from "../editor/collection/defaultSchema.ts";
-import AuditPanel from "./AuditPanel.tsx";
-import ProposalInbox from "../proposals/ProposalInbox.tsx";
-import AgentPage from "../agents/AgentPage.tsx";
+
+/* ── 首屏预算：只有用户点出来才出现的面板一律按需加载 ──
+ *
+ * 收件箱、Agent 主页、权限矩阵、分享、导入导出、Webhook、快速捕获、检索、
+ * 审计抽屉和集合视图都不是登录后第一帧要画的东西。静态 import 会让它们
+ * 全部挤进入口 chunk；改成 lazy 后入口只剩外壳本身。
+ *
+ * 代价是第一次打开要等一个小 chunk —— 所以登录后空闲时统一预取一遍
+ * （见 useIdlePanelPrefetch），真正点开时通常已经在浏览器缓存里了。
+ * 弹层的 Suspense fallback 用 null：它们本来就是「点了才出现」，空一帧不可见；
+ * 集合视图例外，给骨架屏。
+ */
+function lazyPanel<M, P>(load: () => Promise<M>, pick: (m: M) => ComponentType<P>) {
+  let pending: Promise<{ default: ComponentType<P> }> | null = null;
+  const preload = () => (pending ??= load().then((m) => ({ default: pick(m) })));
+  const Comp = lazy(() => preload().catch((e: unknown) => { pending = null; throw e; }));
+  return Object.assign(Comp, { preload });
+}
+
+const QuickCapture = lazyPanel(() => import("../capture/QuickCapture.tsx"), (m) => m.default);
+const SearchPalette = lazyPanel(() => import("../editor/search/SearchPalette.tsx"), (m) => m.default);
+const CollectionPane = lazyPanel(() => import("../editor/collection/CollectionPane.tsx"), (m) => m.default);
+const AuditPanel = lazyPanel(() => import("./AuditPanel.tsx"), (m) => m.default);
+const ProposalInbox = lazyPanel(() => import("../proposals/ProposalInbox.tsx"), (m) => m.default);
+const AgentPage = lazyPanel(() => import("../agents/AgentPage.tsx"), (m) => m.default);
+const PermissionsMatrix = lazyPanel(() => import("../permissions/PermissionsMatrix.tsx"), (m) => m.default);
+const NodePermissionsModal = lazyPanel(() => import("../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
+const ShareModal = lazyPanel(() => import("../share/ShareModal.tsx"), (m) => m.ShareModal);
+const PortabilityModal = lazyPanel(() => import("../portability/PortabilityModal.tsx"), (m) => m.PortabilityModal);
+const WebhookPanel = lazyPanel(() => import("../webhooks/WebhookPanel.tsx"), (m) => m.default);
+
+/** 预取顺序 = 被点开的概率：检索、集合、捕获最常用，权限与 Webhook 最少 */
+const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
+  SearchPalette.preload,
+  CollectionPane.preload,
+  QuickCapture.preload,
+  ProposalInbox.preload,
+  AuditPanel.preload,
+  ShareModal.preload,
+  NodePermissionsModal.preload,
+  AgentPage.preload,
+  PortabilityModal.preload,
+  PermissionsMatrix.preload,
+  WebhookPanel.preload,
+];
+
+/**
+ * 空闲时逐个预取面板 chunk。一次只取一个、每个之间再让一次空闲，
+ * 不和编辑器 chunk、节点列表请求抢带宽；省流量模式下不预取。
+ */
+function useIdlePanelPrefetch(): void {
+  useEffect(() => {
+    const conn = (navigator as unknown as { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
+    let cancelled = false;
+    let i = 0;
+    let handle: number | undefined;
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const schedule = (fn: () => void, first: boolean) => {
+      handle = ric ? ric(fn, { timeout: first ? 4000 : 2000 }) : window.setTimeout(fn, first ? 1500 : 200);
+    };
+    const step = () => {
+      if (cancelled || i >= PANEL_PRELOADS.length) return;
+      const load = PANEL_PRELOADS[i++]!;
+      void load().catch(() => {}).finally(() => { if (!cancelled) schedule(step, false); });
+    };
+    schedule(step, true);
+    return () => {
+      cancelled = true;
+      if (handle === undefined) return;
+      if (ric) window.cancelIdleCallback?.(handle);
+      else window.clearTimeout(handle);
+    };
+  }, []);
+}
 
 // 编辑器栈（Tiptap/ProseMirror/Yjs/Hocuspocus）比应用其余部分加起来还大，
 // 而登录后第一屏通常先看集合或空状态。按需加载：打开文档时才请求。
@@ -80,9 +159,25 @@ function useIdleEditorPrefetch(): void {
 
 interface NavNode {
   id: string;
+  spaceId?: string;
   title: string;
   type?: string;
   parentId?: string | null;
+  reviewState?: string;
+  props?: Record<string, unknown>;
+}
+
+/** 沉浸阅读偏好：手机首次打开默认阅读态，之后记住用户的选择 */
+const READING_KEY = "syno-reading";
+function readReadingPref(): boolean {
+  try {
+    const v = localStorage.getItem(READING_KEY);
+    if (v === "1") return true;
+    if (v === "0") return false;
+  } catch {
+    // 读不到就按屏幕宽度猜
+  }
+  return window.matchMedia("(max-width: 767px)").matches;
 }
 
 interface SpaceRow {
@@ -169,6 +264,7 @@ function useNarrow(): boolean {
 export default function Shell({ token, onLogout }: Props) {
   const narrow = useNarrow();
   useIdleEditorPrefetch();
+  useIdlePanelPrefetch();
   const EditorPaneComponent = useEditorPaneComponent();
   const [railCollapsed, setRailCollapsed] = useState(false);
   // S-06：侧栏宽可拖 270–600，键盘步进 10px，记在 localStorage
@@ -179,6 +275,15 @@ export default function Shell({ token, onLogout }: Props) {
   // 主题偏好。初值从 localStorage 读；首帧的 data-theme 已由 index.html
   // 的内联脚本设过，这里只负责按钮状态与后续切换
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
+  const themePrefRef = useRef(themePref);
+  themePrefRef.current = themePref;
+  // 跟随系统时，系统切浅/深色要同步移动浏览器状态栏颜色
+  useEffect(() => subscribeSystemTheme(() => themePrefRef.current), []);
+  // 快速捕获：null 为关闭；对象是预填的草稿（分享进来的标题/链接）
+  const [capture, setCapture] = useState<Partial<CaptureDraft> | null>(null);
+  const [reading, setReading] = useState<boolean>(() => readReadingPref());
+  const [readProgress, setReadProgress] = useState(0);
+  const canvasScrollRef = useRef<HTMLDivElement>(null);
   // 窄屏下侧栏不占列，改成浮层抽屉；折叠成 48px 图标条只在宽屏有意义
   const [drawerOpen, setDrawerOpen] = useState(false);
   const collapsed = railCollapsed && !narrow;
@@ -196,6 +301,9 @@ export default function Shell({ token, onLogout }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const vaultInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  // 检索面板第一次打开后才挂载，之后常驻（保留它自己的状态与关闭动画）
+  const [searchMounted, setSearchMounted] = useState(false);
+  useEffect(() => { if (searchOpen) setSearchMounted(true); }, [searchOpen]);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -204,8 +312,62 @@ export default function Shell({ token, onLogout }: Props) {
   // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
   const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxTotal, setInboxTotal] = useState(0);
   const [agentPageOpen, setAgentPageOpen] = useState(false);
-  const [presence, setPresence] = useState<PresenceEntry[]>([]);
+  const [permTarget, setPermTarget] = useState<{
+    open: boolean;
+    object: string | null;
+    principalId: string | null;
+  }>({ open: false, object: null, principalId: null });
+  const [nodePermTarget, setNodePermTarget] = useState<{
+    nodeId: string;
+    tab?: "node" | "blocks";
+  } | null>(null);
+  const [shareTarget, setShareTarget] = useState<{
+    nodeId: string | null;
+    spaceId: string;
+    tab?: "node" | "space" | "comments";
+  } | null>(null);
+  const [portabilityTab, setPortabilityTab] = useState<"export" | "notion" | "ops" | null>(null);
+  const [webhookOpen, setWebhookOpen] = useState(false);
+  const [collabPresence, setCollabPresence] = useState<PresenceEntry[]>([]);
+  const [httpPresence, setHttpPresence] = useState<PresenceEntry[]>([]);
+
+  useEffect(() => {
+    setCollabPresence([]);
+  }, [activeNode?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = () => {
+      fetch("/api/presence", { credentials: "include", headers: authHeaders(token) })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { entries?: PresenceEntry[] } | null) => {
+          if (!cancelled && Array.isArray(d?.entries)) {
+            setHttpPresence(d.entries);
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [token]);
+
+  const presence = useMemo(() => {
+    const merged = new Map<string, PresenceEntry>();
+    for (const p of collabPresence) merged.set(p.principalId, p);
+    for (const p of httpPresence) {
+      const existing = merged.get(p.principalId);
+      if (!existing || p.activity === "editing") {
+        merged.set(p.principalId, p);
+      }
+    }
+    return [...merged.values()];
+  }, [collabPresence, httpPresence]);
   // 窄屏抽屉侧滑：只认手指；记录起点与目标元素，横向为主才接管
   const swipeRef = useRef<{ kind: "rail" | "panel"; el: HTMLElement; x: number; y: number; claimed: boolean; axis: "x" | "y" } | null>(null);
   // 收尾动画的定时器：手势中途再次按下要先取消，否则上一段会把这一段的样式清掉
@@ -239,7 +401,63 @@ export default function Shell({ token, onLogout }: Props) {
     page().catch((e) => setNotice({ title: `加载文档列表失败：${errText(e)}`, hint: "侧栏可能不完整，请刷新页面重试" }));
   }, [token]);
 
-  useEffect(() => { refreshNodes(); }, [refreshNodes]);
+  const refreshInboxCount = useCallback(() => {
+    callOp<{ counts: { total: number } }>("inbox.summary", {}, token)
+      .then((data) => setInboxTotal(data.counts.total))
+      .catch(() => {});
+  }, [token]);
+
+  useEffect(() => {
+    refreshNodes();
+    refreshInboxCount();
+  }, [refreshNodes, refreshInboxCount]);
+
+  /**
+   * 悬停预取：指针在侧栏某一行停留 80ms（或键盘聚焦到它）就取回这一篇的元信息，
+   * 顺带把编辑器 / 集合 chunk 拉起来。从悬停到点击通常有 150–300ms，
+   * 正好盖住 node.get 的往返 —— 点开时标题与面包屑直接从缓存画出来。
+   *
+   * 80ms 的门槛是为了不在鼠标划过整列时打一串请求；同一篇只取一次，
+   * 已在缓存里的跳过。事件委托挂在列表上，不给每一行加监听。
+   */
+  const hoverTimerRef = useRef<number | undefined>(undefined);
+  const hoverTargetRef = useRef<string | null>(null);
+  const prefetchedRef = useRef<Set<string>>(new Set());
+  const cancelNavHoverPrefetch = useCallback(() => {
+    if (hoverTimerRef.current !== undefined) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = undefined;
+    hoverTargetRef.current = null;
+  }, []);
+  const onNavHoverPrefetch = useCallback(
+    (e: { target: EventTarget | null }) => {
+      const row = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-node-id]");
+      const id = row?.dataset.nodeId;
+      if (!id || id === hoverTargetRef.current) return;
+      cancelNavHoverPrefetch();
+      hoverTargetRef.current = id;
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = undefined;
+        const n = nodes.find((x) => x.id === id);
+        if (!n) return;
+        if (n.type === "collection") {
+          void CollectionPane.preload().catch(() => {});
+          return;
+        }
+        void loadEditorPane().catch(() => {});
+        if (prefetchedRef.current.has(id) || getCachedDocMeta(id)) return;
+        prefetchedRef.current.add(id);
+        callOp<{ node: { id: string; title: string; spaceId: string } }>(
+          "node.get",
+          { nodeId: id, includeDoc: false },
+          token,
+        )
+          .then((data) => putCachedDocMeta(data.node))
+          .catch(() => { prefetchedRef.current.delete(id); });
+      }, 80);
+    },
+    [nodes, token, cancelNavHoverPrefetch],
+  );
+  useEffect(() => cancelNavHoverPrefetch, [cancelNavHoverPrefetch]);
 
   /**
    * 预取相邻文档的元信息。
@@ -438,6 +656,49 @@ export default function Shell({ token, onLogout }: Props) {
       document.removeEventListener("keydown", keyHandler);
     };
   }, [showMenu]);
+
+  // 系统分享面板 / PWA 快捷方式 / ?capture=1 进来：直接弹快速捕获，然后把参数从地址栏抹掉
+  useEffect(() => {
+    const { open, draft } = readCaptureParams(window.location.search);
+    if (!open) return;
+    setCapture(draft);
+    const url = new URL(window.location.href);
+    for (const k of CAPTURE_PARAM_KEYS) url.searchParams.delete(k);
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, []);
+
+  // ⌥N 快速捕获：用 code 判断，macOS 上 ⌥N 产生的是死键字符
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyN") {
+        e.preventDefault();
+        setCapture((v) => v ?? {});
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // 阅读进度：只在阅读态的文档上算，按画布滚动位置
+  useEffect(() => {
+    setReadProgress(0);
+    const el = canvasScrollRef.current;
+    if (!el || !reading) return;
+    let frame = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const max = el.scrollHeight - el.clientHeight;
+        setReadProgress(max > 0 ? Math.min(1, el.scrollTop / max) : 0);
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener("scroll", onScroll);
+    };
+  }, [reading, activeNode?.id]);
 
   // ⌘\ 折叠侧栏 / ⌘K 检索 / ⌘⇧I 面板 / Esc 关闭窄屏抽屉
   useEffect(() => {
@@ -704,6 +965,34 @@ export default function Shell({ token, onLogout }: Props) {
 
   const docTitle = liveTitle ?? activeNode?.title ?? "";
 
+  const currentReviewState = useMemo(() => {
+    if (!activeNode) return "draft";
+    return nodes.find((n) => n.id === activeNode.id)?.reviewState ?? activeNode.reviewState ?? "draft";
+  }, [activeNode, nodes]);
+
+  async function updateReviewState(next: "draft" | "verified" | "stale") {
+    if (!activeNode) return;
+    const reviewDueAt =
+      next === "verified" ? new Date(Date.now() + 90 * 86_400_000).toISOString() : undefined;
+    try {
+      await callOp(
+        "node.setReviewState",
+        { nodeId: activeNode.id, reviewState: next, reviewDueAt },
+        token,
+      );
+      setActiveNode((prev) => (prev && prev.id === activeNode.id ? { ...prev, reviewState: next } : prev));
+      refreshNodes();
+      refreshInboxCount();
+    } catch (e) {
+      setNotice({ title: `设置审阅状态失败：${errText(e)}` });
+    }
+  }
+
+  async function toggleVerified() {
+    const next = currentReviewState === "verified" ? "draft" : "verified";
+    await updateReviewState(next);
+  }
+
   // S-11：面包屑走完整祖先链。3 层以上的折叠规格量不到（REQUESTS），先全展开
   const ancestors = useMemo(() => {
     if (!activeNode) return [];
@@ -827,20 +1116,83 @@ export default function Shell({ token, onLogout }: Props) {
                 <HomeIcon />
                 <span className={styles.navText}>首页</span>
               </button>
-              <button className={styles.navItem} onClick={() => { setInboxOpen(true); setDrawerOpen(false); }}>
+              <button
+                className={styles.navItem}
+                onClick={() => { setCapture({}); setDrawerOpen(false); }}
+                title="快速捕获 (⌥N)"
+              >
+                <BoltIcon />
+                <span className={styles.navText}>快速捕获</span>
+                <kbd className={styles.navKbd}>⌥N</kbd>
+              </button>
+              <button
+                className={styles.navItem}
+                onClick={() => {
+                  setAgentPageOpen(false);
+                  setPermTarget({ open: false, object: null, principalId: null });
+                  setInboxOpen(true);
+                  setDrawerOpen(false);
+                }}
+              >
                 <InboxIcon />
                 <span className={styles.navText}>收件箱</span>
+                {inboxTotal > 0 && <span className={styles.inboxBadge}>{inboxTotal}</span>}
               </button>
-              <button className={styles.navItem} onClick={() => { setAgentPageOpen(true); setDrawerOpen(false); }}>
+              <button
+                className={styles.navItem}
+                onClick={() => {
+                  setInboxOpen(false);
+                  setPermTarget({ open: false, object: null, principalId: null });
+                  setAgentPageOpen(true);
+                  setDrawerOpen(false);
+                }}
+              >
                 <AgentIcon />
                 <span className={styles.navText}>Agent 管理</span>
+              </button>
+              <button
+                className={styles.navItem}
+                onClick={() => {
+                  setInboxOpen(false);
+                  setAgentPageOpen(false);
+                  setWebhookOpen(false);
+                  setPermTarget({
+                    open: true,
+                    object: activeNode ? `node:${activeNode.id}` : null,
+                    principalId: null,
+                  });
+                  setDrawerOpen(false);
+                }}
+              >
+                <ShieldIcon />
+                <span className={styles.navText}>权限与授权</span>
+              </button>
+              <button
+                className={styles.navItem}
+                onClick={() => {
+                  setInboxOpen(false);
+                  setAgentPageOpen(false);
+                  setPermTarget({ open: false, object: null, principalId: null });
+                  setWebhookOpen(true);
+                  setDrawerOpen(false);
+                }}
+              >
+                <WebhookIcon />
+                <span className={styles.navText}>事件订阅</span>
               </button>
             </div>
           )}
 
           <div className={styles.navSection} style={{ flex: 1 }}>
             {!collapsed && <p className={styles.navLabel}>空间</p>}
-            <ul className={styles.navList} role="listbox" aria-label="文档列表">
+            <ul
+              className={styles.navList}
+              role="listbox"
+              aria-label="文档列表"
+              onPointerOver={onNavHoverPrefetch}
+              onPointerLeave={cancelNavHoverPrefetch}
+              onFocus={onNavHoverPrefetch}
+            >
               {nodes.length === 0 ? (
                 !collapsed && <li className={styles.navEmpty}>暂无文档</li>
               ) : (
@@ -948,6 +1300,22 @@ export default function Shell({ token, onLogout }: Props) {
                   <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`}>
                     {docTitle || "无标题"}
                   </span>
+                  {currentReviewState === "verified" && (
+                    <span
+                      className={styles.verifiedBadge}
+                      title="已验证知识：Agent 修改将强制进入人工审批（L3）"
+                    >
+                      已验证
+                    </span>
+                  )}
+                  {currentReviewState === "stale" && (
+                    <span
+                      className={styles.staleBadge}
+                      title="已过期知识：已进入收件箱「过期知识」分栏等待人工复盘确认"
+                    >
+                      已过期
+                    </span>
+                  )}
                 </>
               )}
             </nav>
@@ -962,6 +1330,58 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickVault}
               hidden
             />
+            {activeNode && activeNode.type !== "collection" && (
+              <button
+                type="button"
+                className={styles.topbarActionBtn}
+                data-active={reading ? "true" : undefined}
+                onClick={() => {
+                  const next = !reading;
+                  setReading(next);
+                  try {
+                    localStorage.setItem(READING_KEY, next ? "1" : "0");
+                  } catch {
+                    // 记不住只影响下次启动的默认值
+                  }
+                }}
+                title={reading ? "退出沉浸阅读，回到编辑" : "沉浸阅读：只读、收起编辑工具、加大行距"}
+                aria-label={reading ? "返回编辑" : "沉浸阅读"}
+                aria-pressed={reading}
+              >
+                {reading ? <EditIcon /> : <BookOpenIcon />}
+                <span>{reading ? "编辑" : "阅读"}</span>
+              </button>
+            )}
+            {defaultSpaceId && (
+              <button
+                type="button"
+                className={styles.topbarActionBtn}
+                onClick={() =>
+                  setShareTarget({
+                    nodeId: activeNode?.id ?? null,
+                    spaceId: activeNode?.spaceId ?? defaultSpaceId,
+                    tab: activeNode ? "node" : "space",
+                  })
+                }
+                title="公开分享当前页面或整个空间，管理密码、有效期与访客评论"
+                aria-label="公开分享"
+              >
+                <ShareIcon />
+                <span>分享</span>
+              </button>
+            )}
+            {activeNode && (
+              <button
+                type="button"
+                className={styles.topbarActionBtn}
+                onClick={() => setNodePermTarget({ nodeId: activeNode.id, tab: "node" })}
+                title="管理当前页面权限与块级权限例外表"
+                aria-label="节点权限"
+              >
+                <ShieldIcon />
+                <span>权限</span>
+              </button>
+            )}
             <div className={styles.menuWrap} ref={menuRef}>
               <button
                 className={styles.menuBtn}
@@ -995,6 +1415,36 @@ export default function Shell({ token, onLogout }: Props) {
                     <VaultIcon />
                     <span>Vault</span>
                   </button>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); setPortabilityTab("notion"); }}
+                    disabled={!defaultSpaceId}
+                    title="导入 Notion 导出的 .zip 压缩包（含层级、数据库 CSV 与附件）"
+                  >
+                    <ImportIcon />
+                    <span>导入 Notion</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); setPortabilityTab("export"); }}
+                    disabled={!defaultSpaceId}
+                    title="导出全库（Markdown + CSV + JSON 元数据 + 附件 .zip）"
+                  >
+                    <ExportIcon />
+                    <span>全库导出</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); setPortabilityTab("ops"); }}
+                    disabled={!defaultSpaceId}
+                    title="查看 Schema 迁移兼容状态、备份快照与审计链校验"
+                  >
+                    <ShieldIcon />
+                    <span>备份与升级</span>
+                  </button>
                   <div className={styles.exportWrap}>
                     <button
                       role="menuitem"
@@ -1025,6 +1475,61 @@ export default function Shell({ token, onLogout }: Props) {
                       </div>
                     )}
                   </div>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => { setShowMenu(false); void toggleVerified(); }}
+                    disabled={!activeNode || busy !== null}
+                    aria-pressed={currentReviewState === "verified"}
+                    title="已验证的页面或集合受风险分级保护，Agent 修改必须经人工审批"
+                  >
+                    <VerifiedIcon />
+                    <span>{currentReviewState === "verified" ? "取消已验证" : "标记为已验证"}</span>
+                  </button>
+                  {currentReviewState !== "stale" && (
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onClick={() => { setShowMenu(false); void updateReviewState("stale"); }}
+                      disabled={!activeNode || busy !== null}
+                      title="标记为已过期并送入收件箱「过期知识」分栏等待人工复盘"
+                    >
+                      <VerifiedIcon />
+                      <span>标记为已过期</span>
+                    </button>
+                  )}
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => {
+                      setShowMenu(false);
+                      if (activeNode) setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" });
+                    }}
+                    disabled={!activeNode}
+                    title="管理当前节点的成员授权与块级权限例外表（block_acl）"
+                  >
+                    <ShieldIcon />
+                    <span>块级权限例外</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => {
+                      setShowMenu(false);
+                      setInboxOpen(false);
+                      setAgentPageOpen(false);
+                      setPermTarget({
+                        open: true,
+                        object: activeNode ? `node:${activeNode.id}` : null,
+                        principalId: null,
+                      });
+                    }}
+                    disabled={!activeNode}
+                    title="查看当前节点的主体 × 动作权限矩阵与上级继承链"
+                  >
+                    <ShieldIcon />
+                    <span>权限与继承链</span>
+                  </button>
                   <button
                     role="menuitem"
                     className={styles.menuItem}
@@ -1060,18 +1565,33 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
-          <div className={styles.canvasScroll}>
+          {reading && activeNode && activeNode.type !== "collection" && (
+            <div className={styles.readProgress} aria-hidden>
+              <div className={styles.readProgressBar} style={{ transform: `scaleX(${readProgress})` }} />
+            </div>
+          )}
+          <div className={styles.canvasScroll} ref={canvasScrollRef}>
             {activeNode ? (
               activeNode.type === "collection" ? (
                 <div className={styles.collectionPane}>
                   <h1 className={styles.collectionTitle}>{docTitle || "未命名集合"}</h1>
                   {/* 视图切换已下移到集合组件内（D-13 / D-14） */}
-                  <CollectionPane key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
+                  <Suspense
+                    fallback={
+                      <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入集合">
+                        {[0, 1, 2, 3, 4].map((i) => (
+                          <div key={i} className={styles.skelLine} style={{ width: "100%" }} />
+                        ))}
+                      </div>
+                    }
+                  >
+                    <CollectionPane key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
+                  </Suspense>
                 </div>
               ) : (
                 <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>
                   {EditorPaneComponent ? (
-                    <EditorPaneComponent nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} onOpenNode={openById} onPresenceChange={setPresence} />
+                    <EditorPaneComponent nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} onOpenNode={openById} onNodesChanged={refreshNodes} onPresenceChange={setCollabPresence} readOnly={reading} />
                   ) : (
                     <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
                       <div className={styles.skelTitle} />
@@ -1127,16 +1647,20 @@ export default function Shell({ token, onLogout }: Props) {
         </div>
 
         {panelOpen && (
+          <Suspense fallback={null}>
           <AuditPanel
             token={token}
             nodeId={activeNode?.id ?? null}
             nodeTitle={docTitle || null}
           />
+          </Suspense>
         )}
       </div>
 
       {overlayOpen && <div className={styles.scrim} onClick={closeOverlays} aria-hidden />}
 
+      <Suspense fallback={null}>
+      {searchMounted && (
       <SearchPalette
         open={searchOpen}
         token={token}
@@ -1146,11 +1670,24 @@ export default function Shell({ token, onLogout }: Props) {
           openById(id);
         }}
       />
+      )}
 
       {inboxOpen && (
         <ProposalInbox
           token={token}
-          onClose={() => setInboxOpen(false)}
+          onClose={() => {
+            setInboxOpen(false);
+            refreshInboxCount();
+          }}
+          onApplied={() => {
+            refreshNodes();
+            refreshInboxCount();
+          }}
+          onNavigateNode={(nodeId) => {
+            setInboxOpen(false);
+            openById(nodeId);
+          }}
+          onCountsChange={setInboxTotal}
         />
       )}
 
@@ -1158,8 +1695,105 @@ export default function Shell({ token, onLogout }: Props) {
         <AgentPage
           token={token}
           onClose={() => setAgentPageOpen(false)}
+          onOpenPermissions={(agentId) => {
+            setAgentPageOpen(false);
+            setPermTarget({
+              open: true,
+              object: activeNode ? `node:${activeNode.id}` : null,
+              principalId: agentId,
+            });
+          }}
         />
       )}
+
+      {capture && (
+        <QuickCapture
+          token={token}
+          spaceId={defaultSpaceId}
+          nodes={nodes}
+          initial={capture}
+          onClose={() => setCapture(null)}
+          onSaved={() => refreshNodes()}
+          onOpenInbox={(id) => {
+            setCapture(null);
+            openById(id);
+          }}
+        />
+      )}
+
+      {/* 手机端快速捕获悬浮按钮：拇指区，避开底部安全区 */}
+      {narrow && !capture && !drawerOpen && !panelOpen && (
+        <button
+          type="button"
+          className={styles.captureFab}
+          onClick={() => setCapture({})}
+          aria-label="快速捕获"
+          title="快速捕获"
+        >
+          <BoltIcon />
+        </button>
+      )}
+
+      {portabilityTab && defaultSpaceId && (
+        <PortabilityModal
+          token={token}
+          spaceId={activeNode?.spaceId ?? defaultSpaceId}
+          spaceName={spaceName}
+          initialTab={portabilityTab}
+          onClose={() => setPortabilityTab(null)}
+          onImported={(rootId) => {
+            refreshNodes();
+            if (rootId) openById(rootId);
+          }}
+        />
+      )}
+
+      {shareTarget && (
+        <ShareModal
+          token={token}
+          nodeId={shareTarget.nodeId}
+          spaceId={shareTarget.spaceId}
+          initialTab={shareTarget.tab}
+          onClose={() => setShareTarget(null)}
+        />
+      )}
+
+      {nodePermTarget && (
+        <NodePermissionsModal
+          token={token}
+          nodeId={nodePermTarget.nodeId}
+          initialTab={nodePermTarget.tab}
+          onClose={() => setNodePermTarget(null)}
+          onOpenFullMatrix={(obj) => {
+            setPermTarget({ open: true, object: obj, principalId: null });
+          }}
+        />
+      )}
+
+      {permTarget.open && (
+        <PermissionsMatrix
+          token={token}
+          initialObject={permTarget.object}
+          initialPrincipalId={permTarget.principalId}
+          onClose={() => setPermTarget({ open: false, object: null, principalId: null })}
+          onNavigateNode={(nodeId) => {
+            setPermTarget({ open: false, object: null, principalId: null });
+            openById(nodeId);
+          }}
+          onPermissionsChanged={() => {
+            refreshNodes();
+            refreshInboxCount();
+          }}
+        />
+      )}
+
+      {webhookOpen && (
+        <WebhookPanel
+          token={token}
+          onClose={() => setWebhookOpen(false)}
+        />
+      )}
+      </Suspense>
     </div>
   );
 }
@@ -1412,6 +2046,15 @@ function VaultIcon() {
   );
 }
 
+function VerifiedIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+      <polyline points="9 12 11 14 15 10" />
+    </svg>
+  );
+}
+
 function MenuIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -1499,6 +2142,25 @@ function AgentIcon() {
       <path d="M12 7v4" />
       <line x1="8" y1="16" x2="8" y2="16" />
       <line x1="16" y1="16" x2="16" y2="16" />
+    </svg>
+  );
+}
+
+function ShieldIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+function WebhookIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
+      <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
+      <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
     </svg>
   );
 }

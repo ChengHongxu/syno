@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
-import { RecordPeek, UrlOpen } from "./RecordPeek.tsx";
+import { RecordPeek, UrlOpen, type Field, type FieldType, type RecordRow, type RollupFn } from "./RecordPeek.tsx";
 import { FileCell } from "./FileCell.tsx";
+import { RelationPicker } from "./RelationPicker.tsx";
+import { TemplateSplitButton, type RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import { DateValue, OptionValue, TypeIcon } from "./PropertyCells.tsx";
 import { XIcon } from "../../components/icons.tsx";
 import { useQueryFilters, type SortRule } from "./FilterPanel.tsx";
@@ -10,37 +12,26 @@ import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 
-type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "file";
-
 const TYPE_LABEL: Record<FieldType, string> = {
   text: "文本", number: "数字", select: "单选", multiSelect: "多选",
   date: "日期", person: "人员", checkbox: "勾选", url: "链接",
-  formula: "计算", relation: "关联", file: "文件",
+  formula: "计算", relation: "关联", rollup: "汇总", file: "文件",
 };
 
-interface Field {
-  id: string;
-  name: string;
-  type: FieldType;
-  options?: string[];
-  formula?: string;
-  relationTarget?: string;
-  hidden?: boolean;
-}
-
-interface RecordRow {
-  id: string;
-  collectionId: string;
-  title: string;
-  props: Record<string, unknown>;
-  createdBy: string;
-  updatedBy: string;
-  updatedAt: string;
-}
+const ROLLUP_FN_LABELS: Record<RollupFn, string> = {
+  count: "计数（关联记录数）",
+  sum: "求和（数字字段）",
+  avg: "平均值（数字字段）",
+  min: "最小值（数字字段）",
+  max: "最大值（数字字段）",
+  checked: "已勾选数（勾选字段）",
+  values: "拼接去重值（文本/选项/标题）",
+};
 
 interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
+  onRecordsChanged?: () => void;
   /** 审计面板打开时自增，用来收起本视图的 Side Peek（D-25） */
   peekCloseSignal?: number;
   /** Side Peek 开关变化时通知外层（D-25） */
@@ -98,6 +89,7 @@ function loadWidths(collectionId: string): Record<string, number> {
 export default function TableView({
   collectionId,
   token,
+  onRecordsChanged,
   peekCloseSignal,
   onPeekChange,
   filters,
@@ -110,8 +102,15 @@ export default function TableView({
   // 字段设置面板要拿到全部字段；表格只画可见的
   const shown = fields.filter((f) => !f.hidden);
   const [rows, setRows] = useState<RecordRow[]>([]);
+  const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
+  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
   const closePeek = useCallback(() => setSelectedRecord(null), []);
+
+  const mergeRelationTitles = useCallback((extra?: Record<string, string>) => {
+    if (!extra || Object.keys(extra).length === 0) return;
+    setRelationTitles((prev) => ({ ...prev, ...extra }));
+  }, []);
 
   // Side Peek 与右侧审计面板互斥（D-25）
   usePeekExclusion({
@@ -134,7 +133,13 @@ export default function TableView({
     setLoading(true);
     try {
       const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<{ fields: Field[]; rows: RecordRow[]; total: number }>(
+        callOp<{
+          fields: Field[];
+          rows: RecordRow[];
+          total: number;
+          templates?: RecordTemplateItem[];
+          relationTitles?: Record<string, string>;
+        }>(
           "collection.query",
           {
             collectionId,
@@ -149,6 +154,8 @@ export default function TableView({
       onFields(data.fields);
       setRows(data.rows);
       setTotal(data.total);
+      setTemplates(data.templates ?? []);
+      setRelationTitles(data.relationTitles ?? {});
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
@@ -163,12 +170,15 @@ export default function TableView({
     if (adding) return;
     setAdding(true);
     try {
-      const data = await callOp<{ record: RecordRow }>(
+      const data = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
         "record.create",
         { collectionId, values: {} },
         token,
       );
+      mergeRelationTitles(data.relationTitles);
       setRows((prev) => [...prev, data.record]);
+      setTotal((t) => t + 1);
+      onRecordsChanged?.();
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "新增失败");
@@ -253,9 +263,24 @@ export default function TableView({
         >
           <SlidersIcon />
         </button>
-        <button className={styles.addBtn} onClick={addRow} disabled={adding}>
-          {adding ? "新增中…" : "＋ 新增记录"}
-        </button>
+        <TemplateSplitButton
+          collectionId={collectionId}
+          token={token}
+          fields={fields}
+          templates={templates}
+          relationTitles={relationTitles}
+          onTemplatesChange={setTemplates}
+          onError={setError}
+          onRecordCreated={(rec, opts) => {
+            mergeRelationTitles(opts.relationTitles);
+            setRows((prev) => (prev.some((r) => r.id === rec.id) ? prev : [...prev, rec]));
+            setTotal((t) => t + 1);
+            onRecordsChanged?.();
+            if (opts.fromTemplate) {
+              setSelectedRecord(rec);
+            }
+          }}
+        />
       </header>
 
       <div className={styles.scroller}>
@@ -277,6 +302,11 @@ export default function TableView({
                   >
                     <TypeIcon type={f.type} className={styles.typeIcon} />
                     <span className={styles.thName}>{f.name}</span>
+                    {f.sensitive && (
+                      <span className={styles.sensitiveBadge} title="敏感字段：Agent 修改需人工审批">
+                        敏感
+                      </span>
+                    )}
                     <SortMark sorts={sorts} fieldId={f.id} />
                   </button>
                   <ColumnResizer
@@ -337,8 +367,15 @@ export default function TableView({
                       <Cell
                         field={f}
                         row={r}
+                        relationTitles={relationTitles}
+                        onRelationTitles={mergeRelationTitles}
                         token={token}
-                        onSaved={saved}
+                        onSaved={(updated) => {
+                          saved(updated);
+                          if (selectedRecord?.id === updated.id) {
+                            setSelectedRecord(updated);
+                          }
+                        }}
                         onError={setError}
                       />
                     </td>
@@ -368,13 +405,20 @@ export default function TableView({
           token={token}
           collectionId={collectionId}
           onClose={() => setSettingsOpen(false)}
-          onSaved={(next) => { setFields(next); onFields(next); setError(null); }}
+          onSaved={(next) => {
+            setFields(next);
+            onFields(next);
+            setError(null);
+            void load();
+          }}
         />
       )}
       {selectedRecord && (
         <RecordPeek
           record={selectedRecord}
           fields={fields}
+          relationTitles={relationTitles}
+          onRelationTitles={mergeRelationTitles}
           token={token}
           onSaved={(updated) => {
             saved(updated);
@@ -406,7 +450,7 @@ function SortMark({ sorts, fieldId }: { sorts: SortRule[]; fieldId: string }) {
 
 /* ------------------------------ 字段设置 ------------------------------ */
 
-const FIELD_TYPES: FieldType[] = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "file"];
+const FIELD_TYPES: FieldType[] = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "rollup", "file"];
 
 /** 新字段的 id 由显示名生成，撞了就加数字 */
 function slugId(name: string, taken: Set<string>): string {
@@ -474,8 +518,19 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
         return;
       }
       if (f.type === "relation" && !f.relationTarget?.trim()) {
-        setError(`「${f.name}」是关联字段，必须填写目标集合 id`);
+        setError(`「${f.name}」是关联字段，必须选择目标集合`);
         return;
+      }
+      if (f.type === "rollup") {
+        if (!f.rollupRelation?.trim()) {
+          setError(`「${f.name}」是汇总字段，必须选择关联字段`);
+          return;
+        }
+        const rel = draft.find((x) => x.id === f.rollupRelation && x.type === "relation");
+        if (!rel) {
+          setError(`汇总字段「${f.name}」引用的关联字段不存在`);
+          return;
+        }
       }
     }
     setError(null);
@@ -483,7 +538,15 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
     try {
       const data = await callOp<{ fields: Field[] }>(
         "collection.updateSchema",
-        { collectionId, fields: draft.map((f) => ({ ...f, name: f.name.trim(), hidden: f.hidden || undefined })) },
+        {
+          collectionId,
+          fields: draft.map((f) => ({
+            ...f,
+            name: f.name.trim(),
+            hidden: f.hidden || undefined,
+            sensitive: f.sensitive || undefined,
+          })),
+        },
         token,
       );
       onSaved(data.fields);
@@ -516,6 +579,8 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
               {editing === f.id ? (
                 <FieldEditor
                   field={f}
+                  allFields={draft}
+                  token={token}
                   onChange={(p) => patch(f.id, p)}
                   onDone={() => setEditing(null)}
                 />
@@ -524,6 +589,7 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
                   <button className={styles.fieldMain} onClick={() => setEditing(f.id)}>
                     <span className={styles.fieldName}>{f.name}</span>
                     <span className={styles.fieldType}>{TYPE_LABEL[f.type]}</span>
+                    {f.sensitive && <span className={styles.sensitiveBadge}>敏感</span>}
                   </button>
                   <button
                     className={styles.iconBtn}
@@ -574,12 +640,62 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
   );
 }
 
-function FieldEditor({ field, onChange, onDone }: {
+function FieldEditor({ field, allFields, token, onChange, onDone }: {
   field: Field;
+  allFields: Field[];
+  token: string;
   onChange: (p: Partial<Field>) => void;
   onDone: () => void;
 }) {
   const needsOptions = field.type === "select" || field.type === "multiSelect";
+  const relationFields = allFields.filter((f) => f.type === "relation" && f.id !== field.id);
+  const [collections, setCollections] = useState<Array<{ id: string; title: string }>>([]);
+  const [targetFields, setTargetFields] = useState<Field[]>([]);
+
+  useEffect(() => {
+    if (field.type !== "relation") return;
+    let cancelled = false;
+    callOp<{ nodes: Array<{ id: string; type: string; title: string }> }>(
+      "node.list",
+      { limit: 200 },
+      token,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setCollections(
+          res.nodes
+            .filter((n) => n.type === "collection")
+            .map((n) => ({ id: n.id, title: n.title || "未命名集合" })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setCollections([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [field.type, token]);
+
+  const selectedRel = relationFields.find((r) => r.id === field.rollupRelation);
+  useEffect(() => {
+    const targetColId = selectedRel?.relationTarget;
+    if (field.type !== "rollup" || !targetColId) {
+      setTargetFields([]);
+      return;
+    }
+    let cancelled = false;
+    callOp<{ fields: Field[] }>("collection.query", { collectionId: targetColId, limit: 1 }, token)
+      .then((res) => {
+        if (!cancelled) setTargetFields(res.fields ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setTargetFields([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [field.type, selectedRel?.relationTarget, token]);
+
   return (
     <div className={styles.editor}>
       <label className={styles.editorLabel}>
@@ -601,7 +717,17 @@ function FieldEditor({ field, onChange, onDone }: {
           onChange={(e) => {
             const type = e.target.value as FieldType;
             const opt = type === "select" || type === "multiSelect";
-            onChange({ type, options: opt ? (field.options ?? ["选项 1"]) : undefined });
+            const defaultRel = type === "rollup" ? relationFields[0]?.id : undefined;
+            onChange({
+              type,
+              options: opt ? (field.options ?? ["选项 1"]) : undefined,
+              ...(type === "rollup"
+                ? {
+                    rollupRelation: field.rollupRelation ?? defaultRel,
+                    rollupFn: field.rollupFn ?? "count",
+                  }
+                : {}),
+            });
           }}
         >
           {FIELD_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
@@ -621,14 +747,71 @@ function FieldEditor({ field, onChange, onDone }: {
       )}
       {field.type === "relation" && (
         <label className={styles.editorLabel}>
-          目标集合 id
-          <input
-            className={styles.input}
-            value={field.relationTarget ?? ""}
-            placeholder="集合节点的 id"
-            onChange={(e) => onChange({ relationTarget: e.target.value })}
-          />
+          目标集合
+          {collections.length > 0 ? (
+            <select
+              className={styles.select}
+              value={field.relationTarget ?? ""}
+              onChange={(e) => onChange({ relationTarget: e.target.value })}
+            >
+              <option value="">请选择目标集合…</option>
+              {collections.map((col) => (
+                <option key={col.id} value={col.id}>
+                  {col.title}（{col.id.slice(-6)}）
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              className={styles.input}
+              value={field.relationTarget ?? ""}
+              placeholder="集合节点的 id"
+              onChange={(e) => onChange({ relationTarget: e.target.value })}
+            />
+          )}
         </label>
+      )}
+      {field.type === "rollup" && (
+        <>
+          <label className={styles.editorLabel}>
+            关联字段
+            <select
+              className={styles.select}
+              value={field.rollupRelation ?? ""}
+              onChange={(e) => onChange({ rollupRelation: e.target.value })}
+            >
+              <option value="">请选择本集合的关联字段…</option>
+              {relationFields.map((rf) => (
+                <option key={rf.id} value={rf.id}>{rf.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.editorLabel}>
+            目标字段
+            <select
+              className={styles.select}
+              value={field.rollupTargetField ?? "title"}
+              onChange={(e) => onChange({ rollupTargetField: e.target.value })}
+            >
+              <option value="title">记录标题</option>
+              {targetFields.map((tf) => (
+                <option key={tf.id} value={tf.id}>{tf.name}（{TYPE_LABEL[tf.type]}）</option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.editorLabel}>
+            汇总方式
+            <select
+              className={styles.select}
+              value={field.rollupFn ?? "count"}
+              onChange={(e) => onChange({ rollupFn: e.target.value as RollupFn })}
+            >
+              {(Object.keys(ROLLUP_FN_LABELS) as RollupFn[]).map((fn) => (
+                <option key={fn} value={fn}>{ROLLUP_FN_LABELS[fn]}</option>
+              ))}
+            </select>
+          </label>
+        </>
       )}
       {needsOptions && (
         <label className={styles.editorLabel}>
@@ -643,6 +826,14 @@ function FieldEditor({ field, onChange, onDone }: {
           />
         </label>
       )}
+      <label className={styles.checkRow}>
+        <input
+          type="checkbox"
+          checked={Boolean(field.sensitive)}
+          onChange={(e) => onChange({ sensitive: e.target.checked || undefined })}
+        />
+        <span>敏感字段（Agent 修改该列值或结构时需人工审批）</span>
+      </label>
       <p className={styles.typeHint}>改类型时，能转换的值会保留，不能转换的会清空。</p>
       <button className={styles.ghostBtn} onClick={onDone}>完成</button>
     </div>
@@ -725,6 +916,8 @@ function ColumnResizer({ fieldId, width, onPreview, onCommit }: ResizerProps) {
 interface CellProps {
   field: Field;
   row: RecordRow;
+  relationTitles: Record<string, string>;
+  onRelationTitles: (extra?: Record<string, string>) => void;
   token: string;
   onSaved: (r: RecordRow) => void;
   onError: (msg: string | null) => void;
@@ -735,17 +928,18 @@ interface CellProps {
  * 文本类用本地 state + blur 保存，避免每个字符打一次请求；
  * 选择类立即保存，因为点击本身就是明确的完成动作。
  */
-function Cell({ field, row, token, onSaved, onError }: CellProps) {
+function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, onError }: CellProps) {
   const raw = row.props[field.id];
 
   /** 返回是否保存成功；失败时文本格会退回上次保存的值 */
   async function save(value: unknown): Promise<boolean> {
     try {
-      const data = await callOp<{ record: RecordRow }>(
+      const data = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
         "record.update",
         { recordId: row.id, values: { [field.id]: value } },
         token,
       );
+      onRelationTitles(data.relationTitles);
       onSaved(data.record);
       onError(null);
       return true;
@@ -832,7 +1026,8 @@ function Cell({ field, row, token, onSaved, onError }: CellProps) {
     }
 
     case "formula":
-      // 计算字段只读：显示计算结果，不可编辑
+    case "rollup":
+      // 计算 / 汇总字段只读：显示服务端派生结果，不可编辑
       return (
         <span className={styles.formulaCell} aria-label={field.name}>
           {raw === null || raw === undefined ? "" : String(raw)}
@@ -840,12 +1035,14 @@ function Cell({ field, row, token, onSaved, onError }: CellProps) {
       );
 
     case "relation": {
-      // 关联字段：当前版本以文本形式显示/编辑记录 id
       return (
-        <TextCell
-          initial={typeof raw === "string" ? raw : ""}
-          onCommit={(v) => save(v === "" ? null : v)}
+        <RelationPicker
           label={field.name}
+          targetCollectionId={field.relationTarget}
+          value={raw}
+          relationTitles={relationTitles}
+          token={token}
+          onChange={(next) => save(next)}
         />
       );
     }

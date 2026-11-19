@@ -1,14 +1,19 @@
 import { z } from "zod";
 import { defineOp } from "../types.js";
+import { normalizeAgentQuota, type AgentQuota } from "./agents.js";
 
 export interface PrincipalView {
   id: string;
   kind: "human" | "agent" | "service";
   handle: string;
   displayName: string;
+  email?: string | null;
   ownerId: string | null;
   agentKind: string | null;
   trustLevel: number;
+  quota?: AgentQuota;
+  writesLastHour?: number;
+  writesLastDay?: number;
   status: string;
   lastActiveAt: string | null;
   createdAt: string;
@@ -29,7 +34,7 @@ export const principalList = defineOp({
   }),
   output: z.object({ principals: z.array(z.custom<PrincipalView>()) }),
   relation: "viewer",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
@@ -39,16 +44,22 @@ export const principalList = defineOp({
       kind: PrincipalView["kind"];
       handle: string;
       display_name: string;
+      email: string | null;
       owner_id: string | null;
       agent_kind: string | null;
       trust_level: number;
+      quota: Record<string, unknown>;
+      writes_last_hour: number;
+      writes_last_day: number;
       status: string;
       last_active_at: Date | null;
       created_at: Date;
     }>(
-      `select p.id, p.kind, p.handle, p.display_name, p.owner_id, p.agent_kind,
-              p.trust_level, p.status, p.created_at,
-              (select max(c.created_at) from changes c where c.principal_id = p.id) as last_active_at
+      `select p.id, p.kind, p.handle, p.display_name, p.email, p.owner_id, p.agent_kind,
+              p.trust_level, p.quota, p.status, p.created_at,
+              (select max(c.created_at) from changes c where c.principal_id = p.id) as last_active_at,
+              (select count(*)::int from changes c where c.principal_id = p.id and c.created_at >= now() - interval '1 hour') as writes_last_hour,
+              (select count(*)::int from changes c where c.principal_id = p.id and c.created_at >= now() - interval '24 hours') as writes_last_day
          from principals p
         where p.workspace_id = $1
           and ($2::text is null or p.kind = $2)
@@ -61,9 +72,13 @@ export const principalList = defineOp({
         kind: r.kind,
         handle: r.handle,
         displayName: r.display_name,
+        email: r.email,
         ownerId: r.owner_id,
         agentKind: r.agent_kind,
         trustLevel: r.trust_level,
+        quota: normalizeAgentQuota(r.quota),
+        writesLastHour: r.writes_last_hour,
+        writesLastDay: r.writes_last_day,
         status: r.status,
         lastActiveAt: r.last_active_at ? r.last_active_at.toISOString() : null,
         createdAt: r.created_at.toISOString(),
@@ -80,7 +95,7 @@ export const principalWhoami = defineOp({
   input: z.object({}),
   output: z.object({ principal: z.custom<PrincipalView>() }),
   relation: "viewer",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,

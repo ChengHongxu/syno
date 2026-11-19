@@ -252,7 +252,7 @@ export const fileDelete = defineOp({
       riskClass: 1,
       nodeId: null,
       payload: { fileId: input.fileId },
-      inverse: null,
+      inverse: deleted ? { kind: "file.restore", fileId: input.fileId } : null,
     });
 
     return { fileId: input.fileId, deleted };

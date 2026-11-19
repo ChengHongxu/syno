@@ -180,6 +180,27 @@ export function PageLinkIcon(props: IconProps) {
   );
 }
 
+export function BlockRefIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M9 5c-2.5 2-4 4.5-4 7s1.5 5 4 7" />
+      <path d="M15 5c2.5 2 4 4.5 4 7s-1.5 5-4 7" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+export function EmbedBlockIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M7 8h10" />
+      <path d="M7 12h7" />
+      <path d="M7 16h5" />
+    </Svg>
+  );
+}
+
 export function TableIcon(props: IconProps) {
   return (
     <Svg {...props}>
@@ -221,6 +242,8 @@ export const SLASH_ICONS = {
   callout: CalloutIcon,
   toggle: ToggleIcon,
   pageLink: PageLinkIcon,
+  blockRef: BlockRefIcon,
+  embedBlock: EmbedBlockIcon,
   table: TableIcon,
   image: ImageIcon,
 } as const;
@@ -262,6 +285,54 @@ export function MonitorIcon(props: IconProps) {
     <Svg {...props}>
       <rect x="2" y="3" width="20" height="14" rx="2" />
       <path d="M8 21h8M12 17v4" />
+    </Svg>
+  );
+}
+
+/** 公开分享图标：地球 / 外链节点 */
+export function ShareIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18" />
+    </Svg>
+  );
+}
+
+/** 快速捕获图标：闪电 */
+export function BoltIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+    </Svg>
+  );
+}
+
+/** 沉浸阅读模式图标：翻开的书 */
+export function BookOpenIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v14.5a1.5 1.5 0 0 0-1.5-1.5h-6A2.5 2.5 0 0 0 2 20.5V5.5Z" />
+      <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v14.5a1.5 1.5 0 0 1 1.5-1.5h6A2.5 2.5 0 0 1 22 20.5V5.5Z" />
+    </Svg>
+  );
+}
+
+/** 返回编辑图标：铅笔 */
+export function EditIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </Svg>
+  );
+}
+
+/** 文档目录（TOC）图标 */
+export function TocIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 6h16M4 12h11M4 18h14" />
     </Svg>
   );
 }

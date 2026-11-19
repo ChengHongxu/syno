@@ -1,0 +1,1713 @@
+/**
+ * 公开分享页（只读 SSR + SEO + 密码解锁 + 访客评论 + 分享范围内附件分发）。
+ *
+ * 路由：
+ * - GET  /s/:token               分享首页（节点分享直达该页；空间分享默认展示首篇文档）
+ * - GET  /s/:token/n/:nodeId     分享范围内的子页 / 空间内任意页面
+ * - POST /s/:token/unlock        校验访问密码并签发 HttpOnly HMAC 解锁 Cookie
+ * - POST /s/:token/comments      提交访客评论（支持原生 HTML 表单与 JSON fetch，含 IP 限流与蜜罐）
+ * - GET  /s/:token/files/:fileId 仅分发被分享范围内节点实际引用的附件
+ * - GET  /s/:token/sitemap.xml   允许收录且无密码保护时输出 XML Sitemap
+ * - GET  /robots.txt             搜索引擎抓取策略
+ */
+import { createHash } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Pool } from "pg";
+import { ulid } from "@syno/shared";
+import {
+  blockText,
+  nodeRefTarget,
+  readFileBytes,
+  signShareUnlockToken,
+  verifySharePassword,
+  verifyShareUnlockToken,
+  type Block,
+  type BlockTree,
+  type InlineNode,
+  type ShareLinkRow,
+} from "@syno/operations";
+import type { Config } from "./config.js";
+import { effectiveBaseUrl } from "./oauth.js";
+
+interface SharedNodeRow {
+  id: string;
+  parent_id: string | null;
+  type: string;
+  title: string;
+  doc: BlockTree | null;
+  props: Record<string, unknown> | null;
+  sort_key: string;
+  updated_at: Date;
+  created_at: Date;
+}
+
+interface TreeItem {
+  node: SharedNodeRow;
+  children: TreeItem[];
+}
+
+interface TocHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+interface PublicComment {
+  id: string;
+  authorName: string;
+  body: string;
+  blockId: string | null;
+  createdAt: Date;
+}
+
+const UNLOCK_TTL_SEC = 7 * 24 * 3600;
+const COMMENT_RATE_WINDOW_MIN = 10;
+const COMMENT_RATE_LIMIT = 12;
+
+function shareHmacSecret(cfg: Config): string {
+  const seed = process.env.SYNO_SHARE_SECRET || cfg.databaseUrl || "syno-share-dev-secret";
+  return createHash("sha256").update(`syno-share-v1:${seed}`).digest("hex");
+}
+
+function shareCookieName(token: string): string {
+  const safe = token.replace(/[^A-Za-z0-9_-]/g, "");
+  return `syno_share_${safe}`;
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
+function wantsJson(req: FastifyRequest): boolean {
+  const accept = (req.headers.accept ?? "").toLowerCase();
+  const contentType = (req.headers["content-type"] ?? "").toLowerCase();
+  return accept.includes("application/json") || contentType.includes("application/json");
+}
+
+function formatDateZh(d: Date): string {
+  try {
+    return new Intl.DateTimeFormat("zh-CN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 16).replace("T", " ");
+  }
+}
+
+function isSafeExternalUrl(href: string): boolean {
+  try {
+    const u = new URL(href);
+    return u.protocol === "http:" || u.protocol === "https:" || u.protocol === "mailto:";
+  } catch {
+    return false;
+  }
+}
+
+function extractApiFileId(src: string): string | null {
+  const m = src.match(/^\/api\/files\/([A-Za-z0-9_-]{6,64})(?:[?#].*)?$/);
+  return m?.[1] ?? null;
+}
+
+function rewriteImageSrc(src: string, shareToken: string): string | null {
+  const fileId = extractApiFileId(src);
+  if (fileId) return `/s/${encodeURIComponent(shareToken)}/files/${encodeURIComponent(fileId)}`;
+  if (isSafeExternalUrl(src)) return src;
+  return null;
+}
+
+/** 从块树提取纯文本摘要（供 SEO meta description / OpenGraph） */
+function extractExcerpt(tree: BlockTree | null, maxLen = 160): string {
+  if (!tree || !Array.isArray(tree.root)) return "";
+  const chunks: string[] = [];
+  let total = 0;
+  const walk = (ids: string[]) => {
+    for (const id of ids) {
+      if (total >= maxLen + 20) return;
+      const b = tree.blocks[id];
+      if (!b) continue;
+      const txt = blockText(b).replace(/\s+/g, " ").trim();
+      if (txt) {
+        chunks.push(txt);
+        total += txt.length + 1;
+      }
+      if (b.children?.length) walk(b.children);
+    }
+  };
+  walk(tree.root);
+  const joined = chunks.join(" ").trim();
+  if (joined.length <= maxLen) return joined;
+  return `${joined.slice(0, maxLen - 1)}…`;
+}
+
+/** 收集节点内引用的全部 fileId（图片块 + 集合记录的 file 字段） */
+function collectReferencedFileIds(nodes: SharedNodeRow[]): Set<string> {
+  const ids = new Set<string>();
+  const scanJson = (val: unknown) => {
+    if (!val) return;
+    if (typeof val === "string") {
+      const m = extractApiFileId(val);
+      if (m) ids.add(m);
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) scanJson(item);
+      return;
+    }
+    if (typeof val === "object") {
+      const obj = val as Record<string, unknown>;
+      if (typeof obj.src === "string") {
+        const m = extractApiFileId(obj.src);
+        if (m) ids.add(m);
+      }
+      if (typeof obj.url === "string") {
+        const m = extractApiFileId(obj.url);
+        if (m) ids.add(m);
+      }
+      for (const v of Object.values(obj)) {
+        if (v && typeof v === "object") scanJson(v);
+      }
+    }
+  };
+
+  for (const n of nodes) {
+    if (n.doc) {
+      for (const b of Object.values(n.doc.blocks ?? {})) {
+        scanJson(b.props);
+      }
+    }
+    if (n.type === "record" && n.props) {
+      // 记录属性里文件字段可能存为裸 ULID 数组或对象数组，同时按 schema 检查
+      scanJson(n.props);
+    }
+  }
+  return ids;
+}
+
+/** 从记录节点集合中按所属集合的 file 类型字段收集文件 ID */
+function collectCollectionRecordFileIds(
+  collections: SharedNodeRow[],
+  recordsByCollection: Map<string, SharedNodeRow[]>,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const col of collections) {
+    const schema = (col.props?.schema ?? {}) as { fields?: Array<{ id: string; type: string }> };
+    const fileFieldIds = (schema.fields ?? [])
+      .filter((f) => f.type === "file")
+      .map((f) => f.id);
+    if (fileFieldIds.length === 0) continue;
+    const recs = recordsByCollection.get(col.id) ?? [];
+    for (const r of recs) {
+      for (const fid of fileFieldIds) {
+        const val = r.props?.[fid];
+        if (!Array.isArray(val)) continue;
+        for (const entry of val) {
+          if (typeof entry === "string" && entry.length >= 6) {
+            ids.add(entry);
+          } else if (entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string") {
+            ids.add((entry as { id: string }).id);
+          }
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+/** 解析分享范围内允许公开访问的全部页面/集合节点 */
+async function loadSharedScope(
+  pool: Pool,
+  share: ShareLinkRow,
+): Promise<{
+  spaceName: string;
+  navNodes: SharedNodeRow[];
+  byId: Map<string, SharedNodeRow>;
+  rootTree: TreeItem[];
+  defaultNodeId: string | null;
+}> {
+  const spaceRes = await pool.query<{ name: string }>(
+    "select name from spaces where id = $1 and workspace_id = $2",
+    [share.space_id, share.workspace_id],
+  );
+  const spaceName = spaceRes.rows[0]?.name ?? "同知空间";
+
+  let navNodes: SharedNodeRow[] = [];
+
+  if (share.target_type === "space") {
+    const res = await pool.query<SharedNodeRow>(
+      `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+         from nodes
+        where workspace_id = $1
+          and space_id = $2
+          and deleted_at is null
+          and type in ('doc', 'collection')
+        order by sort_key asc, created_at asc`,
+      [share.workspace_id, share.space_id],
+    );
+    navNodes = res.rows;
+  } else {
+    if (!share.include_children) {
+      const res = await pool.query<SharedNodeRow>(
+        `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+           from nodes
+          where workspace_id = $1
+            and id = $2
+            and deleted_at is null`,
+        [share.workspace_id, share.target_id],
+      );
+      navNodes = res.rows;
+    } else {
+      const res = await pool.query<SharedNodeRow>(
+        `with recursive sub as (
+           select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+             from nodes
+            where workspace_id = $1 and id = $2 and deleted_at is null
+           union all
+           select n.id, n.parent_id, n.type, n.title, n.doc, n.props, n.sort_key, n.updated_at, n.created_at
+             from nodes n
+             join sub s on n.parent_id = s.id
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.type in ('doc', 'collection')
+         )
+         select * from sub order by sort_key asc, created_at asc`,
+        [share.workspace_id, share.target_id],
+      );
+      navNodes = res.rows;
+    }
+  }
+
+  const byId = new Map<string, SharedNodeRow>(navNodes.map((n) => [n.id, n]));
+  const items = new Map<string, TreeItem>(navNodes.map((n) => [n.id, { node: n, children: [] }]));
+  const rootTree: TreeItem[] = [];
+
+  for (const n of navNodes) {
+    const item = items.get(n.id)!;
+    const isShareRoot = share.target_type === "node" && n.id === share.target_id;
+    if (!isShareRoot && n.parent_id && items.has(n.parent_id)) {
+      items.get(n.parent_id)!.children.push(item);
+    } else {
+      rootTree.push(item);
+    }
+  }
+
+  let defaultNodeId: string | null = null;
+  if (share.target_type === "node") {
+    defaultNodeId = byId.has(share.target_id) ? share.target_id : null;
+  } else {
+    const firstDoc = navNodes.find((n) => n.type === "doc") ?? navNodes[0] ?? null;
+    defaultNodeId = firstDoc?.id ?? null;
+  }
+
+  return { spaceName, navNodes, byId, rootTree, defaultNodeId };
+}
+
+function renderInlineNodes(
+  nodes: InlineNode[] | undefined,
+  shareToken: string,
+  allowedNodeIds: ReadonlySet<string>,
+): string {
+  if (!nodes || nodes.length === 0) return "";
+  return nodes
+    .map((n) => {
+      if (n.type === "hardBreak") return "<br />";
+      let html = escapeHtml(n.text ?? "");
+      for (const mark of n.marks ?? []) {
+        const type = typeof mark === "string" ? mark : mark.type;
+        const attrs = typeof mark === "string" ? {} : mark.attrs ?? {};
+        switch (type) {
+          case "bold":
+          case "strong":
+            html = `<strong>${html}</strong>`;
+            break;
+          case "italic":
+          case "em":
+            html = `<em>${html}</em>`;
+            break;
+          case "strike":
+          case "s":
+            html = `<s>${html}</s>`;
+            break;
+          case "code":
+            html = `<code class="inline-code">${html}</code>`;
+            break;
+          case "underline":
+            html = `<u>${html}</u>`;
+            break;
+          case "link": {
+            const rawHref = typeof attrs.href === "string" ? attrs.href.trim() : "";
+            const targetNodeId = rawHref ? nodeRefTarget(rawHref) : null;
+            if (targetNodeId) {
+              if (allowedNodeIds.has(targetNodeId)) {
+                const hashMatch = rawHref.match(/(#[A-Za-z0-9_-]+)$/);
+                const hash = hashMatch ? `#b-${escapeHtml(hashMatch[1]!.slice(1))}` : "";
+                html = `<a class="internal-link" href="/s/${encodeURIComponent(shareToken)}/n/${encodeURIComponent(targetNodeId)}${hash}">${html}</a>`;
+              } else {
+                html = `<span class="internal-ref" title="该链接指向未在此次分享范围内的内部页面">${html}</span>`;
+              }
+            } else if (rawHref && isSafeExternalUrl(rawHref)) {
+              html = `<a href="${escapeHtml(rawHref)}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+      return html;
+    })
+    .join("");
+}
+
+function renderBlockTreeHtml(
+  tree: BlockTree | null,
+  ctx: {
+    shareToken: string;
+    allowedNodeIds: ReadonlySet<string>;
+    nodesById: ReadonlyMap<string, SharedNodeRow>;
+  },
+): { html: string; toc: TocHeading[] } {
+  const toc: TocHeading[] = [];
+  if (!tree || !Array.isArray(tree.root) || tree.root.length === 0) {
+    return {
+      html: `<p class="empty-doc">此页面暂无正文内容。</p>`,
+      toc,
+    };
+  }
+
+  const renderNode = (id: string, depth: number): string => {
+    if (depth > 10) return "";
+    const b: Block | undefined = tree.blocks[id];
+    if (!b) return "";
+    const inline = renderInlineNodes(b.content, ctx.shareToken, ctx.allowedNodeIds);
+    const childrenHtml = (b.children ?? []).map((cid) => renderNode(cid, depth + 1)).join("");
+    const safeId = `b-${escapeHtml(b.id)}`;
+
+    switch (b.type) {
+      case "heading": {
+        const rawLevel = Number(b.props?.level ?? 2);
+        const level = rawLevel === 1 ? 1 : rawLevel === 3 ? 3 : 2;
+        const plain = blockText(b).trim();
+        if (plain) toc.push({ id: safeId, level, text: plain });
+        return `<h${level} id="${safeId}" class="doc-h${level}">${inline || "&nbsp;"}<a class="heading-anchor" href="#${safeId}" aria-label="复制标题锚点">#</a></h${level}>${childrenHtml}`;
+      }
+      case "paragraph": {
+        if (!inline && !childrenHtml) return `<p id="${safeId}" class="doc-p doc-p-empty">&nbsp;</p>`;
+        return `<p id="${safeId}" class="doc-p">${inline}</p>${childrenHtml}`;
+      }
+      case "bulletList":
+        return `<ul id="${safeId}" class="doc-ul">${childrenHtml}</ul>`;
+      case "orderedList": {
+        const start = Number(b.props?.start ?? 1);
+        const startAttr = Number.isFinite(start) && start > 1 ? ` start="${Math.floor(start)}"` : "";
+        return `<ol id="${safeId}" class="doc-ol"${startAttr}>${childrenHtml}</ol>`;
+      }
+      case "listItem":
+        return `<li id="${safeId}">${inline}${childrenHtml}</li>`;
+      case "taskList":
+        return `<ul id="${safeId}" class="doc-tasks">${childrenHtml}</ul>`;
+      case "taskItem": {
+        const checked = Boolean(b.props?.checked);
+        return `<li id="${safeId}" class="doc-task${checked ? " is-checked" : ""}"><span class="task-box" aria-hidden="true">${checked ? "✓" : ""}</span><div class="task-content">${inline}${childrenHtml}</div></li>`;
+      }
+      case "blockquote":
+        return `<blockquote id="${safeId}" class="doc-quote">${inline}${childrenHtml}</blockquote>`;
+      case "codeBlock": {
+        const lang = typeof b.props?.language === "string" && b.props.language.trim() ? b.props.language.trim() : "text";
+        const code = escapeHtml(blockText(b));
+        return `<figure id="${safeId}" class="doc-code"><figcaption class="doc-code-lang">${escapeHtml(lang)}</figcaption><pre><code>${code}</code></pre></figure>`;
+      }
+      case "callout": {
+        const tone = typeof b.props?.tone === "string" ? b.props.tone : "info";
+        const allowedTone = ["info", "warn", "danger", "ok", "neutral"].includes(tone) ? tone : "info";
+        const emoji = typeof b.props?.emoji === "string" ? b.props.emoji : "";
+        return `<aside id="${safeId}" class="doc-callout tone-${allowedTone}">${emoji ? `<span class="callout-icon" aria-hidden="true">${escapeHtml(emoji)}</span>` : ""}<div class="callout-body">${inline}${childrenHtml}</div></aside>`;
+      }
+      case "toggle": {
+        const summary = typeof b.props?.summary === "string" && b.props.summary.trim()
+          ? escapeHtml(b.props.summary.trim())
+          : inline || "展开内容";
+        return `<details id="${safeId}" class="doc-toggle" open><summary>${summary}</summary><div class="toggle-body">${childrenHtml}</div></details>`;
+      }
+      case "horizontalRule":
+        return `<hr id="${safeId}" class="doc-hr" />`;
+      case "image": {
+        const rawSrc = typeof b.props?.src === "string" ? b.props.src.trim() : "";
+        const safeSrc = rawSrc ? rewriteImageSrc(rawSrc, ctx.shareToken) : null;
+        const alt = typeof b.props?.alt === "string" ? b.props.alt : "";
+        const title = typeof b.props?.title === "string" ? b.props.title : "";
+        if (!safeSrc) return "";
+        return `<figure id="${safeId}" class="doc-img"><img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy" />${title ? `<figcaption>${escapeHtml(title)}</figcaption>` : ""}</figure>`;
+      }
+      case "table":
+        return `<div id="${safeId}" class="doc-table-wrap"><table class="doc-table"><tbody>${childrenHtml}</tbody></table></div>`;
+      case "tableRow":
+        return `<tr>${childrenHtml}</tr>`;
+      case "tableHeader":
+        return `<th>${inline}${childrenHtml}</th>`;
+      case "tableCell":
+        return `<td>${inline}${childrenHtml}</td>`;
+      case "embedBlock": {
+        const targetNodeId = typeof b.props?.targetNodeId === "string" ? b.props.targetNodeId.trim() : "";
+        const targetBlockId = typeof b.props?.targetBlockId === "string" ? b.props.targetBlockId.trim() : "";
+        const targetNode = targetNodeId ? ctx.nodesById.get(targetNodeId) : undefined;
+        if (!targetNode) {
+          return `<div id="${safeId}" class="doc-embed doc-embed-muted">同步嵌入块（源内容未包含在本次分享范围内）</div>`;
+        }
+        const targetBlock = targetBlockId ? targetNode.doc?.blocks?.[targetBlockId] : undefined;
+        const previewText = targetBlock
+          ? blockText(targetBlock).trim()
+          : extractExcerpt(targetNode.doc, 180);
+        const href = `/s/${encodeURIComponent(ctx.shareToken)}/n/${encodeURIComponent(targetNode.id)}${targetBlockId ? `#b-${encodeURIComponent(targetBlockId)}` : ""}`;
+        return `<aside id="${safeId}" class="doc-embed"><div class="doc-embed-head"><span class="doc-embed-badge">同步嵌入</span><a href="${href}">${escapeHtml(targetNode.title || "无标题")}</a></div><div class="doc-embed-body">${escapeHtml(previewText || "点击查看原页面")}</div></aside>`;
+      }
+      default:
+        return `<div id="${safeId}" class="doc-p">${inline}${childrenHtml}</div>`;
+    }
+  };
+
+  const html = tree.root.map((id) => renderNode(id, 0)).join("\n");
+  return { html, toc };
+}
+
+/** 将集合节点渲染为只读数据表 HTML */
+async function renderCollectionHtml(
+  pool: Pool,
+  share: ShareLinkRow,
+  collectionNode: SharedNodeRow,
+): Promise<{ html: string; excerpt: string }> {
+  const schema = (collectionNode.props?.schema ?? {}) as {
+    fields?: Array<{
+      id: string;
+      name: string;
+      type: string;
+      options?: Array<{ value: string; label?: string; color?: string }>;
+    }>;
+  };
+  const fields = (schema.fields ?? []).filter((f) => f.type !== "relation" && f.type !== "rollup");
+
+  const recRes = await pool.query<SharedNodeRow>(
+    `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+       from nodes
+      where workspace_id = $1 and parent_id = $2 and type = 'record' and deleted_at is null
+      order by sort_key asc, created_at asc
+      limit 300`,
+    [share.workspace_id, collectionNode.id],
+  );
+  const records = recRes.rows;
+
+  // 收集文件字段引用的元数据，用于展示文件名和下载链接
+  const fileIds = new Set<string>();
+  for (const f of fields) {
+    if (f.type !== "file") continue;
+    for (const r of records) {
+      const val = r.props?.[f.id];
+      if (!Array.isArray(val)) continue;
+      for (const item of val) {
+        if (typeof item === "string") fileIds.add(item);
+        else if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+          fileIds.add((item as { id: string }).id);
+        }
+      }
+    }
+  }
+  const fileMap = new Map<string, { name: string }>();
+  if (fileIds.size > 0) {
+    const fRes = await pool.query<{ id: string; name: string }>(
+      "select id, name from files where workspace_id = $1 and id = any($2::text[]) and deleted_at is null",
+      [share.workspace_id, Array.from(fileIds)],
+    );
+    for (const r of fRes.rows) fileMap.set(r.id, { name: r.name });
+  }
+
+  const formatCell = (
+    field: NonNullable<typeof schema.fields>[number],
+    val: unknown,
+  ): string => {
+    if (val === null || val === undefined || val === "") return `<span class="cell-empty">—</span>`;
+    if (field.type === "checkbox") return val ? "✓ 是" : "否";
+    if (field.type === "url" && typeof val === "string" && isSafeExternalUrl(val)) {
+      return `<a href="${escapeHtml(val)}" target="_blank" rel="noopener noreferrer">${escapeHtml(val)}</a>`;
+    }
+    if (field.type === "select" && typeof val === "string") {
+      return `<span class="tag-pill">${escapeHtml(val)}</span>`;
+    }
+    if ((field.type === "multiSelect" || field.type === "multi_select") && Array.isArray(val)) {
+      return val
+        .map((v) => `<span class="tag-pill">${escapeHtml(String(v))}</span>`)
+        .join(" ");
+    }
+    if (field.type === "file" && Array.isArray(val)) {
+      return val
+        .map((item) => {
+          const fid = typeof item === "string" ? item : (item as { id?: string })?.id;
+          if (!fid) return "";
+          const name = fileMap.get(fid)?.name ?? "附件";
+          return `<a class="file-chip" href="/s/${encodeURIComponent(share.token)}/files/${encodeURIComponent(fid)}" target="_blank" rel="noopener">${escapeHtml(name)}</a>`;
+        })
+        .filter(Boolean)
+        .join(" ");
+    }
+    if (typeof val === "object") return escapeHtml(JSON.stringify(val));
+    return escapeHtml(String(val));
+  };
+
+  if (records.length === 0) {
+    return {
+      html: `<p class="empty-doc">该集合暂无记录。</p>`,
+      excerpt: `${collectionNode.title || "数据集合"}（暂无记录）`,
+    };
+  }
+
+  const headHtml = `<tr><th>标题</th>${fields.map((f) => `<th>${escapeHtml(f.name)}</th>`).join("")}</tr>`;
+  const rowsHtml = records
+    .map(
+      (r) =>
+        `<tr><td class="col-title">${escapeHtml(r.title || "无标题")}</td>${fields
+          .map((f) => `<td>${formatCell(f, r.props?.[f.id])}</td>`)
+          .join("")}</tr>`,
+    )
+    .join("");
+
+  return {
+    html: `<div class="doc-table-wrap"><table class="doc-table collection-table"><thead>${headHtml}</thead><tbody>${rowsHtml}</tbody></table></div>`,
+    excerpt: `${collectionNode.title || "数据集合"} · 共 ${records.length} 条记录`,
+  };
+}
+
+function renderSidebarTree(
+  items: TreeItem[],
+  shareToken: string,
+  activeNodeId: string | null,
+  depth = 0,
+): string {
+  if (items.length === 0) return "";
+  return `<ul class="nav-list depth-${Math.min(depth, 4)}">${items
+    .map((it) => {
+      const active = it.node.id === activeNodeId;
+      const href = `/s/${encodeURIComponent(shareToken)}/n/${encodeURIComponent(it.node.id)}`;
+      const badge = it.node.type === "collection" ? `<span class="nav-kind">表</span>` : "";
+      const children = it.children.length > 0 ? renderSidebarTree(it.children, shareToken, activeNodeId, depth + 1) : "";
+      return `<li><a class="nav-link${active ? " is-active" : ""}" href="${href}"${active ? ' aria-current="page"' : ""}><span class="nav-title">${escapeHtml(it.node.title || "无标题")}</span>${badge}</a>${children}</li>`;
+    })
+    .join("")}</ul>`;
+}
+
+/** 复用 Syno 纸墨设计系统（apps/web/src/styles/tokens.css 真实色值） */
+const SHARE_CSS = `
+:root {
+  --paper: #ffffff;
+  --surface: #ffffff;
+  --surface-sunk: #f9f8f7;
+  --hover: rgba(33,27,23,0.05);
+  --hairline: #e6e5e3;
+  --hairline-soft: rgba(42,28,0,0.07);
+  --ink: #2c2c2b;
+  --ink-2: #75726e;
+  --ink-3: #75726f;
+  --agent: #0F7A6C;
+  --agent-wash: #E8F2EF;
+  --agent-ink: #0B5A50;
+  --accent: #2783de;
+  --code-ink: #cf5148;
+  --code-bg: rgba(66,35,3,0.035);
+  --danger: #B3261E;
+  --warn: #9A5B00;
+  --ok: #2E6B3A;
+  --font-ui: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-body: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #191919;
+    --surface: #202020;
+    --surface-sunk: #202020;
+    --hover: rgba(255,255,255,0.06);
+    --hairline: #383836;
+    --hairline-soft: rgba(255,255,243,0.082);
+    --ink: #f0efed;
+    --ink-2: #ada9a3;
+    --ink-3: #898782;
+    --agent: #5FC7B6;
+    --agent-wash: #1A3430;
+    --agent-ink: #7FD9CA;
+    --code-ink: #f28b82;
+    --code-bg: rgba(255,255,255,0.045);
+    --danger: #E57373;
+    --warn: #F4A836;
+    --ok: #66BB6A;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #191919;
+  --surface: #202020;
+  --surface-sunk: #202020;
+  --hover: rgba(255,255,255,0.06);
+  --hairline: #383836;
+  --hairline-soft: rgba(255,255,243,0.082);
+  --ink: #f0efed;
+  --ink-2: #ada9a3;
+  --ink-3: #898782;
+  --agent: #5FC7B6;
+  --agent-wash: #1A3430;
+  --agent-ink: #7FD9CA;
+  --code-ink: #f28b82;
+  --code-bg: rgba(255,255,255,0.045);
+  --danger: #E57373;
+  --warn: #F4A836;
+  --ok: #66BB6A;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 12px;
+  height: 52px; padding: 0 20px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--hairline);
+}
+.brand {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-weight: 600; font-size: 14px; color: var(--ink);
+  white-space: nowrap;
+}
+.brand-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--agent); display: inline-block;
+}
+.readonly-pill {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--agent-wash); color: var(--agent-ink);
+  font-weight: 500;
+}
+.topbar-spacer { flex: 1; }
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 10px; border-radius: 6px;
+  border: 1px solid var(--hairline); background: transparent;
+  color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.icon-btn:hover { background: var(--hover); color: var(--ink); }
+.menu-toggle { display: none; }
+.layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: calc(100vh - 52px);
+}
+.layout.no-sidebar { grid-template-columns: minmax(0, 1fr); }
+.sidebar {
+  background: var(--surface-sunk);
+  border-right: 1px solid var(--hairline);
+  padding: 16px 12px;
+  overflow-y: auto;
+  max-height: calc(100vh - 52px);
+  position: sticky; top: 52px;
+}
+.sidebar-label {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+  color: var(--ink-3); text-transform: uppercase;
+  margin: 0 0 8px 8px;
+}
+.nav-list { list-style: none; margin: 0; padding: 0; }
+.nav-list .nav-list { padding-left: 14px; }
+.nav-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 6px 8px; border-radius: 6px; color: var(--ink-2);
+  font-size: 13.5px; line-height: 1.4;
+}
+.nav-link:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
+.nav-link.is-active { background: var(--hover); color: var(--ink); font-weight: 600; }
+.nav-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-kind {
+  font-size: 10px; padding: 1px 5px; border-radius: 4px;
+  border: 1px solid var(--hairline); color: var(--ink-3); flex-shrink: 0;
+}
+.main {
+  min-width: 0;
+  padding: 36px 28px 72px;
+  display: flex; justify-content: center;
+}
+.article-shell { width: 100%; max-width: 740px; }
+.meta-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  font-size: 12.5px; color: var(--ink-3); margin-bottom: 12px;
+}
+.doc-title {
+  margin: 0 0 20px; font-size: 32px; line-height: 1.25;
+  font-weight: 700; letter-spacing: -0.02em; color: var(--ink);
+}
+.toc-box {
+  margin: 0 0 24px; padding: 12px 16px;
+  background: var(--surface-sunk); border: 1px solid var(--hairline);
+  border-radius: 8px; font-size: 13px;
+}
+.toc-title { font-weight: 600; color: var(--ink-2); margin-bottom: 6px; font-size: 12px; }
+.toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.toc-l2 { padding-left: 12px; }
+.toc-l3 { padding-left: 24px; }
+.prose { font-family: var(--font-body); font-size: 16.5px; line-height: 1.8; color: var(--ink); }
+.doc-p { margin: 0 0 14px; }
+.doc-p-empty { margin: 0 0 8px; }
+.doc-h1, .doc-h2, .doc-h3 {
+  font-family: var(--font-ui); font-weight: 700; color: var(--ink);
+  margin: 28px 0 12px; line-height: 1.35; position: relative;
+}
+.doc-h1 { font-size: 24px; }
+.doc-h2 { font-size: 20px; }
+.doc-h3 { font-size: 17px; }
+.heading-anchor {
+  margin-left: 8px; opacity: 0; font-weight: 400; color: var(--ink-3);
+  font-size: 0.85em; transition: opacity 120ms;
+}
+.doc-h1:hover .heading-anchor, .doc-h2:hover .heading-anchor, .doc-h3:hover .heading-anchor { opacity: 1; }
+.doc-ul, .doc-ol { margin: 0 0 14px; padding-left: 24px; }
+.doc-ul li, .doc-ol li { margin: 4px 0; }
+.doc-tasks { list-style: none; margin: 0 0 14px; padding: 0; }
+.doc-task { display: flex; align-items: flex-start; gap: 10px; margin: 6px 0; }
+.task-box {
+  width: 18px; height: 18px; margin-top: 5px; border-radius: 4px; flex-shrink: 0;
+  border: 1.5px solid var(--hairline); display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-family: var(--font-ui);
+}
+.doc-task.is-checked .task-box { background: var(--agent); border-color: var(--agent); color: #fff; }
+.doc-task.is-checked .task-content { color: var(--ink-2); text-decoration: line-through; }
+.doc-quote {
+  margin: 16px 0; padding: 4px 0 4px 16px;
+  border-left: 3px solid var(--hairline); color: var(--ink-2);
+}
+.inline-code {
+  font-family: var(--font-mono); font-size: 0.86em;
+  color: var(--code-ink); background: var(--code-bg);
+  padding: 2px 5px; border-radius: 4px;
+}
+.doc-code {
+  margin: 16px 0; border-radius: 8px; border: 1px solid var(--hairline);
+  background: var(--code-bg); overflow: hidden;
+}
+.doc-code-lang {
+  font-family: var(--font-mono); font-size: 11px; color: var(--ink-3);
+  padding: 6px 12px; border-bottom: 1px solid var(--hairline-soft);
+}
+.doc-code pre {
+  margin: 0; padding: 14px; overflow-x: auto;
+  font-family: var(--font-mono); font-size: 13.5px; line-height: 1.55;
+}
+.doc-callout {
+  display: flex; gap: 10px; margin: 16px 0; padding: 12px 14px;
+  border-radius: 8px; border: 1px solid var(--hairline);
+  background: var(--surface-sunk); font-family: var(--font-ui); font-size: 14.5px;
+}
+.doc-callout.tone-warn { border-left: 3px solid var(--warn); }
+.doc-callout.tone-danger { border-left: 3px solid var(--danger); }
+.doc-callout.tone-ok { border-left: 3px solid var(--ok); }
+.doc-callout.tone-info { border-left: 3px solid var(--agent); }
+.doc-toggle {
+  margin: 14px 0; padding: 10px 14px;
+  border: 1px solid var(--hairline); border-radius: 8px;
+}
+.doc-toggle summary { cursor: pointer; font-family: var(--font-ui); font-weight: 500; }
+.toggle-body { margin-top: 8px; }
+.doc-hr { border: none; border-top: 1px solid var(--hairline); margin: 24px 0; }
+.doc-img { margin: 18px 0; }
+.doc-img img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--hairline); display: block; }
+.doc-img figcaption { font-family: var(--font-ui); font-size: 12.5px; color: var(--ink-3); margin-top: 6px; }
+.doc-table-wrap { overflow-x: auto; margin: 18px 0; }
+.doc-table {
+  width: 100%; border-collapse: collapse; font-family: var(--font-ui); font-size: 14px;
+}
+.doc-table th, .doc-table td {
+  border: 1px solid var(--hairline); padding: 8px 10px; text-align: left; vertical-align: top;
+}
+.doc-table th { background: var(--surface-sunk); font-weight: 600; color: var(--ink-2); }
+.col-title { font-weight: 500; }
+.cell-empty { color: var(--ink-3); }
+.tag-pill, .file-chip {
+  display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px;
+  background: var(--surface-sunk); border: 1px solid var(--hairline); color: var(--ink);
+  margin: 1px 2px;
+}
+.doc-embed {
+  margin: 16px 0; padding: 12px 14px; border-radius: 8px;
+  border: 1px solid var(--hairline); background: var(--surface-sunk);
+  font-family: var(--font-ui); font-size: 14px;
+}
+.doc-embed-muted { color: var(--ink-3); font-style: italic; }
+.doc-embed-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 600; }
+.doc-embed-badge {
+  font-size: 11px; padding: 1px 6px; border-radius: 4px;
+  background: var(--agent-wash); color: var(--agent-ink);
+}
+.internal-ref { border-bottom: 1px dashed var(--ink-3); color: var(--ink-2); }
+.empty-doc { color: var(--ink-3); font-family: var(--font-ui); }
+
+.comments-section {
+  margin-top: 48px; padding-top: 28px;
+  border-top: 1px solid var(--hairline);
+}
+.comments-title { margin: 0 0 16px; font-size: 18px; font-weight: 600; }
+.comment-list { list-style: none; margin: 0 0 24px; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.comment-card {
+  padding: 12px 14px; border-radius: 8px;
+  border: 1px solid var(--hairline); background: var(--surface-sunk);
+}
+.comment-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  margin-bottom: 6px; font-size: 13px;
+}
+.comment-author { font-weight: 600; color: var(--ink); }
+.comment-time { font-size: 12px; color: var(--ink-3); }
+.comment-body { margin: 0; font-size: 14.5px; white-space: pre-wrap; word-break: break-word; }
+.comment-form {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; border-radius: 8px; border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.field label { display: block; font-size: 12.5px; color: var(--ink-2); margin-bottom: 4px; }
+.field input, .field textarea {
+  width: 100%; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid var(--hairline); background: var(--paper); color: var(--ink);
+  font: inherit; font-size: 14px;
+}
+.field textarea { min-height: 88px; resize: vertical; }
+.hp-field { position: absolute; left: -9999px; opacity: 0; pointer-events: none; }
+.btn-primary {
+  align-self: flex-start; height: 36px; padding: 0 16px; border-radius: 6px;
+  border: none; background: #0F7A6C; color: #ffffff;
+  font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer;
+}
+.btn-primary:hover { filter: brightness(1.06); }
+.form-msg { font-size: 13px; margin: 0; }
+.form-msg.is-err { color: var(--danger); }
+.form-msg.is-ok { color: var(--ok); }
+
+.gate-wrap {
+  min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: var(--surface-sunk);
+}
+.gate-card {
+  width: 100%; max-width: 400px; padding: 28px;
+  border-radius: 12px; border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.gate-title { margin: 0 0 8px; font-size: 20px; font-weight: 700; }
+.gate-desc { margin: 0 0 18px; font-size: 13.5px; color: var(--ink-2); }
+.gate-form { display: flex; flex-direction: column; gap: 12px; }
+
+.footer {
+  margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--hairline-soft);
+  font-size: 12px; color: var(--ink-3);
+  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+
+@media (max-width: 860px) {
+  .menu-toggle { display: inline-flex; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .sidebar {
+    position: fixed; left: 0; top: 52px; bottom: 0; width: 270px; z-index: 30;
+    transform: translateX(-100%); transition: transform 180ms ease;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.2);
+  }
+  .sidebar.is-open { transform: translateX(0); }
+  .main { padding: 24px 16px 56px; }
+  .doc-title { font-size: 26px; }
+  .form-row { grid-template-columns: 1fr; }
+}
+`;
+
+const SHARE_CLIENT_JS = `
+(function(){
+  var root = document.documentElement;
+  try {
+    var saved = localStorage.getItem("syno-share-theme");
+    if (saved === "dark" || saved === "light") root.setAttribute("data-theme", saved);
+  } catch (e) {}
+  var themeBtn = document.getElementById("syno-theme-toggle");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function(){
+      var cur = root.getAttribute("data-theme");
+      var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      var next = cur ? (cur === "dark" ? "light" : "dark") : (prefersDark ? "light" : "dark");
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("syno-share-theme", next); } catch (e) {}
+    });
+  }
+  var menuBtn = document.getElementById("syno-menu-toggle");
+  var sidebar = document.getElementById("syno-sidebar");
+  if (menuBtn && sidebar) {
+    menuBtn.addEventListener("click", function(){
+      var open = sidebar.classList.toggle("is-open");
+      menuBtn.setAttribute("aria-expanded", String(open));
+    });
+  }
+})();
+`;
+
+function renderErrorPage(opts: {
+  title: string;
+  heading: string;
+  message: string;
+}): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(opts.title)} — 同知 Syno</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <style>${SHARE_CSS}</style>
+</head>
+<body>
+  <main class="gate-wrap">
+    <section class="gate-card">
+      <div class="brand" style="margin-bottom:14px"><span class="brand-dot"></span><span>同知 Syno</span></div>
+      <h1 class="gate-title">${escapeHtml(opts.heading)}</h1>
+      <p class="gate-desc">${escapeHtml(opts.message)}</p>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
+function renderPasswordGatePage(opts: {
+  shareToken: string;
+  shareTitle: string;
+  nextPath: string;
+  errorMsg?: string;
+}): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>需要访问密码 · ${escapeHtml(opts.shareTitle)} — 同知 Syno</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <style>${SHARE_CSS}</style>
+</head>
+<body>
+  <main class="gate-wrap">
+    <section class="gate-card">
+      <div class="brand" style="margin-bottom:14px"><span class="brand-dot"></span><span>同知 Syno · 受保护分享</span></div>
+      <h1 class="gate-title">${escapeHtml(opts.shareTitle)}</h1>
+      <p class="gate-desc">该公开分享链接已设置访问密码，请输入密码后继续阅读。</p>
+      <form class="gate-form" method="post" action="/s/${encodeURIComponent(opts.shareToken)}/unlock">
+        <input type="hidden" name="next" value="${escapeHtml(opts.nextPath)}" />
+        <div class="field">
+          <label for="share-password">访问密码</label>
+          <input id="share-password" name="password" type="password" required autocomplete="current-password" autofocus placeholder="请输入分享密码" />
+        </div>
+        ${opts.errorMsg ? `<p class="form-msg is-err" role="alert">${escapeHtml(opts.errorMsg)}</p>` : ""}
+        <button type="submit" class="btn-primary">验证并查看</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
+function renderSharePageHtml(opts: {
+  share: ShareLinkRow;
+  siteTitle: string;
+  spaceName: string;
+  pageTitle: string;
+  excerpt: string;
+  canonicalUrl: string;
+  updatedAt: Date;
+  sidebarHtml: string;
+  hasSidebar: boolean;
+  toc: TocHeading[];
+  contentHtml: string;
+  activeNodeId: string;
+  comments: PublicComment[];
+  commentStatus?: "ok" | "err";
+  commentMsg?: string;
+}): string {
+  const indexable = opts.share.allow_indexing && !opts.share.password_hash;
+  const robots = indexable ? "index, follow" : "noindex, nofollow";
+  const fullTitle =
+    opts.pageTitle === opts.siteTitle
+      ? `${opts.pageTitle} — 同知 Syno`
+      : `${opts.pageTitle} · ${opts.siteTitle} — 同知 Syno`;
+
+  const jsonLd = indexable
+    ? `<script type="application/ld+json">${safeJsonLd({
+        "@context": "https://schema.org",
+        "@type": "Article",
+        headline: opts.pageTitle,
+        description: opts.excerpt || opts.pageTitle,
+        dateModified: opts.updatedAt.toISOString(),
+        url: opts.canonicalUrl,
+        publisher: {
+          "@type": "Organization",
+          name: "同知 Syno",
+        },
+      })}</script>`
+    : "";
+
+  const tocHtml =
+    opts.toc.length >= 2
+      ? `<nav class="toc-box" aria-label="目录"><div class="toc-title">目录</div><ul class="toc-list">${opts.toc
+          .map(
+            (h) =>
+              `<li class="toc-l${h.level}"><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`,
+          )
+          .join("")}</ul></nav>`
+      : "";
+
+  const commentsHtml = opts.share.allow_comments
+    ? `<section id="comments" class="comments-section" aria-label="访客评论">
+        <h2 class="comments-title">访客评论（${opts.comments.length}）</h2>
+        ${
+          opts.comments.length === 0
+            ? `<p class="empty-doc" style="margin-bottom:16px">还没有访客评论，欢迎留下你的想法。</p>`
+            : `<ul class="comment-list">${opts.comments
+                .map(
+                  (c) => `<li class="comment-card" id="comment-${escapeHtml(c.id)}">
+                    <div class="comment-head">
+                      <span class="comment-author">${escapeHtml(c.authorName)}</span>
+                      <time class="comment-time" datetime="${c.createdAt.toISOString()}">${escapeHtml(formatDateZh(c.createdAt))}</time>
+                    </div>
+                    <p class="comment-body">${escapeHtml(c.body)}</p>
+                  </li>`,
+                )
+                .join("")}</ul>`
+        }
+        <form class="comment-form" method="post" action="/s/${encodeURIComponent(opts.share.token)}/comments">
+          <input type="hidden" name="nodeId" value="${escapeHtml(opts.activeNodeId)}" />
+          <input type="text" name="website" class="hp-field" tabindex="-1" autocomplete="off" />
+          <div class="form-row">
+            <div class="field">
+              <label for="c-name">昵称（必填）</label>
+              <input id="c-name" name="authorName" type="text" required maxlength="60" placeholder="怎么称呼你？" />
+            </div>
+            <div class="field">
+              <label for="c-contact">联系方式（选填，仅作者可见）</label>
+              <input id="c-contact" name="authorContact" type="text" maxlength="120" placeholder="邮箱或微信号（不会公开展示）" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="c-body">评论内容</label>
+            <textarea id="c-body" name="body" required maxlength="2000" placeholder="写下你的反馈或补充建议…"></textarea>
+          </div>
+          ${
+            opts.commentMsg
+              ? `<p class="form-msg ${opts.commentStatus === "ok" ? "is-ok" : "is-err"}" role="status">${escapeHtml(opts.commentMsg)}</p>`
+              : ""
+          }
+          <button type="submit" class="btn-primary">发表评论</button>
+        </form>
+      </section>`
+    : "";
+
+  const expiryBadge = opts.share.expires_at
+    ? `<span>有效期至 ${escapeHtml(formatDateZh(opts.share.expires_at))}</span>`
+    : "";
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(fullTitle)}</title>
+  <meta name="description" content="${escapeHtml(opts.excerpt || opts.pageTitle)}" />
+  <meta name="robots" content="${robots}" />
+  <link rel="canonical" href="${escapeHtml(opts.canonicalUrl)}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="${escapeHtml(opts.siteTitle)}" />
+  <meta property="og:title" content="${escapeHtml(opts.pageTitle)}" />
+  <meta property="og:description" content="${escapeHtml(opts.excerpt || opts.pageTitle)}" />
+  <meta property="og:url" content="${escapeHtml(opts.canonicalUrl)}" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="${escapeHtml(opts.pageTitle)}" />
+  <meta name="twitter:description" content="${escapeHtml(opts.excerpt || opts.pageTitle)}" />
+  ${jsonLd}
+  <style>${SHARE_CSS}</style>
+</head>
+<body>
+  <header class="topbar">
+    ${
+      opts.hasSidebar
+        ? `<button type="button" id="syno-menu-toggle" class="icon-btn menu-toggle" aria-expanded="false" aria-controls="syno-sidebar">目录</button>`
+        : ""
+    }
+    <a class="brand" href="/s/${encodeURIComponent(opts.share.token)}">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>${escapeHtml(opts.siteTitle)}</span>
+    </a>
+    <span class="readonly-pill">${opts.share.target_type === "space" ? "空间只读分享" : "公开只读分享"}</span>
+    <span class="topbar-spacer"></span>
+    <button type="button" id="syno-theme-toggle" class="icon-btn" title="切换深浅色主题">明暗切换</button>
+  </header>
+  <div class="layout${opts.hasSidebar ? "" : " no-sidebar"}">
+    ${
+      opts.hasSidebar
+        ? `<aside id="syno-sidebar" class="sidebar" aria-label="分享导航">
+            <div class="sidebar-label">${escapeHtml(opts.spaceName)}</div>
+            ${opts.sidebarHtml}
+          </aside>`
+        : ""
+    }
+    <main class="main">
+      <article class="article-shell">
+        <div class="meta-row">
+          <span>更新于 ${escapeHtml(formatDateZh(opts.updatedAt))}</span>
+          ${expiryBadge}
+          ${opts.share.password_hash ? `<span>密码保护</span>` : ""}
+        </div>
+        <h1 class="doc-title">${escapeHtml(opts.pageTitle)}</h1>
+        ${tocHtml}
+        <div class="prose">${opts.contentHtml}</div>
+        ${commentsHtml}
+        <footer class="footer">
+          <span>由 同知 Syno 公开分享（只读）</span>
+          <span>访问量 ${Number(opts.share.view_count ?? 0) + 1}</span>
+        </footer>
+      </article>
+    </main>
+  </div>
+  <script>${SHARE_CLIENT_JS}</script>
+</body>
+</html>`;
+}
+
+async function resolveShareByToken(pool: Pool, token: string): Promise<ShareLinkRow | null> {
+  const res = await pool.query<ShareLinkRow>("select * from share_links where token = $1", [token]);
+  return res.rows[0] ?? null;
+}
+
+function checkShareAvailability(
+  share: ShareLinkRow | null,
+): { ok: true; share: ShareLinkRow } | { ok: false; status: number; title: string; heading: string; message: string } {
+  if (!share) {
+    return {
+      ok: false,
+      status: 404,
+      title: "分享链接不存在",
+      heading: "找不到此分享页面",
+      message: "链接可能拼写有误，或发布者已删除该内容。",
+    };
+  }
+  if (share.revoked_at) {
+    return {
+      ok: false,
+      status: 410,
+      title: "分享已撤销",
+      heading: "此公开分享已关闭",
+      message: "发布者已撤销该分享链接，外部访问权限已失效。",
+    };
+  }
+  if (share.expires_at && share.expires_at.getTime() <= Date.now()) {
+    return {
+      ok: false,
+      status: 410,
+      title: "分享已过期",
+      heading: "此分享链接已过期",
+      message: `该链接已于 ${formatDateZh(share.expires_at)} 过期，请联系发布者获取新的链接。`,
+    };
+  }
+  return { ok: true, share };
+}
+
+function isUnlocked(req: FastifyRequest, cfg: Config, share: ShareLinkRow): boolean {
+  if (!share.password_hash) return true;
+  const cookies = parseCookies(req.headers.cookie);
+  const raw = cookies[shareCookieName(share.token)];
+  return verifyShareUnlockToken(shareHmacSecret(cfg), raw, share.id, share.password_version);
+}
+
+export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, pool: Pool): void {
+  // 支持原生 HTML 表单提交（application/x-www-form-urlencoded），无需引入额外依赖
+  if (!app.hasContentTypeParser("application/x-www-form-urlencoded")) {
+    app.addContentTypeParser(
+      "application/x-www-form-urlencoded",
+      { parseAs: "string" },
+      (_req, body, done) => {
+        try {
+          const params = new URLSearchParams(String(body));
+          const obj: Record<string, string> = {};
+          for (const [k, v] of params.entries()) obj[k] = v;
+          done(null, obj);
+        } catch (err) {
+          done(err as Error);
+        }
+      },
+    );
+  }
+
+  app.get("/robots.txt", async (_req, reply) => {
+    const body = [
+      "User-agent: *",
+      "Allow: /s/",
+      "Disallow: /api/",
+      "Disallow: /oauth/",
+      "Disallow: /mcp",
+      "Disallow: /collab",
+      "",
+    ].join("\n");
+    return reply.header("content-type", "text/plain; charset=utf-8").send(body);
+  });
+
+  const handleRenderShare = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    token: string,
+    requestedNodeId?: string,
+  ) => {
+    const shareRow = await resolveShareByToken(pool, token);
+    const avail = checkShareAvailability(shareRow);
+    if (!avail.ok) {
+      return reply
+        .code(avail.status)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .send(renderErrorPage(avail));
+    }
+    const share = avail.share;
+    const base = effectiveBaseUrl(req, cfg);
+    const currentPath = requestedNodeId
+      ? `/s/${encodeURIComponent(share.token)}/n/${encodeURIComponent(requestedNodeId)}`
+      : `/s/${encodeURIComponent(share.token)}`;
+
+    if (!isUnlocked(req, cfg, share)) {
+      const gateTitle = share.title || (share.target_type === "space" ? "受保护的空间分享" : "受保护的公开文档");
+      return reply
+        .code(200)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .header("x-robots-tag", "noindex, nofollow")
+        .send(
+          renderPasswordGatePage({
+            shareToken: share.token,
+            shareTitle: gateTitle,
+            nextPath: currentPath,
+          }),
+        );
+    }
+
+    const scope = await loadSharedScope(pool, share);
+    const activeNodeId = requestedNodeId ?? scope.defaultNodeId;
+    const activeNode = activeNodeId ? scope.byId.get(activeNodeId) : undefined;
+
+    if (!activeNode) {
+      return reply
+        .code(404)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .send(
+          renderErrorPage({
+            title: "页面不存在",
+            heading: "页面不在当前分享范围内",
+            message: "该页面可能已被删除，或未被包含在此分享链接中。",
+          }),
+        );
+    }
+
+    const siteTitle = share.title || (share.target_type === "space" ? scope.spaceName : activeNode.title || "同知分享");
+    const allowedIds = new Set(scope.byId.keys());
+
+    let contentHtml = "";
+    let toc: TocHeading[] = [];
+    let excerpt = "";
+
+    if (activeNode.type === "collection") {
+      const rendered = await renderCollectionHtml(pool, share, activeNode);
+      contentHtml = rendered.html;
+      excerpt = rendered.excerpt;
+    } else {
+      const rendered = renderBlockTreeHtml(activeNode.doc, {
+        shareToken: share.token,
+        allowedNodeIds: allowedIds,
+        nodesById: scope.byId,
+      });
+      contentHtml = rendered.html;
+      toc = rendered.toc;
+      excerpt = extractExcerpt(activeNode.doc);
+    }
+
+    const comments: PublicComment[] = share.allow_comments
+      ? (
+          await pool.query<{
+            id: string;
+            author_name: string;
+            body: string;
+            block_id: string | null;
+            created_at: Date;
+          }>(
+            `select id, author_name, body, block_id, created_at
+               from share_comments
+              where share_id = $1 and node_id = $2 and status = 'visible'
+              order by created_at asc
+              limit 200`,
+            [share.id, activeNode.id],
+          )
+        ).rows.map((r) => ({
+          id: r.id,
+          authorName: r.author_name,
+          body: r.body,
+          blockId: r.block_id,
+          createdAt: r.created_at,
+        }))
+      : [];
+
+    // 异步递增浏览计数，不阻塞响应体
+    void pool
+      .query(
+        "update share_links set view_count = view_count + 1, last_viewed_at = now() where id = $1",
+        [share.id],
+      )
+      .catch(() => {});
+
+    const q = (req.query ?? {}) as { comment?: string; msg?: string };
+    const commentStatus = q.comment === "ok" ? "ok" : q.comment === "err" ? "err" : undefined;
+    const commentMsg =
+      commentStatus === "ok"
+        ? "评论已发布，感谢反馈！"
+        : commentStatus === "err"
+          ? (q.msg || "提交失败，请检查内容后重试")
+          : undefined;
+
+    const hasSidebar = share.target_type === "space" || scope.navNodes.length > 1;
+    const sidebarHtml = hasSidebar ? renderSidebarTree(scope.rootTree, share.token, activeNode.id) : "";
+    const canonicalUrl = `${base}${currentPath}`;
+
+    const html = renderSharePageHtml({
+      share,
+      siteTitle,
+      spaceName: scope.spaceName,
+      pageTitle: activeNode.title || "无标题",
+      excerpt,
+      canonicalUrl,
+      updatedAt: activeNode.updated_at,
+      sidebarHtml,
+      hasSidebar,
+      toc,
+      contentHtml,
+      activeNodeId: activeNode.id,
+      comments,
+      commentStatus,
+      commentMsg,
+    });
+
+    const robotsHeader = share.allow_indexing && !share.password_hash ? "index, follow" : "noindex, nofollow";
+    return reply
+      .code(200)
+      .header("content-type", "text/html; charset=utf-8")
+      .header("x-robots-tag", robotsHeader)
+      .header("cache-control", share.password_hash ? "private, no-store" : "public, max-age=30")
+      .send(html);
+  };
+
+  app.get("/s/:token", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    return handleRenderShare(req, reply, token);
+  });
+
+  app.get("/s/:token/n/:nodeId", async (req, reply) => {
+    const { token, nodeId } = req.params as { token: string; nodeId: string };
+    return handleRenderShare(req, reply, token, nodeId);
+  });
+
+  app.post("/s/:token/unlock", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const shareRow = await resolveShareByToken(pool, token);
+    const avail = checkShareAvailability(shareRow);
+    if (!avail.ok) {
+      if (wantsJson(req)) {
+        return reply.code(avail.status).send({ error: { code: "gone", message: avail.message } });
+      }
+      return reply
+        .code(avail.status)
+        .header("content-type", "text/html; charset=utf-8")
+        .send(renderErrorPage(avail));
+    }
+    const share = avail.share;
+    const body = (req.body ?? {}) as { password?: string; next?: string };
+    const rawPassword = typeof body.password === "string" ? body.password : "";
+    const safePrefix = `/s/${encodeURIComponent(share.token)}`;
+    const nextPath =
+      typeof body.next === "string" && body.next.startsWith(safePrefix) ? body.next : safePrefix;
+
+    if (share.password_hash) {
+      const ok = await verifySharePassword(rawPassword, share.password_hash);
+      if (!ok) {
+        if (wantsJson(req)) {
+          return reply.code(403).send({ error: { code: "forbidden", message: "访问密码不正确" } });
+        }
+        const gateTitle = share.title || (share.target_type === "space" ? "受保护的空间分享" : "受保护的公开文档");
+        return reply
+          .code(403)
+          .header("content-type", "text/html; charset=utf-8")
+          .header("cache-control", "no-store")
+          .send(
+            renderPasswordGatePage({
+              shareToken: share.token,
+              shareTitle: gateTitle,
+              nextPath,
+              errorMsg: "访问密码不正确，请重试。",
+            }),
+          );
+      }
+
+      const exp = Math.floor(Date.now() / 1000) + UNLOCK_TTL_SEC;
+      const signed = signShareUnlockToken(shareHmacSecret(cfg), share.id, share.password_version, exp);
+      const isHttps = (req.headers["x-forwarded-proto"] ?? "").toString().includes("https");
+      const cookieParts = [
+        `${shareCookieName(share.token)}=${encodeURIComponent(signed)}`,
+        `Path=/s/${encodeURIComponent(share.token)}`,
+        `Max-Age=${UNLOCK_TTL_SEC}`,
+        "HttpOnly",
+        "SameSite=Lax",
+      ];
+      if (isHttps) cookieParts.push("Secure");
+      reply.header("set-cookie", cookieParts.join("; "));
+    }
+
+    if (wantsJson(req)) {
+      return reply.send({ ok: true, redirectTo: nextPath });
+    }
+    return reply.redirect(nextPath, 303);
+  });
+
+  app.post("/s/:token/comments", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const shareRow = await resolveShareByToken(pool, token);
+    const avail = checkShareAvailability(shareRow);
+    if (!avail.ok) {
+      return reply.code(avail.status).send({ error: { code: "gone", message: avail.message } });
+    }
+    const share = avail.share;
+    if (!share.allow_comments) {
+      return reply.code(403).send({ error: { code: "forbidden", message: "该分享未开启访客评论" } });
+    }
+    if (!isUnlocked(req, cfg, share)) {
+      return reply.code(401).send({ error: { code: "unauthorized", message: "请先通过访问密码验证" } });
+    }
+
+    const body = (req.body ?? {}) as {
+      nodeId?: string;
+      blockId?: string;
+      authorName?: string;
+      authorContact?: string;
+      body?: string;
+      website?: string;
+    };
+
+    const scope = await loadSharedScope(pool, share);
+    const targetNodeId = (body.nodeId ?? "").trim() || scope.defaultNodeId || "";
+    const targetNode = scope.byId.get(targetNodeId);
+    if (!targetNode) {
+      return reply.code(404).send({ error: { code: "not_found", message: "目标页面不在分享范围内" } });
+    }
+
+    const redirectBase =
+      share.target_type === "node" && targetNode.id === share.target_id
+        ? `/s/${encodeURIComponent(share.token)}`
+        : `/s/${encodeURIComponent(share.token)}/n/${encodeURIComponent(targetNode.id)}`;
+
+    const fail = (status: number, msg: string) => {
+      if (wantsJson(req)) {
+        return reply.code(status).send({ error: { code: "bad_request", message: msg } });
+      }
+      return reply.redirect(`${redirectBase}?comment=err&msg=${encodeURIComponent(msg)}#comments`, 303);
+    };
+
+    // 蜜罐拦截垃圾机器人
+    if (typeof body.website === "string" && body.website.trim().length > 0) {
+      return fail(400, "提交异常，请刷新页面后重试");
+    }
+
+    const authorName = (body.authorName ?? "").trim();
+    const authorContact = (body.authorContact ?? "").trim() || null;
+    const text = (body.body ?? "").trim();
+    const blockId = (body.blockId ?? "").trim() || null;
+
+    if (!authorName || authorName.length > 60) {
+      return fail(400, "请填写 1–60 字的昵称");
+    }
+    if (!text || text.length > 2000) {
+      return fail(400, "评论内容需在 1–2000 字之间");
+    }
+    if (authorContact && authorContact.length > 120) {
+      return fail(400, "联系方式长度不能超过 120 字");
+    }
+
+    const ip = (req.ip ?? req.headers["x-forwarded-for"] ?? "unknown").toString();
+    const ipHash = createHash("sha256").update(`${shareHmacSecret(cfg)}:${ip}`).digest("hex").slice(0, 32);
+    const rateRes = await pool.query<{ cnt: string }>(
+      `select count(*)::text as cnt
+         from share_comments
+        where ip_hash = $1 and created_at > now() - ($2::text || ' minutes')::interval`,
+      [ipHash, String(COMMENT_RATE_WINDOW_MIN)],
+    );
+    if (Number(rateRes.rows[0]?.cnt ?? 0) >= COMMENT_RATE_LIMIT) {
+      return fail(429, "评论过于频繁，请稍后再试");
+    }
+
+    const commentId = ulid();
+    const inserted = await pool.query<{ id: string; created_at: Date }>(
+      `insert into share_comments (
+         id, workspace_id, share_id, node_id, block_id,
+         author_name, author_contact, body, ip_hash, status
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'visible')
+       returning id, created_at`,
+      [
+        commentId,
+        share.workspace_id,
+        share.id,
+        targetNode.id,
+        blockId,
+        authorName,
+        authorContact,
+        text,
+        ipHash,
+      ],
+    );
+
+    if (wantsJson(req)) {
+      return reply.code(201).send({
+        ok: true,
+        comment: {
+          id: commentId,
+          nodeId: targetNode.id,
+          blockId,
+          authorName,
+          body: text,
+          createdAt: inserted.rows[0]!.created_at.toISOString(),
+        },
+      });
+    }
+    return reply.redirect(`${redirectBase}?comment=ok#comment-${encodeURIComponent(commentId)}`, 303);
+  });
+
+  app.get("/s/:token/files/:fileId", async (req, reply) => {
+    const { token, fileId } = req.params as { token: string; fileId: string };
+    const shareRow = await resolveShareByToken(pool, token);
+    const avail = checkShareAvailability(shareRow);
+    if (!avail.ok) {
+      return reply.code(avail.status).send({ error: { code: "gone", message: avail.message } });
+    }
+    const share = avail.share;
+    if (!isUnlocked(req, cfg, share)) {
+      return reply.code(401).send({ error: { code: "unauthorized", message: "需要访问密码" } });
+    }
+
+    const scope = await loadSharedScope(pool, share);
+    const allowedFiles = collectReferencedFileIds(scope.navNodes);
+    const collections = scope.navNodes.filter((n) => n.type === "collection");
+    if (collections.length > 0 && !allowedFiles.has(fileId)) {
+      const recRes = await pool.query<SharedNodeRow>(
+        `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+           from nodes
+          where workspace_id = $1 and parent_id = any($2::text[]) and type = 'record' and deleted_at is null`,
+        [share.workspace_id, collections.map((c) => c.id)],
+      );
+      const byCol = new Map<string, SharedNodeRow[]>();
+      for (const r of recRes.rows) {
+        if (!r.parent_id) continue;
+        let arr = byCol.get(r.parent_id);
+        if (!arr) {
+          arr = [];
+          byCol.set(r.parent_id, arr);
+        }
+        arr.push(r);
+      }
+      for (const fid of collectCollectionRecordFileIds(collections, byCol)) {
+        allowedFiles.add(fid);
+      }
+    }
+
+    if (!allowedFiles.has(fileId)) {
+      return reply.code(404).send({ error: { code: "not_found", message: "附件不在当前分享范围内" } });
+    }
+
+    const file = await readFileBytes(fileId, share.workspace_id, (sql, params) => pool.query(sql, params));
+    if (!file) {
+      return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
+    }
+
+    return reply
+      .header("content-type", file.mime)
+      .header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      .header(
+        "cache-control",
+        share.password_hash ? "private, no-store" : "public, max-age=3600",
+      )
+      .send(file.data);
+  });
+
+  app.get("/s/:token/sitemap.xml", async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const shareRow = await resolveShareByToken(pool, token);
+    const avail = checkShareAvailability(shareRow);
+    if (!avail.ok || !avail.share.allow_indexing || avail.share.password_hash) {
+      return reply.code(404).header("content-type", "text/plain; charset=utf-8").send("Not Found");
+    }
+    const share = avail.share;
+    const scope = await loadSharedScope(pool, share);
+    const base = effectiveBaseUrl(req, cfg);
+
+    const urls = scope.navNodes.map((n) => {
+      const loc =
+        share.target_type === "node" && n.id === share.target_id
+          ? `${base}/s/${encodeURIComponent(share.token)}`
+          : `${base}/s/${encodeURIComponent(share.token)}/n/${encodeURIComponent(n.id)}`;
+      return `  <url><loc>${escapeHtml(loc)}</loc><lastmod>${n.updated_at.toISOString()}</lastmod></url>`;
+    });
+
+    const xml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      ...urls,
+      "</urlset>",
+    ].join("\n");
+
+    return reply
+      .header("content-type", "application/xml; charset=utf-8")
+      .header("cache-control", "public, max-age=300")
+      .send(xml);
+  });
+}

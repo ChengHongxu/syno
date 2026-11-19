@@ -4,27 +4,127 @@ import { tx } from "@syno/db";
 import type { PoolClient } from "pg";
 import { assertAccess } from "./policy.js";
 import { requiresProposal } from "./trust.js";
+import { assessOpRisk } from "./risk.js";
 import { proposalTitle } from "./proposal-title.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
 
-import { nodeBacklinks, nodeCreate, nodeDelete, nodeGet, nodeList, nodeMove, nodePatchBlocks, nodeRestore, nodeSetBlocks, nodeUpdateTitle } from "./ops/nodes.js";
+import {
+  blockSearch,
+  nodeBacklinks,
+  nodeCreate,
+  nodeDelete,
+  nodeEdges,
+  nodeGet,
+  nodeList,
+  nodeMove,
+  nodePatchBlocks,
+  nodeRestore,
+  nodeSetBlocks,
+  nodeSetReviewState,
+  nodeUpdateTitle,
+} from "./ops/nodes.js";
 import { spaceCreate, spaceList } from "./ops/spaces.js";
-import { collectionQuery, collectionUpdateSchema, recordCreate, recordUpdate } from "./ops/collections.js";
+import {
+  collectionQuery,
+  collectionUpdateSchema,
+  collectionSaveTemplate,
+  collectionDeleteTemplate,
+  recordCreate,
+  recordUpdate,
+} from "./ops/collections.js";
 import { search } from "./ops/search.js";
 import { changeList, changeVerify } from "./ops/changes.js";
 import { principalList, principalWhoami } from "./ops/principals.js";
-import { grantCreate, grantList, grantRevoke } from "./ops/grants.js";
-import { proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
+import { grantCreate, grantExplain, grantList, grantMatrix, grantRevoke } from "./ops/grants.js";
+import {
+  blockAclRemove,
+  blockAclUpsert,
+  nodePermissions,
+  type BlockExceptionView,
+  type DirectNodeGrantItem,
+  type InheritedNodeGrantItem,
+  type NodePermissionsView,
+} from "./ops/block-acl.js";
+import { proposalCreate, proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
 import { fileDelete, fileGet, fileUpload } from "./ops/files.js";
-import { agentCreate, agentTrustStatus, agentUpdate } from "./ops/agents.js";
-import { sessionCreate, sessionClose, sessionUndo, sessionList } from "./ops/sessions.js";
+import { agentCreate, agentTrustStatus, agentUpdate, enforceAgentQuota, type AgentQuota } from "./ops/agents.js";
+import { sessionCreate, sessionClose, sessionFail, sessionUndo, sessionList } from "./ops/sessions.js";
+import {
+  inboxSummary,
+  inboxList,
+  inboxMarkMentionRead,
+  inboxAckFailedTask,
+  inboxReverifyStale,
+  sweepExpiredNodes,
+  type InboxCounts,
+  type MentionInboxItem,
+  type StaleNodeInboxItem,
+  type FailedTaskInboxItem,
+} from "./ops/inbox.js";
+import {
+  webhookList,
+  webhookCreate,
+  webhookUpdate,
+  webhookDelete,
+  webhookDeliveries,
+  webhookPreviewFilter,
+  webhookTest,
+  webhookFlushOutbox,
+} from "./ops/webhooks.js";
+import {
+  shareList,
+  shareCreate,
+  shareUpdate,
+  shareRevoke,
+  shareCommentsList,
+  shareCommentModerate,
+  type ShareLinkRow,
+  type ShareLinkView,
+  type ShareCommentView,
+  type ShareOverviewResult,
+} from "./ops/shares.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
-export { assertAccess, subjectOf } from "./policy.js";
+export {
+  assertAccess,
+  subjectOf,
+  relationImplies,
+  expandSatisfiedRelations,
+  pickPrimaryRelation,
+  resolveTargetChain,
+  ALL_RELATIONS,
+  type ChainNodeMeta,
+} from "./policy.js";
+export {
+  computeInheritanceAccess,
+  computeManageableRelations,
+  evaluateActionMatrix,
+  type GrantTuple,
+  type MatrixPrincipal,
+  type MatrixResource,
+  type MatrixCellSummary,
+  type InheritanceStep,
+  type ActionCapability,
+  type ActionDecision,
+} from "./access-matrix.js";
 export { recordChange } from "./audit.js";
 export { readFileBytes, filesDir } from "./ops/files.js";
-export { createProposal, approveProposal, rejectProposal, listProposals } from "./proposal.js";
+export {
+  createProposal,
+  approveProposal,
+  rejectProposal,
+  listProposals,
+  type ApproveProposalOptions,
+  type ApproveProposalResult,
+} from "./proposal.js";
+export {
+  planProposalExecution,
+  narrowPatchBlocksPayload,
+  narrowRecordUpdatePayload,
+  narrowUpdateSchemaFields,
+  type ProposalSelection,
+} from "./proposal-partial.js";
 export {
   requiresProposal,
   shouldPromote,
@@ -32,6 +132,70 @@ export {
   PROMOTE_MIN_APPROVALS,
   PROMOTE_MAX_REJECTIONS,
 } from "./trust.js";
+export {
+  computeRisk,
+  assessOpRisk,
+  HIGH_BACKLINK_THRESHOLD,
+  BLAST_REMOVED_BLOCKS_THRESHOLD,
+  BLAST_MUTATED_BLOCKS_THRESHOLD,
+  BLAST_TOTAL_BLOCKS_THRESHOLD,
+  BLAST_SUBTREE_MOVE_THRESHOLD,
+  BLAST_SCHEMA_RECORDS_THRESHOLD,
+  type RiskSignals,
+  type RiskAssessment,
+} from "./risk.js";
+export {
+  sweepExpiredNodes,
+  type InboxCounts,
+  type MentionInboxItem,
+  type StaleNodeInboxItem,
+  type FailedTaskInboxItem,
+};
+export {
+  parseWebhookFilterDsl,
+  matchesWebhookFilter,
+  describeWebhookFilter,
+  type WebhookFilterAst,
+  type OutboxEventCandidate,
+} from "./webhook-filter.js";
+export {
+  processOutboxBatch,
+  dispatchDelivery,
+  signWebhookPayload,
+  generateWebhookSecret,
+  maskWebhookSecret,
+  isPrivateOrReservedIp,
+  validateWebhookTargetUrl,
+} from "./webhook-dispatch.js";
+
+export { tokenizeQuery } from "./ops/search.js";
+export { normalizeAgentQuota, enforceAgentQuota, type AgentQuota } from "./ops/agents.js";
+export {
+  loadEffectiveBlockRestrictions,
+  redactBlockTree,
+  expandWithDescendants,
+  summarizeTreeBlocks,
+  type BlockAclEffect,
+} from "./block-acl.js";
+export type {
+  BlockExceptionView,
+  DirectNodeGrantItem,
+  InheritedNodeGrantItem,
+  NodePermissionsView,
+};
+export {
+  mintShareToken,
+  hashSharePassword,
+  verifySharePassword,
+  signShareUnlockToken,
+  verifyShareUnlockToken,
+} from "./share-crypto.js";
+export type {
+  ShareLinkRow,
+  ShareLinkView,
+  ShareCommentView,
+  ShareOverviewResult,
+};
 
 /** 需要审批时展示给审批人的理由字段 */
 const RATIONALE = z
@@ -41,12 +205,12 @@ const RATIONALE = z
   .describe("为什么做这次操作；需要审批时会原样展示给审批人");
 
 /**
- * Agent 可调用的 L2/L3 操作都可能转成提案。审批人要看到「为什么」，
- * 所以统一补上可选的 rationale——否则 zod 会把 Agent 写的理由当未知字段剥掉。
+ * Agent 可调用的写操作（baseRisk >= 1）在命中高敏感度、大影响面或不可逆条件时都可能转成提案。
+ * 审批人要看到「为什么」，所以统一补上可选的 rationale——否则 zod 会把 Agent 写的理由当未知字段剥掉。
  * 已自带 rationale 的操作（setBlocks/patchBlocks）保持原样。
  */
 function withRationale(op: AnyOp): AnyOp {
-  if (op.baseRisk < 2 || op.humanOnly) return op;
+  if (op.baseRisk < 1 || op.humanOnly) return op;
   if (!(op.input instanceof z.ZodObject) || "rationale" in op.input.shape) return op;
   return {
     ...op,
@@ -69,18 +233,29 @@ const ALL: AnyOp[] = [
   nodeUpdateTitle,
   nodeMove,
   nodeBacklinks,
+  nodeEdges,
+  blockSearch,
   nodeDelete,
   nodeRestore,
+  nodeSetReviewState,
   collectionQuery,
   collectionUpdateSchema,
+  collectionSaveTemplate,
+  collectionDeleteTemplate,
   recordCreate,
   recordUpdate,
   search,
   changeList,
   changeVerify,
   grantList,
+  grantMatrix,
+  grantExplain,
   grantCreate,
   grantRevoke,
+  nodePermissions,
+  blockAclUpsert,
+  blockAclRemove,
+  proposalCreate,
   proposalList,
   proposalApprove,
   proposalReject,
@@ -93,8 +268,31 @@ const ALL: AnyOp[] = [
   agentTrustStatus,
   sessionCreate,
   sessionClose,
+  sessionFail,
   sessionUndo,
   sessionList,
+  // M3: 收件箱四类（待批提案、提及、过期知识、失败任务）
+  inboxSummary,
+  inboxList,
+  inboxMarkMentionRead,
+  inboxAckFailedTask,
+  inboxReverifyStale,
+  // M3: 事件订阅（outbox → webhook + 过滤 DSL）
+  webhookList,
+  webhookCreate,
+  webhookUpdate,
+  webhookDelete,
+  webhookDeliveries,
+  webhookPreviewFilter,
+  webhookTest,
+  webhookFlushOutbox,
+  // M5: 公开分享链接与访客评论
+  shareList,
+  shareCreate,
+  shareUpdate,
+  shareRevoke,
+  shareCommentsList,
+  shareCommentModerate,
 ];
 
 export class OperationRegistry {
@@ -137,6 +335,12 @@ export class OperationRegistry {
     // 注入 rawOp runner：供 approveProposal 在已开启的事务内重放存储的 payload，
     // 绕过外层 tx() 包装和 needsApproval 分流，直接调用 op.execute。
     const registry = this;
+    ctx.resolveOp = (nameOrMcp) => {
+      const direct = registry.byName.get(nameOrMcp);
+      if (direct) return direct;
+      const mapped = registry.mcpNameMap().get(nameOrMcp);
+      return mapped ? registry.byName.get(mapped) : undefined;
+    };
     ctx.runOp = async (opName, rawOpInput, opCtx, c) => {
       const innerOp = registry.get(opName);
       const innerParsed = innerOp.input.safeParse(rawOpInput ?? {});
@@ -146,70 +350,116 @@ export class OperationRegistry {
       const innerInput = innerParsed.data as never;
       // 按重放身份（提案作者）重新判定权限：Agent 在提案期间可能被暂停或收回授权
       await assertAccess(c, opCtx.principal, innerOp.relation, innerOp.target(innerInput, opCtx));
+      const innerAssessment = await assessOpRisk(c, innerOp, innerInput, opCtx);
+      opCtx.effectiveRisk = innerAssessment.risk;
       opCtx.audit.audited = false;
-      const out = await innerOp.execute(innerInput, opCtx, c);
-      if (innerOp.baseRisk >= 1 && !opCtx.audit.audited) {
-        throw new AppError("internal", `重放操作 ${opName} 未写入审计记录`);
+      try {
+        const out = await innerOp.execute(innerInput, opCtx, c);
+        if (innerOp.baseRisk >= 1 && !opCtx.audit.audited) {
+          throw new AppError("internal", `重放操作 ${opName} 未写入审计记录`);
+        }
+        return out;
+      } finally {
+        opCtx.effectiveRisk = undefined;
       }
-      return out;
     };
 
     if (op.humanOnly && ctx.principal.kind === "agent") {
       throw new AppError("forbidden", `${op.title}只能由人类操作`);
     }
 
-    return tx(ctx.pool, async (c) => {
-      await assertAccess(c, ctx.principal, op.relation, target);
+    ctx.externalDocUpdates = [];
+    const result = await tx(ctx.pool, async (c) => {
+      try {
+        await assertAccess(c, ctx.principal, op.relation, target);
 
-      const needsApproval = requiresProposal(ctx.principal, op.baseRisk);
+        if (
+          ctx.principal.kind === "agent" &&
+          op.baseRisk >= 1 &&
+          op.name !== "session.close" &&
+          op.name !== "session.fail"
+        ) {
+          await enforceAgentQuota(c, ctx.principal);
+        }
 
-      if (needsApproval) {
-        const { createProposal } = await import("./proposal.js");
-        const { recordChange } = await import("./audit.js");
+        const assessment = await assessOpRisk(c, op, input, ctx);
+        ctx.effectiveRisk = assessment.risk;
+        const needsApproval = requiresProposal(ctx.principal, assessment.risk);
 
-        const change = await recordChange(c, ctx, {
-          op: op.name,
-          nodeId: (input as { nodeId?: string }).nodeId ?? null,
-          riskClass: op.baseRisk,
-          payload: input as Record<string, unknown>,
-          inverse: null,
-          status: "pending_approval",
-        });
+        if (needsApproval) {
+          const { createProposal } = await import("./proposal.js");
+          const { recordChange } = await import("./audit.js");
 
-        const proposalId = await createProposal(
-          c,
-          ctx,
-          [{ id: change.id, op: op.name, payload: input as Record<string, unknown>, nodeId: change.node_id }],
-          await proposalTitle(op, input, c),
-          (input as { rationale?: string }).rationale ?? null,
-          op.baseRisk,
-        );
+          const targetNodeId =
+            target.type === "node"
+              ? target.id
+              : ((input as { nodeId?: string }).nodeId ?? null);
 
-        ctx.audit.audited = true;
-
-        return {
-          proposal: {
-            id: proposalId,
+          const change = await recordChange(c, ctx, {
+            op: op.name,
+            nodeId: targetNodeId,
+            riskClass: assessment.risk,
+            payload: input as Record<string, unknown>,
+            inverse: null,
             status: "pending_approval",
-            message:
-              "操作需要人工审批，尚未执行。可调用 proposal.list（mine: true）查看审批结果；" +
-              "若被驳回，rejectReason 字段给出理由，可据此修改后重新提交。",
-          },
-        };
-      }
+          });
 
-      ctx.audit.audited = false;
-      const out = await op.execute(input, ctx, c);
+          const proposalId = await createProposal(
+            c,
+            ctx,
+            [{ id: change.id, op: op.name, payload: input as Record<string, unknown>, nodeId: change.node_id }],
+            await proposalTitle(op, input, c),
+            (input as { rationale?: string }).rationale ?? null,
+            assessment.risk,
+            assessment.baseRisk,
+            assessment.reasons,
+          );
 
-      if (op.baseRisk >= 1 && !ctx.audit.audited) {
-        throw new AppError("internal", `操作 ${name} 未写入审计记录`);
+          ctx.audit.audited = true;
+
+          return {
+            proposal: {
+              id: proposalId,
+              status: "pending_approval",
+              riskClass: assessment.risk,
+              baseRisk: assessment.baseRisk,
+              riskReasons: assessment.reasons,
+              message:
+                "操作需要人工审批，尚未执行。可调用 proposal.list（mine: true）查看审批结果；" +
+                "若被驳回，rejectReason 字段给出理由，可据此修改后重新提交。",
+            },
+          };
+        }
+
+        ctx.audit.audited = false;
+        const out = await op.execute(input, ctx, c);
+
+        if (op.baseRisk >= 1 && !ctx.audit.audited) {
+          throw new AppError("internal", `操作 ${name} 未写入审计记录`);
+        }
+        const verified = op.output.safeParse(out);
+        if (!verified.success) {
+          throw new AppError("internal", `操作 ${name} 输出不符合契约`, verified.error.issues);
+        }
+        return verified.data;
+      } finally {
+        ctx.effectiveRisk = undefined;
       }
-      const verified = op.output.safeParse(out);
-      if (!verified.success) {
-        throw new AppError("internal", `操作 ${name} 输出不符合契约`, verified.error.issues);
-      }
-      return verified.data;
     });
+
+    const pendingDocSync = ctx.externalDocUpdates ?? [];
+    ctx.externalDocUpdates = undefined;
+    if (ctx.onExternalDocChange && pendingDocSync.length > 0) {
+      for (const item of pendingDocSync) {
+        try {
+          await ctx.onExternalDocChange(item.workspaceId, item.nodeId, item.doc, item.editorId);
+        } catch (err) {
+          console.error("[ops] onExternalDocChange failed:", err);
+        }
+      }
+    }
+
+    return result;
   }
 
   /* ---------------- 契约导出：MCP 与 OpenAPI 共用 ---------------- */
@@ -256,7 +506,7 @@ export class OperationRegistry {
               description: "ok",
               content: {
                 "application/json": {
-                  schema: z.toJSONSchema(op.output, { target: "draft-7" }),
+                  schema: z.toJSONSchema(op.output, { target: "draft-7", unrepresentable: "any" }),
                 },
               },
             },
@@ -306,3 +556,4 @@ export function ownerContext(
 
 export { RELATION_RANK };
 export type { Relation };
+export { verifyAuditChain, type AuditChainVerification } from "./audit.js";

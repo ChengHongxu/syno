@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { diffTrees, extractNodeRefs, nodeRefTarget, normalizeTree, treeToInput } from "./index.js";
+import {
+  diffTrees,
+  extractNodeRefs,
+  extractPrincipalMentions,
+  nodeRefTarget,
+  normalizeTree,
+  principalRefTarget,
+  treeToInput,
+} from "./index.js";
 
 test("treeToInput ∘ normalizeTree 保持 id/顺序/作者/props", () => {
   const tree = normalizeTree(
@@ -88,4 +96,33 @@ test("extractNodeRefs：同一目标在同一块内只记一次", () => {
   const refs = extractNodeRefs(tree);
   assert.equal(refs.length, 1);
   assert.equal(refs[0]!.text, "AB");
+});
+
+test("principalRefTarget 只认 /u/ 前缀", () => {
+  assert.equal(principalRefTarget("/u/01M7USER"), "01M7USER");
+  assert.equal(principalRefTarget("/p/01M7NODE"), null);
+  assert.equal(principalRefTarget("https://x.com/u/01M7USER"), null);
+  assert.equal(principalRefTarget("/u/"), null);
+});
+
+test("extractPrincipalMentions：支持 /u/ 链接与中文旁 @handle，忽略邮箱且同块去重", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "paragraph",
+        author: "agent:bot",
+        content: [
+          { type: "text", text: "请" },
+          { type: "text", text: "@Cheng", marks: [{ type: "link", attrs: { href: "/u/P_CHENG" } }] },
+          { type: "text", text: "与 @ops-agent 确认，联系邮箱 ops@example.com 不算提及，重复 @ops-agent 只算一次。" },
+        ],
+      },
+    ],
+    "human:fallback",
+  );
+  const mentions = extractPrincipalMentions(tree);
+  assert.equal(mentions.length, 2);
+  assert.equal(mentions.find((m) => m.targetPrincipalId === "P_CHENG")?.authorId, "agent:bot");
+  assert.equal(mentions.find((m) => m.targetHandle === "ops-agent")?.authorId, "agent:bot");
+  assert.ok(mentions[0]!.snippet.includes("@Cheng"));
 });

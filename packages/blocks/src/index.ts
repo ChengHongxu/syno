@@ -189,12 +189,44 @@ export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
  * 3. 反链只需扫 marks，不必为每种语法各写一遍提取逻辑。
  */
 export const NODE_REF_PREFIX = "/p/";
+export const UNCREATED_REF_PATH = "/p/_uncreated";
 
-/** 从 href 取被引用的节点 id；不是内部链接返回 null */
+export function uncreatedRefHref(title: string): string {
+  return `${UNCREATED_REF_PATH}?title=${encodeURIComponent(title.trim().slice(0, 200))}`;
+}
+
+export function uncreatedRefTitle(href: string): string | null {
+  if (!href.startsWith(UNCREATED_REF_PATH)) return null;
+  const rest = href.slice(UNCREATED_REF_PATH.length);
+  if (!rest.startsWith("?")) return null;
+  try {
+    const params = new URLSearchParams(rest.slice(1).split("#", 1)[0] ?? "");
+    const t = params.get("title")?.trim() ?? "";
+    return t.length > 0 && t.length <= 200 ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 从 href 取被引用的节点 id；不是内部链接或属于未创建页占位符返回 null */
 export function nodeRefTarget(href: string): string | null {
   if (!href.startsWith(NODE_REF_PREFIX)) return null;
   const id = href.slice(NODE_REF_PREFIX.length).split(/[?#]/, 1)[0] ?? "";
+  if (id === "_uncreated") return null;
   return id.length > 0 && id.length <= 64 ? id : null;
+}
+
+/** 解析内部链接里的节点 ID 与可选块锚点（/p/<nodeId>#<blockId>） */
+export function nodeRefBlockTarget(href: string): { nodeId: string; blockId: string | null } | null {
+  const nodeId = nodeRefTarget(href);
+  if (!nodeId) return null;
+  const hashIdx = href.indexOf("#");
+  if (hashIdx < 0) return { nodeId, blockId: null };
+  const rawBlock = href.slice(hashIdx + 1).trim();
+  return {
+    nodeId,
+    blockId: rawBlock.length > 0 && rawBlock.length <= 64 ? rawBlock : null,
+  };
 }
 
 export interface NodeRef {
@@ -204,11 +236,122 @@ export interface NodeRef {
   text: string;
 }
 
+export type BlockEdgeKind = "references" | "block_ref" | "embeds" | "uncreated";
+
+export interface ExtractedBlockEdge {
+  srcBlockId: string;
+  kind: BlockEdgeKind;
+  dstNodeId?: string;
+  dstBlockId?: string;
+  dstText?: string;
+  snippet: string;
+}
+
 function markHref(mark: InlineNode["marks"] extends (infer M)[] | undefined ? M : never): string | null {
   if (typeof mark === "string") return null;
   if (mark.type !== "link") return null;
   const href = mark.attrs?.href;
   return typeof href === "string" ? href : null;
+}
+
+const INLINE_BLOCK_REF_RE = /\(\(([0-9A-HJKMNP-TV-Z]{26})\)\)/g;
+
+/**
+ * 抽出块树里全部结构化边：普通双链（references）、块级引用（block_ref）、
+ * 同步嵌入块（embeds）以及未创建页链接（uncreated）。
+ */
+export function extractBlockEdges(tree: BlockTree): ExtractedBlockEdge[] {
+  const out: ExtractedBlockEdge[] = [];
+  for (const b of Object.values(tree.blocks)) {
+    if (b.type === "embedBlock") {
+      const targetNodeId = typeof b.props["targetNodeId"] === "string" ? b.props["targetNodeId"].trim() : "";
+      const targetBlockId = typeof b.props["targetBlockId"] === "string" ? b.props["targetBlockId"].trim() : "";
+      if (targetNodeId || targetBlockId) {
+        out.push({
+          srcBlockId: b.id,
+          kind: "embeds",
+          ...(targetNodeId ? { dstNodeId: targetNodeId } : {}),
+          ...(targetBlockId ? { dstBlockId: targetBlockId } : {}),
+          snippet: "",
+        });
+      }
+      continue;
+    }
+
+    const snippet = blockText(b).replace(/\s+/g, " ").trim().slice(0, 160);
+    const seenKeys = new Set<string>();
+    const linkedBlockIds = new Set<string>();
+
+    for (const n of b.content) {
+      if (n.type !== "text") continue;
+      for (const m of n.marks ?? []) {
+        const href = markHref(m);
+        if (!href) continue;
+        const uncreated = uncreatedRefTitle(href);
+        if (uncreated) {
+          const key = `uncreated:${uncreated.toLowerCase()}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            out.push({
+              srcBlockId: b.id,
+              kind: "uncreated",
+              dstText: uncreated,
+              snippet,
+            });
+          }
+          continue;
+        }
+        const parsed = nodeRefBlockTarget(href);
+        if (!parsed) continue;
+        if (parsed.blockId) {
+          linkedBlockIds.add(parsed.blockId);
+          const key = `block_ref:${parsed.nodeId}#${parsed.blockId}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            out.push({
+              srcBlockId: b.id,
+              kind: "block_ref",
+              dstNodeId: parsed.nodeId,
+              dstBlockId: parsed.blockId,
+              snippet,
+            });
+          }
+        } else {
+          const key = `references:${parsed.nodeId}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            out.push({
+              srcBlockId: b.id,
+              kind: "references",
+              dstNodeId: parsed.nodeId,
+              snippet,
+            });
+          }
+        }
+      }
+    }
+
+    // 扫描纯文本中的 ((blockId)) 语法（Agent 或 Markdown 原生写法）
+    const plain = blockText(b);
+    if (plain.includes("((")) {
+      INLINE_BLOCK_REF_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = INLINE_BLOCK_REF_RE.exec(plain)) !== null) {
+        const dstBlockId = match[1];
+        if (!dstBlockId || linkedBlockIds.has(dstBlockId)) continue;
+        const key = `block_ref:#${dstBlockId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        out.push({
+          srcBlockId: b.id,
+          kind: "block_ref",
+          dstBlockId,
+          snippet,
+        });
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -218,6 +361,13 @@ function markHref(mark: InlineNode["marks"] extends (infer M)[] | undefined ? M 
 export function extractNodeRefs(tree: BlockTree): NodeRef[] {
   const out: NodeRef[] = [];
   for (const b of Object.values(tree.blocks)) {
+    if (b.type === "embedBlock") {
+      const targetNodeId = typeof b.props["targetNodeId"] === "string" ? b.props["targetNodeId"].trim() : "";
+      if (targetNodeId) {
+        out.push({ targetNodeId, blockId: b.id, text: "同步嵌入块" });
+      }
+      continue;
+    }
     // 一块里可以引用多个页面（同一个块的不同片段），逐个记；同一目标只留第一次
     const texts = new Map<string, string>();
     for (const n of b.content) {
@@ -231,6 +381,83 @@ export function extractNodeRefs(tree: BlockTree): NodeRef[] {
     }
     for (const [target, text] of texts) {
       out.push({ targetNodeId: target, blockId: b.id, text: text.trim() });
+    }
+  }
+  return out;
+}
+
+/**
+ * 主体（人类成员或 Agent）提及的链接前缀：`/u/<principalId>`。
+ * 与 `/p/<nodeId>` 一样复用标准 link mark，保证 ProseMirror ⇄ BlockTree ⇄ Markdown 无损往返。
+ * 同时兼容 Agent 或人类在纯文本中直接书写的 `@handle`。
+ */
+export const PRINCIPAL_REF_PREFIX = "/u/";
+
+export function principalRefTarget(href: string): string | null {
+  if (!href.startsWith(PRINCIPAL_REF_PREFIX)) return null;
+  const id = href.slice(PRINCIPAL_REF_PREFIX.length).split(/[?#]/, 1)[0] ?? "";
+  return id.length > 0 && id.length <= 64 ? id : null;
+}
+
+export interface PrincipalMentionRef {
+  targetPrincipalId?: string;
+  targetHandle?: string;
+  blockId: string;
+  authorId: string;
+  snippet: string;
+}
+
+const HANDLE_MENTION_RE = /(?<![A-Za-z0-9._+-])@([a-z0-9][a-z0-9_-]{0,62})(?![A-Za-z0-9_-])/gi;
+
+/**
+ * 抽出块树里全部主体提及（`/u/<principalId>` 链接或正文 `@handle`），忽略邮箱地址。
+ * 同一块内同一 principalId 或 handle 只记一次。
+ */
+export function extractPrincipalMentions(tree: BlockTree): PrincipalMentionRef[] {
+  const out: PrincipalMentionRef[] = [];
+  for (const b of Object.values(tree.blocks)) {
+    const principalIds = new Set<string>();
+    const handles = new Set<string>();
+    let plainText = "";
+
+    for (const n of b.content) {
+      if (n.type === "hardBreak") {
+        plainText += " ";
+        continue;
+      }
+      if (n.type !== "text") continue;
+      const piece = n.text ?? "";
+      plainText += piece;
+
+      let hasPrincipalLink = false;
+      for (const m of n.marks ?? []) {
+        const href = markHref(m);
+        const pid = href ? principalRefTarget(href) : null;
+        if (pid) {
+          principalIds.add(pid);
+          hasPrincipalLink = true;
+        }
+      }
+
+      if (!hasPrincipalLink && piece.includes("@")) {
+        HANDLE_MENTION_RE.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = HANDLE_MENTION_RE.exec(piece)) !== null) {
+          const handle = match[1]?.toLowerCase();
+          if (handle) handles.add(handle);
+        }
+      }
+    }
+
+    if (principalIds.size === 0 && handles.size === 0) continue;
+    const snippet = plainText.replace(/\s+/g, " ").trim().slice(0, 160);
+    const authorId = b.lastEdit ?? b.author;
+
+    for (const targetPrincipalId of principalIds) {
+      out.push({ targetPrincipalId, blockId: b.id, authorId, snippet });
+    }
+    for (const targetHandle of handles) {
+      out.push({ targetHandle, blockId: b.id, authorId, snippet });
     }
   }
   return out;

@@ -29,15 +29,31 @@ export function blockIdPlugin(): Plugin<boolean> {
       // 每次在新浏览器里打开文档都多一个。远端块本来就带 ID，也无需再补。
       if (!trs.some((tr) => tr.docChanged && !isRemoteChange(tr))) return null;
 
-      const missing: number[] = [];
+      const assignPositions: number[] = [];
+      const firstSeen = new Map<string, { pos: number; empty: boolean }>();
       newState.doc.descendants((node, pos) => {
-        if (BLOCK_NODE_TYPES.has(node.type.name) && !node.attrs[BLOCK_ID]) missing.push(pos);
+        if (!BLOCK_NODE_TYPES.has(node.type.name)) return true;
+        const id = node.attrs[BLOCK_ID] as string | null | undefined;
+        if (!id) {
+          assignPositions.push(pos);
+          return true;
+        }
+        const prev = firstSeen.get(id);
+        if (!prev) {
+          firstSeen.set(id, { pos, empty: node.content.size === 0 });
+        } else if (prev.empty && node.content.size > 0) {
+          // 段首回车会在上方拆出同 blockId 的空段落：把原 ID 留给带正文的那一段，给上方空段落发新 ID
+          assignPositions.push(prev.pos);
+          firstSeen.set(id, { pos, empty: false });
+        } else {
+          assignPositions.push(pos);
+        }
         return true;
       });
-      if (missing.length === 0) return null;
+      if (assignPositions.length === 0) return null;
 
       const tr = newState.tr;
-      for (const pos of missing) {
+      for (const pos of assignPositions) {
         const node = tr.doc.nodeAt(pos);
         if (!node) continue;
         tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID]: ulid() });

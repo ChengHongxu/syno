@@ -316,7 +316,7 @@ function OptionPopover({ anchor, label, options, selected, multi, onChange, onCl
 
 /* ------------------------------ 类型图标 ------------------------------ */
 
-export type PropType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "file";
+export type PropType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "rollup" | "file";
 
 /** D-04：列头 / peek 标签前的 16×16 类型图标，颜色继承 currentColor */
 export function TypeIcon({ type, className }: { type: PropType; className?: string }) {
@@ -351,6 +351,8 @@ export function TypeIcon({ type, className }: { type: PropType; className?: stri
       return <svg {...p}><path d="M18 4H6l6 8-6 8h12" /></svg>;
     case "relation":
       return <svg {...p}><path d="M7 17 17 7M8 7h9v9" /></svg>;
+    case "rollup":
+      return <svg {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6M11 8v6" /></svg>;
     case "file":
       return <svg {...p}><path d="m21 11-8.5 8.5a6 6 0 0 1-8.5-8.5L12.5 2.5a4 4 0 0 1 5.7 5.7L9.6 16.8a2 2 0 0 1-2.8-2.8L15 6" /></svg>;
     default:

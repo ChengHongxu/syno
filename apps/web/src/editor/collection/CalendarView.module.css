@@ -1,0 +1,343 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  width: 100%;
+  max-width: 1440px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.monthNav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.monthTitle {
+  margin: 0 var(--space-xs);
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  min-width: 104px;
+  text-align: center;
+}
+
+.navBtn,
+.todayBtn,
+.unscheduledBtn,
+.primaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2xs);
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.navBtn {
+  width: 28px;
+  padding: 0;
+}
+
+.navBtn:hover,
+.todayBtn:hover,
+.unscheduledBtn:hover {
+  background: var(--hover);
+}
+
+.unscheduledBtn[data-active="true"] {
+  background: var(--agent-wash);
+  border-color: var(--agent);
+  color: var(--agent-ink);
+}
+
+.primaryBtn {
+  background: var(--agent);
+  border-color: var(--agent);
+  color: #fff;
+}
+
+.primaryBtn:hover {
+  opacity: 0.92;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.fieldPicker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.select {
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.error {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.hint {
+  padding: var(--space-xl) 0;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-md);
+  padding: var(--space-3xl) var(--space-lg);
+  border: 1px dashed var(--hairline-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunk);
+  text-align: center;
+}
+
+.emptyTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.emptyDesc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  max-width: 420px;
+}
+
+/* 未排期抽屉条 */
+.unscheduledBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunk);
+}
+
+.unscheduledHeader {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.unscheduledList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+/* 桌面 7 列月历网格 */
+.calendarBoard {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-sunk);
+}
+
+.weekday {
+  padding: var(--space-xs) var(--space-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.dayCell {
+  min-height: 112px;
+  padding: var(--space-xs);
+  border-right: 1px solid var(--hairline-soft);
+  border-bottom: 1px solid var(--hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  min-width: 0;
+  transition: background var(--dur-fast) ease;
+}
+
+.dayCell:nth-child(7n) {
+  border-right: none;
+}
+
+.dayCell[data-outside="true"] {
+  background: var(--surface-sunk);
+}
+
+.dayCell[data-drop="true"] {
+  background: var(--agent-wash);
+  box-shadow: inset 0 0 0 2px var(--agent);
+}
+
+.dayTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+}
+
+.dayNum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.dayCell[data-outside="true"] .dayNum {
+  color: var(--ink-3);
+}
+
+.dayCell[data-today="true"] .dayNum {
+  background: var(--agent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.addDayBtn {
+  opacity: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.dayCell:hover .addDayBtn,
+.dayCell:focus-within .addDayBtn {
+  opacity: 1;
+}
+
+.addDayBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.events {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.eventCard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px var(--space-xs);
+  border: 1px solid var(--hairline);
+  border-left: 3px solid var(--agent);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.eventCard:hover {
+  background: var(--hover);
+  box-shadow: var(--shadow-card);
+}
+
+.eventTitle {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eventBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+/* 手机窄屏自动切换为紧凑日程纵列，杜绝 7 列挤压或横向滚动 */
+@media (max-width: 720px) {
+  .weekdays {
+    display: none;
+  }
+
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dayCell {
+    min-height: auto;
+    border-right: none;
+    padding: var(--space-sm) var(--space-md);
+  }
+
+  .dayCell[data-outside="true"][data-empty="true"] {
+    display: none;
+  }
+
+  .addDayBtn {
+    opacity: 1;
+    width: 28px;
+    height: 28px;
+  }
+}

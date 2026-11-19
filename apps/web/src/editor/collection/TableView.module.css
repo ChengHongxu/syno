@@ -422,6 +422,28 @@ td[data-type="number"] .input { text-align: right; }
 .fieldMain:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
 .fieldName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; }
 .fieldType { flex-shrink: 0; font-size: 11px; color: var(--ink-3); }
+.sensitiveBadge {
+  flex-shrink: 0;
+  padding: 1px var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--tag-orange-bg);
+  color: var(--tag-orange-ink);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.checkRow input {
+  accent-color: var(--agent);
+  cursor: pointer;
+}
 .fieldHidden .fieldName { color: var(--ink-3); text-decoration: line-through; }
 /* 删除确认出现时抖一下：危险操作不该悄无声息地接管那一行 */
 .confirmDel {

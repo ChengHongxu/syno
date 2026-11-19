@@ -16,10 +16,10 @@ import type { Pool } from "pg";
 import { Hocuspocus, type onAuthenticatePayload, type onLoadDocumentPayload, type onStoreDocumentPayload } from "@hocuspocus/server";
 import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
-import { assertAccess, type OperationRegistry } from "@syno/operations";
+import { assertAccess, loadEffectiveBlockRestrictions, type OperationRegistry } from "@syno/operations";
 import { tx } from "@syno/db";
-import { dedupeTopLevelBlocks, seedClientId, treeToYDoc } from "@syno/editor";
-import { isBlockTree, type BlockTree } from "@syno/blocks";
+import { dedupeTopLevelBlocks, replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "@syno/editor";
+import { diffTrees, isBlockTree, type BlockTree } from "@syno/blocks";
 import { CollabStore, persistDocument } from "@syno/sync";
 import type { Config } from "./config.js";
 import { resolveBearer } from "./auth.js";
@@ -54,15 +54,30 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     maxUnauthenticatedQueueSize: 1024 * 1024,
     maxUnauthenticatedQueueMessages: 200,
 
-    async onAuthenticate({ token, requestHeaders, requestParameters }: onAuthenticatePayload<CollabContext>) {
+    async onAuthenticate({ documentName, token, requestHeaders, requestParameters }: onAuthenticatePayload<CollabContext>) {
       const header = requestHeaders.get("authorization") ?? undefined;
+      const cookie = requestHeaders.get("cookie") ?? undefined;
       const bearer = token || requestParameters.get("token") || header?.replace(/^Bearer\s+/i, "");
-      const auth = await resolveBearer(deps.pool, `Bearer ${bearer ?? ""}`);
+      const auth = await resolveBearer(
+        deps.pool,
+        bearer && bearer !== "cookie" ? `Bearer ${bearer}` : undefined,
+        undefined,
+        cookie,
+      );
       if (!auth) throw new Error("unauthorized");
 
-      // nodeId / workspaceId 在 onLoadDocument 里按 documentName 再核对一次：
-      // 这里只确认「你是谁」，不确认「你能碰哪个文档」。
-      return { principal: auth.principal, credentialId: auth.credentialId } as Partial<CollabContext>;
+      const nodeId = parseDocName(documentName);
+      await tx(deps.pool, async (c) => {
+        await assertAccess(c, auth.principal, "editor", { type: "node", id: nodeId });
+        const { denyRead } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId);
+        if (denyRead.size > 0) {
+          throw Object.assign(new Error("block-read-restricted"), {
+            reason: "当前页面包含对您隐藏的受限块，已停用全量协作流以保护块级隐私",
+          });
+        }
+      });
+
+      return { principal: auth.principal, credentialId: auth.credentialId, nodeId, workspaceId: auth.principal.workspace_id } as Partial<CollabContext>;
     },
 
     async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload<CollabContext>) {
@@ -77,7 +92,8 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
           type: string;
           deleted_at: Date | null;
           doc: unknown;
-        }>("select workspace_id, type, deleted_at, doc from nodes where id = $1", [nodeId]);
+          updated_at: Date;
+        }>("select workspace_id, type, deleted_at, doc, updated_at from nodes where id = $1", [nodeId]);
         const row = res.rows[0];
         if (!row || row.deleted_at) return null;
         if (row.type !== "doc") throw new Error("only documents can be edited collaboratively");
@@ -88,15 +104,29 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       if (!meta) throw new Error("not found");
 
       try {
-        const state = await store.load(principal.workspace_id, nodeId);
-        if (state) {
-          Y.applyUpdate(document, state);
+        const dbTree: BlockTree = isBlockTree(meta.doc) ? meta.doc : { version: 1, root: [], blocks: {} };
+        const collabMeta = await store.meta(principal.workspace_id, nodeId);
+        if (collabMeta) {
+          Y.applyUpdate(document, collabMeta.state);
           const removed = dedupeTopLevelBlocks(document);
+          let needStore = removed.length > 0;
           if (removed.length > 0) {
             console.warn(
               `[collab] ${nodeId} 的协作二进制里有 ${removed.length} 个重复块，已就地删除；` +
                 "客户端镜像里的旧副本会随删除集一起失效",
             );
+          }
+          // 若 nodes.doc 在协作会话外（如 MCP / REST / 会话回滚）发生过更新，
+          // 在既有 Y.Doc 上调用 replaceYDoc 生成删除墓碑并灌入新块树，避免闪回旧版或重复块。
+          if (meta.updated_at.getTime() > collabMeta.updatedAt.getTime() + 50) {
+            const currentTree = yDocToTree(document, deps.schema, { authorFallback: principal.id });
+            const drift = diffTrees(currentTree, dbTree);
+            if (drift.added.length > 0 || drift.removed.length > 0 || drift.changed.length > 0) {
+              replaceYDoc(dbTree, deps.schema, document);
+              needStore = true;
+            }
+          }
+          if (needStore) {
             await store.store(
               principal.workspace_id,
               nodeId,
@@ -109,8 +139,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         }
         // 首次协作：以存储里的块树为起点，块 ID 原样带进 Y.Doc。
         // clientID 由 nodeId 决定，二进制丢失后重播不会叠出第二份内容
-        const tree: BlockTree = isBlockTree(meta.doc) ? meta.doc : { version: 1, root: [], blocks: {} };
-        const seed = treeToYDoc(tree, deps.schema, { clientId: seedClientId(nodeId) });
+        const seed = treeToYDoc(dbTree, deps.schema, { clientId: seedClientId(nodeId) });
         Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
         // 立刻落一次二进制：否则播种只活在内存里，第二个连上来的请求
         // 读不到这一行，会再播一次。固定 clientID 让重复播种无害，
@@ -163,6 +192,14 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         );
         if (r) {
           log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
+          // 刷新 node_collab.updated_at 使其不早于本次协作落库的 nodes.updated_at
+          await store.store(
+            principal.workspace_id,
+            nodeId,
+            Y.encodeStateAsUpdate(document),
+            principal.id,
+            null,
+          );
         }
         // 给这一篇文档的所有连接回一条回执。客户端只知道「WebSocket 连着」，
         // 不知道「刚才的输入已经进库了」——这两件事在状态栏里必须分开显示，
@@ -210,13 +247,49 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     });
   }
 
-    async function close() {
+  /**
+   * 当 REST / MCP / 提案重放 / 会话回滚在协作通道外修改了 nodes.doc 时，
+   * 立即把新块树合并进在线 Hocuspocus 房间或 node_collab，生成 Yjs 删除墓碑。
+   */
+  async function syncExternalDoc(
+    workspaceId: string,
+    nodeId: string,
+    rawDoc: unknown,
+    editorId: string,
+  ): Promise<void> {
+    const tree: BlockTree = isBlockTree(rawDoc) ? rawDoc : { version: 1, root: [], blocks: {} };
+    const liveDoc = hocuspocus.documents.get(nodeId);
+    if (liveDoc) {
+      replaceYDoc(tree, deps.schema, liveDoc);
+      await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(liveDoc), editorId, null);
+      liveDoc.broadcastStateless(
+        JSON.stringify({ type: "external-doc-updated", nodeId, editorId }),
+      );
+      return;
+    }
+    const existing = await store.load(workspaceId, nodeId);
+    if (existing) {
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, existing);
+      replaceYDoc(tree, deps.schema, ydoc);
+      await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(ydoc), editorId, null);
+    }
+  }
+
+  function broadcastNodeStateless(nodeId: string, payload: unknown): void {
+    const liveDoc = hocuspocus.documents.get(nodeId);
+    if (liveDoc) {
+      liveDoc.broadcastStateless(JSON.stringify(payload));
+    }
+  }
+
+  async function close() {
     hocuspocus.flushPendingStores();
     for (const client of wss.clients) client.close(1001, "server shutting down");
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
 
-  return { hocuspocus, attach, close };
+  return { hocuspocus, attach, syncExternalDoc, broadcastNodeStateless, close };
 }
 
 function toBytes(data: unknown): Uint8Array {

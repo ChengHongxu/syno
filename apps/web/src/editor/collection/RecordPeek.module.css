@@ -221,6 +221,55 @@
 
 .peekFormula[data-empty] { color: var(--ink-3); }
 
+.peekBodySection {
+  margin-top: var(--space-lg);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--hairline-soft);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.peekBodyHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.peekBodyStatus {
+  font-size: 11px;
+  color: var(--ok);
+}
+
+.peekBodyTextarea {
+  width: 100%;
+  min-height: 140px;
+  box-sizing: border-box;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-prose);
+  font-size: 14px;
+  line-height: 1.65;
+  resize: vertical;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.peekBodyTextarea::placeholder {
+  color: var(--ink-3);
+}
+
+.peekBodyTextarea:focus {
+  outline: none;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--agent-wash);
+}
+
 .peekFooter {
   margin-top: var(--space-xl);
   padding-top: var(--space-md);

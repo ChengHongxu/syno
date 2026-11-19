@@ -22,6 +22,7 @@ interface QueryResult {
   fields: Field[];
   rows: RecordRow[];
   total: number;
+  relationTitles?: Record<string, string>;
 }
 
 /** 删除是软删除，提示条停留这么久，期间可以撤销 */
@@ -45,6 +46,7 @@ export default function ListView({
   const [allFields, setAllFields] = useState<Field[]>([]);
   const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
   const [records, setRecords] = useState<RecordRow[]>([]);
+  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +82,7 @@ export default function ListView({
       setAllFields(data.fields);
       onFields(data.fields);
       setRecords(data.rows);
+      setRelationTitles(data.relationTitles ?? {});
       setTotal(data.total);
       setError(null);
       // 筛选后不可见的行不再算选中，避免批量操作改到看不见的记录
@@ -277,7 +280,9 @@ export default function ListView({
               <button className={styles.rowMain} type="button" onClick={() => setPeekId(r.id)}>
                 <span className={styles.title}>{r.title || "无标题"}</span>
                 <span className={styles.badges}>
-                  {badgeFields.map((f) => <CardBadge key={f.id} field={f} value={r.props[f.id]} />)}
+                  {badgeFields.map((f) => (
+                    <CardBadge key={f.id} field={f} value={r.props[f.id]} relationTitles={relationTitles} />
+                  ))}
                 </span>
               </button>
               <span className={styles.time}>{new Date(r.updatedAt).toLocaleDateString()}</span>
@@ -289,6 +294,8 @@ export default function ListView({
       <RecordPeek
         record={records.find((r) => r.id === peekId) ?? null}
         fields={allFields}
+        relationTitles={relationTitles}
+        onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
         token={token}
         onSaved={(updated) => {
           setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));

@@ -6,7 +6,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesFilter, normalizeFieldValue, normalizeRecordProps } from "./ops/collections.js";
+import {
+  computeRollupValue,
+  extractRelationIds,
+  matchesFilter,
+  normalizeFieldValue,
+  normalizeRecordProps,
+} from "./ops/collections.js";
 
 const F = {
   text: { id: "name", name: "名称", type: "text" as const },
@@ -125,3 +131,36 @@ test("筛选：数字与日期都能 gt / lt，纯数字字符串不当日期", 
   );
   assert.equal(matchesFilter({}, { field: "due", op: "gt", value: "2026-11-15" }), false);
 });
+
+test("关联与汇总（relation + rollup）：支持多条关联记录与全部聚合函数", () => {
+  const relField = { id: "tasks", name: "关联任务", type: "relation" as const, relationTarget: "col_tasks" };
+  const rollField = {
+    id: "hours_sum",
+    name: "总工时",
+    type: "rollup" as const,
+    rollupRelation: "tasks",
+    rollupTargetField: "hours",
+    rollupFn: "sum" as const,
+  };
+
+  assert.equal(normalizeFieldValue(relField, "rec_1"), "rec_1");
+  assert.deepEqual(normalizeFieldValue(relField, ["rec_1", "rec_2", "rec_1"]), ["rec_1", "rec_2"]);
+  assert.deepEqual(normalizeFieldValue(relField, "rec_1, rec_2"), ["rec_1", "rec_2"]);
+  assert.deepEqual(extractRelationIds(["rec_1", "rec_2"]), ["rec_1", "rec_2"]);
+  assert.throws(() => normalizeRecordProps([relField, rollField], { hours_sum: 10 }), /只读派生字段/);
+
+  const targets = [
+    { title: "实现日历视图", props: { hours: 6, done: true, tag: "前端" } },
+    { title: "补齐汇总字段", props: { hours: 4, done: false, tag: "后端" } },
+    { title: "编写浏览器验收", props: { hours: 2, done: true, tag: "前端" } },
+  ];
+  assert.equal(computeRollupValue("count", targets), 3);
+  assert.equal(computeRollupValue("sum", targets, "hours"), 12);
+  assert.equal(computeRollupValue("avg", targets, "hours"), 4);
+  assert.equal(computeRollupValue("min", targets, "hours"), 2);
+  assert.equal(computeRollupValue("max", targets, "hours"), 6);
+  assert.equal(computeRollupValue("checked", targets, "done"), 2);
+  assert.equal(computeRollupValue("values", targets, "tag"), "前端, 后端");
+  assert.equal(computeRollupValue("values", targets, "title"), "实现日历视图, 补齐汇总字段, 编写浏览器验收");
+});
+
