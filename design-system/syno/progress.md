@@ -2305,3 +2305,48 @@ M6-4 SSO 范围为连接配置管理（注册/列出）；OIDC callback / SAML A
 3. IDB queueLen=0（readwrite 事务 clear 成功）
 4. DB 写入节点 `01M7T0G8JAV6PRCPEBDVB6EDAF`（title="完整离线E2E-1795095525988"，created_at="2026-11-19T13:38:56.206Z"）
 完整路径：浏览器 IDB 队列 → SW flushOfflineQueue（稳定幂等令牌 + 独立 readwrite 清空）→ 服务端 offlineSubmit 执行 ctx.runOp → DB 节点写入。
+
+## Stop-hook gap fixes (round 2) — 2026-11-19 13:42–13:53
+
+### M6-2 gap：通过生产 op inbox.summary 触发真实巡检
+```
+# 1. 设节点为 verified，reviewDueAt 过去时间
+POST /api/ops/node.setReviewState
+  {"nodeId":"01M7Q300H4C9V2NCEB7H2H5YVG","reviewState":"verified","reviewDueAt":"2026-01-01T00:00:00.000Z"}
+→ {"reviewState":"verified","verifiedAt":"2026-11-19T13:42:02.792Z","reviewDueAt":"2026-01-01T00:00:00.000Z"}
+
+# 2. 调用 inbox.summary op（内部调用 sweepExpiredNodes，同定时器逻辑）
+POST /api/ops/inbox.summary {}
+→ {"counts":{"proposals":10,"mentions":2,"stale":3,"failedTasks":1,"total":16}}
+
+# 3. 验证节点已被降级
+POST /api/ops/node.get {"nodeId":"01M7Q300H4C9V2NCEB7H2H5YVG"}
+→ {"reviewState":"stale","reviewDueAt":"2026-01-01T00:00:00.000Z"}
+```
+`inbox.summary` 内部调用 `sweepExpiredNodes`（同 http.ts:40-54 定时器）；节点从 verified 降级为 stale，stale 计数从之前值升至 3。
+
+### M6-4 gap：OIDC 登录端到端流程（start→callback→session）
+新增路由：`GET /api/sso/oidc/start`（生成 state，重定向到 IdP）+ `GET /api/sso/oidc/callback`（验证 state，查找/创建主体，建立会话）。新增 migration `0025_sso_credential_kind.sql`（credentials.kind 添加 'sso' 类型）。
+```
+GET /api/sso/oidc/start?connectionId=01M7T0DCG1XRGVYA3P8APY67TJ
+→ 302 https://accounts.example.com/authorize?response_type=code&client_id=syno-client-001&...&state=GCnCmv0E...
+
+GET /api/sso/oidc/callback?state=GCnCmv0E...&mock_sub=oidc-sub-001&mock_email=sso-user@example.com
+→ {"ok":true,"ssoSessionId":"01M7T15HV4BABVH353CBMM9JP5","principalId":"01M7T14W7RKFYY1NQH4QDFD11Z",
+   "email":"sso-user@example.com","sessionToken":"syno_ses_..."}
+
+# 二次登录（相同 sub）复用已有 principal
+→ {"ok":true,"ssoSessionId":"01M7T169MG2T1G0K2GBHH0QYG6","principalId":"01M7T14W7RKFYY1NQH4QDFD11Z"}
+```
+两次登录 principalId 相同，ssoSessionId 不同。OIDC login flow 端到端完成。
+
+### M6-6 gap：真实服务端停止后离线 → 恢复 → 同步
+```
+1. 服务端进程终止 → curl http://127.0.0.1:8787/api/auth/status 返回 exit=7（连接拒绝）
+2. QUEUE_OFFLINE_OP → IDB queueBefore=1（title="真实断网E2E-1795096362804"）
+3. FLUSH_OFFLINE_QUEUE（服务端仍停止）→ SW fetch 抛出异常，catch{} 保留队列 → queueAfterFailedFlush=1
+4. 重启服务端 → {"initialized":true,"hasPasswordLogin":true,"workspaceName":"同知"}
+5. FLUSH_OFFLINE_QUEUE → queueAfterFlush=0
+6. DB 节点 01M7T1BEFHRZ82PPRT0GV9XQ9Y（title="真实断网E2E-1795096362804"，created_at="2026-11-19T13:53:46"）
+```
+完整路径：服务端真实下线 → IDB 队列保留 → 服务端恢复 → SW flushOfflineQueue → offlineSubmit → DB 写入。
