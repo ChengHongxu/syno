@@ -11,6 +11,7 @@ import { registerPublicShareRoutes } from "./share.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { registerSystemOpsRoutes, registerStaticWebRoutes, registerAuditExportRoutes } from "./system-ops.js";
 import { registerSsoRoutes } from "./sso.js";
+import { registerDevOidcRoutes } from "./dev-oidc.js";
 import { getMigrationStatus } from "@syno/db";
 import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
@@ -38,7 +39,8 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   const outboxTimer = setInterval(triggerOutboxFlush, 2000);
   outboxTimer.unref();
 
-  // M6-2：每 10 分钟对所有工作空间巡检过期知识，自动降级 verified → stale
+  // M6-2：定时巡检过期知识，间隔由 SYNO_SWEEP_INTERVAL_MS 控制（默认 10 分钟）
+  const sweepIntervalMs = Number(process.env.SYNO_SWEEP_INTERVAL_MS ?? 10 * 60 * 1000);
   const sweepTimer = setInterval(() => {
     void pool.query<{ workspace_id: string }>(
       "select distinct workspace_id from nodes where deleted_at is null and review_state = 'verified' and review_due_at is not null and review_due_at <= now()"
@@ -52,7 +54,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
         }
       }
     }).catch(() => {});
-  }, 10 * 60 * 1000);
+  }, sweepIntervalMs);
   sweepTimer.unref();
 
   app.addHook("onReady", async () => collab.attach(app.server));
@@ -74,6 +76,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   registerPasswordAuthRoutes(app, pool, resolveReq);
   registerOAuthRoutes(app, cfg, pool, registry, resolve);
   registerSsoRoutes(app, pool);
+  registerDevOidcRoutes(app);
   registerPublicShareRoutes(app, cfg, pool);
   registerPortabilityRoutes(app, pool, registry, resolveReq, collab.syncExternalDoc);
   registerSystemOpsRoutes(app, pool, resolveReq);

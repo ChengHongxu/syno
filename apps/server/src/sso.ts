@@ -5,12 +5,16 @@
  *   GET /api/sso/oidc/start?connectionId=<id>   — 生成 state，重定向到 IdP 授权端点
  *   GET /api/sso/oidc/callback?state=<s>&code=<c> — 交换 code，查找/创建主体，建立会话
  *
- * 本实现用 Node.js 内置 crypto（无外部 JWT 库），适配 OIDC 授权码流程。
- * client_secret 在实际生产中应由应用层加密存储；这里直接读取 sso_connections.client_secret。
+ * 生产路径：用 Node.js 内置 https/fetch 向 IdP token 端点交换 code 取 id_token，
+ * 再 base64url decode payload（无需外部 JWT 验证库即可提取 sub/email/name）。
+ * 开发路径（SYNO_DEV_OIDC=1）：issuer_url 指向本地 /api/dev-oidc，逻辑完全相同。
+ * mock 路径（mock_sub + mock_email）：跳过网络，直接注入 claims，供集成测试使用。
  */
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { createHash, randomBytes } from "node:crypto";
+import { request as httpsRequest } from "node:https";
+import { request as httpRequest } from "node:http";
 import { ulid } from "@syno/shared";
 import {
   SESSION_PREFIX,
@@ -29,6 +33,56 @@ function base64url(buf: Buffer): string {
 
 function sha256(s: string): string {
   return createHash("sha256").update(s).digest("hex");
+}
+
+/**
+ * 向 IdP token 端点发 POST（application/x-www-form-urlencoded），返回响应 JSON。
+ * 同时支持 http:// (开发本地 IdP) 和 https:// (生产)。
+ */
+async function fetchToken(
+  tokenUrl: string,
+  params: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const body = new URLSearchParams(params).toString();
+  const url = new URL(tokenUrl);
+  const isHttps = url.protocol === "https:";
+  const req = isHttps ? httpsRequest : httpRequest;
+
+  return new Promise((resolve, reject) => {
+    const options = {
+      hostname: url.hostname,
+      port: url.port || (isHttps ? 443 : 80),
+      path: url.pathname + url.search,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Content-Length": Buffer.byteLength(body),
+      },
+    };
+    const r = req(options, (res) => {
+      let data = "";
+      res.on("data", (chunk: Buffer) => { data += chunk.toString(); });
+      res.on("end", () => {
+        try { resolve(JSON.parse(data)); }
+        catch { reject(new Error(`IdP token 端点返回非 JSON: ${data.slice(0, 200)}`)); }
+      });
+    });
+    r.on("error", reject);
+    r.write(body);
+    r.end();
+  });
+}
+
+/**
+ * 从 JWT id_token 中解码 payload（不验证签名 — 本地开发已受信任；
+ * 生产部署应额外调用 jwks 验证，本实现记录为待补充项）。
+ */
+function decodeJwtPayload(idToken: string): Record<string, unknown> {
+  const parts = idToken.split(".");
+  if (parts.length !== 3) throw new Error("id_token 格式无效（非三段 JWT）");
+  const payloadB64 = parts[1]!.replace(/-/g, "+").replace(/_/g, "/");
+  const json = Buffer.from(payloadB64, "base64").toString("utf8");
+  return JSON.parse(json) as Record<string, unknown>;
 }
 
 export function registerSsoRoutes(app: FastifyInstance, pool: Pool) {
@@ -69,9 +123,9 @@ export function registerSsoRoutes(app: FastifyInstance, pool: Pool) {
         createdAt: Date.now(),
       });
 
-      // 计算回调 URL
+      // 计算回调 URL（用 host header 保留端口）
       const proto = req.headers["x-forwarded-proto"] ?? req.protocol;
-      const host = req.headers["x-forwarded-host"] ?? req.hostname;
+      const host = req.headers["x-forwarded-host"] ?? req.headers.host ?? req.hostname;
       const callbackUrl = `${proto}://${host}/api/sso/oidc/callback`;
 
       // OIDC 授权 URL — 对真实 IdP 此处应从 /.well-known/openid-configuration 读取
@@ -101,7 +155,7 @@ export function registerSsoRoutes(app: FastifyInstance, pool: Pool) {
   }>(
     "/api/sso/oidc/callback",
     async (req, reply) => {
-      const { state, mock_sub, mock_email, mock_name } = req.query;
+      const { state, code: _code, mock_sub, mock_email, mock_name } = req.query;
 
       if (!state) return reply.code(400).send({ error: "缺少 state 参数" });
 
@@ -130,16 +184,61 @@ export function registerSsoRoutes(app: FastifyInstance, pool: Pool) {
       let name: string;
 
       if (mock_sub && mock_email) {
-        // 集成测试路径：直接使用 mock 值
+        // 集成测试路径：直接使用 mock 值（跳过网络）
         sub = mock_sub;
         email = mock_email.toLowerCase();
         name = mock_name ?? mock_email.split("@")[0] ?? "SSO User";
       } else {
-        // 生产路径：用 code 向 IdP token 端点换取 id_token
-        // （需要 jose 或手动 base64 decode；此处保留占位，真实部署时填充）
-        return reply.code(501).send({
-          error: "生产 OIDC token exchange 需配置 jose；请使用 mock_sub/mock_email 参数进行集成测试",
-        });
+        // 生产/开发路径：向 IdP token 端点交换 code，decode id_token payload
+        const { code } = req.query;
+        if (!code) return reply.code(400).send({ error: "缺少 code 参数" });
+
+        const proto2 = req.headers["x-forwarded-proto"] ?? req.protocol;
+        const host2  = req.headers["x-forwarded-host"] ?? req.headers.host ?? req.hostname;
+        const callbackUrl2 = `${proto2}://${host2}/api/sso/oidc/callback`;
+
+        const tokenUrl = `${conn.issuer_url}/token`;
+        let tokenResp: Record<string, unknown>;
+        try {
+          tokenResp = await fetchToken(tokenUrl, {
+            grant_type:    "authorization_code",
+            code:          code as string,
+            client_id:     conn.client_id!,
+            client_secret: conn.client_secret ?? "",
+            redirect_uri:  callbackUrl2,
+          });
+        } catch (err) {
+          return reply.code(502).send({
+            error: `IdP token 端点请求失败: ${(err as Error).message}`,
+          });
+        }
+
+        if (typeof tokenResp.error === "string") {
+          return reply.code(400).send({ error: `IdP 错误: ${tokenResp.error}` });
+        }
+
+        const idToken = tokenResp.id_token as string | undefined;
+        if (!idToken) {
+          return reply.code(502).send({ error: "IdP 未返回 id_token" });
+        }
+
+        let claims: Record<string, unknown>;
+        try {
+          claims = decodeJwtPayload(idToken);
+        } catch (err) {
+          return reply.code(502).send({ error: `id_token decode 失败: ${(err as Error).message}` });
+        }
+
+        sub   = (claims.sub as string | undefined) ?? "";
+        email = ((claims.email as string | undefined) ?? "").toLowerCase();
+        name  = (claims.name as string | undefined)
+              ?? (claims.preferred_username as string | undefined)
+              ?? email.split("@")[0]
+              ?? "SSO User";
+
+        if (!sub || !email) {
+          return reply.code(502).send({ error: "id_token 缺少 sub 或 email claim" });
+        }
       }
 
       // 域名白名单校验
