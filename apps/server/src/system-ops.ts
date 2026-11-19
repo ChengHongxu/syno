@@ -1,8 +1,10 @@
 /**
  * M5-3 系统运维状态、升级迁移兼容自检与单容器静态资源托管。
+ * M6-1 审计导出：GET /api/export/audit（JSONL / CSV，按时间段/主体/操作过滤，流式传输）。
  */
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
+import { PassThrough } from "node:stream";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
@@ -44,6 +46,201 @@ async function listLocalBackups(dir: string): Promise<{
     count: names.length,
     latest: { name: top, sizeBytes: st.size, mtime: st.mtime.toISOString() },
   };
+}
+
+/** CSV 单元格转义：引号翻倍，含特殊字符时加双引号包裹 */
+function csvCell(v: unknown): string {
+  const s =
+    v === null || v === undefined
+      ? ""
+      : typeof v === "object"
+        ? JSON.stringify(v)
+        : String(v);
+  if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+const CSV_HEADER = [
+  "seq", "id", "op", "status", "risk_class",
+  "principal_id", "session_id", "node_id", "proposal_id",
+  "hash", "prev_hash", "created_at", "payload",
+].join(",");
+
+/**
+ * M6-1 审计导出：流式导出当前工作空间全部（或过滤后的）变更记录。
+ *
+ * GET /api/export/audit
+ *   ?format=jsonl|csv          默认 jsonl
+ *   &from=<ISO date>           created_at >= from
+ *   &to=<ISO date>             created_at <  to
+ *   &principalId=<id>          过滤主体
+ *   &op=<op name>              过滤操作名（精确匹配）
+ *   &minRisk=<0–4>             最低风险等级
+ *   &nodeId=<id>               过滤节点
+ *
+ * 响应：Readable 流，application/x-ndjson 或 text/csv；
+ * Content-Disposition 触发浏览器「另存为」。
+ * payload 在 JSONL 中原样输出；CSV 中 JSON 序列化为字符串。
+ * 只有工作空间 owner 可调用。
+ */
+export function registerAuditExportRoutes(
+  app: FastifyInstance,
+  pool: Pool,
+  resolveReq: ResolveReq,
+) {
+  app.get("/api/export/audit", async (req, reply) => {
+    const auth = await resolveReq(req);
+    if (!auth) {
+      return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+    }
+    if (!(await assertWorkspaceOwner(pool, auth.principal))) {
+      return reply.code(403).send({ error: { code: "forbidden", message: "只有工作空间所有者可导出审计记录" } });
+    }
+
+    const q = (req.query ?? {}) as Record<string, string>;
+    const format: "jsonl" | "csv" = q.format === "csv" ? "csv" : "jsonl";
+    const fromDate = q.from ? new Date(q.from) : null;
+    const toDate = q.to ? new Date(q.to) : null;
+    const principalId = q.principalId || null;
+    const opFilter = q.op || null;
+    const minRisk = q.minRisk !== undefined ? parseInt(q.minRisk, 10) : null;
+    const nodeIdFilter = q.nodeId || null;
+
+    if (fromDate && isNaN(fromDate.getTime())) {
+      return reply.code(400).send({ error: { code: "bad_request", message: "from 日期格式无效" } });
+    }
+    if (toDate && isNaN(toDate.getTime())) {
+      return reply.code(400).send({ error: { code: "bad_request", message: "to 日期格式无效" } });
+    }
+
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const ext = format === "csv" ? "csv" : "jsonl";
+    const filename = `syno-audit-${dateStr}.${ext}`;
+    const contentType = format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8";
+
+    reply
+      .header("content-type", contentType)
+      .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`)
+      .header("transfer-encoding", "chunked")
+      .header("cache-control", "no-store");
+
+    const pass = new PassThrough();
+    reply.send(pass);
+
+    // 游标式分批读取，每批 500 行，避免单次大查询撑爆内存
+    const BATCH = 500;
+    let lastSeq: bigint | null = null;
+    let first = true;
+
+    if (format === "csv") {
+      pass.write(CSV_HEADER + "\r\n");
+    }
+
+    try {
+      // 构造参数化查询
+      const params: unknown[] = [auth.principal.workspace_id];
+      let idx = 2;
+      const conditions: string[] = ["workspace_id = $1"];
+
+      if (fromDate) { conditions.push(`created_at >= $${idx++}`); params.push(fromDate); }
+      if (toDate)   { conditions.push(`created_at < $${idx++}`);  params.push(toDate); }
+      if (principalId) { conditions.push(`principal_id = $${idx++}`); params.push(principalId); }
+      if (opFilter)    { conditions.push(`op = $${idx++}`);           params.push(opFilter); }
+      if (minRisk !== null && !isNaN(minRisk)) { conditions.push(`risk_class >= $${idx++}`); params.push(minRisk); }
+      if (nodeIdFilter) { conditions.push(`node_id = $${idx++}`);      params.push(nodeIdFilter); }
+
+      const baseWhere = conditions.join(" and ");
+
+      while (true) {
+        const cursorParams = [...params];
+        let cursorWhere = baseWhere;
+        if (lastSeq !== null) {
+          cursorWhere += ` and seq > $${cursorParams.length + 1}`;
+          cursorParams.push(lastSeq);
+        }
+
+        const res = await pool.query<{
+          seq: string;
+          id: string;
+          op: string;
+          status: string;
+          risk_class: number;
+          principal_id: string;
+          session_id: string | null;
+          node_id: string | null;
+          proposal_id: string | null;
+          payload: Record<string, unknown>;
+          hash: string;
+          prev_hash: string | null;
+          created_at: Date;
+        }>(
+          `select seq, id, op, status, risk_class, principal_id, session_id,
+                  node_id, proposal_id, payload, hash, prev_hash, created_at
+             from changes
+            where ${cursorWhere}
+            order by seq
+            limit ${BATCH}`,
+          cursorParams,
+        );
+
+        if (res.rows.length === 0) break;
+
+        for (const row of res.rows) {
+          if (format === "jsonl") {
+            const line = JSON.stringify({
+              seq: row.seq,
+              id: row.id,
+              op: row.op,
+              status: row.status,
+              riskClass: row.risk_class,
+              principalId: row.principal_id,
+              sessionId: row.session_id,
+              nodeId: row.node_id,
+              proposalId: row.proposal_id,
+              hash: row.hash,
+              prevHash: row.prev_hash,
+              createdAt: row.created_at.toISOString(),
+              payload: row.payload,
+            });
+            pass.write(line + "\n");
+          } else {
+            const cells = [
+              csvCell(row.seq),
+              csvCell(row.id),
+              csvCell(row.op),
+              csvCell(row.status),
+              csvCell(row.risk_class),
+              csvCell(row.principal_id),
+              csvCell(row.session_id),
+              csvCell(row.node_id),
+              csvCell(row.proposal_id),
+              csvCell(row.hash),
+              csvCell(row.prev_hash),
+              csvCell(row.created_at.toISOString()),
+              csvCell(row.payload),
+            ].join(",");
+            pass.write(cells + "\r\n");
+          }
+          first = false;
+        }
+
+        lastSeq = BigInt(res.rows.at(-1)!.seq);
+        if (res.rows.length < BATCH) break;
+      }
+
+      if (first && format === "jsonl") {
+        // 空结果时 JSONL 写一个空数组注释让客户端知道响应已完整
+        pass.write("// no audit records matched the filter\n");
+      }
+    } catch (err) {
+      pass.destroy(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    pass.end();
+  });
 }
 
 export function registerSystemOpsRoutes(

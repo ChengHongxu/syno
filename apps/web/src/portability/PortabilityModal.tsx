@@ -61,7 +61,7 @@ export interface PortabilityModalProps {
   token: string;
   spaceId: string;
   spaceName: string;
-  initialTab?: "export" | "notion" | "ops";
+  initialTab?: "export" | "notion" | "ops" | "audit";
   onClose: () => void;
   onImported: (rootNodeId: string | null) => void;
 }
@@ -74,7 +74,7 @@ export function PortabilityModal({
   onClose,
   onImported,
 }: PortabilityModalProps) {
-  const [tab, setTab] = useState<"export" | "notion" | "ops">(initialTab);
+  const [tab, setTab] = useState<"export" | "notion" | "ops" | "audit">(initialTab);
 
   // 导出状态
   const [exportScope, setExportScope] = useState<"workspace" | "space">("workspace");
@@ -96,6 +96,15 @@ export function PortabilityModal({
   const [auditCheck, setAuditCheck] = useState<{ ok: boolean; checked: number; brokenAt?: string } | null>(null);
   const [verifyingAudit, setVerifyingAudit] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+
+  // 审计导出状态
+  const [auditFormat, setAuditFormat] = useState<"jsonl" | "csv">("jsonl");
+  const [auditFrom, setAuditFrom] = useState("");
+  const [auditTo, setAuditTo] = useState("");
+  const [auditOpFilter, setAuditOpFilter] = useState("");
+  const [auditMinRisk, setAuditMinRisk] = useState<"" | "0" | "1" | "2" | "3" | "4">("");
+  const [auditExporting, setAuditExporting] = useState(false);
+  const [auditDone, setAuditDone] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -158,6 +167,47 @@ export function PortabilityModal({
     void navigator.clipboard?.writeText(cmd).catch(() => {});
     setCopiedCmd(key);
     window.setTimeout(() => setCopiedCmd((cur) => (cur === key ? null : cur)), 1600);
+  }
+
+  async function handleExportAudit() {
+    setAuditExporting(true);
+    setError(null);
+    setAuditDone(null);
+    try {
+      const params = new URLSearchParams({ format: auditFormat });
+      if (auditFrom) params.set("from", new Date(auditFrom).toISOString());
+      if (auditTo)   params.set("to", new Date(auditTo).toISOString());
+      if (auditOpFilter.trim()) params.set("op", auditOpFilter.trim());
+      if (auditMinRisk) params.set("minRisk", auditMinRisk);
+      const res = await fetch(`/api/export/audit?${params.toString()}`, {
+        headers: authHeaders(token),
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        throw new Error(err?.error?.message ?? `审计导出失败（HTTP ${res.status}）`);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("content-disposition") ?? "";
+      const nameMatch = cd.match(/filename\*=UTF-8''([^;]+)/i);
+      const filename = nameMatch?.[1]
+        ? decodeURIComponent(nameMatch[1])
+        : `syno-audit-${new Date().toISOString().slice(0, 10)}.${auditFormat}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      const kb = Math.max(1, Math.round(blob.size / 1024));
+      setAuditDone(`已下载「${filename}」（约 ${kb} KB）`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "审计导出失败");
+    } finally {
+      setAuditExporting(false);
+    }
   }
 
   async function handleExport() {
@@ -305,6 +355,19 @@ export function PortabilityModal({
             }}
           >
             备份与升级
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={styles.tab}
+            data-active={String(tab === "audit")}
+            aria-selected={tab === "audit"}
+            onClick={() => {
+              setTab("audit");
+              setError(null);
+            }}
+          >
+            审计导出
           </button>
         </div>
 
@@ -598,6 +661,105 @@ export function PortabilityModal({
                     </div>
                   </div>
                 </>
+              )}
+            </>
+          )}
+
+          {tab === "audit" && (
+            <>
+              <div className={styles.banner}>
+                导出当前工作空间全部变更记录（审计链）为 JSONL 或 CSV，可按时间段、操作名、最低风险等级过滤。每条记录包含 seq、hash、prev_hash 与 payload，可用外部脚本独立重放验证哈希链完整性。只有工作空间所有者可导出。
+              </div>
+
+              <div className={styles.card}>
+                <div className={styles.field}>
+                  <label className={styles.fieldLabel} htmlFor="audit-format-select">
+                    导出格式
+                  </label>
+                  <select
+                    id="audit-format-select"
+                    className={styles.select}
+                    value={auditFormat}
+                    onChange={(e) => setAuditFormat(e.target.value as "jsonl" | "csv")}
+                  >
+                    <option value="jsonl">JSONL（每行一条 JSON，含完整 payload，推荐用于脚本校验）</option>
+                    <option value="csv">CSV（表格可读，payload 序列化为 JSON 字符串）</option>
+                  </select>
+                </div>
+
+                <div className={styles.field}>
+                  <label className={styles.fieldLabel} htmlFor="audit-from-input">
+                    起始时间（可选）
+                  </label>
+                  <input
+                    id="audit-from-input"
+                    type="datetime-local"
+                    className={styles.select}
+                    value={auditFrom}
+                    onChange={(e) => setAuditFrom(e.target.value)}
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label className={styles.fieldLabel} htmlFor="audit-to-input">
+                    截止时间（可选）
+                  </label>
+                  <input
+                    id="audit-to-input"
+                    type="datetime-local"
+                    className={styles.select}
+                    value={auditTo}
+                    onChange={(e) => setAuditTo(e.target.value)}
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label className={styles.fieldLabel} htmlFor="audit-op-input">
+                    操作名过滤（可选，精确匹配，如 node.create）
+                  </label>
+                  <input
+                    id="audit-op-input"
+                    type="text"
+                    className={styles.select}
+                    placeholder="留空表示全部操作"
+                    value={auditOpFilter}
+                    onChange={(e) => setAuditOpFilter(e.target.value)}
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label className={styles.fieldLabel} htmlFor="audit-risk-select">
+                    最低风险等级（可选）
+                  </label>
+                  <select
+                    id="audit-risk-select"
+                    className={styles.select}
+                    value={auditMinRisk}
+                    onChange={(e) => setAuditMinRisk(e.target.value as "" | "0" | "1" | "2" | "3" | "4")}
+                  >
+                    <option value="">全部（0–4）</option>
+                    <option value="0">0 以上（含只读）</option>
+                    <option value="1">1 以上（含低风险）</option>
+                    <option value="2">2 以上（含中风险）</option>
+                    <option value="3">3 以上（含高风险）</option>
+                    <option value="4">4（仅不可逆）</option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={auditExporting}
+                  onClick={() => void handleExportAudit()}
+                >
+                  {auditExporting ? "正在导出审计记录…" : `下载审计导出文件（.${auditFormat}）`}
+                </button>
+              </div>
+
+              {auditDone && (
+                <div className={styles.resultBox} role="status">
+                  <p className={styles.resultTitle}>✓ {auditDone}</p>
+                </div>
               )}
             </>
           )}

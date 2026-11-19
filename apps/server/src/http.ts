@@ -9,7 +9,7 @@ import { allowedMcpResources, effectiveBaseUrl, registerOAuthRoutes } from "./oa
 import { registerPasswordAuthRoutes } from "./password-auth.js";
 import { registerPublicShareRoutes } from "./share.js";
 import { registerPortabilityRoutes } from "./portability.js";
-import { registerSystemOpsRoutes, registerStaticWebRoutes } from "./system-ops.js";
+import { registerSystemOpsRoutes, registerStaticWebRoutes, registerAuditExportRoutes } from "./system-ops.js";
 import { getMigrationStatus } from "@syno/db";
 import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
@@ -57,6 +57,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   registerPublicShareRoutes(app, cfg, pool);
   registerPortabilityRoutes(app, pool, registry, resolveReq, collab.syncExternalDoc);
   registerSystemOpsRoutes(app, pool, resolveReq);
+  registerAuditExportRoutes(app, pool, resolveReq);
 
   app.get("/health", async (_req, reply) => {
     try {
