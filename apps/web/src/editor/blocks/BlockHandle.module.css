@@ -310,6 +310,22 @@
   margin: 0 var(--space-xs);
 }
 
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  box-shadow: var(--shadow-pop);
+  z-index: 120;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :global(.tiptap) :global(.is-block-selected) {
     transition: none;

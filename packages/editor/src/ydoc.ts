@@ -54,11 +54,85 @@ export function seedClientId(nodeId: string): number {
   return (h >>> 0) || 1;
 }
 
+/** 兼容旧版 Y.Doc JSON：缺少 toggleTitle 的旧 toggle 节点自动补出标题槽 */
+function normalizeLegacyPMJson(node: Record<string, unknown>): Record<string, unknown> {
+  const rawContent = Array.isArray(node["content"])
+    ? (node["content"] as Record<string, unknown>[]).map(normalizeLegacyPMJson)
+    : undefined;
+
+  if (node["type"] === "toggle") {
+    const attrs = { ...((node["attrs"] as Record<string, unknown> | undefined) ?? {}) };
+    const content = rawContent ? [...rawContent] : [];
+    const hasTitle = content.length > 0 && content[0]?.["type"] === "toggleTitle";
+    if (!hasTitle) {
+      const legacySummary = typeof attrs["summary"] === "string" ? attrs["summary"] : "";
+      const titleNode: Record<string, unknown> = legacySummary
+        ? { type: "toggleTitle", content: [{ type: "text", text: legacySummary }] }
+        : { type: "toggleTitle" };
+      content.unshift(titleNode);
+      if (content.length === 1) {
+        content.push({ type: "paragraph", attrs: { [BLOCK_ID]: null } });
+      }
+    }
+    delete attrs["summary"];
+    return { ...node, attrs, content };
+  }
+
+  return rawContent ? { ...node, content: rawContent } : node;
+}
+
+/**
+ * 原地迁移旧版 Y.Doc 里的 toggle 节点（`attrs.summary` + `block+` → `toggleTitle block+`）。
+ * 服务端在加载既有协作快照时调用，返回是否发生了迁移。
+ */
+export function migrateLegacyYDoc(ydoc: Y.Doc): boolean {
+  const fragment = ydoc.getXmlFragment(FRAGMENT);
+  const targets: Y.XmlElement[] = [];
+
+  const scan = (container: Y.XmlFragment | Y.XmlElement) => {
+    for (let i = 0; i < container.length; i++) {
+      const child = container.get(i);
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.nodeName === "toggle") {
+        const first = child.length > 0 ? child.get(0) : null;
+        if (!(first instanceof Y.XmlElement && first.nodeName === "toggleTitle")) {
+          targets.push(child);
+        }
+      }
+      scan(child);
+    }
+  };
+  scan(fragment);
+
+  if (targets.length === 0) return false;
+
+  ydoc.transact(() => {
+    for (const el of targets) {
+      const rawSummary = el.getAttribute("summary");
+      const summary = typeof rawSummary === "string" ? rawSummary : "";
+      const titleEl = new Y.XmlElement("toggleTitle");
+      if (summary.length > 0) {
+        const text = new Y.XmlText();
+        text.insert(0, summary);
+        titleEl.insert(0, [text]);
+      }
+      el.insert(0, [titleEl]);
+      if (el.length === 1) {
+        el.insert(1, [new Y.XmlElement("paragraph")]);
+      }
+      if (rawSummary !== undefined) {
+        el.removeAttribute("summary");
+      }
+    }
+  });
+  return true;
+}
+
 /** Y.Doc → 块树。用于落库、导出、以及「协作后数据是否仍然合法」的断言。 */
 export function yDocToTree(ydoc: Y.Doc, schema: Schema, opts: { authorFallback?: string | null } = {}): BlockTree {
   const fragment = ydoc.getXmlFragment(FRAGMENT);
   if (fragment.length === 0) return { version: 1, root: [], blocks: {} };
-  const json = yDocToProsemirrorJSON(ydoc, FRAGMENT);
+  const json = normalizeLegacyPMJson(yDocToProsemirrorJSON(ydoc, FRAGMENT));
   const doc = schema.nodeFromJSON(json);
   return docToTree(doc, opts);
 }

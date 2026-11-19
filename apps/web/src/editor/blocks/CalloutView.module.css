@@ -1,0 +1,310 @@
+.callout {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+  color: var(--ink);
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+/* ── Notion 10 色 ── */
+.callout[data-tone="default"],
+.callout[data-tone="note"] {
+  background: var(--surface-sunk);
+  border-color: var(--hairline-soft);
+}
+.callout[data-tone="gray"] {
+  background: var(--notion-bg-gray);
+  border-color: color-mix(in srgb, var(--notion-text-gray) 22%, transparent);
+}
+.callout[data-tone="brown"] {
+  background: var(--notion-bg-brown);
+  border-color: color-mix(in srgb, var(--notion-text-brown) 24%, transparent);
+}
+.callout[data-tone="orange"] {
+  background: var(--notion-bg-orange);
+  border-color: color-mix(in srgb, var(--notion-text-orange) 26%, transparent);
+}
+.callout[data-tone="yellow"],
+.callout[data-tone="warn"],
+.callout[data-tone="warning"] {
+  background: var(--notion-bg-yellow);
+  border-color: color-mix(in srgb, var(--notion-text-yellow) 30%, transparent);
+}
+.callout[data-tone="green"],
+.callout[data-tone="tip"],
+.callout[data-tone="success"] {
+  background: var(--notion-bg-green);
+  border-color: color-mix(in srgb, var(--notion-text-green) 26%, transparent);
+}
+.callout[data-tone="blue"],
+.callout[data-tone="info"] {
+  background: var(--notion-bg-blue);
+  border-color: color-mix(in srgb, var(--notion-text-blue) 26%, transparent);
+}
+.callout[data-tone="purple"] {
+  background: var(--notion-bg-purple);
+  border-color: color-mix(in srgb, var(--notion-text-purple) 26%, transparent);
+}
+.callout[data-tone="pink"] {
+  background: var(--notion-bg-pink);
+  border-color: color-mix(in srgb, var(--notion-text-pink) 26%, transparent);
+}
+.callout[data-tone="red"],
+.callout[data-tone="danger"] {
+  background: var(--notion-bg-red);
+  border-color: color-mix(in srgb, var(--notion-text-red) 28%, transparent);
+}
+
+.iconCol {
+  position: relative;
+  flex: none;
+  margin-top: 1px;
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.iconBtn:disabled {
+  cursor: default;
+}
+
+.iconGlyph {
+  display: inline-block;
+  line-height: 1;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+}
+
+.content > *:first-child {
+  margin-top: 0 !important;
+  padding-top: 2px !important;
+}
+
+.content > *:last-child {
+  margin-bottom: 0 !important;
+  padding-bottom: 2px !important;
+}
+
+/* 右上角悬停色调切换 */
+.controls {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  opacity: 0;
+  transition: opacity var(--dur-mid) ease;
+  z-index: 5;
+}
+
+.callout:hover .controls,
+.callout:focus-within .controls,
+.callout[data-menu-open="true"] .controls {
+  opacity: 1;
+}
+
+.toneBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background var(--dur-hover) ease, color var(--dur-hover) ease;
+}
+
+.toneBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.toneDot,
+.toneSwatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-sunk);
+  flex: none;
+}
+
+.toneDot[data-tone="gray"], .toneSwatch[data-tone="gray"] { background: var(--notion-text-gray); }
+.toneDot[data-tone="brown"], .toneSwatch[data-tone="brown"] { background: var(--notion-text-brown); }
+.toneDot[data-tone="orange"], .toneSwatch[data-tone="orange"] { background: var(--notion-text-orange); }
+.toneDot[data-tone="yellow"], .toneSwatch[data-tone="yellow"],
+.toneDot[data-tone="warn"], .toneSwatch[data-tone="warn"],
+.toneDot[data-tone="warning"], .toneSwatch[data-tone="warning"] { background: var(--notion-text-yellow); }
+.toneDot[data-tone="green"], .toneSwatch[data-tone="green"],
+.toneDot[data-tone="tip"], .toneSwatch[data-tone="tip"],
+.toneDot[data-tone="success"], .toneSwatch[data-tone="success"] { background: var(--notion-text-green); }
+.toneDot[data-tone="blue"], .toneSwatch[data-tone="blue"],
+.toneDot[data-tone="info"], .toneSwatch[data-tone="info"] { background: var(--notion-text-blue); }
+.toneDot[data-tone="purple"], .toneSwatch[data-tone="purple"] { background: var(--notion-text-purple); }
+.toneDot[data-tone="pink"], .toneSwatch[data-tone="pink"] { background: var(--notion-text-pink); }
+.toneDot[data-tone="red"], .toneSwatch[data-tone="red"],
+.toneDot[data-tone="danger"], .toneSwatch[data-tone="danger"] { background: var(--notion-text-red); }
+
+.toneLabel {
+  line-height: 1;
+}
+
+.popover {
+  position: fixed;
+  width: 228px;
+  padding: 8px;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  z-index: 100;
+  font-family: var(--font-ui);
+}
+
+.tonePopover {
+  width: 210px;
+}
+
+.popoverTitle {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  padding: 2px 4px 6px;
+  user-select: none;
+}
+
+.popoverDivider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 6px 2px;
+}
+
+.emojiGrid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+}
+
+.emojiCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 18px;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.emojiCell:hover,
+.emojiCell[data-active="true"] {
+  background: var(--hover);
+}
+
+.emojiCell[data-active="true"] {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.customRow {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.customInput {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  outline: none;
+}
+
+.customInput:focus {
+  border-color: var(--focus);
+}
+
+.customApply {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.toneGrid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+}
+
+.toneOption {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.toneOption:hover,
+.toneOption[data-active="true"] {
+  background: var(--hover);
+}
+
+.toneOption[data-active="true"] {
+  font-weight: 600;
+  color: var(--accent);
+}

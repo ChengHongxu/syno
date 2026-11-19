@@ -10,5 +10,7 @@ export * from "./markdown.js";
 export * from "./author-trace.js";
 export * from "./remote-change.js";
 export * from "./edit-stamp.js";
+export * from "./blocks/callout.js";
+export * from "./blocks/toggle.js";
+export * from "./blocks/code-block.js";
 export * from "./blocks/embed-block.js";
-

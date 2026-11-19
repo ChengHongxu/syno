@@ -9,6 +9,8 @@ interface Props {
   editor: Editor | null;
   /** 编辑区外层容器：把手与插入线都相对它定位 */
   containerRef: React.RefObject<HTMLDivElement | null>;
+  /** 当前文档 ID（供块操作菜单生成块链接 /?n=<nodeId>#block-<blockId>） */
+  nodeId?: string;
 }
 
 interface RunState {
@@ -87,11 +89,19 @@ function measureBlocks(dom: HTMLElement): Map<string, number> {
  * 原生拖放，因为原生 drop 是「复制/粘贴内容」，会让被移的块换一个新 ID，
  * 块引用与审计线索当场断掉。
  */
-export default function BlockHandle({ editor, containerRef }: Props) {
+export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
   const [hover, setHover] = useState<HoverState | null>(null);
   const [drop, setDrop] = useState<DropState | null>(null);
   const [run, setRun] = useState<RunState | null>(null);
   const [menu, setMenu] = useState<{ blockId: string; anchor: DOMRect } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2000);
+  }, []);
+  useEffect(() => () => { window.clearTimeout(toastTimer.current); }, []);
   const draggingIds = useRef<string[]>([]);
   // 拖拽期间 onUp 里要读最新落点；state 是渲染快照，读不到本次移动的结果
   const dropRef = useRef<DropState | null>(null);
@@ -618,9 +628,16 @@ export default function BlockHandle({ editor, containerRef }: Props) {
         <BlockActionMenu
           editor={editor}
           blockId={menu.blockId}
+          nodeId={nodeId}
           anchor={menu.anchor}
           onClose={() => setMenu(null)}
+          onFeedback={showToast}
         />
+      )}
+      {toast && (
+        <div className={styles.toast} role="status" aria-live="polite" data-testid="block-action-toast">
+          {toast}
+        </div>
       )}
     </>
   );

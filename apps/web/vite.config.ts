@@ -21,13 +21,19 @@ export default defineConfig({
         // 登录页和只读视图不该为它付出首屏代价
         manualChunks(id: string) {
           if (!id.includes("node_modules")) return;
+          // lowlight 的 37 种语言语法包拆进独立异步 chunk，只在文档含代码块时按需拉取，
+          // 不占用首屏与普通文档的打开预算（openDocJs 330 KB）
+          if (/node_modules\/\.pnpm\/(highlight\.js@[^/]+\/node_modules\/highlight\.js\/(?:es|lib)\/languages\/|lowlight@[^/]+\/node_modules\/lowlight\/lib\/(?:common|all)\.js)/.test(id)) {
+            return "code-highlight";
+          }
           // 编辑器栈连同它的传递依赖一起归组。少列一个就会形成
           // 「editor -> vendor -> editor」的循环：两边互相静态引用，Rollup
           // 无法保持加载顺序。orderedmap / rope-sequence / w3c-keyname 是
           // ProseMirror 的依赖，lib0 是 Yjs 的；tippy / popper / floating-ui / linkify /
           // fast-equals / use-sync-external-store / @lifeomic 只被编辑器弹层、
-          // Tiptap React 绑定和 Hocuspocus 重连用，归进来后首屏不再需要 vendor
-          if (/node_modules\/\.pnpm\/(@tiptap|prosemirror-|orderedmap@|rope-sequence@|w3c-keyname@|yjs@|y-protocols@|lib0@|y-prosemirror@|y-indexeddb@|@hocuspocus|@lifeomic|tippy\.js@|@popperjs|@floating-ui|linkifyjs@|fast-equals@|use-sync-external-store@)/.test(id)) return "editor";
+          // Tiptap React 绑定和 Hocuspocus 重连用，lowlight / highlight.js core / devlop
+          // 仅用于编辑器代码块高亮，归进来后首屏不再需要 vendor
+          if (/node_modules\/\.pnpm\/(@tiptap|prosemirror-|orderedmap@|rope-sequence@|w3c-keyname@|yjs@|y-protocols@|lib0@|y-prosemirror@|y-indexeddb@|@hocuspocus|@lifeomic|tippy\.js@|@popperjs|@floating-ui|linkifyjs@|fast-equals@|use-sync-external-store@|lowlight@|highlight\.js@|devlop@)/.test(id)) return "editor";
           if (/node_modules\/\.pnpm\/(react@|react-dom@|scheduler@)/.test(id)) return "react";
           if (/node_modules\/\.pnpm\/zod@/.test(id)) return "zod";
           return "vendor";

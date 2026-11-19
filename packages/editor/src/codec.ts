@@ -160,7 +160,7 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
       throw new AppError("bad_request", `叶子块 ${block.type} 不能有子块（块 ${block.id}）`);
     }
   }
-  if (isContainer && block.children.length === 0) {
+  if (isContainer && block.type !== "toggle" && block.children.length === 0) {
     throw new AppError("bad_request", `容器块 ${block.type} 为空（块 ${block.id}）`);
   }
 
@@ -169,13 +169,49 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   for (const key of Object.keys(spec.spec.attrs ?? {})) {
     if (block.props[key] !== undefined) attrs[key] = block.props[key];
   }
+  // 兼容旧数据：callout 的 props.emoji 在缺少 icon 时兜底映射到 icon
+  if (
+    block.type === "callout" &&
+    attrs["icon"] === undefined &&
+    typeof block.props["emoji"] === "string" &&
+    block.props["emoji"].length > 0
+  ) {
+    attrs["icon"] = block.props["emoji"];
+  }
   attrs[BLOCK_ID] = block.id;
   if (block.author) attrs[BLOCK_AUTHOR] = block.author;
   if (block.lastEdit) attrs[BLOCK_LAST_EDIT] = block.lastEdit;
-  if (Object.keys(block.props).length > 0) attrs[BLOCK_PROPS] = { ...block.props };
+  if (Object.keys(block.props).length > 0) {
+    const preserved = { ...block.props };
+    if (block.type === "toggle") {
+      // toggle 的标题真相已迁入 toggleTitle 子节点，避免旧 summary 残留在 BLOCK_PROPS 中
+      delete preserved["summary"];
+      delete preserved["summaryContent"];
+    }
+    if (Object.keys(preserved).length > 0) attrs[BLOCK_PROPS] = preserved;
+  }
 
   const node: PMJsonNode = { type: block.type, attrs };
-  if (isContainer) {
+  if (block.type === "toggle") {
+    const rawSummaryContent = block.props["summaryContent"];
+    let titleContent: PMJsonNode[] = [];
+    if (Array.isArray(rawSummaryContent) && rawSummaryContent.length > 0) {
+      titleContent = inlineToPM(rawSummaryContent as InlineNode[], schema);
+    } else if (typeof block.props["summary"] === "string" && block.props["summary"].length > 0) {
+      titleContent = [{ type: "text", text: block.props["summary"] }];
+    }
+    const titleNode: PMJsonNode =
+      titleContent.length > 0 ? { type: "toggleTitle", content: titleContent } : { type: "toggleTitle" };
+    const bodyNodes = block.children.map((id) => {
+      const child = tree.blocks[id];
+      if (!child) throw new AppError("bad_request", `块 ${block.id} 引用了不存在的子块 ${id}`);
+      return blockToPM(child, tree, schema);
+    });
+    if (bodyNodes.length === 0) {
+      bodyNodes.push({ type: "paragraph", attrs: { [BLOCK_ID]: null } });
+    }
+    node.content = [titleNode, ...bodyNodes];
+  } else if (isContainer) {
     node.content = block.children.map((id) => {
       const child = tree.blocks[id];
       if (!child) throw new AppError("bad_request", `块 ${block.id} 引用了不存在的子块 ${id}`);
@@ -218,16 +254,15 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
     throw new AppError("bad_request", `文档里出现不在块白名单里的节点: ${type}`);
   }
   const props: Record<string, unknown> = { ...((node.attrs[BLOCK_PROPS] as Record<string, unknown> | null) ?? {}) };
-  // 原生属性回写到 props，保证存储里可查询
-  for (const [key, spec] of Object.entries(node.type.spec.attrs ?? {})) {
+  // 原生属性回写到 props，保证存储里可查询；清空为 null/undefined 时同步移除旧值
+  for (const [key] of Object.entries(node.type.spec.attrs ?? {})) {
     if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_LAST_EDIT || key === BLOCK_PROPS) continue;
     const value = node.attrs[key];
-    if (value === undefined || value === null) continue;
-    if (spec && JSON.stringify(spec.default) === JSON.stringify(value) && props[key] === undefined) {
-      props[key] = value;
-    } else {
-      props[key] = value;
+    if (value === undefined || value === null) {
+      delete props[key];
+      continue;
     }
+    props[key] = value;
   }
 
   const children: string[] = [];
@@ -267,6 +302,19 @@ export function docToTree(
     order.push(id);
     blocks[id] = block;
     node.content.forEach((child) => {
+      if (node.type.name === "toggle" && child.type.name === "toggleTitle") {
+        const titleInlines = inlineFromPM(child.content.content as never);
+        block.props["summary"] = titleInlines.map((n) => n.text ?? "").join("");
+        const hasRichTitle = titleInlines.some(
+          (n) => n.type === "hardBreak" || (n.marks && n.marks.length > 0),
+        );
+        if (hasRichTitle) {
+          block.props["summaryContent"] = titleInlines;
+        } else {
+          delete block.props["summaryContent"];
+        }
+        return;
+      }
       if (child.isTextblock || BLOCK_NODE_TYPES.has(child.type.name)) {
         block.children.push(visit(child));
       }

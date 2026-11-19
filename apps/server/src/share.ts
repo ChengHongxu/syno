@@ -26,6 +26,7 @@ import {
   type InlineNode,
   type ShareLinkRow,
 } from "@syno/operations";
+import { CALLOUT_TONES } from "@syno/editor";
 import type { Config } from "./config.js";
 import { effectiveBaseUrl } from "./oauth.js";
 
@@ -333,6 +334,14 @@ async function loadSharedScope(
   return { spaceName, navNodes, byId, rootTree, defaultNodeId };
 }
 
+const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\([0-9.,%\s/]+\)|var\(--[a-zA-Z0-9-]+\)|[a-zA-Z]{3,20})$/;
+
+function sanitizeCssColor(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : null;
+}
+
 function renderInlineNodes(
   nodes: InlineNode[] | undefined,
   shareToken: string,
@@ -365,6 +374,16 @@ function renderInlineNodes(
           case "underline":
             html = `<u>${html}</u>`;
             break;
+          case "highlight": {
+            const bg = sanitizeCssColor(attrs.color);
+            html = `<mark class="doc-highlight"${bg ? ` style="background-color:${escapeHtml(bg)}"` : ""}>${html}</mark>`;
+            break;
+          }
+          case "textStyle": {
+            const fg = sanitizeCssColor(attrs.color);
+            if (fg) html = `<span style="color:${escapeHtml(fg)}">${html}</span>`;
+            break;
+          }
           case "link": {
             const rawHref = typeof attrs.href === "string" ? attrs.href.trim() : "";
             const targetNodeId = rawHref ? nodeRefTarget(rawHref) : null;
@@ -445,20 +464,35 @@ function renderBlockTreeHtml(
         return `<blockquote id="${safeId}" class="doc-quote">${inline}${childrenHtml}</blockquote>`;
       case "codeBlock": {
         const lang = typeof b.props?.language === "string" && b.props.language.trim() ? b.props.language.trim() : "text";
+        const wrap = b.props?.wrap === true;
         const code = escapeHtml(blockText(b));
-        return `<figure id="${safeId}" class="doc-code"><figcaption class="doc-code-lang">${escapeHtml(lang)}</figcaption><pre><code>${code}</code></pre></figure>`;
+        return `<figure id="${safeId}" class="doc-code${wrap ? " is-wrap" : ""}"><figcaption class="doc-code-lang">${escapeHtml(lang)}</figcaption><pre${wrap ? ' style="white-space:pre-wrap;word-break:break-word"' : ""}><code>${code}</code></pre></figure>`;
       }
       case "callout": {
-        const tone = typeof b.props?.tone === "string" ? b.props.tone : "info";
-        const allowedTone = ["info", "warn", "danger", "ok", "neutral"].includes(tone) ? tone : "info";
-        const emoji = typeof b.props?.emoji === "string" ? b.props.emoji : "";
-        return `<aside id="${safeId}" class="doc-callout tone-${allowedTone}">${emoji ? `<span class="callout-icon" aria-hidden="true">${escapeHtml(emoji)}</span>` : ""}<div class="callout-body">${inline}${childrenHtml}</div></aside>`;
+        const tone = typeof b.props?.tone === "string" ? b.props.tone : "note";
+        const allowedTone =
+          (CALLOUT_TONES as readonly string[]).includes(tone) || ["ok", "neutral"].includes(tone)
+            ? tone
+            : "note";
+        const icon =
+          typeof b.props?.icon === "string"
+            ? b.props.icon
+            : typeof b.props?.emoji === "string"
+              ? b.props.emoji
+              : "";
+        return `<aside id="${safeId}" class="doc-callout tone-${escapeHtml(allowedTone)}" data-tone="${escapeHtml(allowedTone)}">${icon ? `<span class="callout-icon" aria-hidden="true">${escapeHtml(icon)}</span>` : ""}<div class="callout-body">${inline}${childrenHtml}</div></aside>`;
       }
       case "toggle": {
-        const summary = typeof b.props?.summary === "string" && b.props.summary.trim()
-          ? escapeHtml(b.props.summary.trim())
-          : inline || "展开内容";
-        return `<details id="${safeId}" class="doc-toggle" open><summary>${summary}</summary><div class="toggle-body">${childrenHtml}</div></details>`;
+        const summaryContent = Array.isArray(b.props?.summaryContent)
+          ? renderInlineNodes(b.props.summaryContent as InlineNode[], ctx.shareToken, ctx.allowedNodeIds)
+          : "";
+        const summary =
+          summaryContent ||
+          (typeof b.props?.summary === "string" && b.props.summary.trim()
+            ? escapeHtml(b.props.summary.trim())
+            : inline || "展开内容");
+        const isOpen = b.props?.open !== false;
+        return `<details id="${safeId}" class="doc-toggle"${isOpen ? " open" : ""}><summary>${summary}</summary><div class="toggle-body">${childrenHtml}</div></details>`;
       }
       case "horizontalRule":
         return `<hr id="${safeId}" class="doc-hr" />`;
@@ -466,9 +500,22 @@ function renderBlockTreeHtml(
         const rawSrc = typeof b.props?.src === "string" ? b.props.src.trim() : "";
         const safeSrc = rawSrc ? rewriteImageSrc(rawSrc, ctx.shareToken) : null;
         const alt = typeof b.props?.alt === "string" ? b.props.alt : "";
-        const title = typeof b.props?.title === "string" ? b.props.title : "";
+        const caption =
+          typeof b.props?.caption === "string" && b.props.caption.trim()
+            ? b.props.caption.trim()
+            : typeof b.props?.title === "string"
+              ? b.props.title
+              : "";
+        const rawWidth = typeof b.props?.width === "number" && Number.isFinite(b.props.width) && b.props.width > 0
+          ? b.props.width
+          : null;
+        const widthStyle = rawWidth ? ` style="width:${rawWidth <= 100 ? `${rawWidth}%` : `${rawWidth}px`}"` : "";
+        const align =
+          b.props?.align === "left" || b.props?.align === "right" || b.props?.align === "center"
+            ? b.props.align
+            : "center";
         if (!safeSrc) return "";
-        return `<figure id="${safeId}" class="doc-img"><img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy" />${title ? `<figcaption>${escapeHtml(title)}</figcaption>` : ""}</figure>`;
+        return `<figure id="${safeId}" class="doc-img align-${align}" data-align="${align}"><img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}"${widthStyle} loading="lazy" />${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>`;
       }
       case "table":
         return `<div id="${safeId}" class="doc-table-wrap"><table class="doc-table"><tbody>${childrenHtml}</tbody></table></div>`;

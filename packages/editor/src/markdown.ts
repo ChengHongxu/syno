@@ -15,6 +15,7 @@
  * 漏一种就等于该类型的文档在 vault 里变成空文件。
  */
 import { nodeRefBlockTarget, type Block, type BlockTree, type InlineNode, type InputBlock } from "@syno/blocks";
+import { CALLOUT_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
 
 /* ============================== 导出 ============================== */
 
@@ -131,27 +132,37 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
     case "image": {
       const src = typeof block.props["src"] === "string" ? block.props["src"] : "";
       const alt = typeof block.props["alt"] === "string" ? block.props["alt"] : "";
+      const caption = typeof block.props["caption"] === "string" ? block.props["caption"].trim() : "";
       // 没有 src 的图片没有任何可还原的信息，写一行注释比写个坏链接诚实
       if (!src) {
         out.push(`${pad}<!-- 图片缺少 src -->\n\n`);
         return;
       }
-      out.push(`${pad}![${alt.replace(/([[\]])/g, "\\$1")}](${src})\n\n`);
+      const titleSuffix = caption ? ` "${caption.replace(/([\\"])/g, "\\$1")}"` : "";
+      out.push(`${pad}![${alt.replace(/([[\]])/g, "\\$1")}](${src}${titleSuffix})\n\n`);
       return;
     }
     case "callout": {
-      // Obsidian callout 语法：引用块首行是 [!tone]
+      // Obsidian callout 语法：引用块首行是 [!tone]（自定义图标时追加 [!tone] <icon>）
       const tone = typeof block.props["tone"] === "string" ? block.props["tone"] : "note";
+      const icon = typeof block.props["icon"] === "string" ? block.props["icon"].trim() : "";
+      const iconSuffix = icon && icon !== DEFAULT_CALLOUT_ICON ? ` ${icon}` : "";
       const inner: string[] = [];
       renderBlocks(tree, block.children, 0, inner);
-      out.push(`${pad}> [!${tone}]\n`);
+      out.push(`${pad}> [!${tone}]${iconSuffix}\n`);
       for (const line of inner.join("").trimEnd().split("\n")) out.push(`${pad}> ${line}\n`);
       out.push("\n");
       return;
     }
     case "toggle": {
-      // Markdown 没有折叠块，用 Obsidian 也认的 <details>；摘要进 summary
-      const summary = typeof block.props["summary"] === "string" ? block.props["summary"] : "";
+      // Markdown 没有折叠块，用 Obsidian 也认的 <details>；标题进 summary（含富文本时保格式）
+      const summaryContent = block.props["summaryContent"];
+      const summary =
+        Array.isArray(summaryContent) && summaryContent.length > 0
+          ? inlineToMarkdown(summaryContent as InlineNode[])
+          : typeof block.props["summary"] === "string"
+            ? block.props["summary"]
+            : "";
       const inner: string[] = [];
       renderBlocks(tree, block.children, 0, inner);
       out.push(`${pad}<details${block.props["open"] === false ? "" : " open"}>\n`);
@@ -266,6 +277,7 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
     const text = node.text ?? "";
     const has = (name: string) => (node.marks ?? []).some((m) => markName(m) === name);
     const link = (node.marks ?? []).find((m) => markName(m) === "link");
+    const highlight = (node.marks ?? []).find((m) => markName(m) === "highlight");
 
     let piece: string;
     if (has("code")) {
@@ -279,6 +291,11 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
       if (has("italic")) piece = `*${piece}*`;
       if (has("strike")) piece = `~~${piece}~~`;
       if (has("underline")) piece = `<u>${piece}</u>`;
+      if (highlight) {
+        const color = markAttr(highlight, "color");
+        piece = color ? `<mark data-color="${escapeHtmlAttr(color)}">${piece}</mark>` : `<mark>${piece}</mark>`;
+      }
+      // textStyle（文字颜色）在纯 Markdown 中安全降级为正文，不输出脏 HTML span
       if (link) {
         const href = linkHref(link);
         piece = href ? `[${piece}](${linkDest(href)})` : piece;
@@ -293,11 +310,19 @@ function markName(m: InlineNode["marks"] extends (infer T)[] | undefined ? T : n
   return typeof m === "string" ? m : m.type;
 }
 
-function linkHref(m: unknown): string {
-  if (typeof m === "string") return "";
+function markAttr(m: unknown, key: string): string {
+  if (typeof m === "string" || !m || typeof m !== "object") return "";
   const attrs = (m as { attrs?: Record<string, unknown> }).attrs;
-  const href = attrs?.["href"];
-  return typeof href === "string" ? href : "";
+  const val = attrs?.[key];
+  return typeof val === "string" ? val : "";
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return raw.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function linkHref(m: unknown): string {
+  return markAttr(m, "href");
 }
 
 /** 段落内的转义：只转义会被重新解析成标记的字符 */
@@ -560,7 +585,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 引用：连续 > 行合成一个 blockquote；首行是 [!tone] 则是 callout
+    // 引用：连续 > 行合成一个 blockquote；首行是 [!tone] 或 [!tone] <icon> 则是 callout
     if (/^>\s?/.test(line)) {
       const inner: string[] = [];
       while (i < lines.length) {
@@ -569,13 +594,18 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         inner.push(l.replace(/^\s*>\s?/, ""));
         i++;
       }
-      const callout = /^\[!([a-zA-Z]+)\]\s*$/.exec(inner[0]!.trim());
+      const callout = /^\[!([a-zA-Z]+)\](?:\s+(.+?))?\s*$/.exec(inner[0]!.trim());
       const nested = orEmptyParagraph(parseBlocks(callout ? inner.slice(1) : inner, 0, 0).blocks);
-      blocks.push(
-        callout
-          ? { type: "callout", props: { tone: normalizeTone(callout[1]!) }, children: nested }
-          : { type: "blockquote", children: nested },
-      );
+      if (callout) {
+        const props: Record<string, unknown> = { tone: normalizeTone(callout[1]!) };
+        const tail = callout[2]?.trim() ?? "";
+        if (tail && !/\s/.test(tail) && [...tail].length <= 4 && !/^[A-Za-z0-9_-]+$/.test(tail)) {
+          props["icon"] = tail;
+        }
+        blocks.push({ type: "callout", props, children: nested });
+      } else {
+        blocks.push({ type: "blockquote", children: nested });
+      }
       continue;
     }
 
@@ -594,16 +624,22 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       if (i >= lines.length) warn("unclosed-details", line);
       i++; // 跳过 </details>
       let summary = "";
+      let summaryContent: InlineNode[] | undefined;
       if (inner.length > 0) {
         const s = /^<summary>(.*)<\/summary>\s*$/i.exec(inner[0]!.trim());
         if (s) {
-          summary = s[1]!.trim();
+          const rawSummary = s[1]!.trim();
+          const parsed = rawSummary ? parseInline(rawSummary) : [];
+          summary = parsed.map((n) => n.text ?? "").join("");
+          if (parsed.some((n) => n.type === "hardBreak" || (n.marks && n.marks.length > 0))) {
+            summaryContent = parsed;
+          }
           inner.shift();
         }
       }
       blocks.push({
         type: "toggle",
-        props: { summary, open },
+        props: summaryContent ? { summary, summaryContent, open } : { summary, open },
         children: orEmptyParagraph(parseBlocks(inner, 0, 0).blocks),
       });
       continue;
@@ -813,10 +849,10 @@ function isBlockStart(line: string): boolean {
   );
 }
 
-/** callout 的 tone 只认 schema 里的五种，其余归到 note */
+/** callout 的 tone 只认 schema 里的合法色调，其余归到 note */
 function normalizeTone(raw: string): string {
   const tone = raw.toLowerCase();
-  return ["note", "info", "warn", "danger", "success"].includes(tone) ? tone : "note";
+  return (CALLOUT_TONES as readonly string[]).includes(tone) ? tone : "note";
 }
 
 /** 按未转义的 | 切一行；首尾的空段来自表格边框，不是单元格 */
@@ -938,7 +974,14 @@ function splitImages(text: string): InputBlock[] | null {
 }
 
 function imageBlock(m: LinkMatch): InputBlock {
-  return { type: "image", props: { src: m.href, alt: unescapePunct(m.text) } };
+  return {
+    type: "image",
+    props: {
+      src: m.href,
+      alt: unescapePunct(m.text),
+      ...(m.title ? { caption: m.title } : {}),
+    },
+  };
 }
 
 /** CommonMark：反斜杠只转义 ASCII 标点，其余情况按字面保留 */
@@ -1116,11 +1159,28 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
       }
     }
 
+    // 高亮 <mark>...</mark> 或 <mark data-color="...">...</mark>
+    if (text.startsWith("<mark", i)) {
+      const open = /^<mark(?:\s+data-color="([^"<>]*)")?\s*>/i.exec(text.slice(i));
+      if (open) {
+        const close = text.indexOf("</mark>", i + open[0].length);
+        if (close > 0) {
+          flush();
+          const inner = parseInline(text.slice(i + open[0].length, close), inLink);
+          const color = open[1]?.trim();
+          const mark: MarkSpec = color ? { type: "highlight", attrs: { color } } : "highlight";
+          out.push(...applyMark(inner, mark));
+          i = close + 7;
+          continue;
+        }
+      }
+    }
+
     // 其他 HTML 标签、注释、$$ 公式：按字面保留，记一条提示
     // 结束标签不单独计数，一对标签算一处
     if (ch === "<") {
       const tag = /^(?:<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>|<!--)/.exec(text.slice(i));
-      if (tag && !/^<u>$/i.test(tag[0])) warn("html", tag[0]);
+      if (tag && !/^<(?:u|mark(?:\s+data-color="[^"<>]*")?)>$/i.test(tag[0])) warn("html", tag[0]);
     } else if (ch === "$" && text[i + 1] === "$") {
       // 整段公式按字面收下，里面的 _ * 不当强调解析
       const close = text.indexOf("$$", i + 2);
@@ -1152,7 +1212,7 @@ function applyMark(nodes: InlineNode[], mark: MarkSpec): InlineNode[] {
     if (n.type === "hardBreak") return n;
     const marks = (n.marks ?? []) as MarkSpec[];
     if (marks.includes("code")) {
-      if (typeof mark === "string") return n;
+      if (typeof mark === "string" || mark.type !== "link") return n;
       return { ...n, marks: [...marks.filter((m) => m !== "code"), mark] as InlineNode["marks"] };
     }
     return { ...n, marks: [...marks, mark] as InlineNode["marks"] };
@@ -1225,7 +1285,7 @@ function findClosing(text: string, token: string, from: number): number {
   return -1;
 }
 
-type LinkMatch = { text: string; href: string; end: number };
+type LinkMatch = { text: string; href: string; title?: string; end: number };
 
 /** 从 start 处的 [ 找配对的 ]，允许嵌套与转义；返回 ] 的位置 */
 function matchBracket(text: string, start: number): number {
@@ -1242,7 +1302,7 @@ function matchBracket(text: string, start: number): number {
   return -1;
 }
 
-/** [text](dest "title")：dest 可用 <> 包起来，括号需配平；title 只解析不保留 */
+/** [text](dest "title")：dest 可用 <> 包起来，括号需配平；title 供图片 caption 复用 */
 function matchLink(text: string, start: number): LinkMatch | null {
   const close = matchBracket(text, start);
   if (close < 0 || text[close + 1] !== "(") return null;
@@ -1282,17 +1342,24 @@ function matchLink(text: string, start: number): LinkMatch | null {
 
   const beforeTitle = i;
   skipSpace();
+  let title: string | undefined;
   const opener = text[i];
   if (i > beforeTitle && (opener === '"' || opener === "'" || opener === "(")) {
     const closer = opener === "(" ? ")" : opener;
-    i++;
+    const titleStart = ++i;
     while (i < text.length && text[i] !== closer) i += text[i] === "\\" ? 2 : 1;
     if (i >= text.length) return null;
+    title = unescapePunct(text.slice(titleStart, i));
     i++;
     skipSpace();
   }
   if (text[i] !== ")") return null;
-  return { text: text.slice(start + 1, close), href: unescapePunct(dest), end: i + 1 };
+  return {
+    text: text.slice(start + 1, close),
+    href: unescapePunct(dest),
+    ...(title ? { title } : {}),
+    end: i + 1,
+  };
 }
 
 /** 引用链接 [text][id] / [text][] / [id]，只认文中定义过的标签 */

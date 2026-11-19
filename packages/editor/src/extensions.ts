@@ -7,14 +7,17 @@
  */
 import { Extension, mergeAttributes, type Extensions } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import { Color, TextStyle } from "@tiptap/extension-text-style";
+import Highlight from "@tiptap/extension-highlight";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
-import { ImeGuard } from "./ime-guard.js";
-import { BlockIdAssigner } from "./block-id-plugin.js";
 import Image from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
+import { ImeGuard } from "./ime-guard.js";
+import { BlockIdAssigner } from "./block-id-plugin.js";
 import { Callout } from "./blocks/callout.js";
-import { Toggle } from "./blocks/toggle.js";
+import { Toggle, ToggleTitle } from "./blocks/toggle.js";
 import { EmbedBlock } from "./blocks/embed-block.js";
+import { CodeBlock, lowlight } from "./blocks/code-block.js";
 import { Clipboard } from "./clipboard.js";
 import { ImageFallback } from "./image-fallback.js";
 
@@ -23,6 +26,75 @@ export const BLOCK_ID = "blockId";
 export const BLOCK_AUTHOR = "author";
 export const BLOCK_LAST_EDIT = "lastEdit";
 export const BLOCK_PROPS = "props";
+
+/** 图片对齐方式枚举（供 N2-B 图片块 NodeView 复用） */
+export const IMAGE_ALIGNS = ["left", "center", "right"] as const;
+export type ImageAlign = (typeof IMAGE_ALIGNS)[number];
+
+/**
+ * 扩展图片节点：
+ * - 仍禁用 base64（防止块树 JSONB 与 Yjs 膨胀），渲染时附加 lazy / async。
+ * - `width`：`number | null`（默认 `null`）。约定存容器宽度百分比 `20`–`100`
+ *   （如 `50` 表示 `50%`，`100` 表示撑满正文宽；`null` 表示自然/默认宽度）。
+ *   若外部传入 > 100 的数值则按 px 渲染兜底。
+ * - `align`：`"left" | "center" | "right"`（默认 `"center"`）。
+ * - `caption`：`string | null`（默认 `null`，图注文字）。
+ */
+export const SynoImage = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      width: {
+        default: null,
+        parseHTML: (el) => {
+          const raw = el.getAttribute("data-width") ?? el.getAttribute("width");
+          if (raw === null || raw === "") return null;
+          const n = Number(raw);
+          return Number.isFinite(n) && n > 0 ? n : null;
+        },
+        renderHTML: (attrs) => {
+          const w = attrs["width"];
+          if (typeof w !== "number" || !Number.isFinite(w) || w <= 0) return {};
+          const cssWidth = w <= 100 ? `${w}%` : `${w}px`;
+          return { "data-width": String(w), style: `width: ${cssWidth}` };
+        },
+      },
+      align: {
+        default: "center" satisfies ImageAlign,
+        parseHTML: (el) => {
+          const raw = el.getAttribute("data-align");
+          return (IMAGE_ALIGNS as readonly string[]).includes(raw ?? "") ? raw : "center";
+        },
+        renderHTML: (attrs) => ({
+          "data-align": (IMAGE_ALIGNS as readonly string[]).includes(String(attrs["align"] ?? ""))
+            ? attrs["align"]
+            : "center",
+        }),
+      },
+      caption: {
+        default: null,
+        parseHTML: (el) => {
+          const raw = el.getAttribute("data-caption");
+          return raw && raw.length > 0 ? raw : null;
+        },
+        renderHTML: (attrs) =>
+          typeof attrs["caption"] === "string" && attrs["caption"].length > 0
+            ? { "data-caption": attrs["caption"] }
+            : {},
+      },
+    };
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "img",
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        loading: "lazy",
+        decoding: "async",
+      }),
+    ];
+  },
+}).configure({ inline: false, allowBase64: false });
 
 /**
  * 给所有块节点挂上稳定身份与作者。
@@ -33,6 +105,9 @@ export const BLOCK_PROPS = "props";
  *   谁是 Agent 不写在这里 —— 前缀判断永远是假，痕迹由 AuthorTrace 插件画。
  * - props：领域属性（如 callout 的 tone、表格的列宽）。保留在 PM 节点上，
  *   以免每次编辑都丢掉服务端写入的元数据。
+ *
+ * 注意：`toggleTitle` 不在此列——它是 `toggle` 内部结构子槽，不是独立块，
+ * 不分配独立 blockId，落库时折叠回 `toggle.props.summary`。
  */
 export const BlockIdentity = Extension.create({
   name: "blockIdentity",
@@ -101,32 +176,24 @@ export const BlockIdentity = Extension.create({
 });
 
 /**
- * 当前编辑器支持的块类型。
- * StarterKit 自带段落、标题、列表、引用、代码块、分隔线；任务列表单独加。
- * 表格、callout、图片在 M1 后半段按需追加到这个数组里，别在别处另拼。
+ * 当前编辑器支持的块与行内标记集合。
+ * StarterKit v3 自带段落、标题、列表、引用、分隔线、underline、link；
+ * 代码块替换为带 lowlight 高亮与 wrap 属性的 CodeBlock；
+ * 额外挂载 TextStyle、Color、Highlight（multicolor）与自定义块节点。
  */
 export function synoExtensions(): Extensions {
   return [
-    StarterKit,
+    StarterKit.configure({ codeBlock: false }),
+    CodeBlock.configure({ lowlight, defaultLanguage: null }),
+    TextStyle,
+    Color,
+    Highlight.configure({ multicolor: true }),
     TaskList,
     TaskItem.configure({ nested: true }),
-    // 图片只收 URL：base64 会让一节正文膨胀成几 MB，
-    // 而块树要整体进 JSONB 与 Yjs 增量，代价不可接受。
-    // 属性仍是 src/alt/title（Yjs 与 Markdown 只看这几个），
-    // 只在渲染时补 lazy / async —— 长文档往下翻，不进视口的图不下载
-    Image.extend({
-      renderHTML({ HTMLAttributes }) {
-        return [
-          "img",
-          mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
-            loading: "lazy",
-            decoding: "async",
-          }),
-        ];
-      },
-    }).configure({ inline: false, allowBase64: false }),
+    SynoImage,
     TableKit.configure({ table: { resizable: true } }),
     Callout,
+    ToggleTitle,
     Toggle,
     EmbedBlock,
     BlockIdentity,

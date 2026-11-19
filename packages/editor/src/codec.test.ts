@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeTree, type BlockTree } from "@syno/blocks";
-import { docToTree, treeToDoc } from "./codec.js";
+import { docToTree, treeToDoc, validateTree } from "./codec.js";
 import { getSchema } from "./schema.js";
+import { CALLOUT_NOTION_TONES, CALLOUT_SEMANTIC_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
+import { CODE_LANGUAGES, ensureLowlightLoaded, lowlight } from "./blocks/code-block.js";
 
 const schema = getSchema();
 
@@ -174,4 +176,231 @@ test("硬换行与软换行都不丢", () => {
   const back = roundtrip(tree);
   const block = back.blocks[back.root[0]!]!;
   assert.deepEqual(block.content.map((n) => n.type), ["text", "hardBreak", "text"]);
+});
+
+/* ------------------- N2-A：Toggle / Callout / Marks / Image / CodeBlock ------------------- */
+
+test("toggle：旧数据 props.summary 迁移到 toggleTitle 并无损往返，不给 toggleTitle 分配独立块", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "toggle",
+        props: { summary: "旧版折叠标题", open: false },
+        children: [{ type: "paragraph", text: "折叠正文" }],
+      },
+    ],
+    "human:cheng",
+  );
+  const pmJson = treeToDoc(tree, schema);
+  const pmDoc = schema.nodeFromJSON(pmJson);
+  pmDoc.check();
+
+  const togglePM = pmDoc.child(0);
+  assert.equal(togglePM.type.name, "toggle");
+  assert.equal(togglePM.attrs["open"], false);
+  assert.equal(togglePM.child(0).type.name, "toggleTitle");
+  assert.equal(togglePM.child(0).textContent, "旧版折叠标题");
+  assert.equal(togglePM.child(1).type.name, "paragraph");
+
+  const back = docToTree(pmDoc, { authorFallback: "human:test" });
+  assert.equal(Object.keys(back.blocks).length, 2, "只包含 toggle 与正文段落，不含 toggleTitle");
+  const toggleId = back.root[0]!;
+  const toggleBlock = back.blocks[toggleId]!;
+  assert.equal(toggleBlock.type, "toggle");
+  assert.equal(toggleBlock.props["summary"], "旧版折叠标题");
+  assert.equal(toggleBlock.props["open"], false);
+  assert.equal(toggleBlock.props["summaryContent"], undefined, "纯文本标题不写冗余 summaryContent");
+  assert.equal(toggleBlock.children.length, 1);
+  assert.equal(back.blocks[toggleBlock.children[0]!]!.content[0]!.text, "折叠正文");
+});
+
+test("toggle：富文本标题（含 marks）经 summaryContent 无损往返，清空标题不残留旧 summary", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "toggle",
+        props: {
+          summary: "重点说明",
+          summaryContent: [
+            { type: "text", text: "重点", marks: ["bold"] },
+            { type: "text", text: "说明", marks: [{ type: "highlight", attrs: { color: "#fef3c7" } }] },
+          ],
+          open: true,
+        },
+        children: [{ type: "paragraph", text: "详细内容" }],
+      },
+    ],
+    "human:cheng",
+  );
+
+  const back = roundtrip(tree);
+  const toggleBlock = back.blocks[back.root[0]!]!;
+  assert.equal(toggleBlock.props["summary"], "重点说明");
+  assert.deepEqual(toggleBlock.props["summaryContent"], [
+    { type: "text", text: "重点", marks: ["bold"] },
+    { type: "text", text: "说明", marks: [{ type: "highlight", attrs: { color: "#fef3c7" } }] },
+  ]);
+
+  // 模拟清空 toggleTitle 后回写，不应复活旧 summary / summaryContent
+  const pmDoc = schema.nodeFromJSON(treeToDoc(back, schema));
+  const toggleNode = pmDoc.child(0);
+  const clearedToggle = toggleNode.type.create(toggleNode.attrs, [
+    schema.nodes["toggleTitle"]!.create(),
+    toggleNode.child(1),
+  ]);
+  const clearedDoc = schema.nodes["doc"]!.create(null, [clearedToggle]);
+  const afterClear = docToTree(clearedDoc);
+  const clearedBlock = afterClear.blocks[afterClear.root[0]!]!;
+  assert.equal(clearedBlock.props["summary"], "");
+  assert.equal(clearedBlock.props["summaryContent"], undefined);
+});
+
+test("toggle：旧数据若无子块自动补空段落，不崩溃", () => {
+  const tree = normalizeTree(
+    [{ type: "toggle", props: { summary: "空正文折叠", open: true }, children: [] }],
+    "human:cheng",
+  );
+  assert.doesNotThrow(() => validateTree(tree, schema));
+  const back = roundtrip(tree);
+  const toggleBlock = back.blocks[back.root[0]!]!;
+  assert.equal(toggleBlock.props["summary"], "空正文折叠");
+  assert.equal(toggleBlock.children.length, 1);
+  assert.equal(back.blocks[toggleBlock.children[0]!]!.type, "paragraph");
+});
+
+test("callout：支持自定义 icon、全部语义色调与 Notion 色调，并兼容旧 emoji 字段", () => {
+  for (const tone of [...CALLOUT_SEMANTIC_TONES, ...CALLOUT_NOTION_TONES]) {
+    const tree = normalizeTree(
+      [{ type: "callout", props: { tone, icon: "🚀" }, children: [{ type: "paragraph", text: tone }] }],
+      "human:cheng",
+    );
+    const back = roundtrip(tree);
+    const block = back.blocks[back.root[0]!]!;
+    assert.equal(block.props["tone"], tone);
+    assert.equal(block.props["icon"], "🚀");
+  }
+
+  // 未显式传 icon 时默认 💡
+  const defaultCallout = roundtrip(
+    normalizeTree(
+      [{ type: "callout", props: { tone: "tip" }, children: [{ type: "paragraph", text: "提示" }] }],
+      "human:cheng",
+    ),
+  );
+  assert.equal(defaultCallout.blocks[defaultCallout.root[0]!]!.props["icon"], DEFAULT_CALLOUT_ICON);
+
+  // 旧数据使用 props.emoji 时平滑映射到 icon
+  const legacyEmoji = roundtrip(
+    normalizeTree(
+      [{ type: "callout", props: { tone: "info", emoji: "📌" }, children: [{ type: "paragraph", text: "旧数据" }] }],
+      "human:cheng",
+    ),
+  );
+  assert.equal(legacyEmoji.blocks[legacyEmoji.root[0]!]!.props["icon"], "📌");
+});
+
+test("marks：underline / textStyle(color) / highlight(color & 无色) 完整往返", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "下划线", marks: ["underline"] },
+          { type: "text", text: "红字", marks: [{ type: "textStyle", attrs: { color: "#e03e3e" } }] },
+          { type: "text", text: "黄底", marks: [{ type: "highlight", attrs: { color: "#fef3c7" } }] },
+          { type: "text", text: "默认高亮", marks: ["highlight"] },
+          {
+            type: "text",
+            text: "复合",
+            marks: [
+              "bold",
+              "underline",
+              { type: "textStyle", attrs: { color: "#2563eb" } },
+              { type: "highlight", attrs: { color: "#dbeafe" } },
+            ],
+          },
+        ],
+      },
+    ],
+    "human:cheng",
+  );
+  const back = roundtrip(tree);
+  const content = back.blocks[back.root[0]!]!.content;
+  assert.deepEqual(content.slice(0, 4), tree.blocks[tree.root[0]!]!.content.slice(0, 4));
+  // ProseMirror 会按 schema 优先级重排多个叠加 mark（textStyle 排在 bold 之前），
+  // 校验所有 mark 与属性全部无损，且二次往返完全幂等
+  const combinedMarks = content[4]!.marks ?? [];
+  assert.equal(combinedMarks.length, 4);
+  assert.ok(combinedMarks.includes("bold"));
+  assert.ok(combinedMarks.includes("underline"));
+  assert.deepEqual(
+    combinedMarks.find((m) => typeof m !== "string" && m.type === "textStyle"),
+    { type: "textStyle", attrs: { color: "#2563eb" } },
+  );
+  assert.deepEqual(
+    combinedMarks.find((m) => typeof m !== "string" && m.type === "highlight"),
+    { type: "highlight", attrs: { color: "#dbeafe" } },
+  );
+  const twice = roundtrip(back);
+  assert.deepEqual(twice.blocks[twice.root[0]!]!.content, content);
+});
+
+test("image：width / align / caption 往返，且清空为 null 时同步移除旧属性", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "image",
+        props: {
+          src: "https://example.com/pic.png",
+          alt: "架构图",
+          width: 75,
+          align: "left",
+          caption: "系统整体架构",
+        },
+      },
+    ],
+    "human:cheng",
+  );
+  const back = roundtrip(tree);
+  const block = back.blocks[back.root[0]!]!;
+  assert.equal(block.props["src"], "https://example.com/pic.png");
+  assert.equal(block.props["alt"], "架构图");
+  assert.equal(block.props["width"], 75);
+  assert.equal(block.props["align"], "left");
+  assert.equal(block.props["caption"], "系统整体架构");
+
+  // 清空 width / caption 后回写不应残留旧值
+  const pmDoc = schema.nodeFromJSON(treeToDoc(back, schema));
+  const img = pmDoc.child(0);
+  const clearedImg = img.type.create({ ...img.attrs, width: null, caption: null, align: "right" });
+  const afterClear = docToTree(schema.nodes["doc"]!.create(null, [clearedImg]));
+  const clearedBlock = afterClear.blocks[afterClear.root[0]!]!;
+  assert.equal(clearedBlock.props["width"], undefined);
+  assert.equal(clearedBlock.props["caption"], undefined);
+  assert.equal(clearedBlock.props["align"], "right");
+});
+
+test("codeBlock：language 与 wrap 持久化往返，且 lowlight common 语言集与 CODE_LANGUAGES 一致", async () => {
+  const tree = normalizeTree(
+    [
+      { type: "codeBlock", props: { language: "typescript", wrap: true }, text: "const x: number = 1;" },
+      { type: "codeBlock", props: { language: "python" }, text: "print(1)" },
+    ],
+    "human:cheng",
+  );
+  const back = roundtrip(tree);
+  const first = back.blocks[back.root[0]!]!;
+  const second = back.blocks[back.root[1]!]!;
+  assert.equal(first.props["language"], "typescript");
+  assert.equal(first.props["wrap"], true);
+  assert.equal(second.props["language"], "python");
+  assert.equal(second.props["wrap"], false);
+
+  await ensureLowlightLoaded();
+  for (const lang of CODE_LANGUAGES) {
+    if (!lang.value) continue;
+    assert.ok(lowlight.registered(lang.value), `lowlight 应已注册语言 ${lang.value}`);
+  }
+  const highlighted = lowlight.highlight("typescript", "const x: number = 1;");
+  assert.ok(highlighted.children.length > 0);
 });

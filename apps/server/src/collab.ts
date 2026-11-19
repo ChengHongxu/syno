@@ -18,7 +18,7 @@ import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
 import { assertAccess, loadEffectiveBlockRestrictions, type OperationRegistry } from "@syno/operations";
 import { tx } from "@syno/db";
-import { dedupeTopLevelBlocks, replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "@syno/editor";
+import { dedupeTopLevelBlocks, migrateLegacyYDoc, replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "@syno/editor";
 import { diffTrees, isBlockTree, type BlockTree } from "@syno/blocks";
 import { CollabStore, persistDocument } from "@syno/sync";
 import type { Config } from "./config.js";
@@ -109,7 +109,8 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         if (collabMeta) {
           Y.applyUpdate(document, collabMeta.state);
           const removed = dedupeTopLevelBlocks(document);
-          let needStore = removed.length > 0;
+          const migrated = migrateLegacyYDoc(document);
+          let needStore = removed.length > 0 || migrated;
           if (removed.length > 0) {
             console.warn(
               `[collab] ${nodeId} 的协作二进制里有 ${removed.length} 个重复块，已就地删除；` +

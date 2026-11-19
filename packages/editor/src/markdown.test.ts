@@ -572,3 +572,82 @@ test("报告不影响 markdownToInput 的后续调用", () => {
   markdownToInputWithReport("<b>x</b>");
   assert.deepEqual(markdownToInput("<b>x</b>"), [{ type: "paragraph", content: [{ type: "text", text: "<b>x</b>" }] }]);
 });
+
+/* ------------------- N2-A：callout icon/tone、toggle 富文本标题、图片 caption、highlight/textStyle ------------------- */
+
+test("Markdown 往返：强调块自定义 icon 与 Notion 色调保留，默认图标保持干净 [!tone]", () => {
+  const withIcon = roundTrip([
+    {
+      type: "callout",
+      props: { tone: "blue", icon: "📌" },
+      children: [{ type: "paragraph", text: "蓝底自定义图标" }],
+    },
+  ]);
+  const b1 = withIcon.blocks[withIcon.root[0]!]!;
+  assert.equal(b1.type, "callout");
+  assert.equal(b1.props["tone"], "blue");
+  assert.equal(b1.props["icon"], "📌");
+
+  const defaultIconMd = treeToMarkdown(
+    normalizeTree(
+      [{ type: "callout", props: { tone: "tip", icon: "💡" }, children: [{ type: "paragraph", text: "默认图标" }] }],
+      "human:test",
+    ),
+  );
+  assert.match(defaultIconMd, /^> \[!tip\]$/m);
+});
+
+test("Markdown 往返：折叠块富文本标题保留 summary 与 summaryContent", () => {
+  const after = roundTrip([
+    {
+      type: "toggle",
+      props: {
+        summary: "重要说明",
+        summaryContent: [
+          { type: "text", text: "重要", marks: ["bold"] },
+          { type: "text", text: "说明" },
+        ],
+        open: true,
+      },
+      children: [{ type: "paragraph", text: "正文" }],
+    },
+  ]);
+  const block = after.blocks[after.root[0]!]!;
+  assert.equal(block.type, "toggle");
+  assert.equal(block.props["summary"], "重要说明");
+  assert.deepEqual(block.props["summaryContent"], [
+    { type: "text", text: "重要", marks: ["bold"] },
+    { type: "text", text: "说明" },
+  ]);
+});
+
+test("Markdown 往返：图片 caption 通过 title 语法保留", () => {
+  const after = roundTrip([
+    { type: "image", props: { src: "https://example.com/a.png", alt: "架构", caption: "2026 版架构图" } },
+  ]);
+  const img = after.blocks[after.root[0]!]!;
+  assert.equal(img.props["src"], "https://example.com/a.png");
+  assert.equal(img.props["alt"], "架构");
+  assert.equal(img.props["caption"], "2026 版架构图");
+});
+
+test("Markdown 往返：highlight 保留颜色且不触发 html 警告，textStyle 安全降级不丢字", () => {
+  const after = roundTrip([
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "默认高亮", marks: ["highlight"] },
+        { type: "text", text: " 与 " },
+        { type: "text", text: "黄底", marks: [{ type: "highlight", attrs: { color: "#fef3c7" } }] },
+        { type: "text", text: " 与 " },
+        { type: "text", text: "彩色粗体", marks: ["bold", { type: "textStyle", attrs: { color: "#e03e3e" } }] },
+      ],
+    },
+  ]);
+  const content = after.blocks[after.root[0]!]!.content;
+  assert.deepEqual(content[0], { type: "text", text: "默认高亮", marks: ["highlight"] });
+  assert.deepEqual(content[2], { type: "text", text: "黄底", marks: [{ type: "highlight", attrs: { color: "#fef3c7" } }] });
+  assert.deepEqual(content[4], { type: "text", text: "彩色粗体", marks: ["bold"] });
+
+  assert.deepEqual(kinds('<mark>高亮</mark> 和 <mark data-color="#fef3c7">带色高亮</mark>'), []);
+});

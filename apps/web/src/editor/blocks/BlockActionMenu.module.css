@@ -1,5 +1,4 @@
-/* 块操作菜单（H-07）：265px 宽浮层，顶部搜索框，28px 条目，20px 图标。
-   阴影、圆角、背景与斜杠菜单共用同一套 token（--shadow-pop / --radius-lg）。 */
+/* 块操作菜单（H-07 / N2-B）：265px 宽浮层 + 侧滑子菜单，共用 --shadow-pop / --radius-lg。 */
 
 .menu {
   position: fixed;
@@ -8,6 +7,16 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
   z-index: 90;
+  overflow: hidden;
+  outline: none;
+}
+
+.submenu {
+  position: fixed;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  z-index: 92;
   overflow: hidden;
   outline: none;
 }
@@ -24,7 +33,7 @@
   background: var(--hover);
   border: none;
   border-radius: var(--radius-sm);
-  font-size: 14px;
+  font-size: 13px;
   font-family: var(--font-ui);
   color: var(--ink);
   outline: none;
@@ -41,15 +50,21 @@
 
 .list {
   overflow-y: auto;
-  max-height: 340px;
-  padding: 4px 4px 8px;
+  max-height: 360px;
+  padding: 4px 4px 6px;
+}
+
+.subList {
+  overflow-y: auto;
+  max-height: 360px;
+  padding: 4px;
 }
 
 .group {
-  padding: 6px 8px 2px;
-  font-size: 12px;
+  padding: 5px 8px 3px;
+  font-size: 11.5px;
   font-weight: 500;
-  line-height: 14.4px;
+  line-height: 14px;
   color: var(--ink-3);
   user-select: none;
 }
@@ -60,13 +75,13 @@
   gap: 8px;
   width: 100%;
   height: 28px;
-  padding: 0 6px;
+  padding: 0 8px;
   border: none;
   background: none;
   border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--ink);
-  font-size: 14px;
+  font-size: 13.5px;
   font-family: var(--font-ui);
   text-align: left;
   box-sizing: border-box;
@@ -74,22 +89,59 @@
   transition: background var(--dur-hover, 20ms) ease-in;
 }
 
-.item:hover,
-.item[data-active="true"] {
+.item:hover:not(:disabled),
+.item[data-active="true"]:not(:disabled) {
   background: var(--hover);
 }
 
-.item svg {
+.item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.iconSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
   flex: none;
   color: var(--ink-2);
 }
 
-.item.danger {
-  color: var(--err, #c0392b);
+.itemLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.item.danger svg {
-  color: var(--err, #c0392b);
+.chevron {
+  flex: none;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.check {
+  flex: none;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.textBadge {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.item.danger {
+  color: var(--danger);
+}
+
+.item.danger .iconSlot {
+  color: var(--danger);
 }
 
 .separator {
@@ -99,8 +151,54 @@
 }
 
 .empty {
-  padding: 8px 12px;
-  font-size: 14px;
+  padding: 10px 12px;
+  font-size: 13px;
   color: var(--ink-3);
   text-align: center;
+}
+
+.colorGrid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  padding: 4px 6px 6px;
+}
+
+.colorCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
+}
+
+.colorCell:hover {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.swatchLetter {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.swatchBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
 }

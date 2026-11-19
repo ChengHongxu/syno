@@ -47,3 +47,27 @@ test("段首回车或复制拆出同 blockId 时自动去重，原 ID 留给有�
   assert.equal(id1, origId, "下方原正文段应保留原块 ID");
 });
 
+test("toggle 及其正文段落补发 blockId，但 toggleTitle 不分配独立 blockId", () => {
+  const schema = getSchema();
+  const toggleType = schema.nodes["toggle"]!;
+  const titleType = schema.nodes["toggleTitle"]!;
+  const pType = schema.nodes["paragraph"]!;
+
+  const doc = schema.nodes["doc"]!.create(null, [
+    toggleType.create({ open: true }, [
+      titleType.create(null, schema.text("可编辑标题")),
+      pType.create(null, schema.text("正文")),
+    ]),
+  ]);
+  const state = EditorState.create({ doc, schema, plugins: [blockIdPlugin()] });
+  const next = state.apply(state.tr.insertText("!", 2));
+
+  const toggle = next.doc.firstChild!;
+  assert.equal(toggle.type.name, "toggle");
+  assert.ok(toggle.attrs[BLOCK_ID], "toggle 容器应获发 blockId");
+  assert.equal(toggle.child(0).type.name, "toggleTitle");
+  assert.equal(toggle.child(0).attrs[BLOCK_ID], undefined, "toggleTitle 不应有 blockId 属性");
+  assert.equal(toggle.child(1).type.name, "paragraph");
+  assert.ok(toggle.child(1).attrs[BLOCK_ID], "正文段落应获发 blockId");
+});
+

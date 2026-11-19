@@ -297,6 +297,22 @@
 /* 加粗（E-14）：600（05）。Source Serif 4 的 600 子集已在 main.tsx 导入 */
 .wrap :global(.tiptap) strong { font-weight: 600; }
 
+/* 行内高亮 / 下划线 / 删除线（N2-B） */
+.wrap :global(.tiptap) mark {
+  color: inherit;
+  padding: 0.05em 0.18em;
+  border-radius: 3px;
+}
+
+.wrap :global(.tiptap) u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.wrap :global(.tiptap) s {
+  text-decoration: line-through;
+}
+
 /* 列表（E-15）：标记槽 24px + 文字左 padding 6px；每层嵌套 +32px（05）。
    列表项上下 1px + 编辑区 2px，项→项视觉间距 6px；组首/组尾 6px（04）。
    组首/组尾用列表容器补 5px（5 + 项 1 = 6），再加编辑区 2px */ /* 推断 */
@@ -502,71 +518,95 @@
   transition: background 0.35s ease;
 }
 
-/* ── 新增块类型：callout / toggle / table / image ── */
+/* ── 新增块类型：callout（由 CalloutView.module.css 渲染） / toggle / table / image ── */
 
-/* Callout（E-09，拍板#2）：灰底块、圆角 10、无左竖条，padding 12，hover 不变底。
-   浅底 #f9f8f7 即 --surface-sunk；暗底 rgb(56,56,54) 无对应 token（05 标推断），
-   记入 REQUESTS.md，暗色暂用 --surface-sunk */ /* 推断 */
-.wrap :global(.tiptap) [data-type="callout"] {
-  margin: 0;
-  padding: var(--space-md);
-  border-radius: var(--radius-lg);
-  border-left: none;
-  background: var(--surface-sunk);
-}
-
-.wrap :global(.tiptap) [data-type="callout"] > *:first-child { margin-top: 0; padding-top: 0; }
-.wrap :global(.tiptap) [data-type="callout"] > *:last-child { margin-bottom: 0; padding-bottom: 0; }
-
-/* Toggle（E-16）：24px 三角按钮，展开旋转 -90°（200ms），子块缩进 38px，无边框（05）。
-   三角用 CSS 画在 summary 的 ::before 上，不改 node view：summary 文字存在节点属性里，
-   由 renderHTML 输出，CSS 伪元素够用，不必为排版动 packages/editor 的 schema */
+/* Toggle（N2-B 内联可编辑标题 + 展开/收起）：
+   左列 24px 展开三角与右列 toggle-title 垂直对齐；正文块自然缩进对齐标题文字起点，
+   收起时仅隐藏 .toggle-content 内除 .toggle-title 外的正文块，标题始终可点击编辑。 */
 .wrap :global(.tiptap) :global(.toggle-block) {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: start;
   margin: 0;
+  padding: 4px 0;
   border-left: none;
-  padding-left: 0;
-}
-
-.wrap :global(.tiptap) :global(.toggle-summary) {
-  display: flex;
-  align-items: center;
-  font-weight: 400;
-  color: var(--ink);
-  padding: 2px 0;
-  user-select: none;
-  cursor: pointer;
 }
 
 /* 24×24 三角按钮（05）：圆角 4，hover 底 --hover（20ms ease-in） */
 .wrap :global(.tiptap) :global(.toggle-caret) {
+  grid-column: 1;
+  grid-row: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
   width: 24px;
   height: 24px;
-  margin-right: 6px;
+  margin-top: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
   border-radius: var(--radius-sm);
   transition: background var(--dur-hover) ease-in;
+}
+
+.wrap :global(.tiptap) :global(.toggle-caret):hover {
+  background: var(--hover);
 }
 
 .wrap :global(.tiptap) :global(.toggle-caret) svg {
   display: block;
   fill: var(--ink);
-  /* 收起时旋转 -90°（向右），200ms ease-out（05） */
+  /* 收起时旋转 -90°（向右），展开时回到 0°（向下），200ms ease-out */
   transition: transform var(--dur-slow) ease-out;
 }
 
-.wrap :global(.tiptap) :global(.toggle-summary):hover :global(.toggle-caret) { background: var(--hover); }
-
+.wrap :global(.tiptap) :global(.toggle-block)[data-open="false"] :global(.toggle-caret) svg,
 .wrap :global(.tiptap) :global(.toggle-block):not([open]) :global(.toggle-caret) svg {
   transform: rotate(-90deg);
 }
 
-/* 子块缩进 38px（05） */
-.wrap :global(.tiptap) :global(.toggle-body) { padding-left: 38px; }
+.wrap :global(.tiptap) :global(.toggle-content) {
+  grid-column: 2;
+  min-width: 0;
+}
 
-.wrap :global(.tiptap) :global(.toggle-block):not([open]) :global(.toggle-body) { display: none; }
+.wrap :global(.tiptap) :global(.toggle-title) {
+  position: relative;
+  min-height: var(--page-line-height);
+  line-height: var(--page-line-height);
+  padding: 2px 0;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.wrap :global(.tiptap) :global(.toggle-title):empty::before,
+.wrap :global(.tiptap) :global(.toggle-title):has(> br:global(.ProseMirror-trailingBreak):only-child)::before {
+  content: "折叠块标题";
+  position: absolute;
+  left: 0;
+  top: 2px;
+  color: var(--ink-3);
+  font-weight: 400;
+  pointer-events: none;
+  user-select: none;
+}
+
+.wrap :global(.tiptap) :global(.toggle-content) > :not(:global(.toggle-title)) {
+  margin-top: 2px;
+}
+
+.wrap :global(.tiptap) :global(.toggle-content) > p {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.wrap :global(.tiptap) :global(.toggle-block)[data-open="false"] :global(.toggle-content) > :not(:global(.toggle-title)),
+.wrap :global(.tiptap) :global(.toggle-block):not([open]) :global(.toggle-content) > :not(:global(.toggle-title)) {
+  display: none;
+}
 
 .wrap :global(.tiptap) table {
   border-collapse: collapse;
@@ -616,25 +656,12 @@
   display: inline;
 }
 
-.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)) {
+.wrap :global(.tiptap) :not([data-type="image-block"]) > img:not(:global(.ProseMirror-separator)) {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-md);
   display: block;
   margin: 1em 0;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease, box-shadow 100ms ease, transform 50ms ease;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)):hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-  transform: translateY(-1px);
-}
-
-.wrap :global(.tiptap) img:not(:global(.ProseMirror-separator)):global(.ProseMirror-selectednode) {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
-  box-shadow: 0 4px 12px rgba(35, 131, 226, 0.2);
 }
 
 /* 加载失败：ImageFallback 在收到的 error 事件上打 data-broken，

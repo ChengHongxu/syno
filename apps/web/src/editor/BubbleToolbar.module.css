@@ -1,24 +1,34 @@
+.wrap {
+  position: relative;
+  z-index: 45;
+  font-family: var(--font-ui);
+}
+
 .toolbar {
   display: flex;
   align-items: center;
   gap: 2px;
   background: var(--surface);
-  /* 06 格式浮层圆角 14px，token 阶梯没有 14，取最近的 --radius-lg（10）；
-     暗色 --shadow-pop 自带 1px 描边环，不再加 border，避免双线 */
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
   padding: 4px 6px;
-  /* 保证它浮在编辑区内所有绝对定位层之上 */
-  z-index: 40;
 }
 
-.btn {
+.menuAnchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn,
+.dropdownBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   min-width: 28px;
   height: 28px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: none;
   background: transparent;
   border-radius: var(--radius-sm);
@@ -26,22 +36,56 @@
   color: var(--ink-2);
   font-size: 13px;
   font-family: var(--font-ui);
+  white-space: nowrap;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
-.btn:hover {
+.dropdownBtn {
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.btn:hover,
+.dropdownBtn:hover {
   background: var(--hover);
   color: var(--ink);
 }
 
-.btn:focus-visible {
+.btn:focus-visible,
+.dropdownBtn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
-.btn[data-active="true"] {
-  background: var(--agent-wash);
-  color: var(--agent);
+.btn[data-active="true"],
+.dropdownBtn[data-active="true"] {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.underlineGlyph {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.strikeGlyph {
+  text-decoration: line-through;
+  font-weight: 500;
+}
+
+.colorGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1;
 }
 
 .divider {
@@ -49,10 +93,185 @@
   width: 1px;
   height: 18px;
   background: var(--hairline);
-  margin: 0 2px;
+  margin: 0 3px;
   flex-shrink: 0;
 }
 
+/* ── 子弹层：转换为 / 颜色选择 ── */
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  padding: 6px;
+  z-index: 50;
+}
+
+.convertPopover {
+  width: 176px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.colorPopover {
+  left: auto;
+  right: 0;
+  width: 224px;
+}
+
+.sectionTitle {
+  padding: 3px 6px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.convertItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.convertItem:hover,
+.convertItem[data-active="true"] {
+  background: var(--hover);
+}
+
+.convertItem[data-active="true"] {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.check {
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.colorGrid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  padding: 2px 4px 4px;
+}
+
+.swatchBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
+}
+
+.swatchBtn:hover {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.swatchBtn[data-active="true"] {
+  border-color: var(--focus);
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.swatchLetter {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.swatchBg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.popDivider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 6px 2px;
+}
+
+/* ── 内联链接输入条 ── */
+.linkBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+}
+
+.linkInput {
+  width: 220px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.linkInput:focus {
+  border-color: var(--focus);
+}
+
+.linkConfirm,
+.linkRemove {
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.linkConfirm {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+
+.linkRemove {
+  background: var(--hover);
+  color: var(--danger);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .btn { transition: none; }
+  .btn,
+  .dropdownBtn {
+    transition: none;
+  }
 }

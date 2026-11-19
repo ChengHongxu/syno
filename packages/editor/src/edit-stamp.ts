@@ -35,8 +35,20 @@ export interface EditStampOptions {
 function signature(node: PMNode): string {
   if (node.isTextblock) return node.textContent;
   if (node.type.isLeaf) {
-    const { alt, src, title } = node.attrs as Record<string, unknown>;
-    return JSON.stringify([node.type.name, src ?? null, alt ?? null, title ?? null]);
+    const { alt, src, title, width, align, caption } = node.attrs as Record<string, unknown>;
+    return JSON.stringify([
+      node.type.name,
+      src ?? null,
+      alt ?? null,
+      title ?? null,
+      width ?? null,
+      align ?? null,
+      caption ?? null,
+    ]);
+  }
+  if (node.type.name === "toggle") {
+    const titleText = node.firstChild?.type.name === "toggleTitle" ? node.firstChild.textContent : "";
+    return JSON.stringify(["toggle", node.childCount, titleText]);
   }
   return JSON.stringify(["c", node.type.name, node.childCount]);
 }

@@ -1,9 +1,11 @@
 import { Extension } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
 import Suggestion, { type SuggestionProps, type SuggestionKeyDownProps } from "@tiptap/suggestion";
 import { ReactRenderer } from "@tiptap/react";
 import tippy, { type Instance as TippyInstance } from "tippy.js";
 import SlashMenuList from "./SlashMenuList.tsx";
 import { requestBlockPicker, requestPagePicker } from "../nodelink/NodeLink.tsx";
+import { requestImagePicker } from "../blocks/imageUpload.ts";
 import type { SlashIconName } from "../../components/icons.tsx";
 
 /** 菜单分组。顺序即渲染顺序，过滤后空组不显示 */
@@ -137,10 +139,32 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         .deleteRange(range)
         .insertContent({
           type: "callout",
-          attrs: { tone: "note" },
+          attrs: { tone: "note", icon: "💡" },
           content: [{ type: "paragraph" }],
         })
         .run();
+
+      // 将光标精准定位到刚插入的 callout 内部段落，避免 ReactNodeView 挂载时落到块外
+      const { state, view } = editor;
+      const { $from } = state.selection;
+      let calloutPos = -1;
+      for (let d = $from.depth; d >= 0; d--) {
+        if ($from.node(d).type.name === "callout") {
+          calloutPos = $from.before(d);
+          break;
+        }
+      }
+      if (calloutPos < 0) {
+        const prev = $from.nodeBefore;
+        if (prev?.type.name === "callout") {
+          calloutPos = $from.pos - prev.nodeSize;
+        }
+      }
+      if (calloutPos >= 0) {
+        const innerPos = Math.min(calloutPos + 2, state.doc.content.size);
+        view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(innerPos))));
+        view.focus();
+      }
     },
   },
   {
@@ -156,10 +180,26 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         .deleteRange(range)
         .insertContent({
           type: "toggle",
-          attrs: { summary: "折叠内容", open: true },
-          content: [{ type: "paragraph" }],
+          attrs: { open: true },
+          content: [{ type: "toggleTitle" }, { type: "paragraph" }],
         })
         .run();
+
+      // 将光标精准定位到刚插入的 toggleTitle 内部，用户打字立刻就是在写标题
+      const { state, view } = editor;
+      const { $from } = state.selection;
+      let togglePos = -1;
+      for (let d = $from.depth; d >= 0; d--) {
+        if ($from.node(d).type.name === "toggle") {
+          togglePos = $from.before(d);
+          break;
+        }
+      }
+      if (togglePos >= 0) {
+        const titleInnerPos = Math.min(togglePos + 2, state.doc.content.size);
+        view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(titleInnerPos))));
+        view.focus();
+      }
     },
   },
   {
@@ -209,22 +249,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   {
     title: "图片",
     group: "媒体",
-    description: "按 URL 插入",
-    keywords: ["img", "image", "picture", "photo"],
+    description: "上传图片或嵌入链接",
+    keywords: ["img", "image", "picture", "photo", "图片", "上传"],
     icon: "image",
     command: ({ editor, range }) => {
-      // 只收 URL：base64 会把正文撑成几 MB，而正文要整体进 JSONB 与 Yjs
-      const src = window.prompt("图片地址（http/https）");
-      if (!src) {
-        editor.chain().focus().deleteRange(range).run();
-        return;
-      }
-      if (!/^https?:\/\//i.test(src)) {
-        window.alert("只接受 http/https 图片地址");
-        editor.chain().focus().deleteRange(range).run();
-        return;
-      }
-      editor.chain().focus().deleteRange(range).setImage({ src }).run();
+      const from = range.from;
+      editor.chain().focus().deleteRange(range).run();
+      requestImagePicker(editor, { from, to: from });
     },
   },
 ];

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as Y from "yjs";
 import { normalizeTree } from "@syno/blocks";
 import { getSchema } from "./schema.js";
-import { replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "./ydoc.js";
+import { migrateLegacyYDoc, replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "./ydoc.js";
 
 const schema = getSchema();
 
@@ -150,4 +150,99 @@ test("replaceYDoc：整体覆盖不残留旧块（导入场景）", () => {
   const tree = yDocToTree(ydoc, schema);
   assert.deepEqual(tree.root, replacement.root);
   assert.equal(Object.keys(tree.blocks).length, 1);
+});
+
+test("N2-A 块与标记：toggle / callout / image / codeBlock / marks 经 Y.Doc 无损往返", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "toggle",
+        props: { summary: "协同折叠标题", open: true },
+        children: [{ type: "paragraph", text: "折叠内正文" }],
+      },
+      {
+        type: "callout",
+        props: { tone: "purple", icon: "✨" },
+        children: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "下划线", marks: ["underline"] },
+              { type: "text", text: "紫字", marks: [{ type: "textStyle", attrs: { color: "#7c3aed" } }] },
+              { type: "text", text: "高亮", marks: [{ type: "highlight", attrs: { color: "#ede9fe" } }] },
+            ],
+          },
+        ],
+      },
+      {
+        type: "image",
+        props: { src: "https://example.com/x.png", alt: "图", width: 60, align: "right", caption: "图注" },
+      },
+      {
+        type: "codeBlock",
+        props: { language: "rust", wrap: true },
+        text: "fn main() {}",
+      },
+    ],
+    "human:cheng",
+  );
+
+  const ydoc = treeToYDoc(tree, schema);
+  const back = yDocToTree(ydoc, schema);
+  assert.deepEqual(back.root, tree.root);
+
+  const [toggleId, calloutId, imgId, codeId] = back.root;
+  assert.equal(back.blocks[toggleId!]!.props["summary"], "协同折叠标题");
+  assert.equal(back.blocks[toggleId!]!.props["open"], true);
+  assert.equal(back.blocks[toggleId!]!.children.length, 1);
+
+  assert.equal(back.blocks[calloutId!]!.props["tone"], "purple");
+  assert.equal(back.blocks[calloutId!]!.props["icon"], "✨");
+  const calloutPara = back.blocks[back.blocks[calloutId!]!.children[0]!]!;
+  assert.deepEqual(calloutPara.content, tree.blocks[tree.blocks[calloutId!]!.children[0]!]!.content);
+
+  assert.equal(back.blocks[imgId!]!.props["width"], 60);
+  assert.equal(back.blocks[imgId!]!.props["align"], "right");
+  assert.equal(back.blocks[imgId!]!.props["caption"], "图注");
+
+  assert.equal(back.blocks[codeId!]!.props["language"], "rust");
+  assert.equal(back.blocks[codeId!]!.props["wrap"], true);
+});
+
+test("旧版 Y.Doc（无 toggleTitle 的 toggle）：yDocToTree 与 migrateLegacyYDoc 平滑迁移", () => {
+  const legacyDoc = new Y.Doc();
+  legacyDoc.transact(() => {
+    const frag = legacyDoc.getXmlFragment("content");
+    const toggle = new Y.XmlElement("toggle");
+    toggle.setAttribute("blockId", "01LEGACYTOGGLE000000000001");
+    toggle.setAttribute("summary", "历史折叠标题");
+    toggle.setAttribute("open", false as unknown as string);
+    const body = new Y.XmlElement("paragraph");
+    body.setAttribute("blockId", "01LEGACYBODY00000000000002");
+    body.insert(0, [new Y.XmlText("历史正文")]);
+    toggle.insert(0, [body]);
+    frag.insert(0, [toggle]);
+  });
+
+  // 未调用 migrateLegacyYDoc 前 yDocToTree 也能安全读取
+  const beforeMigrate = yDocToTree(legacyDoc, schema);
+  const b0 = beforeMigrate.blocks["01LEGACYTOGGLE000000000001"]!;
+  assert.equal(b0.props["summary"], "历史折叠标题");
+  assert.equal(b0.children.length, 1);
+
+  // 原地迁移后首节点为 toggleTitle，再次调用幂等返回 false
+  assert.equal(migrateLegacyYDoc(legacyDoc), true);
+  assert.equal(migrateLegacyYDoc(legacyDoc), false);
+
+  const toggleEl = legacyDoc.getXmlFragment("content").get(0) as Y.XmlElement;
+  const firstChild = toggleEl.get(0) as Y.XmlElement;
+  assert.equal(firstChild.nodeName, "toggleTitle");
+  assert.equal(toggleEl.getAttribute("summary"), undefined);
+
+  const afterMigrate = yDocToTree(legacyDoc, schema);
+  assert.equal(afterMigrate.blocks["01LEGACYTOGGLE000000000001"]!.props["summary"], "历史折叠标题");
+  assert.equal(
+    afterMigrate.blocks["01LEGACYBODY00000000000002"]!.content[0]!.text,
+    "历史正文",
+  );
 });

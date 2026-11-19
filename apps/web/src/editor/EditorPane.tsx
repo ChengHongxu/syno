@@ -8,19 +8,33 @@ import * as Y from "yjs";
 import {
   AuthorTrace,
   AuthorTraceKey,
+  Callout,
+  CodeBlock,
   EditStamp,
   EmbedBlock,
+  SynoImage,
   inkOwner,
+  lowlight,
   synoExtensions,
   type AuthorTraceOptions,
 } from "@syno/editor";
-import Link from "@tiptap/extension-link";
+import StarterKit from "@tiptap/starter-kit";
 import Mention from "@tiptap/extension-mention";
 import { collaborationField } from "./collab-field.ts";
 import { SlashMenu } from "./slash/SlashMenu.ts";
 import { createMentionSuggestion } from "./mentionSuggestion.ts";
 import TitleEditor from "./TitleEditor.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
+import { CalloutView } from "./blocks/CalloutView.tsx";
+import { CodeBlockView } from "./blocks/CodeBlockView.tsx";
+import { ImageBlockView } from "./blocks/ImageBlockView.tsx";
+import { ImageInsertPopover } from "./blocks/ImageInsertPopover.tsx";
+import {
+  IMAGE_PICKER_EVENT,
+  updateImageRuntimeContext,
+  uploadImageFile,
+  type ImagePickerRequest,
+} from "./blocks/imageUpload.ts";
 import { AuthorGutter, type GutterAuthor } from "./AuthorGutter.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
 import { BlockSelection } from "./blocks/BlockSelection.ts";
@@ -191,9 +205,11 @@ export default function EditorPane({
   const [traceVersion, setTraceVersion] = useState(0);
   // 边注要显示「谁写的」，所以除 id 之外还要名字；先存下来，取不到名字时退回 id 尾号
   const [authors, setAuthors] = useState<ReadonlyMap<string, GutterAuthor>>(new Map());
-  // 页面选择器与块选择器打开时的替换区间；null 表示关闭
+  // 页面选择器、块选择器与图片插入浮层；null 表示关闭
   const [picker, setPicker] = useState<{ from: number; to: number } | null>(null);
   const [blockPicker, setBlockPicker] = useState<BlockPickerRequest | null>(null);
+  const [imagePicker, setImagePicker] = useState<ImagePickerRequest | null>(null);
+  const flashedHashRef = useRef<string>("");
   // 正文变更版号（用于边注对齐）与落库确认版号（用于反向链接/未创建页出边刷新）
   const [docVersion, setDocVersion] = useState(0);
   const [persistedVersion, setPersistedVersion] = useState(0);
@@ -440,19 +456,59 @@ export default function EditorPane({
     // 就抛错并卸载整棵树。改成挂载后再创建，实例从出生起就是活的
     immediatelyRender: false,
     extensions: [
-      ...synoExtensions().map((ext) =>
-        ext.name === "embedBlock"
-          ? EmbedBlock.extend({
-              addNodeView() {
-                return ReactNodeViewRenderer(EmbedBlockView);
-              },
-            })
-          : ext,
-      ),
-      // 行内链接 mark：BubbleToolbar 与 ⌘K 对话框都依赖它。
-      // openOnClick=false：编辑态点链接应跳转内部页面引用（见 handleClick），
-      // 而不是触发浏览器的默认「打开」行为
-      Link.configure({ openOnClick: false, autolink: true }),
+      ...synoExtensions().map((ext) => {
+        // 外层容器仅透传块身份与作者属性，避免与内部 NodeViewWrapper 重复挂 data-type / data-tone 等属性
+        const blockViewAttrs = ({ HTMLAttributes }: { HTMLAttributes: Record<string, unknown> }) => {
+          const out: Record<string, string> = {};
+          for (const key of ["data-block-id", "data-author", "data-last-edit"]) {
+            const v = HTMLAttributes[key];
+            if (v !== undefined && v !== null) out[key] = String(v);
+          }
+          return out;
+        };
+        if (ext.name === "starterKit") {
+          // 统一在 StarterKit 内配置 link（openOnClick=false：编辑态点链接交由 handleClick 处理），
+          // 避免重复注册 Link 扩展触发 Duplicate extension names 警告
+          return StarterKit.configure({
+            codeBlock: false,
+            link: { openOnClick: false, autolink: true },
+          });
+        }
+        if (ext.name === "callout") {
+          return Callout.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(CalloutView, { as: "div", attrs: blockViewAttrs });
+            },
+          });
+        }
+        if (ext.name === "codeBlock") {
+          return CodeBlock.extend({
+            addProseMirrorPlugins() {
+              // Tiptap extend() 会复制父类的 addProseMirrorPlugins 导致重复挂 synoLowlight$，
+              // 这里显式委托给 this.parent() 确保 keyed plugin 只注册一次
+              return this.parent?.() ?? [];
+            },
+            addNodeView() {
+              return ReactNodeViewRenderer(CodeBlockView, { as: "div", attrs: blockViewAttrs });
+            },
+          }).configure({ lowlight, defaultLanguage: null });
+        }
+        if (ext.name === "image") {
+          return SynoImage.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(ImageBlockView, { as: "div", attrs: blockViewAttrs });
+            },
+          });
+        }
+        if (ext.name === "embedBlock") {
+          return EmbedBlock.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(EmbedBlockView, { as: "div", attrs: blockViewAttrs });
+            },
+          });
+        }
+        return ext;
+      }),
       // @ 提及：输入 @ 触发页面搜索，选择后插入可点击的 @页面名 标记
       Mention.configure({
         suggestion: mentionSuggestion,
@@ -565,6 +621,71 @@ export default function EditorPane({
         }
         return false;
       },
+      handlePaste(view, event) {
+        if (readOnlyRef.current) return false;
+        const files = Array.from(event.clipboardData?.files ?? []).filter((f) =>
+          f.type.startsWith("image/"),
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        const insertAt = view.state.selection.from;
+        void (async () => {
+          let cursor = insertAt;
+          for (const file of files) {
+            try {
+              const uploaded = await uploadImageFile(file, tokenRef.current);
+              if (view.isDestroyed) return;
+              const imgType = view.state.schema.nodes["image"];
+              if (!imgType) return;
+              const node = imgType.create({
+                src: uploaded.url,
+                alt: uploaded.name,
+                align: "center",
+              });
+              const pos = Math.min(cursor, view.state.doc.content.size);
+              const tr = view.state.tr.insert(pos, node);
+              view.dispatch(tr);
+              cursor = pos + node.nodeSize;
+            } catch {
+              // 静默忽略单张失败，避免阻断其他粘贴项
+            }
+          }
+        })();
+        return true;
+      },
+      handleDrop(view, event, _slice, moved) {
+        if (moved || readOnlyRef.current) return false;
+        const files = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
+          f.type.startsWith("image/"),
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        const dropPos = coords?.pos ?? view.state.selection.from;
+        void (async () => {
+          let cursor = dropPos;
+          for (const file of files) {
+            try {
+              const uploaded = await uploadImageFile(file, tokenRef.current);
+              if (view.isDestroyed) return;
+              const imgType = view.state.schema.nodes["image"];
+              if (!imgType) return;
+              const node = imgType.create({
+                src: uploaded.url,
+                alt: uploaded.name,
+                align: "center",
+              });
+              const pos = Math.min(cursor, view.state.doc.content.size);
+              const tr = view.state.tr.insert(pos, node);
+              view.dispatch(tr);
+              cursor = pos + node.nodeSize;
+            } catch {
+              // 单张拖拽上传失败不影响编辑器状态
+            }
+          }
+        })();
+        return true;
+      },
     },
   });
 
@@ -573,24 +694,39 @@ export default function EditorPane({
     editor.view.dispatch(editor.state.tr.setMeta(AuthorTraceKey, true).setMeta("addToHistory", false));
   }, [editor, traceVersion]);
 
-  // `[[` 或斜杠菜单打开页面选择器；`((` 或斜杠菜单打开块选择器
+  // `[[` 或斜杠菜单打开页面选择器；`((` 或斜杠菜单打开块选择器；`/image` 打开图片插入浮层
   useEffect(() => {
     if (!editor) return;
     const onPage = (r: PagePickerRequest) => {
       setBlockPicker(null);
+      setImagePicker(null);
       setPicker(r);
     };
     const onBlock = (r: BlockPickerRequest) => {
       setPicker(null);
+      setImagePicker(null);
       setBlockPicker(r);
+    };
+    const onImage = (r: ImagePickerRequest) => {
+      if (readOnlyRef.current) return;
+      setPicker(null);
+      setBlockPicker(null);
+      setImagePicker(r);
     };
     editor.on(PAGE_PICKER_EVENT, onPage);
     editor.on(BLOCK_PICKER_EVENT, onBlock);
+    editor.on(IMAGE_PICKER_EVENT, onImage);
     return () => {
       editor.off(PAGE_PICKER_EVENT, onPage);
       editor.off(BLOCK_PICKER_EVENT, onBlock);
+      editor.off(IMAGE_PICKER_EVENT, onImage);
     };
   }, [editor]);
+
+  // 同步图片块运行时鉴权 token（供 /api/files/* 受保护图片拉取）
+  useEffect(() => {
+    updateImageRuntimeContext({ token });
+  }, [token]);
 
   // 维护同步嵌入块的运行期上下文（token + 跨文档定位回调 + 版本号）
   useEffect(() => {
@@ -628,6 +764,50 @@ export default function EditorPane({
       }
     }, 120);
     return () => window.clearInterval(timer);
+  }, [nodeId, docVersion]);
+
+  // 支持 URL 锚点 #block-<blockId> 打开或 hashchange 时自动滚动并闪烁高亮目标块
+  useEffect(() => {
+    const parseHashBlockId = (): string | null => {
+      const raw = window.location.hash;
+      const m = /^#block-(.+)$/.exec(raw);
+      return m?.[1] ? decodeURIComponent(m[1]) : null;
+    };
+
+    const tryFocusHash = (force = false) => {
+      const targetBlock = parseHashBlockId();
+      if (!targetBlock) return undefined;
+      const key = `${nodeId}:${targetBlock}`;
+      if (!force && flashedHashRef.current === key) return undefined;
+      if (scrollToAndFlashBlock(bodyRef.current, targetBlock)) {
+        flashedHashRef.current = key;
+        return undefined;
+      }
+      let tries = 0;
+      const timer = window.setInterval(() => {
+        tries++;
+        if (scrollToAndFlashBlock(bodyRef.current, targetBlock)) {
+          flashedHashRef.current = key;
+          window.clearInterval(timer);
+        } else if (tries >= 20) {
+          window.clearInterval(timer);
+        }
+      }, 120);
+      return () => window.clearInterval(timer);
+    };
+
+    const cleanupInit = tryFocusHash(false);
+    let cleanupChange: (() => void) | undefined;
+    const onHashChange = () => {
+      cleanupChange?.();
+      cleanupChange = tryFocusHash(true);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      cleanupInit?.();
+      cleanupChange?.();
+      window.removeEventListener("hashchange", onHashChange);
+    };
   }, [nodeId, docVersion]);
 
   // 正文变化后记一个版号，反链面板据此刷新。
@@ -686,6 +866,8 @@ export default function EditorPane({
   useEffect(() => {
     setPicker(null);
     setBlockPicker(null);
+    setImagePicker(null);
+    flashedHashRef.current = "";
     setPersistedVersion(0);
   }, [nodeId]);
 
@@ -739,7 +921,20 @@ export default function EditorPane({
               </div>
             </div>
           )}
-          {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} />}
+          {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} nodeId={nodeId} />}
+          {imagePicker && editor && !isLocked && (
+            <ImageInsertPopover
+              editor={editor}
+              token={token}
+              request={imagePicker}
+              onClose={() => {
+                setImagePicker(null);
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+            />
+          )}
           <AuthorGutter
             editor={editor}
             containerRef={bodyRef}
