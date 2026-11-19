@@ -83,6 +83,27 @@ import {
   type ShareCommentView,
   type ShareOverviewResult,
 } from "./ops/shares.js";
+import { billingStatus, billingChangePlan, billingSeatUsage } from "./ops/billing.js";
+import {
+  orgCreate,
+  orgList,
+  orgInviteMember,
+  ssoUpsertConnection,
+  ssoListConnections,
+} from "./ops/orgs.js";
+import {
+  pluginInstall,
+  pluginList,
+  pluginUninstall,
+  mcpEndpointUpsert,
+  mcpEndpointList,
+} from "./ops/plugins.js";
+import {
+  syncCheckpointUpsert,
+  syncCheckpointGet,
+  pushTokenRegister,
+  offlineSubmit,
+} from "./ops/desktop.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
@@ -293,6 +314,27 @@ const ALL: AnyOp[] = [
   shareRevoke,
   shareCommentsList,
   shareCommentModerate,
+  // M6-3: 计费（套餐、席位配额）
+  billingStatus,
+  billingChangePlan,
+  billingSeatUsage,
+  // M6-4: 组织层级 + SSO
+  orgCreate,
+  orgList,
+  orgInviteMember,
+  ssoUpsertConnection,
+  ssoListConnections,
+  // M6-5: 插件（声明式扩展 + 外部 MCP 工具包）
+  pluginInstall,
+  pluginList,
+  pluginUninstall,
+  mcpEndpointUpsert,
+  mcpEndpointList,
+  // M6-6: 桌面端（Tauri）+ 离线缓存
+  syncCheckpointUpsert,
+  syncCheckpointGet,
+  pushTokenRegister,
+  offlineSubmit,
 ];
 
 export class OperationRegistry {

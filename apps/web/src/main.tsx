@@ -32,3 +32,25 @@ createRoot(root).render(
     <App />
   </StrictMode>,
 );
+
+// 离线缓存 Service Worker
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker
+      .register("/sw.js", { scope: "/" })
+      .then((reg) => {
+        // 有新版本时静默更新
+        reg.addEventListener("updatefound", () => {
+          reg.installing?.addEventListener("statechange", (e) => {
+            const sw = e.target as ServiceWorker;
+            if (sw.state === "installed" && navigator.serviceWorker.controller) {
+              sw.postMessage({ type: "SKIP_WAITING" });
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // SW 注册失败不影响主应用
+      });
+  });
+}

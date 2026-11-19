@@ -620,6 +620,19 @@
   border-radius: var(--radius);
 }
 
+.offlineBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 24px 0;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent);
+  border-radius: var(--radius);
+}
+
 .noticeClose {
   margin-left: auto;
   display: grid;

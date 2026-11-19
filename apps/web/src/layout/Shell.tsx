@@ -4,6 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import styles from "./Shell.module.css";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { getCachedDocMeta, putCachedDocMeta } from "../lib/doc-cache.ts";
+import { onNetworkChange } from "../lib/offline.ts";
 import { XIcon, SunIcon, MoonIcon, MonitorIcon, ShareIcon, BoltIcon, BookOpenIcon, EditIcon } from "../components/icons.tsx";
 import {
   applyThemePref,
@@ -49,6 +50,9 @@ const NodePermissionsModal = lazyPanel(() => import("../permissions/NodePermissi
 const ShareModal = lazyPanel(() => import("../share/ShareModal.tsx"), (m) => m.ShareModal);
 const PortabilityModal = lazyPanel(() => import("../portability/PortabilityModal.tsx"), (m) => m.PortabilityModal);
 const WebhookPanel = lazyPanel(() => import("../webhooks/WebhookPanel.tsx"), (m) => m.default);
+const BillingPanel = lazyPanel(() => import("../billing/BillingPanel.tsx"), (m) => m.default);
+const OrgPanel = lazyPanel(() => import("../orgs/OrgPanel.tsx"), (m) => m.default);
+const PluginPanel = lazyPanel(() => import("../plugins/PluginPanel.tsx"), (m) => m.default);
 
 /** 预取顺序 = 被点开的概率：检索、集合、捕获最常用，权限与 Webhook 最少 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
@@ -63,6 +67,9 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   PortabilityModal.preload,
   PermissionsMatrix.preload,
   WebhookPanel.preload,
+  BillingPanel.preload,
+  OrgPanel.preload,
+  PluginPanel.preload,
 ];
 
 /**
@@ -332,6 +339,11 @@ export default function Shell({ token, onLogout }: Props) {
   } | null>(null);
   const [portabilityTab, setPortabilityTab] = useState<"export" | "notion" | "ops" | "audit" | null>(null);
   const [webhookOpen, setWebhookOpen] = useState(false);
+  const [billingOpen, setBillingOpen] = useState(false);
+  const [orgOpen, setOrgOpen] = useState(false);
+  const [pluginOpen, setPluginOpen] = useState(false);
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  useEffect(() => onNetworkChange((online) => setIsOffline(!online)), []);
   const [collabPresence, setCollabPresence] = useState<PresenceEntry[]>([]);
   const [httpPresence, setHttpPresence] = useState<PresenceEntry[]>([]);
 
@@ -1192,6 +1204,27 @@ export default function Shell({ token, onLogout }: Props) {
                 <WebhookIcon />
                 <span className={styles.navText}>事件订阅</span>
               </button>
+              <button
+                className={styles.navItem}
+                onClick={() => { setBillingOpen(true); setDrawerOpen(false); }}
+              >
+                <BillingIcon />
+                <span className={styles.navText}>计费与套餐</span>
+              </button>
+              <button
+                className={styles.navItem}
+                onClick={() => { setOrgOpen(true); setDrawerOpen(false); }}
+              >
+                <OrgIcon />
+                <span className={styles.navText}>组织与 SSO</span>
+              </button>
+              <button
+                className={styles.navItem}
+                onClick={() => { setPluginOpen(true); setDrawerOpen(false); }}
+              >
+                <PluginIcon />
+                <span className={styles.navText}>插件管理</span>
+              </button>
             </div>
           )}
 
@@ -1593,6 +1626,11 @@ export default function Shell({ token, onLogout }: Props) {
               <span>{progress}</span>
             </div>
           )}
+          {isOffline && (
+            <div className={styles.offlineBanner} role="status" aria-live="assertive">
+              <span>📶 离线中 — 已缓存的内容可正常阅读，新内容将在网络恢复后同步</span>
+            </div>
+          )}
           {notice && (
             <div className={styles.notice} role="status">
               <div className={styles.noticeBody}>
@@ -1834,6 +1872,27 @@ export default function Shell({ token, onLogout }: Props) {
         <WebhookPanel
           token={token}
           onClose={() => setWebhookOpen(false)}
+        />
+      )}
+
+      {billingOpen && (
+        <BillingPanel
+          token={token}
+          onClose={() => setBillingOpen(false)}
+        />
+      )}
+
+      {orgOpen && (
+        <OrgPanel
+          token={token}
+          onClose={() => setOrgOpen(false)}
+        />
+      )}
+
+      {pluginOpen && (
+        <PluginPanel
+          token={token}
+          onClose={() => setPluginOpen(false)}
         />
       )}
       </Suspense>
@@ -2216,6 +2275,36 @@ function WebhookIcon() {
       <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
       <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
       <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
+    </svg>
+  );
+}
+
+function BillingIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <line x1="2" y1="10" x2="22" y2="10" />
+    </svg>
+  );
+}
+
+function OrgIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="7" r="3" />
+      <path d="M5.5 21a7 7 0 0 1 13 0" />
+      <circle cx="4" cy="11" r="2" />
+      <circle cx="20" cy="11" r="2" />
+      <path d="M2 21a4 4 0 0 1 7-2.7" />
+      <path d="M15 18.3A4 4 0 0 1 22 21" />
+    </svg>
+  );
+}
+
+function PluginIcon() {
+  return (
+    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z" />
     </svg>
   );
 }

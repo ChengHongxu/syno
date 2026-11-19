@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>离线 · 同知</title>
+  <style>
+    :root { --bg: #f9f9f8; --fg: #1a1a1a; --fg2: #666; --accent: #4f7cff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #191919; --fg: #e8e8e6; --fg2: #888; }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg); color: var(--fg);
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex; align-items: center; justify-content: center;
+      min-height: 100dvh; padding: 24px;
+    }
+    .card {
+      text-align: center; max-width: 360px;
+    }
+    .icon { font-size: 48px; margin-bottom: 20px; }
+    h1 { font-size: 20px; font-weight: 600; margin-bottom: 8px; }
+    p { font-size: 14px; color: var(--fg2); line-height: 1.6; margin-bottom: 24px; }
+    button {
+      padding: 8px 20px; font-size: 14px; font-weight: 500;
+      color: #fff; background: var(--accent);
+      border: none; border-radius: 8px; cursor: pointer;
+    }
+    button:hover { opacity: 0.85; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">📶</div>
+    <h1>当前处于离线状态</h1>
+    <p>无法连接到同知服务器。<br>已缓存的页面仍可正常阅读，新内容将在网络恢复后同步。</p>
+    <button onclick="location.reload()">重试连接</button>
+  </div>
+</body>
+</html>
