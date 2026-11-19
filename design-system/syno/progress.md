@@ -1942,3 +1942,52 @@ CDP 真触摸实测：375×812 下拖 240px 松手 → 卸载关闭；拖 30px �
   - 检索面板（⌘K）/ 收件箱 / 集合视图均按需加载后正常打开；零 pageerror。
   - 截图：`.tmp/m5-perf-1-login.png`、`m5-perf-2-longdoc-bottom.png`、`m5-perf-3-longdoc-mid.png`、`m5-perf-4-search.png`、`m5-perf-5-inbox.png`、`m5-perf-6-collection.png`。
 - 保留验收数据：长文档「M5 性能验收：长文档 800 块」及其 800 条块树内容。
+
+---
+
+## M6-1 审计导出（2026-11-19）
+
+对应 `docs/04-roadmap.md` M6 第一项。
+
+### 做了什么
+
+- **`apps/server/src/system-ops.ts`**：新增 `registerAuditExportRoutes()`，实现 `GET /api/export/audit`（流式 PassThrough，cursor 分批 500 行，JSONL / CSV 格式，支持 from/to/principalId/op/minRisk/nodeId 过滤，只有工作空间 owner 可调用）。
+- **`apps/server/src/http.ts`**：引入并注册 `registerAuditExportRoutes()`。
+- **`apps/web/src/portability/PortabilityModal.tsx`**：新增「审计导出」标签页（格式选择、时间段、操作名、风险等级输入框，下载按钮触发 Blob 另存）。
+- **`apps/web/src/layout/Shell.tsx`**：`portabilityTab` 类型加入 `"audit"`；侧栏更多菜单加「审计导出」入口与 `AuditIcon`。
+
+### 验收（`.tmp/verify-m6-audit-export.ts`）
+
+- ✅ 未登录 → 401
+- ✅ JSONL 509 条，字段完整（seq / hash / op / createdAt / payload）
+- ✅ 时间段过滤（to=2000-01-01）→ 0 条
+- ✅ op=node.create 过滤 → 全部是 node.create
+- ✅ minRisk=3 过滤 → 全部 riskClass≥3
+- ✅ CSV 表头正确，数据行数一致
+- ✅ 浏览器：PortabilityModal 打开「审计导出」标签，点击下载触发 `/api/export/audit?format=csv`，下载文件名以 `.csv` 结尾
+- 截图：`.tmp/m6-audit-1-modal-open.png`、`m6-audit-2-audit-tab.png`、`m6-audit-3-download-done.png`
+
+---
+
+## M6-2 知识可信度（2026-11-19）
+
+对应 `docs/04-roadmap.md` M6 知识可信度三项。
+
+### 做了什么
+
+- **`apps/server/src/http.ts`**：引入 `sweepExpiredNodes`；`buildServer` 内启动每 10 分钟周期定时器，查出所有含待过期 `verified` 节点的工作空间，依次对每个工作空间调用 `sweepExpiredNodes`（`verified → stale`）；`onClose` 钩子清理定时器。
+- **`apps/web/src/layout/Shell.tsx`**：
+  - 新增 `verifyDueDays` state（默认 90）。
+  - `refreshInboxCount` 同时读取 `counts.stale` 并写入 `inboxStaleCount`。
+  - 侧栏收件箱按钮：`inboxStaleCount > 0` 时在原蓝色徽标前显示橙色 `inboxStaleBadge`。
+  - 更多菜单：「标记为已验证」前插入「有效期（天）」数字输入框（1–3650，当前状态为 `verified` 时隐藏）。
+  - `updateReviewState` 用 `verifyDueDays * 86_400_000` 计算 `reviewDueAt`，替换原硬编码 90 天。
+- **`apps/web/src/layout/Shell.module.css`**：新增 `.inboxStaleBadge`（橙色 `--tag-orange-bg/ink`）；新增 `.dueDaysRow / .dueDaysLabel / .dueDaysInput` 样式。
+
+### 验收（`.tmp/verify-m6-credibility.ts`）
+
+- ✅ 创建文档、手动降为 stale，`inbox.summary` stale=2 total=15
+- ✅ 浏览器橙色过期徽标「2」可见
+- ✅ 有效期天数输入框可见，默认值 90
+- ✅ 修改为 30 天后标记为已验证，API 请求中 `reviewDueAt` 约为 30 天后
+- 截图：`.tmp/m6-cred-0-logged-in.png` ~ `m6-cred-5-verified.png`
