@@ -268,6 +268,23 @@
   font-variant-numeric: tabular-nums;
 }
 
+.inboxStaleBadge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--tag-orange-bg);
+  color: var(--tag-orange-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* S-07：箭头与图标同槽（20×20），折叠指向右，旋转 200ms ease-out */
 .chevron {
   display: flex;
@@ -510,6 +527,37 @@
 .staleBadge {
   background: var(--tag-orange-bg);
   color: var(--tag-orange-ink);
+}
+
+.dueDaysRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 4px var(--space-md);
+  min-height: 32px;
+}
+
+.dueDaysLabel {
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.dueDaysInput {
+  width: 60px;
+  padding: 2px 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-1);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  outline-offset: 2px;
+}
+.dueDaysInput:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 /* 浅色 --shadow-pop 不带描边环，补 1px 边框；暗色阴影自带，去掉边框 */

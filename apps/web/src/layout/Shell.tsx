@@ -313,6 +313,8 @@ export default function Shell({ token, onLogout }: Props) {
   const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxTotal, setInboxTotal] = useState(0);
+  const [inboxStaleCount, setInboxStaleCount] = useState(0);
+  const [verifyDueDays, setVerifyDueDays] = useState(90);
   const [agentPageOpen, setAgentPageOpen] = useState(false);
   const [permTarget, setPermTarget] = useState<{
     open: boolean;
@@ -402,8 +404,11 @@ export default function Shell({ token, onLogout }: Props) {
   }, [token]);
 
   const refreshInboxCount = useCallback(() => {
-    callOp<{ counts: { total: number } }>("inbox.summary", {}, token)
-      .then((data) => setInboxTotal(data.counts.total))
+    callOp<{ counts: { total: number; stale: number } }>("inbox.summary", {}, token)
+      .then((data) => {
+        setInboxTotal(data.counts.total);
+        setInboxStaleCount(data.counts.stale);
+      })
       .catch(() => {});
   }, [token]);
 
@@ -973,7 +978,9 @@ export default function Shell({ token, onLogout }: Props) {
   async function updateReviewState(next: "draft" | "verified" | "stale") {
     if (!activeNode) return;
     const reviewDueAt =
-      next === "verified" ? new Date(Date.now() + 90 * 86_400_000).toISOString() : undefined;
+      next === "verified"
+        ? new Date(Date.now() + verifyDueDays * 86_400_000).toISOString()
+        : undefined;
     try {
       await callOp(
         "node.setReviewState",
@@ -1136,6 +1143,11 @@ export default function Shell({ token, onLogout }: Props) {
               >
                 <InboxIcon />
                 <span className={styles.navText}>收件箱</span>
+                {inboxStaleCount > 0 && (
+                  <span className={styles.inboxStaleBadge} title={`${inboxStaleCount} 条过期知识待复盘`}>
+                    {inboxStaleCount}
+                  </span>
+                )}
                 {inboxTotal > 0 && <span className={styles.inboxBadge}>{inboxTotal}</span>}
               </button>
               <button
@@ -1485,6 +1497,27 @@ export default function Shell({ token, onLogout }: Props) {
                       </div>
                     )}
                   </div>
+                  {currentReviewState !== "verified" && (
+                    <div className={styles.dueDaysRow}>
+                      <label htmlFor="verify-due-days" className={styles.dueDaysLabel}>
+                        有效期（天）
+                      </label>
+                      <input
+                        id="verify-due-days"
+                        type="number"
+                        min={1}
+                        max={3650}
+                        step={1}
+                        value={verifyDueDays}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!isNaN(v) && v >= 1) setVerifyDueDays(v);
+                        }}
+                        className={styles.dueDaysInput}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </div>
+                  )}
                   <button
                     role="menuitem"
                     className={styles.menuItem}

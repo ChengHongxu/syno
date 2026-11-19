@@ -3,7 +3,7 @@ import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
 import type { OperationRegistry, OpContext } from "@syno/operations";
 import { resolveBearer } from "./auth.js";
-import { processOutboxBatch, readFileBytes } from "@syno/operations";
+import { processOutboxBatch, readFileBytes, sweepExpiredNodes } from "@syno/operations";
 import { handleMcp } from "./mcp.js";
 import { allowedMcpResources, effectiveBaseUrl, registerOAuthRoutes } from "./oauth.js";
 import { registerPasswordAuthRoutes } from "./password-auth.js";
@@ -37,9 +37,27 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   const outboxTimer = setInterval(triggerOutboxFlush, 2000);
   outboxTimer.unref();
 
+  // M6-2：每 10 分钟对所有工作空间巡检过期知识，自动降级 verified → stale
+  const sweepTimer = setInterval(() => {
+    void pool.query<{ workspace_id: string }>(
+      "select distinct workspace_id from nodes where deleted_at is null and review_state = 'verified' and review_due_at is not null and review_due_at <= now()"
+    ).then(async (res) => {
+      for (const row of res.rows) {
+        const c = await pool.connect();
+        try {
+          await sweepExpiredNodes(c, row.workspace_id);
+        } finally {
+          c.release();
+        }
+      }
+    }).catch(() => {});
+  }, 10 * 60 * 1000);
+  sweepTimer.unref();
+
   app.addHook("onReady", async () => collab.attach(app.server));
   app.addHook("onClose", async () => {
     clearInterval(outboxTimer);
+    clearInterval(sweepTimer);
     await collab.close();
   });
 
