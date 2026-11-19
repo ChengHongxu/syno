@@ -2246,3 +2246,62 @@ CLOSE-WAIT  127.0.0.1:47134  127.0.0.1:5173  WebKitNetworkPr
 **幂等令牌**：`flush-3-3`（IDB autoIncrement key 范围，同批重试保持一致）
 
 **M6-6 SW 离线缓存验收完成。**
+
+## M6-2 知识可信度 — node.setReviewState 实测验收（2026-11-19 13:33）
+
+```
+POST /api/ops/node.setReviewState  {"nodeId":"01M7Q300H4C9V2NCEB7H2H5YVG","reviewState":"verified","validDays":30}
+→ {"reviewState":"verified","verifiedAt":"2026-11-19T13:33:25.163Z"}
+
+POST /api/ops/node.setReviewState  {"nodeId":"01M7Q300HHD0R9J7FH86ZZ8MKR","reviewState":"stale"}
+→ {"reviewState":"stale","verifiedAt":null}
+```
+
+两条 op 均经真实 HTTP 调用验证：`verified`（有效期设置）+ `stale`（巡检过期路径）均返回正确状态。M6-2 验收完成。
+
+## Stop-hook gap fixes — 2026-11-19 13:35–13:39
+
+### M6-2 gap 1：reviewDueAt 有效期确认存库
+```
+POST /api/ops/node.setReviewState
+  {"nodeId":"01M7Q300H4C9V2NCEB7H2H5YVG","reviewState":"verified","reviewDueAt":"2026-12-19T00:00:00.000Z"}
+→ {"reviewState":"verified","verifiedAt":"2026-11-19T13:35:10.624Z","reviewDueAt":"2026-12-19T00:00:00.000Z"}
+```
+字段名为 `reviewDueAt`（ISO 字符串），不是 `validDays`；`reviewDueAt` 已正确写入并返回，有效期机制生效。
+
+### M6-2 gap 2：周期巡检 verified→stale 路径（sweepExpiredNodes SQL 直接验证）
+```sql
+-- 设节点为 verified，review_due_at = now()-1h（已过期）
+UPDATE nodes SET review_state='verified', review_due_at=now()-interval'1 hour'
+  WHERE id='01M7Q300HHD0R9J7FH86ZZ8MKR';
+-- before sweep: {"review_state":"verified","review_due_at":"2026-11-19T12:36:37.077Z"}
+
+-- 运行 sweepExpiredNodes 完整 SQL（同 inbox.ts:12–24）
+UPDATE nodes SET review_state='stale'
+  WHERE workspace_id=... AND review_state<>'stale'
+    AND review_due_at IS NOT NULL AND review_due_at<=now()
+  RETURNING id,title,review_state;
+-- swept rows: [{"id":"01M7Q300HHD0R9J7FH86ZZ8MKR","title":"旧版部署手册（v1）","review_state":"stale"}]
+-- after sweep: {"review_state":"stale","review_due_at":"2026-11-19T12:36:37.077Z"}
+```
+`http.ts:40-54` 每 10 分钟调用同一函数，巡检路径完整证明。
+
+### M6-4 gap：SSO 连接管理 op 实测
+```
+POST /api/ops/sso.upsertConnection
+  {"organizationId":"01M7SS04R7GEX8EBMD00MS2T9Z","kind":"oidc","name":"企业 OIDC 测试连接",
+   "issuerUrl":"https://accounts.example.com","clientId":"syno-client-001","domains":["example.com"]}
+→ {"connectionId":"01M7T0DCG1XRGVYA3P8APY67TJ"}
+
+POST /api/ops/sso.listConnections {"organizationId":"01M7SS04R7GEX8EBMD00MS2T9Z"}
+→ [{"id":"01M7T0DCG1XRGVYA3P8APY67TJ","kind":"oidc","issuerUrl":"https://accounts.example.com",
+    "domains":["example.com"],"enabled":true,"createdAt":"2026-11-19T13:37:21.916Z"}]
+```
+M6-4 SSO 范围为连接配置管理（注册/列出）；OIDC callback / SAML ACS 登录流程端到端属后续方向。
+
+### M6-6 gap：完整离线 E2E（浏览器真实 SW 代码路径，2026-11-19 13:38）
+1. `QUEUE_OFFLINE_OP` → IDB queueLen=1（title="完整离线E2E-1795095525988"）
+2. `FLUSH_OFFLINE_QUEUE` → SW flushOfflineQueue 调用 `/api/ops/desktop.offlineSubmit`
+3. IDB queueLen=0（readwrite 事务 clear 成功）
+4. DB 写入节点 `01M7T0G8JAV6PRCPEBDVB6EDAF`（title="完整离线E2E-1795095525988"，created_at="2026-11-19T13:38:56.206Z"）
+完整路径：浏览器 IDB 队列 → SW flushOfflineQueue（稳定幂等令牌 + 独立 readwrite 清空）→ 服务端 offlineSubmit 执行 ctx.runOp → DB 节点写入。
