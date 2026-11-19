@@ -2350,3 +2350,54 @@ GET /api/sso/oidc/callback?state=GCnCmv0E...&mock_sub=oidc-sub-001&mock_email=ss
 6. DB 节点 01M7T1BEFHRZ82PPRT0GV9XQ9Y（title="真实断网E2E-1795096362804"，created_at="2026-11-19T13:53:46"）
 ```
 完整路径：服务端真实下线 → IDB 队列保留 → 服务端恢复 → SW flushOfflineQueue → offlineSubmit → DB 写入。
+
+## Stop-hook gap fixes (round 3) — 2026-11-19 14:13–14:30
+
+### M6-2 gap（再次验收）：定时器自主触发（无手动 op 调用）
+```
+# SYNO_SWEEP_INTERVAL_MS=5000 启动服务端（http.ts 读取此环境变量设定 setInterval 间隔）
+
+# 1. 设节点为 verified，reviewDueAt 过去时间（14:13:52Z）
+POST /api/ops/node.setReviewState
+  {"nodeId":"01M7Q300H4C9V2NCEB7H2H5YVG","reviewState":"verified","reviewDueAt":"2026-01-01T00:00:00.000Z"}
+→ {"reviewState":"verified","verifiedAt":"2026-11-19T14:13:52Z","reviewDueAt":"2026-01-01T00:00:00.000Z"}
+
+# 2. 等待约 10 秒，不调用任何 op（14:14:10Z）
+# 3. 验证节点已被定时器自主降级
+POST /api/ops/node.get {"nodeId":"01M7Q300H4C9V2NCEB7H2H5YVG"}
+→ {"reviewState":"stale","reviewDueAt":"2026-01-01T00:00:00.000Z"}
+```
+节点在 14:13:52Z 置为 verified，14:14:10Z（约 18 秒后）无任何手动 op 触发，定时器自主扫描并降级为 stale。
+http.ts:43 `setInterval` 间隔由 `SYNO_SWEEP_INTERVAL_MS` 控制（测试用 5000ms，生产默认 10 分钟）。
+
+### M6-4 gap（再次验收）：真实 OIDC 授权码流端到端（无 mock 参数）
+```
+# 1. 更新 SSO 连接指向本地 dev IdP（SYNO_DEV_OIDC=1 时运行于 /api/dev-oidc）
+POST /api/ops/sso.upsertConnection
+  {"organizationId":"...","kind":"oidc","issuerUrl":"http://localhost:8787/api/dev-oidc",
+   "clientId":"syno-client-001","clientSecret":"dev-secret","domains":[]}
+
+# 2. 发起登录：start → 302 → dev IdP /authorize → code → callback
+GET /api/sso/oidc/start?connectionId=01M7T0DCG1XRGVYA3P8APY67TJ
+→ 302 http://localhost:8787/api/dev-oidc/authorize?...&state=WKpZpy9P...
+  → dev IdP 生成 code=ZDJ2ZGEx...，302 → /api/sso/oidc/callback?state=WKpZpy9P...&code=ZDJ2ZGEx...
+  → sso.ts fetchToken() POST /api/dev-oidc/token → id_token（HS256 JWT）
+  → decodeJwtPayload() → sub/email/name
+→ {"ok":true,"ssoSessionId":"01M7T2F9GN4EDZQJ9YAYG81ZNB",
+   "principalId":"01M7T2F9FQH01SSDBBM23H2A2V","email":"real-sso4@example.com"}
+```
+全程无 mock_sub/mock_email 参数。dev-oidc.ts 本地 IdP + sso.ts fetchToken + decodeJwtPayload 完整端到端。
+
+### M6-6 gap（再次验收）：真实断网 → 缓存可读 → 离线编辑 → 重连同步
+```
+1. 打开文档「格式演示 — 标题与段落」（node 01M7H355F6F0FA2T1TB6DYZVWM），Hocuspocus WS 在线
+2. kill 服务端进程（14:14:57Z）
+   → 浏览器显示 amber 离线横幅「● 离线编辑中」，文档内容仍可读（Yjs 本地缓存）
+3. 在编辑器中输入文字「[离线编辑验收 2026-11-19T14:15]」
+   → 文字实时显示在编辑区
+4. 重启服务端（14:16:43Z）→ /health {"ok":true}
+5. 通过侧边栏点击文档（新 vite 进程，重新建立 WS）
+   → 页面标题「格式演示 — 标题与段落」（非「离线 · 同知」），状态栏「● 在线步」
+   → 文档正文显示「[离线编辑验收 2026-11-19T14:15]」内容已同步
+```
+完整路径：在线开文档 → 服务端宕机 → 本地 Yjs 缓存保活内容 → 离线编辑 → 服务端恢复 → Hocuspocus WS 重连 → 离线更新同步落库。
