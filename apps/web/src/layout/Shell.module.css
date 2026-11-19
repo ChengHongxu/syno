@@ -859,7 +859,9 @@
   top: calc(100% + 6px);
   right: 0;
   z-index: 20;
-  min-width: 160px;
+  width: 252px;
+  max-height: min(82vh, 640px);
+  overflow-y: auto;
   padding: 6px;
   background: var(--surface);
   border-radius: var(--radius-lg); /* 推断 */
@@ -901,15 +903,10 @@
 .exportWrap { position: relative; display: block; width: 100%; }
 
 .exportMenu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 20;
-  min-width: 214px;
-  padding: 6px;
-  background: var(--surface);
-  border-radius: var(--radius-lg); /* 推断 */
-  box-shadow: var(--shadow-pop);
+  margin: 4px 0 4px 10px;
+  padding: 4px;
+  background: var(--surface-sunk);
+  border-radius: var(--radius-md);
 }
 
 .exportLabel {
@@ -1095,19 +1092,292 @@
   color: var(--ink);
 }
 
-/* 阅读进度：顶栏下一条 2px 细线，scaleX 走合成层，不触发布局 */
-.readProgress {
-  flex: none;
-  height: 2px;
-  background: transparent;
-  overflow: hidden;
+/* ── N1：侧栏底部工作区设置、顶栏控件与页面样式菜单 ── */
+.railFooter {
+  padding: 6px 8px;
+  border-top: 1px solid var(--hairline);
+  flex-shrink: 0;
 }
 
-.readProgressBar {
-  height: 100%;
+.settingsEntryBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out, color var(--dur-fast) ease-in-out;
+}
+
+.settingsEntryBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.settingsEntryBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.shell[data-rail-collapsed="true"] .railFooter {
+  padding: 6px 4px;
+}
+
+.shell[data-rail-collapsed="true"] .settingsEntryBtn {
+  justify-content: center;
+  padding: 0;
+}
+
+.favStarIcon {
+  flex-shrink: 0;
+  color: var(--warn);
+}
+
+.lockedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: var(--space-xs);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.lockedBadgeIcon {
+  width: 12px;
+  height: 12px;
+}
+
+.editedTime {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  padding: 0 var(--space-sm);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+@media (max-width: 767px) {
+  .editedTime {
+    display: none;
+  }
+}
+
+.topbarIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.topbarIconBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.topbarIconBtn[data-active="true"] {
+  color: var(--accent);
+}
+
+.topbarIconBtn[data-favorite="true"] {
+  color: var(--warn);
+}
+
+.topbarIconBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ⋯ 页面菜单：字体卡片 + 开关行 + 底部统计 */
+.fontSection {
+  padding: 4px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.menuSectionLabel {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  padding: 0 2px;
+}
+
+.fontGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.fontCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 4px 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
+}
+
+.fontCard:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.fontCard[data-active="true"] {
+  background: var(--hover);
+  border-color: var(--focus);
+  color: var(--ink);
+}
+
+.fontCard:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.fontSample {
+  font-size: 19px;
+  line-height: 22px;
+  font-weight: 500;
+}
+
+.fontSampleSans {
+  font-family: var(--font-body);
+}
+
+.fontSampleSerif {
+  font-family: var(--font-serif);
+}
+
+.fontSampleMono {
+  font-family: var(--font-mono);
+}
+
+.fontCardLabel {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--ink-2);
+}
+
+.fontCard[data-active="true"] .fontCardLabel {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.menuDivider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--hairline);
+}
+
+.menuSwitchItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.menuSwitchItem:hover {
+  background: var(--hover);
+}
+
+.menuSwitchItem:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.menuSwitchLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.menuSwitchIcon,
+.menuItemIcon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.switchTrack {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: var(--radius-pill);
+  background: var(--hairline-strong);
+  flex-shrink: 0;
+  transition: background var(--dur-fast) ease;
+}
+
+.switchTrack[data-checked="true"] {
   background: var(--accent);
-  transform-origin: left center;
-  transition: transform var(--dur-fast) linear;
+}
+
+.switchThumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform var(--dur-fast) ease;
+}
+
+.switchTrack[data-checked="true"] .switchThumb {
+  transform: translateX(13px);
+}
+
+.menuItemDanger {
+  color: var(--danger);
+}
+
+.menuItemDanger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.menuFooter {
+  padding: 6px 10px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  user-select: none;
 }
 
 .captureFab {

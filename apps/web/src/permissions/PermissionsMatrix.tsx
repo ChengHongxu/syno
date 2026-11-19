@@ -120,6 +120,7 @@ export interface PermissionsMatrixProps {
   onClose: () => void;
   onNavigateNode?: (nodeId: string) => void;
   onPermissionsChanged?: () => void;
+  embedded?: boolean;
 }
 
 const RELATION_LABEL: Record<Relation, string> = {
@@ -166,6 +167,7 @@ export default function PermissionsMatrix({
   onClose,
   onNavigateNode,
   onPermissionsChanged,
+  embedded = false,
 }: PermissionsMatrixProps) {
   const [matrix, setMatrix] = useState<GrantMatrixData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -310,14 +312,16 @@ export default function PermissionsMatrix({
     onPermissionsChanged,
   ]);
 
-  // 全局 Esc / Enter 键盘路径：有二次确认时 Esc 先取消确认，Enter 执行确认；无确认时 Esc 关闭面板
+  // 全局 Esc / Enter 键盘路径：有二次确认时 Esc 先取消确认，Enter 执行确认；独立模式无确认时 Esc 关闭面板
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        e.stopPropagation();
         if (pendingMutation) {
+          e.stopPropagation();
+          e.stopImmediatePropagation?.();
           setPendingMutation(null);
-        } else {
+        } else if (!embedded) {
+          e.stopPropagation();
           onClose();
         }
       } else if (
@@ -330,9 +334,9 @@ export default function PermissionsMatrix({
         void confirmMutation();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingMutation, onClose, confirmMutation]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pendingMutation, embedded, onClose, confirmMutation]);
 
   const visiblePrincipals = useMemo(() => {
     if (!matrix) return [];
@@ -465,23 +469,30 @@ export default function PermissionsMatrix({
   const humanCount = matrix?.principals.filter((p) => p.kind === "human").length ?? 0;
 
   return (
-    <div className={styles.container} role="dialog" aria-modal="true" aria-label="权限与授权">
+    <div
+      className={embedded ? `${styles.container} ${styles.containerEmbedded}` : styles.container}
+      role={embedded ? "region" : "dialog"}
+      aria-modal={embedded ? undefined : "true"}
+      aria-label="权限与授权"
+    >
       <header className={styles.header}>
         <div className={styles.headerTitleGroup}>
           <h2 className={styles.headerTitle}>权限与授权</h2>
           <span className={styles.headerSub}>主体 × 资源 × 动作矩阵 · 继承链可见</span>
         </div>
-        <div className={styles.headerRight}>
-          <span className={styles.escHint}>Esc</span>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-            aria-label="关闭权限与授权面板"
-          >
-            <CloseIcon />
-          </button>
-        </div>
+        {!embedded && (
+          <div className={styles.headerRight}>
+            <span className={styles.escHint}>Esc</span>
+            <button
+              type="button"
+              className={styles.closeBtn}
+              onClick={onClose}
+              aria-label="关闭权限与授权面板"
+            >
+              <CloseIcon />
+            </button>
+          </div>
+        )}
       </header>
 
       <div className={styles.toolbar}>

@@ -22,6 +22,15 @@
   overflow: hidden;
 }
 
+.panelEmbedded {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+}
+
 .header {
   display: flex;
   align-items: center;

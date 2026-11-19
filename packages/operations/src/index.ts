@@ -13,6 +13,7 @@ import {
   nodeBacklinks,
   nodeCreate,
   nodeDelete,
+  nodeDuplicate,
   nodeEdges,
   nodeGet,
   nodeList,
@@ -21,6 +22,7 @@ import {
   nodeRestore,
   nodeSetBlocks,
   nodeSetReviewState,
+  nodeUpdateProps,
   nodeUpdateTitle,
 } from "./ops/nodes.js";
 import { spaceCreate, spaceList } from "./ops/spaces.js";
@@ -252,6 +254,8 @@ const ALL: AnyOp[] = [
   nodeSetBlocks,
   nodePatchBlocks,
   nodeUpdateTitle,
+  nodeUpdateProps,
+  nodeDuplicate,
   nodeMove,
   nodeBacklinks,
   nodeEdges,

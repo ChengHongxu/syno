@@ -589,6 +589,136 @@ export const nodeUpdateTitle = defineOp({
   },
 });
 
+export const nodeUpdateProps = defineOp({
+  name: "node.updateProps",
+  title: "更新节点属性",
+  description:
+    "浅合并更新节点的 props 元信息（如 pageStyle 页面字体/字号/全宽/锁定、favorite 收藏等）。" +
+    "传入键值为 null 时删除该键。可逆，会记录审计。",
+  input: z.object({
+    nodeId: z.string(),
+    props: z.record(z.string(), z.unknown()),
+  }),
+  output: z.object({ node: z.custom<NodeView>() }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId);
+    const beforeProps: Record<string, unknown> =
+      row.props && typeof row.props === "object" && !Array.isArray(row.props)
+        ? { ...row.props }
+        : {};
+    const nextProps: Record<string, unknown> = { ...beforeProps };
+    for (const [key, value] of Object.entries(input.props)) {
+      if (value === null) {
+        delete nextProps[key];
+      } else {
+        nextProps[key] = value;
+      }
+    }
+    const updated = await c.query<NodeRow>(
+      `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
+        where id = $1 returning *`,
+      [input.nodeId, JSON.stringify(nextProps), ctx.principal.id],
+    );
+    await recordChange(c, ctx, {
+      op: "node.updateProps",
+      riskClass: 1,
+      nodeId: input.nodeId,
+      payload: { nodeId: input.nodeId, before: beforeProps, after: nextProps, patch: input.props },
+      inverse: { kind: "node.updateProps", nodeId: input.nodeId, props: beforeProps },
+    });
+    return { node: toNodeView(updated.rows[0]!) };
+  },
+});
+
+export const nodeDuplicate = defineOp({
+  name: "node.duplicate",
+  title: "创建节点副本",
+  description:
+    "复制目标节点到同空间、同父节点下，保留 props 页面样式与正文内容（锁定状态重置为未锁定），标题默认追加「（副本）」。可逆，会记录审计。",
+  input: z.object({
+    nodeId: z.string(),
+    title: z.string().max(500).optional(),
+  }),
+  output: z.object({ node: z.custom<NodeView>() }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const src = await loadNode(c, input.nodeId);
+    const nextTitle = input.title ?? `${src.title || "无标题"}（副本）`;
+    const baseProps: Record<string, unknown> =
+      src.props && typeof src.props === "object" && !Array.isArray(src.props)
+        ? structuredClone(src.props)
+        : {};
+    delete baseProps.favorite;
+    if (baseProps.pageStyle && typeof baseProps.pageStyle === "object" && !Array.isArray(baseProps.pageStyle)) {
+      (baseProps.pageStyle as Record<string, unknown>).locked = false;
+    }
+
+    let clonedDoc: BlockTree | null = null;
+    if ((src.type === "doc" || src.type === "record") && isBlockTree(src.doc)) {
+      const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, src.id);
+      const visible = denyRead.size > 0 ? redactBlockTree(src.doc, denyRead) : src.doc;
+      clonedDoc = structuredClone(visible);
+      assertOpenable(clonedDoc);
+    } else if (src.type === "doc") {
+      clonedDoc = normalizeTree([], ctx.principal.id);
+    }
+
+    const id = ulid();
+    const sortKey = await nextSortKey(c, src.space_id, src.parent_id);
+    const res = await c.query<NodeRow>(
+      `insert into nodes
+        (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+       values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
+       returning *`,
+      [
+        id,
+        ctx.principal.workspace_id,
+        src.space_id,
+        src.parent_id,
+        src.type,
+        nextTitle,
+        JSON.stringify(baseProps),
+        clonedDoc ? JSON.stringify(clonedDoc) : null,
+        sortKey,
+        ctx.principal.id,
+      ],
+    );
+
+    if (clonedDoc) {
+      await syncNodeLinks(c, ctx.principal.workspace_id, id, clonedDoc, ctx.principal.id);
+      await syncNodeMentions(c, ctx.principal.workspace_id, id, clonedDoc, ctx.principal.id);
+    }
+    if (src.type === "doc" && nextTitle.trim()) {
+      await bindUncreatedEdges(c, ctx.principal.workspace_id, id, nextTitle);
+    }
+
+    await recordChange(c, ctx, {
+      op: "node.duplicate",
+      riskClass: 1,
+      nodeId: id,
+      payload: {
+        nodeId: id,
+        sourceNodeId: src.id,
+        title: nextTitle,
+        spaceId: src.space_id,
+        parentId: src.parent_id,
+      },
+      inverse: { kind: "node.delete", nodeId: id },
+    });
+
+    return { node: toNodeView(res.rows[0]!) };
+  },
+});
+
 /**
  * 反向链接：谁在这篇文档里提到了我。
  *

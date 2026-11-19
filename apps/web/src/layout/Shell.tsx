@@ -3,9 +3,23 @@ import type { ComponentType } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import styles from "./Shell.module.css";
 import { authHeaders, callOp } from "../lib/api.ts";
-import { getCachedDocMeta, putCachedDocMeta } from "../lib/doc-cache.ts";
+import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type PageStyle } from "../lib/doc-cache.ts";
 import { onNetworkChange } from "../lib/offline.ts";
-import { XIcon, SunIcon, MoonIcon, MonitorIcon, ShareIcon, BoltIcon, BookOpenIcon, EditIcon } from "../components/icons.tsx";
+import {
+  XIcon,
+  SunIcon,
+  MoonIcon,
+  MonitorIcon,
+  ShareIcon,
+  BoltIcon,
+  StarIcon,
+  LinkIcon,
+  CheckIcon,
+  LockIcon,
+  CopyIcon,
+  SettingsIcon,
+} from "../components/icons.tsx";
+import type { SettingsTab } from "../settings/WorkspaceSettingsModal.tsx";
 import {
   applyThemePref,
   nextThemePref,
@@ -44,17 +58,11 @@ const SearchPalette = lazyPanel(() => import("../editor/search/SearchPalette.tsx
 const CollectionPane = lazyPanel(() => import("../editor/collection/CollectionPane.tsx"), (m) => m.default);
 const AuditPanel = lazyPanel(() => import("./AuditPanel.tsx"), (m) => m.default);
 const ProposalInbox = lazyPanel(() => import("../proposals/ProposalInbox.tsx"), (m) => m.default);
-const AgentPage = lazyPanel(() => import("../agents/AgentPage.tsx"), (m) => m.default);
-const PermissionsMatrix = lazyPanel(() => import("../permissions/PermissionsMatrix.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyPanel(() => import("../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyPanel(() => import("../share/ShareModal.tsx"), (m) => m.ShareModal);
-const PortabilityModal = lazyPanel(() => import("../portability/PortabilityModal.tsx"), (m) => m.PortabilityModal);
-const WebhookPanel = lazyPanel(() => import("../webhooks/WebhookPanel.tsx"), (m) => m.default);
-const BillingPanel = lazyPanel(() => import("../billing/BillingPanel.tsx"), (m) => m.default);
-const OrgPanel = lazyPanel(() => import("../orgs/OrgPanel.tsx"), (m) => m.default);
-const PluginPanel = lazyPanel(() => import("../plugins/PluginPanel.tsx"), (m) => m.default);
+const WorkspaceSettingsModal = lazyPanel(() => import("../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
 
-/** 预取顺序 = 被点开的概率：检索、集合、捕获最常用，权限与 Webhook 最少 */
+/** 预取顺序 = 被点开的概率：检索、集合、捕获最常用，工作区设置按需最后预取 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
   CollectionPane.preload,
@@ -63,13 +71,7 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   AuditPanel.preload,
   ShareModal.preload,
   NodePermissionsModal.preload,
-  AgentPage.preload,
-  PortabilityModal.preload,
-  PermissionsMatrix.preload,
-  WebhookPanel.preload,
-  BillingPanel.preload,
-  OrgPanel.preload,
-  PluginPanel.preload,
+  WorkspaceSettingsModal.preload,
 ];
 
 /**
@@ -172,19 +174,60 @@ interface NavNode {
   parentId?: string | null;
   reviewState?: string;
   props?: Record<string, unknown>;
+  updatedAt?: string;
 }
 
-/** 沉浸阅读偏好：手机首次打开默认阅读态，之后记住用户的选择 */
-const READING_KEY = "syno-reading";
-function readReadingPref(): boolean {
+/** 收藏列表持久化：按节点 ID 存在 localStorage，刷新后保持 */
+const FAVORITES_KEY = "syno.favorites";
+function readFavorites(): string[] {
   try {
-    const v = localStorage.getItem(READING_KEY);
-    if (v === "1") return true;
-    if (v === "0") return false;
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
   } catch {
-    // 读不到就按屏幕宽度猜
+    return [];
   }
-  return window.matchMedia("(max-width: 767px)").matches;
+}
+
+function writeFavorites(ids: string[]): void {
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+  } catch {
+    // 隐私窗口等场景静默降级
+  }
+}
+
+/** 将 ISO 时间格式化为中文简洁上次编辑标签 */
+function formatEditedRelative(iso?: string): string {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "刚刚编辑";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前编辑`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} 小时前编辑`;
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日编辑`;
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日编辑`;
+}
+
+function formatEditedFull(iso?: string): string {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  return new Date(ts).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 interface SpaceRow {
@@ -288,8 +331,6 @@ export default function Shell({ token, onLogout }: Props) {
   useEffect(() => subscribeSystemTheme(() => themePrefRef.current), []);
   // 快速捕获：null 为关闭；对象是预填的草稿（分享进来的标题/链接）
   const [capture, setCapture] = useState<Partial<CaptureDraft> | null>(null);
-  const [reading, setReading] = useState<boolean>(() => readReadingPref());
-  const [readProgress, setReadProgress] = useState(0);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
   // 窄屏下侧栏不占列，改成浮层抽屉；折叠成 48px 图标条只在宽屏有意义
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -302,7 +343,12 @@ export default function Shell({ token, onLogout }: Props) {
   const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
   const [spaceName, setSpaceName] = useState("工作空间");
   const [creating, setCreating] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
   const [liveTitle, setLiveTitle] = useState<string | null>(null);
+  const [wordCount, setWordCount] = useState(0);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const [favorites, setFavorites] = useState<string[]>(() => readFavorites());
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -322,12 +368,13 @@ export default function Shell({ token, onLogout }: Props) {
   const [inboxTotal, setInboxTotal] = useState(0);
   const [inboxStaleCount, setInboxStaleCount] = useState(0);
   const [verifyDueDays, setVerifyDueDays] = useState(90);
-  const [agentPageOpen, setAgentPageOpen] = useState(false);
-  const [permTarget, setPermTarget] = useState<{
+  // N1：管理与数据迁移入口收拢到双栏「工作区设置」弹窗
+  const [settingsState, setSettingsState] = useState<{
     open: boolean;
+    tab: SettingsTab;
     object: string | null;
     principalId: string | null;
-  }>({ open: false, object: null, principalId: null });
+  }>({ open: false, tab: "agents", object: null, principalId: null });
   const [nodePermTarget, setNodePermTarget] = useState<{
     nodeId: string;
     tab?: "node" | "blocks";
@@ -337,11 +384,6 @@ export default function Shell({ token, onLogout }: Props) {
     spaceId: string;
     tab?: "node" | "space" | "comments";
   } | null>(null);
-  const [portabilityTab, setPortabilityTab] = useState<"export" | "notion" | "ops" | "audit" | null>(null);
-  const [webhookOpen, setWebhookOpen] = useState(false);
-  const [billingOpen, setBillingOpen] = useState(false);
-  const [orgOpen, setOrgOpen] = useState(false);
-  const [pluginOpen, setPluginOpen] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   useEffect(() => onNetworkChange((online) => setIsOffline(!online)), []);
   const [collabPresence, setCollabPresence] = useState<PresenceEntry[]>([]);
@@ -463,7 +505,7 @@ export default function Shell({ token, onLogout }: Props) {
         void loadEditorPane().catch(() => {});
         if (prefetchedRef.current.has(id) || getCachedDocMeta(id)) return;
         prefetchedRef.current.add(id);
-        callOp<{ node: { id: string; title: string; spaceId: string } }>(
+        callOp<{ node: DocMeta }>(
           "node.get",
           { nodeId: id, includeDoc: false },
           token,
@@ -497,7 +539,7 @@ export default function Shell({ token, onLogout }: Props) {
     const run = () => {
       if (cancelled) return;
       for (const n of around) {
-        callOp<{ node: { id: string; title: string; spaceId: string } }>(
+        callOp<{ node: DocMeta }>(
           "node.get",
           { nodeId: n.id, includeDoc: false },
           token,
@@ -696,26 +738,19 @@ export default function Shell({ token, onLogout }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // 阅读进度：只在阅读态的文档上算，按画布滚动位置
+  // 切文档时重置字数统计与复制链接反馈
   useEffect(() => {
-    setReadProgress(0);
-    const el = canvasScrollRef.current;
-    if (!el || !reading) return;
-    let frame = 0;
-    const onScroll = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const max = el.scrollHeight - el.clientHeight;
-        setReadProgress(max > 0 ? Math.min(1, el.scrollTop / max) : 0);
-      });
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    onScroll();
-    return () => {
-      cancelAnimationFrame(frame);
-      el.removeEventListener("scroll", onScroll);
-    };
-  }, [reading, activeNode?.id]);
+    setWordCount(0);
+    setCopiedLink(false);
+    if (copyTimerRef.current !== undefined) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+  }, [activeNode?.id]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   // ⌘\ 折叠侧栏 / ⌘K 检索 / ⌘⇧I 面板 / Esc 关闭窄屏抽屉
   useEffect(() => {
@@ -1012,6 +1047,185 @@ export default function Shell({ token, onLogout }: Props) {
     await updateReviewState(next);
   }
 
+  // 当前活动节点最新的元信息（优先 activeNode 乐观更新，补齐 nodes 中的字段）
+  const activeNodeRecord = useMemo(() => {
+    if (!activeNode) return null;
+    const fromList = nodes.find((n) => n.id === activeNode.id);
+    if (!fromList) return activeNode;
+    return {
+      ...fromList,
+      ...activeNode,
+      props: activeNode.props ?? fromList.props,
+      updatedAt: activeNode.updatedAt ?? fromList.updatedAt,
+    };
+  }, [activeNode, nodes]);
+
+  const activePageStyle = useMemo<PageStyle>(
+    () => readPageStyle(activeNodeRecord?.props),
+    [activeNodeRecord?.props],
+  );
+
+  const isFavorite = Boolean(activeNode && favorites.includes(activeNode.id));
+
+  const favoriteNodes = useMemo(() => {
+    if (favorites.length === 0) return [];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    return favorites
+      .map((id) => byId.get(id))
+      .filter((n): n is NavNode => !!n);
+  }, [favorites, nodes]);
+
+  const toggleFavorite = useCallback(() => {
+    if (!activeNode) return;
+    setFavorites((prev) => {
+      const exists = prev.includes(activeNode.id);
+      const next = exists ? prev.filter((id) => id !== activeNode.id) : [activeNode.id, ...prev];
+      writeFavorites(next);
+      return next;
+    });
+  }, [activeNode]);
+
+  const copyPageLink = useCallback(async () => {
+    if (!activeNode) return;
+    const url = new URL(window.location.href);
+    url.pathname = "/";
+    url.searchParams.set("n", activeNode.id);
+    const text = url.toString();
+    try {
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedLink(true);
+      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+        copyTimerRef.current = undefined;
+      }, 1800);
+    } catch (e) {
+      setNotice({ title: `复制链接失败：${errText(e)}` });
+    }
+  }, [activeNode]);
+
+  const updatePageStyle = useCallback(
+    async (patch: Partial<PageStyle>) => {
+      if (!activeNode || activeNode.type === "collection") return;
+      const nodeId = activeNode.id;
+      const prevProps = activeNodeRecord?.props ?? {};
+      const prevStyle = readPageStyle(prevProps);
+      const nextStyle: PageStyle = {
+        font: patch.font !== undefined ? patch.font : (prevStyle.font ?? "sans"),
+        smallText: patch.smallText !== undefined ? patch.smallText : Boolean(prevStyle.smallText),
+        fullWidth: patch.fullWidth !== undefined ? patch.fullWidth : Boolean(prevStyle.fullWidth),
+        locked: patch.locked !== undefined ? patch.locked : Boolean(prevStyle.locked),
+      };
+      const optimisticProps: Record<string, unknown> = {
+        ...prevProps,
+        pageStyle: nextStyle,
+      };
+      const applyNodePatch = (props: Record<string, unknown>, updatedAt?: string) => {
+        setActiveNode((cur) =>
+          cur && cur.id === nodeId
+            ? { ...cur, props, updatedAt: updatedAt ?? cur.updatedAt }
+            : cur,
+        );
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === nodeId
+              ? { ...n, props, updatedAt: updatedAt ?? n.updatedAt }
+              : n,
+          ),
+        );
+        const cached = getCachedDocMeta(nodeId);
+        if (cached) {
+          putCachedDocMeta({ ...cached, props, updatedAt: updatedAt ?? cached.updatedAt });
+        }
+      };
+
+      applyNodePatch(optimisticProps);
+      try {
+        const res = await callOp<{ node: NavNode }>(
+          "node.updateProps",
+          { nodeId, props: { pageStyle: nextStyle } },
+          token,
+        );
+        applyNodePatch(res.node.props ?? optimisticProps, res.node.updatedAt);
+      } catch (e) {
+        applyNodePatch(prevProps);
+        setNotice({ title: `保存页面样式失败：${errText(e)}` });
+      }
+    },
+    [activeNode, activeNodeRecord?.props, token],
+  );
+
+  const duplicateActiveNode = useCallback(async () => {
+    if (!activeNode || duplicating) return;
+    setDuplicating(true);
+    setShowMenu(false);
+    try {
+      const res = await callOp<{ node: NavNode }>(
+        "node.duplicate",
+        { nodeId: activeNode.id },
+        token,
+      );
+      refreshNodes();
+      selectNode(res.node, "push");
+    } catch (e) {
+      setNotice({ title: `创建副本失败：${errText(e)}` });
+    } finally {
+      setDuplicating(false);
+    }
+  }, [activeNode, duplicating, token, refreshNodes, selectNode]);
+
+  const handleEditorMetaLoaded = useCallback((meta: DocMeta) => {
+    setActiveNode((cur) =>
+      cur && cur.id === meta.id
+        ? {
+            ...cur,
+            title: meta.title,
+            spaceId: meta.spaceId,
+            props: meta.props ?? cur.props,
+            updatedAt: meta.updatedAt ?? cur.updatedAt,
+          }
+        : cur,
+    );
+    setNodes((prev) =>
+      prev.map((n) =>
+        n.id === meta.id
+          ? {
+              ...n,
+              title: meta.title,
+              props: meta.props ?? n.props,
+              updatedAt: meta.updatedAt ?? n.updatedAt,
+            }
+          : n,
+      ),
+    );
+  }, []);
+
+  const handleEditorSaved = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    setActiveNode((cur) => (cur ? { ...cur, updatedAt: nowIso } : cur));
+  }, []);
+
+  const editedRelative = formatEditedRelative(activeNodeRecord?.updatedAt);
+  const editedFull = formatEditedFull(activeNodeRecord?.updatedAt);
+
   // S-11：面包屑走完整祖先链。3 层以上的折叠规格量不到（REQUESTS），先全展开
   const ancestors = useMemo(() => {
     if (!activeNode) return [];
@@ -1129,7 +1343,7 @@ export default function Shell({ token, onLogout }: Props) {
 
         <div className={styles.navTree}>
           {!collapsed && (
-            <div className={styles.navSection}>
+            <div className={styles.navSection} data-testid="sidebar-top-nav">
               <p className={styles.navLabel}>导航</p>
               <button className={styles.navItem} onClick={() => { clearActiveNode("push"); setDrawerOpen(false); }}>
                 <HomeIcon />
@@ -1147,8 +1361,7 @@ export default function Shell({ token, onLogout }: Props) {
               <button
                 className={styles.navItem}
                 onClick={() => {
-                  setAgentPageOpen(false);
-                  setPermTarget({ open: false, object: null, principalId: null });
+                  setSettingsState((prev) => ({ ...prev, open: false }));
                   setInboxOpen(true);
                   setDrawerOpen(false);
                 }}
@@ -1162,69 +1375,29 @@ export default function Shell({ token, onLogout }: Props) {
                 )}
                 {inboxTotal > 0 && <span className={styles.inboxBadge}>{inboxTotal}</span>}
               </button>
-              <button
-                className={styles.navItem}
-                onClick={() => {
-                  setInboxOpen(false);
-                  setPermTarget({ open: false, object: null, principalId: null });
-                  setAgentPageOpen(true);
-                  setDrawerOpen(false);
-                }}
-              >
-                <AgentIcon />
-                <span className={styles.navText}>Agent 管理</span>
-              </button>
-              <button
-                className={styles.navItem}
-                onClick={() => {
-                  setInboxOpen(false);
-                  setAgentPageOpen(false);
-                  setWebhookOpen(false);
-                  setPermTarget({
-                    open: true,
-                    object: activeNode ? `node:${activeNode.id}` : null,
-                    principalId: null,
-                  });
-                  setDrawerOpen(false);
-                }}
-              >
-                <ShieldIcon />
-                <span className={styles.navText}>权限与授权</span>
-              </button>
-              <button
-                className={styles.navItem}
-                onClick={() => {
-                  setInboxOpen(false);
-                  setAgentPageOpen(false);
-                  setPermTarget({ open: false, object: null, principalId: null });
-                  setWebhookOpen(true);
-                  setDrawerOpen(false);
-                }}
-              >
-                <WebhookIcon />
-                <span className={styles.navText}>事件订阅</span>
-              </button>
-              <button
-                className={styles.navItem}
-                onClick={() => { setBillingOpen(true); setDrawerOpen(false); }}
-              >
-                <BillingIcon />
-                <span className={styles.navText}>计费与套餐</span>
-              </button>
-              <button
-                className={styles.navItem}
-                onClick={() => { setOrgOpen(true); setDrawerOpen(false); }}
-              >
-                <OrgIcon />
-                <span className={styles.navText}>组织与 SSO</span>
-              </button>
-              <button
-                className={styles.navItem}
-                onClick={() => { setPluginOpen(true); setDrawerOpen(false); }}
-              >
-                <PluginIcon />
-                <span className={styles.navText}>插件管理</span>
-              </button>
+            </div>
+          )}
+
+          {!collapsed && favoriteNodes.length > 0 && (
+            <div className={styles.navSection} data-testid="sidebar-favorites">
+              <p className={styles.navLabel}>收藏</p>
+              <ul className={styles.navList} aria-label="收藏文档">
+                {favoriteNodes.map((fav) => (
+                  <li
+                    key={fav.id}
+                    className={styles.navItem}
+                    aria-selected={activeNode?.id === fav.id}
+                    onClick={() => openById(fav.id)}
+                    tabIndex={0}
+                    onKeyDown={(e) => e.key === "Enter" && openById(fav.id)}
+                    title={fav.title || "无标题"}
+                    data-fav-node-id={fav.id}
+                  >
+                    <StarIcon filled size={16} className={styles.favStarIcon} />
+                    <span className={styles.navText}>{fav.title || "无标题"}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -1268,6 +1441,29 @@ export default function Shell({ token, onLogout }: Props) {
               )}
             </ul>
           </div>
+        </div>
+
+        <div className={styles.railFooter}>
+          <button
+            type="button"
+            className={styles.settingsEntryBtn}
+            data-testid="sidebar-workspace-settings"
+            onClick={() => {
+              setInboxOpen(false);
+              setSettingsState({
+                open: true,
+                tab: "agents",
+                object: activeNode ? `node:${activeNode.id}` : null,
+                principalId: null,
+              });
+              setDrawerOpen(false);
+            }}
+            title="工作区设置"
+            aria-label="工作区设置"
+          >
+            <SettingsIcon className={styles.navIcon} />
+            {!collapsed && <span className={styles.navText}>工作区设置</span>}
+          </button>
         </div>
 
         <div className={styles.railBottom}>
@@ -1361,6 +1557,16 @@ export default function Shell({ token, onLogout }: Props) {
                       已过期
                     </span>
                   )}
+                  {activeNode.type !== "collection" && activePageStyle.locked && (
+                    <span
+                      className={styles.lockedBadge}
+                      data-testid="topbar-locked-badge"
+                      title="页面已锁定，防止误编辑"
+                    >
+                      <LockIcon size={16} className={styles.lockedBadgeIcon} />
+                      <span>已锁定</span>
+                    </span>
+                  )}
                 </>
               )}
             </nav>
@@ -1375,26 +1581,26 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickVault}
               hidden
             />
-            {activeNode && activeNode.type !== "collection" && (
+            {activeNode && editedRelative && (
+              <span
+                className={styles.editedTime}
+                data-testid="topbar-edited-time"
+                title={editedFull ? `上次编辑：${editedFull}` : undefined}
+              >
+                {editedRelative}
+              </span>
+            )}
+            {activeNode && (
               <button
                 type="button"
-                className={styles.topbarActionBtn}
-                data-active={reading ? "true" : undefined}
-                onClick={() => {
-                  const next = !reading;
-                  setReading(next);
-                  try {
-                    localStorage.setItem(READING_KEY, next ? "1" : "0");
-                  } catch {
-                    // 记不住只影响下次启动的默认值
-                  }
-                }}
-                title={reading ? "退出沉浸阅读，回到编辑" : "沉浸阅读：只读、收起编辑工具、加大行距"}
-                aria-label={reading ? "返回编辑" : "沉浸阅读"}
-                aria-pressed={reading}
+                className={styles.topbarIconBtn}
+                data-active={copiedLink ? "true" : undefined}
+                onClick={() => void copyPageLink()}
+                title={copiedLink ? "已复制页面链接" : "复制页面链接"}
+                aria-label={copiedLink ? "已复制页面链接" : "复制链接"}
+                data-testid="topbar-copy-link"
               >
-                {reading ? <EditIcon /> : <BookOpenIcon />}
-                <span>{reading ? "编辑" : "阅读"}</span>
+                {copiedLink ? <CheckIcon /> : <LinkIcon />}
               </button>
             )}
             {defaultSpaceId && (
@@ -1427,6 +1633,21 @@ export default function Shell({ token, onLogout }: Props) {
                 <span>权限</span>
               </button>
             )}
+            {activeNode && (
+              <button
+                type="button"
+                className={styles.topbarIconBtn}
+                data-active={isFavorite ? "true" : undefined}
+                data-favorite={isFavorite ? "true" : "false"}
+                aria-pressed={isFavorite}
+                onClick={toggleFavorite}
+                title={isFavorite ? "取消收藏" : "收藏页面"}
+                aria-label={isFavorite ? "取消收藏" : "收藏页面"}
+                data-testid="topbar-favorite-btn"
+              >
+                <StarIcon filled={isFavorite} />
+              </button>
+            )}
             <div className={styles.menuWrap} ref={menuRef}>
               <button
                 className={styles.menuBtn}
@@ -1435,70 +1656,116 @@ export default function Shell({ token, onLogout }: Props) {
                 aria-expanded={showMenu}
                 title="更多操作"
                 aria-label="更多操作"
+                data-testid="topbar-more-btn"
               >
                 <MoreIcon />
               </button>
               {showMenu && (
-                <div className={styles.menu} role="menu">
+                <div className={styles.menu} role="menu" data-testid="page-more-menu">
+                  {activeNode && activeNode.type !== "collection" && (
+                    <>
+                      <div className={styles.fontSection}>
+                        <span className={styles.menuSectionLabel}>字体</span>
+                        <div className={styles.fontGrid} role="group" aria-label="页面字体风格">
+                          {(
+                            [
+                              { id: "sans", label: "默认", cls: styles.fontSampleSans },
+                              { id: "serif", label: "衬线", cls: styles.fontSampleSerif },
+                              { id: "mono", label: "等宽", cls: styles.fontSampleMono },
+                            ] as const
+                          ).map((opt) => {
+                            const selected = (activePageStyle.font ?? "sans") === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                className={styles.fontCard}
+                                data-active={selected ? "true" : undefined}
+                                aria-pressed={selected}
+                                data-testid={`page-font-${opt.id}`}
+                                onClick={() => void updatePageStyle({ font: opt.id })}
+                              >
+                                <span className={`${styles.fontSample} ${opt.cls}`}>Ag</span>
+                                <span className={styles.fontCardLabel}>{opt.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className={styles.menuDivider} role="separator" />
+
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={Boolean(activePageStyle.smallText)}
+                        className={styles.menuSwitchItem}
+                        data-testid="page-toggle-small-text"
+                        onClick={() => void updatePageStyle({ smallText: !activePageStyle.smallText })}
+                      >
+                        <span className={styles.menuSwitchLabel}>小字号</span>
+                        <span className={styles.switchTrack} data-checked={Boolean(activePageStyle.smallText) ? "true" : "false"} aria-hidden>
+                          <span className={styles.switchThumb} />
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={Boolean(activePageStyle.fullWidth)}
+                        className={styles.menuSwitchItem}
+                        data-testid="page-toggle-full-width"
+                        onClick={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}
+                      >
+                        <span className={styles.menuSwitchLabel}>全宽页面</span>
+                        <span className={styles.switchTrack} data-checked={Boolean(activePageStyle.fullWidth) ? "true" : "false"} aria-hidden>
+                          <span className={styles.switchThumb} />
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={Boolean(activePageStyle.locked)}
+                        className={styles.menuSwitchItem}
+                        data-testid="page-toggle-lock"
+                        onClick={() => void updatePageStyle({ locked: !activePageStyle.locked })}
+                      >
+                        <span className={styles.menuSwitchLabel}>
+                          <LockIcon size={16} className={styles.menuSwitchIcon} />
+                          <span>锁定页面</span>
+                        </span>
+                        <span className={styles.switchTrack} data-checked={Boolean(activePageStyle.locked) ? "true" : "false"} aria-hidden>
+                          <span className={styles.switchThumb} />
+                        </span>
+                      </button>
+
+                      <div className={styles.menuDivider} role="separator" />
+                    </>
+                  )}
+
+                  {activeNode && (
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      data-testid="page-duplicate-btn"
+                      onClick={() => void duplicateActiveNode()}
+                      disabled={duplicating}
+                      title="在同级目录复制当前页面及其全部内容"
+                    >
+                      <CopyIcon size={16} className={styles.menuItemIcon} />
+                      <span>创建副本</span>
+                    </button>
+                  )}
                   <button
                     role="menuitem"
                     className={styles.menuItem}
                     onClick={() => { setShowMenu(false); fileInputRef.current?.click(); }}
                     disabled={!defaultSpaceId || busy !== null}
-                    title="导入 Markdown（新建文档）"
+                    title="导入单篇 Markdown（新建文档）"
                   >
                     <ImportIcon />
-                    <span>导入</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); vaultInputRef.current?.click(); }}
-                    disabled={!defaultSpaceId || busy !== null}
-                    title="导入 Obsidian vault（选择文件夹）"
-                  >
-                    <VaultIcon />
-                    <span>Vault</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); setPortabilityTab("notion"); }}
-                    disabled={!defaultSpaceId}
-                    title="导入 Notion 导出的 .zip 压缩包（含层级、数据库 CSV 与附件）"
-                  >
-                    <ImportIcon />
-                    <span>导入 Notion</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); setPortabilityTab("export"); }}
-                    disabled={!defaultSpaceId}
-                    title="导出全库（Markdown + CSV + JSON 元数据 + 附件 .zip）"
-                  >
-                    <ExportIcon />
-                    <span>全库导出</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); setPortabilityTab("ops"); }}
-                    disabled={!defaultSpaceId}
-                    title="查看 Schema 迁移兼容状态、备份快照与审计链校验"
-                  >
-                    <ShieldIcon />
-                    <span>备份与升级</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); setPortabilityTab("audit"); }}
-                    disabled={!defaultSpaceId}
-                    title="导出全部变更记录（JSONL / CSV），可按时间段、操作名、风险等级过滤"
-                  >
-                    <AuditIcon />
-                    <span>审计导出</span>
+                    <span>导入 Markdown</span>
                   </button>
                   <div className={styles.exportWrap}>
                     <button
@@ -1510,7 +1777,7 @@ export default function Shell({ token, onLogout }: Props) {
                       aria-expanded={exportMenuOpen}
                     >
                       <ExportIcon />
-                      <span>导出</span>
+                      <span>导出 Markdown</span>
                     </button>
                     {exportMenuOpen && (
                       <div className={styles.exportMenu} role="menu">
@@ -1530,6 +1797,9 @@ export default function Shell({ token, onLogout }: Props) {
                       </div>
                     )}
                   </div>
+
+                  <div className={styles.menuDivider} role="separator" />
+
                   {currentReviewState !== "verified" && (
                     <div className={styles.dueDaysRow}>
                       <label htmlFor="verify-due-days" className={styles.dueDaysLabel}>
@@ -1593,9 +1863,9 @@ export default function Shell({ token, onLogout }: Props) {
                     onClick={() => {
                       setShowMenu(false);
                       setInboxOpen(false);
-                      setAgentPageOpen(false);
-                      setPermTarget({
+                      setSettingsState({
                         open: true,
+                        tab: "permissions",
                         object: activeNode ? `node:${activeNode.id}` : null,
                         principalId: null,
                       });
@@ -1616,6 +1886,29 @@ export default function Shell({ token, onLogout }: Props) {
                     <PanelIcon />
                     <span>审计</span>
                   </button>
+
+                  {activeNode && (
+                    <>
+                      <div className={styles.menuDivider} role="separator" />
+                      <button
+                        role="menuitem"
+                        className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                        onClick={() => { setShowMenu(false); void deleteNode(activeNode); }}
+                      >
+                        <TrashIcon />
+                        <span>删除页面</span>
+                      </button>
+                      <div className={styles.menuDivider} role="separator" />
+                      <div className={styles.menuFooter} data-testid="page-menu-footer">
+                        {activeNode.type !== "collection" && (
+                          <div data-testid="page-word-count">字数统计：{wordCount} 字</div>
+                        )}
+                        {editedFull && (
+                          <div data-testid="page-edited-meta">上次编辑：{editedFull}</div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1646,11 +1939,6 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
-          {reading && activeNode && activeNode.type !== "collection" && (
-            <div className={styles.readProgress} aria-hidden>
-              <div className={styles.readProgressBar} style={{ transform: `scaleX(${readProgress})` }} />
-            </div>
-          )}
           <div className={styles.canvasScroll} ref={canvasScrollRef}>
             {activeNode ? (
               activeNode.type === "collection" ? (
@@ -1672,7 +1960,18 @@ export default function Shell({ token, onLogout }: Props) {
               ) : (
                 <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>
                   {EditorPaneComponent ? (
-                    <EditorPaneComponent nodeId={activeNode.id} token={token} onTitleChange={setLiveTitle} onOpenNode={openById} onNodesChanged={refreshNodes} onPresenceChange={setCollabPresence} readOnly={reading} />
+                    <EditorPaneComponent
+                      nodeId={activeNode.id}
+                      token={token}
+                      onTitleChange={setLiveTitle}
+                      onOpenNode={openById}
+                      onNodesChanged={refreshNodes}
+                      onPresenceChange={setCollabPresence}
+                      pageStyle={activePageStyle}
+                      onWordCountChange={setWordCount}
+                      onMetaLoaded={handleEditorMetaLoaded}
+                      onSaved={handleEditorSaved}
+                    />
                   ) : (
                     <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
                       <div className={styles.skelTitle} />
@@ -1772,21 +2071,6 @@ export default function Shell({ token, onLogout }: Props) {
         />
       )}
 
-      {agentPageOpen && (
-        <AgentPage
-          token={token}
-          onClose={() => setAgentPageOpen(false)}
-          onOpenPermissions={(agentId) => {
-            setAgentPageOpen(false);
-            setPermTarget({
-              open: true,
-              object: activeNode ? `node:${activeNode.id}` : null,
-              principalId: agentId,
-            });
-          }}
-        />
-      )}
-
       {capture && (
         <QuickCapture
           token={token}
@@ -1815,20 +2099,6 @@ export default function Shell({ token, onLogout }: Props) {
         </button>
       )}
 
-      {portabilityTab && defaultSpaceId && (
-        <PortabilityModal
-          token={token}
-          spaceId={activeNode?.spaceId ?? defaultSpaceId}
-          spaceName={spaceName}
-          initialTab={portabilityTab}
-          onClose={() => setPortabilityTab(null)}
-          onImported={(rootId) => {
-            refreshNodes();
-            if (rootId) openById(rootId);
-          }}
-        />
-      )}
-
       {shareTarget && (
         <ShareModal
           token={token}
@@ -1846,53 +2116,36 @@ export default function Shell({ token, onLogout }: Props) {
           initialTab={nodePermTarget.tab}
           onClose={() => setNodePermTarget(null)}
           onOpenFullMatrix={(obj) => {
-            setPermTarget({ open: true, object: obj, principalId: null });
+            setSettingsState({
+              open: true,
+              tab: "permissions",
+              object: obj,
+              principalId: null,
+            });
           }}
         />
       )}
 
-      {permTarget.open && (
-        <PermissionsMatrix
+      {settingsState.open && (
+        <WorkspaceSettingsModal
           token={token}
-          initialObject={permTarget.object}
-          initialPrincipalId={permTarget.principalId}
-          onClose={() => setPermTarget({ open: false, object: null, principalId: null })}
-          onNavigateNode={(nodeId) => {
-            setPermTarget({ open: false, object: null, principalId: null });
-            openById(nodeId);
-          }}
-          onPermissionsChanged={() => {
+          spaceId={activeNode?.spaceId ?? defaultSpaceId}
+          spaceName={spaceName}
+          initialTab={settingsState.tab}
+          initialObject={settingsState.object}
+          initialPrincipalId={settingsState.principalId}
+          busyImport={busy !== null}
+          onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+          onPickVault={() => vaultInputRef.current?.click()}
+          onNavigateNode={(nodeId) => openById(nodeId)}
+          onDataChanged={() => {
             refreshNodes();
             refreshInboxCount();
           }}
-        />
-      )}
-
-      {webhookOpen && (
-        <WebhookPanel
-          token={token}
-          onClose={() => setWebhookOpen(false)}
-        />
-      )}
-
-      {billingOpen && (
-        <BillingPanel
-          token={token}
-          onClose={() => setBillingOpen(false)}
-        />
-      )}
-
-      {orgOpen && (
-        <OrgPanel
-          token={token}
-          onClose={() => setOrgOpen(false)}
-        />
-      )}
-
-      {pluginOpen && (
-        <PluginPanel
-          token={token}
-          onClose={() => setPluginOpen(false)}
+          onImported={(rootId) => {
+            refreshNodes();
+            if (rootId) openById(rootId);
+          }}
         />
       )}
       </Suspense>
@@ -2140,26 +2393,6 @@ function ExportIcon() {
   );
 }
 
-function VaultIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-    </svg>
-  );
-}
-
-function AuditIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <polyline points="14 2 14 8 20 8" />
-      <line x1="8" y1="13" x2="16" y2="13" />
-      <line x1="8" y1="17" x2="13" y2="17" />
-      <line x1="8" y1="9" x2="10" y2="9" />
-    </svg>
-  );
-}
-
 function VerifiedIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -2248,63 +2481,11 @@ function InboxIcon() {
   );
 }
 
-function AgentIcon() {
-  return (
-    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="11" width="18" height="10" rx="2" />
-      <circle cx="12" cy="5" r="2" />
-      <path d="M12 7v4" />
-      <line x1="8" y1="16" x2="8" y2="16" />
-      <line x1="16" y1="16" x2="16" y2="16" />
-    </svg>
-  );
-}
-
 function ShieldIcon() {
   return (
     <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
       <path d="m9 12 2 2 4-4" />
-    </svg>
-  );
-}
-
-function WebhookIcon() {
-  return (
-    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
-      <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
-      <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
-    </svg>
-  );
-}
-
-function BillingIcon() {
-  return (
-    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="2" y="5" width="20" height="14" rx="2" />
-      <line x1="2" y1="10" x2="22" y2="10" />
-    </svg>
-  );
-}
-
-function OrgIcon() {
-  return (
-    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="7" r="3" />
-      <path d="M5.5 21a7 7 0 0 1 13 0" />
-      <circle cx="4" cy="11" r="2" />
-      <circle cx="20" cy="11" r="2" />
-      <path d="M2 21a4 4 0 0 1 7-2.7" />
-      <path d="M15 18.3A4 4 0 0 1 22 21" />
-    </svg>
-  );
-}
-
-function PluginIcon() {
-  return (
-    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z" />
     </svg>
   );
 }

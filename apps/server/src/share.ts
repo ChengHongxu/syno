@@ -646,7 +646,8 @@ const SHARE_CSS = `
   --warn: #9A5B00;
   --ok: #2E6B3A;
   --font-ui: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-  --font-body: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  --font-body: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
 }
 @media (prefers-color-scheme: dark) {

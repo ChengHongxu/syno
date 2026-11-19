@@ -90,11 +90,12 @@ interface Props {
   token: string;
   onClose: () => void;
   onOpenPermissions?: (agentId: string) => void;
+  embedded?: boolean;
 }
 
 type View = "list" | "create" | "detail";
 
-export default function AgentPage({ token, onClose, onOpenPermissions }: Props) {
+export default function AgentPage({ token, onClose, onOpenPermissions, embedded = false }: Props) {
   const [view, setView] = useState<View>("list");
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [selected, setSelected] = useState<AgentView | null>(null);
@@ -125,65 +126,73 @@ export default function AgentPage({ token, onClose, onOpenPermissions }: Props) 
     setView("detail");
   }
 
-  return (
-    <div className={styles.overlay} role="dialog" aria-modal aria-label="Agent 管理">
-      <div className={styles.panel}>
-        <header className={styles.header}>
-          <h2 className={styles.title}>
-            {view === "list" && "Agent 管理"}
-            {view === "create" && "新建 Agent"}
-            {view === "detail" && (selected?.displayName ?? "Agent 详情")}
-          </h2>
-          <div className={styles.headerActions}>
-            {view === "list" && (
-              <button className={styles.createBtn} onClick={() => setView("create")}>
-                + 新建 Agent
-              </button>
-            )}
-            {view !== "list" && (
-              <button className={styles.backBtn} onClick={() => { setView("list"); setSelected(null); }}>
-                ← 返回
-              </button>
-            )}
-            <button className={styles.closeBtn} onClick={onClose} aria-label="关闭"><XIcon /></button>
-          </div>
-        </header>
-
-        <div className={styles.body}>
+  const panelContent = (
+    <div className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
+      <header className={styles.header}>
+        <h2 className={styles.title}>
+          {view === "list" && "Agent 管理"}
+          {view === "create" && "新建 Agent"}
+          {view === "detail" && (selected?.displayName ?? "Agent 详情")}
+        </h2>
+        <div className={styles.headerActions}>
           {view === "list" && (
-            <AgentList
-              token={token}
-              agents={agents}
-              loading={loading}
-              error={error}
-              onRetry={loadAgents}
-              onSelect={openDetail}
-            />
+            <button className={styles.createBtn} onClick={() => setView("create")}>
+              + 新建 Agent
+            </button>
           )}
-          {view === "create" && (
-            <CreateAgentForm
-              token={token}
-              onCreated={(agent) => {
-                setAgents((prev) => [agent, ...prev]);
-                setSelected(agent);
-                setView("detail");
-              }}
-              onCancel={() => setView("list")}
-            />
+          {view !== "list" && (
+            <button className={styles.backBtn} onClick={() => { setView("list"); setSelected(null); }}>
+              ← 返回
+            </button>
           )}
-          {view === "detail" && selected && (
-            <AgentDetail
-              agent={selected}
-              token={token}
-              onOpenPermissions={onOpenPermissions}
-              onUpdated={(updated) => {
-                setSelected(updated);
-                setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
-              }}
-            />
+          {!embedded && (
+            <button className={styles.closeBtn} onClick={onClose} aria-label="关闭"><XIcon /></button>
           )}
         </div>
+      </header>
+
+      <div className={styles.body}>
+        {view === "list" && (
+          <AgentList
+            token={token}
+            agents={agents}
+            loading={loading}
+            error={error}
+            onRetry={loadAgents}
+            onSelect={openDetail}
+          />
+        )}
+        {view === "create" && (
+          <CreateAgentForm
+            token={token}
+            onCreated={(agent) => {
+              setAgents((prev) => [agent, ...prev]);
+              setSelected(agent);
+              setView("detail");
+            }}
+            onCancel={() => setView("list")}
+          />
+        )}
+        {view === "detail" && selected && (
+          <AgentDetail
+            agent={selected}
+            token={token}
+            onOpenPermissions={onOpenPermissions}
+            onUpdated={(updated) => {
+              setSelected(updated);
+              setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
+            }}
+          />
+        )}
       </div>
+    </div>
+  );
+
+  if (embedded) return panelContent;
+
+  return (
+    <div className={styles.overlay} role="dialog" aria-modal aria-label="Agent 管理">
+      {panelContent}
     </div>
   );
 }

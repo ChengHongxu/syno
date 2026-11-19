@@ -94,9 +94,11 @@ function formatShortTime(iso: string | null): string {
 export default function WebhookPanel({
   token,
   onClose,
+  embedded = false,
 }: {
   token: string;
   onClose: () => void;
+  embedded?: boolean;
 }) {
   const [subscriptions, setSubscriptions] = useState<SubscriptionView[]>([]);
   const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
@@ -170,12 +172,13 @@ export default function WebhookPanel({
   }, [loadList]);
 
   useEffect(() => {
+    if (embedded) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, embedded]);
 
   const activeSub =
     selectedId === "new" ? null : subscriptions.find((s) => s.id === selectedId) ?? null;
@@ -375,7 +378,11 @@ export default function WebhookPanel({
   }
 
   return (
-    <div className={styles.container} role="dialog" aria-label="事件订阅">
+    <div
+      className={embedded ? `${styles.container} ${styles.containerEmbedded}` : styles.container}
+      role={embedded ? "region" : "dialog"}
+      aria-label="事件订阅"
+    >
       <header className={styles.header}>
         <div className={styles.headerTitleGroup}>
           <h2 className={styles.headerTitle}>事件订阅</h2>
@@ -383,17 +390,19 @@ export default function WebhookPanel({
             事务性 Outbox 经条件过滤后以 HMAC-SHA256 签名唤醒外部 Runtime
           </span>
         </div>
-        <div className={styles.headerRight}>
-          <span className={styles.escHint}>ESC</span>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-            aria-label="关闭事件订阅面板"
-          >
-            ✕
-          </button>
-        </div>
+        {!embedded && (
+          <div className={styles.headerRight}>
+            <span className={styles.escHint}>ESC</span>
+            <button
+              type="button"
+              className={styles.closeBtn}
+              onClick={onClose}
+              aria-label="关闭事件订阅面板"
+            >
+              ✕
+            </button>
+          </div>
+        )}
       </header>
 
       <div className={styles.toolbar}>

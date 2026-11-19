@@ -12,6 +12,8 @@
   --hairline:     #e6e5e3;  /* 主边框 · 01 borPri */
   --hairline-soft:   rgba(42,28,0,0.07);  /* 半透明分隔线 · 01 borSecTra */
   --hairline-strong: #1b150030;           /* 半透明强边框 · 01 borStrTra */
+  --divider:         rgba(42,28,0,0.14);  /* 正文分割线 <hr>（浅色清晰且克制） */
+  --star:            #d99b00;             /* 收藏星标高亮 */
 
   /* 墨 - 文字层次 */
   --ink:   #2c2c2b;  /* 正文 · 01 texPri */
@@ -67,8 +69,9 @@
 
   /* === 字体系统 === */
   --font-ui:   "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-body: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif;
-  --font-prose:"Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", serif; /* 向后兼容 */
+  --font-body: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-prose: var(--font-body); /* 向后兼容 */
+  --font-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
 
   /* === 动效时长 === */
@@ -107,6 +110,8 @@
     --hairline:     #383836;  /* 01 borPri */
     --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
     --hairline-strong: #fffceb4e;                /* 01 borStrTra */
+    --divider:         rgba(255,255,243,0.22);   /* 正文分割线 <hr>（暗色清晰可见） */
+    --star:            #f2c94c;                  /* 收藏星标高亮 */
 
     --ink:   #f0efed;  /* 01 texPri */
     --ink-2: #ada9a3;  /* 01 texSec */
@@ -162,6 +167,8 @@
   --hairline:     #383836;  /* 01 borPri */
   --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
   --hairline-strong: #fffceb4e;                /* 01 borStrTra */
+  --divider:         rgba(255,255,243,0.22);   /* 正文分割线 <hr>（暗色清晰可见） */
+  --star:            #f2c94c;                  /* 收藏星标高亮 */
   --ink:          #f0efed;  /* 01 texPri */
   --ink-2:        #ada9a3;  /* 01 texSec */
   --ink-3:        #898782;  /* 01 texTer 为 #7d7a75，取满足 4.5:1 的最近值，见 REQUESTS.md */

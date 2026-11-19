@@ -25,6 +25,16 @@
   overflow: hidden;
 }
 
+.drawerEmbedded {
+  position: static;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  border-left: none;
+  box-shadow: none;
+  z-index: auto;
+}
+
 .header {
   display: flex;
   align-items: center;

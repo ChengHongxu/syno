@@ -177,6 +177,7 @@ export const sessionUndo = defineOp({
         parentId?: string | null;
         sortKey?: string;
         title?: string;
+        props?: Record<string, unknown>;
         reviewState?: string;
         reviewDueAt?: string | null;
         nodeIds?: string[];
@@ -238,6 +239,13 @@ export const sessionUndo = defineOp({
           `update nodes set title = $2, updated_by = $3, updated_at = now()
             where id = $1`,
           [inv.nodeId, inv.title, ctx.principal.id],
+        );
+        reverted++;
+      } else if (inv.kind === "node.updateProps" && inv.nodeId && inv.props) {
+        await c.query(
+          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
+            where id = $1`,
+          [inv.nodeId, JSON.stringify(inv.props), ctx.principal.id],
         );
         reverted++;
       } else if (inv.kind === "node.setReviewState" && inv.nodeId && typeof inv.reviewState === "string") {

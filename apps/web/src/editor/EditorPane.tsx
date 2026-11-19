@@ -53,16 +53,24 @@ import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
 import { LinkDialog } from "./LinkDialog.tsx";
 import { callOp, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
-import { forgetCachedDocMeta, getCachedDocMeta, putCachedDocMeta } from "../lib/doc-cache.ts";
+import {
+  forgetCachedDocMeta,
+  getCachedDocMeta,
+  putCachedDocMeta,
+  readPageStyle,
+  type PageStyle,
+} from "../lib/doc-cache.ts";
 import { openLocalMirror, type LocalMirror } from "./offline.ts";
 import styles from "./EditorPane.module.css";
 
 type ConnStatus = "connecting" | "connected" | "error";
 
-interface NodeMeta {
+export interface NodeMeta {
   id: string;
   title: string;
   spaceId: string;
+  props?: Record<string, unknown>;
+  updatedAt?: string;
 }
 
 interface Props {
@@ -75,10 +83,15 @@ interface Props {
   onNodesChanged?: () => void;
   /** 当前文档的在线主体列表变化时回调，用于侧栏的"Agent 在线" */
   onPresenceChange?: (present: PresenceEntry[]) => void;
-  /**
-   * 沉浸阅读：正文与标题只读，收起块把手、气泡工具栏与空文档引导，
-   * 换成更舒展的阅读排版。协作连接照常保持，别人的修改仍实时可见。
-   */
+  /** 页面级排版样式与锁定状态（来自节点 props.pageStyle） */
+  pageStyle?: PageStyle;
+  /** 正文字数变化时回调给顶栏 ⋯ 菜单底部展示 */
+  onWordCountChange?: (count: number) => void;
+  /** node.get 返回最新节点元信息（props / updatedAt）时同步给外层 */
+  onMetaLoaded?: (meta: NodeMeta) => void;
+  /** 协同内容落库确认时通知外层刷新上次编辑时间 */
+  onSaved?: () => void;
+  /** 只读模式（向后兼容，等价于锁定态） */
   readOnly?: boolean;
 }
 
@@ -122,10 +135,12 @@ export default function EditorPane({
   onOpenNode,
   onNodesChanged,
   onPresenceChange,
+  pageStyle,
+  onWordCountChange,
+  onMetaLoaded,
+  onSaved,
   readOnly = false,
 }: Props) {
-  const readOnlyRef = useRef(readOnly);
-  readOnlyRef.current = readOnly;
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   // 「已保存」只停一会儿就退回「已同步」，否则状态条一直挂着一个常驻的确认，
@@ -136,6 +151,20 @@ export default function EditorPane({
   // 后台请求回来再覆盖。为空才走「等请求」的老路
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(() => getCachedDocMeta(nodeId));
   const [titleLive, setTitleLive] = useState("");
+  // 页面级排版配置：优先使用外层受控值（即时响应菜单点击），缺省时回退 nodeMeta.props
+  const effectiveStyle = useMemo<PageStyle>(
+    () => pageStyle ?? readPageStyle(nodeMeta?.props),
+    [pageStyle, nodeMeta?.props],
+  );
+  const isLocked = Boolean(effectiveStyle.locked || readOnly);
+  const readOnlyRef = useRef(isLocked);
+  readOnlyRef.current = isLocked;
+  const onWordCountChangeRef = useRef(onWordCountChange);
+  onWordCountChangeRef.current = onWordCountChange;
+  const onMetaLoadedRef = useRef(onMetaLoaded);
+  onMetaLoadedRef.current = onMetaLoaded;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
   // 文档打不开的原因（服务端拒绝或读取失败）。为空时不显示错误面板
   const [loadError, setLoadError] = useState<string | null>(null);
   // 作者痕迹要知道「谁是我、谁是 Agent」。取不到时 selfId 为空，插件不画任何标记。
@@ -218,6 +247,7 @@ export default function EditorPane({
         setNodeMeta(data.node);
         setTitleLive(data.node.title);
         putCachedDocMeta(data.node);
+        onMetaLoadedRef.current?.(data.node);
       })
       .catch((e) => {
         // 缓存里有标题就继续用；否则报错
@@ -579,7 +609,10 @@ export default function EditorPane({
   }, [token, docVersion]);
 
   useEffect(() => {
-    if (saveState === "saved") invalidateNodePreviewCache(nodeId);
+    if (saveState === "saved") {
+      invalidateNodePreviewCache(nodeId);
+      onSavedRef.current?.();
+    }
   }, [saveState, nodeId]);
 
   // 跨文档点击块引用跳转过来后，等待协作内容挂载出对应 data-block-id 并平滑滚动高亮
@@ -613,24 +646,23 @@ export default function EditorPane({
     return () => { editor.off("update", sync); };
   }, [editor]);
 
-  // 阅读态 ↔ 编辑态。setEditable 只切 contenteditable，协作绑定不动
+  // 锁定态 ↔ 编辑态。setEditable 只切 contenteditable，协作绑定不动
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
-    if (editor.isEditable === !readOnly) return;
-    editor.setEditable(!readOnly);
-    if (readOnly) (document.activeElement as HTMLElement | null)?.blur?.();
-  }, [editor, readOnly]);
+    if (editor.isEditable === !isLocked) return;
+    editor.setEditable(!isLocked);
+    if (isLocked) (document.activeElement as HTMLElement | null)?.blur?.();
+  }, [editor, isLocked]);
 
-  // 阅读态的字数与预计时长：中文按 400 字/分钟，西文按 220 词/分钟
-  const readingStats = useMemo(() => {
-    if (!readOnly || !editor || editor.isDestroyed) return null;
+  // 实时字数统计：中文按字、西文按词，上报给顶栏 ⋯ 菜单底部展示
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
     const text = editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", " ");
     const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
     const words = (text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ").match(/[A-Za-z0-9][\w'-]*/g) ?? []).length;
-    const minutes = Math.max(1, Math.round(cjk / 400 + words / 220));
-    return { count: cjk + words, minutes };
+    onWordCountChangeRef.current?.(cjk + words);
     // docVersion 驱动重算：正文每变一次跟着刷新
-  }, [readOnly, editor, docVersion]);
+  }, [editor, docVersion]);
 
   // 本地改动 → 「保存中」。监听 ydoc 而不是 editor：编辑器只反映本文档，
   // 而 origin 能区分「我改的」和「远端合进来的」——远端改动不该反复闪「保存中」。
@@ -661,20 +693,22 @@ export default function EditorPane({
 
   return (
     <>
-      <div className={styles.wrap} data-reading={readOnly ? "true" : undefined}>
+      <div
+        className={styles.wrap}
+        data-testid="editor-wrap"
+        data-font={effectiveStyle.font ?? "sans"}
+        data-small-text={effectiveStyle.smallText ? "true" : undefined}
+        data-full-width={effectiveStyle.fullWidth ? "true" : undefined}
+        data-locked={isLocked ? "true" : undefined}
+      >
         {nodeMeta && (
           <TitleEditor
             nodeId={nodeId}
             initialTitle={nodeMeta.title}
             token={token}
-            readOnly={readOnly}
+            readOnly={isLocked}
             onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
           />
-        )}
-        {readingStats && (
-          <p className={styles.readingMeta} data-testid="reading-meta">
-            沉浸阅读 · 约 {readingStats.minutes} 分钟读完 · {readingStats.count.toLocaleString("zh-CN")} 字
-          </p>
         )}
         {loadError && (
           <div className={styles.loadError} role="alert">
@@ -684,13 +718,13 @@ export default function EditorPane({
         )}
         <div ref={bodyRef} className={styles.body}>
           <EditorContent editor={editor} />
-          {editor && !readOnly && (
+          {editor && !isLocked && (
             <BubbleToolbar editor={editor} onLinkClick={() => setShowLinkDialog(true)} />
           )}
           {showLinkDialog && editor && (
             <LinkDialog editor={editor} onClose={() => setShowLinkDialog(false)} />
           )}
-          {docEmpty && !loadError && editor && !readOnly && (
+          {docEmpty && !loadError && editor && !isLocked && (
             <div className={styles.emptyGuide} aria-hidden>
               <div className={styles.emptyGuideIcon}>
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -705,7 +739,7 @@ export default function EditorPane({
               </div>
             </div>
           )}
-          {!readOnly && <BlockHandle editor={editor} containerRef={bodyRef} />}
+          {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} />}
           <AuthorGutter
             editor={editor}
             containerRef={bodyRef}

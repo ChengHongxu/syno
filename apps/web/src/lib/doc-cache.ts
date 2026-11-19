@@ -8,10 +8,35 @@
  * 这里存下已经拿到的元信息，打开时先按缓存渲染，取回新值再覆盖。
  * 预取相邻文档也写进同一张表：翻到下一篇时也能立刻有标题。
  */
+export interface PageStyle {
+  font?: "sans" | "serif" | "mono";
+  smallText?: boolean;
+  fullWidth?: boolean;
+  locked?: boolean;
+}
+
+export function readPageStyle(props?: Record<string, unknown> | null): PageStyle {
+  const raw = props?.pageStyle;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const font =
+    obj.font === "serif" || obj.font === "mono" || obj.font === "sans"
+      ? obj.font
+      : undefined;
+  return {
+    font,
+    smallText: obj.smallText === true,
+    fullWidth: obj.fullWidth === true,
+    locked: obj.locked === true,
+  };
+}
+
 export interface DocMeta {
   id: string;
   title: string;
   spaceId: string;
+  props?: Record<string, unknown>;
+  updatedAt?: string;
 }
 
 const cache = new Map<string, DocMeta>();

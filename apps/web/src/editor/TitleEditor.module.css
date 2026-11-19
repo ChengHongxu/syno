@@ -6,7 +6,7 @@
 .titleInput {
   display: block;
   width: 100%;
-  font-family: var(--font-prose);
+  font-family: var(--page-font, var(--font-prose));
   font-size: 32px;
   font-weight: 600;
   line-height: 1.25;

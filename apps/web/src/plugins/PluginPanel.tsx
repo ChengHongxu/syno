@@ -31,6 +31,7 @@ type Tab = "plugins" | "mcp";
 interface Props {
   token: string;
   onClose: () => void;
+  embedded?: boolean;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -40,7 +41,7 @@ const KIND_LABEL: Record<string, string> = {
   mcp_tools: "MCP 工具",
 };
 
-export default function PluginPanel({ token, onClose }: Props) {
+export default function PluginPanel({ token, onClose, embedded = false }: Props) {
   const [tab, setTab] = useState<Tab>("plugins");
   const [plugins, setPlugins] = useState<PluginView[] | null>(null);
   const [endpoints, setEndpoints] = useState<McpEndpoint[] | null>(null);
@@ -73,15 +74,20 @@ export default function PluginPanel({ token, onClose }: Props) {
     }
   }
 
-  return (
-    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={styles.panel} role="dialog" aria-label="插件管理">
-        <div className={styles.header}>
-          <h2 className={styles.title}>插件与外部工具</h2>
+  const inner = (
+    <div
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}
+      role={embedded ? "region" : "dialog"}
+      aria-label="插件管理"
+    >
+      <div className={styles.header}>
+        <h2 className={styles.title}>插件与外部工具</h2>
+        {!embedded && (
           <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">✕</button>
-        </div>
+        )}
+      </div>
 
-        <div className={styles.tabs}>
+      <div className={styles.tabs}>
           <button className={`${styles.tab} ${tab === "plugins" ? styles.tabActive : ""}`} onClick={() => setTab("plugins")}>声明式扩展</button>
           <button className={`${styles.tab} ${tab === "mcp" ? styles.tabActive : ""}`} onClick={() => setTab("mcp")}>外部 MCP 端点</button>
         </div>
@@ -152,6 +158,13 @@ export default function PluginPanel({ token, onClose }: Props) {
           )}
         </div>
       </div>
+  );
+
+  if (embedded) return inner;
+
+  return (
+    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {inner}
     </div>
   );
 }

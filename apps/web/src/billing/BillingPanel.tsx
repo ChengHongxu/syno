@@ -40,6 +40,7 @@ interface BillingStatus {
 interface Props {
   token: string;
   onClose: () => void;
+  embedded?: boolean;
 }
 
 const PLAN_LABEL: Record<string, string> = {
@@ -60,7 +61,7 @@ function fmt(n: number | null): string {
   return n == null ? "不限" : String(n);
 }
 
-export default function BillingPanel({ token, onClose }: Props) {
+export default function BillingPanel({ token, onClose, embedded = false }: Props) {
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
@@ -88,15 +89,20 @@ export default function BillingPanel({ token, onClose }: Props) {
     }
   }
 
-  return (
-    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={styles.panel} role="dialog" aria-label="计费管理">
-        <div className={styles.header}>
-          <h2 className={styles.title}>计费与套餐</h2>
+  const inner = (
+    <div
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}
+      role={embedded ? "region" : "dialog"}
+      aria-label="计费管理"
+    >
+      <div className={styles.header}>
+        <h2 className={styles.title}>计费与套餐</h2>
+        {!embedded && (
           <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">✕</button>
-        </div>
+        )}
+      </div>
 
-        {error && <div className={styles.errorBanner}>{error}</div>}
+      {error && <div className={styles.errorBanner}>{error}</div>}
 
         {!billing && !error && <div className={styles.loading}>加载中…</div>}
 
@@ -168,11 +174,18 @@ export default function BillingPanel({ token, onClose }: Props) {
                   </button>
                 ))}
               </div>
-              <p className={styles.planNote}>实际付款通过外部支付平台完成，切换后须在外部完成支付方生效。</p>
-            </section>
-          </div>
-        )}
-      </div>
+            <p className={styles.planNote}>实际付款通过外部支付平台完成，切换后须在外部完成支付方生效。</p>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+
+  if (embedded) return inner;
+
+  return (
+    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {inner}
     </div>
   );
 }

@@ -34,11 +34,12 @@ type Tab = "orgs" | "sso";
 interface Props {
   token: string;
   onClose: () => void;
+  embedded?: boolean;
 }
 
 const ROLE_LABEL: Record<string, string> = { owner: "所有者", admin: "管理员", member: "成员" };
 
-export default function OrgPanel({ token, onClose }: Props) {
+export default function OrgPanel({ token, onClose, embedded = false }: Props) {
   const [tab, setTab] = useState<Tab>("orgs");
   const [orgs, setOrgs] = useState<OrgView[] | null>(null);
   const [selectedOrg, setSelectedOrg] = useState<string | null>(null);
@@ -86,15 +87,20 @@ export default function OrgPanel({ token, onClose }: Props) {
 
   const activeOrg = orgs?.find((o) => o.id === selectedOrg);
 
-  return (
-    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={styles.panel} role="dialog" aria-label="组织与 SSO">
-        <div className={styles.header}>
-          <h2 className={styles.title}>组织与 SSO</h2>
+  const inner = (
+    <div
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}
+      role={embedded ? "region" : "dialog"}
+      aria-label="组织与 SSO"
+    >
+      <div className={styles.header}>
+        <h2 className={styles.title}>组织与 SSO</h2>
+        {!embedded && (
           <button className={styles.closeBtn} onClick={onClose} aria-label="关闭">✕</button>
-        </div>
+        )}
+      </div>
 
-        <div className={styles.tabs}>
+      <div className={styles.tabs}>
           <button className={`${styles.tab} ${tab === "orgs" ? styles.tabActive : ""}`} onClick={() => setTab("orgs")}>组织成员</button>
           <button className={`${styles.tab} ${tab === "sso" ? styles.tabActive : ""}`} onClick={() => setTab("sso")}>SSO 连接</button>
         </div>
@@ -207,6 +213,13 @@ export default function OrgPanel({ token, onClose }: Props) {
           )}
         </div>
       </div>
+  );
+
+  if (embedded) return inner;
+
+  return (
+    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      {inner}
     </div>
   );
 }

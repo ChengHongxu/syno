@@ -64,6 +64,8 @@ export interface PortabilityModalProps {
   initialTab?: "export" | "notion" | "ops" | "audit";
   onClose: () => void;
   onImported: (rootNodeId: string | null) => void;
+  embedded?: boolean;
+  hideTabs?: boolean;
 }
 
 export function PortabilityModal({
@@ -73,8 +75,15 @@ export function PortabilityModal({
   initialTab = "export",
   onClose,
   onImported,
+  embedded = false,
+  hideTabs = false,
 }: PortabilityModalProps) {
   const [tab, setTab] = useState<"export" | "notion" | "ops" | "audit">(initialTab);
+
+  useEffect(() => {
+    setTab(initialTab);
+    setError(null);
+  }, [initialTab]);
 
   // 导出状态
   const [exportScope, setExportScope] = useState<"workspace" | "space">("workspace");
@@ -107,12 +116,13 @@ export function PortabilityModal({
   const [auditDone, setAuditDone] = useState<string | null>(null);
 
   useEffect(() => {
+    if (embedded) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, embedded]);
 
   useEffect(() => {
     if (tab !== "ops") return;
@@ -290,22 +300,30 @@ export function PortabilityModal({
     }
   }
 
-  return (
-    <>
-      <div className={styles.backdrop} onClick={onClose} aria-hidden="true" />
-      <aside
-        className={styles.drawer}
-        role="dialog"
-        aria-modal="true"
-        aria-label="数据迁移：全库导出与 Notion 导入"
-      >
-        <div className={styles.header}>
-          <div className={styles.titleGroup}>
-            <h2 className={styles.title}>数据导出与迁移</h2>
-            <p className={styles.subtitle}>
-              开放格式带走全部知识资产，或一键迁入 Notion 导出包
-            </p>
-          </div>
+  const tabMeta: Record<"export" | "notion" | "ops" | "audit", { title: string; subtitle: string }> = {
+    export: { title: "全库导出", subtitle: "开放格式带走全部知识资产（Markdown + CSV + JSON + 附件）" },
+    notion: { title: "导入 Notion 压缩包", subtitle: "一键迁入 Notion 导出包，自动保留页面层级、数据库与附件" },
+    ops: { title: "备份与升级", subtitle: "查看 Schema 迁移状态、备份快照与审计链完整性" },
+    audit: { title: "审计导出", subtitle: "导出全部变更审计记录（JSONL / CSV），支持按时间与风险过滤" },
+  };
+
+  const inner = (
+    <aside
+      className={embedded ? `${styles.drawer} ${styles.drawerEmbedded}` : styles.drawer}
+      role={embedded ? "region" : "dialog"}
+      aria-modal={embedded ? undefined : "true"}
+      aria-label={embedded ? tabMeta[tab].title : "数据迁移：全库导出与 Notion 导入"}
+    >
+      <div className={styles.header}>
+        <div className={styles.titleGroup}>
+          <h2 className={styles.title}>{embedded && hideTabs ? tabMeta[tab].title : "数据导出与迁移"}</h2>
+          <p className={styles.subtitle}>
+            {embedded && hideTabs
+              ? tabMeta[tab].subtitle
+              : "开放格式带走全部知识资产，或一键迁入 Notion 导出包"}
+          </p>
+        </div>
+        {!embedded && (
           <button
             type="button"
             className={styles.closeBtn}
@@ -314,8 +332,10 @@ export function PortabilityModal({
           >
             ✕
           </button>
-        </div>
+        )}
+      </div>
 
+      {!hideTabs && (
         <div className={styles.tabs} role="tablist">
           <button
             type="button"
@@ -370,6 +390,7 @@ export function PortabilityModal({
             审计导出
           </button>
         </div>
+      )}
 
         <div className={styles.body}>
           {error && (
@@ -765,6 +786,14 @@ export function PortabilityModal({
           )}
         </div>
       </aside>
+  );
+
+  if (embedded) return inner;
+
+  return (
+    <>
+      <div className={styles.backdrop} onClick={onClose} aria-hidden="true" />
+      {inner}
     </>
   );
 }
