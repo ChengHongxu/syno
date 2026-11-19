@@ -233,6 +233,16 @@ export const sessionUndo = defineOp({
             where id = $1`,
           [inv.nodeId, inv.spaceId, inv.parentId ?? null, inv.sortKey, ctx.principal.id],
         );
+        await c.query(
+          `with recursive d as (
+             select id from nodes where parent_id = $1
+             union all
+             select n.id from nodes n join d on n.parent_id = d.id
+           )
+           update nodes set space_id = $2, updated_by = $3, updated_at = now()
+            where id in (select id from d) and space_id <> $2`,
+          [inv.nodeId, inv.spaceId, ctx.principal.id],
+        );
         reverted++;
       } else if (inv.kind === "node.updateTitle" && inv.nodeId && typeof inv.title === "string") {
         await c.query(

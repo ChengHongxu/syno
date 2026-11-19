@@ -204,7 +204,12 @@ export async function resolveTargetChain(
  * 列表/检索/反链/收件箱通用的行级节点可见性 SQL 谓词：
  * 支持沿 parent_id 父目录递归向上匹配 node:<ancestorId>、space:<spaceId> 或 workspace:<wsId> 上的有效授权。
  */
-export function nodeViewerAclExistsSql(subjectParam: string, nodeAlias = "n"): string {
+export function nodeViewerAclExistsSql(
+  subjectParam: string,
+  nodeAlias = "n",
+  includeDeleted = false,
+): string {
+  const deletedFilter = includeDeleted ? "" : "p.deleted_at is null\n         and ";
   return `exists (
     with recursive anc(id, parent_id, depth, visited) as (
       select ${nodeAlias}.id, ${nodeAlias}.parent_id, 0, array[${nodeAlias}.id]
@@ -212,8 +217,7 @@ export function nodeViewerAclExistsSql(subjectParam: string, nodeAlias = "n"): s
       select p.id, p.parent_id, anc.depth + 1, anc.visited || p.id
         from nodes p
         join anc on p.id = anc.parent_id
-       where p.deleted_at is null
-         and anc.depth < 16
+       where ${deletedFilter}anc.depth < 16
          and not (p.id = any(anc.visited))
     )
     select 1 from grants g

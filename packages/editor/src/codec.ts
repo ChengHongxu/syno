@@ -40,7 +40,7 @@ const CONTAINER_TYPES = new Set([
   "tableHeader",
 ]);
 /** 空节点：既无内联也无子块 */
-const VOID_TYPES = new Set(["horizontalRule"]);
+const VOID_TYPES = new Set(["horizontalRule", "toc"]);
 /** 属性承载内容的叶子节点：图片的 src/alt、同步嵌入块的 targetNodeId/targetBlockId 全在 props 里，没有子块 */
 const ATOMIC_TYPES = new Set(["image", "embedBlock"]);
 

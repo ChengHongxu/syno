@@ -1,0 +1,402 @@
+.home {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 40px 8px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  font-family: var(--font-ui);
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+
+.dateLine {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.greeting {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.quickBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.quickBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in, transform var(--dur-fast) ease;
+}
+
+.quickBtn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+  transform: translateY(-1px);
+}
+
+.quickBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.quickBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quickGlyph {
+  font-size: 14px;
+  color: var(--ink-2);
+  line-height: 1;
+}
+
+.quickIcon {
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.kbd {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sectionTitle {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.starIcon {
+  color: var(--star);
+}
+
+.sectionMeta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.cardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 12px;
+}
+
+.docCard {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.docCard:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.docCard:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.cardCover,
+.cardCoverPlaceholder {
+  width: 100%;
+  height: 58px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.cardCoverPlaceholder {
+  background: linear-gradient(135deg, var(--surface-sunk) 0%, var(--hover) 100%);
+}
+
+.cardCoverImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cardBody {
+  position: relative;
+  padding: 20px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 82px;
+}
+
+.cardIconWrap {
+  position: absolute;
+  top: -16px;
+  left: 12px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--hairline-soft);
+}
+
+.cardEmoji {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.cardFallbackGlyph {
+  font-size: 14px;
+  line-height: 1;
+  color: var(--ink-2);
+}
+
+.cardTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cardTime {
+  margin-top: auto;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.favGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.favCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, transform var(--dur-fast) ease;
+}
+
+.favCard:hover {
+  background: var(--hover);
+  transform: translateY(-1px);
+}
+
+.favCard:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.favIcon {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.favMeta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.favTitle {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favSub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.govGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.govCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.govTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.govLabel {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.govValue {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.govValue[data-accent="true"] {
+  color: var(--agent);
+}
+
+.govValue[data-warn="true"] {
+  color: var(--warn);
+}
+
+.govHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  flex: 1;
+}
+
+.govLinkBtn {
+  align-self: flex-start;
+  padding: 4px 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: color var(--dur-hover) ease-in;
+}
+
+.govLinkBtn:hover {
+  color: var(--ink);
+}
+
+.emptyCard {
+  padding: 32px 24px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunk);
+  border: 1px dashed var(--hairline);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.emptyTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.emptyDesc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.emptyActions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .home {
+    padding: 24px 0 48px;
+    gap: 24px;
+  }
+  .greeting {
+    font-size: 24px;
+  }
+  .govGrid {
+    grid-template-columns: 1fr;
+  }
+}

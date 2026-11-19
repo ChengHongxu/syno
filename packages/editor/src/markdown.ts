@@ -117,6 +117,9 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
     case "horizontalRule":
       out.push(`${pad}---\n\n`);
       return;
+    case "toc":
+      out.push(`${pad}[TOC]\n\n`);
+      return;
     case "bulletList":
     case "orderedList":
     case "taskList": {
@@ -573,6 +576,13 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
+    // 目录块：独立行 [TOC]（大小写不敏感）
+    if (/^\[toc\]\s*$/i.test(line)) {
+      blocks.push({ type: "toc" });
+      i++;
+      continue;
+    }
+
     // 标题
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
@@ -722,7 +732,6 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       i++;
       continue;
     }
-    if (texts.length === 1 && /^\[toc\]$/i.test(texts[0]!.trim())) warn("toc", texts[0]);
     if (setext) {
       blocks.push({ type: "heading", props: { level: setext }, content: parseInline(texts.join(" ")) });
       continue;
@@ -844,6 +853,7 @@ function isBlockStart(line: string): boolean {
     /^<details(\s[^>]*)?>\s*$/i.test(line) ||
     /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.test(line) ||
     /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.test(line.trim()) ||
+    /^\[toc\]\s*$/i.test(line.trim()) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
     /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
   );

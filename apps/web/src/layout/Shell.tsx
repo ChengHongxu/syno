@@ -24,10 +24,13 @@ import {
   applyThemePref,
   nextThemePref,
   readThemePref,
+  resolveEffectiveTheme,
   subscribeSystemTheme,
   THEME_LABEL,
   type ThemePref,
 } from "../lib/theme.ts";
+import { readPageFavorite, readPageIcon } from "../lib/page-identity.ts";
+import type { PaletteCommand } from "../editor/search/SearchPalette.tsx";
 import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
@@ -61,9 +64,13 @@ const ProposalInbox = lazyPanel(() => import("../proposals/ProposalInbox.tsx"), 
 const NodePermissionsModal = lazyPanel(() => import("../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyPanel(() => import("../share/ShareModal.tsx"), (m) => m.ShareModal);
 const WorkspaceSettingsModal = lazyPanel(() => import("../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
+const HomePane = lazyPanel(() => import("./HomePane.tsx"), (m) => m.default);
+const TrashModal = lazyPanel(() => import("./TrashModal.tsx"), (m) => m.default);
+const MoveNodeModal = lazyPanel(() => import("./MoveNodeModal.tsx"), (m) => m.default);
 
-/** 预取顺序 = 被点开的概率：检索、集合、捕获最常用，工作区设置按需最后预取 */
+/** 预取顺序 = 被点开的概率：首页、检索、集合、捕获最常用，工作区设置与回收站按需最后预取 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
+  HomePane.preload,
   SearchPalette.preload,
   CollectionPane.preload,
   QuickCapture.preload,
@@ -72,6 +79,8 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   ShareModal.preload,
   NodePermissionsModal.preload,
   WorkspaceSettingsModal.preload,
+  TrashModal.preload,
+  MoveNodeModal.preload,
 ];
 
 /**
@@ -175,27 +184,6 @@ interface NavNode {
   reviewState?: string;
   props?: Record<string, unknown>;
   updatedAt?: string;
-}
-
-/** 收藏列表持久化：按节点 ID 存在 localStorage，刷新后保持 */
-const FAVORITES_KEY = "syno.favorites";
-function readFavorites(): string[] {
-  try {
-    const raw = localStorage.getItem(FAVORITES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeFavorites(ids: string[]): void {
-  try {
-    localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
-  } catch {
-    // 隐私窗口等场景静默降级
-  }
 }
 
 /** 将 ISO 时间格式化为中文简洁上次编辑标签 */
@@ -348,7 +336,14 @@ export default function Shell({ token, onLogout }: Props) {
   const [wordCount, setWordCount] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const copyTimerRef = useRef<number | undefined>(undefined);
-  const [favorites, setFavorites] = useState<string[]>(() => readFavorites());
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [moveTargetNode, setMoveTargetNode] = useState<NavNode | null>(null);
+  const [dragNodeId, setDragNodeId] = useState<string | null>(null);
+  const dragNodeIdRef = useRef<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    nodeId: string;
+    zone: "before" | "inside" | "after";
+  } | null>(null);
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -998,20 +993,69 @@ export default function Shell({ token, onLogout }: Props) {
   }
 
   async function deleteNode(node: NavNode) {
-    const descendants = countDescendants(nodes, node.id);
-    const label = node.title || "无标题";
-    const message = descendants > 0
-      ? `删除「${label}」及其下 ${descendants} 个子节点？`
-      : `删除「${label}」？`;
-    if (!window.confirm(message)) return;
     try {
       const res = await callOp<{ deletedIds: string[] }>("node.delete", { nodeId: node.id }, token);
-      if (activeNode && res.deletedIds.includes(activeNode.id)) clearActiveNode("replace");
+      const deletedSet = new Set(res.deletedIds);
+      if (activeNode && deletedSet.has(activeNode.id)) {
+        // 自动切至邻近节点或首页
+        const remaining = nodes.filter((n) => !deletedSet.has(n.id) && n.type !== "record");
+        const sameParent = remaining.find((n) => (n.parentId ?? null) === (node.parentId ?? null));
+        const fallback = sameParent ?? remaining[0] ?? null;
+        if (fallback) selectNode(fallback, "replace");
+        else clearActiveNode("replace");
+      }
+      setNodes((prev) => prev.filter((n) => !deletedSet.has(n.id)));
       refreshNodes();
+      setNotice({
+        title: `已将「${node.title || "无标题"}」移至回收站`,
+        hint: "可随时从侧栏底部「回收站」还原或彻底删除",
+      });
     } catch (e) {
-      setNotice({ title: `删除失败：${errText(e)}` });
+      setNotice({ title: `移至回收站失败：${errText(e)}` });
     }
   }
+
+  const moveNode = useCallback(
+    async (
+      nodeId: string,
+      opts: {
+        parentId?: string | null;
+        spaceId?: string;
+        beforeId?: string | null;
+        afterId?: string | null;
+      },
+    ) => {
+      try {
+        const res = await callOp<{ node: NavNode }>(
+          "node.move",
+          { nodeId, ...opts },
+          token,
+        );
+        if (opts.parentId) {
+          setCollapsedFolders((prev) => {
+            if (!prev.has(opts.parentId!)) return prev;
+            const next = new Set(prev);
+            next.delete(opts.parentId!);
+            return next;
+          });
+        }
+        setActiveNode((cur) =>
+          cur && cur.id === nodeId
+            ? {
+                ...cur,
+                parentId: res.node.parentId ?? null,
+                spaceId: res.node.spaceId ?? cur.spaceId,
+                updatedAt: res.node.updatedAt ?? cur.updatedAt,
+              }
+            : cur,
+        );
+        refreshNodes();
+      } catch (e) {
+        setNotice({ title: `移动页面失败：${errText(e)}` });
+      }
+    },
+    [token, refreshNodes],
+  );
 
   const tree = useMemo(() => buildTree(nodes), [nodes]);
 
@@ -1065,79 +1109,19 @@ export default function Shell({ token, onLogout }: Props) {
     [activeNodeRecord?.props],
   );
 
-  const isFavorite = Boolean(activeNode && favorites.includes(activeNode.id));
-
-  const favoriteNodes = useMemo(() => {
-    if (favorites.length === 0) return [];
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    return favorites
-      .map((id) => byId.get(id))
-      .filter((n): n is NavNode => !!n);
-  }, [favorites, nodes]);
-
-  const toggleFavorite = useCallback(() => {
-    if (!activeNode) return;
-    setFavorites((prev) => {
-      const exists = prev.includes(activeNode.id);
-      const next = exists ? prev.filter((id) => id !== activeNode.id) : [activeNode.id, ...prev];
-      writeFavorites(next);
-      return next;
-    });
-  }, [activeNode]);
-
-  const copyPageLink = useCallback(async () => {
-    if (!activeNode) return;
-    const url = new URL(window.location.href);
-    url.pathname = "/";
-    url.searchParams.set("n", activeNode.id);
-    const text = url.toString();
-    try {
-      let copied = false;
-      if (navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(text);
-          copied = true;
-        } catch {
-          copied = false;
-        }
+  const updateNodeProps = useCallback(
+    async (nodeId: string, patch: Record<string, unknown>) => {
+      const target =
+        (activeNode?.id === nodeId ? activeNodeRecord : null) ??
+        nodes.find((n) => n.id === nodeId) ??
+        null;
+      const prevProps = target?.props ?? {};
+      const optimisticProps: Record<string, unknown> = { ...prevProps };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete optimisticProps[k];
+        else optimisticProps[k] = v;
       }
-      if (!copied) {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
-      setCopiedLink(true);
-      if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedLink(false);
-        copyTimerRef.current = undefined;
-      }, 1800);
-    } catch (e) {
-      setNotice({ title: `复制链接失败：${errText(e)}` });
-    }
-  }, [activeNode]);
 
-  const updatePageStyle = useCallback(
-    async (patch: Partial<PageStyle>) => {
-      if (!activeNode || activeNode.type === "collection") return;
-      const nodeId = activeNode.id;
-      const prevProps = activeNodeRecord?.props ?? {};
-      const prevStyle = readPageStyle(prevProps);
-      const nextStyle: PageStyle = {
-        font: patch.font !== undefined ? patch.font : (prevStyle.font ?? "sans"),
-        smallText: patch.smallText !== undefined ? patch.smallText : Boolean(prevStyle.smallText),
-        fullWidth: patch.fullWidth !== undefined ? patch.fullWidth : Boolean(prevStyle.fullWidth),
-        locked: patch.locked !== undefined ? patch.locked : Boolean(prevStyle.locked),
-      };
-      const optimisticProps: Record<string, unknown> = {
-        ...prevProps,
-        pageStyle: nextStyle,
-      };
       const applyNodePatch = (props: Record<string, unknown>, updatedAt?: string) => {
         setActiveNode((cur) =>
           cur && cur.id === nodeId
@@ -1161,36 +1145,125 @@ export default function Shell({ token, onLogout }: Props) {
       try {
         const res = await callOp<{ node: NavNode }>(
           "node.updateProps",
-          { nodeId, props: { pageStyle: nextStyle } },
+          { nodeId, props: patch },
           token,
         );
         applyNodePatch(res.node.props ?? optimisticProps, res.node.updatedAt);
       } catch (e) {
         applyNodePatch(prevProps);
-        setNotice({ title: `保存页面样式失败：${errText(e)}` });
+        setNotice({ title: `保存页面属性失败：${errText(e)}` });
       }
     },
-    [activeNode, activeNodeRecord?.props, token],
+    [activeNode?.id, activeNodeRecord, nodes, token],
+  );
+
+  const isFavorite = Boolean(activeNodeRecord && readPageFavorite(activeNodeRecord.props));
+
+  const favoriteNodes = useMemo(
+    () => nodes.filter((n) => n.type !== "record" && readPageFavorite(n.props)),
+    [nodes],
+  );
+
+  const toggleFavorite = useCallback(
+    (targetNodeId?: string) => {
+      const id = targetNodeId ?? activeNode?.id;
+      if (!id) return;
+      const target =
+        (activeNode?.id === id ? activeNodeRecord : null) ??
+        nodes.find((n) => n.id === id);
+      const currentlyFav = readPageFavorite(target?.props);
+      void updateNodeProps(id, { favorite: currentlyFav ? null : true });
+    },
+    [activeNode?.id, activeNodeRecord, nodes, updateNodeProps],
+  );
+
+  const copyPageLink = useCallback(
+    async (targetNodeId?: string) => {
+      const id = targetNodeId ?? activeNode?.id;
+      if (!id) return;
+      const url = new URL(window.location.href);
+      url.pathname = "/";
+      url.searchParams.set("n", id);
+      const text = url.toString();
+      try {
+        let copied = false;
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          } catch {
+            copied = false;
+          }
+        }
+        if (!copied) {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        if (!targetNodeId || targetNodeId === activeNode?.id) {
+          setCopiedLink(true);
+          if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = window.setTimeout(() => {
+            setCopiedLink(false);
+            copyTimerRef.current = undefined;
+          }, 1800);
+        }
+        if (targetNodeId) {
+          setNotice({ title: "已复制页面链接到剪贴板" });
+        }
+      } catch (e) {
+        setNotice({ title: `复制链接失败：${errText(e)}` });
+      }
+    },
+    [activeNode?.id],
+  );
+
+  const updatePageStyle = useCallback(
+    async (patch: Partial<PageStyle>) => {
+      if (!activeNode || activeNode.type === "collection") return;
+      const prevStyle = readPageStyle(activeNodeRecord?.props);
+      const nextStyle: PageStyle = {
+        font: patch.font !== undefined ? patch.font : (prevStyle.font ?? "sans"),
+        smallText: patch.smallText !== undefined ? patch.smallText : Boolean(prevStyle.smallText),
+        fullWidth: patch.fullWidth !== undefined ? patch.fullWidth : Boolean(prevStyle.fullWidth),
+        locked: patch.locked !== undefined ? patch.locked : Boolean(prevStyle.locked),
+      };
+      await updateNodeProps(activeNode.id, { pageStyle: nextStyle });
+    },
+    [activeNode, activeNodeRecord?.props, updateNodeProps],
+  );
+
+  const duplicateNodeById = useCallback(
+    async (nodeId: string) => {
+      if (duplicating) return;
+      setDuplicating(true);
+      setShowMenu(false);
+      try {
+        const res = await callOp<{ node: NavNode }>(
+          "node.duplicate",
+          { nodeId },
+          token,
+        );
+        refreshNodes();
+        selectNode(res.node, "push");
+      } catch (e) {
+        setNotice({ title: `创建副本失败：${errText(e)}` });
+      } finally {
+        setDuplicating(false);
+      }
+    },
+    [duplicating, token, refreshNodes, selectNode],
   );
 
   const duplicateActiveNode = useCallback(async () => {
-    if (!activeNode || duplicating) return;
-    setDuplicating(true);
-    setShowMenu(false);
-    try {
-      const res = await callOp<{ node: NavNode }>(
-        "node.duplicate",
-        { nodeId: activeNode.id },
-        token,
-      );
-      refreshNodes();
-      selectNode(res.node, "push");
-    } catch (e) {
-      setNotice({ title: `创建副本失败：${errText(e)}` });
-    } finally {
-      setDuplicating(false);
-    }
-  }, [activeNode, duplicating, token, refreshNodes, selectNode]);
+    if (!activeNode) return;
+    await duplicateNodeById(activeNode.id);
+  }, [activeNode, duplicateNodeById]);
 
   const handleEditorMetaLoaded = useCallback((meta: DocMeta) => {
     setActiveNode((cur) =>
@@ -1240,6 +1313,101 @@ export default function Shell({ token, onLogout }: Props) {
     }
     return chain;
   }, [activeNode, nodes]);
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const effectiveTheme = resolveEffectiveTheme(themePref);
+    const list: PaletteCommand[] = [
+      {
+        id: "new-doc",
+        label: "新建文档",
+        hint: "在当前空间创建空白页",
+        icon: "＋",
+        keywords: "new doc page xinjian 新建 文档 页面",
+        run: () => { void createDoc(); },
+      },
+      {
+        id: "new-collection",
+        label: "新建数据库",
+        hint: "创建多视图集合表",
+        icon: "▦",
+        keywords: "new database collection table shujuku 新建 数据库 集合",
+        run: () => { void createCollection(); },
+      },
+      {
+        id: "toggle-theme",
+        label: "切换深色 / 浅色主题",
+        hint: effectiveTheme === "dark" ? "当前：深色 → 切换浅色" : "当前：浅色 → 切换深色",
+        icon: effectiveTheme === "dark" ? "☀️" : "🌙",
+        keywords: "theme dark light zhuti 主题 深色 浅色 暗色 亮色",
+        run: () => {
+          const next: ThemePref = effectiveTheme === "dark" ? "light" : "dark";
+          setThemePref(next);
+          applyThemePref(next);
+        },
+      },
+      {
+        id: "open-settings",
+        label: "打开工作区设置",
+        hint: "成员、Agent、权限与导入导出",
+        icon: "⚙️",
+        keywords: "settings workspace shezhi 设置 工作区",
+        run: () => {
+          setInboxOpen(false);
+          setTrashOpen(false);
+          setSettingsState({
+            open: true,
+            tab: "agents",
+            object: activeNode ? `node:${activeNode.id}` : null,
+            principalId: null,
+          });
+        },
+      },
+      {
+        id: "open-trash",
+        label: "打开回收站",
+        hint: "还原或彻底删除已删除页面",
+        icon: "🗑️",
+        keywords: "trash bin huishouzhan 回收站 删除 还原",
+        run: () => {
+          setTrashOpen(true);
+        },
+      },
+    ];
+
+    if (activeNode && activeNode.type !== "collection") {
+      list.push({
+        id: "toggle-full-width",
+        label: "切换全宽页面",
+        hint: activePageStyle.fullWidth ? "恢复标准阅读宽度" : "展开为全宽画布",
+        icon: "↔️",
+        keywords: "fullwidth width quankuan 全宽 宽屏 排版",
+        run: () => {
+          void updatePageStyle({ fullWidth: !activePageStyle.fullWidth });
+        },
+      });
+    }
+
+    list.push({
+      id: "go-home",
+      label: "返回首页",
+      hint: "打开工作台首页概览",
+      icon: "🏠",
+      keywords: "home dashboard shouye 首页 工作台",
+      run: () => {
+        clearActiveNode("push");
+      },
+    });
+
+    return list;
+  }, [
+    themePref,
+    activeNode,
+    activePageStyle.fullWidth,
+    updatePageStyle,
+    clearActiveNode,
+    defaultSpaceId,
+    creating,
+  ]);
 
   return (
     <div
@@ -1345,7 +1513,16 @@ export default function Shell({ token, onLogout }: Props) {
           {!collapsed && (
             <div className={styles.navSection} data-testid="sidebar-top-nav">
               <p className={styles.navLabel}>导航</p>
-              <button className={styles.navItem} onClick={() => { clearActiveNode("push"); setDrawerOpen(false); }}>
+              <button
+                className={styles.navItem}
+                aria-selected={!activeNode && !inboxOpen}
+                data-testid="sidebar-home"
+                onClick={() => {
+                  setInboxOpen(false);
+                  clearActiveNode("push");
+                  setDrawerOpen(false);
+                }}
+              >
                 <HomeIcon />
                 <span className={styles.navText}>首页</span>
               </button>
@@ -1380,23 +1557,45 @@ export default function Shell({ token, onLogout }: Props) {
 
           {!collapsed && favoriteNodes.length > 0 && (
             <div className={styles.navSection} data-testid="sidebar-favorites">
-              <p className={styles.navLabel}>收藏</p>
-              <ul className={styles.navList} aria-label="收藏文档">
-                {favoriteNodes.map((fav) => (
-                  <li
-                    key={fav.id}
-                    className={styles.navItem}
-                    aria-selected={activeNode?.id === fav.id}
-                    onClick={() => openById(fav.id)}
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === "Enter" && openById(fav.id)}
-                    title={fav.title || "无标题"}
-                    data-fav-node-id={fav.id}
-                  >
-                    <StarIcon filled size={16} className={styles.favStarIcon} />
-                    <span className={styles.navText}>{fav.title || "无标题"}</span>
-                  </li>
-                ))}
+              <p className={styles.navLabel}>收藏夹</p>
+              <ul className={styles.navList} aria-label="收藏夹">
+                {favoriteNodes.map((fav) => {
+                  const favIcon = readPageIcon(fav.props);
+                  return (
+                    <li
+                      key={fav.id}
+                      className={styles.navItem}
+                      aria-selected={activeNode?.id === fav.id}
+                      onClick={() => openById(fav.id)}
+                      tabIndex={0}
+                      onKeyDown={(e) => e.key === "Enter" && openById(fav.id)}
+                      title={fav.title || "无标题"}
+                      data-fav-node-id={fav.id}
+                    >
+                      {favIcon ? (
+                        <span className={styles.navEmoji} aria-hidden>{favIcon}</span>
+                      ) : fav.type === "collection" ? (
+                        <CollectionIcon className={styles.navIcon} />
+                      ) : (
+                        <DocIcon className={styles.navIcon} />
+                      )}
+                      <span className={styles.navText}>{fav.title || "无标题"}</span>
+                      <button
+                        type="button"
+                        className={styles.rowAction}
+                        aria-label={`取消收藏「${fav.title || "无标题"}」`}
+                        title="取消收藏"
+                        data-testid="fav-unstar-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavorite(fav.id);
+                        }}
+                      >
+                        <StarIcon filled size={16} className={styles.favStarIcon} />
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
@@ -1422,6 +1621,56 @@ export default function Shell({ token, onLogout }: Props) {
                     collapsed={collapsed}
                     collapsedFolders={collapsedFolders}
                     activeId={activeNode?.id ?? null}
+                    allNodes={nodes}
+                    dragNodeId={dragNodeId}
+                    dragNodeIdRef={dragNodeIdRef}
+                    dropTarget={dropTarget}
+                    onDragStartNode={(id) => {
+                      dragNodeIdRef.current = id;
+                      setDragNodeId(id);
+                      setRowMenu(null);
+                    }}
+                    onDragOverNode={(targetId, zone) => {
+                      setDropTarget((prev) =>
+                        prev?.nodeId === targetId && prev.zone === zone
+                          ? prev
+                          : { nodeId: targetId, zone },
+                      );
+                    }}
+                    onDragLeaveNode={(targetId) => {
+                      setDropTarget((prev) => (prev?.nodeId === targetId ? null : prev));
+                    }}
+                    onDropNode={(draggedId, targetNode, zone) => {
+                      dragNodeIdRef.current = null;
+                      setDragNodeId(null);
+                      setDropTarget(null);
+                      if (draggedId === targetNode.id || isDescendant(nodes, draggedId, targetNode.id)) {
+                        return;
+                      }
+                      if (zone === "inside") {
+                        void moveNode(draggedId, {
+                          parentId: targetNode.id,
+                          spaceId: targetNode.spaceId,
+                        });
+                      } else if (zone === "before") {
+                        void moveNode(draggedId, {
+                          parentId: targetNode.parentId ?? null,
+                          spaceId: targetNode.spaceId,
+                          beforeId: targetNode.id,
+                        });
+                      } else {
+                        void moveNode(draggedId, {
+                          parentId: targetNode.parentId ?? null,
+                          spaceId: targetNode.spaceId,
+                          afterId: targetNode.id,
+                        });
+                      }
+                    }}
+                    onDragEndNode={() => {
+                      dragNodeIdRef.current = null;
+                      setDragNodeId(null);
+                      setDropTarget(null);
+                    }}
                     onToggle={(id) =>
                       setCollapsedFolders((prev) => {
                         const next = new Set(prev);
@@ -1432,6 +1681,10 @@ export default function Shell({ token, onLogout }: Props) {
                     }
                     onSelect={(n) => openById(n.id)}
                     onCreateChild={(n) => void createChild(n)}
+                    onToggleFavorite={(n) => toggleFavorite(n.id)}
+                    onCopyLink={(n) => void copyPageLink(n.id)}
+                    onDuplicate={(n) => void duplicateNodeById(n.id)}
+                    onMoveModal={(n) => setMoveTargetNode(n)}
                     onDelete={(n) => void deleteNode(n)}
                     onRename={(n, title) => void renameNode(n, title)}
                     rowMenu={rowMenu}
@@ -1444,6 +1697,20 @@ export default function Shell({ token, onLogout }: Props) {
         </div>
 
         <div className={styles.railFooter}>
+          <button
+            type="button"
+            className={styles.settingsEntryBtn}
+            data-testid="sidebar-trash"
+            onClick={() => {
+              setTrashOpen(true);
+              setDrawerOpen(false);
+            }}
+            title="回收站"
+            aria-label="回收站"
+          >
+            <TrashIcon />
+            {!collapsed && <span className={styles.navText}>回收站</span>}
+          </button>
           <button
             type="button"
             className={styles.settingsEntryBtn}
@@ -1527,18 +1794,27 @@ export default function Shell({ token, onLogout }: Props) {
               <button className={styles.breadcrumbItem} onClick={() => clearActiveNode("push")}>
                 {spaceName}
               </button>
-              {ancestors.map((a) => (
-                <span key={a.id} style={{ display: "contents" }}>
-                  <span className={styles.breadcrumbSep} aria-hidden>/</span>
-                  <button className={styles.breadcrumbItem} onClick={() => openById(a.id)}>
-                    {a.title || "无标题"}
-                  </button>
-                </span>
-              ))}
+              {ancestors.map((a) => {
+                const aIcon = readPageIcon(a.props);
+                return (
+                  <span key={a.id} style={{ display: "contents" }}>
+                    <span className={styles.breadcrumbSep} aria-hidden>/</span>
+                    <button className={styles.breadcrumbItem} onClick={() => openById(a.id)}>
+                      {aIcon && <span className={styles.breadcrumbEmoji} aria-hidden>{aIcon}</span>}
+                      {a.title || "无标题"}
+                    </button>
+                  </span>
+                );
+              })}
               {activeNode && (
                 <>
                   <span className={styles.breadcrumbSep} aria-hidden>/</span>
-                  <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`}>
+                  <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`} data-testid="breadcrumb-current">
+                    {readPageIcon(activeNode.props) && (
+                      <span className={styles.breadcrumbEmoji} aria-hidden>
+                        {readPageIcon(activeNode.props)}
+                      </span>
+                    )}
                     {docTitle || "无标题"}
                   </span>
                   {currentReviewState === "verified" && (
@@ -1640,7 +1916,7 @@ export default function Shell({ token, onLogout }: Props) {
                 data-active={isFavorite ? "true" : undefined}
                 data-favorite={isFavorite ? "true" : "false"}
                 aria-pressed={isFavorite}
-                onClick={toggleFavorite}
+                onClick={() => toggleFavorite()}
                 title={isFavorite ? "取消收藏" : "收藏页面"}
                 aria-label={isFavorite ? "取消收藏" : "收藏页面"}
                 data-testid="topbar-favorite-btn"
@@ -1889,6 +2165,19 @@ export default function Shell({ token, onLogout }: Props) {
 
                   {activeNode && (
                     <>
+                      <button
+                        role="menuitem"
+                        className={styles.menuItem}
+                        data-testid="page-move-btn"
+                        onClick={() => {
+                          setShowMenu(false);
+                          setMoveTargetNode(activeNode);
+                        }}
+                        title="移动到其他父页面或空间根目录"
+                      >
+                        <MoveIcon />
+                        <span>移动到…</span>
+                      </button>
                       <div className={styles.menuDivider} role="separator" />
                       <button
                         role="menuitem"
@@ -1896,7 +2185,7 @@ export default function Shell({ token, onLogout }: Props) {
                         onClick={() => { setShowMenu(false); void deleteNode(activeNode); }}
                       >
                         <TrashIcon />
-                        <span>删除页面</span>
+                        <span>移至回收站</span>
                       </button>
                       <div className={styles.menuDivider} role="separator" />
                       <div className={styles.menuFooter} data-testid="page-menu-footer">
@@ -1968,6 +2257,8 @@ export default function Shell({ token, onLogout }: Props) {
                       onNodesChanged={refreshNodes}
                       onPresenceChange={setCollabPresence}
                       pageStyle={activePageStyle}
+                      nodeProps={activeNode.props}
+                      onUpdateProps={(patch) => updateNodeProps(activeNode.id, patch)}
                       onWordCountChange={setWordCount}
                       onMetaLoaded={handleEditorMetaLoaded}
                       onSaved={handleEditorSaved}
@@ -1983,45 +2274,38 @@ export default function Shell({ token, onLogout }: Props) {
                 </EditorBoundary>
               )
             ) : (
-              <div className={styles.emptyState}>
-                <p className={styles.emptyTitle}>
-                  {nodes.length === 0
-                    ? (narrow ? "从侧栏开始" : "从一个空白页面开始")
-                    : (narrow ? "打开侧栏选择文档" : "选择左侧文档开始编辑")}
-                </p>
-                <p className={styles.emptyBody}>
-                  {nodes.length === 0
-                    ? "新工作空间还是空的。新建一篇写起来，或把现有的 Markdown 带进来。"
-                    : "也可以直接新建一篇，或者从 Markdown 导入。"}
-                </p>
-                <div className={styles.emptyActions}>
-                  <button
-                    className={styles.emptyAction}
-                    onClick={() => void createDoc()}
-                    disabled={creating || !defaultSpaceId}
-                  >
-                    <PlusIcon />
-                    <span>新建文档</span>
-                  </button>
-                  <button
-                    className={styles.emptyAction}
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={!defaultSpaceId || busy !== null}
-                  >
-                    <ImportIcon />
-                    <span>导入 Markdown</span>
-                  </button>
-                  <button className={styles.emptyAction} onClick={() => setSearchOpen(true)}>
-                    <SearchIcon />
-                    <span>检索已有文档</span>
-                  </button>
-                </div>
-                <p className={styles.emptyHint}>
-                  {nodes.length === 0
-                    ? "导入支持单篇 Markdown，也支持整个文件夹（按目录树建文档）。"
-                    : "检索框（⌘K）能搜到全部文档正文。"}
-                </p>
-              </div>
+              <Suspense
+                fallback={
+                  <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入首页">
+                    <div className={styles.skelTitle} />
+                    {[90, 75, 82, 60].map((w, i) => (
+                      <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
+                    ))}
+                  </div>
+                }
+              >
+                <HomePane
+                  token={token}
+                  spaceName={spaceName}
+                  nodes={nodes}
+                  favoriteNodes={favoriteNodes}
+                  inboxTotal={inboxTotal}
+                  inboxStaleCount={inboxStaleCount}
+                  creating={creating}
+                  canCreate={Boolean(defaultSpaceId)}
+                  busyImport={busy !== null}
+                  onOpenNode={(id) => openById(id)}
+                  onCreateDoc={() => void createDoc()}
+                  onCreateCollection={() => void createCollection()}
+                  onOpenCapture={() => setCapture({})}
+                  onOpenSearch={() => setSearchOpen(true)}
+                  onOpenInbox={() => {
+                    setSettingsState((prev) => ({ ...prev, open: false }));
+                    setInboxOpen(true);
+                  }}
+                  onImportMarkdown={() => fileInputRef.current?.click()}
+                />
+              </Suspense>
             )}
           </div>
         </div>
@@ -2044,10 +2328,21 @@ export default function Shell({ token, onLogout }: Props) {
       <SearchPalette
         open={searchOpen}
         token={token}
+        spaceName={spaceName}
+        nodes={nodes}
+        commands={paletteCommands}
         onClose={() => setSearchOpen(false)}
-        onPick={(id) => {
+        onPick={(id, blockId) => {
           setSearchOpen(false);
           openById(id);
+          if (blockId) {
+            const nextHash = `#block-${blockId}`;
+            if (window.location.hash === nextHash) {
+              window.dispatchEvent(new HashChangeEvent("hashchange"));
+            } else {
+              window.location.hash = nextHash;
+            }
+          }
         }}
       />
       )}
@@ -2148,6 +2443,36 @@ export default function Shell({ token, onLogout }: Props) {
           }}
         />
       )}
+
+      {trashOpen && (
+        <TrashModal
+          token={token}
+          onClose={() => setTrashOpen(false)}
+          onRestored={(restored) => {
+            refreshNodes();
+            setNotice({ title: `已从回收站恢复「${restored.title || "无标题"}」` });
+          }}
+          onOpenNode={(nodeId) => {
+            setTrashOpen(false);
+            openById(nodeId);
+          }}
+        />
+      )}
+
+      {moveTargetNode && (
+        <MoveNodeModal
+          node={moveTargetNode}
+          nodes={nodes}
+          spaceName={spaceName}
+          onMove={async (targetParentId) => {
+            await moveNode(moveTargetNode.id, {
+              parentId: targetParentId,
+              spaceId: moveTargetNode.spaceId,
+            });
+          }}
+          onClose={() => setMoveTargetNode(null)}
+        />
+      )}
       </Suspense>
     </div>
   );
@@ -2173,22 +2498,17 @@ function buildTree(nodes: NavNode[]): TreeEntry[] {
   return walk(null);
 }
 
-function countDescendants(nodes: NavNode[], rootId: string): number {
-  const children = new Map<string, string[]>();
-  for (const n of nodes) {
-    if (!n.parentId) continue;
-    const list = children.get(n.parentId) ?? [];
-    list.push(n.id);
-    children.set(n.parentId, list);
+function isDescendant(nodes: NavNode[], ancestorId: string, targetId: string): boolean {
+  if (ancestorId === targetId) return true;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  let cur = byId.get(targetId)?.parentId ?? null;
+  const seen = new Set<string>([targetId]);
+  while (cur && !seen.has(cur)) {
+    if (cur === ancestorId) return true;
+    seen.add(cur);
+    cur = byId.get(cur)?.parentId ?? null;
   }
-  let count = 0;
-  const stack = [...(children.get(rootId) ?? [])];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    count++;
-    stack.push(...(children.get(id) ?? []));
-  }
-  return count;
+  return false;
 }
 
 function TreeRow({
@@ -2197,9 +2517,22 @@ function TreeRow({
   collapsed,
   collapsedFolders,
   activeId,
+  allNodes,
+  dragNodeId,
+  dragNodeIdRef,
+  dropTarget,
+  onDragStartNode,
+  onDragOverNode,
+  onDragLeaveNode,
+  onDropNode,
+  onDragEndNode,
   onToggle,
   onSelect,
   onCreateChild,
+  onToggleFavorite,
+  onCopyLink,
+  onDuplicate,
+  onMoveModal,
   onDelete,
   onRename,
   rowMenu,
@@ -2210,9 +2543,22 @@ function TreeRow({
   collapsed: boolean;
   collapsedFolders: Set<string>;
   activeId: string | null;
+  allNodes: NavNode[];
+  dragNodeId: string | null;
+  dragNodeIdRef: React.MutableRefObject<string | null>;
+  dropTarget: { nodeId: string; zone: "before" | "inside" | "after" } | null;
+  onDragStartNode: (id: string) => void;
+  onDragOverNode: (targetId: string, zone: "before" | "inside" | "after") => void;
+  onDragLeaveNode: (targetId: string) => void;
+  onDropNode: (draggedId: string, targetNode: NavNode, zone: "before" | "inside" | "after") => void;
+  onDragEndNode: () => void;
   onToggle: (id: string) => void;
   onSelect: (node: NavNode) => void;
   onCreateChild: (node: NavNode) => void;
+  onToggleFavorite: (node: NavNode) => void;
+  onCopyLink: (node: NavNode) => void;
+  onDuplicate: (node: NavNode) => void;
+  onMoveModal: (node: NavNode) => void;
   onDelete: (node: NavNode) => void;
   onRename: (node: NavNode, title: string) => void;
   rowMenu: { nodeId: string; renaming: boolean } | null;
@@ -2223,6 +2569,9 @@ function TreeRow({
   const folded = collapsedFolders.has(node.id);
   const menuOpen = rowMenu?.nodeId === node.id;
   const rowRef = useRef<HTMLLIElement>(null);
+  const customIcon = readPageIcon(node.props);
+  const isFav = readPageFavorite(node.props);
+  const activeDropZone = dropTarget?.nodeId === node.id ? dropTarget.zone : undefined;
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -2238,6 +2587,23 @@ function TreeRow({
     };
   }, [menuOpen, onRowMenu]);
 
+  const computeZone = (e: React.DragEvent<HTMLLIElement>): "before" | "inside" | "after" => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+    if (ratio < 0.25) return "before";
+    if (ratio > 0.75) return "after";
+    return "inside";
+  };
+
+  const renderNodeIcon = () =>
+    customIcon ? (
+      <span className={styles.navEmoji} aria-hidden>{customIcon}</span>
+    ) : node.type === "collection" ? (
+      <CollectionIcon className={styles.navIcon} />
+    ) : (
+      <DocIcon className={styles.navIcon} />
+    );
+
   return (
     <>
       <li
@@ -2246,7 +2612,44 @@ function TreeRow({
         aria-selected={activeId === node.id}
         className={styles.navItem}
         // S-01：每深一层缩进 8px（推断，02 给的是「每层 +8px」）
-        style={{ paddingLeft: collapsed ? undefined : 8 + depth * 8, position: "relative" }}
+        style={{ paddingLeft: collapsed ? undefined : 8 + depth * 12, position: "relative" }}
+        draggable={!collapsed && !(menuOpen && rowMenu?.renaming)}
+        data-dragging={dragNodeId === node.id ? "true" : undefined}
+        data-drop-zone={activeDropZone}
+        data-depth={depth}
+        data-parent-id={node.parentId ?? ""}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", node.id);
+          onDragStartNode(node.id);
+        }}
+        onDragOver={(e) => {
+          const draggedId = dragNodeIdRef.current || e.dataTransfer.getData("text/plain");
+          if (!draggedId || draggedId === node.id || isDescendant(allNodes, draggedId, node.id)) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          onDragOverNode(node.id, computeZone(e));
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          onDragLeaveNode(node.id);
+        }}
+        onDrop={(e) => {
+          const draggedId = dragNodeIdRef.current || e.dataTransfer.getData("text/plain");
+          if (!draggedId || draggedId === node.id || isDescendant(allNodes, draggedId, node.id)) {
+            onDragEndNode();
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          const zone = activeDropZone ?? computeZone(e);
+          onDropNode(draggedId, node, zone);
+        }}
+        onDragEnd={onDragEndNode}
         onClick={() => onSelect(node)}
         tabIndex={0}
         onKeyDown={(e) => e.key === "Enter" && onSelect(node)}
@@ -2258,11 +2661,7 @@ function TreeRow({
         {hasChildren && !collapsed ? (
           /* S-07：图标与箭头同槽，hover 时互换 */
           <span className={styles.slot}>
-            {node.type === "collection" ? (
-              <CollectionIcon className={styles.navIcon} />
-            ) : (
-              <DocIcon className={styles.navIcon} />
-            )}
+            {renderNodeIcon()}
             <button
               className={styles.chevron}
               aria-label={folded ? "展开" : "折叠"}
@@ -2274,10 +2673,8 @@ function TreeRow({
               <ChevronIcon open={!folded} />
             </button>
           </span>
-        ) : node.type === "collection" ? (
-          <CollectionIcon className={styles.navIcon} />
         ) : (
-          <DocIcon className={styles.navIcon} />
+          renderNodeIcon()
         )}
         {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
         {!collapsed && (
@@ -2300,6 +2697,7 @@ function TreeRow({
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               title="更多操作"
+              data-testid={`tree-row-more-${node.id}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
@@ -2309,7 +2707,7 @@ function TreeRow({
               <MoreIcon />
             </button>
             {menuOpen && (
-              <div className={styles.rowMenu} role="menu" onClick={(e) => e.stopPropagation()}>
+              <div className={styles.rowMenu} role="menu" data-testid="tree-row-menu" onClick={(e) => e.stopPropagation()}>
                 {rowMenu.renaming ? (
                   <input
                     autoFocus
@@ -2328,6 +2726,7 @@ function TreeRow({
                     <button
                       role="menuitem"
                       className={styles.menuItem}
+                      data-testid="tree-menu-rename"
                       onClick={() => onRowMenu({ nodeId: node.id, renaming: true })}
                     >
                       重命名
@@ -2335,9 +2734,43 @@ function TreeRow({
                     <button
                       role="menuitem"
                       className={styles.menuItem}
+                      data-testid="tree-menu-favorite"
+                      onClick={() => { onRowMenu(null); onToggleFavorite(node); }}
+                    >
+                      {isFav ? "取消收藏" : "收藏"}
+                    </button>
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      data-testid="tree-menu-copy-link"
+                      onClick={() => { onRowMenu(null); onCopyLink(node); }}
+                    >
+                      复制链接
+                    </button>
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      data-testid="tree-menu-duplicate"
+                      onClick={() => { onRowMenu(null); onDuplicate(node); }}
+                    >
+                      创建副本
+                    </button>
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      data-testid="tree-menu-move"
+                      onClick={() => { onRowMenu(null); onMoveModal(node); }}
+                    >
+                      移动到…
+                    </button>
+                    <div className={styles.menuDivider} role="separator" />
+                    <button
+                      role="menuitem"
+                      className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                      data-testid="tree-menu-trash"
                       onClick={() => { onRowMenu(null); onDelete(node); }}
                     >
-                      删除
+                      移至回收站
                     </button>
                   </>
                 )}
@@ -2355,9 +2788,22 @@ function TreeRow({
             collapsed={collapsed}
             collapsedFolders={collapsedFolders}
             activeId={activeId}
+            allNodes={allNodes}
+            dragNodeId={dragNodeId}
+            dragNodeIdRef={dragNodeIdRef}
+            dropTarget={dropTarget}
+            onDragStartNode={onDragStartNode}
+            onDragOverNode={onDragOverNode}
+            onDragLeaveNode={onDragLeaveNode}
+            onDropNode={onDropNode}
+            onDragEndNode={onDragEndNode}
             onToggle={onToggle}
             onSelect={onSelect}
             onCreateChild={onCreateChild}
+            onToggleFavorite={onToggleFavorite}
+            onCopyLink={onCopyLink}
+            onDuplicate={onDuplicate}
+            onMoveModal={onMoveModal}
             onDelete={onDelete}
             onRename={onRename}
             rowMenu={rowMenu}
@@ -2381,6 +2827,14 @@ function ImportIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 5 17 10" /><line x1="12" y1="5" x2="12" y2="16" />
+    </svg>
+  );
+}
+
+function MoveIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M13 17l5-5-5-5" /><path d="M6 17l5-5-5-5" />
     </svg>
   );
 }

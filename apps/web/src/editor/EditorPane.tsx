@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } from "react";
 // tippy 只给斜杠菜单 / @提及弹层用；放在编辑器里引入，别让它的 CSS 把
 // 整个 vendor chunk 拖进登录页和首屏
 import "tippy.js/dist/tippy.css";
@@ -13,6 +13,7 @@ import {
   EditStamp,
   EmbedBlock,
   SynoImage,
+  TocBlock,
   inkOwner,
   lowlight,
   synoExtensions,
@@ -28,13 +29,16 @@ import BlockHandle from "./blocks/BlockHandle.tsx";
 import { CalloutView } from "./blocks/CalloutView.tsx";
 import { CodeBlockView } from "./blocks/CodeBlockView.tsx";
 import { ImageBlockView } from "./blocks/ImageBlockView.tsx";
-import { ImageInsertPopover } from "./blocks/ImageInsertPopover.tsx";
+import { TocBlockView } from "./blocks/TocBlockView.tsx";
 import {
   IMAGE_PICKER_EVENT,
   updateImageRuntimeContext,
   uploadImageFile,
   type ImagePickerRequest,
 } from "./blocks/imageUpload.ts";
+import { PageCoverBanner, PageIdentityControls } from "./identity/PageIdentityHeader.tsx";
+import { extractEditorHeadings } from "./headings.ts";
+import { readPageCover, readPageIcon, serializePageCover } from "../lib/page-identity.ts";
 import { AuthorGutter, type GutterAuthor } from "./AuthorGutter.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
 import { BlockSelection } from "./blocks/BlockSelection.ts";
@@ -65,7 +69,6 @@ import {
 import { LinkHoverPreview } from "./nodelink/LinkHoverPreview.tsx";
 import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
-import { LinkDialog } from "./LinkDialog.tsx";
 import { callOp, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
 import {
   forgetCachedDocMeta,
@@ -76,6 +79,14 @@ import {
 } from "../lib/doc-cache.ts";
 import { openLocalMirror, type LocalMirror } from "./offline.ts";
 import styles from "./EditorPane.module.css";
+
+const MiniToc = lazy(() => import("./MiniToc.tsx"));
+const ImageInsertPopover = lazy(() =>
+  import("./blocks/ImageInsertPopover.tsx").then((m) => ({ default: m.ImageInsertPopover })),
+);
+const LinkDialog = lazy(() =>
+  import("./LinkDialog.tsx").then((m) => ({ default: m.LinkDialog })),
+);
 
 type ConnStatus = "connecting" | "connected" | "error";
 
@@ -99,6 +110,10 @@ interface Props {
   onPresenceChange?: (present: PresenceEntry[]) => void;
   /** 页面级排版样式与锁定状态（来自节点 props.pageStyle） */
   pageStyle?: PageStyle;
+  /** 外层受控节点 props（图标、封面等变更立即双向同步） */
+  nodeProps?: Record<string, unknown>;
+  /** 更新节点 props（图标、封面等）回调；缺省时由编辑器内部直接调 node.updateProps */
+  onUpdateProps?: (patch: Record<string, unknown>) => Promise<void> | void;
   /** 正文字数变化时回调给顶栏 ⋯ 菜单底部展示 */
   onWordCountChange?: (count: number) => void;
   /** node.get 返回最新节点元信息（props / updatedAt）时同步给外层 */
@@ -150,6 +165,8 @@ export default function EditorPane({
   onNodesChanged,
   onPresenceChange,
   pageStyle,
+  nodeProps,
+  onUpdateProps,
   onWordCountChange,
   onMetaLoaded,
   onSaved,
@@ -165,10 +182,39 @@ export default function EditorPane({
   // 后台请求回来再覆盖。为空才走「等请求」的老路
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(() => getCachedDocMeta(nodeId));
   const [titleLive, setTitleLive] = useState("");
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
+  const effectiveProps = nodeProps ?? nodeMeta?.props;
+  const pageIcon = useMemo(() => readPageIcon(effectiveProps), [effectiveProps]);
+  const pageCover = useMemo(() => readPageCover(effectiveProps), [effectiveProps]);
   // 页面级排版配置：优先使用外层受控值（即时响应菜单点击），缺省时回退 nodeMeta.props
   const effectiveStyle = useMemo<PageStyle>(
-    () => pageStyle ?? readPageStyle(nodeMeta?.props),
-    [pageStyle, nodeMeta?.props],
+    () => pageStyle ?? readPageStyle(effectiveProps),
+    [pageStyle, effectiveProps],
+  );
+  const handleUpdateProps = useCallback(
+    (patch: Record<string, unknown>) => {
+      if (onUpdateProps) {
+        void onUpdateProps(patch);
+        return;
+      }
+      const prev = nodeMetaRef.current?.props ?? {};
+      const next: Record<string, unknown> = { ...prev };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete next[k];
+        else next[k] = v;
+      }
+      setNodeMeta((cur) => (cur ? { ...cur, props: next } : cur));
+      void callOp<{ node: NodeMeta }>("node.updateProps", { nodeId, props: patch }, token)
+        .then((res) => {
+          setNodeMeta((cur) => (cur ? { ...cur, props: res.node.props, updatedAt: res.node.updatedAt } : res.node));
+          putCachedDocMeta(res.node);
+          onMetaLoadedRef.current?.(res.node);
+        })
+        .catch(() => {
+          setNodeMeta((cur) => (cur ? { ...cur, props: prev } : cur));
+        });
+    },
+    [nodeId, token, onUpdateProps],
   );
   const isLocked = Boolean(effectiveStyle.locked || readOnly);
   const readOnlyRef = useRef(isLocked);
@@ -504,6 +550,13 @@ export default function EditorPane({
           return EmbedBlock.extend({
             addNodeView() {
               return ReactNodeViewRenderer(EmbedBlockView, { as: "div", attrs: blockViewAttrs });
+            },
+          });
+        }
+        if (ext.name === "toc") {
+          return TocBlock.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(TocBlockView, { as: "div", attrs: blockViewAttrs });
             },
           });
         }
@@ -844,6 +897,11 @@ export default function EditorPane({
     // docVersion 驱动重算：正文每变一次跟着刷新
   }, [editor, docVersion]);
 
+  const headings = useMemo(() => {
+    void docVersion;
+    return extractEditorHeadings(editor);
+  }, [editor, docVersion]);
+
   // 本地改动 → 「保存中」。监听 ydoc 而不是 editor：编辑器只反映本文档，
   // 而 origin 能区分「我改的」和「远端合进来的」——远端改动不该反复闪「保存中」。
   // Hocuspocus 把远端更新按 provider 作为 origin 应用，比一比即可
@@ -867,6 +925,7 @@ export default function EditorPane({
     setPicker(null);
     setBlockPicker(null);
     setImagePicker(null);
+    setCoverPickerOpen(false);
     flashedHashRef.current = "";
     setPersistedVersion(0);
   }, [nodeId]);
@@ -875,6 +934,14 @@ export default function EditorPane({
 
   return (
     <>
+      <PageCoverBanner
+        token={token}
+        cover={pageCover}
+        readOnly={isLocked}
+        pickerOpen={coverPickerOpen}
+        onPickerOpenChange={setCoverPickerOpen}
+        onUpdateCover={(next) => handleUpdateProps({ cover: serializePageCover(next) })}
+      />
       <div
         className={styles.wrap}
         data-testid="editor-wrap"
@@ -883,6 +950,15 @@ export default function EditorPane({
         data-full-width={effectiveStyle.fullWidth ? "true" : undefined}
         data-locked={isLocked ? "true" : undefined}
       >
+        {nodeMeta && (
+          <PageIdentityControls
+            token={token}
+            icon={pageIcon}
+            cover={pageCover}
+            readOnly={isLocked}
+            onUpdateProps={handleUpdateProps}
+          />
+        )}
         {nodeMeta && (
           <TitleEditor
             nodeId={nodeId}
@@ -904,7 +980,9 @@ export default function EditorPane({
             <BubbleToolbar editor={editor} onLinkClick={() => setShowLinkDialog(true)} />
           )}
           {showLinkDialog && editor && (
-            <LinkDialog editor={editor} onClose={() => setShowLinkDialog(false)} />
+            <Suspense fallback={null}>
+              <LinkDialog editor={editor} onClose={() => setShowLinkDialog(false)} />
+            </Suspense>
           )}
           {docEmpty && !loadError && editor && !isLocked && (
             <div className={styles.emptyGuide} aria-hidden>
@@ -923,17 +1001,19 @@ export default function EditorPane({
           )}
           {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} nodeId={nodeId} />}
           {imagePicker && editor && !isLocked && (
-            <ImageInsertPopover
-              editor={editor}
-              token={token}
-              request={imagePicker}
-              onClose={() => {
-                setImagePicker(null);
-                window.requestAnimationFrame(() => {
-                  if (!editor.isDestroyed) editor.commands.focus();
-                });
-              }}
-            />
+            <Suspense fallback={null}>
+              <ImageInsertPopover
+                editor={editor}
+                token={token}
+                request={imagePicker}
+                onClose={() => {
+                  setImagePicker(null);
+                  window.requestAnimationFrame(() => {
+                    if (!editor.isDestroyed) editor.commands.focus();
+                  });
+                }}
+              />
+            </Suspense>
           )}
           <AuthorGutter
             editor={editor}
@@ -1006,6 +1086,11 @@ export default function EditorPane({
           />
         )}
       </div>
+      {editor && headings.length >= 2 && (
+        <Suspense fallback={null}>
+          <MiniToc editor={editor} bodyRef={bodyRef} headings={headings} />
+        </Suspense>
+      )}
       {/* 放在 .wrap 外：它按 .canvas 定位，浮在视口右下，不随正文滚走 */}
       <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
         <span

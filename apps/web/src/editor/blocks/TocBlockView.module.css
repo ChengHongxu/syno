@@ -1,0 +1,83 @@
+.tocBlock {
+  margin: 8px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+  font-family: var(--font-ui);
+  user-select: none;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.tocBlock[data-selected="true"] {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--selection);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.count {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.empty {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.link {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.link[data-level="2"] {
+  padding-left: 20px;
+}
+
+.link[data-level="3"] {
+  padding-left: 36px;
+  font-size: 13px;
+}
+
+.link:hover {
+  background: var(--hover);
+  color: var(--ink);
+  text-decoration-color: var(--ink-2);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}

@@ -17,13 +17,16 @@ import {
   nodeEdges,
   nodeGet,
   nodeList,
+  nodeListTrash,
   nodeMove,
   nodePatchBlocks,
+  nodePurge,
   nodeRestore,
   nodeSetBlocks,
   nodeSetReviewState,
   nodeUpdateProps,
   nodeUpdateTitle,
+  type TrashNodeView,
 } from "./ops/nodes.js";
 import { spaceCreate, spaceList } from "./ops/spaces.js";
 import {
@@ -261,7 +264,9 @@ const ALL: AnyOp[] = [
   nodeEdges,
   blockSearch,
   nodeDelete,
+  nodeListTrash,
   nodeRestore,
+  nodePurge,
   nodeSetReviewState,
   collectionQuery,
   collectionUpdateSchema,
@@ -601,5 +606,5 @@ export function ownerContext(
 }
 
 export { RELATION_RANK };
-export type { Relation };
+export type { Relation, TrashNodeView };
 export { verifyAuditChain, type AuditChainVerification } from "./audit.js";

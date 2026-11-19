@@ -12,7 +12,7 @@ import {
 } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { sweepExpiredNodes } from "./inbox.js";
-import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import {
   assertPatchBlocksAllowed,
   assertSetBlocksAllowed,
@@ -79,6 +79,177 @@ export function toNodeView(r: NodeRow): NodeView {
     updatedBy: r.updated_by,
     updatedAt: r.updated_at.toISOString(),
   };
+}
+
+/** 回收站节点视图 */
+export interface TrashNodeView {
+  id: string;
+  type: string;
+  title: string;
+  spaceId: string;
+  parentId: string | null;
+  props: Record<string, unknown>;
+  deletedAt: string;
+  updatedAt: string;
+}
+
+export function toTrashNodeView(r: NodeRow): TrashNodeView {
+  return {
+    id: r.id,
+    type: r.type,
+    title: r.title,
+    spaceId: r.space_id,
+    parentId: r.parent_id,
+    props: r.props,
+    deletedAt: (r.deleted_at ?? r.updated_at).toISOString(),
+    updatedAt: r.updated_at.toISOString(),
+  };
+}
+
+async function rekeySiblings(
+  c: import("pg").PoolClient,
+  spaceId: string,
+  parentId: string | null,
+  excludeId: string,
+): Promise<void> {
+  const res = await c.query<{ id: string }>(
+    parentId
+      ? `select id from nodes
+          where space_id = $1 and parent_id = $2 and deleted_at is null and id <> $3
+          order by sort_key collate "C" asc, id asc`
+      : `select id from nodes
+          where space_id = $1 and parent_id is null and deleted_at is null and id <> $2
+          order by sort_key collate "C" asc, id asc`,
+    parentId ? [spaceId, parentId, excludeId] : [spaceId, excludeId],
+  );
+  let prev: string | null = null;
+  for (const row of res.rows) {
+    const next = keyBetween(prev, null);
+    await c.query("update nodes set sort_key = $2 where id = $1", [row.id, next]);
+    prev = next;
+  }
+}
+
+async function computeMoveSortKey(
+  c: import("pg").PoolClient,
+  spaceId: string,
+  parentId: string | null,
+  nodeId: string,
+  beforeId: string | null | undefined,
+  afterId: string | null | undefined,
+): Promise<string> {
+  if (beforeId && afterId) {
+    throw new AppError("bad_request", "beforeId 与 afterId 不能同时指定");
+  }
+  if (beforeId === nodeId || afterId === nodeId) {
+    throw new AppError("bad_request", "不能相对于自身排序");
+  }
+
+  if (beforeId) {
+    const readWindow = async (): Promise<{ prevKey: string | null; beforeKey: string }> => {
+      const anchorRes = await c.query<{ sort_key: string; space_id: string; parent_id: string | null }>(
+        "select sort_key, space_id, parent_id from nodes where id = $1 and deleted_at is null",
+        [beforeId],
+      );
+      const anchor = anchorRes.rows[0];
+      if (!anchor) throw new AppError("not_found", "beforeId 不存在");
+      if (anchor.space_id !== spaceId || anchor.parent_id !== parentId) {
+        throw new AppError("bad_request", "beforeId 不在目标父级下");
+      }
+      const prevRes = await c.query<{ sort_key: string }>(
+        parentId
+          ? `select sort_key from nodes
+              where space_id = $1 and parent_id = $2 and deleted_at is null
+                and id <> $3 and id <> $4
+                and (sort_key collate "C", id) < ($5, $4)
+              order by sort_key collate "C" desc, id desc
+              limit 1`
+          : `select sort_key from nodes
+              where space_id = $1 and parent_id is null and deleted_at is null
+                and id <> $2 and id <> $3
+                and (sort_key collate "C", id) < ($4, $3)
+              order by sort_key collate "C" desc, id desc
+              limit 1`,
+        parentId
+          ? [spaceId, parentId, nodeId, beforeId, anchor.sort_key]
+          : [spaceId, nodeId, beforeId, anchor.sort_key],
+      );
+      return { prevKey: prevRes.rows[0]?.sort_key ?? null, beforeKey: anchor.sort_key };
+    };
+
+    let { prevKey, beforeKey } = await readWindow();
+    if (prevKey !== null && prevKey >= beforeKey) {
+      await rekeySiblings(c, spaceId, parentId, nodeId);
+      ({ prevKey, beforeKey } = await readWindow());
+    }
+    let candidate = keyBetween(prevKey, beforeKey);
+    if (!((prevKey === null || candidate > prevKey) && candidate < beforeKey)) {
+      await rekeySiblings(c, spaceId, parentId, nodeId);
+      ({ prevKey, beforeKey } = await readWindow());
+      candidate = keyBetween(prevKey, beforeKey);
+    }
+    return candidate;
+  }
+
+  if (afterId) {
+    const readWindow = async (): Promise<{ afterKey: string; nextKey: string | null }> => {
+      const anchorRes = await c.query<{ sort_key: string; space_id: string; parent_id: string | null }>(
+        "select sort_key, space_id, parent_id from nodes where id = $1 and deleted_at is null",
+        [afterId],
+      );
+      const anchor = anchorRes.rows[0];
+      if (!anchor) throw new AppError("not_found", "afterId 不存在");
+      if (anchor.space_id !== spaceId || anchor.parent_id !== parentId) {
+        throw new AppError("bad_request", "afterId 不在目标父级下");
+      }
+      const nextRes = await c.query<{ sort_key: string }>(
+        parentId
+          ? `select sort_key from nodes
+              where space_id = $1 and parent_id = $2 and deleted_at is null
+                and id <> $3 and id <> $4
+                and (sort_key collate "C", id) > ($5, $4)
+              order by sort_key collate "C" asc, id asc
+              limit 1`
+          : `select sort_key from nodes
+              where space_id = $1 and parent_id is null and deleted_at is null
+                and id <> $2 and id <> $3
+                and (sort_key collate "C", id) > ($4, $3)
+              order by sort_key collate "C" asc, id asc
+              limit 1`,
+        parentId
+          ? [spaceId, parentId, nodeId, afterId, anchor.sort_key]
+          : [spaceId, nodeId, afterId, anchor.sort_key],
+      );
+      return { afterKey: anchor.sort_key, nextKey: nextRes.rows[0]?.sort_key ?? null };
+    };
+
+    let { afterKey, nextKey } = await readWindow();
+    if (nextKey !== null && afterKey >= nextKey) {
+      await rekeySiblings(c, spaceId, parentId, nodeId);
+      ({ afterKey, nextKey } = await readWindow());
+    }
+    let candidate = keyBetween(afterKey, nextKey);
+    if (!(candidate > afterKey && (nextKey === null || candidate < nextKey))) {
+      await rekeySiblings(c, spaceId, parentId, nodeId);
+      ({ afterKey, nextKey } = await readWindow());
+      candidate = keyBetween(afterKey, nextKey);
+    }
+    return candidate;
+  }
+
+  const tailRes = await c.query<{ sort_key: string }>(
+    parentId
+      ? `select sort_key from nodes
+          where space_id = $1 and parent_id = $2 and deleted_at is null and id <> $3
+          order by sort_key collate "C" desc
+          limit 1`
+      : `select sort_key from nodes
+          where space_id = $1 and parent_id is null and deleted_at is null and id <> $2
+          order by sort_key collate "C" desc
+          limit 1`,
+    parentId ? [spaceId, parentId, nodeId] : [spaceId, nodeId],
+  );
+  return keyBetween(tailRes.rows[0]?.sort_key ?? null, null);
 }
 
 async function nextSortKey(
@@ -491,13 +662,14 @@ export const nodeMove = defineOp({
   name: "node.move",
   title: "移动节点",
   description:
-    "把节点移动到另一个父节点或空间下的指定位置。beforeId 指定插入在哪个兄弟节点之前；省略则追加到末尾。" +
-    "中风险操作，会记录审计。",
+    "把节点移动到另一个父节点或空间下的指定位置。支持 beforeId（插入在指定兄弟前）与 afterId（插入在指定兄弟后）；" +
+    "省略两者则追加到目标父级末尾。自动校验循环引用并级联跨空间移动的子孙节点。中风险操作，会记录审计。",
   input: z.object({
     nodeId: z.string(),
     parentId: z.string().nullable().optional(),
     spaceId: z.string().optional(),
     beforeId: z.string().nullable().optional(),
+    afterId: z.string().nullable().optional(),
   }),
   output: z.object({ node: z.custom<NodeView>() }),
   relation: "editor",
@@ -508,34 +680,81 @@ export const nodeMove = defineOp({
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
     const spaceId = input.spaceId ?? row.space_id;
+    const spaceChanged = spaceId !== row.space_id;
+    const parentId =
+      input.parentId === undefined
+        ? spaceChanged
+          ? null
+          : row.parent_id
+        : input.parentId;
 
-    let parentId = input.parentId === undefined ? row.parent_id : input.parentId;
-    if (parentId === input.nodeId) throw new AppError("bad_request", "不能把节点移动到自己下面");
-    if (parentId) {
+    if (spaceChanged) {
+      const sp = await c.query<{ id: string }>(
+        "select id from spaces where id = $1 and workspace_id = $2",
+        [spaceId, ctx.principal.workspace_id],
+      );
+      if (!sp.rows[0]) throw new AppError("not_found", "目标空间不存在");
+      await assertAccess(
+        c,
+        ctx.principal,
+        "editor",
+        parentId ? { type: "node", id: parentId } : { type: "space", id: spaceId },
+      );
+    }
+
+    if (parentId !== null) {
+      if (parentId === input.nodeId) {
+        throw new AppError("bad_request", "不能将页面移动到自身或其子页面下");
+      }
       const parent = await loadNode(c, parentId);
-      if (parent.space_id !== spaceId) {
+      if (parent.workspace_id !== ctx.principal.workspace_id || parent.space_id !== spaceId) {
         throw new AppError("bad_request", "父节点与目标空间不一致");
+      }
+      const cycle = await c.query(
+        `with recursive anc(id, parent_id, visited) as (
+           select id, parent_id, array[id] from nodes where id = $1
+           union all
+           select n.id, n.parent_id, anc.visited || n.id
+             from nodes n
+             join anc on n.id = anc.parent_id
+            where not (n.id = any(anc.visited))
+         )
+         select 1 from anc where id = $2 limit 1`,
+        [parentId, input.nodeId],
+      );
+      if (cycle.rows.length > 0) {
+        throw new AppError("bad_request", "不能将页面移动到自身或其子页面下");
       }
     }
 
-    const beforeKey = input.beforeId
-      ? (
-          await c.query<{ sort_key: string }>("select sort_key from nodes where id = $1", [
-            input.beforeId,
-          ])
-        ).rows[0]?.sort_key
-      : null;
-    if (input.beforeId && beforeKey === undefined) {
-      throw new AppError("not_found", "beforeId 不存在");
-    }
-    const sortKey = await nextSortKey(c, spaceId, parentId ?? null);
+    const sortKey = await computeMoveSortKey(
+      c,
+      spaceId,
+      parentId,
+      input.nodeId,
+      input.beforeId,
+      input.afterId,
+    );
 
     const updated = await c.query<NodeRow>(
       `update nodes set space_id = $2, parent_id = $3, sort_key = $4,
               updated_by = $5, updated_at = now()
         where id = $1 returning *`,
-      [input.nodeId, spaceId, parentId ?? null, beforeKey ?? sortKey, ctx.principal.id],
+      [input.nodeId, spaceId, parentId, sortKey, ctx.principal.id],
     );
+
+    if (spaceChanged) {
+      await c.query(
+        `with recursive d as (
+           select id from nodes where parent_id = $1
+           union all
+           select n.id from nodes n join d on n.parent_id = d.id
+         )
+         update nodes set space_id = $2, updated_by = $3, updated_at = now()
+          where id in (select id from d)`,
+        [input.nodeId, spaceId, ctx.principal.id],
+      );
+    }
 
     await recordChange(c, ctx, {
       op: "node.move",
@@ -544,9 +763,15 @@ export const nodeMove = defineOp({
       payload: {
         nodeId: input.nodeId,
         from: { spaceId: row.space_id, parentId: row.parent_id, sortKey: row.sort_key },
-        to: { spaceId, parentId: parentId ?? null },
+        to: { spaceId, parentId, sortKey },
       },
-      inverse: { kind: "node.restorePlacement", nodeId: input.nodeId, spaceId: row.space_id, parentId: row.parent_id, sortKey: row.sort_key },
+      inverse: {
+        kind: "node.restorePlacement",
+        nodeId: input.nodeId,
+        spaceId: row.space_id,
+        parentId: row.parent_id,
+        sortKey: row.sort_key,
+      },
     });
 
     return { node: toNodeView(updated.rows[0]!) };
@@ -830,14 +1055,60 @@ export const nodeDelete = defineOp({
   },
 });
 
+export const nodeListTrash = defineOp({
+  name: "node.listTrash",
+  title: "列出回收站节点",
+  description:
+    "列出当前工作空间（或指定空间）回收站中已软删除的节点，支持按标题关键字过滤，按删除时间倒序返回。只读操作。",
+  input: z.object({
+    spaceId: z.string().optional(),
+    query: z.string().max(200).optional(),
+    limit: z.number().int().min(1).max(200).default(100),
+  }),
+  output: z.object({
+    nodes: z.array(z.custom<TrashNodeView>()),
+  }),
+  relation: "viewer",
+  target: (input, ctx) =>
+    input.spaceId
+      ? { type: "space", id: input.spaceId }
+      : { type: "workspace", id: ctx.principal.workspace_id, anyScope: true },
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const q = input.query?.trim() ?? "";
+    const pattern = q ? `%${q.replace(/[%_\\]/g, (m) => `\\${m}`)}%` : null;
+    const res = await c.query<NodeRow>(
+      `select n.* from nodes n
+        where n.workspace_id = $1
+          and n.deleted_at is not null
+          and ($2::text is null or n.space_id = $2)
+          and ($3::text is null or n.title ilike $3 escape '\\')
+          and ${nodeViewerAclExistsSql("$5", "n", true)}
+        order by n.deleted_at desc, n.id desc
+        limit $4`,
+      [
+        ctx.principal.workspace_id,
+        input.spaceId ?? null,
+        pattern,
+        input.limit,
+        subjectOf(ctx.principal.id),
+      ],
+    );
+    return { nodes: res.rows.map(toTrashNodeView) };
+  },
+});
+
 export const nodeRestore = defineOp({
   name: "node.restore",
   title: "恢复节点",
   description:
     "恢复一次 node.delete 删掉的节点：根节点和同一次删除里一并标记的子孙节点。" +
-    "节点未被删除时返回 bad_request。",
+    "若原父节点仍在回收站或已不存在，自动将恢复节点提升至所属空间根级。节点未被删除时返回 bad_request。",
   input: z.object({ nodeId: z.string() }),
   output: z.object({
+    node: z.custom<NodeView>(),
     nodeId: z.string(),
     restoredIds: z.array(z.string()),
     count: z.number(),
@@ -848,26 +1119,45 @@ export const nodeRestore = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const root = await c.query<{ title: string | null; deleted_at: Date | null }>(
-      "select title, deleted_at from nodes where id = $1",
-      [input.nodeId],
-    );
+    const root = await c.query<NodeRow>("select * from nodes where id = $1", [input.nodeId]);
     const row = root.rows[0];
     if (!row) throw new AppError("not_found", "节点不存在");
     if (!row.deleted_at) throw new AppError("bad_request", "节点未被删除，无需恢复");
+
+    let promoteToRoot = false;
+    if (row.parent_id) {
+      const parentRes = await c.query<{ deleted_at: Date | null }>(
+        "select deleted_at from nodes where id = $1",
+        [row.parent_id],
+      );
+      const parent = parentRes.rows[0];
+      if (!parent || parent.deleted_at !== null) {
+        promoteToRoot = true;
+      }
+    }
+    const newRootSortKey = promoteToRoot ? await nextSortKey(c, row.space_id, null) : row.sort_key;
+
     // 同一次删除在一个事务里完成，deleted_at 相同；早先单独删掉的子孙保持删除状态
-    const restored = await c.query<{ id: string; doc: unknown }>(
+    const restored = await c.query<NodeRow>(
       `with recursive t as (
          select id from nodes where id = $1
          union all
          select n.id from nodes n join t on n.parent_id = t.id where n.deleted_at = $2
        )
-       update nodes set deleted_at = null, updated_by = $3, updated_at = now()
+       update nodes
+          set deleted_at = null,
+              parent_id = case when id = $1 and $4::boolean then null else parent_id end,
+              sort_key = case when id = $1 and $4::boolean then $5 else sort_key end,
+              updated_by = $3,
+              updated_at = now()
         where id in (select id from t)
-        returning id, doc`,
-      [input.nodeId, row.deleted_at, ctx.principal.id],
+        returning *`,
+      [input.nodeId, row.deleted_at, ctx.principal.id, promoteToRoot, newRootSortKey],
     );
     const restoredIds = restored.rows.map((r) => r.id);
+    const restoredRoot = restored.rows.find((r) => r.id === input.nodeId);
+    if (!restoredRoot) throw new AppError("internal", "恢复节点失败");
+
     for (const r of restored.rows) {
       if (isBlockTree(r.doc)) {
         await syncNodeLinks(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
@@ -878,10 +1168,90 @@ export const nodeRestore = defineOp({
       op: "node.restore",
       riskClass: 1,
       nodeId: input.nodeId,
-      payload: { nodeId: input.nodeId, title: row.title, restoredIds, count: restoredIds.length },
+      payload: {
+        nodeId: input.nodeId,
+        title: row.title,
+        restoredIds,
+        count: restoredIds.length,
+        promotedToRoot: promoteToRoot,
+      },
       inverse: { kind: "node.delete", nodeId: input.nodeId },
     });
-    return { nodeId: input.nodeId, restoredIds, count: restoredIds.length };
+    return {
+      node: toNodeView(restoredRoot),
+      nodeId: input.nodeId,
+      restoredIds,
+      count: restoredIds.length,
+    };
+  },
+});
+
+export const nodePurge = defineOp({
+  name: "node.purge",
+  title: "彻底删除节点",
+  description:
+    "从回收站永久删除指定节点及其所有子孙节点（不可恢复）。仅允许对已软删除（位于回收站中）的节点执行。",
+  input: z.object({ nodeId: z.string() }),
+  output: z.object({
+    nodeId: z.string(),
+    purgedIds: z.array(z.string()),
+    count: z.number(),
+  }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId, includeDeleted: true }),
+  baseRisk: 3,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const root = await c.query<{ id: string; title: string; deleted_at: Date | null }>(
+      "select id, title, deleted_at from nodes where id = $1",
+      [input.nodeId],
+    );
+    const row = root.rows[0];
+    if (!row) throw new AppError("not_found", "节点不存在");
+    if (!row.deleted_at) {
+      throw new AppError("bad_request", "只能彻底删除回收站中的节点，请先将其移入回收站");
+    }
+
+    const subtree = await c.query<{ id: string }>(
+      `with recursive t(id, visited) as (
+         select id, array[id] from nodes where id = $1
+         union all
+         select n.id, t.visited || n.id
+           from nodes n
+           join t on n.parent_id = t.id
+          where not (n.id = any(t.visited))
+       )
+       select id from t`,
+      [input.nodeId],
+    );
+    const purgedIds = subtree.rows.map((r) => r.id);
+
+    // 清理无外键约束的节点级授权；其余关联表（edges/node_links/node_mentions/block_acl/node_collab/share_links/share_comments/子 nodes）
+    // 均具备 ON DELETE CASCADE，agent_sessions.target_node_id 具备 ON DELETE SET NULL。
+    if (purgedIds.length > 0) {
+      await c.query(
+        "delete from grants where workspace_id = $1 and object = any($2::text[])",
+        [ctx.principal.workspace_id, purgedIds.map((id) => `node:${id}`)],
+      );
+    }
+
+    await c.query("delete from nodes where id = $1", [input.nodeId]);
+
+    await recordChange(c, ctx, {
+      op: "node.purge",
+      riskClass: 3,
+      nodeId: input.nodeId,
+      payload: {
+        nodeId: input.nodeId,
+        title: row.title,
+        purgedIds,
+        count: purgedIds.length,
+      },
+      inverse: null,
+    });
+
+    return { nodeId: input.nodeId, purgedIds, count: purgedIds.length };
   },
 });
 

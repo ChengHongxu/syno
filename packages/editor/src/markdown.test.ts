@@ -428,7 +428,7 @@ test("gist：引用链接，定义行不进正文", () => {
     ],
   );
   // 没定义的 [x] 原样保留
-  assert.equal(plain(markdownToInput("[TOC]")[0]!.content!), "[TOC]");
+  assert.equal(plain(markdownToInput("[UNDEF]")[0]!.content!), "[UNDEF]");
 });
 
 test("gist：<url> 自动链接与 GFM 裸链接、邮箱", () => {
@@ -526,11 +526,11 @@ const kinds = (md: string) => markdownToInputWithReport(md).warnings.map((w) => 
 
 test("报告：常见不支持写法各报一条，带次数和例子", () => {
   const { warnings } = markdownToInputWithReport(
-    "[TOC]\n\n文字 ![a](b.png) 和 ![c](d.png)\n\n<b>粗</b> <br> <u>下</u>\n\n脚注[^1]\n\n[^1]: 注释\n\n$$x_1^2$$",
+    "文字 ![a](b.png) 和 ![c](d.png)\n\n<b>粗</b> <br> <u>下</u>\n\n脚注[^1]\n\n[^1]: 注释\n\n$$x_1^2$$",
   );
   assert.deepEqual(
     warnings.map((w) => [w.kind, w.count]),
-    [["toc", 1], ["inline-image", 2], ["html", 2], ["footnote", 2], ["math", 1]],
+    [["inline-image", 2], ["html", 2], ["footnote", 2], ["math", 1]],
   );
   assert.equal(warnings.find((w) => w.kind === "html")!.sample, "<b>");
   for (const w of warnings) assert.ok(w.message && w.hint);
@@ -538,7 +538,7 @@ test("报告：常见不支持写法各报一条，带次数和例子", () => {
 
 test("报告：支持的写法不报", () => {
   assert.deepEqual(
-    kinds("# 标题\n\n![图](a.png)\n\n<u>下划线</u> <https://a.com> [x][1]\n\n[1]: https://b.com\n\n<details>\n<summary>s</summary>\n\n内容\n</details>\n\n```js\nlet a\n```"),
+    kinds("[TOC]\n\n# 标题\n\n![图](a.png)\n\n<u>下划线</u> <https://a.com> [x][1]\n\n[1]: https://b.com\n\n<details>\n<summary>s</summary>\n\n内容\n</details>\n\n```js\nlet a\n```"),
     [],
   );
 });
@@ -650,4 +650,32 @@ test("Markdown 往返：highlight 保留颜色且不触发 html 警告，textSty
   assert.deepEqual(content[4], { type: "text", text: "彩色粗体", marks: ["bold"] });
 
   assert.deepEqual(kinds('<mark>高亮</mark> 和 <mark data-color="#fef3c7">带色高亮</mark>'), []);
+});
+
+test("Markdown 往返：toc 目录块序列化为 [TOC]，导入大小写不敏感还原且不报警告", () => {
+  const tree = normalizeTree(
+    [
+      { type: "toc" },
+      { type: "heading", props: { level: 1 }, text: "第一章" },
+      { type: "paragraph", text: "正文段落" },
+    ],
+    "human:test",
+  );
+  const md = treeToMarkdown(tree);
+  assert.match(md, /^\[TOC\]$/m);
+
+  const after = roundTrip([
+    { type: "toc" },
+    { type: "heading", props: { level: 2 }, text: "小节" },
+  ]);
+  assert.equal(after.blocks[after.root[0]!]!.type, "toc");
+  assert.equal(after.blocks[after.root[1]!]!.type, "heading");
+
+  // 大小写不敏感与无空行紧邻段落
+  const parsed = markdownToInput("前文\n[toc]\n后文\n\n[ToC]");
+  assert.deepEqual(
+    parsed.map((b) => b.type),
+    ["paragraph", "toc", "paragraph", "toc"],
+  );
+  assert.deepEqual(kinds("[TOC]\n\n[toc]"), []);
 });

@@ -1,37 +1,37 @@
-/* ⌘K 检索面板 —— 浮在整页之上，不改变三栏布局 */
+/* ⌘K 命令与检索面板 —— 中性纸墨 + 焦点蓝 + 暖黄检索高亮（不使用 Agent 青绿色） */
 
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 120;
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding-top: 10vh;
-  background: rgb(25 26 23 / 0.5);
-  backdrop-filter: blur(6px);
-  animation: fadeIn 150ms ease-out;
+  background: var(--overlay);
+  backdrop-filter: blur(5px);
+  animation: fadeIn 140ms ease-out;
 }
 
 .panel {
   display: flex;
   flex-direction: column;
   width: min(640px, calc(100vw - 32px));
-  max-height: min(60vh, 480px);
+  max-height: min(68vh, 540px);
   background: var(--surface);
-  border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-pop);
   overflow: hidden;
-  animation: liftIn 200ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  font-family: var(--font-ui);
+  animation: liftIn 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 .inputRow {
   display: flex;
   align-items: center;
   gap: var(--space-md);
-  padding: var(--space-lg) var(--space-lg);
-  border-bottom: 1px solid var(--hairline);
+  padding: 14px var(--space-lg);
+  border-bottom: 1px solid var(--hairline-soft);
   color: var(--ink-3);
   flex-shrink: 0;
   background: var(--surface);
@@ -39,6 +39,7 @@
 
 .input {
   flex: 1;
+  min-width: 0;
   font-family: var(--font-ui);
   font-size: 15px;
   color: var(--ink);
@@ -53,8 +54,6 @@
   font-weight: 400;
 }
 
-/* 全局焦点环的选择器更具体，会盖过上面的 outline: none。
-   面板里只有这一个输入框，光标本身就说明焦点在这里，不再套框 */
 .inputRow .input:focus-visible { outline: none; }
 
 .esc {
@@ -64,9 +63,49 @@
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  padding: 3px 7px;
+  padding: 2px 7px;
   font-weight: 500;
   letter-spacing: 0.02em;
+}
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px var(--space-lg);
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--surface-sunk);
+  flex-shrink: 0;
+}
+
+.filterChip {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
+}
+
+.filterChip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.filterChip[data-active="true"] {
+  background: var(--surface);
+  border-color: var(--hairline);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.filterChip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .results {
@@ -89,95 +128,127 @@
 .hit {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   width: 100%;
-  padding: var(--space-md) var(--space-md);
+  padding: 9px 12px;
   text-align: left;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   cursor: pointer;
-  transition: background-color 100ms ease, transform 50ms ease;
+  transition: background-color 80ms ease;
 }
 
 .hit:hover {
-  background: var(--surface-sunk);
+  background: var(--hover);
 }
 
 .hit[data-active="true"] {
-  background: var(--agent-wash);
+  background: var(--hover);
+  box-shadow: inset 2px 0 0 var(--focus);
 }
 
-.hitTitle {
+.hitHeader {
   display: flex;
   align-items: center;
-  gap: var(--space-sm);
+  gap: 8px;
   min-width: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
-/* 标题过长时截断的是这一层，徽章留在行尾不被挤掉 */
+.rowIcon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-2);
+}
+
 .hitTitleText {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  font-weight: 600;
+  color: var(--ink);
 }
 
-/* 「正文」只是提示命中位置，不用强调色，免得每条结果都像告警 */
 .badge {
   flex-shrink: 0;
-  margin-left: auto;
-  padding: 0 var(--space-xs);
+  padding: 0 5px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   color: var(--ink-3);
   font-size: 10px;
   font-weight: 500;
   line-height: 16px;
-  letter-spacing: 0.02em;
 }
 
-/* 命中词：底色跟随 Agent 色但只占很淡的一层，正文命中也能一眼扫到 */
-mark {
-  padding: 0 1px;
-  border-radius: 2px;
-  background: var(--agent-wash);
-  color: var(--agent-ink);
-  font-weight: inherit;
-}
-
-.groupLabel {
-  margin: var(--space-md) var(--space-md) var(--space-2xs);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
+.hitTime,
+.cmdHint {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 400;
   color: var(--ink-3);
 }
 
-.groupLabel:first-child {
-  margin-top: var(--space-xs);
+.hitMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 28px;
+  min-width: 0;
 }
 
-.hit[data-active="true"] .hitTitle {
-  color: var(--agent-ink);
-}
-
-.hitSnippet {
-  font-size: 12px;
+.hitBreadcrumb {
+  font-size: 11.5px;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1.4;
 }
 
-/* 键盘选中时把背景色拉满，避免和 hover 混淆 */
+/* 命中词：暖黄中性高亮（Notion 检索色，不使用 Agent 青绿） */
+.mark {
+  padding: 0 2px;
+  border-radius: 2px;
+  background: var(--notion-bg-yellow);
+  color: var(--ink);
+  font-weight: inherit;
+}
+
+.groupLabel {
+  margin: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--ink-3);
+}
+
+.groupLabel:first-child {
+  margin-top: 2px;
+}
+
+.hitSnippet {
+  padding-left: 28px;
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.45;
+}
+
 .hit:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -191,10 +262,9 @@ mark {
   to   { opacity: 1; transform: translateY(0); }
 }
 
-/* 手机上没有 hover，行高就是触控目标；给足 44px */
 @media (max-width: 640px) {
   .hit { min-height: 44px; justify-content: center; }
-  .hitTitle { font-size: 15px; }
+  .hitHeader { font-size: 14.5px; }
   .hitSnippet { font-size: 12.5px; }
 }
 

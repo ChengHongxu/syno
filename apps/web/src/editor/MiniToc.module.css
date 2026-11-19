@@ -1,0 +1,165 @@
+/* 右侧居中悬浮迷你目录：按 .canvas 绝对定位，避免覆盖右侧审计抽屉 */
+.root {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 12px 4px 12px 16px;
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 6px 4px;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.dash {
+  display: block;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--hairline-strong);
+  transition: background var(--dur-fast) ease, width var(--dur-fast) ease, height var(--dur-fast) ease;
+}
+
+.dash[data-level="1"] { width: 18px; }
+.dash[data-level="2"] { width: 13px; }
+.dash[data-level="3"] { width: 9px; }
+
+.dash[data-active="true"] {
+  background: var(--ink);
+  height: 2.5px;
+}
+
+.card {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%) translateX(6px);
+  width: 224px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  padding: 10px 8px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-mid) ease,
+    transform var(--dur-mid) cubic-bezier(0.22, 0.61, 0.36, 1),
+    visibility 0s var(--dur-mid);
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
+.root[data-expanded="true"] .card,
+.root:hover .card,
+.root:focus-within .card {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(-50%) translateX(0);
+  transition:
+    opacity var(--dur-mid) ease,
+    transform var(--dur-mid) cubic-bezier(0.22, 0.61, 0.36, 1),
+    visibility 0s 0s;
+}
+
+.root[data-expanded="true"] .rail,
+.root:hover .rail,
+.root:focus-within .rail {
+  opacity: 0;
+}
+
+.cardTitle {
+  padding: 2px 8px 6px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.03em;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.item[data-level="2"] { padding-left: 18px; }
+.item[data-level="3"] { padding-left: 28px; font-size: 12px; }
+
+.item:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.item[data-active="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--hover);
+}
+
+.item[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--focus);
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.itemText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 画布宽度不足以并排放正文和右侧迷你目录时自动隐藏 */
+@container canvas (max-width: 960px) {
+  .root {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .root {
+    display: none;
+  }
+}

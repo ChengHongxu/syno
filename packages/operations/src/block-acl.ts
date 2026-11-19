@@ -258,6 +258,7 @@ export function summarizeTreeBlocks(
     image: "图片",
     embedBlock: "同步嵌入",
     horizontalRule: "分隔线",
+    toc: "目录",
   };
   const walk = (ids: string[], depth: number) => {
     for (const id of ids) {

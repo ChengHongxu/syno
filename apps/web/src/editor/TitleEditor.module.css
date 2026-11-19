@@ -1,5 +1,5 @@
 .titleWrap {
-  margin: 36px 0 24px;
+  margin: 6px 0 20px;
   position: relative;
 }
 
@@ -40,7 +40,7 @@
 /* 标题没有边框、也没有占位框，键盘聚焦时不给环就完全看不出焦点。
    环画在文字块外沿，offset 小一点，避免在 32px 字上显得过于松散 */
 .titleInput:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 

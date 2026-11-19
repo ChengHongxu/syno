@@ -246,3 +246,22 @@ test("旧版 Y.Doc（无 toggleTitle 的 toggle）：yDocToTree 与 migrateLegac
     "历史正文",
   );
 });
+
+test("N3-A 目录块：toc 块经 Y.Doc 无损往返并保留块 ID", () => {
+  const tree = normalizeTree(
+    [
+      { type: "toc" },
+      { type: "heading", props: { level: 1 }, text: "架构概览" },
+      { type: "heading", props: { level: 2 }, text: "模块划分" },
+      { type: "paragraph", text: "说明" },
+    ],
+    "human:cheng",
+  );
+  const ydoc = treeToYDoc(tree, schema);
+  const back = yDocToTree(ydoc, schema);
+  assert.deepEqual(back.root, tree.root);
+  const tocId = tree.root[0]!;
+  assert.equal(back.blocks[tocId]!.type, "toc");
+  assert.deepEqual(back.blocks[tocId]!.content, []);
+  assert.deepEqual(back.blocks[tocId]!.children, []);
+});

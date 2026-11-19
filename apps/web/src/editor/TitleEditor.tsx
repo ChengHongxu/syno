@@ -71,7 +71,7 @@ export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange
   }, []);
 
   return (
-    <div className={styles.titleWrap}>
+    <div className={styles.titleWrap} data-title-editor="true">
       <textarea
         ref={textareaRef}
         className={styles.titleInput}

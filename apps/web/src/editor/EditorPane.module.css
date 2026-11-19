@@ -172,7 +172,7 @@
 }
 
 /* 文档标题（E-05）：字重 700，40 / 48，同步响应页面字体与小字号 */
-.wrap > :first-child textarea {
+.wrap [data-title-editor="true"] textarea {
   font-family: var(--page-font);
   font-size: 40px;
   font-weight: 700;
@@ -180,9 +180,20 @@
   letter-spacing: normal;
 }
 
-.wrap[data-small-text="true"] > :first-child textarea {
+.wrap[data-small-text="true"] [data-title-editor="true"] textarea {
   font-size: 34px;
   line-height: 42px;
+}
+
+/* 目录跳转短暂高亮反馈（暖黄高亮，不使用 Agent 色） */
+.wrap :global(.tiptap) [data-toc-flash="true"] {
+  border-radius: var(--radius-sm);
+  animation: tocFlash 1.4s ease-out;
+}
+
+@keyframes tocFlash {
+  0% { background: var(--notion-bg-yellow); }
+  100% { background: transparent; }
 }
 
 /* 正文默认无衬线 16px / 24px（Notion 基准），响应 data-font 与 data-small-text */

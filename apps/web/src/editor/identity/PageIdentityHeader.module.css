@@ -1,0 +1,239 @@
+/* ── 全宽页面封面横幅（在 .canvasScroll 内左右抵边） ── */
+.coverBanner {
+  position: relative;
+  height: 216px;
+  margin: 0 -24px;
+  background: var(--surface-sunk);
+  overflow: visible;
+  user-select: none;
+}
+
+.coverBanner[data-repositioning="true"] {
+  cursor: ns-resize;
+}
+
+.coverImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.coverFill {
+  width: 100%;
+  height: 100%;
+}
+
+.coverLoading {
+  width: 100%;
+  height: 100%;
+  background: var(--surface-sunk);
+}
+
+.coverFallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: 13px;
+  color: var(--ink-3);
+  background: var(--surface-sunk);
+}
+
+.repositionHint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 15, 15, 0.72);
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+
+.coverActionsWrap {
+  position: absolute;
+  right: 24px;
+  bottom: 14px;
+  z-index: 20;
+}
+
+.coverActions {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--hairline-soft);
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity var(--dur-mid) ease;
+}
+
+.coverBanner:hover .coverActions,
+.coverBanner:focus-within .coverActions,
+.coverActions[data-visible="true"] {
+  opacity: 1;
+}
+
+.coverActionBtn {
+  height: 28px;
+  padding: 0 10px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.coverActionBtn + .coverActionBtn {
+  border-left: 1px solid var(--hairline-soft);
+}
+
+.coverActionBtn:hover {
+  background: var(--hover);
+}
+
+.coverActionBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* ── 标题上方身份控制区（图标 + 悬停添加按钮） ── */
+.identityHeader {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding-top: 28px;
+  margin-bottom: 4px;
+}
+
+.identityHeader[data-has-cover="true"] {
+  padding-top: 14px;
+}
+
+.identityHeader[data-has-cover="true"][data-has-icon="true"] {
+  padding-top: 0;
+}
+
+.iconAnchor {
+  position: relative;
+  display: inline-flex;
+  margin-bottom: 6px;
+}
+
+.pageIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+
+.pageIconBtn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.pageIconBtn:disabled {
+  cursor: default;
+}
+
+.pageIconBtn[data-over-cover="true"] {
+  margin-top: -40px;
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.pageIconBtn[data-over-cover="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+}
+
+.pageIconGlyph {
+  font-size: 52px;
+  line-height: 1;
+}
+
+.hoverBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  opacity: 0.45;
+  transition: opacity var(--dur-mid) ease;
+}
+
+.identityHeader:hover .hoverBar,
+.identityHeader:focus-within .hoverBar,
+.hoverBar[data-open="true"] {
+  opacity: 1;
+}
+
+.triggerAnchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.hoverBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.hoverBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.hoverBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.hoverBtnIcon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+@media (max-width: 640px) {
+  .coverBanner {
+    height: 164px;
+    margin: 0 -16px;
+  }
+  .coverActionsWrap {
+    right: 12px;
+    bottom: 10px;
+  }
+  .coverActions {
+    opacity: 1;
+  }
+  .hoverBar {
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .coverActions,
+  .hoverBar {
+    opacity: 1;
+  }
+}

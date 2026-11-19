@@ -14,3 +14,4 @@ export * from "./blocks/callout.js";
 export * from "./blocks/toggle.js";
 export * from "./blocks/code-block.js";
 export * from "./blocks/embed-block.js";
+export * from "./blocks/toc.js";

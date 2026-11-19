@@ -127,6 +127,21 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    title: "目录",
+    group: "基础块",
+    description: "自动汇总文档中的全部标题",
+    keywords: ["toc", "mulu", "outline", "contents", "目录", "大纲"],
+    icon: "toc",
+    command: ({ editor, range }) => {
+      editor
+        .chain()
+        .focus()
+        .deleteRange(range)
+        .insertContent([{ type: "toc" }, { type: "paragraph" }])
+        .run();
+    },
+  },
+  {
     title: "强调块",
     group: "基础块",
     description: "带色调的提示框",

@@ -244,6 +244,53 @@
   color: var(--ink-2);
 }
 
+.navEmoji {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.breadcrumbEmoji {
+  margin-right: 4px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.navItem[data-dragging="true"] {
+  opacity: 0.45;
+}
+
+.navItem[data-drop-zone="before"]::before,
+.navItem[data-drop-zone="after"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--focus);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.navItem[data-drop-zone="before"]::before {
+  top: -1px;
+}
+
+.navItem[data-drop-zone="after"]::after {
+  bottom: -1px;
+}
+
+.navItem[data-drop-zone="inside"] {
+  background: color-mix(in srgb, var(--focus) 14%, transparent);
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
 .navText {
   min-width: 0;
   flex: 1;
@@ -309,7 +356,8 @@
   flex-shrink: 0;
 }
 
-.slot .navIcon {
+.slot .navIcon,
+.slot .navEmoji {
   position: absolute;
   inset: 0;
   transition: opacity var(--dur-fast) ease-in-out;
@@ -323,13 +371,16 @@
 }
 
 .navItem:hover .slot .navIcon,
-.navItem:focus-within .slot .navIcon { opacity: 0; }
+.navItem:focus-within .slot .navIcon,
+.navItem:hover .slot .navEmoji,
+.navItem:focus-within .slot .navEmoji { opacity: 0; }
 
 .navItem:hover .slot .chevron,
 .navItem:focus-within .slot .chevron { opacity: 1; }
 
 .shell[data-rail-collapsed="true"] .slot .chevron { display: none; }
-.shell[data-rail-collapsed="true"] .navItem:hover .slot .navIcon { opacity: 1; }
+.shell[data-rail-collapsed="true"] .navItem:hover .slot .navIcon,
+.shell[data-rail-collapsed="true"] .navItem:hover .slot .navEmoji { opacity: 1; }
 
 /* S-08：行 hover 出 + 和 ⋯ 两个 20×20 按钮，平时不占视觉 */
 .rowAction {
@@ -357,7 +408,7 @@
   top: calc(100% + 2px);
   right: 0;
   z-index: 30;
-  min-width: 140px;
+  min-width: 164px;
   padding: 6px;
   background: var(--surface);
   border-radius: var(--radius-lg); /* 推断 */
@@ -1094,6 +1145,9 @@
 
 /* ── N1：侧栏底部工作区设置、顶栏控件与页面样式菜单 ── */
 .railFooter {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding: 6px 8px;
   border-top: 1px solid var(--hairline);
   flex-shrink: 0;

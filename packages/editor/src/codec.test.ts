@@ -404,3 +404,31 @@ test("codeBlock：language 与 wrap 持久化往返，且 lowlight common 语言
   const highlighted = lowlight.highlight("typescript", "const x: number = 1;");
   assert.ok(highlighted.children.length > 0);
 });
+
+test("toc：目录块编解码、validateTree 与块 ID 稳定往返，不允许带内容或子块", () => {
+  const tree = normalizeTree(
+    [
+      { type: "toc" },
+      { type: "heading", props: { level: 1 }, text: "一、总览" },
+      { type: "paragraph", text: "正文" },
+    ],
+    "human:cheng",
+  );
+  validateTree(tree, schema);
+  const back = roundtrip(tree);
+  const tocId = tree.root[0]!;
+  assert.deepEqual(back.root, tree.root);
+  assert.equal(back.blocks[tocId]!.type, "toc");
+  assert.deepEqual(back.blocks[tocId]!.content, []);
+  assert.deepEqual(back.blocks[tocId]!.children, []);
+  assert.deepEqual(back.blocks[tocId]!.props, {});
+
+  // toc 块不允许含正文或子块
+  const badContent = normalizeTree([{ type: "toc", text: "非法文字" }], "human:cheng");
+  assert.throws(() => validateTree(badContent, schema), /空块 toc 不能有内容/);
+  const badChild = normalizeTree(
+    [{ type: "toc", children: [{ type: "paragraph", text: "子块" }] }],
+    "human:cheng",
+  );
+  assert.throws(() => validateTree(badChild, schema), /空块 toc 不能有内容/);
+});

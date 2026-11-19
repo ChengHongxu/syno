@@ -57,6 +57,7 @@ const BLOCK_TYPE_LABEL: Record<string, string> = {
   blockquote: "引用",
   codeBlock: "代码块",
   horizontalRule: "分割线",
+  toc: "目录",
   bulletList: "无序列表",
   orderedList: "有序列表",
   listItem: "列表项",
@@ -89,6 +90,7 @@ function ownText(b: { type: string; content: { text?: string }[]; props?: Record
     return b.props.summary.trim();
   }
   if (b.type === "horizontalRule") return "分割线";
+  if (b.type === "toc") return "目录";
   if (b.type === "image") {
     const alt = typeof b.props?.alt === "string" ? b.props.alt.trim() : "";
     return alt ? `图片：${alt}` : "图片";

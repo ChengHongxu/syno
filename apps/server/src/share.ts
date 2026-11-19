@@ -172,7 +172,7 @@ function extractExcerpt(tree: BlockTree | null, maxLen = 160): string {
   return `${joined.slice(0, maxLen - 1)}…`;
 }
 
-/** 收集节点内引用的全部 fileId（图片块 + 集合记录的 file 字段） */
+/** 收集节点内引用的全部 fileId（图片块、封面/图标 props 与集合记录的 file 字段） */
 function collectReferencedFileIds(nodes: SharedNodeRow[]): Set<string> {
   const ids = new Set<string>();
   const scanJson = (val: unknown) => {
@@ -187,17 +187,8 @@ function collectReferencedFileIds(nodes: SharedNodeRow[]): Set<string> {
       return;
     }
     if (typeof val === "object") {
-      const obj = val as Record<string, unknown>;
-      if (typeof obj.src === "string") {
-        const m = extractApiFileId(obj.src);
-        if (m) ids.add(m);
-      }
-      if (typeof obj.url === "string") {
-        const m = extractApiFileId(obj.url);
-        if (m) ids.add(m);
-      }
-      for (const v of Object.values(obj)) {
-        if (v && typeof v === "object") scanJson(v);
+      for (const v of Object.values(val as Record<string, unknown>)) {
+        scanJson(v);
       }
     }
   };
@@ -208,8 +199,7 @@ function collectReferencedFileIds(nodes: SharedNodeRow[]): Set<string> {
         scanJson(b.props);
       }
     }
-    if (n.type === "record" && n.props) {
-      // 记录属性里文件字段可能存为裸 ULID 数组或对象数组，同时按 schema 检查
+    if (n.props) {
       scanJson(n.props);
     }
   }
@@ -409,6 +399,97 @@ function renderInlineNodes(
     .join("");
 }
 
+function isSafeCssBackground(raw: string): boolean {
+  const v = raw.trim();
+  if (!v || v.length > 300) return false;
+  if (/url\s*\(|expression|import|javascript:/i.test(v)) return false;
+  return /^[#a-zA-Z0-9(),.%\s+-]+$/.test(v);
+}
+
+function renderPageCoverHtml(props: Record<string, unknown> | null, shareToken: string): string {
+  const raw = props?.cover;
+  if (!raw) return "";
+
+  let kind = "";
+  let value = "";
+  let pos = 50;
+
+  if (typeof raw === "string") {
+    value = raw.trim();
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    kind = typeof obj.type === "string" ? obj.type.trim().toLowerCase() : "";
+    value =
+      typeof obj.value === "string"
+        ? obj.value.trim()
+        : typeof obj.url === "string"
+          ? obj.url.trim()
+          : "";
+    const rawPos =
+      typeof obj.position === "number"
+        ? obj.position
+        : typeof obj.y === "number"
+          ? obj.y
+          : typeof obj.offsetY === "number"
+            ? obj.offsetY
+            : 50;
+    if (Number.isFinite(rawPos)) pos = Math.min(100, Math.max(0, Math.round(rawPos)));
+  }
+
+  if (!value) return "";
+
+  const looksLikeImage =
+    kind === "image" ||
+    kind === "url" ||
+    kind === "upload" ||
+    value.startsWith("/api/files/") ||
+    /^https?:\/\//i.test(value);
+
+  if (looksLikeImage) {
+    const safeSrc = rewriteImageSrc(value, shareToken);
+    if (!safeSrc) return "";
+    return `<div class="doc-cover"><img src="${escapeHtml(safeSrc)}" alt="" style="object-position:50% ${pos}%" loading="lazy" /></div>`;
+  }
+
+  if (isSafeCssBackground(value)) {
+    return `<div class="doc-cover doc-cover-fill" style="background:${escapeHtml(value)}" aria-hidden="true"></div>`;
+  }
+  return "";
+}
+
+function renderPageIconHtml(
+  props: Record<string, unknown> | null,
+  shareToken: string,
+  hasCover: boolean,
+): string {
+  const raw = props?.icon;
+  if (!raw) return "";
+
+  let kind = "";
+  let value = "";
+  if (typeof raw === "string") {
+    value = raw.trim();
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    kind = typeof obj.type === "string" ? obj.type.trim().toLowerCase() : "";
+    value =
+      typeof obj.value === "string"
+        ? obj.value.trim()
+        : typeof obj.emoji === "string"
+          ? obj.emoji.trim()
+          : "";
+  }
+  if (!value) return "";
+
+  const cls = `doc-page-icon${hasCover ? " over-cover" : ""}`;
+  if (kind === "image" || value.startsWith("/api/files/") || /^https?:\/\//i.test(value)) {
+    const safeSrc = rewriteImageSrc(value, shareToken);
+    if (!safeSrc) return "";
+    return `<div class="${cls}" aria-hidden="true"><img src="${escapeHtml(safeSrc)}" alt="" loading="lazy" /></div>`;
+  }
+  return `<div class="${cls}" aria-hidden="true">${escapeHtml(value)}</div>`;
+}
+
 function renderBlockTreeHtml(
   tree: BlockTree | null,
   ctx: {
@@ -416,14 +497,33 @@ function renderBlockTreeHtml(
     allowedNodeIds: ReadonlySet<string>;
     nodesById: ReadonlyMap<string, SharedNodeRow>;
   },
-): { html: string; toc: TocHeading[] } {
+): { html: string; toc: TocHeading[]; hasInlineToc: boolean } {
   const toc: TocHeading[] = [];
+  let hasInlineToc = false;
   if (!tree || !Array.isArray(tree.root) || tree.root.length === 0) {
     return {
       html: `<p class="empty-doc">此页面暂无正文内容。</p>`,
       toc,
+      hasInlineToc,
     };
   }
+
+  // 先扫描一遍全部标题，保证位于文档前部的 toc 目录块也能拿到完整标题列表
+  const collectHeadings = (ids: string[], depth: number): void => {
+    if (depth > 10) return;
+    for (const id of ids) {
+      const b = tree.blocks[id];
+      if (!b) continue;
+      if (b.type === "heading") {
+        const rawLevel = Number(b.props?.level ?? 2);
+        const level = rawLevel === 1 ? 1 : rawLevel === 3 ? 3 : 2;
+        const plain = blockText(b).trim();
+        if (plain) toc.push({ id: `b-${escapeHtml(b.id)}`, level, text: plain });
+      }
+      if (b.children?.length) collectHeadings(b.children, depth + 1);
+    }
+  };
+  collectHeadings(tree.root, 0);
 
   const renderNode = (id: string, depth: number): string => {
     if (depth > 10) return "";
@@ -437,8 +537,6 @@ function renderBlockTreeHtml(
       case "heading": {
         const rawLevel = Number(b.props?.level ?? 2);
         const level = rawLevel === 1 ? 1 : rawLevel === 3 ? 3 : 2;
-        const plain = blockText(b).trim();
-        if (plain) toc.push({ id: safeId, level, text: plain });
         return `<h${level} id="${safeId}" class="doc-h${level}">${inline || "&nbsp;"}<a class="heading-anchor" href="#${safeId}" aria-label="复制标题锚点">#</a></h${level}>${childrenHtml}`;
       }
       case "paragraph": {
@@ -496,6 +594,16 @@ function renderBlockTreeHtml(
       }
       case "horizontalRule":
         return `<hr id="${safeId}" class="doc-hr" />`;
+      case "toc": {
+        hasInlineToc = true;
+        if (toc.length === 0) {
+          return `<nav id="${safeId}" class="toc-box doc-toc-block" aria-label="目录"><div class="toc-title">目录</div><p class="toc-empty">当前页面暂无标题</p></nav>`;
+        }
+        const items = toc
+          .map((h) => `<li class="toc-l${h.level}"><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`)
+          .join("");
+        return `<nav id="${safeId}" class="toc-box doc-toc-block" aria-label="目录"><div class="toc-title">目录</div><ul class="toc-list">${items}</ul></nav>`;
+      }
       case "image": {
         const rawSrc = typeof b.props?.src === "string" ? b.props.src.trim() : "";
         const safeSrc = rawSrc ? rewriteImageSrc(rawSrc, ctx.shareToken) : null;
@@ -545,7 +653,7 @@ function renderBlockTreeHtml(
   };
 
   const html = tree.root.map((id) => renderNode(id, 0)).join("\n");
-  return { html, toc };
+  return { html, toc, hasInlineToc };
 }
 
 /** 将集合节点渲染为只读数据表 HTML */
@@ -824,6 +932,21 @@ a:hover { text-decoration: underline; }
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
   font-size: 12.5px; color: var(--ink-3); margin-bottom: 12px;
 }
+.doc-cover {
+  margin: 0 0 20px; border-radius: 10px; overflow: hidden;
+  height: 200px; border: 1px solid var(--hairline-soft);
+  background: var(--surface-sunk);
+}
+.doc-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.doc-page-icon {
+  font-size: 48px; line-height: 1.1; margin: 0 0 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.doc-page-icon img { width: 52px; height: 52px; border-radius: 8px; object-fit: cover; display: block; }
+.doc-page-icon.over-cover {
+  margin-top: -46px; position: relative; z-index: 1;
+  background: var(--paper); border-radius: 10px; padding: 4px 8px;
+}
 .doc-title {
   margin: 0 0 20px; font-size: 32px; line-height: 1.25;
   font-weight: 700; letter-spacing: -0.02em; color: var(--ink);
@@ -833,6 +956,8 @@ a:hover { text-decoration: underline; }
   background: var(--surface-sunk); border: 1px solid var(--hairline);
   border-radius: 8px; font-size: 13px;
 }
+.doc-toc-block { margin: 16px 0; font-family: var(--font-ui); }
+.toc-empty { margin: 0; font-size: 12.5px; color: var(--ink-3); }
 .toc-title { font-weight: 600; color: var(--ink-2); margin-bottom: 6px; font-size: 12px; }
 .toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .toc-l2 { padding-left: 12px; }
@@ -1102,12 +1227,15 @@ function renderSharePageHtml(opts: {
   siteTitle: string;
   spaceName: string;
   pageTitle: string;
+  pageIconHtml?: string;
+  pageCoverHtml?: string;
   excerpt: string;
   canonicalUrl: string;
   updatedAt: Date;
   sidebarHtml: string;
   hasSidebar: boolean;
   toc: TocHeading[];
+  hasInlineToc?: boolean;
   contentHtml: string;
   activeNodeId: string;
   comments: PublicComment[];
@@ -1137,7 +1265,7 @@ function renderSharePageHtml(opts: {
     : "";
 
   const tocHtml =
-    opts.toc.length >= 2
+    !opts.hasInlineToc && opts.toc.length >= 2
       ? `<nav class="toc-box" aria-label="目录"><div class="toc-title">目录</div><ul class="toc-list">${opts.toc
           .map(
             (h) =>
@@ -1241,11 +1369,13 @@ function renderSharePageHtml(opts: {
     }
     <main class="main">
       <article class="article-shell">
+        ${opts.pageCoverHtml ?? ""}
         <div class="meta-row">
           <span>更新于 ${escapeHtml(formatDateZh(opts.updatedAt))}</span>
           ${expiryBadge}
           ${opts.share.password_hash ? `<span>密码保护</span>` : ""}
         </div>
+        ${opts.pageIconHtml ?? ""}
         <h1 class="doc-title">${escapeHtml(opts.pageTitle)}</h1>
         ${tocHtml}
         <div class="prose">${opts.contentHtml}</div>
@@ -1399,6 +1529,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
 
     let contentHtml = "";
     let toc: TocHeading[] = [];
+    let hasInlineToc = false;
     let excerpt = "";
 
     if (activeNode.type === "collection") {
@@ -1413,6 +1544,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       });
       contentHtml = rendered.html;
       toc = rendered.toc;
+      hasInlineToc = rendered.hasInlineToc;
       excerpt = extractExcerpt(activeNode.doc);
     }
 
@@ -1462,17 +1594,23 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
     const sidebarHtml = hasSidebar ? renderSidebarTree(scope.rootTree, share.token, activeNode.id) : "";
     const canonicalUrl = `${base}${currentPath}`;
 
+    const pageCoverHtml = renderPageCoverHtml(activeNode.props, share.token);
+    const pageIconHtml = renderPageIconHtml(activeNode.props, share.token, Boolean(pageCoverHtml));
+
     const html = renderSharePageHtml({
       share,
       siteTitle,
       spaceName: scope.spaceName,
       pageTitle: activeNode.title || "无标题",
+      pageIconHtml,
+      pageCoverHtml,
       excerpt,
       canonicalUrl,
       updatedAt: activeNode.updated_at,
       sidebarHtml,
       hasSidebar,
       toc,
+      hasInlineToc,
       contentHtml,
       activeNodeId: activeNode.id,
       comments,

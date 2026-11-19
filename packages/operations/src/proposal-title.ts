@@ -76,6 +76,11 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
       const n = await descendantCount(c, nodeId);
       return n > 0 ? `删除${name}（连同 ${n} 个子页面）` : `删除${name}`;
     }
+    case "node.purge": {
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      return name ? `彻底删除${name}` : null;
+    }
     case "node.move": {
       if (!nodeId) return null;
       const name = await nodeTitle(c, nodeId);
