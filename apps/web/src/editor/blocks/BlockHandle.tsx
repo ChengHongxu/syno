@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
-import { deleteBlocks, moveBlock, moveBlocks, moveBlocksBy, rangeIds, type BlockRange } from "@syno/editor";
+import { deleteBlocks, findBlockById, moveBlocks, moveBlocksBy, rangeIds, type BlockRange } from "@syno/editor";
 import { BlockSelectionKey, setBlockSelection } from "./BlockSelection.ts";
-import BlockActionMenu from "./BlockActionMenu.tsx";
+import {
+  dropBlockToRightColumn,
+  MAX_DRAG_COLUMNS,
+  moveBlockVerticalAnyDepth,
+} from "./blockLayoutOps.ts";
 import styles from "./BlockHandle.module.css";
+
+const BlockActionMenu = lazy(() => import("./BlockActionMenu.tsx"));
 
 interface Props {
   editor: Editor | null;
@@ -32,14 +38,23 @@ interface HoverState {
   height: number;
   textLeft: number;
   textWidth: number;
+  nested: boolean;
 }
 
 interface DropState {
+  /** 插入指示线方向：horizontal（块上/下）或 right（目标块右侧分栏） */
+  side: "horizontal" | "right";
   /** 插入线相对容器顶部的偏移 */
   top: number;
+  /** 竖向蓝线高度（仅 side === "right" 时使用） */
+  height: number;
   textLeft: number;
   textWidth: number;
-  /** 插到这个块之后；null 表示插到最前面 */
+  /** 命中的目标块 ID（用于垂直重排或右侧生成分栏） */
+  targetId: string | null;
+  /** 垂直落点在目标块之前还是之后 */
+  position: "before" | "after";
+  /** 根层多块拖拽兼容：插到这个根块之后；null 表示插到最前面 */
   afterId: string | null;
   /** 跟随指针的预览：视口坐标，未超过阈值前不显示 */
   ghost: { x: number; y: number; height: number; html: string; count: number } | null;
@@ -52,6 +67,7 @@ const HANDLE_H = 24;
 const ADD_W = 24;
 const ADD_H = 24;
 const HANDLE_INSET = 28;
+const NESTED_HANDLE_INSET = 22;
 
 /**
  * editor 是否还挂着一个活着的 view。
@@ -116,7 +132,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
   }, []);
 
   const measure = useCallback(
-    (el: HTMLElement, container: HTMLElement, blockId: string): HoverState => {
+    (el: HTMLElement, dom: HTMLElement, container: HTMLElement, blockId: string): HoverState => {
       const r = el.getBoundingClientRect();
       const c = container.getBoundingClientRect();
       return {
@@ -125,12 +141,13 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
         height: r.height,
         textLeft: r.left - c.left,
         textWidth: r.width,
+        nested: el.parentElement !== dom,
       };
     },
     [],
   );
 
-  // 悬停：跟踪鼠标所在的顶层块。
+  // 悬停：跟踪鼠标所在的块（支持根层块及分栏/折叠块/强调块内的嵌套块）。
   // 监听挂在容器而非编辑区上：把手本身在编辑区外面，监听编辑区的话
   // 鼠标一移向把手就会触发 pointerleave，把手还没点就消失了。
   useEffect(() => {
@@ -145,10 +162,10 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       // 指针在把手上（或插入线上）时保持当前悬停块不变
       if (!dom.contains(target)) return;
 
-      const el = topLevelBlockAt(dom, target);
+      const el = handleableBlockAt(dom, target);
       const id = el?.getAttribute("data-block-id");
-      // 没有 blockId 的块拖不动：moveBlock 只能按 ID 定位
-      setHover(el && id ? measure(el, container, id) : null);
+      // 没有 blockId 的块拖不动：事务只能按 ID 定位
+      setHover(el && id ? measure(el, dom, container, id) : null);
     };
     // 触屏没有悬停：手指抬起时才把把手落到刚点的那一块上。
     // 不做这一步，手机上把手永远不出现，拖拽和块多选都无从进入
@@ -176,11 +193,13 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
       const target = e.target as Node;
       if (!dom.contains(target)) return;
-      const el = topLevelBlockAt(dom, target);
+      const el = handleableBlockAt(dom, target);
       const id = el?.getAttribute("data-block-id");
-      setHover(el && id ? measure(el, container, id) : null);
-      // 已经在多选里：这一下算把「头」挪过来。触屏按不到 Shift，只能连点
-      if (el && id && anchorRange) pendingExtend = { anchor: anchorRange.anchor, head: id };
+      setHover(el && id ? measure(el, dom, container, id) : null);
+      // 已经在多选里：这一下算把「头」挪过来。触屏按不到 Shift，只能连点（仅根层）
+      if (el && id && el.parentElement === dom && anchorRange) {
+        pendingExtend = { anchor: anchorRange.anchor, head: id };
+      }
     };
     const onClick = () => {
       const next = pendingExtend;
@@ -326,9 +345,8 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     if (e.button !== 0) return;
     e.preventDefault();
 
-    // Shift+点把手：扩展块选区，不启动拖拽。
-    // 第一次点设锚点，之后每次点把「头」挪过去 —— 和文本选区的习惯一致。
-    if (e.shiftKey) {
+    // Shift+点把手：扩展根层块选区，不启动拖拽。
+    if (e.shiftKey && !hover.nested) {
       const current = BlockSelectionKey.getState(editor.state)?.range ?? null;
       const anchor = current?.anchor ?? hover.blockId;
       editor.view.dispatch(setBlockSelection(editor.state, { anchor, head: hover.blockId }));
@@ -338,7 +356,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
 
     // 点到已选中的块：拖的是整段；否则拖单块并顺带清掉选区
     const range = BlockSelectionKey.getState(editor.state)?.range ?? null;
-    const runIds = range && rangeIds(editor.state.doc, range).includes(hover.blockId)
+    const runIds = !hover.nested && range && rangeIds(editor.state.doc, range).includes(hover.blockId)
       ? rangeIds(editor.state.doc, range)
       : null;
     if (!runIds) {
@@ -347,9 +365,13 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     }
     draggingIds.current = runIds ?? [hover.blockId];
     setDropState({
+      side: "horizontal",
       top: hover.top,
+      height: hover.height,
       textLeft: hover.textLeft,
       textWidth: hover.textWidth,
+      targetId: null,
+      position: "after",
       afterId: null,
       ghost: null,
     });
@@ -369,9 +391,6 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     const startX = e.clientX;
     const startY = e.clientY;
     // 拖动中给原块降透明度，明确「它正在被搬走」。
-    // 不能直接往这些 DOM 节点上打属性：拖拽期间 ProseMirror 可能整棵重建，
-    // 属性随旧节点一起消失（实测拖到一半标记就没了）。改成往 head 里插一段
-    // 按 blockId 命中的样式，节点重建后规则照样生效
     const dimStyle = document.createElement("style");
     dimStyle.setAttribute("data-drag-dim", "");
     dimStyle.textContent = draggingIds.current
@@ -379,16 +398,20 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       .join("\n");
     document.head.appendChild(dimStyle);
 
-    // 只有真的拖过才提交。初始 drop 状态的 afterId 是 null（= 文档开头），
-    // 不做这个判断的话，单纯点一下把手就会把块移到最前面。
     let moved = false;
     const onMove = (ev: PointerEvent) => {
-      moved = true;
-      const target = dropTarget(dom, container, ev.clientY);
-      const prev = dropRef.current;
-      if (!prev) return;
       // 4px 阈值：手抖不算拖动，插入线也不会在原点闪一下
       const far = Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4;
+      if (far) moved = true;
+      const target = computeDropTarget(
+        dom,
+        container,
+        ev.clientX,
+        ev.clientY,
+        draggingIds.current,
+      );
+      const prev = dropRef.current;
+      if (!prev) return;
       const ghost = far
         ? {
             x: ev.clientX,
@@ -412,21 +435,23 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       dimStyle.remove();
 
       if (!wasMoved) {
-        // 触屏点把手 = 选中这一块。没有 Shift 可按，这是唯一的多选入口，
-        // 已有选区时保留锚点、只把「头」挪过来。鼠标保持原样，点一下不改变状态
         if (isTouch) {
-          const current = BlockSelectionKey.getState(editor.state)?.range ?? null;
-          editor.view.dispatch(setBlockSelection(editor.state, {
-            anchor: current?.anchor ?? hover.blockId,
-            head: hover.blockId,
-          }));
+          if (!hover.nested) {
+            const current = BlockSelectionKey.getState(editor.state)?.range ?? null;
+            editor.view.dispatch(setBlockSelection(editor.state, {
+              anchor: current?.anchor ?? hover.blockId,
+              head: hover.blockId,
+            }));
+          }
           setHover(hover);
         } else {
-          // 鼠标点击把手：选中块并弹出块操作菜单（H-07）
-          editor.view.dispatch(setBlockSelection(editor.state, {
-            anchor: hover.blockId,
-            head: hover.blockId,
-          }));
+          // 鼠标点击把手：弹出块操作菜单（根层块顺带选中）
+          if (!hover.nested) {
+            editor.view.dispatch(setBlockSelection(editor.state, {
+              anchor: hover.blockId,
+              head: hover.blockId,
+            }));
+          }
           const anchorRect = handleRef.current?.getBoundingClientRect() ?? new DOMRect();
           setMenu({ blockId: hover.blockId, anchor: anchorRect });
           setHover(hover);
@@ -436,19 +461,20 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       setHover(null);
 
       if (moving.length === 0 || !target) return;
-      // 落回原位不产生事务（moveBlocks 自己也会判定，这里先挡掉空拖）
-      if (target.afterId === moving[moving.length - 1]) return;
-      const single = moving.length === 1;
-      const result = single
-        ? moveBlock(editor.state, moving[0]!, { afterId: target.afterId })
-        : moveBlocks(editor.state, moving, { afterId: target.afterId });
-      if (!result || !result.tr.docChanged) return;
 
-      // 松开手指/鼠标时块是「跳」到新位置的。用一次 FLIP 把它从旧位置
-      // 弹过去：先量旧位置，派发后再量新位置，把差值当起点做回弹。
-      // 只动 transform，不触发重排；reduced-motion 下用户明确不要动效，直接跳过
+      let tr = null;
+      if (target.side === "right" && moving.length === 1 && target.targetId) {
+        tr = dropBlockToRightColumn(editor.state, moving[0]!, target.targetId);
+      } else if (moving.length === 1 && target.targetId) {
+        tr = moveBlockVerticalAnyDepth(editor.state, moving[0]!, target.targetId, target.position);
+      } else {
+        if (target.afterId === moving[moving.length - 1]) return;
+        tr = moveBlocks(editor.state, moving, { afterId: target.afterId })?.tr ?? null;
+      }
+      if (!tr || !tr.docChanged) return;
+
       const springFrom = prefersReducedMotion() ? null : measureBlocks(dom);
-      editor.view.dispatch(result.tr);
+      editor.view.dispatch(tr);
       if (!springFrom) return;
       const springTo = measureBlocks(dom);
       for (const [id, from] of springFrom) {
@@ -493,10 +519,20 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
 
   return (
     <>
-      {drop && (
+      {drop?.ghost && drop.side === "horizontal" && (
         <div
           className={styles.dropLine}
+          data-drop-side="horizontal"
           style={{ top: drop.top, left: drop.textLeft, width: drop.textWidth }}
+          aria-hidden
+        />
+      )}
+      {drop?.ghost && drop.side === "right" && (
+        <div
+          className={styles.dropLineVertical}
+          data-drop-side="right"
+          data-testid="drop-indicator-right"
+          style={{ top: drop.top, left: drop.textLeft, height: Math.max(24, drop.height) }}
           aria-hidden
         />
       )}
@@ -580,23 +616,19 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
             style={{
               // 06：顶部与块文字对齐，不按块高居中
               top: hover.top,
-              left: hover.textLeft - HANDLE_INSET - ADD_W,
+              left: hover.textLeft - (hover.nested ? NESTED_HANDLE_INSET : HANDLE_INSET) - ADD_W,
               width: ADD_W,
               height: ADD_H,
             }}
             onMouseDown={(e) => { e.preventDefault(); }}
             onClick={() => {
               if (!live(editor)) return;
-              const doc = editor.state.doc;
-              let targetPos: number | null = null;
-              doc.forEach((node, offset) => {
-                if (node.attrs["blockId"] === hover.blockId) targetPos = offset;
-              });
-              if (targetPos === null) return;
+              const hit = findBlockById(editor.state.doc, hover.blockId);
+              if (!hit) return;
               editor
                 .chain()
-                .insertContentAt(targetPos, { type: "paragraph" })
-                .focus(targetPos + 1)
+                .insertContentAt(hit.pos, { type: "paragraph" })
+                .focus(hit.pos + 1)
                 .run();
               setHover(null);
             }}
@@ -608,16 +640,19 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
           <button
             ref={handleRef}
             className={styles.handle}
+            data-testid="block-handle"
+            data-nested={hover.nested ? "true" : undefined}
+            data-target-block-id={hover.blockId}
             style={{
               // 06：顶部与块文字对齐，不按块高居中
               top: hover.top,
-              left: hover.textLeft - HANDLE_INSET,
+              left: hover.textLeft - (hover.nested ? NESTED_HANDLE_INSET : HANDLE_INSET),
               width: HANDLE_W,
               height: HANDLE_H,
             }}
             onPointerDown={onPointerDown}
             aria-label="拖动块或点击打开操作菜单"
-            title={`拖动调整块顺序\n点击打开操作菜单`}
+            title={`拖动调整块顺序（拖至另一块右侧生成分栏）\n点击打开操作菜单`}
             data-dragging={String(drop !== null)}
           >
             <GripIcon />
@@ -625,14 +660,16 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
         </>
       )}
       {menu && live(editor) && (
-        <BlockActionMenu
-          editor={editor}
-          blockId={menu.blockId}
-          nodeId={nodeId}
-          anchor={menu.anchor}
-          onClose={() => setMenu(null)}
-          onFeedback={showToast}
-        />
+        <Suspense fallback={null}>
+          <BlockActionMenu
+            editor={editor}
+            blockId={menu.blockId}
+            nodeId={nodeId}
+            anchor={menu.anchor}
+            onClose={() => setMenu(null)}
+            onFeedback={showToast}
+          />
+        </Suspense>
       )}
       {toast && (
         <div className={styles.toast} role="status" aria-live="polite" data-testid="block-action-toast">
@@ -660,26 +697,141 @@ function scrollParent(el: HTMLElement): HTMLElement {
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
 }
 
-/** 从事件目标向上找，直到父元素是编辑区根节点；不是块则返回 null */
-function topLevelBlockAt(dom: HTMLElement, target: Node): HTMLElement | null {
-  let el = target instanceof HTMLElement ? target : target.parentElement;
-  while (el && el.parentElement !== dom) el = el.parentElement;
-  return el && el.hasAttribute("data-block-id") ? el : null;
+const NON_HANDLEABLE_TAGS = new Set(["LI", "TR", "TD", "TH"]);
+
+function isHandleableBlockEl(el: HTMLElement, dom: HTMLElement): boolean {
+  if (!el.hasAttribute("data-block-id")) return false;
+  if (el === dom) return false;
+  if (NON_HANDLEABLE_TAGS.has(el.tagName)) return false;
+  if (el.getAttribute("data-type") === "column") return false;
+  return true;
 }
 
-/** 按指针 Y 坐标算插入位置：落在某块上半 → 插到它前面，下半 → 插到它后面 */
-function dropTarget(
+/** 从事件目标向上找最近的可操作块（含分栏、折叠块、强调块内的嵌套块） */
+function handleableBlockAt(dom: HTMLElement, target: Node): HTMLElement | null {
+  let el = target instanceof HTMLElement ? target : target.parentElement;
+  while (el && el !== dom) {
+    if (isHandleableBlockEl(el, dom)) return el;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+/** 收集编辑区内所有可作为拖拽落点的块元素（排除被拖块及其后代） */
+function collectDropCandidates(dom: HTMLElement, draggingIds: readonly string[]): HTMLElement[] {
+  const dragSet = new Set(draggingIds);
+  const draggedEls = draggingIds
+    .map((id) => dom.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`))
+    .filter((el): el is HTMLElement => Boolean(el));
+
+  const out: HTMLElement[] = [];
+  for (const el of dom.querySelectorAll<HTMLElement>("[data-block-id]")) {
+    if (!isHandleableBlockEl(el, dom)) continue;
+    const id = el.getAttribute("data-block-id");
+    if (!id || dragSet.has(id)) continue;
+    if (draggedEls.some((d) => d.contains(el))) continue;
+    out.push(el);
+  }
+  return out;
+}
+
+/**
+ * 计算拖拽落点：
+ * - 单块拖拽时，若指针落在某非 columnList 块的右侧热区（右 24% 宽度或贴右缘 28px 内）
+ *   且所在分栏列数 < 4，返回竖向蓝线（side: "right"）；
+ * - 否则计算最近的块（优先命中嵌套在分栏/容器内指针正下方的子块）并返回横向蓝线。
+ */
+function computeDropTarget(
   dom: HTMLElement,
   container: HTMLElement,
+  clientX: number,
   clientY: number,
+  draggingIds: readonly string[],
 ): Omit<DropState, "ghost"> {
   const c = container.getBoundingClientRect();
+  const single = draggingIds.length === 1;
+  const draggedId = draggingIds[0] ?? null;
+  const draggedEl = draggedId
+    ? dom.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(draggedId)}"]`)
+    : null;
+  const draggingColumnList = draggedEl?.getAttribute("data-type") === "column-list";
+
+  // 1. 单块拖拽（且非 columnList）：检测右侧分栏热区
+  if (single && !draggingColumnList) {
+    const candidates = collectDropCandidates(dom, draggingIds);
+    // 优先命中更深层（更具体）的块：从后往前（DOM 顺序更深的节点在后）
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const el = candidates[i]!;
+      if (el.getAttribute("data-type") === "column-list") continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (clientY < r.top - 4 || clientY > r.bottom + 4) continue;
+      const rightHotStart = r.left + r.width * 0.76;
+      if (clientX >= rightHotStart && clientX <= r.right + 32) {
+        const parentColList = el.closest<HTMLElement>('[data-type="column-list"]');
+        if (parentColList) {
+          const cols = Array.from(parentColList.children).filter(
+            (n) => n instanceof HTMLElement && n.getAttribute("data-type") === "column",
+          );
+          const draggedInsideSameList = draggedEl ? parentColList.contains(draggedEl) : false;
+          if (!draggedInsideSameList && cols.length >= MAX_DRAG_COLUMNS) {
+            continue;
+          }
+        }
+        return {
+          side: "right",
+          top: r.top - c.top,
+          height: r.height,
+          textLeft: r.right - c.left + 4,
+          textWidth: 3,
+          targetId: el.getAttribute("data-block-id"),
+          position: "after",
+          afterId: null,
+        };
+      }
+    }
+  }
+
+  // 2. 单块拖拽命中嵌套容器（如 column / toggle / callout）内某个子块时，在子块上/下画横向蓝线
+  if (single && !draggingColumnList) {
+    const candidates = collectDropCandidates(dom, draggingIds);
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const el = candidates[i]!;
+      if (el.parentElement === dom) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (clientX >= r.left - 8 && clientX <= r.right + 8 && clientY >= r.top && clientY <= r.bottom) {
+        const before = clientY < r.top + r.height / 2;
+        return {
+          side: "horizontal",
+          top: (before ? r.top : r.bottom) - c.top,
+          height: 2,
+          textLeft: r.left - c.left,
+          textWidth: r.width,
+          targetId: el.getAttribute("data-block-id"),
+          position: before ? "before" : "after",
+          afterId: null,
+        };
+      }
+    }
+  }
+
+  // 3. 根层块纵向排序（兼容多块拖拽）
   const blocks = Array.from(dom.children).filter(
     (n): n is HTMLElement => n instanceof HTMLElement && n.hasAttribute("data-block-id"),
   );
 
   if (blocks.length === 0) {
-    return { top: 0, textLeft: 0, textWidth: 0, afterId: null };
+    return {
+      side: "horizontal",
+      top: 0,
+      height: 2,
+      textLeft: 0,
+      textWidth: 0,
+      targetId: null,
+      position: "after",
+      afterId: null,
+    };
   }
 
   for (let i = 0; i < blocks.length; i++) {
@@ -688,9 +840,13 @@ function dropTarget(
     if (clientY < r.top + r.height / 2) {
       const prev = blocks[i - 1];
       return {
+        side: "horizontal",
         top: r.top - c.top,
+        height: 2,
         textLeft: r.left - c.left,
         textWidth: r.width,
+        targetId: el.getAttribute("data-block-id"),
+        position: "before",
         afterId: i === 0 ? null : (prev?.getAttribute("data-block-id") ?? null),
       };
     }
@@ -699,9 +855,13 @@ function dropTarget(
   const last = blocks[blocks.length - 1]!;
   const r = last.getBoundingClientRect();
   return {
+    side: "horizontal",
     top: r.bottom - c.top,
+    height: 2,
     textLeft: r.left - c.left,
     textWidth: r.width,
+    targetId: last.getAttribute("data-block-id"),
+    position: "after",
     afterId: last.getAttribute("data-block-id"),
   };
 }

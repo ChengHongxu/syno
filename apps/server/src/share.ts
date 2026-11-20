@@ -200,6 +200,10 @@ function collectReferencedFileIds(nodes: SharedNodeRow[]): Set<string> {
   for (const n of nodes) {
     if (n.doc) {
       for (const b of Object.values(n.doc.blocks ?? {})) {
+        if (b.type === "fileBlock") {
+          const fid = typeof b.props?.fileId === "string" ? b.props.fileId.trim() : "";
+          if (fid.length >= 6 && fid.length <= 64) ids.add(fid);
+        }
         scanJson(b.props);
       }
     }
@@ -345,6 +349,10 @@ function renderInlineNodes(
   return nodes
     .map((n) => {
       if (n.type === "hardBreak") return "<br />";
+      if (n.type === "inlineMath") {
+        const latex = n.latex ?? "";
+        return `<span class="doc-inline-math" data-latex="${escapeHtml(latex)}">${escapeHtml(latex)}</span>`;
+      }
       let html = escapeHtml(n.text ?? "");
       for (const mark of n.marks ?? []) {
         const type = typeof mark === "string" ? mark : mark.type;
@@ -608,7 +616,79 @@ function renderBlockTreeHtml(
             ? escapeHtml(b.props.summary.trim())
             : inline || "展开内容");
         const isOpen = b.props?.open !== false;
-        return `<details id="${safeId}" class="doc-toggle"${isOpen ? " open" : ""}><summary>${summary}</summary><div class="toggle-body">${childrenHtml}</div></details>`;
+        const rawLevel = Number(b.props?.level ?? 0);
+        const level = rawLevel === 1 || rawLevel === 2 || rawLevel === 3 ? rawLevel : 0;
+        const levelCls = level > 0 ? ` doc-toggle-h${level}` : "";
+        const levelAttr = level > 0 ? ` data-level="${level}"` : "";
+        return `<details id="${safeId}" class="doc-toggle${levelCls}"${levelAttr}${isOpen ? " open" : ""}><summary>${summary}</summary><div class="toggle-body">${childrenHtml}</div></details>`;
+      }
+      case "columnList":
+        return `<div id="${safeId}" class="doc-columns">${childrenHtml}</div>`;
+      case "column": {
+        const rawW = b.props?.width;
+        const wStyle =
+          typeof rawW === "number" && Number.isFinite(rawW) && rawW > 0
+            ? ` style="flex:${rawW} 1 0%"`
+            : "";
+        return `<div id="${safeId}" class="doc-column"${wStyle}>${childrenHtml}</div>`;
+      }
+      case "mathBlock": {
+        const latex = typeof b.props?.latex === "string" ? b.props.latex : "";
+        return `<div id="${safeId}" class="doc-math-block" data-latex="${escapeHtml(latex)}"><code>${escapeHtml(latex)}</code></div>`;
+      }
+      case "bookmark": {
+        const rawUrl = typeof b.props?.url === "string" ? b.props.url.trim() : "";
+        const safeHref = rawUrl && isSafeExternalUrl(rawUrl) ? rawUrl : "";
+        const title =
+          (typeof b.props?.title === "string" && b.props.title.trim()) || rawUrl || "网页书签";
+        const desc = typeof b.props?.description === "string" ? b.props.description.trim() : "";
+        const favicon =
+          typeof b.props?.favicon === "string" && isSafeExternalUrl(b.props.favicon.trim())
+            ? b.props.favicon.trim()
+            : "";
+        const image =
+          typeof b.props?.image === "string" && isSafeExternalUrl(b.props.image.trim())
+            ? b.props.image.trim()
+            : "";
+        const inner = `<div class="doc-bookmark-info"><div class="doc-bookmark-title">${escapeHtml(title)}</div>${desc ? `<div class="doc-bookmark-desc">${escapeHtml(desc)}</div>` : ""}<div class="doc-bookmark-url">${favicon ? `<img class="doc-bookmark-fav" src="${escapeHtml(favicon)}" alt="" loading="lazy" />` : ""}<span>${escapeHtml(rawUrl)}</span></div></div>${image ? `<div class="doc-bookmark-thumb"><img src="${escapeHtml(image)}" alt="" loading="lazy" /></div>` : ""}`;
+        if (safeHref) {
+          return `<a id="${safeId}" class="doc-bookmark" href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+        }
+        return `<div id="${safeId}" class="doc-bookmark">${inner}</div>`;
+      }
+      case "fileBlock": {
+        const fileId = typeof b.props?.fileId === "string" ? b.props.fileId.trim() : "";
+        const name = (typeof b.props?.name === "string" && b.props.name.trim()) || "附件文件";
+        const rawSize = Number(b.props?.size ?? 0);
+        const sizeLabel =
+          Number.isFinite(rawSize) && rawSize > 0
+            ? rawSize >= 1024 * 1024
+              ? `${(rawSize / (1024 * 1024)).toFixed(1)} MB`
+              : rawSize >= 1024
+                ? `${(rawSize / 1024).toFixed(1)} KB`
+                : `${Math.floor(rawSize)} B`
+            : "";
+        const caption = typeof b.props?.caption === "string" ? b.props.caption.trim() : "";
+        const href = fileId ? `/s/${encodeURIComponent(ctx.shareToken)}/files/${encodeURIComponent(fileId)}` : "";
+        const body = `<span class="doc-file-icon" aria-hidden="true">📎</span><div class="doc-file-meta"><div class="doc-file-name">${escapeHtml(name)}</div>${sizeLabel ? `<div class="doc-file-size">${escapeHtml(sizeLabel)}</div>` : ""}</div>`;
+        const card = href
+          ? `<a class="doc-file-card" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${body}</a>`
+          : `<div class="doc-file-card">${body}</div>`;
+        return `<figure id="${safeId}" class="doc-file-block">${card}${caption ? `<figcaption class="doc-file-caption">${escapeHtml(caption)}</figcaption>` : ""}</figure>`;
+      }
+      case "subpage": {
+        const nodeId = typeof b.props?.nodeId === "string" ? b.props.nodeId.trim() : "";
+        const targetNode = nodeId ? ctx.nodesById.get(nodeId) : undefined;
+        const title =
+          (typeof b.props?.title === "string" && b.props.title.trim()) ||
+          targetNode?.title ||
+          "子页面";
+        const icon = typeof b.props?.icon === "string" && b.props.icon.trim() ? b.props.icon.trim() : "📄";
+        if (nodeId && ctx.allowedNodeIds.has(nodeId)) {
+          const href = `/s/${encodeURIComponent(ctx.shareToken)}/n/${encodeURIComponent(nodeId)}`;
+          return `<a id="${safeId}" class="doc-subpage" href="${escapeHtml(href)}"><span class="doc-subpage-icon" aria-hidden="true">${escapeHtml(icon)}</span><span class="doc-subpage-title">${escapeHtml(title)}</span></a>`;
+        }
+        return `<div id="${safeId}" class="doc-subpage doc-subpage-muted"><span class="doc-subpage-icon" aria-hidden="true">${escapeHtml(icon)}</span><span class="doc-subpage-title">${escapeHtml(title)}</span></div>`;
       }
       case "horizontalRule":
         return `<hr id="${safeId}" class="doc-hr" />`;
@@ -1278,6 +1358,30 @@ a:hover { text-decoration: underline; }
 .doc-inline-db-body { padding: 8px 12px 12px; }
 .doc-inline-db-body .doc-table-wrap { margin: 0; }
 .doc-inline-db-note { margin: 0; padding: 10px 14px; font-size: 13px; color: var(--ink-3); }
+.doc-toggle-h1 > summary { font-size: 1.5em; font-weight: 700; }
+.doc-toggle-h2 > summary { font-size: 1.25em; font-weight: 600; }
+.doc-toggle-h3 > summary { font-size: 1.1em; font-weight: 600; }
+.doc-columns { display: flex; gap: 16px; margin: 12px 0; align-items: flex-start; }
+.doc-column { flex: 1 1 0%; min-width: 0; }
+@media (max-width: 720px) { .doc-columns { flex-direction: column; } }
+.doc-math-block { margin: 12px 0; padding: 14px 16px; border-radius: 6px; background: var(--surface-2, #f7f7f5); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-align: center; overflow-x: auto; }
+.doc-inline-math { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 1px 4px; border-radius: 3px; background: var(--surface-2, #f7f7f5); }
+.doc-bookmark { display: flex; justify-content: space-between; align-items: stretch; gap: 12px; margin: 10px 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; text-decoration: none; color: inherit; }
+.doc-bookmark-info { padding: 12px 14px; min-width: 0; flex: 1; }
+.doc-bookmark-title { font-weight: 600; font-size: 14px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-bookmark-desc { margin-top: 4px; font-size: 12px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.doc-bookmark-url { margin-top: 6px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-bookmark-fav { width: 14px; height: 14px; flex-shrink: 0; }
+.doc-bookmark-thumb { width: 160px; flex-shrink: 0; }
+.doc-bookmark-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.doc-file-block { margin: 10px 0; }
+.doc-file-card { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; text-decoration: none; color: inherit; }
+.doc-file-name { font-size: 14px; font-weight: 500; color: var(--ink); }
+.doc-file-size { font-size: 12px; color: var(--ink-3); }
+.doc-file-caption { margin-top: 4px; font-size: 12px; color: var(--ink-3); }
+.doc-subpage { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin: 6px 0; border-radius: 6px; border: 1px solid var(--border); text-decoration: none; color: var(--ink); }
+.doc-subpage-muted { opacity: 0.7; }
+.doc-subpage-title { font-weight: 500; }
 .record-props-card {
   margin: 0 0 24px; padding: 12px 14px; border-radius: 8px;
   border: 1px solid var(--hairline); background: var(--surface-sunk);

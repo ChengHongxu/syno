@@ -15,12 +15,15 @@ import type { Editor } from "@tiptap/react";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import {
   BLOCK_ID,
-  deleteBlocks,
   findBlockById,
   moveBlock,
-  moveBlockBy,
   rootBlockIds,
 } from "@syno/editor";
+import {
+  deleteBlockAnyDepth,
+  getBlockSiblingMoveCaps,
+  moveBlockInParentBy,
+} from "./blockLayoutOps.ts";
 import {
   BLOCK_TRANSFORM_OPTIONS,
   applyBlockColor,
@@ -103,10 +106,9 @@ export default function BlockActionMenu({
 
   const found = findBlockById(editor.state.doc, blockId);
   const currentType = getBlockTargetType(found?.node);
-  const rootIds = rootBlockIds(editor.state.doc);
-  const rootIdx = rootIds.indexOf(blockId);
-  const canMoveUp = rootIdx > 0;
-  const canMoveDown = rootIdx >= 0 && rootIdx < rootIds.length - 1;
+  const moveCaps = getBlockSiblingMoveCaps(editor.state.doc, blockId);
+  const canMoveUp = moveCaps.canMoveUp;
+  const canMoveDown = moveCaps.canMoveDown;
 
   const runConvert = useCallback(
     (target: BlockTransformTarget) => {
@@ -151,21 +153,21 @@ export default function BlockActionMenu({
       onClose();
       if (editor.isDestroyed) return;
       const ids = rootBlockIds(editor.state.doc);
-      let res = null;
+      let tr = null;
       if (dir === "up") {
-        res = moveBlockBy(editor.state, blockId, -1);
+        tr = moveBlockInParentBy(editor.state, blockId, -1);
       } else if (dir === "down") {
-        res = moveBlockBy(editor.state, blockId, 1);
+        tr = moveBlockInParentBy(editor.state, blockId, 1);
       } else if (dir === "top") {
-        res = moveBlock(editor.state, blockId, { afterId: null });
+        tr = moveBlock(editor.state, blockId, { afterId: null })?.tr ?? null;
       } else if (dir === "bottom" && ids.length > 0) {
         const lastId = ids[ids.length - 1]!;
         if (lastId !== blockId) {
-          res = moveBlock(editor.state, blockId, { afterId: lastId });
+          tr = moveBlock(editor.state, blockId, { afterId: lastId })?.tr ?? null;
         }
       }
-      if (res) {
-        editor.view.dispatch(res.tr);
+      if (tr) {
+        editor.view.dispatch(tr);
         editor.view.focus();
       }
     },
@@ -186,7 +188,7 @@ export default function BlockActionMenu({
   const runDelete = useCallback(() => {
     onClose();
     if (editor.isDestroyed) return;
-    const tr = deleteBlocks(editor.state, [blockId]);
+    const tr = deleteBlockAnyDepth(editor.state, blockId);
     if (tr) editor.view.dispatch(tr);
     editor.view.focus();
   }, [editor, blockId, onClose]);

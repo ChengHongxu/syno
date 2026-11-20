@@ -9,14 +9,24 @@ import {
   type BlockTransformTarget,
 } from "./blocks/blockTransform.ts";
 import { NOTION_BG_COLORS, NOTION_TEXT_COLORS } from "./blocks/colorPalette.ts";
+import { CommentIcon } from "../components/icons.tsx";
 import styles from "./BubbleToolbar.module.css";
 
 const BUBBLE_MENU_OPTIONS = { placement: "top" as const, offset: 8 };
+
+export interface BubbleCommentRequest {
+  from: number;
+  to: number;
+  quote: string;
+  blockId: string | null;
+}
 
 interface Props {
   editor: Editor;
   /** 兼容保留：外层若需要监听链接入口可传入；默认在工具条内联编辑链接 */
   onLinkClick?: () => void;
+  /** 选中正文点击「评论」时触发行内评论创建 */
+  onCommentClick?: (req: BubbleCommentRequest) => void;
 }
 
 type OpenPanel = "convert" | "color" | "link" | null;
@@ -26,8 +36,9 @@ type OpenPanel = "convert" | "color" | "link" | null;
  * - 转换为 ▾（11 种顶级块互转）
  * - B / I / U / S / </> / 🔗（内联链接输入，非 window.prompt）
  * - A ▾（10 色文字色 + 10 色背景高亮，双主题自适应）
+ * - 评论（行内选区锚定评论）
  */
-export function BubbleToolbar({ editor }: Props) {
+export function BubbleToolbar({ editor, onCommentClick }: Props) {
   const [, setTick] = useState(0);
   const [panel, setPanel] = useState<OpenPanel>(null);
   const panelRef = useRef<OpenPanel>(null);
@@ -395,6 +406,37 @@ export function BubbleToolbar({ editor }: Props) {
               </div>
             )}
           </div>
+
+          {onCommentClick && (
+            <>
+              <span className={styles.divider} aria-hidden />
+              <button
+                type="button"
+                className={styles.dropdownBtn}
+                onMouseDown={keepFocus(() => {
+                  const sel = editor.state.selection;
+                  if (sel.empty) return;
+                  const quote = editor.state.doc.textBetween(sel.from, sel.to, " ").trim().slice(0, 300);
+                  let blockId: string | null = null;
+                  for (let d = sel.$from.depth; d >= 1; d--) {
+                    const bid = sel.$from.node(d).attrs["blockId"];
+                    if (typeof bid === "string" && bid) {
+                      blockId = bid;
+                      break;
+                    }
+                  }
+                  setPanel(null);
+                  onCommentClick({ from: sel.from, to: sel.to, quote, blockId });
+                })}
+                title="对选中文字添加行内评论"
+                aria-label="评论"
+                data-testid="bubble-comment-btn"
+              >
+                <CommentIcon size={16} />
+                <span>评论</span>
+              </button>
+            </>
+          )}
         </div>
 
         {/* 内联链接输入框 */}

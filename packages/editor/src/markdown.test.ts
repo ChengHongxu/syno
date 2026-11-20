@@ -762,3 +762,108 @@ test("Markdown 往返：inlineDatabase 序列化为 ::database{...} 并无损还
   });
   assert.deepEqual(kinds(raw), []);
 });
+
+test("Markdown 往返（N6-A）：mathBlock / inlineMath / bookmark / fileBlock / subpage / toggle(level) / columnList", () => {
+  const after = roundTrip([
+    {
+      type: "toggle",
+      props: { summary: "三级折叠标题", open: true, level: 3 },
+      children: [{ type: "paragraph", text: "折叠内正文" }],
+    },
+    {
+      type: "columnList",
+      children: [
+        {
+          type: "column",
+          props: { width: 0.4 },
+          children: [{ type: "paragraph", text: "左栏文字" }],
+        },
+        {
+          type: "column",
+          props: { width: 0.6 },
+          children: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "内联公式 " },
+                { type: "inlineMath", latex: "a^2 + b^2 = c^2" },
+                { type: "text", text: " 与 " },
+                {
+                  type: "text",
+                  text: "带评论文字",
+                  marks: [{ type: "comment", attrs: { commentId: "01JCMT1" } }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      type: "mathBlock",
+      props: { latex: "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}" },
+    },
+    {
+      type: "bookmark",
+      props: {
+        url: "https://example.com/guide",
+        title: "开发指南",
+        description: "详细文档说明",
+        favicon: "https://example.com/icon.png",
+        image: "https://example.com/card.png",
+      },
+    },
+    {
+      type: "fileBlock",
+      props: {
+        fileId: "01JFILE1",
+        name: "spec.zip",
+        size: 8192,
+        mimeType: "application/zip",
+        caption: "规格归档",
+      },
+    },
+    {
+      type: "subpage",
+      props: {
+        nodeId: "01JSUB1",
+        title: "架构子页",
+        icon: "🧩",
+      },
+    },
+  ]);
+
+  const [toggleId, colListId, mathId, bmId, fileId, subId] = after.root;
+  assert.equal(after.blocks[toggleId!]!.type, "toggle");
+  assert.equal(after.blocks[toggleId!]!.props["level"], 3);
+  assert.equal(after.blocks[toggleId!]!.props["summary"], "三级折叠标题");
+
+  const colList = after.blocks[colListId!]!;
+  assert.equal(colList.type, "columnList");
+  assert.equal(colList.children.length, 2);
+  const col0 = after.blocks[colList.children[0]!]!;
+  const col1 = after.blocks[colList.children[1]!]!;
+  assert.equal(col0.props["width"], 0.4);
+  assert.equal(col1.props["width"], 0.6);
+  const col1Para = after.blocks[col1.children[0]!]!;
+  assert.ok(col1Para.content.some((n) => n.type === "inlineMath" && n.latex === "a^2 + b^2 = c^2"));
+  assert.ok(col1Para.content.map((n) => n.text ?? "").join("").includes("带评论文字"));
+
+  assert.equal(after.blocks[mathId!]!.type, "mathBlock");
+  assert.equal(after.blocks[mathId!]!.props["latex"], "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}");
+
+  assert.equal(after.blocks[bmId!]!.type, "bookmark");
+  assert.equal(after.blocks[bmId!]!.props["url"], "https://example.com/guide");
+  assert.equal(after.blocks[bmId!]!.props["title"], "开发指南");
+
+  assert.equal(after.blocks[fileId!]!.type, "fileBlock");
+  assert.equal(after.blocks[fileId!]!.props["fileId"], "01JFILE1");
+  assert.equal(after.blocks[fileId!]!.props["name"], "spec.zip");
+  assert.equal(after.blocks[fileId!]!.props["size"], 8192);
+
+  assert.equal(after.blocks[subId!]!.type, "subpage");
+  assert.equal(after.blocks[subId!]!.props["nodeId"], "01JSUB1");
+  assert.equal(after.blocks[subId!]!.props["title"], "架构子页");
+  assert.equal(after.blocks[subId!]!.props["icon"], "🧩");
+});
+

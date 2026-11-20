@@ -107,6 +107,11 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
       const n = Array.isArray(input.patches) ? input.patches.length : 0;
       return name ? `修改${name}的 ${n} 处内容` : null;
     }
+    case "node.restoreRevision": {
+      if (!nodeId) return null;
+      const name = await nodeTitle(c, nodeId);
+      return name ? `恢复${name}的历史版本` : null;
+    }
     case "space.create": {
       const name = str(input.name);
       return name ? `新建空间${quoteName(name)}` : null;

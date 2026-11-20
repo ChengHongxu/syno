@@ -22,6 +22,14 @@ export interface ToggleOptions {
   HTMLAttributes: Record<string, unknown>;
 }
 
+export type ToggleHeadingLevel = 0 | 1 | 2 | 3;
+
+function normalizeToggleLevel(raw: unknown): ToggleHeadingLevel {
+  const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : 0;
+  if (n === 1 || n === 2 || n === 3) return n;
+  return 0;
+}
+
 function findAncestorDepth($pos: ResolvedPos, nodeName: string): number {
   for (let d = $pos.depth; d >= 0; d--) {
     if ($pos.node(d).type.name === nodeName) return d;
@@ -199,6 +207,14 @@ export const Toggle = Node.create<ToggleOptions>({
           attrs["open"]
             ? { open: "", "data-open": "true" }
             : { "data-open": "false" },
+      },
+      level: {
+        default: 0 as ToggleHeadingLevel,
+        parseHTML: (el) => normalizeToggleLevel(el.getAttribute("data-level")),
+        renderHTML: (attrs) => {
+          const lv = normalizeToggleLevel(attrs["level"]);
+          return lv > 0 ? { "data-level": String(lv) } : {};
+        },
       },
     };
   },

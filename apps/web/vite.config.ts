@@ -26,6 +26,10 @@ export default defineConfig({
           if (/node_modules\/\.pnpm\/(highlight\.js@[^/]+\/node_modules\/highlight\.js\/(?:es|lib)\/languages\/|lowlight@[^/]+\/node_modules\/lowlight\/lib\/(?:common|all)\.js)/.test(id)) {
             return "code-highlight";
           }
+          // KaTeX 拆进独立异步 chunk，仅在文档真实渲染数学公式时按需拉取（不污染首屏与 openDocJs）
+          if (/node_modules\/\.pnpm\/katex@/.test(id)) {
+            return "katex";
+          }
           // 编辑器栈连同它的传递依赖一起归组。少列一个就会形成
           // 「editor -> vendor -> editor」的循环：两边互相静态引用，Rollup
           // 无法保持加载顺序。orderedmap / rope-sequence / w3c-keyname 是

@@ -159,6 +159,36 @@
   background: var(--focus);  /* 推断 */
 }
 
+/* 拖拽至块右侧生成分栏时的竖向蓝色指示线 */
+.dropLineVertical {
+  position: absolute;
+  z-index: 22;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 22%, transparent);
+  pointer-events: none;
+}
+
+.dropLineVertical::before,
+.dropLineVertical::after {
+  content: "";
+  position: absolute;
+  left: -2.5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--focus);
+}
+
+.dropLineVertical::before {
+  top: -4px;
+}
+
+.dropLineVertical::after {
+  bottom: -4px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .handle {
     animation: none;

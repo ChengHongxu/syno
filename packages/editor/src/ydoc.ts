@@ -14,10 +14,10 @@ import { prosemirrorJSONToYDoc, prosemirrorJSONToYXmlFragment, yDocToProsemirror
 import type { Schema } from "@tiptap/pm/model";
 import type { BlockTree } from "@syno/blocks";
 import { docToTree, treeToDoc } from "./codec.js";
-import { BLOCK_ID } from "./extensions.js";
+import { BLOCK_ID, FRAGMENT } from "./extensions.js";
 import { ulid } from "@syno/shared";
 
-export const FRAGMENT = "content";
+export { FRAGMENT };
 
 /**
  * 块树 → 新建的 Y.Doc（用于初始化一个协作会话）。

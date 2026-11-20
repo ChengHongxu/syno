@@ -34,6 +34,48 @@ export const InlineDatabasePropsSchema = z.object({
   viewConfig: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
+/** 折叠块标题级别枚举：0 为普通折叠块，1-3 为折叠标题 H1/H2/H3 */
+export const TOGGLE_LEVELS = [0, 1, 2, 3] as const;
+export type ToggleLevel = (typeof TOGGLE_LEVELS)[number];
+
+export function isToggleLevel(value: unknown): value is ToggleLevel {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 3;
+}
+
+export interface ColumnAttrs {
+  width?: number | null;
+}
+
+export interface MathBlockAttrs {
+  latex: string;
+}
+
+export interface BookmarkAttrs {
+  url: string;
+  title: string;
+  description: string;
+  favicon: string;
+  image: string;
+}
+
+export interface FileBlockAttrs {
+  fileId: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  caption: string;
+}
+
+export interface SubpageAttrs {
+  nodeId: string;
+  title: string;
+  icon: string;
+}
+
+export interface CommentMarkAttrs {
+  commentId: string;
+}
+
 /** 编辑器与块树当前内置支持的块类型 */
 export const KNOWN_BLOCK_TYPES = [
   "paragraph",
@@ -48,6 +90,12 @@ export const KNOWN_BLOCK_TYPES = [
   "taskItem",
   "callout",
   "toggle",
+  "columnList",
+  "column",
+  "mathBlock",
+  "bookmark",
+  "fileBlock",
+  "subpage",
   "embedBlock",
   "toc",
   "inlineDatabase",
@@ -108,21 +156,152 @@ export function normalizeInlineDatabaseProps(raw: Record<string, unknown> | unde
   return out;
 }
 
+/** 校验并归一化 toggle 块 props（支持 level: 0 | 1 | 2 | 3 折叠标题） */
+export function normalizeToggleProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = { ...(raw ?? {}) };
+  if (src["level"] !== undefined) {
+    const lv = src["level"];
+    if (!isToggleLevel(lv)) {
+      throw new AppError("bad_request", `toggle.props.level 非法：${String(lv)}（仅支持 0/1/2/3）`);
+    }
+    if (lv === 0) {
+      delete src["level"];
+    } else {
+      src["level"] = lv;
+    }
+  }
+  return src;
+}
+
+/** 校验并归一化 column 块 props（可选 width 比例权重） */
+export function normalizeColumnProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = { ...(raw ?? {}) };
+  const rawWidth = src["width"];
+  if (rawWidth === undefined || rawWidth === null) {
+    delete src["width"];
+  } else if (typeof rawWidth !== "number" || !Number.isFinite(rawWidth) || rawWidth <= 0) {
+    throw new AppError("bad_request", "column.props.width 必须是正数或 null");
+  }
+  return src;
+}
+
+/** 校验并归一化 mathBlock 块 props */
+export function normalizeMathBlockProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const latex = src["latex"] ?? "";
+  if (typeof latex !== "string") {
+    throw new AppError("bad_request", "mathBlock.props.latex 必须是字符串");
+  }
+  return { ...src, latex };
+}
+
+/** 校验并归一化 bookmark 块 props */
+export function normalizeBookmarkProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const strField = (key: string, maxLen: number): string => {
+    const val = src[key] ?? "";
+    if (typeof val !== "string" || val.length > maxLen) {
+      throw new AppError("bad_request", `bookmark.props.${key} 必须是合法字符串`);
+    }
+    return val;
+  };
+  return {
+    ...src,
+    url: strField("url", 2048),
+    title: strField("title", 500),
+    description: strField("description", 2000),
+    favicon: strField("favicon", 2048),
+    image: strField("image", 2048),
+  };
+}
+
+/** 校验并归一化 fileBlock 块 props */
+export function normalizeFileBlockProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const strField = (key: string, maxLen: number): string => {
+    const val = src[key] ?? "";
+    if (typeof val !== "string" || val.length > maxLen) {
+      throw new AppError("bad_request", `fileBlock.props.${key} 必须是合法字符串`);
+    }
+    return val;
+  };
+  const rawSize = src["size"] ?? 0;
+  if (typeof rawSize !== "number" || !Number.isFinite(rawSize) || rawSize < 0) {
+    throw new AppError("bad_request", "fileBlock.props.size 必须是非负数字");
+  }
+  return {
+    ...src,
+    fileId: strField("fileId", 64),
+    name: strField("name", 500),
+    size: Math.floor(rawSize),
+    mimeType: strField("mimeType", 200),
+    caption: strField("caption", 1000),
+  };
+}
+
+/** 校验并归一化 subpage 块 props */
+export function normalizeSubpageProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const strField = (key: string, maxLen: number): string => {
+    const val = src[key] ?? "";
+    if (typeof val !== "string" || val.length > maxLen) {
+      throw new AppError("bad_request", `subpage.props.${key} 必须是合法字符串`);
+    }
+    return val;
+  };
+  return {
+    ...src,
+    nodeId: strField("nodeId", 64),
+    title: strField("title", 500),
+    icon: strField("icon", 128),
+  };
+}
+
+/** 按块类型统一校验并归一化 props */
+export function normalizeBlockProps(
+  type: string,
+  raw: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  switch (type) {
+    case "inlineDatabase":
+      return normalizeInlineDatabaseProps(raw);
+    case "toggle":
+      return normalizeToggleProps(raw);
+    case "column":
+      return normalizeColumnProps(raw);
+    case "mathBlock":
+      return normalizeMathBlockProps(raw);
+    case "bookmark":
+      return normalizeBookmarkProps(raw);
+    case "fileBlock":
+      return normalizeFileBlockProps(raw);
+    case "subpage":
+      return normalizeSubpageProps(raw);
+    default:
+      return raw ?? {};
+  }
+}
+
 /**
- * 内联节点。两种形态：
- * - text：带可选 marks（字符串或 {type, attrs}，如 link 需要 href）
+ * 内联节点。三种形态：
+ * - text：带可选 marks（字符串或 {type, attrs}，如 link 需要 href，comment 需要 commentId）
  * - hardBreak：软换行，无内容
+ * - inlineMath：行内 LaTeX 公式原子节点，带 latex 字段
  * 存储保持宽松（旧数据里的纯字符串 marks 仍然合法）。
  */
 export const InlineNodeSchema = z.object({
-  type: z.enum(["text", "hardBreak"]),
+  type: z.enum(["text", "hardBreak", "inlineMath"]),
   text: z.string().optional(),
+  latex: z.string().optional(),
   marks: z
     .array(z.union([z.string(), z.object({ type: z.string(), attrs: z.record(z.string(), z.unknown()) })]))
     .optional(),
 }).superRefine((n, ctx) => {
   if (n.type === "text" && typeof n.text !== "string") {
     ctx.addIssue({ code: "custom", message: "text 节点必须有 text 字段" });
+  }
+  if (n.type === "inlineMath" && typeof n.latex !== "string") {
+    ctx.addIssue({ code: "custom", message: "inlineMath 节点必须有 latex 字段" });
   }
 });
 
@@ -203,8 +382,7 @@ export function normalizeTree(
       const content: InlineNode[] =
         b.content ?? (b.text !== undefined ? [{ type: "text", text: b.text }] : []);
       const childIds = b.children ? walk(b.children, depth + 1) : [];
-      const props =
-        b.type === "inlineDatabase" ? normalizeInlineDatabaseProps(b.props) : (b.props ?? {});
+      const props = normalizeBlockProps(b.type, b.props);
       blocks[id] = {
         id,
         type: b.type,
@@ -224,7 +402,25 @@ export function normalizeTree(
 
 /** 提取纯文本，用于搜索与 diff 摘要 */
 export function blockText(b: Block): string {
-  return b.content.map((n) => n.text ?? "").join("");
+  const inline = b.content
+    .map((n) => (n.type === "inlineMath" ? n.latex ?? "" : n.text ?? ""))
+    .join("");
+  if (inline) return inline;
+  if (b.type === "mathBlock" && typeof b.props["latex"] === "string") {
+    return b.props["latex"];
+  }
+  if (b.type === "bookmark") {
+    const title = typeof b.props["title"] === "string" ? b.props["title"].trim() : "";
+    const url = typeof b.props["url"] === "string" ? b.props["url"].trim() : "";
+    return title || url;
+  }
+  if (b.type === "fileBlock") {
+    return typeof b.props["name"] === "string" ? b.props["name"].trim() : "";
+  }
+  if (b.type === "subpage") {
+    return typeof b.props["title"] === "string" ? b.props["title"].trim() : "";
+  }
+  return "";
 }
 
 /** 文档全文（按渲染顺序） */
@@ -377,6 +573,20 @@ export function extractBlockEdges(tree: BlockTree): ExtractedBlockEdge[] {
       continue;
     }
 
+    if (b.type === "subpage") {
+      const targetNodeId = typeof b.props["nodeId"] === "string" ? b.props["nodeId"].trim() : "";
+      if (targetNodeId) {
+        const title = typeof b.props["title"] === "string" ? b.props["title"].trim() : "";
+        out.push({
+          srcBlockId: b.id,
+          kind: "references",
+          dstNodeId: targetNodeId,
+          snippet: title.slice(0, 160),
+        });
+      }
+      continue;
+    }
+
     const snippet = blockText(b).replace(/\s+/g, " ").trim().slice(0, 160);
     const seenKeys = new Set<string>();
     const linkedBlockIds = new Set<string>();
@@ -464,6 +674,14 @@ export function extractNodeRefs(tree: BlockTree): NodeRef[] {
       const targetNodeId = typeof b.props["targetNodeId"] === "string" ? b.props["targetNodeId"].trim() : "";
       if (targetNodeId) {
         out.push({ targetNodeId, blockId: b.id, text: "同步嵌入块" });
+      }
+      continue;
+    }
+    if (b.type === "subpage") {
+      const targetNodeId = typeof b.props["nodeId"] === "string" ? b.props["nodeId"].trim() : "";
+      if (targetNodeId) {
+        const title = typeof b.props["title"] === "string" && b.props["title"].trim() ? b.props["title"].trim() : "子页面";
+        out.push({ targetNodeId, blockId: b.id, text: title });
       }
       continue;
     }
@@ -707,9 +925,9 @@ export function patchTree(
         if (p.content !== undefined) b.content = p.content;
         else if (p.text !== undefined) b.content = [{ type: "text", text: p.text }];
         if (p.props !== undefined) {
-          b.props = b.type === "inlineDatabase" ? normalizeInlineDatabaseProps(p.props) : p.props;
-        } else if (b.type === "inlineDatabase") {
-          b.props = normalizeInlineDatabaseProps(b.props);
+          b.props = normalizeBlockProps(b.type, p.props);
+        } else {
+          b.props = normalizeBlockProps(b.type, b.props);
         }
         b.lastEdit = editor;
         break;

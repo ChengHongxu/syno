@@ -11,14 +11,15 @@
  *   可无损往返还原。
  */
 import { Node, mergeAttributes } from "@tiptap/core";
-import {
-  INLINE_DATABASE_VIEW_TYPES,
-  isInlineDatabaseViewType,
-  type InlineDatabaseAttrs,
-  type InlineDatabaseViewType,
-} from "@syno/blocks";
+import type { InlineDatabaseAttrs, InlineDatabaseViewType } from "@syno/blocks";
 
-export { INLINE_DATABASE_VIEW_TYPES, isInlineDatabaseViewType };
+/** 与 @syno/blocks 的 INLINE_DATABASE_VIEW_TYPES 保持一致，避免编辑器运行时静态拖入 zod */
+export const INLINE_DATABASE_VIEW_TYPES = ["table", "kanban", "calendar", "list"] as const;
+
+export function isInlineDatabaseViewType(value: unknown): value is InlineDatabaseViewType {
+  return typeof value === "string" && (INLINE_DATABASE_VIEW_TYPES as readonly string[]).includes(value);
+}
+
 export type { InlineDatabaseAttrs, InlineDatabaseViewType };
 
 export interface InlineDatabaseOptions {

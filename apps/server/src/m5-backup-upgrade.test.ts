@@ -3,7 +3,7 @@
  */
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -198,10 +198,16 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
     autoMigrate: true,
     log: () => {},
   });
+  const allMigrations = readdirSync(join(here, "..", "..", "..", "packages", "db", "migrations"))
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  const expectedApplied = allMigrations.filter((f) => f > "0018_webhooks_and_audit_archive.sql");
+  const latestMigration = allMigrations.at(-1)!;
+
   assert.equal(restored.verified, true);
   assert.equal(restored.restored, true);
   assert.equal(restored.countsMatch, true);
-  assert.deepEqual(restored.appliedMigrations, ["0019_block_acl.sql", "0020_public_shares.sql"]);
+  assert.deepEqual(restored.appliedMigrations, expectedApplied);
   assert.equal(restored.auditChecks.length, 1);
   assert.equal(restored.auditChecks[0]!.ok, true);
 
@@ -239,7 +245,7 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
     };
     assert.equal(health.ok, true);
     assert.equal(health.dbOk, true);
-    assert.equal(health.schemaVersion, "0020_public_shares.sql");
+    assert.equal(health.schemaVersion, latestMigration);
     assert.equal(health.pendingMigrations, 0);
     assert.equal(health.compatibleWithApp, true);
 
@@ -263,7 +269,7 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
       backwardCompatLint: { ok: boolean };
       workspaceCounts: { docs: number };
     };
-    assert.equal(statusJson.migrations.currentVersion, "0020_public_shares.sql");
+    assert.equal(statusJson.migrations.currentVersion, latestMigration);
     assert.equal(statusJson.migrations.compatibleWithApp, true);
     assert.equal(statusJson.backwardCompatLint.ok, true);
     assert.equal(statusJson.workspaceCounts.docs, 1);
@@ -280,7 +286,7 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
 
     // 确认最终迁移状态完全一致
     const migStatus = await getMigrationStatus(dstPool);
-    assert.equal(migStatus.appliedCount, 20);
+    assert.equal(migStatus.appliedCount, allMigrations.length);
     assert.equal(migStatus.drifted.length, 0);
   } finally {
     await server.app.close();

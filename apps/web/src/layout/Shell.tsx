@@ -18,7 +18,10 @@ import {
   LockIcon,
   CopyIcon,
   SettingsIcon,
+  CommentIcon,
+  HistoryIcon,
 } from "../components/icons.tsx";
+import type { PendingInlineComment } from "./CommentsDrawer.tsx";
 import type { SettingsTab } from "../settings/WorkspaceSettingsModal.tsx";
 import {
   applyThemePref,
@@ -66,6 +69,8 @@ const SearchPalette = lazyPanel(() => import("../editor/search/SearchPalette.tsx
 const CollectionPane = lazyPanel(() => import("../editor/collection/CollectionPane.tsx"), (m) => m.default);
 const RecordFullPage = lazyPanel(() => import("../editor/collection/RecordFullPage.tsx"), (m) => m.default);
 const AuditPanel = lazyPanel(() => import("./AuditPanel.tsx"), (m) => m.default);
+const CommentsDrawer = lazyPanel(() => import("./CommentsDrawer.tsx"), (m) => m.default);
+const RevisionHistoryDrawer = lazyPanel(() => import("./RevisionHistoryDrawer.tsx"), (m) => m.default);
 const ProposalInbox = lazyPanel(() => import("../proposals/ProposalInbox.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyPanel(() => import("../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyPanel(() => import("../share/ShareModal.tsx"), (m) => m.ShareModal);
@@ -83,6 +88,8 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   QuickCapture.preload,
   ProposalInbox.preload,
   AuditPanel.preload,
+  CommentsDrawer.preload,
+  RevisionHistoryDrawer.preload,
   ShareModal.preload,
   NodePermissionsModal.preload,
   WorkspaceSettingsModal.preload,
@@ -312,8 +319,15 @@ export default function Shell({ token, onLogout }: Props) {
   // 窄屏下侧栏不占列，改成浮层抽屉；折叠成 48px 图标条只在宽屏有意义
   const [drawerOpen, setDrawerOpen] = useState(false);
   const collapsed = railCollapsed && !narrow;
-  const [panelOpen, setPanelOpen] = useState(false);
-  // 自增信号：审计面板打开时通知集合视图关掉自己的 Side Peek（D-25）
+  const [rightPanel, setRightPanel] = useState<"audit" | "comments" | "revisions" | null>(null);
+  const panelOpen = rightPanel !== null;
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [pendingInlineComment, setPendingInlineComment] = useState<PendingInlineComment | null>(null);
+  const [openCommentCount, setOpenCommentCount] = useState(0);
+  const [removeCommentSignal, setRemoveCommentSignal] = useState<{ commentId: string; seq: number } | null>(null);
+  const [focusCommentSignal, setFocusCommentSignal] = useState<{ commentId: string; blockId: string | null; seq: number } | null>(null);
+  const [restoredTitle, setRestoredTitle] = useState<string | null>(null);
+  // 自增信号：右侧面板打开时通知集合视图关掉自己的 Side Peek（D-25）
   const [peekCloseSignal, setPeekCloseSignal] = useState(0);
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
   const [nodes, setNodes] = useState<NavNode[]>([]);
@@ -551,28 +565,69 @@ export default function Shell({ token, onLogout }: Props) {
       return;
     }
     setDrawerOpen((v) => !v);
-    setPanelOpen(false);
+    setRightPanel(null);
   }, [narrow]);
+
+  const openRightPanel = useCallback(
+    (kind: "audit" | "comments" | "revisions") => {
+      setRightPanel((cur) => {
+        if (cur === null) setPeekCloseSignal((n) => n + 1);
+        return kind;
+      });
+      if (narrow) setDrawerOpen(false);
+    },
+    [narrow],
+  );
+
+  const toggleRightPanel = useCallback(
+    (kind: "audit" | "comments" | "revisions") => {
+      setRightPanel((cur) => {
+        const next = cur === kind ? null : kind;
+        if (next !== null && cur === null) setPeekCloseSignal((n) => n + 1);
+        return next;
+      });
+      if (narrow) setDrawerOpen(false);
+    },
+    [narrow],
+  );
 
   const togglePanel = useCallback(() => {
-    setPanelOpen((v) => {
-      // 打开审计面板时收起已打开的 Side Peek（D-25）：两者都在右侧，
-      // 同时开会叠在一起。信号是自增计数，视图侧看到变化就清掉自己的选中。
-      if (!v) setPeekCloseSignal((n) => n + 1);
-      return !v;
-    });
-    if (narrow) setDrawerOpen(false);
-  }, [narrow]);
+    toggleRightPanel("audit");
+  }, [toggleRightPanel]);
 
-  // 反过来：集合里点开一条记录的 Side Peek 时收起审计面板（D-25）
+  // 反过来：集合里点开一条记录的 Side Peek 时收起右侧面板（D-25）
   const onPeekChange = useCallback((open: boolean) => {
-    if (open) setPanelOpen(false);
+    if (open) setRightPanel(null);
   }, []);
 
   const closeOverlays = useCallback(() => {
     setDrawerOpen(false);
-    setPanelOpen(false);
+    setRightPanel(null);
   }, []);
+
+  // 切换页面时重置行内评论草稿与恢复标题状态，并轻拉未解决评论数给顶栏角标
+  useEffect(() => {
+    setActiveCommentId(null);
+    setPendingInlineComment(null);
+    setRestoredTitle(null);
+    setOpenCommentCount(0);
+    if (!activeNode) return;
+    let cancelled = false;
+    callOp<{ comments: Array<{ parentId: string | null; status: string }> }>(
+      "comment.list",
+      { nodeId: activeNode.id, status: "open" },
+      token,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const openRoots = res.comments.filter((c) => c.parentId === null && c.status === "open").length;
+        setOpenCommentCount(openRoots);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNode?.id, token]);
 
   const overlayOpen = narrow && (drawerOpen || panelOpen);
 
@@ -592,7 +647,7 @@ export default function Shell({ token, onLogout }: Props) {
     // 抽屉开着时点它会把手势挂到错的元素上
     const target = e.target as HTMLElement;
     const rail = drawerOpen ? target.closest('nav[aria-label="工作区导航"]') : null;
-    const panel = !rail && panelOpen ? target.closest('aside[aria-label="详情面板"]') : null;
+    const panel = !rail && panelOpen ? target.closest("aside") : null;
     const el = (rail ?? panel) as HTMLElement | null;
     if (!el) return;
     const kind = rail ? "rail" : "panel";
@@ -1893,6 +1948,26 @@ export default function Shell({ token, onLogout }: Props) {
             {activeNode && (
               <button
                 type="button"
+                className={styles.topbarActionBtn}
+                data-active={rightPanel === "comments" ? "true" : undefined}
+                aria-pressed={rightPanel === "comments"}
+                onClick={() => toggleRightPanel("comments")}
+                title="查看或发表评论"
+                aria-label="评论"
+                data-testid="topbar-comments-btn"
+              >
+                <CommentIcon />
+                <span>评论</span>
+                {openCommentCount > 0 && (
+                  <span className={styles.topbarBadge} data-testid="topbar-comments-badge">
+                    {openCommentCount}
+                  </span>
+                )}
+              </button>
+            )}
+            {activeNode && (
+              <button
+                type="button"
                 className={styles.topbarIconBtn}
                 data-active={isFavorite ? "true" : undefined}
                 data-favorite={isFavorite ? "true" : "false"}
@@ -2137,12 +2212,28 @@ export default function Shell({ token, onLogout }: Props) {
                     role="menuitem"
                     className={styles.menuItem}
                     onClick={() => { setShowMenu(false); togglePanel(); }}
-                    aria-pressed={panelOpen}
+                    aria-pressed={rightPanel === "audit"}
                     title="审计面板 (⌘⇧I)"
                   >
                     <PanelIcon />
                     <span>审计</span>
                   </button>
+                  {activeNode && activeNode.type !== "collection" && (
+                    <button
+                      role="menuitem"
+                      className={styles.menuItem}
+                      data-testid="page-history-btn"
+                      onClick={() => {
+                        setShowMenu(false);
+                        openRightPanel("revisions");
+                      }}
+                      aria-pressed={rightPanel === "revisions"}
+                      title="查看历史版本快照并按需恢复"
+                    >
+                      <HistoryIcon />
+                      <span>页面历史</span>
+                    </button>
+                  )}
 
                   {activeNode && (
                     <>
@@ -2297,6 +2388,18 @@ export default function Shell({ token, onLogout }: Props) {
                       onWordCountChange={setWordCount}
                       onMetaLoaded={handleEditorMetaLoaded}
                       onSaved={handleEditorSaved}
+                      externalTitle={restoredTitle}
+                      activeCommentId={activeCommentId}
+                      onRequestInlineComment={(req) => {
+                        setPendingInlineComment(req);
+                        openRightPanel("comments");
+                      }}
+                      onSelectComment={(commentId) => {
+                        setActiveCommentId(commentId);
+                        openRightPanel("comments");
+                      }}
+                      removeCommentSignal={removeCommentSignal}
+                      focusCommentSignal={focusCommentSignal}
                     />
                   ) : (
                     <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
@@ -2345,13 +2448,85 @@ export default function Shell({ token, onLogout }: Props) {
           </div>
         </div>
 
-        {panelOpen && (
+        {rightPanel === "audit" && (
           <Suspense fallback={null}>
-          <AuditPanel
-            token={token}
-            nodeId={activeNode?.id ?? null}
-            nodeTitle={docTitle || null}
-          />
+            <AuditPanel
+              token={token}
+              nodeId={activeNode?.id ?? null}
+              nodeTitle={docTitle || null}
+            />
+          </Suspense>
+        )}
+
+        {rightPanel === "comments" && (
+          <Suspense fallback={null}>
+            <CommentsDrawer
+              token={token}
+              nodeId={activeNode?.id ?? null}
+              nodeTitle={docTitle || null}
+              activeCommentId={activeCommentId}
+              pendingInline={pendingInlineComment}
+              onSelectComment={(commentId, blockId) => {
+                setActiveCommentId(commentId);
+                if (commentId) {
+                  setFocusCommentSignal((prev) => ({
+                    commentId,
+                    blockId,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                }
+              }}
+              onCancelPendingInline={() => setPendingInlineComment(null)}
+              onInlineCommentCreated={(commentId) => {
+                setPendingInlineComment(null);
+                setActiveCommentId(commentId);
+              }}
+              onCommentDeleted={(commentId) => {
+                setRemoveCommentSignal((prev) => ({
+                  commentId,
+                  seq: (prev?.seq ?? 0) + 1,
+                }));
+                setActiveCommentId((cur) => (cur === commentId ? null : cur));
+              }}
+              onOpenCountChange={setOpenCommentCount}
+              onClose={() => setRightPanel(null)}
+            />
+          </Suspense>
+        )}
+
+        {rightPanel === "revisions" && (
+          <Suspense fallback={null}>
+            <RevisionHistoryDrawer
+              token={token}
+              nodeId={activeNode?.id ?? null}
+              nodeTitle={docTitle || null}
+              onRestored={(restored) => {
+                setRestoredTitle(restored.title);
+                setLiveTitle(restored.title);
+                setNodes((prev) =>
+                  prev.map((n) =>
+                    n.id === restored.id
+                      ? { ...n, title: restored.title, updatedAt: restored.updatedAt ?? n.updatedAt }
+                      : n,
+                  ),
+                );
+                setActiveNode((cur) =>
+                  cur && cur.id === restored.id
+                    ? { ...cur, title: restored.title, updatedAt: restored.updatedAt ?? cur.updatedAt }
+                    : cur,
+                );
+                if (activeNode && activeNode.id === restored.id && activeNode.spaceId) {
+                  putCachedDocMeta({
+                    id: restored.id,
+                    title: restored.title,
+                    spaceId: activeNode.spaceId,
+                    props: activeNode.props,
+                    updatedAt: restored.updatedAt ?? activeNode.updatedAt,
+                  });
+                }
+              }}
+              onClose={() => setRightPanel(null)}
+            />
           </Suspense>
         )}
       </div>

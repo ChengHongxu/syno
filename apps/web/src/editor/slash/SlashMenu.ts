@@ -9,13 +9,87 @@ import { requestImagePicker } from "../blocks/imageUpload.ts";
 import {
   requestInlineDatabaseCreate,
   requestLinkedDatabasePicker,
+  requestSubpageCreate,
 } from "../blocks/inlineDatabaseRuntime.ts";
 import type { SlashIconName } from "../../components/icons.tsx";
 
 /** 菜单分组。顺序即渲染顺序，过滤后空组不显示 */
-export type SlashGroup = "基础块" | "媒体" | "数据库";
+export type SlashGroup = "基础块" | "布局" | "媒体" | "高级块" | "数据库";
 
-export const SLASH_GROUP_ORDER: readonly SlashGroup[] = ["基础块", "媒体", "数据库"];
+export const SLASH_GROUP_ORDER: readonly SlashGroup[] = [
+  "基础块",
+  "布局",
+  "媒体",
+  "高级块",
+  "数据库",
+];
+
+function insertToggleBlock(
+  editor: SuggestionProps["editor"],
+  range: SuggestionProps["range"],
+  level: 0 | 1 | 2 | 3,
+): void {
+  editor
+    .chain()
+    .focus()
+    .deleteRange(range)
+    .insertContent({
+      type: "toggle",
+      attrs: { open: true, level },
+      content: [{ type: "toggleTitle" }, { type: "paragraph" }],
+    })
+    .run();
+
+  const { state, view } = editor;
+  const { $from } = state.selection;
+  let togglePos = -1;
+  for (let d = $from.depth; d >= 0; d--) {
+    if ($from.node(d).type.name === "toggle") {
+      togglePos = $from.before(d);
+      break;
+    }
+  }
+  if (togglePos < 0) {
+    const prev = $from.nodeBefore;
+    if (prev?.type.name === "toggle") {
+      togglePos = $from.pos - prev.nodeSize;
+    }
+  }
+  if (togglePos >= 0) {
+    const titleInnerPos = Math.min(togglePos + 2, state.doc.content.size);
+    view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(titleInnerPos))));
+    view.focus();
+  }
+}
+
+function insertColumnsBlock(
+  editor: SuggestionProps["editor"],
+  range: SuggestionProps["range"],
+  count: number,
+): void {
+  editor.chain().focus().deleteRange(range).insertColumns(count).run();
+  const { state, view } = editor;
+  const { $from } = state.selection;
+  let listPos = -1;
+  for (let d = $from.depth; d >= 0; d--) {
+    if ($from.node(d).type.name === "columnList") {
+      listPos = $from.before(d);
+      break;
+    }
+  }
+  if (listPos < 0) {
+    const prev = $from.nodeBefore;
+    if (prev?.type.name === "columnList") {
+      listPos = $from.pos - prev.nodeSize;
+    }
+  }
+  if (listPos >= 0) {
+    // columnList(pos) -> column(+1) -> paragraph(+2) -> text(+3)
+    const firstColText = Math.min(listPos + 3, state.doc.content.size);
+    view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(firstColText))));
+    view.focus();
+  }
+}
 
 export interface SlashCommand {
   title: string;
@@ -193,39 +267,116 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     keywords: ["toggle", "collapse", "details", "accordion", "折叠列表"],
     icon: "toggle",
     command: ({ editor, range }) => {
-      editor
-        .chain()
-        .focus()
-        .deleteRange(range)
-        .insertContent({
-          type: "toggle",
-          attrs: { open: true },
-          content: [{ type: "toggleTitle" }, { type: "paragraph" }],
-        })
-        .run();
-
-      // 将光标精准定位到刚插入的 toggleTitle 内部，用户打字立刻就是在写标题
-      const { state, view } = editor;
-      const { $from } = state.selection;
-      let togglePos = -1;
-      for (let d = $from.depth; d >= 0; d--) {
-        if ($from.node(d).type.name === "toggle") {
-          togglePos = $from.before(d);
-          break;
-        }
-      }
-      if (togglePos >= 0) {
-        const titleInnerPos = Math.min(togglePos + 2, state.doc.content.size);
-        view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(titleInnerPos))));
-        view.focus();
-      }
+      insertToggleBlock(editor, range, 0);
+    },
+  },
+  {
+    title: "折叠一级标题",
+    group: "基础块",
+    description: "可收起的大标题",
+    keywords: ["toggle-h1", "toggleh1", "th1", "折叠标题", "折叠一级标题"],
+    icon: "toggleH1",
+    command: ({ editor, range }) => {
+      insertToggleBlock(editor, range, 1);
+    },
+  },
+  {
+    title: "折叠二级标题",
+    group: "基础块",
+    description: "可收起的中标题",
+    keywords: ["toggle-h2", "toggleh2", "th2", "折叠标题", "折叠二级标题"],
+    icon: "toggleH2",
+    command: ({ editor, range }) => {
+      insertToggleBlock(editor, range, 2);
+    },
+  },
+  {
+    title: "折叠三级标题",
+    group: "基础块",
+    description: "可收起的小标题",
+    keywords: ["toggle-h3", "toggleh3", "th3", "折叠标题", "折叠三级标题"],
+    icon: "toggleH3",
+    command: ({ editor, range }) => {
+      insertToggleBlock(editor, range, 3);
+    },
+  },
+  {
+    title: "2 栏分栏",
+    group: "布局",
+    description: "创建左右 2 列并排布局",
+    keywords: ["2col", "2columns", "columns", "col", "两栏", "2栏", "分栏", "布局"],
+    icon: "columns2",
+    command: ({ editor, range }) => {
+      insertColumnsBlock(editor, range, 2);
+    },
+  },
+  {
+    title: "3 栏分栏",
+    group: "布局",
+    description: "创建 3 列并排布局",
+    keywords: ["3col", "3columns", "columns", "三栏", "3栏", "分栏", "布局"],
+    icon: "columns3",
+    command: ({ editor, range }) => {
+      insertColumnsBlock(editor, range, 3);
+    },
+  },
+  {
+    title: "子页面",
+    group: "高级块",
+    description: "在当前页面下新建并嵌入子页面卡片",
+    keywords: ["page", "subpage", "child", "子页面", "新建子页"],
+    icon: "subpage",
+    command: ({ editor, range }) => {
+      const from = range.from;
+      editor.chain().focus().deleteRange(range).run();
+      requestSubpageCreate(editor, { from, to: from });
+    },
+  },
+  {
+    title: "数学公式块",
+    group: "高级块",
+    description: "使用 LaTeX 渲染块级数学公式",
+    keywords: ["math", "latex", "equation", "formula", "katex", "公式", "数学公式"],
+    icon: "math",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertMathBlock("").run();
+    },
+  },
+  {
+    title: "行内数学公式",
+    group: "高级块",
+    description: "在正文行内插入 LaTeX 公式（也可输入 $公式$）",
+    keywords: ["inline-math", "inlinemath", "im", "行内公式", "公式"],
+    icon: "math",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertInlineMath("").run();
+    },
+  },
+  {
+    title: "网页书签",
+    group: "媒体",
+    description: "粘贴网址生成带摘要的书签卡片",
+    keywords: ["bookmark", "web", "url", "link-card", "书签", "网页书签"],
+    icon: "bookmark",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertBookmark({}).run();
+    },
+  },
+  {
+    title: "文件附件",
+    group: "媒体",
+    description: "上传并嵌入可供下载的文件附件",
+    keywords: ["file", "attachment", "upload", "pdf", "文件", "附件"],
+    icon: "file",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertFileBlock({}).run();
     },
   },
   {
     title: "页面引用",
     group: "数据库",
     description: "链接到另一篇文档",
-    keywords: ["page", "link", "subpage", "mention", "ref", "链接", "文档"],
+    keywords: ["pagelink", "link-to-page", "link", "mention", "ref", "链接", "文档", "引用页面"],
     icon: "pageLink",
     command: ({ editor, range }) => {
       // 斜杠串先删掉，插入点落在原位置；选择器随后打开

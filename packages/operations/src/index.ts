@@ -109,6 +109,25 @@ import {
   pushTokenRegister,
   offlineSubmit,
 } from "./ops/desktop.js";
+import {
+  commentList,
+  commentCreate,
+  commentResolve,
+  commentDelete,
+  type CommentView,
+} from "./ops/comments.js";
+import {
+  captureNodeRevision,
+  ensureBaselineRevisionBeforeEdit,
+  nodeListRevisions,
+  nodeGetRevision,
+  nodeCreateRevision,
+  nodeRestoreRevision,
+  type RevisionReason,
+  type RevisionSummaryView,
+  type RevisionDetailView,
+  type CaptureRevisionParams,
+} from "./ops/revisions.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
@@ -252,6 +271,15 @@ export {
   signShareUnlockToken,
   verifyShareUnlockToken,
 } from "./share-crypto.js";
+export {
+  captureNodeRevision,
+  ensureBaselineRevisionBeforeEdit,
+  type CommentView,
+  type RevisionReason,
+  type RevisionSummaryView,
+  type RevisionDetailView,
+  type CaptureRevisionParams,
+};
 export type {
   ShareLinkRow,
   ShareLinkView,
@@ -380,6 +408,15 @@ const ALL: AnyOp[] = [
   syncCheckpointGet,
   pushTokenRegister,
   offlineSubmit,
+  // N6-A: 评论线程 + 页面历史版本
+  commentList,
+  commentCreate,
+  commentResolve,
+  commentDelete,
+  nodeListRevisions,
+  nodeGetRevision,
+  nodeCreateRevision,
+  nodeRestoreRevision,
 ];
 
 export class OperationRegistry {

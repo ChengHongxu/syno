@@ -1,0 +1,255 @@
+/* 数学公式块与行内公式样式（严格复用 tokens.css 变量，双主题自适应） */
+
+.blockWrap {
+  position: relative;
+  margin: var(--space-sm) 0;
+  width: 100%;
+  user-select: none;
+}
+
+.blockCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: var(--surface-sunk);
+  color: var(--ink);
+  cursor: pointer;
+  overflow-x: auto;
+  transition:
+    background var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
+}
+
+.blockCard:hover {
+  background: var(--hover);
+  border-color: var(--hairline);
+}
+
+.blockWrap[data-selected="true"] .blockCard,
+.blockCard[data-editing="true"] {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.blockRendered {
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 1.08em;
+  color: var(--ink);
+}
+
+.blockPlaceholder {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+}
+
+.editBadge {
+  position: absolute;
+  top: var(--space-sm);
+  right: var(--space-sm);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.blockCard:hover .editBadge,
+.blockWrap[data-selected="true"] .editBadge {
+  opacity: 1;
+}
+
+.editorBox {
+  margin-top: var(--space-xs);
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui);
+  user-select: text;
+}
+
+.editorInput {
+  width: 100%;
+  min-height: 76px;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.editorInput:focus {
+  border-color: var(--focus);
+}
+
+.editorFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.editorHint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.editorActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.btnPrimary,
+.btnGhost {
+  height: 28px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.btnPrimary {
+  background: var(--accent);
+  color: var(--paper);
+}
+
+.btnPrimary:hover {
+  opacity: 0.92;
+}
+
+.btnGhost {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.btnGhost:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.errMsg {
+  margin-top: var(--space-xs);
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* ── 行内公式 ── */
+
+.inlineWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  vertical-align: baseline;
+  margin: 0 2px;
+}
+
+.inlineChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.inlineChip:hover,
+.inlineWrap[data-selected="true"] .inlineChip {
+  background: var(--hover);
+}
+
+.inlineWrap[data-selected="true"] .inlineChip {
+  outline: 1.5px solid var(--focus);
+}
+
+.inlineEmpty {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  border: 1px dashed var(--hairline);
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.inlinePopover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: min(320px, 82vw);
+  padding: var(--space-sm);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui);
+  user-select: text;
+}
+
+.inlinePopRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.inlineInput {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.inlineInput:focus {
+  border-color: var(--focus);
+}
+
+.inlinePreview {
+  margin-top: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  color: var(--ink);
+  font-size: 13px;
+  overflow-x: auto;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+}

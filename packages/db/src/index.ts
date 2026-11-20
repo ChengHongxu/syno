@@ -111,4 +111,33 @@ export type ProposalRow = {
   created_at: Date;
 };
 
+export type NodeCommentRow = {
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  parent_id: string | null;
+  block_id: string | null;
+  quote: string | null;
+  author_id: string;
+  body: string;
+  status: "open" | "resolved";
+  resolved_by: string | null;
+  resolved_at: Date | null;
+  deleted_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export type NodeRevisionRow = {
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  title: string;
+  doc: unknown;
+  props: Record<string, unknown>;
+  author_id: string | null;
+  reason: string;
+  created_at: Date;
+};
+
 export * from "./migrate.js";

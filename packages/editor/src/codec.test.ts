@@ -511,3 +511,134 @@ test("inlineDatabase：内联数据库块 BlockTree ⇄ ProseMirror 无损往返
   assert.equal(toDOM[1]["data-linked"], "true");
   assert.deepEqual(JSON.parse(String(toDOM[1]["data-view-config"])), viewConfig);
 });
+
+test("N6-A 块与评论标记：columnList/column/mathBlock/inlineMath/bookmark/fileBlock/subpage/toggle(level)/comment 无损往返", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "toggle",
+        props: { summary: "一级折叠标题", open: false, level: 1 },
+        children: [{ type: "paragraph", text: "折叠段落" }],
+      },
+      {
+        type: "columnList",
+        children: [
+          {
+            type: "column",
+            props: { width: 0.35 },
+            children: [{ type: "paragraph", text: "第一栏" }],
+          },
+          {
+            type: "column",
+            props: { width: 0.65 },
+            children: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "质量公式 " },
+                  { type: "inlineMath", latex: "E=mc^2" },
+                  { type: "text", text: " 需复核", marks: [{ type: "comment", attrs: { commentId: "01JCMT00000000000000000099" } }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "mathBlock",
+        props: { latex: "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}" },
+      },
+      {
+        type: "bookmark",
+        props: {
+          url: "https://example.org/docs",
+          title: "示例书签",
+          description: "书签描述",
+          favicon: "https://example.org/fav.ico",
+          image: "https://example.org/cover.png",
+        },
+      },
+      {
+        type: "fileBlock",
+        props: {
+          fileId: "01JFILE0000000000000000099",
+          name: "architecture.pdf",
+          size: 123456,
+          mimeType: "application/pdf",
+          caption: "架构白皮书",
+        },
+      },
+      {
+        type: "subpage",
+        props: {
+          nodeId: "01JSUB00000000000000000099",
+          title: "设计子页",
+          icon: "📐",
+        },
+      },
+    ],
+    "human:cheng",
+  );
+
+  validateTree(tree, schema);
+  const back = roundtrip(tree);
+  assert.deepEqual(back.root, tree.root);
+
+  const [toggleId, colListId, mathId, bmId, fileId, subId] = tree.root;
+  assert.equal(back.blocks[toggleId!]!.props["level"], 1);
+  assert.equal(back.blocks[toggleId!]!.props["open"], false);
+
+  const colList = back.blocks[colListId!]!;
+  assert.equal(colList.type, "columnList");
+  assert.equal(colList.children.length, 2);
+  const col0 = back.blocks[colList.children[0]!]!;
+  const col1 = back.blocks[colList.children[1]!]!;
+  assert.equal(col0.props["width"], 0.35);
+  assert.equal(col1.props["width"], 0.65);
+
+  const col1Para = back.blocks[col1.children[0]!]!;
+  assert.deepEqual(col1Para.content[1], { type: "inlineMath", latex: "E=mc^2" });
+  assert.deepEqual(col1Para.content[2], {
+    type: "text",
+    text: " 需复核",
+    marks: [{ type: "comment", attrs: { commentId: "01JCMT00000000000000000099" } }],
+  });
+
+  assert.equal(back.blocks[mathId!]!.props["latex"], "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}");
+  assert.equal(back.blocks[bmId!]!.props["url"], "https://example.org/docs");
+  assert.equal(back.blocks[bmId!]!.props["title"], "示例书签");
+  assert.equal(back.blocks[bmId!]!.props["description"], "书签描述");
+  assert.equal(back.blocks[bmId!]!.props["favicon"], "https://example.org/fav.ico");
+  assert.equal(back.blocks[bmId!]!.props["image"], "https://example.org/cover.png");
+
+  assert.equal(back.blocks[fileId!]!.props["fileId"], "01JFILE0000000000000000099");
+  assert.equal(back.blocks[fileId!]!.props["name"], "architecture.pdf");
+  assert.equal(back.blocks[fileId!]!.props["size"], 123456);
+  assert.equal(back.blocks[fileId!]!.props["mimeType"], "application/pdf");
+  assert.equal(back.blocks[fileId!]!.props["caption"], "架构白皮书");
+
+  assert.equal(back.blocks[subId!]!.props["nodeId"], "01JSUB00000000000000000099");
+  assert.equal(back.blocks[subId!]!.props["title"], "设计子页");
+  assert.equal(back.blocks[subId!]!.props["icon"], "📐");
+
+  // comment mark 渲染 DOM 属性检查
+  const commentMark = schema.marks["comment"]!.create({ commentId: "01JCMT00000000000000000099" });
+  const markDom = commentMark.type.spec.toDOM!(commentMark, true) as unknown as [string, Record<string, unknown>, number];
+  assert.equal(markDom[0], "span");
+  assert.equal(markDom[1]["data-comment-id"], "01JCMT00000000000000000099");
+  assert.equal(markDom[1]["class"], "syno-comment-mark");
+
+  // 原子块不允许带子块或内联内容
+  const badBookmark = normalizeTree(
+    [{ type: "bookmark", props: { url: "https://a.com" }, children: [{ type: "paragraph", text: "非法" }] }],
+    "human:cheng",
+  );
+  assert.throws(() => validateTree(badBookmark, schema), /不能有子块/);
+
+  const badColumnList = normalizeTree(
+    [{ type: "columnList", children: [{ type: "paragraph", text: "不能直接放段落" }] }],
+    "human:cheng",
+  );
+  assert.throws(() => validateTree(badColumnList, schema));
+});
+

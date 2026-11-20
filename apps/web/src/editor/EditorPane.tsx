@@ -8,11 +8,16 @@ import * as Y from "yjs";
 import {
   AuthorTrace,
   AuthorTraceKey,
+  Bookmark,
   Callout,
   CodeBlock,
   EditStamp,
   EmbedBlock,
+  FileBlock,
   InlineDatabase,
+  InlineMath,
+  MathBlock,
+  Subpage,
   SynoImage,
   TocBlock,
   inkOwner,
@@ -32,9 +37,14 @@ import { CodeBlockView } from "./blocks/CodeBlockView.tsx";
 import { ImageBlockView } from "./blocks/ImageBlockView.tsx";
 import { TocBlockView } from "./blocks/TocBlockView.tsx";
 import { InlineDatabaseView } from "./blocks/InlineDatabaseView.tsx";
+import { InlineMathView, MathBlockView } from "./blocks/MathBlockView.tsx";
+import { BookmarkBlockView } from "./blocks/BookmarkBlockView.tsx";
+import { FileBlockView } from "./blocks/FileBlockView.tsx";
+import { SubpageBlockView } from "./blocks/SubpageBlockView.tsx";
 import {
   INLINE_DB_CREATE_EVENT,
   LINKED_DB_PICKER_EVENT,
+  SUBPAGE_CREATE_EVENT,
   clearInlineDbContext,
   updateInlineDbContext,
   type InlineDbRangeRequest,
@@ -136,6 +146,23 @@ interface Props {
   onSaved?: () => void;
   /** 只读模式（向后兼容，等价于锁定态） */
   readOnly?: boolean;
+  /** 外层历史版本恢复后同步更新标题 */
+  externalTitle?: string | null;
+  /** 当前激活高亮的评论 ID（用于 .syno-comment-mark[data-comment-active="true"]） */
+  activeCommentId?: string | null;
+  /** 选中正文点击气泡工具条「评论」时回调外层打开行内评论输入 */
+  onRequestInlineComment?: (req: {
+    nodeId: string;
+    quote: string;
+    blockId: string | null;
+    applyMark: (commentId: string) => void;
+  }) => void;
+  /** 点击正文中的评论高亮锚点时通知外层展开并聚焦对应评论线程 */
+  onSelectComment?: (commentId: string) => void;
+  /** 外层删除某条根评论时移除正文中对应的评论高亮 mark */
+  removeCommentSignal?: { commentId: string; seq: number } | null;
+  /** 外层点击评论线程卡片时滚动并聚焦到正文对应评论或块 */
+  focusCommentSignal?: { commentId: string; blockId: string | null; seq: number } | null;
 }
 
 /** awareness 上对外可见的在线主体条目。 */
@@ -187,6 +214,12 @@ export default function EditorPane({
   onSaved,
   readOnly = false,
   embedded = false,
+  externalTitle,
+  activeCommentId = null,
+  onRequestInlineComment,
+  onSelectComment,
+  removeCommentSignal = null,
+  focusCommentSignal = null,
 }: Props) {
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -241,6 +274,10 @@ export default function EditorPane({
   onMetaLoadedRef.current = onMetaLoaded;
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
+  const onSelectCommentRef = useRef(onSelectComment);
+  onSelectCommentRef.current = onSelectComment;
+  const onRequestInlineCommentRef = useRef(onRequestInlineComment);
+  onRequestInlineCommentRef.current = onRequestInlineComment;
   // 文档打不开的原因（服务端拒绝或读取失败）。为空时不显示错误面板
   const [loadError, setLoadError] = useState<string | null>(null);
   // 作者痕迹要知道「谁是我、谁是 Agent」。取不到时 selfId 为空，插件不画任何标记。
@@ -593,6 +630,69 @@ export default function EditorPane({
             },
           });
         }
+        const stopInteractiveBlockEvent = ({ event }: { event: Event }) => {
+          const t = event.target as HTMLElement | null;
+          return Boolean(t?.closest('[data-block-interactive="true"]'));
+        };
+        if (ext.name === "mathBlock") {
+          return MathBlock.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(MathBlockView, {
+                as: "div",
+                attrs: blockViewAttrs,
+                stopEvent: stopInteractiveBlockEvent,
+                ignoreMutation: () => true,
+              });
+            },
+          });
+        }
+        if (ext.name === "inlineMath") {
+          return InlineMath.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(InlineMathView, {
+                as: "span",
+                stopEvent: stopInteractiveBlockEvent,
+                ignoreMutation: () => true,
+              });
+            },
+          });
+        }
+        if (ext.name === "bookmark") {
+          return Bookmark.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(BookmarkBlockView, {
+                as: "div",
+                attrs: blockViewAttrs,
+                stopEvent: stopInteractiveBlockEvent,
+                ignoreMutation: () => true,
+              });
+            },
+          });
+        }
+        if (ext.name === "fileBlock") {
+          return FileBlock.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(FileBlockView, {
+                as: "div",
+                attrs: blockViewAttrs,
+                stopEvent: stopInteractiveBlockEvent,
+                ignoreMutation: () => true,
+              });
+            },
+          });
+        }
+        if (ext.name === "subpage") {
+          return Subpage.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(SubpageBlockView, {
+                as: "div",
+                attrs: blockViewAttrs,
+                stopEvent: stopInteractiveBlockEvent,
+                ignoreMutation: () => true,
+              });
+            },
+          });
+        }
         return ext;
       }),
       // @ 提及：输入 @ 触发页面搜索，选择后插入可点击的 @页面名 标记
@@ -623,6 +723,14 @@ export default function EditorPane({
     editorProps: {
       attributes: { class: "tiptap", spellcheck: "false" },
       handleClick(view, _pos, event) {
+        // 0. 点击行内评论高亮锚点：聚焦并展开评论抽屉对应线程
+        const commentEl = (event.target as HTMLElement | null)?.closest("[data-comment-id]") as HTMLElement | null;
+        const commentId = commentEl?.getAttribute("data-comment-id")?.trim();
+        if (commentId && onSelectCommentRef.current) {
+          onSelectCommentRef.current(commentId);
+          return false;
+        }
+
         const anchor = (event.target as HTMLElement | null)?.closest("a");
         const href = anchor?.getAttribute("href");
         if (!href) return false;
@@ -844,17 +952,54 @@ export default function EditorPane({
       setImagePicker(null);
       setLinkedDbPicker(r);
     };
+    const onCreateSubpage = (r: InlineDbRangeRequest) => {
+      if (readOnlyRef.current) return;
+      setPicker(null);
+      setBlockPicker(null);
+      setImagePicker(null);
+      setLinkedDbPicker(null);
+      void (async () => {
+        try {
+          const created = await callOp<{ node: { id: string; title: string } }>(
+            "node.create",
+            {
+              parentId: nodeIdRef.current,
+              type: "doc",
+              title: "未命名子页面",
+            },
+            tokenRef.current,
+          );
+          if (editor.isDestroyed) return;
+          const pos = Math.max(0, Math.min(r.from, editor.state.doc.content.size));
+          editor
+            .chain()
+            .focus()
+            .setTextSelection(pos)
+            .insertSubpage({
+              nodeId: created.node.id,
+              title: created.node.title,
+              icon: "",
+            })
+            .run();
+          onNodesChangedRef.current?.();
+        } catch (err) {
+          setLoadError(err instanceof Error ? err.message : "创建子页面失败");
+        }
+      })();
+    };
     editor.on(PAGE_PICKER_EVENT, onPage);
     editor.on(BLOCK_PICKER_EVENT, onBlock);
     editor.on(IMAGE_PICKER_EVENT, onImage);
     editor.on(INLINE_DB_CREATE_EVENT, onCreateInlineDb);
     editor.on(LINKED_DB_PICKER_EVENT, onLinkedDb);
+    editor.on(SUBPAGE_CREATE_EVENT, onCreateSubpage);
     return () => {
       editor.off(PAGE_PICKER_EVENT, onPage);
       editor.off(BLOCK_PICKER_EVENT, onBlock);
       editor.off(IMAGE_PICKER_EVENT, onImage);
       editor.off(INLINE_DB_CREATE_EVENT, onCreateInlineDb);
       editor.off(LINKED_DB_PICKER_EVENT, onLinkedDb);
+      editor.off(SUBPAGE_CREATE_EVENT, onCreateSubpage);
     };
   }, [editor]);
 
@@ -1027,6 +1172,52 @@ export default function EditorPane({
     setPersistedVersion(0);
   }, [nodeId]);
 
+  // 历史版本恢复后，将外层最新标题同步回本地标题编辑器
+  useEffect(() => {
+    if (typeof externalTitle !== "string") return;
+    setNodeMeta((cur) => (cur ? { ...cur, title: externalTitle } : cur));
+    setTitleLive(externalTitle);
+  }, [externalTitle]);
+
+  // 同步当前激活评论的高亮态（.syno-comment-mark[data-comment-active="true"]）
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    for (const el of root.querySelectorAll<HTMLElement>("[data-comment-id]")) {
+      const id = el.getAttribute("data-comment-id");
+      if (activeCommentId && id === activeCommentId) {
+        el.setAttribute("data-comment-active", "true");
+      } else {
+        el.removeAttribute("data-comment-active");
+      }
+    }
+  }, [activeCommentId, docVersion]);
+
+  // 外层删除根评论时，清理正文中对应 commentId 的高亮 mark
+  useEffect(() => {
+    if (!removeCommentSignal || !editor || editor.isDestroyed) return;
+    editor.commands.unsetCommentMark(removeCommentSignal.commentId);
+  }, [removeCommentSignal, editor]);
+
+  // 外层点击评论线程时，滚动到正文对应评论高亮或块
+  useEffect(() => {
+    if (!focusCommentSignal || !bodyRef.current) return;
+    const { commentId, blockId } = focusCommentSignal;
+    const marks = bodyRef.current.querySelectorAll<HTMLElement>("[data-comment-id]");
+    let matched: HTMLElement | null = null;
+    for (const el of marks) {
+      if (el.getAttribute("data-comment-id") === commentId) {
+        matched = el;
+        break;
+      }
+    }
+    if (matched) {
+      matched.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else if (blockId) {
+      scrollToAndFlashBlock(bodyRef.current, blockId);
+    }
+  }, [focusCommentSignal]);
+
   useEffect(() => { return () => { ydoc.destroy(); }; }, [ydoc]);
 
   return (
@@ -1086,7 +1277,34 @@ export default function EditorPane({
         >
           <EditorContent editor={editor} />
           {editor && !isLocked && (
-            <BubbleToolbar editor={editor} onLinkClick={() => setShowLinkDialog(true)} />
+            <BubbleToolbar
+              editor={editor}
+              onLinkClick={() => setShowLinkDialog(true)}
+              onCommentClick={
+                !embedded && onRequestInlineComment
+                  ? ({ from, to, quote, blockId }) => {
+                      onRequestInlineCommentRef.current?.({
+                        nodeId: nodeIdRef.current,
+                        quote,
+                        blockId,
+                        applyMark: (commentId: string) => {
+                          if (editor.isDestroyed) return;
+                          const maxPos = editor.state.doc.content.size;
+                          const safeFrom = Math.max(0, Math.min(from, maxPos));
+                          const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
+                          if (safeTo > safeFrom) {
+                            editor
+                              .chain()
+                              .setTextSelection({ from: safeFrom, to: safeTo })
+                              .setCommentMark(commentId)
+                              .run();
+                          }
+                        },
+                      });
+                    }
+                  : undefined
+              }
+            />
           )}
           {showLinkDialog && editor && (
             <Suspense fallback={null}>

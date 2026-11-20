@@ -1,0 +1,256 @@
+/* 文件附件块样式（复用 tokens.css，双主题自适应） */
+
+.wrap {
+  position: relative;
+  margin: var(--space-sm) 0;
+  width: 100%;
+  user-select: none;
+  font-family: var(--font-ui);
+}
+
+.dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--hairline-strong);
+  background: var(--surface-sunk);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background var(--dur-hover) ease-in,
+    border-color var(--dur-hover) ease-in;
+}
+
+.dropzone:hover,
+.dropzone[data-drag-over="true"] {
+  background: var(--hover);
+  border-color: var(--focus);
+  color: var(--ink);
+}
+
+.dropLeft {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.dropText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dropTitle {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.dropHint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.uploadBtn {
+  height: 30px;
+  padding: 0 var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.uploadBtn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.uploadBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.hiddenInput {
+  display: none;
+}
+
+/* ── 已上传附件卡片 ── */
+
+.card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  transition:
+    background var(--dur-hover) ease-in,
+    border-color var(--dur-hover) ease-in;
+}
+
+.card:hover {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.wrap[data-selected="true"] .card {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.fileMain {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.fileIconBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.fileMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fileName {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fileSub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.extBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.cardActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.actionBtn,
+.downloadBtn {
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.downloadBtn {
+  border: 1px solid var(--hairline);
+  background: var(--surface-sunk);
+  color: var(--ink);
+}
+
+.downloadBtn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.downloadBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.actionBtn {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.actionBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.actionDanger:hover {
+  color: var(--danger);
+}
+
+.captionInput {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  outline: none;
+  box-sizing: border-box;
+  user-select: text;
+}
+
+.captionInput:focus {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.captionInput::placeholder {
+  color: var(--ink-3);
+}
+
+.errMsg {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--danger);
+}

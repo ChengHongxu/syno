@@ -9,7 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { DOMParser as PMParser, Fragment, Slice } from "@tiptap/pm/model";
-import { normalizePastedHtml, isEmptySlice, isFlatSlice, looksLikeMarkdown, pasteNodesFromText, stripPastedFrontmatter } from "./clipboard.js";
+import { normalizePastedHtml, isEmptySlice, isFlatSlice, looksLikeMarkdown, pasteNodesFromTextAsync, stripPastedFrontmatter } from "./clipboard.js";
+import { pasteNodesFromText } from "./clipboard-markdown.js";
 import { getSchema } from "./schema.js";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>");
@@ -146,4 +147,12 @@ test("isFlatSlice：只有段落才算扁平，有标题就不是", () => {
   const h = schema.nodes["heading"]!.create({ level: 1 }, schema.text("标题"));
   assert.equal(isFlatSlice(new Slice(Fragment.from([p, p]), 0, 0)), true);
   assert.equal(isFlatSlice(new Slice(Fragment.from([h, p]), 0, 0)), false);
+});
+
+test("pasteNodesFromTextAsync：动态按需加载 Markdown 解析器同样正确产出块", async () => {
+  const schema = getSchema();
+  const md = "# 异步解析\n\n- 条目一\n- 条目二\n";
+  const nodes = await pasteNodesFromTextAsync(md, schema);
+  assert.deepEqual(nodes.map((n) => n.type.name), ["heading", "bulletList"]);
+  assert.equal(nodes[0]!.textContent, "异步解析");
 });

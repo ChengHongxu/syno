@@ -7,6 +7,7 @@ import type { Editor } from "@tiptap/core";
 
 export const INLINE_DB_CREATE_EVENT = "syno:inline-db-create";
 export const LINKED_DB_PICKER_EVENT = "syno:linked-db-picker";
+export const SUBPAGE_CREATE_EVENT = "syno:subpage-create";
 
 export interface InlineDbRangeRequest {
   from: number;
@@ -17,6 +18,7 @@ declare module "@tiptap/core" {
   interface EditorEvents {
     [INLINE_DB_CREATE_EVENT]: InlineDbRangeRequest;
     [LINKED_DB_PICKER_EVENT]: InlineDbRangeRequest;
+    [SUBPAGE_CREATE_EVENT]: InlineDbRangeRequest;
   }
 }
 
@@ -26,6 +28,10 @@ export function requestInlineDatabaseCreate(editor: Editor, req: InlineDbRangeRe
 
 export function requestLinkedDatabasePicker(editor: Editor, req: InlineDbRangeRequest): void {
   editor.emit(LINKED_DB_PICKER_EVENT, req);
+}
+
+export function requestSubpageCreate(editor: Editor, req: InlineDbRangeRequest): void {
+  editor.emit(SUBPAGE_CREATE_EVENT, req);
 }
 
 export interface InlineDbRuntimeContext {

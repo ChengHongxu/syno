@@ -317,3 +317,109 @@ test("N5-A 内联数据库块：inlineDatabase 经 Y.Doc 同步无损往返（�
   assert.equal(db2.props["linked"], false);
   assert.equal("viewConfig" in db2.props, false);
 });
+
+test("N6-A 块与评论标记：columnList/column/mathBlock/inlineMath/bookmark/fileBlock/subpage/toggle(level)/comment 经 Y.Doc 同步无损往返", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "toggle",
+        props: { summary: "协作折叠标题", open: true, level: 2 },
+        children: [{ type: "paragraph", text: "折叠正文" }],
+      },
+      {
+        type: "columnList",
+        children: [
+          {
+            type: "column",
+            props: { width: 0.3 },
+            children: [{ type: "paragraph", text: "左栏" }],
+          },
+          {
+            type: "column",
+            props: { width: 0.7 },
+            children: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "公式 " },
+                  { type: "inlineMath", latex: "\\alpha + \\beta" },
+                  {
+                    type: "text",
+                    text: " 评论高亮",
+                    marks: [{ type: "comment", attrs: { commentId: "01JCMT00000000000000000077" } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "mathBlock",
+        props: { latex: "f(x) = \\sin(x)" },
+      },
+      {
+        type: "bookmark",
+        props: {
+          url: "https://example.com/n6",
+          title: "N6 书签",
+          description: "同步测试",
+          favicon: "https://example.com/f.ico",
+          image: "https://example.com/i.png",
+        },
+      },
+      {
+        type: "fileBlock",
+        props: {
+          fileId: "01JFILE0000000000000000077",
+          name: "design.fig",
+          size: 55555,
+          mimeType: "application/octet-stream",
+          caption: "设计稿",
+        },
+      },
+      {
+        type: "subpage",
+        props: {
+          nodeId: "01JSUB00000000000000000077",
+          title: "子页面卡片",
+          icon: "🗂️",
+        },
+      },
+    ],
+    "human:cheng",
+  );
+
+  const srcDoc = treeToYDoc(tree, schema);
+  const syncedDoc = new Y.Doc();
+  Y.applyUpdate(syncedDoc, Y.encodeStateAsUpdate(srcDoc));
+
+  const back = yDocToTree(syncedDoc, schema);
+  assert.deepEqual(back.root, tree.root);
+
+  const [toggleId, colListId, mathId, bmId, fileId, subId] = tree.root;
+  assert.equal(back.blocks[toggleId!]!.props["level"], 2);
+  assert.equal(back.blocks[toggleId!]!.props["summary"], "协作折叠标题");
+
+  const colList = back.blocks[colListId!]!;
+  assert.equal(colList.children.length, 2);
+  assert.equal(back.blocks[colList.children[0]!]!.props["width"], 0.3);
+  const col1 = back.blocks[colList.children[1]!]!;
+  assert.equal(col1.props["width"], 0.7);
+  const col1Para = back.blocks[col1.children[0]!]!;
+  assert.deepEqual(col1Para.content[1], { type: "inlineMath", latex: "\\alpha + \\beta" });
+  assert.deepEqual(col1Para.content[2], {
+    type: "text",
+    text: " 评论高亮",
+    marks: [{ type: "comment", attrs: { commentId: "01JCMT00000000000000000077" } }],
+  });
+
+  assert.equal(back.blocks[mathId!]!.props["latex"], "f(x) = \\sin(x)");
+  assert.equal(back.blocks[bmId!]!.props["url"], "https://example.com/n6");
+  assert.equal(back.blocks[bmId!]!.props["title"], "N6 书签");
+  assert.equal(back.blocks[fileId!]!.props["fileId"], "01JFILE0000000000000000077");
+  assert.equal(back.blocks[fileId!]!.props["size"], 55555);
+  assert.equal(back.blocks[subId!]!.props["nodeId"], "01JSUB00000000000000000077");
+  assert.equal(back.blocks[subId!]!.props["icon"], "🗂️");
+});
+

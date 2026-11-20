@@ -71,6 +71,14 @@ const BLOCK_TYPE_LABEL: Record<string, string> = {
   taskItem: "待办项",
   callout: "提示块",
   toggle: "折叠块",
+  columnList: "多栏布局",
+  column: "分栏",
+  mathBlock: "数学公式",
+  bookmark: "网页书签",
+  fileBlock: "文件附件",
+  subpage: "子页面",
+  inlineDatabase: "内联数据库",
+  embedBlock: "同步嵌入",
   image: "图片",
   table: "表格",
   tableRow: "表格行",
@@ -98,6 +106,23 @@ function ownText(b: { type: string; content: { text?: string }[]; props?: Record
   if (b.type === "horizontalRule") return "分割线";
   if (b.type === "toc") return "目录";
   if (b.type === "inlineDatabase") return "内联数据库";
+  if (b.type === "mathBlock") {
+    const latex = typeof b.props?.latex === "string" ? b.props.latex.trim() : "";
+    return latex ? `公式：${latex}` : "数学公式";
+  }
+  if (b.type === "bookmark") {
+    const title = typeof b.props?.title === "string" ? b.props.title.trim() : "";
+    const url = typeof b.props?.url === "string" ? b.props.url.trim() : "";
+    return title || url ? `书签：${title || url}` : "网页书签";
+  }
+  if (b.type === "fileBlock") {
+    const name = typeof b.props?.name === "string" ? b.props.name.trim() : "";
+    return name ? `附件：${name}` : "文件附件";
+  }
+  if (b.type === "subpage") {
+    const title = typeof b.props?.title === "string" ? b.props.title.trim() : "";
+    return title ? `子页面：${title}` : "子页面";
+  }
   if (b.type === "image") {
     const alt = typeof b.props?.alt === "string" ? b.props.alt.trim() : "";
     return alt ? `图片：${alt}` : "图片";

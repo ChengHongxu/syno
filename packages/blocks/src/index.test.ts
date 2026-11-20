@@ -8,6 +8,7 @@ import {
   normalizeTree,
   patchTree,
   principalRefTarget,
+  treeText,
   treeToInput,
 } from "./index.js";
 
@@ -206,3 +207,116 @@ test("inlineDatabase：normalizeTree / treeToInput / patchTree 完整保留属�
     /viewConfig 必须是纯 JSON 对象/,
   );
 });
+
+test("N6-A 块与行内节点：columnList/column/mathBlock/inlineMath/bookmark/fileBlock/subpage/toggle(level)/comment 校验与往返", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "toggle",
+        props: { summary: "二级折叠标题", open: true, level: 2 },
+        children: [{ type: "paragraph", text: "折叠正文" }],
+      },
+      {
+        type: "columnList",
+        children: [
+          {
+            type: "column",
+            props: { width: 0.4 },
+            children: [{ type: "paragraph", text: "左栏内容" }],
+          },
+          {
+            type: "column",
+            props: { width: 0.6 },
+            children: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "行内公式 " },
+                  { type: "inlineMath", latex: "E = mc^2" },
+                  { type: "text", text: " 与 " },
+                  {
+                    type: "text",
+                    text: "评论锚点",
+                    marks: [{ type: "comment", attrs: { commentId: "01JCMT00000000000000000001" } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: "mathBlock",
+        props: { latex: "\\int_0^1 x^2 \\, dx = \\frac{1}{3}" },
+      },
+      {
+        type: "bookmark",
+        props: {
+          url: "https://example.com/spec",
+          title: "规范文档",
+          description: "书签摘要",
+          favicon: "https://example.com/favicon.ico",
+          image: "https://example.com/og.png",
+        },
+      },
+      {
+        type: "fileBlock",
+        props: {
+          fileId: "01JFILE0000000000000000001",
+          name: "roadmap.pdf",
+          size: 4096,
+          mimeType: "application/pdf",
+          caption: "路线图文档",
+        },
+      },
+      {
+        type: "subpage",
+        props: {
+          nodeId: "01JSUB00000000000000000001",
+          title: "子页面标题",
+          icon: "📄",
+        },
+      },
+    ],
+    "human:cheng",
+  );
+
+  // treeToInput -> normalizeTree 完全幂等
+  assert.deepEqual(normalizeTree(treeToInput(tree), "other"), tree);
+
+  const [toggleId, colListId, mathId, bmId, fileId, subId] = tree.root;
+  assert.equal(tree.blocks[toggleId!]!.props["level"], 2);
+  assert.equal(tree.blocks[colListId!]!.children.length, 2);
+  const col0 = tree.blocks[tree.blocks[colListId!]!.children[0]!]!;
+  assert.equal(col0.props["width"], 0.4);
+  assert.equal(tree.blocks[mathId!]!.props["latex"], "\\int_0^1 x^2 \\, dx = \\frac{1}{3}");
+  assert.equal(tree.blocks[bmId!]!.props["title"], "规范文档");
+  assert.equal(tree.blocks[fileId!]!.props["size"], 4096);
+  assert.equal(tree.blocks[subId!]!.props["nodeId"], "01JSUB00000000000000000001");
+
+  // subpage 纳入 extractNodeRefs，确保双链与反向引用追踪
+  const refs = extractNodeRefs(tree);
+  assert.ok(refs.some((r) => r.blockId === subId && r.targetNodeId === "01JSUB00000000000000000001"));
+
+  // treeText 包含公式、书签、附件与子页信息
+  const fullText = treeText(tree);
+  assert.ok(fullText.includes("E = mc^2"));
+  assert.ok(fullText.includes("规范文档"));
+  assert.ok(fullText.includes("roadmap.pdf"));
+  assert.ok(fullText.includes("子页面标题"));
+
+  // 非法属性校验
+  assert.throws(
+    () => normalizeTree([{ type: "toggle", props: { summary: "x", level: 5 } }], "human:cheng"),
+    /level/,
+  );
+  assert.throws(
+    () => normalizeTree([{ type: "column", props: { width: -1 } }], "human:cheng"),
+    /width/,
+  );
+  assert.throws(
+    () => normalizeTree([{ type: "fileBlock", props: { fileId: "f1", name: "a", size: -1 } }], "human:cheng"),
+    /size/,
+  );
+});
+

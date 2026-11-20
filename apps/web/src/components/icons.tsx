@@ -243,6 +243,86 @@ export function ImageIcon(props: IconProps) {
   );
 }
 
+export function Columns2Icon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M12 4v16" />
+    </Svg>
+  );
+}
+
+export function Columns3Icon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16M15 4v16" />
+    </Svg>
+  );
+}
+
+export function ToggleHeadingIcon({ level, ...props }: IconProps & { level: 1 | 2 | 3 }) {
+  return (
+    <Svg {...props}>
+      <path d="m4 8 4 4-4 4" />
+      <path d="M11 7v10M16 7v10M11 12h5" />
+      <text
+        x="20"
+        y="19"
+        fontSize="9"
+        stroke="none"
+        fill="currentColor"
+        textAnchor="middle"
+        style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}
+      >
+        {level}
+      </text>
+    </Svg>
+  );
+}
+
+export function MathIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M18 5H7l6 7-6 7h11" />
+    </Svg>
+  );
+}
+
+export function BookmarkIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18l-6-4-6 4V4z" />
+    </Svg>
+  );
+}
+
+export function FileAttachIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </Svg>
+  );
+}
+
+export function CommentIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </Svg>
+  );
+}
+
+export function HistoryIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </Svg>
+  );
+}
+
 /* ── 按名字查表 ── */
 
 /**
@@ -263,6 +343,15 @@ export const SLASH_ICONS = {
   divider: DividerIcon,
   callout: CalloutIcon,
   toggle: ToggleIcon,
+  toggleH1: (p: IconProps) => <ToggleHeadingIcon {...p} level={1} />,
+  toggleH2: (p: IconProps) => <ToggleHeadingIcon {...p} level={2} />,
+  toggleH3: (p: IconProps) => <ToggleHeadingIcon {...p} level={3} />,
+  columns2: Columns2Icon,
+  columns3: Columns3Icon,
+  subpage: FileDocIcon,
+  math: MathIcon,
+  bookmark: BookmarkIcon,
+  file: FileAttachIcon,
   pageLink: PageLinkIcon,
   blockRef: BlockRefIcon,
   embedBlock: EmbedBlockIcon,

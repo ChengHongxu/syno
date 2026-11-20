@@ -12,6 +12,7 @@ import {
 } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { sweepExpiredNodes } from "./inbox.js";
+import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import {
   assertPatchBlocksAllowed,
@@ -513,11 +514,24 @@ export const nodeSetBlocks = defineOp({
     const diff = diffTrees(before, after);
     await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff);
 
+    await ensureBaselineRevisionBeforeEdit(c, row);
+
     const updated = await c.query<NodeRow>(
       `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
         where id = $1 returning *`,
       [input.nodeId, JSON.stringify(after), ctx.principal.id],
     );
+
+    await captureNodeRevision(c, {
+      workspaceId: ctx.principal.workspace_id,
+      nodeId: input.nodeId,
+      title: row.title,
+      doc: after,
+      props: row.props ?? {},
+      authorId: ctx.principal.id,
+      reason: "auto",
+      minIntervalMs: ctx.fromCollab ? 30_000 : 0,
+    });
 
     // 出链与提及索引跟着正文一起重建
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
@@ -614,11 +628,24 @@ export const nodePatchBlocks = defineOp({
       throw new AppError("bad_request", "补丁没有产生任何改动");
     }
 
+    await ensureBaselineRevisionBeforeEdit(c, row);
+
     const updated = await c.query<NodeRow>(
       `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
         where id = $1 returning *`,
       [input.nodeId, JSON.stringify(after), ctx.principal.id],
     );
+
+    await captureNodeRevision(c, {
+      workspaceId: ctx.principal.workspace_id,
+      nodeId: input.nodeId,
+      title: row.title,
+      doc: after,
+      props: row.props ?? {},
+      authorId: ctx.principal.id,
+      reason: "auto",
+      minIntervalMs: ctx.fromCollab ? 30_000 : 0,
+    });
 
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
     await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
@@ -795,11 +822,26 @@ export const nodeUpdateTitle = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
+    if ((row.type === "doc" || row.type === "record") && row.title !== input.title) {
+      await ensureBaselineRevisionBeforeEdit(c, row);
+    }
     const updated = await c.query<NodeRow>(
       `update nodes set title = $2, updated_by = $3, updated_at = now()
         where id = $1 returning *`,
       [input.nodeId, input.title, ctx.principal.id],
     );
+    if ((row.type === "doc" || row.type === "record") && row.title !== input.title) {
+      await captureNodeRevision(c, {
+        workspaceId: ctx.principal.workspace_id,
+        nodeId: input.nodeId,
+        title: input.title,
+        doc: row.doc,
+        props: row.props ?? {},
+        authorId: ctx.principal.id,
+        reason: "auto",
+        minIntervalMs: ctx.fromCollab ? 30_000 : 5_000,
+      });
+    }
     if (row.type === "doc" && input.title.trim()) {
       await bindUncreatedEdges(c, ctx.principal.workspace_id, input.nodeId, input.title);
     }

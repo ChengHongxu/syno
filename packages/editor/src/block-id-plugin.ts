@@ -11,9 +11,34 @@
  */
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
-import { ulid } from "@syno/shared";
 import { BLOCK_ID, BLOCK_NODE_TYPES } from "./extensions.js";
 import { isRemoteChange } from "./remote-change.js";
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** 与 @syno/shared 的 ulid() 同构：独立内置避免 Rollup 将 @syno/shared 与 @syno/blocks/zod 合并进编辑器首包 */
+function generateBlockUlid(now = Date.now()): string {
+  let ts = "";
+  let t = now;
+  for (let i = 0; i < 10; i++) {
+    ts = CROCKFORD[t % 32] + ts;
+    t = Math.floor(t / 32);
+  }
+  const bytes = new Uint8Array(10);
+  globalThis.crypto.getRandomValues(bytes);
+  let rand = "";
+  let acc = 0;
+  let bits = 0;
+  for (const b of bytes) {
+    acc = (acc << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      rand += CROCKFORD[(acc >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  return (ts + rand).slice(0, 26);
+}
 
 export const BlockIdKey = new PluginKey<boolean>("blockIdAssigner");
 
@@ -56,7 +81,7 @@ export function blockIdPlugin(): Plugin<boolean> {
       for (const pos of assignPositions) {
         const node = tr.doc.nodeAt(pos);
         if (!node) continue;
-        tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID]: ulid() });
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID]: generateBlockUlid() });
       }
       // 这是补元数据，不是用户输入：不标记为「改动」，避免影响撤销语义
       tr.setMeta("addToHistory", false);

@@ -165,7 +165,7 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
       return;
     }
     case "toggle": {
-      // Markdown 没有折叠块，用 Obsidian 也认的 <details>；标题进 summary（含富文本时保格式）
+      // Markdown 没有折叠块，用 Obsidian 也认的 <details>；标题进 summary（含富文本时保格式），折叠标题带 data-level
       const summaryContent = block.props["summaryContent"];
       const summary =
         Array.isArray(summaryContent) && summaryContent.length > 0
@@ -173,12 +173,77 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
           : typeof block.props["summary"] === "string"
             ? block.props["summary"]
             : "";
+      const rawLevel = Number(block.props["level"] ?? 0);
+      const levelAttr = rawLevel === 1 || rawLevel === 2 || rawLevel === 3 ? ` data-level="${rawLevel}"` : "";
       const inner: string[] = [];
       renderBlocks(tree, block.children, 0, inner);
-      out.push(`${pad}<details${block.props["open"] === false ? "" : " open"}>\n`);
+      out.push(`${pad}<details${block.props["open"] === false ? "" : " open"}${levelAttr}>\n`);
       out.push(`${pad}<summary>${summary || "折叠内容"}</summary>\n\n`);
       out.push(inner.join("").trim() + "\n\n");
       out.push(`${pad}</details>\n\n`);
+      return;
+    }
+    case "columnList": {
+      out.push(`${pad}:::columns\n`);
+      for (const colId of block.children) {
+        const col = tree.blocks[colId];
+        if (!col || col.type !== "column") continue;
+        const rawW = col.props["width"];
+        const wAttr =
+          typeof rawW === "number" && Number.isFinite(rawW) && rawW > 0 ? `{width="${rawW}"}` : "";
+        out.push(`${pad}:::column${wAttr}\n`);
+        const inner: string[] = [];
+        renderBlocks(tree, col.children, 0, inner);
+        const body = inner.join("").trimEnd();
+        if (body) out.push(`${body}\n`);
+        out.push(`${pad}:::\n`);
+      }
+      out.push(`${pad}:::\n\n`);
+      return;
+    }
+    case "column": {
+      // 独立渲染 column 时按子块展开
+      renderBlocks(tree, block.children, indent, out);
+      return;
+    }
+    case "mathBlock": {
+      const latex = typeof block.props["latex"] === "string" ? block.props["latex"] : "";
+      out.push(`${pad}$$\n${latex}\n${pad}$$\n\n`);
+      return;
+    }
+    case "bookmark": {
+      const url = typeof block.props["url"] === "string" ? block.props["url"] : "";
+      const parts = [`url="${escapeDirectiveAttr(url)}"`];
+      for (const key of ["title", "description", "favicon", "image"] as const) {
+        const v = typeof block.props[key] === "string" ? block.props[key] : "";
+        if (v) parts.push(`${key}="${escapeDirectiveAttr(v)}"`);
+      }
+      out.push(`${pad}::bookmark{${parts.join(" ")}}\n\n`);
+      return;
+    }
+    case "fileBlock": {
+      const fileId = typeof block.props["fileId"] === "string" ? block.props["fileId"] : "";
+      const name = typeof block.props["name"] === "string" ? block.props["name"] : "";
+      const rawSize = Number(block.props["size"] ?? 0);
+      const size = Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
+      const mimeType = typeof block.props["mimeType"] === "string" ? block.props["mimeType"] : "";
+      const caption = typeof block.props["caption"] === "string" ? block.props["caption"] : "";
+      const parts = [`fileId="${escapeDirectiveAttr(fileId)}"`];
+      if (name) parts.push(`name="${escapeDirectiveAttr(name)}"`);
+      if (size > 0) parts.push(`size="${size}"`);
+      if (mimeType) parts.push(`mimeType="${escapeDirectiveAttr(mimeType)}"`);
+      if (caption) parts.push(`caption="${escapeDirectiveAttr(caption)}"`);
+      out.push(`${pad}::file{${parts.join(" ")}}\n\n`);
+      return;
+    }
+    case "subpage": {
+      const nodeId = typeof block.props["nodeId"] === "string" ? block.props["nodeId"] : "";
+      const title = typeof block.props["title"] === "string" ? block.props["title"] : "";
+      const icon = typeof block.props["icon"] === "string" ? block.props["icon"] : "";
+      const parts = [`nodeId="${escapeDirectiveAttr(nodeId)}"`];
+      if (title) parts.push(`title="${escapeDirectiveAttr(title)}"`);
+      if (icon) parts.push(`icon="${escapeDirectiveAttr(icon)}"`);
+      out.push(`${pad}::subpage{${parts.join(" ")}}\n\n`);
       return;
     }
     case "table": {
@@ -303,6 +368,11 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
   for (const node of nodes) {
     if (node.type === "hardBreak") {
       out += "  \n";
+      continue;
+    }
+    if (node.type === "inlineMath") {
+      const latex = (node.latex ?? "").replace(/\r?\n/g, " ");
+      out += `$${latex}$`;
       continue;
     }
     const text = node.text ?? "";
@@ -647,12 +717,14 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 折叠块：<details> … <summary>
+    // 折叠块：<details> … <summary>（支持 data-level="1|2|3" 折叠标题）
     const details = /^<details(\s[^>]*)?>\s*$/i.exec(line);
     if (details) {
       // HTML 的折叠语义：没有 open 属性就是折叠状态
       const attrs = details[1] ?? "";
       const open = /(^|\s)open(\s|=|$)/i.test(attrs);
+      const levelMatch = /\bdata-level\s*=\s*["']?([1-3])["']?/i.exec(attrs);
+      const level = levelMatch ? Number(levelMatch[1]) : 0;
       const inner: string[] = [];
       i++;
       while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i]!.trim())) {
@@ -668,18 +740,65 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         if (s) {
           const rawSummary = s[1]!.trim();
           const parsed = rawSummary ? parseInline(rawSummary) : [];
-          summary = parsed.map((n) => n.text ?? "").join("");
-          if (parsed.some((n) => n.type === "hardBreak" || (n.marks && n.marks.length > 0))) {
+          summary = parsed.map((n) => (n.type === "inlineMath" ? n.latex ?? "" : n.text ?? "")).join("");
+          if (parsed.some((n) => n.type === "hardBreak" || n.type === "inlineMath" || (n.marks && n.marks.length > 0))) {
             summaryContent = parsed;
           }
           inner.shift();
         }
       }
+      const toggleProps: Record<string, unknown> = summaryContent
+        ? { summary, summaryContent, open }
+        : { summary, open };
+      if (level === 1 || level === 2 || level === 3) {
+        toggleProps["level"] = level;
+      }
       blocks.push({
         type: "toggle",
-        props: summaryContent ? { summary, summaryContent, open } : { summary, open },
+        props: toggleProps,
         children: orEmptyParagraph(parseBlocks(inner, 0, 0).blocks),
       });
+      continue;
+    }
+
+    // 多栏分栏容器：:::columns ... :::column ... ::: ... :::
+    if (/^:::columns\s*$/.test(line.trim())) {
+      const parsedCols = parseColumnsBlock(lines, i, indent);
+      blocks.push(parsedCols.block);
+      i = parsedCols.next;
+      continue;
+    }
+
+    // 块级数学公式：独占一行的 $$ ... $$
+    if (/^\$\$\s*$/.test(line.trim())) {
+      const body: string[] = [];
+      i++;
+      while (i < lines.length && !/^\$\$\s*$/.test(lines[i]!.trim())) {
+        body.push(lines[i]!.replace(new RegExp(`^ {0,${indent}}`), ""));
+        i++;
+      }
+      if (i < lines.length) i++; // 跳过闭合 $$
+      blocks.push({ type: "mathBlock", props: { latex: body.join("\n") } });
+      continue;
+    }
+
+    // 网页书签 / 文件附件 / 子页面指令块
+    const bookmarkBlock = parseBookmarkDirective(line);
+    if (bookmarkBlock) {
+      blocks.push(bookmarkBlock);
+      i++;
+      continue;
+    }
+    const fileBlock = parseFileDirective(line);
+    if (fileBlock) {
+      blocks.push(fileBlock);
+      i++;
+      continue;
+    }
+    const subpageBlock = parseSubpageDirective(line);
+    if (subpageBlock) {
+      blocks.push(subpageBlock);
+      i++;
       continue;
     }
 
@@ -890,6 +1009,9 @@ function isBlockStart(line: string): boolean {
     /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.test(line) ||
     /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.test(line.trim()) ||
     /^::database\{.*\}\s*$/.test(line.trim()) ||
+    /^::(?:bookmark|file|subpage)\{.*\}\s*$/.test(line.trim()) ||
+    /^:::columns\s*$/.test(line.trim()) ||
+    /^\$\$\s*$/.test(line.trim()) ||
     /^\[toc\]\s*$/i.test(line.trim()) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
     /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
@@ -910,10 +1032,7 @@ function unescapeDirectiveAttr(value: string): string {
   return value.replace(/\\(["\\])/g, "$1");
 }
 
-function parseInlineDatabaseDirective(rawLine: string): InputBlock | null {
-  const m = /^::database\{(.*)\}\s*$/.exec(rawLine.trim());
-  if (!m) return null;
-  const body = m[1]!;
+function parseDirectiveAttrs(body: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   const attrRe = /([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s}]+))/g;
   let match: RegExpExecArray | null;
@@ -922,6 +1041,13 @@ function parseInlineDatabaseDirective(rawLine: string): InputBlock | null {
     const rawVal = match[2] ?? match[3] ?? match[4] ?? "";
     attrs[key] = match[2] !== undefined || match[3] !== undefined ? unescapeDirectiveAttr(rawVal) : rawVal;
   }
+  return attrs;
+}
+
+function parseInlineDatabaseDirective(rawLine: string): InputBlock | null {
+  const m = /^::database\{(.*)\}\s*$/.exec(rawLine.trim());
+  if (!m) return null;
+  const attrs = parseDirectiveAttrs(m[1]!);
 
   const props: Record<string, unknown> = {
     collectionId: (attrs["collectionId"] ?? "").trim(),
@@ -939,6 +1065,159 @@ function parseInlineDatabaseDirective(rawLine: string): InputBlock | null {
     }
   }
   return { type: "inlineDatabase", props };
+}
+
+function parseBookmarkDirective(rawLine: string): InputBlock | null {
+  const m = /^::bookmark\{(.*)\}\s*$/.exec(rawLine.trim());
+  if (!m) return null;
+  const attrs = parseDirectiveAttrs(m[1]!);
+  return {
+    type: "bookmark",
+    props: {
+      url: attrs["url"] ?? "",
+      title: attrs["title"] ?? "",
+      description: attrs["description"] ?? "",
+      favicon: attrs["favicon"] ?? "",
+      image: attrs["image"] ?? "",
+    },
+  };
+}
+
+function parseFileDirective(rawLine: string): InputBlock | null {
+  const m = /^::file\{(.*)\}\s*$/.exec(rawLine.trim());
+  if (!m) return null;
+  const attrs = parseDirectiveAttrs(m[1]!);
+  const rawSize = Number(attrs["size"] ?? 0);
+  const size = Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
+  return {
+    type: "fileBlock",
+    props: {
+      fileId: attrs["fileId"] ?? "",
+      name: attrs["name"] ?? "",
+      size,
+      mimeType: attrs["mimeType"] ?? "",
+      caption: attrs["caption"] ?? "",
+    },
+  };
+}
+
+function parseSubpageDirective(rawLine: string): InputBlock | null {
+  const m = /^::subpage\{(.*)\}\s*$/.exec(rawLine.trim());
+  if (!m) return null;
+  const attrs = parseDirectiveAttrs(m[1]!);
+  return {
+    type: "subpage",
+    props: {
+      nodeId: attrs["nodeId"] ?? "",
+      title: attrs["title"] ?? "",
+      icon: attrs["icon"] ?? "",
+    },
+  };
+}
+
+/**
+ * 解析 :::columns ... :::column ... ::: ... ::: 多栏布局。
+ * 同时兼容每栏独立闭合 `:::` 与简写（下一个 `:::column` 自动闭合上一栏）。
+ */
+function parseColumnsBlock(
+  lines: string[],
+  start: number,
+  indent: number,
+): { block: InputBlock; next: number } {
+  const stripIndentRe = new RegExp(`^ {0,${indent}}`);
+  let i = start + 1; // 跳过 :::columns
+  const columns: InputBlock[] = [];
+
+  let currentColProps: Record<string, unknown> | null = null;
+  let currentColLines: string[] = [];
+  let nestedDepth = 0;
+
+  const flushColumn = () => {
+    if (currentColProps === null) return;
+    const children = orEmptyParagraph(parseBlocks(currentColLines, 0, 0).blocks);
+    columns.push({
+      type: "column",
+      ...(Object.keys(currentColProps).length > 0 ? { props: currentColProps } : {}),
+      children,
+    });
+    currentColProps = null;
+    currentColLines = [];
+  };
+
+  while (i < lines.length) {
+    const raw = lines[i]!;
+    const stripped = raw.replace(stripIndentRe, "");
+    const trimmed = stripped.trim();
+
+    if (nestedDepth > 0) {
+      if (/^:::[a-z]/i.test(trimmed)) nestedDepth++;
+      else if (/^:::\s*$/.test(trimmed)) nestedDepth--;
+      currentColLines.push(stripped);
+      i++;
+      continue;
+    }
+
+    if (/^:::columns\s*$/.test(trimmed)) {
+      if (currentColProps === null) {
+        currentColProps = {};
+      }
+      nestedDepth++;
+      currentColLines.push(stripped);
+      i++;
+      continue;
+    }
+
+    const colMatch = /^:::column(?:\{(.*)\})?\s*$/.exec(trimmed);
+    if (colMatch) {
+      flushColumn();
+      const props: Record<string, unknown> = {};
+      if (colMatch[1]) {
+        const attrs = parseDirectiveAttrs(colMatch[1]);
+        if (attrs["width"] !== undefined) {
+          const w = Number(attrs["width"]);
+          if (Number.isFinite(w) && w > 0) props["width"] = w;
+        }
+      }
+      currentColProps = props;
+      currentColLines = [];
+      i++;
+      continue;
+    }
+
+    if (/^:::\s*$/.test(trimmed)) {
+      if (currentColProps !== null) {
+        flushColumn();
+        i++;
+        // 若是简写形式（单个闭合 ::: 且下一行不是 :::column 也不是 :::），直接结束 columns
+        const peek = lines[i]?.replace(stripIndentRe, "").trim() ?? "";
+        if (peek !== "" && !/^:::column(?:\{.*\})?\s*$/.test(peek) && !/^:::\s*$/.test(peek)) {
+          break;
+        }
+        continue;
+      }
+      // 没有打开的 column，这个 ::: 闭合外层 :::columns
+      i++;
+      break;
+    }
+
+    if (currentColProps !== null) {
+      currentColLines.push(stripped);
+    } else if (trimmed !== "") {
+      // 容错：:::columns 内部未写 :::column 直接写了正文
+      currentColProps = {};
+      currentColLines.push(stripped);
+    }
+    i++;
+  }
+
+  flushColumn();
+  if (columns.length === 0) {
+    columns.push({ type: "column", children: [{ type: "paragraph", content: [] }] });
+  }
+  return {
+    block: { type: "columnList", children: columns },
+    next: i,
+  };
 }
 
 /** 按未转义的 | 切一行；首尾的空段来自表格边框，不是单元格 */
@@ -1268,13 +1547,36 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
       const tag = /^(?:<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>|<!--)/.exec(text.slice(i));
       if (tag && !/^<(?:u|mark(?:\s+data-color="[^"<>]*")?)>$/i.test(tag[0])) warn("html", tag[0]);
     } else if (ch === "$" && text[i + 1] === "$") {
-      // 整段公式按字面收下，里面的 _ * 不当强调解析
+      // 单行内的 $$...$$ 按字面收下，里面的 _ * 不当强调解析
       const close = text.indexOf("$$", i + 2);
       const end = close < 0 ? i + 2 : close + 2;
       warn("math", text.slice(i, end));
       buffer += text.slice(i, end);
       i = end;
       continue;
+    } else if (ch === "$" && text[i + 1] !== undefined && text[i + 1] !== "$" && !/\s/.test(text[i + 1]!)) {
+      // 行内数学公式：$...$（非空、首尾不贴空格、不跨行）
+      let end = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === "\n") break;
+        if (text[j] === "$") {
+          if (text[j + 1] === "$") break;
+          if (j > i + 1 && !/\s/.test(text[j - 1]!)) {
+            end = j;
+          }
+          break;
+        }
+      }
+      if (end > i + 1) {
+        flush();
+        out.push({ type: "inlineMath", latex: text.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
     }
 
     buffer += ch;

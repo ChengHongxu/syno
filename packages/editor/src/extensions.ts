@@ -16,12 +16,21 @@ import { ImeGuard } from "./ime-guard.js";
 import { BlockIdAssigner } from "./block-id-plugin.js";
 import { Callout } from "./blocks/callout.js";
 import { Toggle, ToggleTitle } from "./blocks/toggle.js";
+import { Column, ColumnList } from "./blocks/columns.js";
+import { MathBlock, InlineMath } from "./blocks/math.js";
+import { Bookmark } from "./blocks/bookmark.js";
+import { FileBlock } from "./blocks/file-block.js";
+import { Subpage } from "./blocks/subpage.js";
 import { EmbedBlock } from "./blocks/embed-block.js";
 import { TocBlock } from "./blocks/toc.js";
 import { InlineDatabase } from "./blocks/inline-database.js";
 import { CodeBlock, lowlight } from "./blocks/code-block.js";
-import { Clipboard } from "./clipboard.js";
+import { CommentMark } from "./marks/comment.js";
+import { Clipboard } from "./clipboard-extension.js";
 import { ImageFallback } from "./image-fallback.js";
+
+/** Yjs 协作快照固定 fragment 名（与服务端 yjs_snapshots.fragment 一致；放此处避免前端仅引 FRAGMENT 时拖入 ydoc/codec/zod） */
+export const FRAGMENT = "content";
 
 /** 块节点的溯源属性。它们不是排版信息，是审计信息。 */
 export const BLOCK_ID = "blockId";
@@ -130,6 +139,12 @@ export const BlockIdentity = Extension.create({
           "taskItem",
           "callout",
           "toggle",
+          "columnList",
+          "column",
+          "mathBlock",
+          "bookmark",
+          "fileBlock",
+          "subpage",
           "embedBlock",
           "toc",
           "inlineDatabase",
@@ -199,6 +214,14 @@ export function synoExtensions(): Extensions {
     Callout,
     ToggleTitle,
     Toggle,
+    Column,
+    ColumnList,
+    MathBlock,
+    InlineMath,
+    Bookmark,
+    FileBlock,
+    Subpage,
+    CommentMark,
     EmbedBlock,
     TocBlock,
     InlineDatabase,
@@ -226,6 +249,12 @@ export const BLOCK_NODE_TYPES = new Set([
   "taskItem",
   "callout",
   "toggle",
+  "columnList",
+  "column",
+  "mathBlock",
+  "bookmark",
+  "fileBlock",
+  "subpage",
   "embedBlock",
   "toc",
   "inlineDatabase",

@@ -13,14 +13,14 @@
  */
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { Transform } from "@tiptap/pm/transform";
-import { normalizeInlineDatabaseProps, type Block, type BlockTree, type InlineNode } from "@syno/blocks";
+import { normalizeBlockProps, type Block, type BlockTree, type InlineNode } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_LAST_EDIT, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
 
 /**
  * 容器节点：内容只能是子块。
  *
- * callout / toggle 在此列 —— 它们的正文是普通块，与 blockquote 同构。
+ * callout / toggle / columnList / column 在此列 —— 它们的正文是普通块，与 blockquote 同构。
  * 表格的全部节点也在此列：table → tableRow → tableCell → block，
  * 层级由 schema 的 content 表达式约束，通用容器路径照样还原得出来，
  * 不需要为表格单开一套编解码。
@@ -34,6 +34,8 @@ const CONTAINER_TYPES = new Set([
   "taskItem",
   "callout",
   "toggle",
+  "columnList",
+  "column",
   "table",
   "tableRow",
   "tableCell",
@@ -41,8 +43,16 @@ const CONTAINER_TYPES = new Set([
 ]);
 /** 空节点：既无内联也无子块 */
 const VOID_TYPES = new Set(["horizontalRule", "toc"]);
-/** 属性承载内容的叶子节点：图片的 src/alt、同步嵌入块的 targetNodeId/targetBlockId、内联数据库的 collectionId/viewType 等全在 props 里，没有子块 */
-const ATOMIC_TYPES = new Set(["image", "embedBlock", "inlineDatabase"]);
+/** 属性承载内容的叶子节点：图片、公式块、书签、文件附件、子页面、同步嵌入、内联数据库等全在 props 里，没有子块 */
+const ATOMIC_TYPES = new Set([
+  "image",
+  "embedBlock",
+  "inlineDatabase",
+  "mathBlock",
+  "bookmark",
+  "fileBlock",
+  "subpage",
+]);
 
 interface PMJsonNode {
   type: string;
@@ -54,6 +64,50 @@ interface PMJsonNode {
 
 /* ------------------------------- 内联 ------------------------------- */
 
+function encodeMarksToPM(
+  rawMarks: InlineNode["marks"],
+  schema: Schema,
+): { type: string; attrs?: Record<string, unknown> }[] {
+  const marks: { type: string; attrs?: Record<string, unknown> }[] = [];
+  for (const m of rawMarks ?? []) {
+    const spec = typeof m === "string" ? { type: m, attrs: undefined } : m;
+    const markType = schema.marks[spec.type];
+    if (!markType) {
+      // mark 丢失比整篇打不开好，但必须喊出来
+      console.warn(`[codec] 未知的 mark，已丢弃: ${spec.type}`);
+      continue;
+    }
+    if (spec.type === "comment") {
+      const cid = typeof spec.attrs?.["commentId"] === "string" ? spec.attrs["commentId"].trim() : "";
+      if (!cid) continue;
+      marks.push({ type: "comment", attrs: { commentId: cid } });
+      continue;
+    }
+    marks.push({ type: spec.type, ...(spec.attrs ? { attrs: normalizeAttrs(markType.spec.attrs, spec.attrs) } : {}) });
+  }
+  return marks;
+}
+
+function decodeMarksFromPM(
+  rawMarks: readonly {
+    type: { name: string; spec: { attrs?: Record<string, { default?: unknown }> } };
+    attrs: Record<string, unknown>;
+  }[],
+): NonNullable<InlineNode["marks"]> {
+  const out: NonNullable<InlineNode["marks"]> = [];
+  for (const m of rawMarks) {
+    if (m.type.name === "comment") {
+      const cid = typeof m.attrs["commentId"] === "string" ? m.attrs["commentId"].trim() : "";
+      if (!cid) continue;
+      out.push({ type: "comment", attrs: { commentId: cid } });
+      continue;
+    }
+    const attrs = normalizeAttrs(m.type.spec.attrs, m.attrs);
+    out.push(Object.keys(attrs).length > 0 ? { type: m.type.name, attrs } : m.type.name);
+  }
+  return out;
+}
+
 function inlineToPM(content: InlineNode[], schema: Schema): PMJsonNode[] {
   const out: PMJsonNode[] = [];
   for (const n of content) {
@@ -61,21 +115,20 @@ function inlineToPM(content: InlineNode[], schema: Schema): PMJsonNode[] {
       out.push({ type: "hardBreak" });
       continue;
     }
+    if (n.type === "inlineMath") {
+      const marks = encodeMarksToPM(n.marks, schema);
+      out.push({
+        type: "inlineMath",
+        attrs: { latex: typeof n.latex === "string" ? n.latex : "" },
+        ...(marks.length ? { marks } : {}),
+      });
+      continue;
+    }
     if (n.type !== "text" || typeof n.text !== "string") {
       throw new AppError("bad_request", `不支持的块内联节点: ${JSON.stringify(n).slice(0, 80)}`);
     }
     if (n.text === "") continue;
-    const marks: { type: string; attrs?: Record<string, unknown> }[] = [];
-    for (const m of n.marks ?? []) {
-      const spec = typeof m === "string" ? { type: m, attrs: undefined } : m;
-      const markType = schema.marks[spec.type];
-      if (!markType) {
-        // mark 丢失比整篇打不开好，但必须喊出来
-        console.warn(`[codec] 未知的 mark，已丢弃: ${spec.type}`);
-        continue;
-      }
-      marks.push({ type: spec.type, ...(spec.attrs ? { attrs: normalizeAttrs(markType.spec.attrs, spec.attrs) } : {}) });
-    }
+    const marks = encodeMarksToPM(n.marks, schema);
     out.push(marks.length ? { type: "text", text: n.text, marks } : { type: "text", text: n.text });
   }
   return out;
@@ -84,6 +137,7 @@ function inlineToPM(content: InlineNode[], schema: Schema): PMJsonNode[] {
 function inlineFromPM(
   nodes: readonly {
     type: { name: string; spec: { attrs?: Record<string, { default?: unknown }> } };
+    attrs?: Record<string, unknown>;
     text?: string;
     marks: readonly { type: { name: string; spec: { attrs?: Record<string, { default?: unknown }> } }; attrs: Record<string, unknown> }[];
   }[],
@@ -94,13 +148,19 @@ function inlineFromPM(
       out.push({ type: "hardBreak" });
       continue;
     }
+    if (n.type.name === "inlineMath") {
+      const marks = decodeMarksFromPM(n.marks);
+      out.push({
+        type: "inlineMath",
+        latex: typeof n.attrs?.["latex"] === "string" ? n.attrs["latex"] : "",
+        ...(marks.length ? { marks } : {}),
+      });
+      continue;
+    }
     if (n.text === undefined) {
       throw new AppError("bad_request", `文档里出现非内联节点: ${n.type.name}`);
     }
-    const marks = n.marks.map((m) => {
-      const attrs = normalizeAttrs(m.type.spec.attrs, m.attrs);
-      return Object.keys(attrs).length > 0 ? { type: m.type.name, attrs } : m.type.name;
-    });
+    const marks = decodeMarksFromPM(n.marks);
     out.push({ type: "text", text: n.text, ...(marks.length ? { marks } : {}) });
   }
   return out;
@@ -150,8 +210,8 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   if (isVoid && (block.children.length > 0 || block.content.length > 0)) {
     throw new AppError("bad_request", `空块 ${block.type} 不能有内容（块 ${block.id}）`);
   }
-  if (block.type === "inlineDatabase" && block.content.length > 0) {
-    throw new AppError("bad_request", `原子块 inlineDatabase 不能有内联内容（块 ${block.id}）`);
+  if (isAtomic && block.content.length > 0) {
+    throw new AppError("bad_request", `原子块 ${block.type} 不能有内联内容（块 ${block.id}）`);
   }
   if (!isContainer && !isVoid) {
     if (block.content.length === 0 && spec.spec.content && !/\*/.test(spec.spec.content)) {
@@ -167,8 +227,7 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
     throw new AppError("bad_request", `容器块 ${block.type} 为空（块 ${block.id}）`);
   }
 
-  const effectiveProps =
-    block.type === "inlineDatabase" ? normalizeInlineDatabaseProps(block.props) : block.props;
+  const effectiveProps = normalizeBlockProps(block.type, block.props);
 
   // 原生属性：block.props 里有、且 schema 认识的，提升为 PM 属性
   const attrs: Record<string, unknown> = {};
@@ -268,6 +327,10 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
       delete props[key];
       continue;
     }
+    if (type === "toggle" && key === "level" && value === 0) {
+      delete props[key];
+      continue;
+    }
     props[key] = value;
   }
 
@@ -310,9 +373,11 @@ export function docToTree(
     node.content.forEach((child) => {
       if (node.type.name === "toggle" && child.type.name === "toggleTitle") {
         const titleInlines = inlineFromPM(child.content.content as never);
-        block.props["summary"] = titleInlines.map((n) => n.text ?? "").join("");
+        block.props["summary"] = titleInlines
+          .map((n) => (n.type === "inlineMath" ? n.latex ?? "" : n.text ?? ""))
+          .join("");
         const hasRichTitle = titleInlines.some(
-          (n) => n.type === "hardBreak" || (n.marks && n.marks.length > 0),
+          (n) => n.type === "hardBreak" || n.type === "inlineMath" || (n.marks && n.marks.length > 0),
         );
         if (hasRichTitle) {
           block.props["summaryContent"] = titleInlines;

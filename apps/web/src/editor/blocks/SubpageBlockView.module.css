@@ -1,0 +1,87 @@
+/* 子页面卡片块样式（复用 tokens.css，双主题自适应） */
+
+.wrap {
+  margin: var(--space-xs) 0;
+  width: 100%;
+  user-select: none;
+  font-family: var(--font-ui);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  min-height: 36px;
+  padding: 6px var(--space-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-hover) ease-in,
+    border-color var(--dur-hover) ease-in;
+}
+
+.row:hover {
+  background: var(--hover);
+  border-color: var(--hairline-soft);
+}
+
+.wrap[data-selected="true"] .row {
+  background: var(--hover);
+  border-color: var(--focus);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  flex: 1;
+}
+
+.iconBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.title {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--ink);
+  border-bottom: 1px solid var(--hairline);
+  padding-bottom: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.row:hover .hint,
+.wrap[data-selected="true"] .hint {
+  opacity: 1;
+}
