@@ -1,0 +1,284 @@
+/* Notion 风格自绘日期时间 + 区间选择器弹层 */
+
+.popover {
+  position: fixed;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.echoSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.echoRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dateInput,
+.timeInput {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.dateInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.timeInput {
+  width: 68px;
+  flex: none;
+  text-align: center;
+}
+
+.dateInput:focus,
+.timeInput:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.navRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 0;
+}
+
+.monthLabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.navActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.todayBtn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.todayBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.navBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.navBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 2px 0;
+}
+
+.weekday {
+  line-height: 20px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px 0;
+}
+
+.dayBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease;
+}
+
+.dayBtn:hover {
+  background: var(--hover);
+}
+
+.dayBtn[data-outside] {
+  color: var(--ink-3);
+  opacity: 0.6;
+}
+
+.dayBtn[data-today] {
+  font-weight: 600;
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.dayBtn[data-in-range] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 0;
+}
+
+.dayBtn[data-selected] {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  opacity: 1;
+  box-shadow: none;
+}
+
+.toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.toggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.toggleRow:hover {
+  background: var(--hover);
+}
+
+.switchTrack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 17px;
+  border-radius: var(--radius-pill);
+  background: var(--hairline-strong);
+  transition: background var(--dur-fast) ease;
+}
+
+.switchTrack[data-on] {
+  background: var(--accent);
+}
+
+.switchThumb {
+  width: 13px;
+  height: 13px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--dur-fast) ease;
+}
+
+.switchTrack[data-on] .switchThumb {
+  transform: translateX(13px);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.clearBtn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.clearBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.confirmBtn {
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.confirmBtn:hover {
+  filter: brightness(1.06);
+}

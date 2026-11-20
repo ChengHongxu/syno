@@ -1,9 +1,49 @@
-/* 集合内容区：标题下方的视图 tab（D-13，07 实测）与工具按钮（07 / 11 实测） */
+/* 集合内容区（N4 对齐 Notion：内联可编辑标题 + 单行统一工具栏 + 全宽画布） */
 
 .pane {
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
+  width: 100%;
+  min-width: 0;
+}
+
+/* 内联可编辑数据库大标题 */
+.titleWrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.titleInput {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: 0 0 4px -4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-prose);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  outline: none;
+  transition: background var(--dur-fast) ease;
+}
+
+.titleInput::placeholder {
+  color: var(--ink-4);
+}
+
+.titleInput:hover {
+  background: var(--hover);
+}
+
+.titleInput:focus {
+  background: var(--hover);
+  box-shadow: 0 0 0 2px var(--focus);
 }
 
 .head {
@@ -12,45 +52,64 @@
   gap: var(--space-sm);
 }
 
+/* 单行统一工具栏：底部 1px 淡线贯穿，左侧视图 Tab，右侧轻量工具按钮 */
 .topRow {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: space-between;
   gap: var(--space-sm);
+  min-height: 36px;
+  border-bottom: 1px solid var(--hairline-soft);
+  padding-bottom: 4px;
+  flex-wrap: wrap;
 }
 
-/* 07：tab 78.6×32，padding 6px 12px，radius 20（胶囊），14/500，图标 20×20，间距 ≈1px */
 .viewTabs {
   display: flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
 }
 
 .viewTab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-xs);
+  gap: 6px;
   height: 32px;
-  min-width: 78px; /* 07 实测 78.6，推断取整 */ /* 推断 */
-  padding: calc(var(--space-xs) + var(--space-2xs)) var(--space-md);
+  padding: 0 10px;
   border: none;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background var(--dur-fast) ease-in-out;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.viewTab:hover { background: var(--hover); }
+.viewTab:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
 
 .viewTab[aria-selected="true"] {
-  background: var(--hover); /* 07 选中底 = bg.hover */
   color: var(--ink);
+  font-weight: 600;
+}
+
+.viewTab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -5px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ink);
 }
 
 .viewTab:focus-visible {
@@ -60,41 +119,51 @@
 
 .spacer {
   flex: 1;
+  min-width: 8px;
 }
 
-/* 07：右侧工具按钮组相邻间距 0（x 步进 28），28×28，radius 6，图标 16px */
+/* 右侧统一工具组 */
 .tools {
   display: flex;
   align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
 }
 
 .anchor {
   position: relative;
   display: inline-flex;
+  align-items: center;
 }
 
 .toolBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
+  gap: 4px;
   height: 28px;
-  padding: 0;
+  padding: 0 8px;
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background var(--dur-fast) ease-in-out;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .toolBtn:hover:not(:disabled) {
   background: var(--hover);
+  color: var(--ink);
 }
 
-/* 11：有生效条件时只把按钮图标染成强调蓝，底色不变 */
-.toolBtn[data-active] {
+.toolBtn[data-active="true"] {
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-weight: 500;
 }
 
 .toolBtn:disabled {
@@ -107,14 +176,210 @@
   outline-offset: 1px;
 }
 
-.slot {
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* 展开的轻量搜索框 */
+.searchBox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 164px;
+  height: 28px;
+  margin-right: 2px;
+}
+
+.searchIconIn {
+  position: absolute;
+  left: 8px;
+  color: var(--ink-3);
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
 }
 
+.searchInput {
+  width: 100%;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 24px 0 26px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+  box-shadow: inset 0 0 0 1px var(--hairline-soft);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink);
+  outline: none;
+}
+
+.searchInput::placeholder {
+  color: var(--ink-3);
+}
+
+.searchInput:focus {
+  box-shadow: inset 0 0 0 1px var(--focus), 0 0 0 1px var(--focus);
+}
+
+.searchClear {
+  position: absolute;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.searchClear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* 分组弹出菜单 */
+.groupPop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 900;
+  min-width: 210px;
+  padding: var(--space-xs);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-ui);
+}
+
+.popTitle {
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.popItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.popItem:hover {
+  background: var(--hover);
+}
+
+.popItem[data-active="true"] {
+  background: var(--selection);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.popItemMain {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popCheck {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.popDivider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--hairline-soft);
+}
+
+.popToggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.popToggleRow:hover {
+  background: var(--hover);
+}
+
+.popToggleRow input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.popEmpty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.bannerError {
+  font-size: 12px;
+  color: var(--danger);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+@media (max-width: 720px) {
+  .titleInput {
+    font-size: 26px;
+  }
+
+  .toolLabel {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .viewTab,
-  .toolBtn {
+  .toolBtn,
+  .titleInput {
     transition: none;
   }
 }

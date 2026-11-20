@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
+import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
+import {
+  extractDateStart,
+  formatDateValue,
+  isDateObject,
+  parseDateFieldValue,
+  serializeDateFieldValue,
+  type NormalizedOption,
+} from "./optionUtils.ts";
 import styles from "./CalendarView.module.css";
 
 interface Props extends ViewQueryProps {
@@ -36,17 +45,25 @@ function toLocalYmd(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-/** 将记录中的 ISO 字符串解析成 YYYY-MM-DD（优先按本地日历或前 10 位日期部分匹配） */
+/** 将记录中的字符串或 { start, end?, includeTime? } 日期对象解析成起始 YYYY-MM-DD */
 function recordYmd(raw: unknown): string | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) return raw.trim();
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return null;
-  // 纯日期保存成 T00:00:00.000Z 时优先取 UTC 年月日，避免跨时区前移一天
-  if (raw.endsWith("T00:00:00.000Z")) {
-    return raw.slice(0, 10);
-  }
-  return toLocalYmd(parsed);
+  return extractDateStart(raw);
+}
+
+function addDaysYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  if (!y || !m || !d) return ymd;
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return toLocalYmd(dt);
+}
+
+function diffDaysYmd(fromYmd: string, toYmd: string): number {
+  const [y1, m1, d1] = fromYmd.split("-").map(Number);
+  const [y2, m2, d2] = toYmd.split("-").map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((t2 - t1) / 86400000);
 }
 
 interface CalendarDay {
@@ -88,6 +105,9 @@ export default function CalendarView({
   filters,
   sorts,
   onFields,
+  searchQuery,
+  createdEvent,
+  schemaVersion,
 }: Props) {
   const today = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toLocalYmd(today), [today]);
@@ -105,6 +125,7 @@ export default function CalendarView({
   const [dragRecordId, setDragRecordId] = useState<string | null>(null);
   const [dropYmd, setDropYmd] = useState<string | null>(null);
   const [addingField, setAddingField] = useState(false);
+  const lastCreatedSeqRef = useRef(0);
 
   const closePeek = useCallback(() => setPeekId(null), []);
   usePeekExclusion({
@@ -123,6 +144,7 @@ export default function CalendarView({
         callOp<{
           fields: Field[];
           rows: RecordRow[];
+          templates?: RecordTemplateItem[];
           relationTitles?: Record<string, string>;
         }>(
           "collection.query",
@@ -136,7 +158,10 @@ export default function CalendarView({
         ),
       );
       setAllFields(data.fields);
-      onFields(data.fields);
+      onFields(data.fields, {
+        templates: data.templates ?? [],
+        relationTitles: data.relationTitles,
+      });
       setRecords(data.rows);
       setRelationTitles(data.relationTitles ?? {});
       setError(null);
@@ -155,7 +180,40 @@ export default function CalendarView({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, schemaVersion]);
+
+  // 响应统一工具栏「新建 ▾」创建的记录
+  useEffect(() => {
+    if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
+    lastCreatedSeqRef.current = createdEvent.seq;
+    if (createdEvent.relationTitles) {
+      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
+    }
+    setRecords((prev) =>
+      prev.some((r) => r.id === createdEvent.record.id) ? prev : [...prev, createdEvent.record],
+    );
+    setPeekId(createdEvent.record.id);
+  }, [createdEvent]);
+
+  const updateFieldOptions = useCallback(
+    async (fieldId: string, nextOptions: NormalizedOption[]) => {
+      try {
+        const res = await callOp<{ fields: Field[] }>(
+          "collection.updateSchema",
+          {
+            collectionId,
+            fields: allFields.map((f) => (f.id === fieldId ? { ...f, options: nextOptions } : f)),
+          },
+          token,
+        );
+        setAllFields(res.fields);
+        onFields(res.fields);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "更新选项失败");
+      }
+    },
+    [allFields, collectionId, onFields, token],
+  );
 
   const dateFields = useMemo(() => allFields.filter((f) => f.type === "date"), [allFields]);
   const activeDateField = useMemo(
@@ -259,11 +317,26 @@ export default function CalendarView({
   async function moveRecordToDate(recordId: string, ymd: string) {
     if (!activeDateField) return;
     try {
+      const existing = records.find((r) => r.id === recordId)?.props[activeDateField.id];
+      const parsed = parseDateFieldValue(existing);
+      let nextValue: unknown = ymd;
+      if (parsed && (parsed.hasEnd || parsed.includeTime || isDateObject(existing))) {
+        const delta = diffDaysYmd(parsed.startDate, ymd);
+        const shiftedEnd = parsed.hasEnd && parsed.endDate ? addDaysYmd(parsed.endDate, delta) : "";
+        nextValue = serializeDateFieldValue({
+          startDate: ymd,
+          startTime: parsed.startTime,
+          endDate: shiftedEnd,
+          endTime: parsed.endTime,
+          hasEnd: parsed.hasEnd,
+          includeTime: parsed.includeTime,
+        });
+      }
       const res = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
         "record.update",
         {
           recordId,
-          values: { [activeDateField.id]: ymd },
+          values: { [activeDateField.id]: nextValue },
         },
         token,
       );
@@ -271,25 +344,44 @@ export default function CalendarView({
         setRelationTitles((prev) => ({ ...prev, ...res.relationTitles }));
       }
       setRecords((prev) => prev.map((r) => (r.id === recordId ? res.record : r)));
+      onRecordsChanged?.();
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "移动记录日期失败");
     }
   }
 
-  const badgeFields = useMemo(
-    () =>
-      allFields
-        .filter((f) => !f.hidden && (f.type === "select" || f.type === "multiSelect" || f.type === "relation"))
-        .slice(0, 2),
-    [allFields],
-  );
+  const badgeFields = useMemo(() => {
+    const statusFields = allFields.filter((f) => !f.hidden && f.type === "status");
+    const others = allFields.filter(
+      (f) => !f.hidden && (f.type === "select" || f.type === "multiSelect" || f.type === "relation"),
+    );
+    return [...statusFields, ...others].slice(0, 2);
+  }, [allFields]);
+
+  const visibleRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return records;
+    const textFields = allFields.filter(
+      (f) =>
+        !f.hidden &&
+        (f.type === "text" ||
+          f.type === "select" ||
+          f.type === "status" ||
+          f.type === "person" ||
+          f.type === "url"),
+    );
+    return records.filter((r) => {
+      if ((r.title || "").toLowerCase().includes(q)) return true;
+      return textFields.some((f) => String(r.props[f.id] ?? "").toLowerCase().includes(q));
+    });
+  }, [records, allFields, searchQuery]);
 
   const { byDay, unscheduled } = useMemo(() => {
     const map = new Map<string, RecordRow[]>();
     const rest: RecordRow[] = [];
     if (!activeDateField) return { byDay: map, unscheduled: rest };
-    for (const r of records) {
+    for (const r of visibleRecords) {
       const ymd = recordYmd(r.props[activeDateField.id]);
       if (!ymd) {
         rest.push(r);
@@ -300,14 +392,14 @@ export default function CalendarView({
       map.set(ymd, list);
     }
     return { byDay: map, unscheduled: rest };
-  }, [records, activeDateField]);
+  }, [visibleRecords, activeDateField]);
 
   const cells = useMemo(
     () => buildMonthGrid(cursorYear, cursorMonth, todayYmd),
     [cursorYear, cursorMonth, todayYmd],
   );
 
-  const peekIndex = peekId ? records.findIndex((r) => r.id === peekId) : -1;
+  const peekIndex = peekId ? visibleRecords.findIndex((r) => r.id === peekId) : -1;
 
   if (loading && records.length === 0 && allFields.length === 0) {
     return <p className={styles.hint}>加载日历…</p>;
@@ -315,7 +407,7 @@ export default function CalendarView({
 
   if (!activeDateField) {
     return (
-      <div className={styles.wrap}>
+      <div className={styles.wrap} data-testid="calendar-view">
         <div className={styles.emptyState}>
           <h3 className={styles.emptyTitle}>当前集合还没有「日期」字段</h3>
           <p className={styles.emptyDesc}>
@@ -336,7 +428,7 @@ export default function CalendarView({
   }
 
   return (
-    <div className={styles.wrap}>
+    <div className={styles.wrap} data-testid="calendar-view">
       <header className={styles.toolbar}>
         <div className={styles.monthNav}>
           <button
@@ -420,7 +512,7 @@ export default function CalendarView({
                 }}
                 onClick={() => setPeekId(r.id)}
               >
-                <span className={styles.eventTitle}>{r.title || "未命名记录"}</span>
+                <span className={styles.eventTitle}>{r.title || "无标题"}</span>
               </button>
             ))}
           </div>
@@ -467,7 +559,7 @@ export default function CalendarView({
               >
                 <div className={styles.dayTop}>
                   <span className={styles.dayNum} title={cell.ymd}>
-                    {cell.dayOfMonth === 1 ? `${ Number(cell.ymd.slice(5, 7)) }月1日` : cell.dayOfMonth}
+                    {cell.dayOfMonth === 1 ? `${Number(cell.ymd.slice(5, 7))}月1日` : cell.dayOfMonth}
                   </span>
                   <button
                     type="button"
@@ -480,38 +572,47 @@ export default function CalendarView({
                   </button>
                 </div>
                 <div className={styles.events}>
-                  {dayRecords.map((rec) => (
-                    <button
-                      key={rec.id}
-                      type="button"
-                      draggable
-                      className={styles.eventCard}
-                      onDragStart={(e) => {
-                        setDragRecordId(rec.id);
-                        e.dataTransfer.setData("text/plain", rec.id);
-                        e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onDragEnd={() => {
-                        setDragRecordId(null);
-                        setDropYmd(null);
-                      }}
-                      onClick={() => setPeekId(rec.id)}
-                    >
-                      <span className={styles.eventTitle}>{rec.title || "未命名记录"}</span>
-                      {badgeFields.length > 0 && (
-                        <span className={styles.eventBadges}>
-                          {badgeFields.map((bf) => (
-                            <CardBadge
-                              key={bf.id}
-                              field={bf}
-                              value={rec.props[bf.id]}
-                              relationTitles={relationTitles}
-                            />
-                          ))}
-                        </span>
-                      )}
-                    </button>
-                  ))}
+                  {dayRecords.map((rec) => {
+                    const rawDate = rec.props[activeDateField.id];
+                    const parsedDate = parseDateFieldValue(rawDate);
+                    const dateMeta =
+                      parsedDate && (parsedDate.includeTime || parsedDate.hasEnd)
+                        ? formatDateValue(rawDate)
+                        : null;
+                    return (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        draggable
+                        className={styles.eventCard}
+                        onDragStart={(e) => {
+                          setDragRecordId(rec.id);
+                          e.dataTransfer.setData("text/plain", rec.id);
+                          e.dataTransfer.effectAllowed = "move";
+                        }}
+                        onDragEnd={() => {
+                          setDragRecordId(null);
+                          setDropYmd(null);
+                        }}
+                        onClick={() => setPeekId(rec.id)}
+                      >
+                        <span className={styles.eventTitle}>{rec.title || "无标题"}</span>
+                        {dateMeta && <span className={styles.eventMeta}>{dateMeta}</span>}
+                        {badgeFields.length > 0 && (
+                          <span className={styles.eventBadges}>
+                            {badgeFields.map((bf) => (
+                              <CardBadge
+                                key={bf.id}
+                                field={bf}
+                                value={rec.props[bf.id]}
+                                relationTitles={relationTitles}
+                              />
+                            ))}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -525,6 +626,7 @@ export default function CalendarView({
           fields={allFields}
           relationTitles={relationTitles}
           onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+          onUpdateFieldOptions={updateFieldOptions}
           token={token}
           onSaved={(updated) => {
             setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
@@ -532,10 +634,10 @@ export default function CalendarView({
           }}
           onError={setError}
           onClose={closePeek}
-          onPrev={peekIndex > 0 ? () => setPeekId(records[peekIndex - 1]?.id ?? null) : undefined}
+          onPrev={peekIndex > 0 ? () => setPeekId(visibleRecords[peekIndex - 1]?.id ?? null) : undefined}
           onNext={
-            peekIndex >= 0 && peekIndex < records.length - 1
-              ? () => setPeekId(records[peekIndex + 1]?.id ?? null)
+            peekIndex >= 0 && peekIndex < visibleRecords.length - 1
+              ? () => setPeekId(visibleRecords[peekIndex + 1]?.id ?? null)
               : undefined
           }
         />

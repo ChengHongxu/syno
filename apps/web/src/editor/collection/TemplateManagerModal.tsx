@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { RelationPicker } from "./RelationPicker.tsx";
+import { extractDateStart, getOptionLabels } from "./optionUtils.ts";
 import styles from "./TemplateManagerModal.module.css";
 
 export interface RecordTemplateItem {
@@ -77,7 +78,7 @@ export function TemplateSplitButton({
         disabled={creating}
         onClick={() => void createRecord()}
       >
-        + 新建记录
+        新建
       </button>
       <button
         type="button"
@@ -310,7 +311,8 @@ export function TemplateManagerModal({
                       </label>
                     );
                   }
-                  if (f.type === "select") {
+                  if (f.type === "select" || f.type === "status") {
+                    const labels = getOptionLabels(f.options);
                     return (
                       <label key={f.id} className={styles.fieldGroup}>
                         <span className={styles.label}>{f.name}</span>
@@ -320,7 +322,7 @@ export function TemplateManagerModal({
                           onChange={(e) => setValues((prev) => ({ ...prev, [f.id]: e.target.value || undefined }))}
                         >
                           <option value="">（不预设）</option>
-                          {(f.options ?? []).map((opt) => (
+                          {labels.map((opt) => (
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
@@ -328,12 +330,13 @@ export function TemplateManagerModal({
                     );
                   }
                   if (f.type === "date") {
-                    const ymd = typeof val === "string" ? val.slice(0, 10) : "";
+                    const ymd = extractDateStart(val) ?? "";
                     return (
                       <label key={f.id} className={styles.fieldGroup}>
                         <span className={styles.label}>{f.name}</span>
                         <input
-                          type="date"
+                          type="text"
+                          placeholder="YYYY-MM-DD"
                           className={styles.input}
                           value={ymd}
                           onChange={(e) => setValues((prev) => ({ ...prev, [f.id]: e.target.value || undefined }))}

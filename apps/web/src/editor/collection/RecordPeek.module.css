@@ -17,6 +17,7 @@
 .tag[data-tone="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
 .tag[data-tone="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
 .tag[data-tone="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
+.tag[data-tone="teal"]   { background: var(--tag-teal-bg, var(--hover));   color: var(--tag-teal-ink, var(--ink)); }
 .tag[data-tone="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
 .tag[data-tone="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
 .tag[data-tone="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }
@@ -267,7 +268,7 @@
 .peekBodyTextarea:focus {
   outline: none;
   border-color: var(--focus);
-  box-shadow: 0 0 0 2px var(--agent-wash);
+  box-shadow: 0 0 0 2px var(--selection);
 }
 
 .peekFooter {

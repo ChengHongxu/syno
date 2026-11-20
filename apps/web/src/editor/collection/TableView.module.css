@@ -1,11 +1,12 @@
-/* 集合表格视图 —— 密度优先，不做卡片化 */
+/* 集合表格视图（N4 Notion 对齐版：全宽铺满、主标题保护、勾选批量条、列尾统计、按字段分组） */
 
 .wrap {
   display: flex;
   flex-direction: column;
-  gap: var(--space-md);
-  /* 宽度由上层 .collectionPane 定，这里不再设上限：
-     两层各卡一个 max-width 时，表格永远比容器窄一截 */
+  gap: var(--space-sm);
+  width: 100%;
+  min-width: 0;
+  position: relative;
 }
 
 .hint {
@@ -16,114 +17,117 @@
   line-height: 1.5;
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-  font-size: 14px; /* 07 UI 主字号 14 */
-  color: var(--ink-3);
-}
-
-.count { font-variant-numeric: tabular-nums; }
-.spacer { flex: 1; }
-
-.error {
+.errorBanner {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 40ch;
-}
-
-.addBtn {
-  padding: 0 var(--space-sm);
-  height: 28px; /* 07 新建按钮 28 高 */
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-}
-
-.addBtn:hover {
-  background: var(--hover);
-  border-color: var(--hairline-strong);
-  color: var(--ink);
-}
-
-
-.addBtn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+  font-size: 12px;
 }
 
 .scroller {
-  /* D-05：表格无外框（07 只画单元格右线和底线） */
+  width: 100%;
   overflow-x: auto;
+  padding-bottom: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
 }
 
 .table {
-  /* 固定布局 + 行内写的总宽：列宽就是 07 的 200 / 140 或用户拖出来的值，不再被撑满容器 */
   table-layout: fixed;
   border-collapse: collapse;
   font-family: var(--font-ui);
-  font-size: 14px; /* 07 单元格 14/21 */
+  font-size: 14px;
   line-height: 21px;
+  min-width: 100%;
 }
 
 .table th {
   position: sticky;
   top: 0;
-  z-index: 1;
-  height: 35px; /* 07 表头行高 36，含 1px 底线 */
+  z-index: 2;
+  height: 35px;
   padding: 0;
   text-align: left;
-  font-weight: 400; /* D-03：表头不加粗 */
-  font-size: 14px;
+  font-weight: 400;
+  font-size: 13px;
   line-height: 1.2;
-  color: var(--ink-2); /* 07 表头文字 = text.secondary */
+  color: var(--ink-2);
   background: var(--paper);
-  /* 07 只画右线和底线，1px --hairline-soft（D-05） */
   border-right: 1px solid var(--hairline-soft);
   border-bottom: 1px solid var(--hairline-soft);
   white-space: nowrap;
 }
 
-.table th:last-child { border-right: none; }
+.table th:last-child {
+  border-right: none;
+}
 
-/* 拖拽条贴在表头右缘；平时不可见，hover 或聚焦才显出可拖 */
+/* 左侧勾选列 */
+.checkTh,
+.checkTd {
+  width: 34px;
+  text-align: center;
+  border-right: 1px solid var(--hairline-soft);
+  border-bottom: 1px solid var(--hairline-soft);
+  padding: 0;
+  vertical-align: middle;
+}
+
+.rowCheck {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+  opacity: 0.45;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.checkTh .rowCheck,
+tr:hover .rowCheck,
+tr[data-selected="true"] .rowCheck,
+.rowCheck:checked,
+.rowCheck:focus-visible {
+  opacity: 1;
+}
+
+.table tbody tr[data-selected="true"] td {
+  background: var(--selection);
+}
+
+/* 拖拽条贴在表头右缘 */
 .resizer {
   position: absolute;
   top: 0;
-  /* 07：调宽条 5px 宽，x = 列右缘 − 3，即居中压在右缘上 */
   right: -3px;
   width: 5px;
   height: 100%;
   cursor: col-resize;
   user-select: none;
   touch-action: none;
-  z-index: 2;
+  z-index: 3;
   background: transparent;
   transition: background var(--dur-slow) ease-out;
 }
 
 .resizer:hover,
 .resizer:focus-visible {
-  background: color-mix(in srgb, var(--focus) 80%, transparent); /* 07 hover rgba(35,131,226,0.8) */
+  background: color-mix(in srgb, var(--focus) 80%, transparent);
 }
 
-.resizer:focus-visible { outline: none; }
+.resizer:focus-visible {
+  outline: none;
+}
 
 .thBtn {
   display: flex;
   align-items: center;
-  gap: var(--space-sm); /* 07 类型图标到文字 8px */
+  gap: 6px;
   width: 100%;
   height: 35px;
-  padding: 0 var(--space-sm); /* 07 表头格 padding 0 8px */
+  padding: 0 var(--space-sm);
   font: inherit;
   color: inherit;
   background: none;
@@ -132,9 +136,33 @@
   transition: background var(--dur-hover) ease-in;
 }
 
-.thBtn:hover { background: var(--hover); }
+.thBtn:hover {
+  background: var(--hover);
+}
 
-/* D-04：列头类型图标 16×16，颜色同表头文字 */
+.thRenameWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 35px;
+  padding: 0 6px;
+}
+
+.thRenameInput {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--focus);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 22%, transparent);
+}
+
 .typeIcon {
   flex: none;
   width: 16px;
@@ -146,10 +174,17 @@
   color: var(--accent);
   font-size: 11px;
   font-weight: 600;
+  flex-shrink: 0;
+}
+
+.sortMark sup {
+  margin-left: 1px;
+  font-size: 9px;
+  vertical-align: super;
 }
 
 .table td {
-  height: 35px; /* 07 单行高 36，含 1px 底线（07：computed 36.13 含 0.571 底线） */
+  height: 35px;
   padding: 0;
   overflow: hidden;
   border-right: 1px solid var(--hairline-soft);
@@ -157,14 +192,29 @@
   vertical-align: middle;
 }
 
-.table td:last-child { border-right: none; }
-/* D-06：行没有 hover 底色（07），可交互提示只靠「打开」按钮 */
+.table td:last-child {
+  border-right: none;
+}
 
-/* 数字列右对齐 + 等宽数字，便于扫读 */
-.table th[data-type="number"],
-.table td[data-type="number"] { text-align: right; }
+/* 数字列右对齐 + 等宽数字 */
+.table th[data-type="number"] .thBtn {
+  justify-content: flex-end;
+}
 
-.table td[data-type="checkbox"] { text-align: center; }
+.table td[data-type="number"],
+.table td[data-numeric="true"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.table td[data-type="number"] .input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.table td[data-type="checkbox"] {
+  text-align: center;
+}
 
 .thName {
   min-width: 0;
@@ -172,15 +222,20 @@
   text-overflow: ellipsis;
 }
 
-/* D-11：表头最右的 + 和 …（07） */
-.table .tailTh { border-right: none; }
-.table .tailTd { border-right: none; }
+/* 表头末尾 + 列 */
+.table .tailTh {
+  border-right: none;
+}
+
+.table .tailTd {
+  border-right: none;
+  background: transparent;
+}
 
 .tailBtns {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2xs);
-  padding: 0 var(--space-xs);
+  padding: 0 4px;
 }
 
 .tailBtn {
@@ -191,52 +246,388 @@
   height: 28px;
   padding: 0;
   border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.tailBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tailBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* 主标题列：左侧页面图标 + 占位“无标题” + 悬停右侧“打开” */
+.firstCell {
+  position: relative;
+}
+
+.primaryCellInner {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding-left: 8px;
+}
+
+.docIcon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--ink-3);
+  margin-right: 2px;
+}
+
+.primaryCellInner .input {
+  padding-left: 4px;
+  padding-right: 56px;
+  font-weight: 500;
+}
+
+.primaryCellInner .input::placeholder {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.openBtn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  gap: 4px;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline-soft);
   border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  z-index: 2;
+}
+
+tr:hover .openBtn,
+tr[data-peek="true"] .openBtn,
+.openBtn:focus-visible {
+  display: inline-flex;
+}
+
+.openBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.openBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* 单元格内控件 */
+.input {
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 var(--space-sm);
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+}
+
+.input:focus {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+}
+
+.input::placeholder {
+  color: var(--ink-4);
+}
+
+.check {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.urlCell {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+}
+
+.urlCell .input {
+  flex: 1;
+  min-width: 0;
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline);
+  text-underline-offset: 3px;
+}
+
+.urlCell .input:focus {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.formulaCell {
+  display: block;
+  padding: 7px var(--space-sm);
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fileCellWrap {
+  padding: 2px 6px;
+}
+
+/* 表内按字段分组头 */
+.groupRow td {
+  background: var(--surface-sunk);
+  border-right: none;
+  border-bottom: 1px solid var(--hairline-soft);
+  height: 36px;
+  padding: 0 8px;
+}
+
+.groupHeaderInner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.groupToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-2);
   cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
+  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
 
-.tailBtn:hover { background: var(--hover); color: var(--ink); }
-.tailBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-
-/* D-27：peek 打开中的那一行，1.5px 蓝色内框（10） */
-.table tr[data-peek] {
-  outline: 1.5px solid var(--accent);
-  outline-offset: -1.5px;
+.groupToggleBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 
-/* D-10：表尾「+ 新记录」行，高 37（07） */
-.table .newRowCell {
-  height: 37px;
+.groupChevron {
+  display: inline-block;
+  font-size: 11px;
+  transition: transform var(--dur-fast) ease;
+}
+
+.groupChevron[data-collapsed="true"] {
+  transform: rotate(-90deg);
+}
+
+.groupLabelPlain {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.groupCount {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.groupAddBtn {
+  margin-left: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.groupRow:hover .groupAddBtn,
+.groupAddBtn:focus-visible {
+  opacity: 1;
+}
+
+.groupAddBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* 表尾「+ 新建」行 */
+.newRowCell {
   border-right: none;
+  height: 36px;
 }
 
 .newRowBtn {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-sm);
+  gap: 6px;
   width: 100%;
   height: 36px;
   padding: 0 var(--space-sm);
   border: none;
   background: transparent;
   color: var(--ink-3);
-  font: inherit;
+  font-family: var(--font-ui);
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
-.newRowBtn:hover { background: var(--hover); }
-.newRowBtn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
-.newRowBtn:disabled { cursor: progress; }
+.newRowBtn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-2);
+}
 
-/* D-23：无结果时保留表头，下方 144 高的居中区域 + 两个描边按钮（12） */
-.table .emptyCell {
-  height: 144px;
+.newRowBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 列尾统计行（Calculate） */
+.calcRow td {
+  height: 32px;
+  border-right: none;
+  border-bottom: none;
   padding: 0;
+  vertical-align: middle;
+}
+
+.calcBtn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.calcRow:hover .calcBtn,
+.calcBtn[data-has-calc="true"],
+.calcBtn:focus-visible {
+  opacity: 1;
+}
+
+.calcBtn[data-has-calc="true"] {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.calcBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.calcPopover {
+  position: fixed;
+  z-index: 1150;
+  min-width: 164px;
+  padding: var(--space-xs);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-ui);
+}
+
+.calcPopSection {
+  padding: 4px 8px 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.calcMenuItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.calcMenuItem:hover {
+  background: var(--hover);
+}
+
+.calcMenuItem[data-active="true"] {
+  background: var(--selection);
+  font-weight: 500;
+}
+
+.calcCheck {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.calcDivider {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--hairline-soft);
+}
+
+/* 空状态 */
+.emptyCell {
   border-right: none;
 }
 
@@ -246,182 +637,257 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-md);
-  position: sticky;
-  left: 0;
-  max-width: 100vw;
+  min-height: 144px;
+  padding: var(--space-lg);
+  text-align: center;
 }
 
 .emptyText {
   margin: 0;
-  color: var(--ink-3);
   font-size: 14px;
+  color: var(--ink-3);
 }
 
 .emptyActions {
   display: flex;
+  align-items: center;
   gap: var(--space-sm);
 }
 
 .outlineBtn {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-xs);
-  height: 32px;
-  padding: 0 var(--space-md);
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
-}
-
-.outlineBtn:hover { background: var(--hover); }
-.outlineBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.outlineBtn:disabled { opacity: 0.5; cursor: progress; }
-
-/* 单元格控件：无边框，hover/focus 时才显出「这里能编辑」 */
-.input {
-  display: block;
-  width: 100%;
-  padding: 7px var(--space-sm); /* 07 为 7.5px 8px；1px 底线计入 36 行高，内容框取 35 */
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-  background: transparent;
-  border: none;
-  outline: none;
-  transition: background var(--dur-hover) ease-in;
-}
-
-.input:hover { background: var(--hover); }
-
-.input:focus {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 2px var(--focus); /* T-13 焦点蓝 */
-}
-
-td[data-type="number"] .input { text-align: right; }
-
-.select {
-  width: 100%;
-  padding: 7.5px var(--space-sm);
-  font: inherit;
-  color: var(--ink);
-  background: transparent;
-  border: none;
-  outline: none;
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
-}
-
-.select:hover { background: var(--hover); }
-
-.select:focus {
-  box-shadow: inset 0 0 0 2px var(--focus);
-  background: var(--surface);
-}
-
-.check {
-  display: block;
-  margin: 0 auto;
-  width: 16px; /* 08 复选框 16×16 */
-  height: 16px;
-  accent-color: var(--accent); /* 08 勾选为蓝（T-12） */
-  cursor: pointer;
-}
-
-/* ------------------------------ 字段设置 ------------------------------ */
-.ghostBtn {
-  /* D-15：工具栏 28×28 图标按钮（07） */
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-xs);
-  height: 28px;
-  padding: 0 var(--space-sm);
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
   color: var(--ink-2);
-  font-size: 14px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background var(--dur-fast) ease-in-out;
 }
-.ghostBtn:hover { background: var(--hover); color: var(--ink); }
-.ghostBtn:focus-visible,
-.iconBtn:focus-visible,
-.dangerBtn:focus-visible,
-.optionsBox:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
 
-.backdrop {
-  position: fixed;
-  inset: 0;
+.outlineBtn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* 底部浮动批量操作条 */
+.batchBar {
+  position: sticky;
+  bottom: 16px;
   z-index: 40;
+  align-self: center;
   display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 10vh 16px 16px;
-  background: var(--overlay); /* T-19 */
-}
-.dialog {
-  width: min(520px, 100%);
-  max-height: 78vh;
-  overflow: auto;
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-pop); /* 暗色值自带 1px 描边环，不再另加 border（T-17） */
-}
-.dialogHead,
-.dialogFoot {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink);
 }
-.dialogHead { border-bottom: 1px solid var(--hairline); }
-.dialogFoot { flex-wrap: wrap; border-top: 1px solid var(--hairline); position: sticky; bottom: 0; background: var(--surface); }
-.dialogError { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--danger); }
-.dialogHead h2 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); }
 
-.iconBtn {
-  padding: 4px 8px;
+.batchCount {
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.batchSep {
+  width: 1px;
+  height: 18px;
+  background: var(--hairline);
+}
+
+.batchSelect,
+.batchInput {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.batchInput {
+  width: 130px;
+}
+
+.batchPrimaryBtn {
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.batchPrimaryBtn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.batchPrimaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.batchDangerBtn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--danger);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.batchDangerBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.batchGhostBtn {
+  height: 28px;
+  padding: 0 8px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-2);
+  font-family: var(--font-ui);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
-.iconBtn:hover:not(:disabled) { background: var(--agent-wash); color: var(--ink); }
-.iconBtn:disabled { opacity: 0.4; cursor: default; }
 
-.fieldList { display: flex; flex-direction: column; padding: var(--space-xs) 0; }
+.batchGhostBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* ------------------------------ 属性设置弹窗 ------------------------------ */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-md);
+  background: var(--overlay);
+}
+
+.dialog {
+  width: min(540px, calc(100vw - 24px));
+  max-height: min(82vh, 680px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+
+.dialogHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.dialogHead h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.fieldList {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: var(--space-xs) 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .fieldRow {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
   padding: 4px var(--space-md);
 }
+
 .fieldMain {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-sm);
-  padding: 4px 6px;
+  padding: 5px 6px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
   cursor: pointer;
 }
-.fieldMain:hover { background: var(--hover); }
-.fieldMain:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
-.fieldName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; }
-.fieldType { flex-shrink: 0; font-size: 11px; color: var(--ink-3); }
+
+.fieldMain:hover {
+  background: var(--hover);
+}
+
+.fieldMain:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.fieldName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.fieldType {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.primaryBadge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--selection);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .sensitiveBadge {
   flex-shrink: 0;
   padding: 1px var(--space-xs);
@@ -432,37 +898,47 @@ td[data-type="number"] .input { text-align: right; }
   font-weight: 500;
   line-height: 1.4;
 }
-.checkRow {
-  display: flex;
+
+.fieldHidden .fieldName {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.iconBtn {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-sm);
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
   font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--hover);
   color: var(--ink);
-  cursor: pointer;
 }
-.checkRow input {
-  accent-color: var(--agent);
-  cursor: pointer;
+
+.iconBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
-.fieldHidden .fieldName { color: var(--ink-3); text-decoration: line-through; }
-/* 删除确认出现时抖一下：危险操作不该悄无声息地接管那一行 */
+
 .confirmDel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--danger);
   font-size: 12px;
   white-space: nowrap;
-  animation: confirmShake 300ms ease;
 }
 
-@keyframes confirmShake {
-  0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-3px); }
-  50% { transform: translateX(3px); }
-  80% { transform: translateX(-1px); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .confirmDel { animation: none; }
-}
 .dangerBtn {
   padding: 4px 10px;
   border: none;
@@ -475,40 +951,140 @@ td[data-type="number"] .input { text-align: right; }
 }
 
 .dangerBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 88%, black);
+  filter: brightness(0.92);
 }
 
 .editor {
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-  margin: 0 var(--space-md) var(--space-xs);
+  margin: 4px var(--space-md) var(--space-xs);
   padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-sm);
-  background: var(--hover);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
 }
-.editorLabel { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }
+
+.editorLabel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.editorInput,
+.select {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
 .optionsBox {
   min-height: 72px;
   padding: 6px 8px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--paper);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
   resize: vertical;
 }
-.typeHint { margin: 0; font-size: 11px; color: var(--ink-3); }
 
-/* 链接单元格：地址可编辑，旁边是打开按钮 */
-.urlCell { display: flex; align-items: center; padding-right: 4px; }
-.urlCell .input { flex: 1; min-width: 0; color: var(--accent); text-decoration: underline; text-decoration-color: var(--hairline); text-underline-offset: 3px; }
-.urlCell .input:focus { color: var(--ink); text-decoration: none; }
+.optionsBox:focus-visible,
+.editorInput:focus-visible,
+.select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 
-.formulaCell { display: block; padding: 7px var(--space-sm); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
 
-/* 触摸设备：5px 的拖拽条手指按不准 */
+.checkRow input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.typeHint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.dialogFoot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-lg);
+  border-top: 1px solid var(--hairline);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.dialogError {
+  width: 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.ghostBtn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ghostBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.savePrimaryBtn {
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--accent);
+  color: #ffffff;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.savePrimaryBtn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.savePrimaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (pointer: coarse) {
   .resizer {
     width: 24px;
@@ -516,40 +1092,11 @@ td[data-type="number"] .input { text-align: right; }
   }
 }
 
-/* 多字段排序的优先级角标 */
-.sortMark sup {
-  margin-left: 1px;
-  font-size: 9px;
-  vertical-align: super;
+@media (prefers-reduced-motion: reduce) {
+  .rowCheck,
+  .groupToggleBtn,
+  .groupChevron,
+  .calcBtn {
+    transition: none;
+  }
 }
-
-/* D-07：「打开」按钮在标题格内部右侧（07：sticky right 4px，top 6px，外框 24 高） */
-.firstCell { position: relative; }
-
-.openBtn {
-  position: absolute;
-  right: var(--space-xs);
-  top: calc(var(--space-xs) + var(--space-2xs)); /* 07 top 6px */
-  display: none;
-  gap: var(--space-xs);
-  align-items: center;
-  height: 24px;
-  padding: 0 var(--space-sm);
-  border: none;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  box-shadow: var(--shadow-card);
-  z-index: 1;
-}
-
-tr:hover .openBtn,
-tr[data-peek] .openBtn,
-.openBtn:focus-visible { display: inline-flex; }
-
-.openBtn:hover { background: var(--hover); color: var(--ink); }
-.openBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

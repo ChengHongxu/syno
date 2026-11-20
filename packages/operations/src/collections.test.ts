@@ -7,11 +7,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  compareValues,
   computeRollupValue,
+  convertFieldValue,
+  DEFAULT_STATUS_OPTIONS,
+  evalFormula,
+  extractDateStart,
   extractRelationIds,
+  formatDateFieldValue,
+  getOptionLabel,
+  getOptionLabels,
+  hasOptionStyleDiff,
   matchesFilter,
   normalizeFieldValue,
+  normalizeOptionItem,
   normalizeRecordProps,
+  OptionItemSchema,
+  sameFieldValueShape,
 } from "./ops/collections.js";
 
 const F = {
@@ -162,5 +174,161 @@ test("关联与汇总（relation + rollup）：支持多条关联记录与全部
   assert.equal(computeRollupValue("checked", targets, "done"), 2);
   assert.equal(computeRollupValue("values", targets, "tag"), "前端, 后端");
   assert.equal(computeRollupValue("values", targets, "title"), "实现日历视图, 补齐汇总字段, 编写浏览器验收");
+});
+
+test("N4: OptionItem（字符串与带 color/group 对象）解析与 sameFieldValueShape 优化", () => {
+  assert.equal(OptionItemSchema.parse("P0"), "P0");
+  assert.deepEqual(OptionItemSchema.parse({ label: "进行中", color: "blue", group: "in_progress" }), {
+    label: "进行中",
+    color: "blue",
+    group: "in_progress",
+  });
+  assert.throws(() => OptionItemSchema.parse({ label: "非法分组", group: "unknown" as never }));
+
+  const mixed = ["待办", { label: "进行中", color: "blue", group: "in_progress" as const }];
+  assert.equal(getOptionLabel(mixed[0]!), "待办");
+  assert.equal(getOptionLabel(mixed[1]!), "进行中");
+  assert.deepEqual(getOptionLabels(mixed), ["待办", "进行中"]);
+  assert.deepEqual(normalizeOptionItem("待办"), { label: "待办" });
+  assert.deepEqual(normalizeOptionItem(mixed[1]!), { label: "进行中", color: "blue", group: "in_progress" });
+
+  // 仅修改选项颜色或分组时，sameFieldValueShape 返回 true，不触发记录迁移或风控升级
+  const before = {
+    id: "st",
+    name: "状态",
+    type: "status" as const,
+    options: [
+      { label: "未开始", color: "gray", group: "todo" as const },
+      { label: "进行中", color: "blue", group: "in_progress" as const },
+      { label: "已完成", color: "green", group: "complete" as const },
+    ],
+  };
+  const recolored = {
+    id: "st",
+    name: "状态",
+    type: "status" as const,
+    options: [
+      { label: "未开始", color: "purple", group: "todo" as const },
+      { label: "进行中", color: "orange", group: "in_progress" as const },
+      { label: "已完成", color: "green", group: "complete" as const },
+    ],
+  };
+  const renamedOption = {
+    ...before,
+    options: [
+      { label: "待启动", color: "gray", group: "todo" as const },
+      { label: "进行中", color: "blue", group: "in_progress" as const },
+      { label: "已完成", color: "green", group: "complete" as const },
+    ],
+  };
+
+  assert.equal(sameFieldValueShape(before, recolored), true);
+  assert.equal(hasOptionStyleDiff(before, recolored), true);
+  assert.equal(sameFieldValueShape(before, renamedOption), false);
+});
+
+test("N4: status 属性校验、默认选项、筛选（eq/neq/in/not_in/is_empty/is_not_empty）与类型转换", () => {
+  const defaultStatusField = { id: "st", name: "状态", type: "status" as const };
+  assert.equal(DEFAULT_STATUS_OPTIONS.length, 3);
+  assert.equal(normalizeFieldValue(defaultStatusField, "未开始"), "未开始");
+  assert.equal(normalizeFieldValue(defaultStatusField, "进行中"), "进行中");
+  assert.equal(normalizeFieldValue(defaultStatusField, "已完成"), "已完成");
+  assert.throws(() => normalizeFieldValue(defaultStatusField, "已归档"), /不在可选值里/);
+
+  const customStatusField = {
+    id: "st",
+    name: "状态",
+    type: "status" as const,
+    options: [
+      { label: "规划中", color: "gray", group: "todo" as const },
+      { label: "开发中", color: "blue", group: "in_progress" as const },
+      { label: "已发布", color: "green", group: "complete" as const },
+    ],
+  };
+  assert.equal(normalizeFieldValue(customStatusField, "开发中"), "开发中");
+  assert.throws(() => normalizeFieldValue(customStatusField, "未开始"), /不在可选值里/);
+
+  // 筛选操作符全覆盖
+  assert.equal(matchesFilter({ st: "开发中" }, { field: "st", op: "eq", value: "开发中" }), true);
+  assert.equal(matchesFilter({ st: "开发中" }, { field: "st", op: "neq", value: "已发布" }), true);
+  assert.equal(matchesFilter({ st: "开发中" }, { field: "st", op: "in", value: ["规划中", "开发中"] }), true);
+  assert.equal(matchesFilter({ st: "开发中" }, { field: "st", op: "not_in", value: ["规划中", "已发布"] }), true);
+  assert.equal(matchesFilter({}, { field: "st", op: "is_empty" }), true);
+  assert.equal(matchesFilter({ st: "开发中" }, { field: "st", op: "is_not_empty" }), true);
+  assert.equal(matchesFilter({}, { field: "st", op: "not_in", value: ["已发布"] }), true);
+
+  // select <-> status 互转保值
+  const selField = { id: "st", name: "状态", type: "select" as const, options: [{ label: "开发中", color: "blue" }] };
+  assert.equal(convertFieldValue(selField, customStatusField, "开发中"), "开发中");
+  assert.equal(convertFieldValue(customStatusField, selField, "已发布"), undefined);
+});
+
+test("N4: date 兼容纯日期、含时间字符串与区间对象，支持筛选/排序/公式/汇总", () => {
+  // 1. 纯日期与含时间字符串
+  assert.equal(normalizeFieldValue(F.date, "2026-11-20"), "2026-11-20");
+  assert.equal(normalizeFieldValue(F.date, "2026-11-20T14:30"), "2026-11-20T14:30");
+  assert.equal(normalizeFieldValue(F.date, "2026-11-20T14:30:00Z"), "2026-11-20T14:30:00.000Z");
+  assert.throws(() => normalizeFieldValue(F.date, "2026-02-30"), /无法解析/);
+  assert.throws(() => normalizeFieldValue(F.date, "2026-11-20T25:99"), /无法解析/);
+
+  // 2. 区间/时间对象
+  const rangeObj = normalizeFieldValue(F.date, {
+    start: "2026-11-20T14:30",
+    end: "2026-11-22T18:00",
+    includeTime: true,
+  });
+  assert.deepEqual(rangeObj, {
+    start: "2026-11-20T14:30",
+    end: "2026-11-22T18:00",
+    includeTime: true,
+  });
+  assert.equal(extractDateStart(rangeObj), "2026-11-20T14:30");
+  assert.equal(formatDateFieldValue(rangeObj), "2026-11-20 14:30 → 2026-11-22 18:00");
+  assert.equal(formatDateFieldValue({ start: "2026-11-20", end: "2026-11-22" }), "2026-11-20 → 2026-11-22");
+  assert.equal(normalizeFieldValue(F.date, { start: "" }), undefined);
+  assert.throws(
+    () => normalizeFieldValue(F.date, { start: "2026-11-25", end: "2026-11-20" }),
+    /结束日期不能早于开始日期/,
+  );
+
+  // 3. 筛选（eq 前缀兼容 + gt/lt/gte/lte + is_empty）
+  assert.equal(matchesFilter({ due: rangeObj }, { field: "due", op: "eq", value: "2026-11-20" }), true);
+  assert.equal(matchesFilter({ due: rangeObj }, { field: "due", op: "neq", value: "2026-11-21" }), true);
+  assert.equal(matchesFilter({ due: rangeObj }, { field: "due", op: "gt", value: "2026-11-19" }), true);
+  assert.equal(matchesFilter({ due: rangeObj }, { field: "due", op: "gte", value: "2026-11-20T14:30" }), true);
+  assert.equal(matchesFilter({ due: rangeObj }, { field: "due", op: "lte", value: "2026-11-20T14:30" }), true);
+  assert.equal(matchesFilter({ due: rangeObj }, { field: "due", op: "lt", value: "2026-11-21" }), true);
+  assert.equal(matchesFilter({ due: { start: "" } }, { field: "due", op: "is_empty" }), true);
+
+  // 4. 混合日期格式排序
+  const mixedDates = [
+    { start: "2026-11-22", end: "2026-11-25" },
+    "2026-11-20T09:00",
+    { start: "2026-11-20T14:30", end: "2026-11-22T18:00", includeTime: true },
+    "2026-11-18",
+    null,
+  ];
+  const sorted = [...mixedDates].sort(compareValues);
+  assert.deepEqual(
+    sorted.map((v) => extractDateStart(v)),
+    ["2026-11-18", "2026-11-20T09:00", "2026-11-20T14:30", "2026-11-22", null],
+  );
+
+  // 5. 公式与汇总不输出 [object Object]
+  const formulaOut = evalFormula('concat("排期：", prop("due"))', (id) => (id === "due" ? rangeObj : null));
+  assert.equal(formulaOut, "排期：2026-11-20 14:30 → 2026-11-22 18:00");
+  assert.equal(evalFormula('prop("due")', () => rangeObj), "2026-11-20 14:30 → 2026-11-22 18:00");
+
+  const dateTargets = [
+    { title: "A", props: { due: rangeObj } },
+    { title: "B", props: { due: "2026-11-18" } },
+    { title: "C", props: { due: { start: "2026-11-25T09:00", includeTime: true } } },
+  ];
+  assert.equal(computeRollupValue("min", dateTargets, "due"), "2026-11-18");
+  assert.equal(computeRollupValue("max", dateTargets, "due"), "2026-11-25T09:00");
+  const valuesOut = computeRollupValue("values", dateTargets, "due");
+  assert.equal(typeof valuesOut, "string");
+  assert.ok(!(valuesOut as string).includes("[object Object]"));
+  assert.match(valuesOut as string, /2026-11-20 14:30 → 2026-11-22 18:00/);
 });
 

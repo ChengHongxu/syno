@@ -16,7 +16,10 @@ import type { Pool } from "pg";
 import { ulid } from "@syno/shared";
 import {
   blockText,
+  formatDateFieldValue,
+  isDateFieldValue,
   nodeRefTarget,
+  normalizeOptionItem,
   readFileBytes,
   signShareUnlockToken,
   verifySharePassword,
@@ -24,6 +27,7 @@ import {
   type Block,
   type BlockTree,
   type InlineNode,
+  type OptionItem,
   type ShareLinkRow,
 } from "@syno/operations";
 import { CALLOUT_TONES } from "@syno/editor";
@@ -667,10 +671,47 @@ async function renderCollectionHtml(
       id: string;
       name: string;
       type: string;
-      options?: Array<{ value: string; label?: string; color?: string }>;
+      options?: Array<OptionItem | { value: string; label?: string; color?: string; group?: string }>;
     }>;
   };
   const fields = (schema.fields ?? []).filter((f) => f.type !== "relation" && f.type !== "rollup");
+
+  const findOptionMeta = (
+    field: NonNullable<typeof schema.fields>[number],
+    label: string,
+  ): { color?: string; group?: string } => {
+    for (const rawOpt of field.options ?? []) {
+      if (typeof rawOpt === "string") {
+        if (rawOpt === label) return {};
+        continue;
+      }
+      if ("label" in rawOpt && typeof rawOpt.label === "string") {
+        const norm = normalizeOptionItem(rawOpt as OptionItem);
+        if (norm.label === label) return { color: norm.color, group: norm.group };
+      } else if ("value" in rawOpt && (rawOpt.value === label || rawOpt.label === label)) {
+        return { color: rawOpt.color, group: rawOpt.group };
+      }
+    }
+    return {};
+  };
+
+  const renderPill = (
+    label: string,
+    meta: { color?: string; group?: string },
+    isStatus = false,
+  ): string => {
+    const safeColor = meta.color && /^[a-zA-Z0-9_-]{1,24}$/.test(meta.color) ? meta.color : "";
+    const safeGroup = meta.group && /^(todo|in_progress|complete)$/.test(meta.group) ? meta.group : "";
+    const attrs = [
+      `class="tag-pill${isStatus ? " status-pill" : ""}"`,
+      safeColor ? `data-color="${escapeHtml(safeColor)}"` : "",
+      safeGroup ? `data-group="${escapeHtml(safeGroup)}"` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const dot = isStatus ? `<span class="status-dot" aria-hidden="true"></span>` : "";
+    return `<span ${attrs}>${dot}${escapeHtml(label)}</span>`;
+  };
 
   const recRes = await pool.query<SharedNodeRow>(
     `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
@@ -716,12 +757,22 @@ async function renderCollectionHtml(
       return `<a href="${escapeHtml(val)}" target="_blank" rel="noopener noreferrer">${escapeHtml(val)}</a>`;
     }
     if (field.type === "select" && typeof val === "string") {
-      return `<span class="tag-pill">${escapeHtml(val)}</span>`;
+      return renderPill(val, findOptionMeta(field, val), false);
+    }
+    if (field.type === "status" && typeof val === "string") {
+      return renderPill(val, findOptionMeta(field, val), true);
     }
     if ((field.type === "multiSelect" || field.type === "multi_select") && Array.isArray(val)) {
       return val
-        .map((v) => `<span class="tag-pill">${escapeHtml(String(v))}</span>`)
+        .map((v) => {
+          const text = String(v);
+          return renderPill(text, findOptionMeta(field, text), false);
+        })
         .join(" ");
+    }
+    if (field.type === "date" || isDateFieldValue(val)) {
+      const formatted = formatDateFieldValue(val);
+      return formatted ? escapeHtml(formatted) : `<span class="cell-empty">—</span>`;
     }
     if (field.type === "file" && Array.isArray(val)) {
       return val
@@ -1039,10 +1090,15 @@ a:hover { text-decoration: underline; }
 .col-title { font-weight: 500; }
 .cell-empty { color: var(--ink-3); }
 .tag-pill, .file-chip {
-  display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 1px 8px; border-radius: 999px;
   background: var(--surface-sunk); border: 1px solid var(--hairline); color: var(--ink);
   margin: 1px 2px;
 }
+.status-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0;
+}
+.status-pill[data-group="in_progress"] .status-dot { background: #2f74c0; }
+.status-pill[data-group="complete"] .status-dot { background: #0f7a6c; }
 .doc-embed {
   margin: 16px 0; padding: 12px 14px; border-radius: 8px;
   border: 1px solid var(--hairline); background: var(--surface-sunk);

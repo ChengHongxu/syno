@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import styles from "./FilterPanel.module.css";
-import { Tag, TypeIcon, formatDate, tagColor, type PropType } from "./PropertyCells.tsx";
+import { StatusPill, Tag, TypeIcon, formatDate, tagColor, type PropType } from "./PropertyCells.tsx";
+import { getOptionLabels, type OptionItem } from "./optionUtils.ts";
 
 /* ============================== 规则模型与查询 ============================== */
 
@@ -23,7 +24,7 @@ export interface FieldLike {
   id: string;
   name: string;
   type: string;
-  options?: string[];
+  options?: OptionItem[];
   hidden?: boolean;
 }
 
@@ -57,6 +58,7 @@ export function opsFor(type: string): FilterOp[] {
     case "date":
       return ["gt", "lt", "empty", "notEmpty"];
     case "select":
+    case "status":
       return ["eq", "neq", "empty", "notEmpty"];
     case "multiSelect":
       return ["contains", "notContains", "empty", "notEmpty"];
@@ -405,8 +407,12 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
 }) {
   const [menu, setMenu] = useState(false);
   const ops = opsFor(field.type);
-  const options = field.type === "checkbox" ? ["true", "false"] : field.options ?? [];
-  const isOptionList = field.type === "select" || field.type === "multiSelect" || field.type === "checkbox";
+  const options = field.type === "checkbox" ? ["true", "false"] : getOptionLabels(field.options);
+  const isOptionList =
+    field.type === "select" ||
+    field.type === "multiSelect" ||
+    field.type === "status" ||
+    field.type === "checkbox";
 
   return (
     <Popover anchorKey={anchorKey} className={styles.chipPop} label={`筛选：${field.name}`} onClose={onClose}>
@@ -466,6 +472,8 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
                 </span>
                 {field.type === "checkbox" ? (
                   <span className={styles.optionText}>{o === "true" ? "已勾选" : "未勾选"}</span>
+                ) : field.type === "status" ? (
+                  <StatusPill color={tagColor(field.options, o, true)} size="sm">{o}</StatusPill>
                 ) : (
                   <Tag color={tagColor(field.options, o)}>{o}</Tag>
                 )}
@@ -477,11 +485,11 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
         <div className={styles.valueRow}>
           <input
             className={styles.search}
-            type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
+            type={field.type === "number" ? "number" : "text"}
             value={rule.value}
             onChange={(e) => onChange({ value: e.target.value })}
             onKeyDown={(e) => { if (e.key === "Enter") onClose(); }}
-            placeholder="输入值…"
+            placeholder={field.type === "date" ? "YYYY-MM-DD…" : "输入值…"}
             aria-label="值"
             autoFocus
           />

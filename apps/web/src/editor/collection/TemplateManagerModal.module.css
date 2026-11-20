@@ -7,21 +7,26 @@
 
 .primaryBtn {
   height: 28px;
-  padding: 0 var(--space-sm);
-  border: 1px solid var(--hairline);
-  border-right: none;
+  padding: 0 11px;
+  border: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: var(--radius-md) 0 0 var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
+  background: var(--accent);
+  color: #ffffff;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background var(--dur-fast) ease;
+  transition: filter var(--dur-fast) ease;
 }
 
-.primaryBtn:hover {
-  background: var(--hover);
+.primaryBtn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.primaryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .caretBtn {
@@ -31,18 +36,17 @@
   width: 24px;
   height: 28px;
   padding: 0;
-  border: 1px solid var(--hairline);
+  border: none;
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  background: var(--surface);
-  color: var(--ink-2);
+  background: var(--accent);
+  color: #ffffff;
   font-size: 11px;
   cursor: pointer;
-  transition: background var(--dur-fast) ease;
+  transition: filter var(--dur-fast) ease;
 }
 
 .caretBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
+  filter: brightness(1.06);
 }
 
 .menu {
@@ -222,8 +226,8 @@
 }
 
 .tplItem[data-active="true"] {
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -301,7 +305,7 @@
   padding: var(--space-xs) var(--space-md);
   border: none;
   border-radius: var(--radius-md);
-  background: var(--agent);
+  background: var(--accent);
   color: #fff;
   font-family: var(--font-ui);
   font-size: 13px;

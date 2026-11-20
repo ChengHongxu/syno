@@ -5,16 +5,23 @@ import { FileCell } from "./FileCell.tsx";
 import { RelationPicker, normalizeRelationArray } from "./RelationPicker.tsx";
 import styles from "./RecordPeek.module.css";
 import { ExternalLinkIcon } from "../../components/icons.tsx";
-import { DateValue, OptionValue, TypeIcon, formatDate, tagColor } from "./PropertyCells.tsx";
+import { DateValue, OptionValue, StatusPill, TypeIcon, formatDate, tagColor } from "./PropertyCells.tsx";
+import {
+  getOptionColor,
+  getPrimaryFieldId,
+  type FieldType,
+  type NormalizedOption,
+  type OptionItem,
+} from "./optionUtils.ts";
 
 export type RollupFn = "count" | "sum" | "avg" | "min" | "max" | "values" | "checked";
-export type FieldType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "rollup" | "file";
+export type { FieldType, OptionItem };
 
 export interface Field {
   id: string;
   name: string;
   type: FieldType;
-  options?: string[];
+  options?: OptionItem[];
   formula?: string;
   relationTarget?: string;
   rollupRelation?: string;
@@ -22,6 +29,7 @@ export interface Field {
   rollupFn?: RollupFn;
   hidden?: boolean;
   sensitive?: boolean;
+  primary?: boolean;
 }
 
 export interface RecordRow {
@@ -62,6 +70,10 @@ export function CardBadge({
       </>
     );
   }
+  if (field.type === "status") {
+    const label = String(value);
+    return <StatusPill color={getOptionColor(field.options, label, true)} size="sm">{label}</StatusPill>;
+  }
   const items = Array.isArray(value) ? value.map(String) : [String(value)];
   if (items.length === 0) return null;
   return (
@@ -74,11 +86,10 @@ export function CardBadge({
 }
 
 /**
- * 选项的色调：和表格、peek 用同一套 10 色序号映射（D-19），
- * 同一个选项在看板、列表、表格里颜色一致。
+ * 选项的色调：和表格、peek 用同一套 10 色映射（N4 鲜明色板 + 持久化自定义色）。
  */
 export function toneOf(field: Field, option: string): string {
-  return tagColor(field.options, option);
+  return tagColor(field.options, option, field.type === "status");
 }
 
 /**
@@ -93,6 +104,7 @@ export function RecordPeek({
   fields,
   relationTitles,
   onRelationTitles,
+  onUpdateFieldOptions,
   token,
   onSaved,
   onError,
@@ -104,6 +116,7 @@ export function RecordPeek({
   fields: Field[];
   relationTitles?: Record<string, string>;
   onRelationTitles?: (extra: Record<string, string>) => void;
+  onUpdateFieldOptions?: (fieldId: string, next: NormalizedOption[]) => Promise<void> | void;
   token: string;
   onSaved: (r: RecordRow) => void;
   onError: (msg: string | null) => void;
@@ -137,8 +150,9 @@ export function RecordPeek({
 
   if (!record) return null;
 
-  // 后端 deriveTitle 从第一个文本字段派生记录标题：顶部大标题直接绑定该字段，下方属性表不再重复展示
-  const titleField = fields.find((f) => f.type === "text") ?? null;
+  // 主标题字段直接绑定顶部大标题，下方属性表不再重复展示
+  const primaryId = getPrimaryFieldId(fields);
+  const titleField = fields.find((f) => f.id === primaryId && f.type === "text") ?? fields.find((f) => f.type === "text") ?? null;
   const propFields = fields.filter((f) => !f.hidden && f.id !== titleField?.id);
   const initialTitle = titleField
     ? (typeof record.props[titleField.id] === "string" && record.props[titleField.id] !== ""
@@ -235,6 +249,7 @@ export function RecordPeek({
                   field={field}
                   value={record.props[field.id]}
                   relationTitles={relationTitles}
+                  onUpdateOptions={onUpdateFieldOptions ? (next) => onUpdateFieldOptions(field.id, next) : undefined}
                   token={token}
                   onSave={(v) => save(field.id, v)}
                   onError={onError}
@@ -331,6 +346,7 @@ function PeekControl({
   field,
   value,
   relationTitles,
+  onUpdateOptions,
   token,
   onSave,
   onError,
@@ -338,6 +354,7 @@ function PeekControl({
   field: Field;
   value: unknown;
   relationTitles?: Record<string, string>;
+  onUpdateOptions?: (next: NormalizedOption[]) => Promise<void> | void;
   token: string;
   onSave: (v: unknown) => unknown;
   onError: (msg: string | null) => void;
@@ -356,6 +373,21 @@ function PeekControl({
     );
   }
 
+  if (field.type === "status") {
+    return (
+      <OptionValue
+        label={field.name}
+        options={options}
+        selected={typeof value === "string" && value !== "" ? [value] : []}
+        multi={false}
+        isStatus
+        placeholder="空白"
+        onChange={(next) => onSave(next[0] ?? null)}
+        onUpdateOptions={onUpdateOptions}
+      />
+    );
+  }
+
   if (field.type === "select") {
     return (
       <OptionValue
@@ -365,6 +397,7 @@ function PeekControl({
         multi={false}
         placeholder="空白"
         onChange={(next) => onSave(next[0] ?? null)}
+        onUpdateOptions={onUpdateOptions}
       />
     );
   }
@@ -378,12 +411,13 @@ function PeekControl({
         multi
         placeholder="空白"
         onChange={(next) => onSave(next)}
+        onUpdateOptions={onUpdateOptions}
       />
     );
   }
 
   if (field.type === "date") {
-    return <DateValue value={value} label={field.name} placeholder="空白" onSave={(v) => onSave(v || null)} />;
+    return <DateValue value={value} label={field.name} placeholder="空白" onSave={(v) => onSave(v ?? null)} />;
   }
 
   if (field.type === "file") {

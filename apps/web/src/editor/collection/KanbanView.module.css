@@ -203,15 +203,15 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: 196px; /* 09 列宽 196（卡片 180 + 左右 8） */
-  flex: 0 0 196px;
+  width: 248px;
+  flex: 0 0 248px;
   box-sizing: border-box;
   background: var(--col-bg);
-  border-radius: var(--radius-lg); /* 09 上下圆角 10 */
+  border-radius: var(--radius-lg);
   transition: background var(--dur-fast) ease-out, box-shadow var(--dur-fast) ease-out;
 }
 
-/* 灰列与默认选项列：列底同默认，卡片底略提亮一档（09 灰卡 rgb(44,44,43)） */ /* 推断 */
+/* 灰列与默认选项列：列底同默认，卡片底略提亮一档 */
 .column[data-tone="default"],
 .column[data-tone="gray"] {
   --card-bg: color-mix(in srgb, var(--tag-gray-bg, var(--hover)) 18%, var(--surface));
@@ -221,6 +221,7 @@
 .column[data-tone="orange"] { --col-tag-bg: var(--tag-orange-bg, var(--hover)); --col-tag-ink: var(--tag-orange-ink, var(--ink)); }
 .column[data-tone="yellow"] { --col-tag-bg: var(--tag-yellow-bg, var(--hover)); --col-tag-ink: var(--tag-yellow-ink, var(--ink)); }
 .column[data-tone="green"]  { --col-tag-bg: var(--tag-green-bg, var(--hover));  --col-tag-ink: var(--tag-green-ink, var(--ink)); }
+.column[data-tone="teal"]   { --col-tag-bg: var(--tag-teal-bg, var(--hover));   --col-tag-ink: var(--tag-teal-ink, var(--ink)); }
 .column[data-tone="blue"]   { --col-tag-bg: var(--tag-blue-bg, var(--hover));   --col-tag-ink: var(--tag-blue-ink, var(--ink)); }
 .column[data-tone="purple"] { --col-tag-bg: var(--tag-purple-bg, var(--hover)); --col-tag-ink: var(--tag-purple-ink, var(--ink)); }
 .column[data-tone="pink"]   { --col-tag-bg: var(--tag-pink-bg, var(--hover));   --col-tag-ink: var(--tag-pink-ink, var(--ink)); }
@@ -278,6 +279,24 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* N4：看板列头常驻卡片计数角标 */
+.columnCount {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .collapsedBtn {
@@ -469,6 +488,7 @@
 .cardTag[data-color="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
 .cardTag[data-color="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
 .cardTag[data-color="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
+.cardTag[data-color="teal"]   { background: var(--tag-teal-bg, var(--hover));   color: var(--tag-teal-ink, var(--ink)); }
 .cardTag[data-color="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
 .cardTag[data-color="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
 .cardTag[data-color="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }

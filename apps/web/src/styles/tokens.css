@@ -87,6 +87,7 @@
   --tag-orange-bg:  rgba(196,88,0,0.204);     --tag-orange-ink:  #6a4222;  /* 08 实测（后端） */
   --tag-yellow-bg:  rgba(209,156,0,0.282);    --tag-yellow-ink:  #655121;  /* 08 CSS 变量 --ca-yelBacTerTra / --c-yelTexPri */ /* 推断 */
   --tag-green-bg:   rgba(0,96,38,0.157);      --tag-green-ink:   #2a533c;  /* 08 实测（已完成） */
+  --tag-teal-bg:    rgba(0,128,128,0.16);     --tag-teal-ink:    #1e5b5c;  /* Notion 10 色扩展：青色 */
   --tag-blue-bg:    rgba(0,118,217,0.204);    --tag-blue-ink:    #264a72;  /* 08 实测（进行中） */
   --tag-purple-bg:  rgba(92,0,163,0.141);     --tag-purple-ink:  #553b69;  /* 08 实测（前端） */
   --tag-pink-bg:    rgba(183,0,78,0.153);     --tag-pink-ink:    #68354e;  /* 08 实测（设计） */
@@ -98,6 +99,7 @@
   --notion-text-orange: #d9730d;  --notion-bg-orange: #fbecdd;
   --notion-text-yellow: #cb912f;  --notion-bg-yellow: #fbf3db;
   --notion-text-green:  #448361;  --notion-bg-green:  #edf3ec;
+  --notion-text-teal:   #2b7a78;  --notion-bg-teal:   #e6f4f3;
   --notion-text-blue:   #337ea9;  --notion-bg-blue:   #e7f3f8;
   --notion-text-purple: #9065b0;  --notion-bg-purple: #f6f3f9;
   --notion-text-pink:   #c14c8a;  --notion-bg-pink:   #faf1f5;
@@ -160,6 +162,7 @@
     --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
     --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
     --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
+    --tag-teal-bg:    rgba(77,208,225,0.34);    --tag-teal-ink:    #dff7fa;  /* Notion 10 色扩展：青色 */
     --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
     --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
     --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
@@ -171,6 +174,7 @@
     --notion-text-orange: #c77d48;  --notion-bg-orange: #5c3b23;
     --notion-text-yellow: #ca9849;  --notion-bg-yellow: #564328;
     --notion-text-green:  #529e72;  --notion-bg-green:  #243d30;
+    --notion-text-teal:   #4db6ac;  --notion-bg-teal:   #1d3b3c;
     --notion-text-blue:   #5e87c9;  --notion-bg-blue:   #1d3247;
     --notion-text-purple: #9d68d3;  --notion-bg-purple: #39274a;
     --notion-text-pink:   #d15796;  --notion-bg-pink:   #4a2439;
@@ -218,6 +222,7 @@
   --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
   --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
   --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
+  --tag-teal-bg:    rgba(77,208,225,0.34);    --tag-teal-ink:    #dff7fa;
   --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
   --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
   --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
@@ -227,6 +232,7 @@
   --notion-text-orange: #c77d48;  --notion-bg-orange: #5c3b23;
   --notion-text-yellow: #ca9849;  --notion-bg-yellow: #564328;
   --notion-text-green:  #529e72;  --notion-bg-green:  #243d30;
+  --notion-text-teal:   #4db6ac;  --notion-bg-teal:   #1d3b3c;
   --notion-text-blue:   #5e87c9;  --notion-bg-blue:   #1d3247;
   --notion-text-purple: #9d68d3;  --notion-bg-purple: #39274a;
   --notion-text-pink:   #d15796;  --notion-bg-pink:   #4a2439;

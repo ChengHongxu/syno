@@ -6,6 +6,8 @@ import { useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
+import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
+import { normalizeOptions, type NormalizedOption } from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
   collectionId: string;
@@ -22,6 +24,7 @@ interface QueryResult {
   fields: Field[];
   rows: RecordRow[];
   total: number;
+  templates?: RecordTemplateItem[];
   relationTitles?: Record<string, string>;
 }
 
@@ -30,7 +33,7 @@ const UNDO_MS = 8000;
 
 /**
  * 紧凑列表视图：一行一条记录，只显示标题和关键字段。
- * 搜索在本地按标题与文本字段过滤；筛选与排序由 CollectionPane 条件条统一交给 collection.query。
+ * 搜索、筛选与排序均接入 CollectionPane 统一单行工具栏。
  */
 export default function ListView({
   collectionId,
@@ -42,6 +45,9 @@ export default function ListView({
   sorts,
   onFilters,
   onFields,
+  searchQuery,
+  createdEvent,
+  schemaVersion,
 }: Props) {
   const [allFields, setAllFields] = useState<Field[]>([]);
   const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
@@ -52,12 +58,12 @@ export default function ListView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [peekId, setPeekId] = useState<string | null>(null);
   // 最近一次批量删除：撤销提示条要用到的 id
   const [undo, setUndo] = useState<{ ids: string[]; busy: boolean } | null>(null);
   const undoTimer = useRef<number | undefined>(undefined);
+  const lastCreatedSeqRef = useRef(0);
 
   useEffect(() => () => window.clearTimeout(undoTimer.current), []);
 
@@ -80,7 +86,10 @@ export default function ListView({
         ),
       );
       setAllFields(data.fields);
-      onFields(data.fields);
+      onFields(data.fields, {
+        templates: data.templates ?? [],
+        relationTitles: data.relationTitles,
+      });
       setRecords(data.rows);
       setRelationTitles(data.relationTitles ?? {});
       setTotal(data.total);
@@ -96,19 +105,62 @@ export default function ListView({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, schemaVersion]);
+
+  // 响应统一工具栏「新建 ▾」创建的记录
+  useEffect(() => {
+    if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
+    lastCreatedSeqRef.current = createdEvent.seq;
+    if (createdEvent.relationTitles) {
+      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
+    }
+    setRecords((prev) => {
+      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
+      setTotal((t) => t + 1);
+      return [...prev, createdEvent.record];
+    });
+    if (createdEvent.fromTemplate) {
+      setPeekId(createdEvent.record.id);
+    }
+  }, [createdEvent]);
+
+  const updateFieldOptions = useCallback(
+    async (fieldId: string, nextOptions: NormalizedOption[]) => {
+      try {
+        const res = await callOp<{ fields: Field[] }>(
+          "collection.updateSchema",
+          {
+            collectionId,
+            fields: allFields.map((f) => (f.id === fieldId ? { ...f, options: nextOptions } : f)),
+          },
+          token,
+        );
+        setAllFields(res.fields);
+        onFields(res.fields);
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : "更新选项失败");
+      }
+    },
+    [allFields, collectionId, onFields, token],
+  );
 
   const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     if (!q) return records;
-    const textFields = fields.filter((f) => f.type === "text" || f.type === "url" || f.type === "person");
+    const textFields = fields.filter(
+      (f) => f.type === "text" || f.type === "url" || f.type === "person" || f.type === "status" || f.type === "select",
+    );
     return records.filter((r) => {
       if ((r.title || "").toLowerCase().includes(q)) return true;
       return textFields.some((f) => String(r.props[f.id] ?? "").toLowerCase().includes(q));
     });
-  }, [records, fields, search]);
+  }, [records, fields, searchQuery]);
 
-  const badgeFields = fields.filter((f) => f.type === "select" || f.type === "multiSelect" || f.type === "date");
+  const badgeFields = useMemo(() => {
+    const statusFields = fields.filter((f) => f.type === "status");
+    const others = fields.filter((f) => f.type === "select" || f.type === "multiSelect" || f.type === "date");
+    return [...statusFields, ...others];
+  }, [fields]);
   const selectedVisible = visible.filter((r) => selected.has(r.id));
   const allChecked = visible.length > 0 && selectedVisible.length === visible.length;
 
@@ -126,7 +178,6 @@ export default function ListView({
   }
 
   function clearFilters() {
-    setSearch("");
     onFilters([]);
   }
 
@@ -186,27 +237,13 @@ export default function ListView({
   }
 
   return (
-    <div className={styles.container}>
-      <div className={styles.toolbar}>
-        <input
-          className={styles.search}
-          type="search"
-          placeholder="搜索标题或文本"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          aria-label="搜索记录"
-        />
-        <span className={styles.count}>
-          {search.trim() || filterActive ? `${visible.length} / ${total} 条` : `${total} 条`}
-        </span>
-      </div>
-
+    <div className={styles.container} data-testid="list-view">
       {(notice || error) && <div className={styles.notice} role="alert">{notice ?? error}</div>}
 
       {selectedVisible.length > 0 && (
         <BatchBar
           count={selectedVisible.length}
-          fields={fields.filter((f) => f.type === "select")}
+          fields={fields.filter((f) => f.type === "status" || f.type === "select")}
           onApply={async (fieldId, value) => {
             const ids = selectedVisible.map((r) => r.id);
             const results = await Promise.allSettled(
@@ -241,12 +278,14 @@ export default function ListView({
 
       {visible.length === 0 ? (
         <div className={styles.state}>
-          {records.length === 0 && !filterActive ? (
-            <p>集合里还没有记录，切到表格或看板视图新建。</p>
+          {records.length === 0 && !filterActive && !searchQuery.trim() ? (
+            <p>集合里还没有记录，点击右上角「新建」添加第一条。</p>
           ) : (
             <>
               <p>没有匹配的记录</p>
-              <button className={styles.ghostBtn} type="button" onClick={clearFilters}>清除筛选</button>
+              {filterActive && (
+                <button className={styles.ghostBtn} type="button" onClick={clearFilters}>清除筛选</button>
+              )}
             </>
           )}
         </div>
@@ -260,7 +299,12 @@ export default function ListView({
               onChange={toggleAll}
               aria-label="全选"
             />
-            <span className={styles.headTitle}>名称</span>
+            <span className={styles.headTitle}>
+              名称
+              <span className={styles.headCount}>
+                {searchQuery.trim() || filterActive ? `${visible.length} / ${total}` : `${total}`}
+              </span>
+            </span>
             <span className={styles.headTime}>更新时间</span>
           </div>
           {visible.map((r) => (
@@ -296,6 +340,7 @@ export default function ListView({
         fields={allFields}
         relationTitles={relationTitles}
         onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+        onUpdateFieldOptions={updateFieldOptions}
         token={token}
         onSaved={(updated) => {
           setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
@@ -309,7 +354,7 @@ export default function ListView({
   );
 }
 
-/** 选中行后出现的批量操作条：把一个单选字段统一设成某个值，或删除选中的记录 */
+/** 选中行后出现的批量操作条：把一个状态/单选字段统一设成某个值，或删除选中的记录 */
 function BatchBar({
   count,
   fields,
@@ -328,6 +373,10 @@ function BatchBar({
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const field = fields.find((f) => f.id === fieldId);
+  const normalizedOptions = useMemo(
+    () => normalizeOptions(field?.options, field?.type === "status"),
+    [field],
+  );
 
   return (
     <div className={styles.batch} role="region" aria-label="批量操作">
@@ -341,7 +390,7 @@ function BatchBar({
           <span>设为</span>
           <select className={styles.select} value={value} onChange={(e) => setValue(e.target.value)} aria-label="批量修改值">
             <option value="">（清空）</option>
-            {(field?.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
+            {normalizedOptions.map((o) => <option key={o.label} value={o.label}>{o.label}</option>)}
           </select>
           <button
             className={styles.primaryBtn}

@@ -25,8 +25,194 @@ import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
-const FIELD_TYPES = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "rollup", "file"] as const;
-type FieldType = (typeof FIELD_TYPES)[number];
+export const FIELD_TYPES = [
+  "text",
+  "number",
+  "select",
+  "multiSelect",
+  "status",
+  "date",
+  "person",
+  "checkbox",
+  "url",
+  "formula",
+  "relation",
+  "rollup",
+  "file",
+] as const;
+export type FieldType = (typeof FIELD_TYPES)[number];
+
+export const STATUS_GROUPS = ["todo", "in_progress", "complete"] as const;
+export type StatusGroup = (typeof STATUS_GROUPS)[number];
+
+export const OptionItemSchema = z.union([
+  z.string().min(1).max(64),
+  z.object({
+    label: z.string().min(1).max(64),
+    color: z.string().max(32).optional(),
+    group: z.enum(STATUS_GROUPS).optional(),
+  }),
+]);
+export type OptionItem = z.infer<typeof OptionItemSchema>;
+
+export interface NormalizedOptionItem {
+  label: string;
+  color?: string;
+  group?: StatusGroup;
+}
+
+export const DEFAULT_STATUS_OPTIONS: OptionItem[] = [
+  { label: "未开始", color: "gray", group: "todo" },
+  { label: "进行中", color: "blue", group: "in_progress" },
+  { label: "已完成", color: "green", group: "complete" },
+];
+
+export function getOptionLabel(opt: OptionItem): string {
+  return typeof opt === "string" ? opt : opt.label;
+}
+
+export function getOptionLabels(options?: readonly OptionItem[]): string[] {
+  if (!options) return [];
+  return options.map(getOptionLabel);
+}
+
+export function normalizeOptionItem(opt: OptionItem): NormalizedOptionItem {
+  if (typeof opt === "string") return { label: opt };
+  return {
+    label: opt.label,
+    ...(opt.color !== undefined ? { color: opt.color } : {}),
+    ...(opt.group !== undefined ? { group: opt.group } : {}),
+  };
+}
+
+export interface DateFieldValue {
+  start: string;
+  end?: string | null;
+  includeTime?: boolean;
+}
+
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const LOCAL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
+const DATE_LIKE_RE = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/;
+
+function isValidCalendarDate(y: number, m: number, d: number): boolean {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function normalizeDateString(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  const dateOnly = DATE_ONLY_RE.exec(s);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const m = Number(dateOnly[2]);
+    const d = Number(dateOnly[3]);
+    return isValidCalendarDate(y, m, d) ? s : null;
+  }
+
+  const localDt = LOCAL_DATETIME_RE.exec(s);
+  if (localDt) {
+    const y = Number(localDt[1]);
+    const m = Number(localDt[2]);
+    const d = Number(localDt[3]);
+    const hh = Number(localDt[4]);
+    const mm = Number(localDt[5]);
+    const ss = localDt[6] !== undefined ? Number(localDt[6]) : 0;
+    if (!isValidCalendarDate(y, m, d)) return null;
+    if (hh > 23 || mm > 59 || ss > 59) return null;
+    return `${localDt[1]}-${localDt[2]}-${localDt[3]}T${localDt[4]}:${localDt[5]}${localDt[6] !== undefined ? `:${localDt[6]}` : ""}`;
+  }
+
+  if (/^-?\d+(\.\d+)?$/.test(s)) return null;
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) return null;
+  return new Date(t).toISOString();
+}
+
+function parseDateComparableMs(raw: string): number {
+  const s = raw.trim();
+  if (!s) return Number.NaN;
+  const dateOnly = DATE_ONLY_RE.exec(s);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const m = Number(dateOnly[2]);
+    const d = Number(dateOnly[3]);
+    return isValidCalendarDate(y, m, d) ? Date.UTC(y, m - 1, d, 0, 0, 0) : Number.NaN;
+  }
+  const localDt = LOCAL_DATETIME_RE.exec(s);
+  if (localDt) {
+    const y = Number(localDt[1]);
+    const m = Number(localDt[2]);
+    const d = Number(localDt[3]);
+    const hh = Number(localDt[4]);
+    const mm = Number(localDt[5]);
+    const ss = localDt[6] !== undefined ? Number(localDt[6]) : 0;
+    if (!isValidCalendarDate(y, m, d) || hh > 23 || mm > 59 || ss > 59) return Number.NaN;
+    return Date.UTC(y, m - 1, d, hh, mm, ss);
+  }
+  if (/^-?\d+(\.\d+)?$/.test(s)) return Number.NaN;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : Number.NaN;
+}
+
+export function isDateFieldValue(val: unknown): val is DateFieldValue {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    !Array.isArray(val) &&
+    typeof (val as Record<string, unknown>).start === "string"
+  );
+}
+
+export function extractDateStart(val: unknown): string | null {
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (isDateFieldValue(val)) {
+    const trimmed = val.start.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+function formatSingleDateDisplay(raw: string, includeTime?: boolean): string {
+  const s = raw.trim();
+  if (!s) return "";
+  if (DATE_ONLY_RE.test(s)) return s;
+  const local = LOCAL_DATETIME_RE.exec(s);
+  if (local) {
+    const datePart = `${local[1]}-${local[2]}-${local[3]}`;
+    return includeTime === false ? datePart : `${datePart} ${local[4]}:${local[5]}`;
+  }
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(s);
+  if (isoMatch) {
+    const datePart = isoMatch[1]!;
+    const hm = isoMatch[2]!;
+    if (includeTime === false) return datePart;
+    if (includeTime === true) return `${datePart} ${hm}`;
+    return hm === "00:00" && (!isoMatch[3] || isoMatch[3] === "00") ? datePart : `${datePart} ${hm}`;
+  }
+  return s;
+}
+
+export function formatDateFieldValue(val: unknown): string {
+  if (val === null || val === undefined || val === "") return "";
+  if (typeof val === "string") return formatSingleDateDisplay(val);
+  if (isDateFieldValue(val)) {
+    const startText = formatSingleDateDisplay(val.start, val.includeTime);
+    if (!startText) return "";
+    if (typeof val.end === "string" && val.end.trim()) {
+      const endText = formatSingleDateDisplay(val.end, val.includeTime);
+      if (endText) return `${startText} → ${endText}`;
+    }
+    return startText;
+  }
+  return String(val);
+}
 
 export const ROLLUP_FNS = ["count", "sum", "avg", "min", "max", "values", "checked"] as const;
 export type RollupFn = (typeof ROLLUP_FNS)[number];
@@ -35,7 +221,7 @@ export const FieldSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(120),
   type: z.enum(FIELD_TYPES),
-  options: z.array(z.string().max(64)).optional().describe("select / multiSelect 的可选值"),
+  options: z.array(OptionItemSchema).optional().describe("select / multiSelect / status 的可选值"),
   /** 计算公式（formula 字段专用）：prop("fieldId") 引用字段，支持四则运算、if / count / concat */
   formula: z.string().max(2000).optional(),
   /** 关联目标集合 id（relation 字段专用） */
@@ -154,13 +340,56 @@ export function normalizeFieldValue(field: Field, raw: unknown): unknown {
       return raw;
 
     case "date": {
-      if (typeof raw !== "string") throw badValue(field, "应为 ISO 日期字符串");
-      const t = Date.parse(raw);
-      if (Number.isNaN(t)) throw badValue(field, "无法解析的日期");
-      return new Date(t).toISOString();
+      if (typeof raw === "string") {
+        const normalized = normalizeDateString(raw);
+        if (!normalized) throw badValue(field, "无法解析的日期");
+        return normalized;
+      }
+      if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+        const obj = raw as Record<string, unknown>;
+        if (obj.start === null || obj.start === undefined || obj.start === "") {
+          if (obj.end !== null && obj.end !== undefined && obj.end !== "") {
+            throw badValue(field, "日期对象缺少 start 开始日期");
+          }
+          return undefined;
+        }
+        if (typeof obj.start !== "string") {
+          throw badValue(field, "日期对象 start 应为日期字符串");
+        }
+        const start = normalizeDateString(obj.start);
+        if (!start) throw badValue(field, "日期对象 start 无法解析");
+
+        let end: string | undefined;
+        if (obj.end !== undefined && obj.end !== null && obj.end !== "") {
+          if (typeof obj.end !== "string") {
+            throw badValue(field, "日期对象 end 应为日期字符串");
+          }
+          const normalizedEnd = normalizeDateString(obj.end);
+          if (!normalizedEnd) throw badValue(field, "日期对象 end 无法解析");
+          const startMs = parseDateComparableMs(start);
+          const endMs = parseDateComparableMs(normalizedEnd);
+          if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs < startMs) {
+            throw badValue(field, "结束日期不能早于开始日期");
+          }
+          end = normalizedEnd;
+        }
+
+        if (obj.includeTime !== undefined && typeof obj.includeTime !== "boolean") {
+          throw badValue(field, "日期对象 includeTime 应为布尔值");
+        }
+        const includeTime = obj.includeTime === true;
+        const result: DateFieldValue = {
+          start,
+          ...(end ? { end } : {}),
+          ...(includeTime ? { includeTime: true } : {}),
+        };
+        return result;
+      }
+      throw badValue(field, "应为日期字符串或日期区间对象");
     }
 
-    case "select": {
+    case "select":
+    case "status": {
       if (typeof raw !== "string") throw badValue(field, "应为字符串");
       assertOption(field, raw);
       return raw;
@@ -248,11 +477,11 @@ export function computeRollupValue(
       if (v === undefined || v === null || v === "") continue;
       if (Array.isArray(v)) {
         for (const item of v) {
-          const s = String(item).trim();
+          const s = isDateFieldValue(item) ? formatDateFieldValue(item) : String(item).trim();
           if (s && !out.includes(s)) out.push(s);
         }
       } else {
-        const s = String(v).trim();
+        const s = isDateFieldValue(v) ? formatDateFieldValue(v) : String(v).trim();
         if (s && !out.includes(s)) out.push(s);
       }
     }
@@ -263,20 +492,45 @@ export function computeRollupValue(
   for (const t of targets) {
     const v = readVal(t);
     if (v === undefined || v === null || v === "") continue;
+    if (typeof v === "object") continue;
     const n = typeof v === "number" ? v : Number(v);
     if (Number.isFinite(n)) nums.push(n);
   }
   if (fn === "sum") return Math.round(nums.reduce((a, b) => a + b, 0) * 10000) / 10000;
-  if (nums.length === 0) return null;
-  if (fn === "avg") return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100;
-  if (fn === "min") return Math.min(...nums);
-  if (fn === "max") return Math.max(...nums);
+  if (nums.length > 0) {
+    if (fn === "avg") return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100;
+    if (fn === "min") return Math.min(...nums);
+    if (fn === "max") return Math.max(...nums);
+    return null;
+  }
+  if (fn === "min" || fn === "max") {
+    const dates: Array<{ start: string; ms: number }> = [];
+    for (const t of targets) {
+      const v = readVal(t);
+      const start = isDateFieldValue(v)
+        ? extractDateStart(v)
+        : typeof v === "string" && DATE_LIKE_RE.test(v.trim())
+          ? v.trim()
+          : null;
+      if (!start) continue;
+      const ms = parseDateComparableMs(start);
+      if (Number.isFinite(ms)) dates.push({ start, ms });
+    }
+    if (dates.length === 0) return null;
+    dates.sort((a, b) => a.ms - b.ms);
+    return fn === "min" ? dates[0]!.start : dates[dates.length - 1]!.start;
+  }
   return null;
 }
 
 function assertOption(field: Field, value: string): void {
-  // 未定义 options 时不做枚举限制（自由标签场景）
-  if (field.options && !field.options.includes(value)) {
+  // 未定义 options 时：status 使用默认 3 阶段选项，select/multiSelect 不做枚举限制（自由标签场景）
+  const allowed = field.options
+    ? getOptionLabels(field.options)
+    : field.type === "status"
+      ? getOptionLabels(DEFAULT_STATUS_OPTIONS)
+      : null;
+  if (allowed && !allowed.includes(value)) {
     throw badValue(field, `不在可选值里：${value}`);
   }
 }
@@ -321,7 +575,8 @@ type PropGetter = (fieldId: string) => unknown;
  */
 export function evalFormula(formula: string, getProp: PropGetter): unknown {
   try {
-    return _eval(formula.trim(), getProp);
+    const res = _eval(formula.trim(), getProp);
+    return isDateFieldValue(res) ? formatDateFieldValue(res) : res;
   } catch {
     return null;
   }
@@ -367,6 +622,7 @@ function toNum(v: unknown): number {
 function isTruthy(v: unknown): boolean {
   if (v === null || v === undefined || v === '' || v === false) return false;
   if (Array.isArray(v)) return v.length > 0;
+  if (isDateFieldValue(v)) return Boolean(extractDateStart(v));
   return true;
 }
 
@@ -472,7 +728,13 @@ function _eval(expr: string, g: PropGetter): unknown {
 
         return splitArgs(inner)
 
-          .map((a) => { const v = _eval(a, g); return v === null || v === undefined ? '' : String(v); })
+          .map((a) => {
+            const v = _eval(a, g);
+            if (v === null || v === undefined) return '';
+            if (isDateFieldValue(v)) return formatDateFieldValue(v);
+            if (Array.isArray(v)) return v.map((x) => (isDateFieldValue(x) ? formatDateFieldValue(x) : String(x))).join(', ');
+            return String(v);
+          })
 
           .join('');
 
@@ -551,9 +813,26 @@ export async function hydrateFileFields(
 
 /* --------------------------- collection.query --------------------------- */
 
+export const FILTER_OPS = [
+  "eq",
+  "neq",
+  "contains",
+  "notContains",
+  "empty",
+  "notEmpty",
+  "is_empty",
+  "is_not_empty",
+  "gt",
+  "lt",
+  "gte",
+  "lte",
+  "in",
+  "not_in",
+] as const;
+
 const FilterSchema = z.object({
   field: z.string(),
-  op: z.enum(["eq", "neq", "contains", "notContains", "empty", "notEmpty", "gt", "lt"]),
+  op: z.enum(FILTER_OPS),
   value: z.unknown().optional(),
 });
 
@@ -565,63 +844,145 @@ const SortSchema = z.object({
 type Filter = z.output<typeof FilterSchema>;
 
 /**
- * 比较用的数值。数字直接比；日期字符串（含 `YYYY-MM-DD`）按时间戳比。
+ * 比较用的数值。数字直接比；日期字符串（含 `YYYY-MM-DD`、`YYYY-MM-DDTHH:mm`、ISO-8601）与日期对象按时间戳比。
  * 纯数字字符串不当日期：`Number("2026")` 能解析，`Date.parse` 在部分引擎里也能，
  * 两条路都通时优先数字，避免「12」被当成年份。
  */
 function asComparable(v: unknown): number {
   if (typeof v === "number") return v;
+  if (isDateFieldValue(v)) {
+    const start = extractDateStart(v);
+    return start ? parseDateComparableMs(start) : Number.NaN;
+  }
   if (typeof v !== "string" || v.trim() === "") return Number.NaN;
-  const asNum = Number(v);
-  if (Number.isFinite(asNum) && /^-?\d+(\.\d+)?$/.test(v.trim())) return asNum;
-  const asDate = Date.parse(v);
+  const trimmed = v.trim();
+  const asNum = Number(trimmed);
+  if (Number.isFinite(asNum) && /^-?\d+(\.\d+)?$/.test(trimmed)) return asNum;
+  if (DATE_LIKE_RE.test(trimmed)) return parseDateComparableMs(trimmed);
+  const asDate = Date.parse(trimmed);
   return Number.isFinite(asDate) ? asDate : Number.NaN;
+}
+
+function isDateValueOrString(v: unknown): boolean {
+  if (isDateFieldValue(v)) return true;
+  return typeof v === "string" && DATE_LIKE_RE.test(v.trim());
+}
+
+function dateValuesEqual(actual: unknown, expected: unknown): boolean {
+  const actualStart = extractDateStart(actual);
+  const expectedStart = extractDateStart(expected);
+  if (!actualStart || !expectedStart) return false;
+  // 筛选值为纯 YYYY-MM-DD 时，按日期前缀 YYYY-MM-DD 匹配（兼容带时间或区间对象）
+  if (DATE_ONLY_RE.test(expectedStart)) {
+    return actualStart.slice(0, 10) === expectedStart;
+  }
+  const aMs = parseDateComparableMs(actualStart);
+  const bMs = parseDateComparableMs(expectedStart);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs === bMs;
+  return actualStart === expectedStart;
+}
+
+function toFilterList(val: unknown): string[] {
+  if (Array.isArray(val)) return val.map((x) => String(x));
+  if (typeof val === "string") {
+    return val.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  if (val === null || val === undefined) return [];
+  return [String(val)];
 }
 
 /** 在内存里判断一条记录是否命中筛选。字段少时比拼 SQL 更快也更安全。 */
 export function matchesFilter(rec: Record<string, unknown>, f: Filter): boolean {
   const v = rec[f.field];
-  const empty = v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+  const dateStart = isDateFieldValue(v) ? extractDateStart(v) : null;
+  const empty =
+    v === undefined ||
+    v === null ||
+    v === "" ||
+    (Array.isArray(v) && v.length === 0) ||
+    (isDateFieldValue(v) && !dateStart);
 
   switch (f.op) {
     case "empty":
+    case "is_empty":
       return empty;
     case "notEmpty":
+    case "is_not_empty":
       return !empty;
-    case "eq":
-      return !empty && String(v) === String(f.value);
-    case "neq":
-      return empty ? String(f.value) !== "" : String(v) !== String(f.value);
+    case "eq": {
+      if (empty) return false;
+      if (isDateValueOrString(v) && isDateValueOrString(f.value)) {
+        return dateValuesEqual(v, f.value);
+      }
+      return String(v) === String(f.value);
+    }
+    case "neq": {
+      if (empty) return String(f.value ?? "") !== "";
+      if (isDateValueOrString(v) && isDateValueOrString(f.value)) {
+        return !dateValuesEqual(v, f.value);
+      }
+      return String(v) !== String(f.value);
+    }
+    case "in":
+    case "not_in": {
+      if (empty) return f.op === "not_in";
+      const list = toFilterList(f.value);
+      const hit = Array.isArray(v)
+        ? v.some((x) => list.includes(String(x)))
+        : isDateFieldValue(v)
+          ? list.some((item) => dateValuesEqual(v, item))
+          : list.includes(String(v));
+      return f.op === "in" ? hit : !hit;
+    }
     case "contains":
     case "notContains": {
       if (empty) return f.op === "notContains";
       const needle = String(f.value ?? "");
       const hit = Array.isArray(v)
         ? v.some((x) => String(x).includes(needle))
-        : String(v).includes(needle);
+        : isDateFieldValue(v)
+          ? formatDateFieldValue(v).includes(needle) || (dateStart ?? "").includes(needle)
+          : String(v).includes(needle);
       return f.op === "contains" ? hit : !hit;
     }
     case "gt":
-    case "lt": {
+    case "lt":
+    case "gte":
+    case "lte": {
       if (empty) return false;
       const a = asComparable(v);
       const b = asComparable(f.value);
       if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-      return f.op === "gt" ? a > b : a < b;
+      if (f.op === "gt") return a > b;
+      if (f.op === "lt") return a < b;
+      if (f.op === "gte") return a >= b;
+      return a <= b;
     }
   }
 }
 
-function compare(a: unknown, b: unknown): number {
-  const ea = a === undefined || a === null;
-  const eb = b === undefined || b === null;
+export function compareValues(a: unknown, b: unknown): number {
+  const aVal = isDateFieldValue(a) ? extractDateStart(a) : a;
+  const bVal = isDateFieldValue(b) ? extractDateStart(b) : b;
+  const ea = aVal === undefined || aVal === null || aVal === "";
+  const eb = bVal === undefined || bVal === null || bVal === "";
   // 空值永远排最后，不论升降序 —— 否则升序时满屏空行挡在最前面
   if (ea && eb) return 0;
   if (ea) return 1;
   if (eb) return -1;
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
-  return String(a).localeCompare(String(b), "zh-Hans-CN");
+  if (typeof aVal === "number" && typeof bVal === "number") return aVal - bVal;
+  if (typeof aVal === "boolean" && typeof bVal === "boolean") return Number(aVal) - Number(bVal);
+  if (
+    typeof aVal === "string" &&
+    typeof bVal === "string" &&
+    DATE_LIKE_RE.test(aVal.trim()) &&
+    DATE_LIKE_RE.test(bVal.trim())
+  ) {
+    const aMs = parseDateComparableMs(aVal);
+    const bMs = parseDateComparableMs(bVal);
+    if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs - bMs;
+  }
+  return String(aVal).localeCompare(String(bVal), "zh-Hans-CN");
 }
 
 async function enrichRecordsWithDerived(
@@ -746,7 +1107,7 @@ export const collectionQuery = defineOp({
     if (input.sorts?.length) {
       rows = [...rows].sort((a, b) => {
         for (const s of input.sorts ?? []) {
-          const r = compare(a.props[s.field], b.props[s.field]);
+          const r = compareValues(a.props[s.field], b.props[s.field]);
           if (r !== 0) return s.dir === "asc" ? r : -r;
         }
         return 0;
@@ -963,30 +1324,43 @@ function convertValue(from: Field, to: Field, raw: unknown): unknown {
   if (raw === null || raw === undefined) return undefined;
   try {
     if (from.type === to.type) {
-      if (to.type === "select" && typeof raw === "string" && !(to.options ?? []).includes(raw)) return undefined;
+      if (to.type === "select" || to.type === "status") {
+        const labels = getOptionLabels(to.options ?? (to.type === "status" ? DEFAULT_STATUS_OPTIONS : undefined));
+        return typeof raw === "string" && labels.includes(raw) ? raw : undefined;
+      }
       if (to.type === "multiSelect" && Array.isArray(raw)) {
-        const kept = raw.filter((v): v is string => typeof v === "string" && (to.options ?? []).includes(v));
+        const labels = getOptionLabels(to.options);
+        const kept = raw.filter((v): v is string => typeof v === "string" && labels.includes(v));
         return kept.length > 0 ? kept : undefined;
       }
       return raw;
     }
-    const asText = Array.isArray(raw) ? raw.join(", ") : String(raw);
+    const asText = Array.isArray(raw)
+      ? raw.join(", ")
+      : isDateFieldValue(raw)
+        ? formatDateFieldValue(raw)
+        : String(raw);
     switch (to.type) {
       case "text":
       case "person":
         return asText.slice(0, 5000) || undefined;
       case "url":
       case "number":
-      case "date":
         return normalizeFieldValue(to, asText);
+      case "date":
+        return normalizeFieldValue(to, isDateFieldValue(raw) ? raw : asText);
       case "checkbox":
         if (from.type === "number") return raw !== 0;
         return ["true", "1", "yes", "是"].includes(asText.trim().toLowerCase()) || undefined;
       case "select":
-        return (to.options ?? []).find((o) => o === asText);
+      case "status": {
+        const labels = getOptionLabels(to.options ?? (to.type === "status" ? DEFAULT_STATUS_OPTIONS : undefined));
+        return labels.find((o) => o === asText);
+      }
       case "multiSelect": {
+        const labels = getOptionLabels(to.options);
         const parts = asText.split(",").map((x) => x.trim()).filter(Boolean);
-        const kept = parts.filter((p) => (to.options ?? []).includes(p));
+        const kept = parts.filter((p) => labels.includes(p));
         return kept.length > 0 ? kept : undefined;
       }
       // formula / rollup 字段值由服务端即时计算，不存入记录，转换时清空
@@ -1013,8 +1387,23 @@ export function sameFieldValueShape(a: Field, b: Field): boolean {
   return sameShape(a, b);
 }
 
+/** 比较 select / multiSelect / status 字段的选项元数据（color / group）是否有变化 */
+export function hasOptionStyleDiff(a: Field, b: Field): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type !== "select" && a.type !== "multiSelect" && a.type !== "status") return false;
+  const aNorm = (a.options ?? (a.type === "status" ? DEFAULT_STATUS_OPTIONS : [])).map(normalizeOptionItem);
+  const bNorm = (b.options ?? (b.type === "status" ? DEFAULT_STATUS_OPTIONS : [])).map(normalizeOptionItem);
+  return JSON.stringify(aNorm) !== JSON.stringify(bNorm);
+}
+
 function sameShape(a: Field, b: Field): boolean {
-  return a.type === b.type && JSON.stringify(a.options ?? []) === JSON.stringify(b.options ?? []);
+  if (a.type !== b.type) return false;
+  if (a.type === "select" || a.type === "multiSelect" || a.type === "status") {
+    const aLabels = getOptionLabels(a.options ?? (a.type === "status" ? DEFAULT_STATUS_OPTIONS : undefined));
+    const bLabels = getOptionLabels(b.options ?? (b.type === "status" ? DEFAULT_STATUS_OPTIONS : undefined));
+    return JSON.stringify(aLabels) === JSON.stringify(bLabels);
+  }
+  return JSON.stringify(getOptionLabels(a.options)) === JSON.stringify(getOptionLabels(b.options));
 }
 
 export const collectionUpdateSchema = defineOp({
@@ -1041,9 +1430,20 @@ export const collectionUpdateSchema = defineOp({
     const row = await loadCollectionRow(c, input.collectionId);
     const before = SchemaSchema.safeParse(row.props["schema"]).data?.fields ?? [];
 
+    // status 字段若未提供 options，自动补全三阶段默认选项（未开始 / 进行中 / 已完成）
+    const normalizedFields: Field[] = input.fields.map((f) => {
+      if (f.type === "status" && (!f.options || f.options.length === 0)) {
+        return {
+          ...f,
+          options: DEFAULT_STATUS_OPTIONS.map((o) => (typeof o === "string" ? o : { ...o })),
+        };
+      }
+      return f;
+    });
+
     const ids = new Set<string>();
     const names = new Set<string>();
-    for (const f of input.fields) {
+    for (const f of normalizedFields) {
       if (!FIELD_ID.test(f.id)) {
         throw new AppError("bad_request", `字段 id「${f.id}」不合法：小写字母开头，只含小写字母、数字和下划线`);
       }
@@ -1064,7 +1464,7 @@ export const collectionUpdateSchema = defineOp({
         if (!f.rollupRelation) {
           throw new AppError("bad_request", `字段「${f.name}」是汇总字段，必须指定 rollupRelation`);
         }
-        const relField = input.fields.find((x) => x.id === f.rollupRelation && x.type === "relation");
+        const relField = normalizedFields.find((x) => x.id === f.rollupRelation && x.type === "relation");
         if (!relField) {
           throw new AppError("bad_request", `汇总字段「${f.name}」引用的关联字段「${f.rollupRelation}」不存在或不是 relation 类型`);
         }
@@ -1072,7 +1472,7 @@ export const collectionUpdateSchema = defineOp({
     }
 
     const oldById = new Map(before.map((f) => [f.id, f]));
-    const changed = input.fields.filter((f) => {
+    const changed = normalizedFields.filter((f) => {
       const old = oldById.get(f.id);
       return old !== undefined && !sameShape(old, f);
     });
@@ -1101,7 +1501,7 @@ export const collectionUpdateSchema = defineOp({
       }
     }
 
-    const props = { ...row.props, schema: { fields: input.fields } };
+    const props = { ...row.props, schema: { fields: normalizedFields } };
     await c.query(
       "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
       [input.collectionId, JSON.stringify(props), ctx.principal.id],
@@ -1111,11 +1511,11 @@ export const collectionUpdateSchema = defineOp({
       op: "collection.updateSchema",
       riskClass: 1,
       nodeId: input.collectionId,
-      payload: { collectionId: input.collectionId, before, after: input.fields },
+      payload: { collectionId: input.collectionId, before, after: normalizedFields },
       inverse: { kind: "collection.updateSchema", collectionId: input.collectionId, fields: before },
     });
 
-    return { fields: input.fields };
+    return { fields: normalizedFields };
   },
 });
 

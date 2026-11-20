@@ -16,7 +16,9 @@ import {
 } from "@syno/editor";
 import {
   assertAccess,
+  formatDateFieldValue,
   isBlockTree,
+  isDateFieldValue,
   readFileBytes,
   redactBlockTree,
   type BlockTree,
@@ -110,6 +112,8 @@ function escapeCsvCell(val: unknown): string {
           : String(item),
       )
       .join(", ");
+  } else if (isDateFieldValue(val)) {
+    s = formatDateFieldValue(val);
   } else if (typeof val === "object") {
     s = JSON.stringify(val);
   } else {

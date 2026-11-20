@@ -2231,9 +2231,8 @@ export default function Shell({ token, onLogout }: Props) {
           <div className={styles.canvasScroll} ref={canvasScrollRef}>
             {activeNode ? (
               activeNode.type === "collection" ? (
-                <div className={styles.collectionPane}>
-                  <h1 className={styles.collectionTitle}>{docTitle || "未命名集合"}</h1>
-                  {/* 视图切换已下移到集合组件内（D-13 / D-14） */}
+                <div className={styles.collectionPane} data-testid="collection-pane">
+                  {/* 标题与单行统一工具栏全部由 CollectionPane 承接（N4 校准） */}
                   <Suspense
                     fallback={
                       <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入集合">
@@ -2243,7 +2242,26 @@ export default function Shell({ token, onLogout }: Props) {
                       </div>
                     }
                   >
-                    <CollectionPane key={activeNode.id} collectionId={activeNode.id} token={token} onRecordsChanged={refreshNodes} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
+                    <CollectionPane
+                      key={activeNode.id}
+                      collectionId={activeNode.id}
+                      title={docTitle}
+                      onTitleChange={(nextTitle: string) => {
+                        setLiveTitle(nextTitle);
+                        setNodes((prev) =>
+                          prev.map((n) => (n.id === activeNode.id ? { ...n, title: nextTitle } : n)),
+                        );
+                        setActiveNode((cur) =>
+                          cur && cur.id === activeNode.id ? { ...cur, title: nextTitle } : cur,
+                        );
+                      }}
+                      nodeProps={activeNodeRecord?.props}
+                      onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
+                      token={token}
+                      onRecordsChanged={refreshNodes}
+                      peekCloseSignal={peekCloseSignal}
+                      onPeekChange={onPeekChange}
+                    />
                   </Suspense>
                 </div>
               ) : (

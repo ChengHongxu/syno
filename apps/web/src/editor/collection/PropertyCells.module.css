@@ -1,11 +1,27 @@
-/* 表格与侧边 peek 共用的属性值控件（08 / 10 实测） */
+/* 表格、看板、列表与侧边 peek 共用的属性值控件（N4 Notion 对齐版） */
 
-/* ---------- 标签（08：高 20，radius 4，padding 0 6px，14px，间距 8） ---------- */
+/* ---------- 主标题列 Aa 图标 ---------- */
+.aaIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 18px;
+  height: 16px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: var(--ink-2);
+}
+
+/* ---------- 标签（10 色，支持单选/多选） ---------- */
 
 .tags {
   display: flex;
   align-items: center;
-  gap: var(--space-sm); /* 08 多个标签间距 8 */
+  gap: 6px;
   min-width: 0;
   overflow: hidden;
 }
@@ -15,27 +31,89 @@
   align-items: center;
   flex: none;
   max-width: 100%;
-  height: 20px; /* 08 标签高 20 */
-  padding: 0 calc(var(--space-xs) + var(--space-2xs)); /* 08 padding 0 6px */
-  border-radius: var(--radius-sm); /* 08 radius 4 */
-  font-size: 14px;
-  line-height: 20px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 21px;
   white-space: nowrap;
-  /* 10 色只在暗色量到（tokens.css 只在暗色定义 --tag-*）；
-     浅色统一落到中性 hover 底 + 正文色，见 REQUESTS.md Phase C4a */
   background: var(--tag-default-bg, var(--hover));
   color: var(--tag-default-ink, var(--ink));
 }
 
-.tag[data-color="gray"]   { background: var(--tag-gray-bg, var(--hover));   color: var(--tag-gray-ink, var(--ink)); }
-.tag[data-color="brown"]  { background: var(--tag-brown-bg, var(--hover));  color: var(--tag-brown-ink, var(--ink)); }
-.tag[data-color="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
-.tag[data-color="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
-.tag[data-color="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
-.tag[data-color="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
-.tag[data-color="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
-.tag[data-color="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }
-.tag[data-color="red"]    { background: var(--tag-red-bg, var(--hover));    color: var(--tag-red-ink, var(--ink)); }
+.tag[data-color="gray"]   { background: var(--tag-gray-bg);   color: var(--tag-gray-ink); }
+.tag[data-color="brown"]  { background: var(--tag-brown-bg);  color: var(--tag-brown-ink); }
+.tag[data-color="orange"] { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
+.tag[data-color="yellow"] { background: var(--tag-yellow-bg); color: var(--tag-yellow-ink); }
+.tag[data-color="green"]  { background: var(--tag-green-bg);  color: var(--tag-green-ink); }
+.tag[data-color="teal"]   { background: var(--tag-teal-bg);   color: var(--tag-teal-ink); }
+.tag[data-color="blue"]   { background: var(--tag-blue-bg);   color: var(--tag-blue-ink); }
+.tag[data-color="purple"] { background: var(--tag-purple-bg); color: var(--tag-purple-ink); }
+.tag[data-color="pink"]   { background: var(--tag-pink-bg);   color: var(--tag-pink-ink); }
+.tag[data-color="red"]    { background: var(--tag-red-bg);    color: var(--tag-red-ink); }
+
+/* ---------- 状态胶囊（彩色圆点 ● + 柔和胶囊底） ---------- */
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+  white-space: nowrap;
+  background: var(--tag-gray-bg);
+  color: var(--tag-gray-ink);
+}
+
+.statusPill[data-size="sm"] {
+  height: 19px;
+  padding: 0 6px 0 5px;
+  font-size: 11px;
+  line-height: 19px;
+  gap: 4px;
+}
+
+.statusPill[data-color="gray"]   { background: var(--tag-gray-bg);   color: var(--tag-gray-ink); }
+.statusPill[data-color="brown"]  { background: var(--tag-brown-bg);  color: var(--tag-brown-ink); }
+.statusPill[data-color="orange"] { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
+.statusPill[data-color="yellow"] { background: var(--tag-yellow-bg); color: var(--tag-yellow-ink); }
+.statusPill[data-color="green"]  { background: var(--tag-green-bg);  color: var(--tag-green-ink); }
+.statusPill[data-color="teal"]   { background: var(--tag-teal-bg);   color: var(--tag-teal-ink); }
+.statusPill[data-color="blue"]   { background: var(--tag-blue-bg);   color: var(--tag-blue-ink); }
+.statusPill[data-color="purple"] { background: var(--tag-purple-bg); color: var(--tag-purple-ink); }
+.statusPill[data-color="pink"]   { background: var(--tag-pink-bg);   color: var(--tag-pink-ink); }
+.statusPill[data-color="red"]    { background: var(--tag-red-bg);    color: var(--tag-red-ink); }
+
+.statusDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--notion-text-gray);
+}
+
+.statusPill[data-size="sm"] .statusDot {
+  width: 6px;
+  height: 6px;
+}
+
+.statusDot[data-color="gray"]   { background: var(--notion-text-gray); }
+.statusDot[data-color="brown"]  { background: var(--notion-text-brown); }
+.statusDot[data-color="orange"] { background: var(--notion-text-orange); }
+.statusDot[data-color="yellow"] { background: var(--notion-text-yellow); }
+.statusDot[data-color="green"]  { background: var(--notion-text-green); }
+.statusDot[data-color="teal"]   { background: var(--notion-text-teal); }
+.statusDot[data-color="blue"]   { background: var(--notion-text-blue); }
+.statusDot[data-color="purple"] { background: var(--notion-text-purple); }
+.statusDot[data-color="pink"]   { background: var(--notion-text-pink); }
+.statusDot[data-color="red"]    { background: var(--notion-text-red); }
 
 .tagText {
   min-width: 0;
@@ -43,8 +121,9 @@
   text-overflow: ellipsis;
 }
 
-/* 08 多选编辑区：标签 padding 0 0 0 6px，右侧 20×20 × 按钮 */
-.tag[data-removable] { padding-right: 0; }
+.tag[data-removable] {
+  padding-right: 0;
+}
 
 .tagRemove {
   display: inline-flex;
@@ -55,7 +134,7 @@
   height: 20px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   opacity: 0.7;
@@ -76,9 +155,8 @@
   display: flex;
   align-items: center;
   width: 100%;
-  /* 表格默认值；peek 通过这三个组件变量改成 34 高、6px 内边距、圆角 4（10） */
-  min-height: var(--cell-h, 35px); /* 07 单行高 36，含 1px 底线 */
-  padding: var(--cell-pad, 7px var(--space-sm)); /* 07 为 7.5px 8px，底线计入行高后取 7px */
+  min-height: var(--cell-h, 35px);
+  padding: var(--cell-pad, 6px var(--space-sm));
   border: none;
   border-radius: var(--cell-radius, 0);
   background: transparent;
@@ -97,47 +175,33 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
-/* 10：peek 里空值显示「空白」，第三级文字色；表格里不传占位，什么都不显示（08） */
 .placeholder { color: var(--ink-3); }
 
-/* 原生日期控件只用来弹选择器：贴在格子底边、不可见，选择器因此出现在格子下方 */
-.dateNative {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 100%;
-  height: 1px;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-/* ---------- 下拉（08：300 宽，盖住格子左上角） ---------- */
+/* ---------- 下拉弹层 ---------- */
 
 .popover {
   position: fixed;
-  z-index: 120; /* 高于侧边 peek（100） */
+  z-index: 200;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--surface);
-  border-radius: var(--radius-md); /* 08 编辑弹层 radius 6 */
-  box-shadow: var(--shadow-pop); /* 08 shadow.popover */
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink);
 }
 
-/* 08 顶部输入区：padding 4px，内行 5.25px 8px，底部 1px 分隔 */
 .popInput {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xs);
-  min-height: 38px; /* 08 实测 38.5 */
+  min-height: 38px;
   padding: var(--space-xs) var(--space-sm);
   background: var(--hover);
   border-bottom: 1px solid var(--hairline-soft);
@@ -145,8 +209,8 @@
 
 .search {
   flex: 1;
-  min-width: 80px; /* 推断：留够输入几个字的宽度 */
-  height: 28px;
+  min-width: 80px;
+  height: 26px;
   padding: 0;
   border: none;
   outline: none;
@@ -158,17 +222,40 @@
 
 .search::placeholder { color: var(--ink-3); }
 
-/* 08 分组头：12px / 500，次要色，padding 0 8px，margin 6px 0 8px */
 .groupHead {
-  margin: calc(var(--space-xs) + var(--space-2xs)) 0 var(--space-sm);
+  margin: 6px 0 4px;
   padding: 0 var(--space-md);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
-  line-height: 1.2;
-  color: var(--ink-2);
+  line-height: 1.3;
+  color: var(--ink-3);
 }
 
-/* 08 列表 padding 4px，gap 1px */
+.statusSections {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding-bottom: var(--space-xs);
+}
+
+.statusSection {
+  display: flex;
+  flex-direction: column;
+}
+
+.statusSection + .statusSection {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.statusGroupHead {
+  padding: 4px var(--space-md) 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
 .list {
   display: flex;
   flex-direction: column;
@@ -179,25 +266,128 @@
   overflow-y: auto;
 }
 
-/* 08 选项 28 高，radius 6，padding 0 8px，gap 8 */
+.optionWrap {
+  display: flex;
+  flex-direction: column;
+}
+
 .option {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  min-height: 28px;
-  padding: 0 var(--space-sm);
+  min-height: 30px;
+  padding: 2px 6px 2px 8px;
   border-radius: var(--radius-md);
   cursor: pointer;
 }
 
-.option[data-active] {
-  background: var(--hover); /* 08 高亮底 = bg.hover */
+.option[data-active],
+.option:hover {
+  background: var(--hover);
+}
+
+.optionRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
 }
 
 .check {
   flex: none;
-  margin-left: auto;
-  color: var(--ink-2);
+  color: var(--accent);
+}
+
+.colorTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity var(--dur-hover) ease, background var(--dur-hover) ease;
+}
+
+.colorTrigger:hover,
+.colorTrigger[data-open] {
+  opacity: 1;
+  background: var(--hover);
+}
+
+.colorTriggerDot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+.colorTriggerDot[data-color="blue"],   .colorSwatch[data-color="blue"]   { background: var(--notion-text-blue); }
+.colorTriggerDot[data-color="purple"], .colorSwatch[data-color="purple"] { background: var(--notion-text-purple); }
+.colorTriggerDot[data-color="green"],  .colorSwatch[data-color="green"]  { background: var(--notion-text-green); }
+.colorTriggerDot[data-color="orange"], .colorSwatch[data-color="orange"] { background: var(--notion-text-orange); }
+.colorTriggerDot[data-color="pink"],   .colorSwatch[data-color="pink"]   { background: var(--notion-text-pink); }
+.colorTriggerDot[data-color="red"],    .colorSwatch[data-color="red"]    { background: var(--notion-text-red); }
+.colorTriggerDot[data-color="yellow"], .colorSwatch[data-color="yellow"] { background: var(--notion-text-yellow); }
+.colorTriggerDot[data-color="teal"],   .colorSwatch[data-color="teal"]   { background: var(--notion-text-teal); }
+.colorTriggerDot[data-color="brown"],  .colorSwatch[data-color="brown"]  { background: var(--notion-text-brown); }
+.colorTriggerDot[data-color="gray"],   .colorSwatch[data-color="gray"]   { background: var(--notion-text-gray); }
+
+.colorPalette {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+  margin: 2px 6px 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+}
+
+.colorSwatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: transform var(--dur-hover) ease;
+}
+
+.colorSwatch:hover {
+  transform: scale(1.16);
+}
+
+.colorSwatch[data-selected] {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--surface);
+}
+
+.createOptionBtn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  margin-top: 2px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.createOptionBtn:hover {
+  background: var(--hover);
 }
 
 .noMatch {

@@ -30,6 +30,8 @@ import { descendantCount, quoteName } from "./proposal-title.js";
 import {
   CollectionSchemaSchema,
   convertFieldValue,
+  extractDateStart,
+  isDateFieldValue,
   sameFieldValueShape,
 } from "./ops/collections.js";
 
@@ -185,6 +187,7 @@ export function computeRisk(signals: RiskSignals): RiskAssessment {
 function hasCellValue(v: unknown): boolean {
   if (v === null || v === undefined || v === "") return false;
   if (Array.isArray(v)) return v.length > 0;
+  if (isDateFieldValue(v)) return Boolean(extractDateStart(v));
   return true;
 }
 

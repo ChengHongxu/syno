@@ -14,6 +14,7 @@ import type { ChangeRow, ProposalResolution } from "@syno/db";
 import type { PoolClient } from "pg";
 import {
   CollectionSchemaSchema,
+  hasOptionStyleDiff,
   sameFieldValueShape,
   type CollectionField,
 } from "./ops/collections.js";
@@ -68,6 +69,7 @@ function isFieldModified(oldF: CollectionField, newF: CollectionField): boolean 
   return (
     oldF.name !== newF.name ||
     !sameFieldValueShape(oldF, newF) ||
+    hasOptionStyleDiff(oldF, newF) ||
     Boolean(oldF.sensitive) !== Boolean(newF.sensitive) ||
     Boolean(oldF.hidden) !== Boolean(newF.hidden)
   );

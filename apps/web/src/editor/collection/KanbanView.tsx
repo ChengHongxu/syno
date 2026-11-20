@@ -1,25 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
+import { StatusPill, Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
 import { useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
+import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
+import {
+  STATUS_GROUPS,
+  appendOption,
+  formatDateValue,
+  getOptionLabels,
+  getPrimaryFieldId,
+  isDateObject,
+  normalizeOptions,
+  type NormalizedOption,
+} from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
-  /** 新建或删除记录后通知外层（侧栏树里记录也是节点，需要刷新） */
+  /** 新建或删除记录后通知外层 */
   onRecordsChanged?: () => void;
-  /** CollectionPane 顶栏右侧挂槽：放置看板的搜索与视图设置按钮 */
-  toolbarSlot?: HTMLDivElement | null;
-  /** 自增信号：审计面板打开到 1 时清掉 Side Peek（D-25） */
+  /** 自增信号：审计面板打开到 1 时清掉 Side Peek */
   peekCloseSignal?: number;
-  /** Side Peek 开关时通知外层（D-25 反向互斥） */
+  /** Side Peek 开关时通知外层 */
   onPeekChange?: (open: boolean) => void;
+  /** 由 CollectionPane 单行工具栏「分组」统一控制的分组字段（优先 status，其次 select） */
+  groupField: string | null;
+  onGroupFieldChange?: (fieldId: string | null) => void;
+  hideEmpty?: boolean;
 }
 
 interface KanbanColumnData {
@@ -28,6 +40,7 @@ interface KanbanColumnData {
   value: string | null;
   tone: TagColor | "none";
   colored: boolean;
+  isStatus: boolean;
   records: RecordRow[];
   isCollapsed: boolean;
 }
@@ -49,30 +62,6 @@ function scrollParent(el: HTMLElement): HTMLElement {
     if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
-}
-
-function hideEmptyKey(collectionId: string): string {
-  return `syno:kanban-hide-empty:${collectionId}`;
-}
-
-function loadHideEmpty(collectionId: string): boolean {
-  try {
-    return localStorage.getItem(hideEmptyKey(collectionId)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function groupFieldKey(collectionId: string): string {
-  return `syno:kanban-group:${collectionId}`;
-}
-
-function loadGroupField(collectionId: string): string | null {
-  try {
-    return localStorage.getItem(groupFieldKey(collectionId));
-  } catch {
-    return null;
-  }
 }
 
 function colOrderKey(collectionId: string, groupField: string): string {
@@ -131,18 +120,21 @@ export default function KanbanView({
   collectionId,
   token,
   onRecordsChanged,
-  toolbarSlot,
   peekCloseSignal,
   onPeekChange,
   filters,
   sorts,
   onFilters,
   onFields,
+  searchQuery,
+  createdEvent,
+  schemaVersion,
+  groupField: groupFieldProp,
+  hideEmpty = false,
 }: Props) {
   const [allFields, setAllFields] = useState<Field[]>([]);
   const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
   const [records, setRecords] = useState<RecordRow[]>([]);
-  const [groupField, setGroupField] = useState<string | null>(() => loadGroupField(collectionId));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draggedCard, setDraggedCard] = useState<string | null>(null);
@@ -150,7 +142,6 @@ export default function KanbanView({
   const [notice, setNotice] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
   const closePeek = useCallback(() => setPeekId(null), []);
-  // Side Peek 与右侧审计面板互斥（D-25）
   usePeekExclusion({
     peekOpen: peekId !== null,
     onPeekChange,
@@ -161,37 +152,32 @@ export default function KanbanView({
   const [creatingCol, setCreatingCol] = useState<string | null>(null);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
 
-  const [search, setSearch] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
   const [justAddedGroups, setJustAddedGroups] = useState<Set<string>>(new Set());
 
-  const settingsRef = useRef<HTMLDivElement>(null);
   const addGroupRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const lastCreatedSeqRef = useRef(0);
   const closeAddGroup = useCallback(() => setAddingGroup(false), []);
-  useDismiss(settingsOpen, settingsRef, "kb-settings", closeSettings);
   useDismiss(addingGroup, addGroupRef, "kb-add-group", closeAddGroup);
 
-  const [hideEmpty, setHideEmpty] = useState(() => loadHideEmpty(collectionId));
-  useEffect(() => {
-    setHideEmpty(loadHideEmpty(collectionId));
-  }, [collectionId]);
+  // 优先按 status 字段分组，其次 select，与 CollectionPane 工具栏「分组」联动
+  const groupableFields = useMemo(() => {
+    const statusList = allFields.filter((f) => !f.hidden && f.type === "status");
+    const selectList = allFields.filter((f) => !f.hidden && f.type === "select");
+    return [...statusList, ...selectList];
+  }, [allFields]);
+
+  const groupField = useMemo(() => {
+    if (groupFieldProp && groupableFields.some((f) => f.id === groupFieldProp)) {
+      return groupFieldProp;
+    }
+    return groupableFields[0]?.id ?? allFields.find((f) => f.type === "status" || f.type === "select")?.id ?? null;
+  }, [groupFieldProp, groupableFields, allFields]);
 
   const [colOrder, setColOrder] = useState<string[]>([]);
   useEffect(() => {
     setColOrder(loadColOrder(collectionId, groupField));
   }, [collectionId, groupField]);
-
-  function chooseGroupField(next: string | null) {
-    setGroupField(next);
-    try {
-      if (next) localStorage.setItem(groupFieldKey(collectionId), next);
-      else localStorage.removeItem(groupFieldKey(collectionId));
-    } catch { /* 存储不可用不影响当次切换 */ }
-  }
 
   function saveColOrder(next: string[]) {
     setColOrder(next);
@@ -202,21 +188,18 @@ export default function KanbanView({
     } catch { /* 存储不可用不影响当次排序 */ }
   }
 
-  function toggleHideEmpty(next: boolean) {
-    setHideEmpty(next);
-    try {
-      if (next) localStorage.setItem(hideEmptyKey(collectionId), "1");
-      else localStorage.removeItem(hideEmptyKey(collectionId));
-    } catch { /* 存储不可用不影响当次显示 */ }
-  }
-
   const queryFilters = useQueryFilters(filters, allFields);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<{ fields: Field[]; rows: RecordRow[]; relationTitles?: Record<string, string> }>(
+        callOp<{
+          fields: Field[];
+          rows: RecordRow[];
+          templates?: RecordTemplateItem[];
+          relationTitles?: Record<string, string>;
+        }>(
           "collection.query",
           {
             collectionId,
@@ -228,16 +211,13 @@ export default function KanbanView({
         ),
       );
       setAllFields(data.fields);
-      onFields(data.fields);
+      onFields(data.fields, {
+        templates: data.templates ?? [],
+        relationTitles: data.relationTitles,
+      });
       setRecords(data.rows);
       setRelationTitles(data.relationTitles ?? {});
       setError(null);
-
-      const selectFields = data.fields.filter((f) => !f.hidden && f.type === "select");
-      setGroupField((prev) => {
-        if (prev && selectFields.some((f) => f.id === prev)) return prev;
-        return selectFields[0]?.id ?? data.fields.find((f) => f.type === "select")?.id ?? null;
-      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载失败");
     } finally {
@@ -247,69 +227,120 @@ export default function KanbanView({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, schemaVersion]);
 
-  // 本地搜索过滤：匹配标题或文本/选择/人员/链接字段
+  // 响应工具栏「新建 ▾」创建的记录
+  useEffect(() => {
+    if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
+    lastCreatedSeqRef.current = createdEvent.seq;
+    if (createdEvent.relationTitles) {
+      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
+    }
+    setRecords((prev) =>
+      prev.some((r) => r.id === createdEvent.record.id) ? prev : [...prev, createdEvent.record],
+    );
+    if (createdEvent.fromTemplate) {
+      setPeekId(createdEvent.record.id);
+    }
+  }, [createdEvent]);
+
+  const updateFieldOptions = useCallback(
+    async (fieldId: string, nextOptions: NormalizedOption[]) => {
+      try {
+        const data = await callOp<{ fields: Field[] }>(
+          "collection.updateSchema",
+          {
+            collectionId,
+            fields: allFields.map((f) => (f.id === fieldId ? { ...f, options: nextOptions } : f)),
+          },
+          token,
+        );
+        setAllFields(data.fields);
+        onFields(data.fields);
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : "更新选项失败");
+      }
+    },
+    [allFields, collectionId, onFields, token],
+  );
+
+  // 本地搜索过滤：由 CollectionPane 单行工具栏搜索框驱动
   const visibleRecords = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     if (!q) return records;
     return records.filter((r) => {
       if ((r.title || "").toLowerCase().includes(q)) return true;
       return fields.some((f) => {
         const v = r.props[f.id];
         if (v === undefined || v === null) return false;
+        if (isDateObject(v)) return formatDateValue(v).toLowerCase().includes(q);
         if (Array.isArray(v)) return v.some((x) => String(x).toLowerCase().includes(q));
         return String(v).toLowerCase().includes(q);
       });
     });
-  }, [records, fields, search]);
+  }, [records, fields, searchQuery]);
 
   const groupFieldObj = useMemo(
-    () => allFields.find((f) => f.id === groupField && f.type === "select") ?? null,
+    () =>
+      allFields.find((f) => f.id === groupField && (f.type === "status" || f.type === "select")) ??
+      null,
     [allFields, groupField],
   );
 
-  // 后端 deriveTitle 从第一个 text 或 url 字段取标题
-  const titleFieldId = useMemo(
-    () => allFields.find((f) => f.type === "text" || f.type === "url")?.id ?? null,
-    [allFields],
-  );
+  const titleFieldId = useMemo(() => getPrimaryFieldId(allFields), [allFields]);
 
-  // 构建看板列：09 中「无单选」列排第一，各选项列按 options 序号取 10 色
+  // 构建看板列：支持 status（按三阶段分组顺序）与 select（按选项顺序），兼容 OptionItem 对象与字符串
   const rawColumns = useMemo((): KanbanColumnData[] => {
     if (!groupFieldObj || !groupField) return [];
-    const options = groupFieldObj.options ?? [];
+    const isStatus = groupFieldObj.type === "status";
+    const normalized = normalizeOptions(groupFieldObj.options, isStatus);
+    const ordered = isStatus
+      ? [...normalized].sort(
+          (a, b) =>
+            STATUS_GROUPS.indexOf(a.group ?? "in_progress") -
+            STATUS_GROUPS.indexOf(b.group ?? "in_progress"),
+        )
+      : normalized;
+    const labelSet = new Set(ordered.map((o) => o.label));
     const out: KanbanColumnData[] = [];
 
     const ungrouped = visibleRecords.filter((r) => {
       const val = r.props[groupField];
-      return !val || !options.includes(String(val));
+      return typeof val !== "string" || !labelSet.has(val);
     });
 
-    if (ungrouped.length > 0 || draggedCard !== null) {
+    const ungroupedCol: KanbanColumnData = {
+      id: "__ungrouped__",
+      label: `无${groupFieldObj.name}`,
+      value: null,
+      tone: "none",
+      colored: false,
+      isStatus,
+      records: ungrouped,
+      isCollapsed: collapsedColumns.has("__ungrouped__"),
+    };
+
+    if (ungrouped.length > 0) {
+      out.push(ungroupedCol);
+    }
+
+    for (const opt of ordered) {
+      const tone = opt.color;
+      const colored = tone !== "gray";
       out.push({
-        id: "__ungrouped__",
-        label: `无${groupFieldObj.name}`,
-        value: null,
-        tone: "none",
-        colored: false,
-        records: ungrouped,
-        isCollapsed: collapsedColumns.has("__ungrouped__"),
+        id: opt.label,
+        label: opt.label,
+        value: opt.label,
+        tone,
+        colored,
+        isStatus,
+        records: visibleRecords.filter((r) => r.props[groupField] === opt.label),
+        isCollapsed: collapsedColumns.has(opt.label),
       });
     }
 
-    for (const option of options) {
-      const tone = tagColor(options, option);
-      const colored = tone !== "default" && tone !== "gray";
-      out.push({
-        id: option,
-        label: option,
-        value: option,
-        tone,
-        colored,
-        records: visibleRecords.filter((r) => r.props[groupField] === option),
-        isCollapsed: collapsedColumns.has(option),
-      });
+    if (ungrouped.length === 0 && draggedCard !== null) {
+      out.push(ungroupedCol);
     }
 
     return out;
@@ -390,19 +421,20 @@ export default function KanbanView({
     navigator.vibrate?.(10);
   }, []);
 
-  const handleDrop = useCallback(async (columnValue: string | null) => {
-    if (!draggedCard || !groupField) return;
-    const record = records.find((r) => r.id === draggedCard);
+  const handleDrop = useCallback(async (columnValue: string | null, transferId?: string) => {
+    const activeId = draggedCard || transferId || null;
+    if (!activeId || !groupField) return;
+    const record = records.find((r) => r.id === activeId);
     if (!record) return;
 
     const current = record.props[groupField];
-    const inOption = typeof current === "string" && (groupFieldObj?.options ?? []).includes(current);
+    const inOption = typeof current === "string" && getOptionLabels(groupFieldObj?.options).includes(current);
     if ((columnValue === null && !inOption) || current === columnValue) {
       setDraggedCard(null);
       return;
     }
 
-    const recordId = draggedCard;
+    const recordId = activeId;
     setRecords((prev) => prev.map((r) => (r.id === recordId ? { ...r, props: { ...r.props, [groupField]: columnValue } } : r)));
     setDraggedCard(null);
     try {
@@ -525,17 +557,19 @@ export default function KanbanView({
     }
   }, [token, onRecordsChanged]);
 
-  /** D-36：末尾「新建群组」给分组单选字段追加新选项 */
+  /** D-36：末尾「新建群组」给分组状态/单选字段追加新选项 */
   const handleAddGroup = useCallback(async (rawName: string) => {
     const name = rawName.trim();
     if (!name || !groupFieldObj || !groupField) return;
-    const existing = groupFieldObj.options ?? [];
-    if (existing.includes(name)) {
+    const isStatus = groupFieldObj.type === "status";
+    const normalized = normalizeOptions(groupFieldObj.options, isStatus);
+    if (normalized.some((o) => o.label === name)) {
       setNotice(`群组「${name}」已存在`);
       return;
     }
+    const nextOptions = appendOption(groupFieldObj.options, name, { isStatus });
     const nextFields = allFields.map((f) =>
-      f.id === groupField ? { ...f, options: [...existing, name] } : f,
+      f.id === groupField ? { ...f, options: nextOptions } : f,
     );
     const data = await callOp<{ fields: Field[] }>(
       "collection.updateSchema",
@@ -552,14 +586,12 @@ export default function KanbanView({
   const allCols = applyOrder(rawColumns, colOrder);
   allColsRef.current = allCols;
 
-  // D-38：有搜索词或筛选条件时按 12 规范自动隐藏空列；刚新建的群组保留显示
-  const hasSearch = search.trim() !== "";
+  const hasSearch = searchQuery.trim() !== "";
   const hasFilter = queryFilters.length > 0;
   const shouldHideEmpty = (hideEmpty || hasSearch || hasFilter) && !draggedCard;
   const cols = shouldHideEmpty
     ? allCols.filter((c) => c.records.length > 0 || justAddedGroups.has(c.id))
     : allCols;
-  const hiddenCount = allCols.length - cols.length;
 
   function moveColumn(id: string, dir: -1 | 1) {
     const ids = allCols.map((c) => c.id);
@@ -574,123 +606,8 @@ export default function KanbanView({
     saveColOrder(ids);
   }
 
-  const selectFields = useMemo(() => fields.filter((f) => f.type === "select"), [fields]);
   const flatVisibleRecords = useMemo(() => cols.flatMap((c) => c.records), [cols]);
   const peekIndex = peekId ? flatVisibleRecords.findIndex((r) => r.id === peekId) : -1;
-
-  const toolbarNodes = (
-    <>
-      {searchOpen || hasSearch ? (
-        <div className={styles.searchBox}>
-          <input
-            ref={searchInputRef}
-            className={styles.searchInput}
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                if (search) setSearch("");
-                else setSearchOpen(false);
-              }
-            }}
-            onBlur={() => {
-              if (!search.trim()) setSearchOpen(false);
-            }}
-            placeholder="输入并搜索…"
-            aria-label="输入并搜索"
-          />
-          {search && (
-            <button
-              type="button"
-              className={styles.searchClear}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setSearch("");
-                searchInputRef.current?.focus();
-              }}
-              aria-label="清除搜索"
-              title="清除搜索"
-            >
-              <XSvg />
-            </button>
-          )}
-        </div>
-      ) : (
-        <button
-          type="button"
-          className={styles.toolBtn}
-          onClick={() => {
-            setSearchOpen(true);
-            window.requestAnimationFrame(() => searchInputRef.current?.focus());
-          }}
-          aria-label="搜索"
-          title="搜索"
-        >
-          <SearchSvg />
-        </button>
-      )}
-      <span className={styles.anchor}>
-        <button
-          type="button"
-          className={styles.toolBtn}
-          data-kb-anchor="kb-settings"
-          data-active={hideEmpty || colOrder.length > 0 || undefined}
-          aria-haspopup="dialog"
-          aria-expanded={settingsOpen}
-          aria-label="视图设置"
-          title="视图设置"
-          onClick={() => setSettingsOpen((v) => !v)}
-        >
-          <SlidersSvg />
-        </button>
-        {settingsOpen && (
-          <div ref={settingsRef} className={`${styles.popover} ${styles.settingsPop}`} role="dialog" aria-label="看板视图设置">
-            {selectFields.length > 0 && (
-              <label className={styles.settingRow}>
-                <span className={styles.settingLabel}>分组依据</span>
-                <select
-                  className={styles.select}
-                  value={groupField ?? ""}
-                  onChange={(e) => chooseGroupField(e.target.value || null)}
-                >
-                  {selectFields.map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <label className={styles.settingRow}>
-              <span className={styles.settingLabel}>
-                隐藏空列{hideEmpty && hiddenCount > 0 ? `（${hiddenCount}）` : ""}
-              </span>
-              <input
-                type="checkbox"
-                className={styles.checkInput}
-                checked={hideEmpty}
-                onChange={(e) => toggleHideEmpty(e.target.checked)}
-              />
-            </label>
-            {colOrder.length > 0 && (
-              <>
-                <div className={styles.menuSep} />
-                <button
-                  type="button"
-                  className={styles.menuItem}
-                  onClick={() => {
-                    saveColOrder([]);
-                    setSettingsOpen(false);
-                  }}
-                >
-                  恢复默认列顺序
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </span>
-    </>
-  );
 
   if (loading && allFields.length === 0) {
     return <div className={styles.loading}>加载中…</div>;
@@ -703,34 +620,22 @@ export default function KanbanView({
   if (!groupField || !groupFieldObj) {
     return (
       <div className={styles.empty}>
-        <p>看板视图需要至少一个单选字段</p>
-        <p className={styles.hint}>请先在表格视图中添加单选字段</p>
+        <p>看板视图需要至少一个「状态」或「单选」字段</p>
+        <p className={styles.hint}>请先在表格视图中添加状态或单选字段</p>
       </div>
     );
   }
 
   return (
-    <div className={styles.container}>
-      {toolbarSlot ? createPortal(toolbarNodes, toolbarSlot) : <div className={styles.inlineTools}>{toolbarNodes}</div>}
-
+    <div className={styles.container} data-testid="kanban-view" data-group-field={groupField}>
       {notice && <p className={styles.notice} role="alert">{notice}</p>}
 
       {cols.length === 0 ? (
         <div className={styles.empty}>
           <div className={styles.emptyActions}>
-            {hasSearch && (
-              <button type="button" className={styles.outlineBtn} onClick={() => setSearch("")}>
-                清除搜索
-              </button>
-            )}
             {hasFilter && (
               <button type="button" className={styles.outlineBtn} onClick={() => onFilters([])}>
                 清除筛选
-              </button>
-            )}
-            {!hasSearch && !hasFilter && hideEmpty && (
-              <button type="button" className={styles.outlineBtn} onClick={() => toggleHideEmpty(false)}>
-                显示空列
               </button>
             )}
             <button
@@ -810,6 +715,7 @@ export default function KanbanView({
           fields={allFields}
           relationTitles={relationTitles}
           onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+          onUpdateFieldOptions={updateFieldOptions}
           token={token}
           onSaved={(updated) => {
             setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
@@ -895,7 +801,7 @@ interface KanbanColumnProps {
   creating: boolean;
   onDragStart: (id: string) => void;
   onDragEnd: () => void;
-  onDrop: (value: string | null) => void;
+  onDrop: (value: string | null, transferId?: string) => void;
   touchOver: boolean;
   onLongPress: (recordId: string, pointerId: number) => void;
   onToggle: () => void;
@@ -952,7 +858,8 @@ function KanbanColumn({
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
-    onDrop(column.value);
+    const transferId = e.dataTransfer?.getData("text/plain") || undefined;
+    onDrop(column.value, transferId);
   }, [column.value, onDrop]);
 
   return (
@@ -970,11 +877,20 @@ function KanbanColumn({
         <div className={styles.headerMain}>
           {column.value === null ? (
             <span className={styles.ungroupedTitle}>{column.label}</span>
+          ) : column.isStatus ? (
+            <span className={styles.headerTag}>
+              <StatusPill color={column.tone === "none" ? "gray" : column.tone} size="sm">
+                {column.label}
+              </StatusPill>
+            </span>
           ) : (
             <span className={styles.headerTag}>
               <Tag color={column.tone === "none" ? "default" : column.tone}>{column.label}</Tag>
             </span>
           )}
+          <span className={styles.columnCount} data-testid="kanban-col-count" aria-label={`${column.records.length} 条记录`}>
+            {column.records.length}
+          </span>
           {column.isCollapsed && (
             <button
               type="button"
@@ -1122,6 +1038,14 @@ function renderCardProp(field: Field, value: unknown): ReactNode {
       </span>
     ) : null;
   }
+  if (field.type === "status") {
+    const label = String(value);
+    return (
+      <StatusPill color={tagColor(field.options, label, true)} size="sm">
+        {label}
+      </StatusPill>
+    );
+  }
   if (field.type === "select" || field.type === "multiSelect") {
     const items = (Array.isArray(value) ? value.map(String) : [String(value)]).filter(Boolean);
     if (items.length === 0) return null;
@@ -1134,6 +1058,9 @@ function renderCardProp(field: Field, value: unknown): ReactNode {
   if (field.type === "date") {
     const text = formatDate(value);
     return text ? <span className={styles.propText}>{text}</span> : null;
+  }
+  if (field.type === "relation") {
+    return null;
   }
   if (field.type === "file") {
     if (!Array.isArray(value) || value.length === 0) return null;
@@ -1241,6 +1168,8 @@ function KanbanCard({
           e.preventDefault();
           return;
         }
+        e.dataTransfer.setData("text/plain", record.id);
+        e.dataTransfer.effectAllowed = "move";
         onDragStart();
       }}
       onDragEnd={onDragEnd}
@@ -1398,29 +1327,6 @@ function EditSvg() {
       <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
     </svg>
   );
-}
-
-function SearchSvg() {
-  return (
-    <svg {...ICON}>
-      <circle cx="11" cy="11" r="7" />
-      <path d="m20 20-3.5-3.5" />
-    </svg>
-  );
-}
-
-function SlidersSvg() {
-  return (
-    <svg {...ICON}>
-      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
-      <circle cx="16" cy="7" r="2" />
-      <circle cx="10" cy="17" r="2" />
-    </svg>
-  );
-}
-
-function XSvg() {
-  return <svg {...ICON} width={14} height={14}><path d="M18 6 6 18M6 6l12 12" /></svg>;
 }
 
 function CheckSvg() {

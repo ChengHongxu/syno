@@ -720,23 +720,11 @@
   scrollbar-color: var(--hairline) transparent;
 }
 
-/* 集合视图：表格比正文宽，容器不做窄栏限制。
-   上限只用来防止超宽屏上一行拉到上千像素难扫读，常规窗口是铺满的 */
+/* 集合视图：全宽画布（N4 校准），外层 canvasScroll 已留 24px 侧边距，这里仅补 8px = 32px */
 .collectionPane {
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 36px 8px 0;
-}
-
-/* S-15：整页库标题 700（拍板#8：文档标题、库标题、peek 标题 = 700） */
-.collectionTitle {
-  font-family: var(--font-prose);
-  font-size: 32px;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-  margin: 0 0 24px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 28px 8px 0;
 }
 
 /* 骨架屏：占住正文的最终位置，避免 chunk 到位后整页跳一下 */

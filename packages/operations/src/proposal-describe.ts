@@ -18,7 +18,13 @@ import {
 } from "@syno/blocks";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
-import { CollectionSchemaSchema, sameFieldValueShape } from "./ops/collections.js";
+import {
+  CollectionSchemaSchema,
+  formatDateFieldValue,
+  hasOptionStyleDiff,
+  isDateFieldValue,
+  sameFieldValueShape,
+} from "./ops/collections.js";
 
 export type EffectKind = "add" | "remove" | "change" | "move" | "info" | "warn";
 
@@ -354,6 +360,10 @@ async function describeGrant(_x: Ctx, p: Payload): Promise<ChangeEffect[]> {
 
 function formatCellValue(v: unknown): string {
   if (v === null || v === undefined || v === "") return "（空）";
+  if (isDateFieldValue(v)) {
+    const formatted = formatDateFieldValue(v);
+    return formatted ? snippet(formatted) : "（空）";
+  }
   if (Array.isArray(v)) return v.length === 0 ? "（空）" : snippet(v.map(String).join("、"));
   if (typeof v === "boolean") return v ? "是" : "否";
   return snippet(String(v));
@@ -464,6 +474,7 @@ async function describeUpdateSchemaItems(x: Ctx, p: Payload): Promise<Selectable
     const notes: string[] = [];
     if (old.name !== af.name) notes.push(`改名为${quoteName(af.name)}`);
     if (!sameFieldValueShape(old, af)) notes.push(`类型/选项改为 ${af.type}`);
+    else if (hasOptionStyleDiff(old, af)) notes.push("调整选项颜色或分组");
     if (Boolean(old.sensitive) !== Boolean(af.sensitive)) {
       notes.push(af.sensitive ? "设为敏感字段" : "取消敏感字段保护");
     }

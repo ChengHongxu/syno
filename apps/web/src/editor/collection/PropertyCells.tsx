@@ -1,31 +1,50 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import styles from "./PropertyCells.module.css";
+import { DatePickerPopover } from "./DatePickerPopover.tsx";
+import {
+  STATUS_GROUPS,
+  STATUS_GROUP_META,
+  TAG_COLOR_LABELS,
+  VIVID_TAG_COLORS,
+  appendOption,
+  formatDateValue,
+  getOptionColor,
+  normalizeOptions,
+  setOptionColor,
+  type DateFieldValue,
+  type FieldType,
+  type NormalizedOption,
+  type OptionItem,
+  type StatusGroup,
+  type TagColor,
+  type VividTagColor,
+} from "./optionUtils.ts";
 
 /**
- * 表格与侧边 peek 共用的属性值控件（08 / 10 实测）。
- *
- * 放在一处是为了让同一个值在表格、peek 里长得一样、改法一样：
- * 单选 / 多选显示成标签，点开是同一个下拉；日期显示成「2026年11月2日」。
+ * 表格、看板、列表与侧边 peek 共用的属性值控件（N4 Notion 对齐版）。
  */
 
 /* ------------------------------ 标签配色 ------------------------------ */
 
-/** 08 的 10 种标签色，顺序同 Notion 选项颜色菜单 */
-export const TAG_COLORS = ["default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
-export type TagColor = (typeof TAG_COLORS)[number];
+export const TAG_COLORS = VIVID_TAG_COLORS;
+export type { TagColor, VividTagColor };
 
-/**
- * 选项颜色按它在字段 options 里的序号轮换（拍板#6 / D-19）。
- * schema 里没存颜色，用序号映射能保证同一个选项在各视图颜色一致；
- * 用户自选颜色是 X-05，本轮不做。
- */
-export function tagColor(options: readonly string[] | undefined, option: string): TagColor {
-  const i = (options ?? []).indexOf(option);
-  return TAG_COLORS[(i < 0 ? 0 : i) % TAG_COLORS.length] ?? "default";
+/** 解析选项颜色（兼容 string 与 { label, color, group }，未显式配置时按鲜明 10 色顺序分配） */
+export function tagColor(
+  options: readonly OptionItem[] | undefined,
+  option: string,
+  isStatus = false,
+): TagColor {
+  return getOptionColor(options, option, isStatus);
 }
 
-export function Tag({ color, children, onRemove, removeLabel }: {
+export function Tag({
+  color,
+  children,
+  onRemove,
+  removeLabel,
+}: {
   color: TagColor;
   children: ReactNode;
   onRemove?: () => void;
@@ -42,7 +61,16 @@ export function Tag({ color, children, onRemove, removeLabel }: {
           onMouseDown={(e) => e.preventDefault()}
           onClick={onRemove}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            aria-hidden
+          >
             <path d="M18 6 6 18M6 6l12 12" />
           </svg>
         </button>
@@ -51,101 +79,108 @@ export function Tag({ color, children, onRemove, removeLabel }: {
   );
 }
 
-/* ------------------------------ 日期 ------------------------------ */
-
-/** 解析存储的日期：纯 YYYY-MM-DD 按本地日历日理解，免得负时区下差一天 */
-function parseDate(raw: unknown): Date | null {
-  if (typeof raw !== "string" || raw === "") return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(raw);
-  return Number.isNaN(d.getTime()) ? null : d;
+/** Notion 风格状态圆点胶囊（● 未开始 / ● 进行中 / ● 已完成） */
+export function StatusPill({
+  color,
+  children,
+  size = "md",
+}: {
+  color: TagColor;
+  children: ReactNode;
+  size?: "sm" | "md";
+}) {
+  return (
+    <span className={styles.statusPill} data-color={color} data-size={size}>
+      <span className={styles.statusDot} data-color={color} aria-hidden="true" />
+      <span className={styles.tagText}>{children}</span>
+    </span>
+  );
 }
 
-/** 08：显示为 `2026年11月2日`；空值返回空串（表格里什么都不显示） */
+/* ------------------------------ 日期（自绘月历 + 时间 + 区间） ------------------------------ */
+
+/** 单元格 / 卡片 / 筛选器友好日期格式 */
 export function formatDate(raw: unknown): string {
-  const d = parseDate(raw);
-  return d ? `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日` : "";
+  return formatDateValue(raw);
 }
 
-/** 存储值 → <input type="date"> 需要的 YYYY-MM-DD（按本地时区） */
-export function toDateInput(raw: unknown): string {
-  const d = parseDate(raw);
-  if (!d) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-/**
- * 日期值（D-16 退一步做法）：
- * 显示中文格式、空值留白；点击仍调浏览器原生日期选择器（showPicker），
- * 原生 input 藏在格子底边，所以选择器出现在格子下方，和 08 的位置一致。
- * 248 宽的自绘日历没做，见 REQUESTS.md。
- */
-export function DateValue({ value, label, placeholder, onSave }: {
+export function DateValue({
+  value,
+  label,
+  placeholder,
+  onSave,
+}: {
   value: unknown;
   label: string;
   placeholder?: string;
-  onSave: (v: string) => unknown;
+  onSave: (v: string | DateFieldValue | null) => unknown;
 }) {
-  const nativeRef = useRef<HTMLInputElement>(null);
-  const text = formatDate(value);
-
-  function openPicker() {
-    const el = nativeRef.current;
-    if (!el) return;
-    try {
-      el.showPicker();
-    } catch {
-      el.focus(); // 不支持 showPicker 的浏览器：退回到聚焦原生控件，键盘仍能改
-    }
-  }
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const text = formatDateValue(value);
 
   return (
     <div className={styles.cellBox}>
       <button
+        ref={btnRef}
         type="button"
         className={styles.valueBtn}
-        onClick={openPicker}
+        onClick={() => setAnchor(btnRef.current?.getBoundingClientRect() ?? null)}
+        aria-haspopup="dialog"
+        aria-expanded={anchor !== null}
         aria-label={`${label}：${text || "空"}`}
         data-cell={label}
       >
-        {text ? <span className={styles.valueText}>{text}</span> : placeholder ? <span className={styles.placeholder}>{placeholder}</span> : null}
+        {text ? (
+          <span className={styles.valueText}>{text}</span>
+        ) : placeholder ? (
+          <span className={styles.placeholder}>{placeholder}</span>
+        ) : null}
       </button>
-      <input
-        ref={nativeRef}
-        type="date"
-        className={styles.dateNative}
-        tabIndex={-1}
-        aria-hidden
-        value={toDateInput(value)}
-        onChange={(e) => void onSave(e.target.value)}
-      />
+      {anchor && (
+        <DatePickerPopover
+          anchor={anchor}
+          label={label}
+          value={value}
+          onSave={onSave}
+          onClose={() => {
+            setAnchor(null);
+            btnRef.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-/* ------------------------------ 单选 / 多选 ------------------------------ */
+/* ------------------------------ 单选 / 多选 / 状态 ------------------------------ */
 
-/**
- * 单选 / 多选值（D-17 / D-18）：只显示已选标签，空值留白（peek 里显示占位）。
- * 点击后弹出 300 宽下拉，盖住格子左上角（08：弹层左上角贴格子 −1px），
- * 顶部是已选标签 + 搜索框，下面是选项列表。
- */
-export function OptionValue({ label, options, selected, multi, placeholder, onChange }: {
+export function OptionValue({
+  label,
+  options,
+  selected,
+  multi,
+  isStatus = false,
+  placeholder,
+  onChange,
+  onUpdateOptions,
+}: {
   label: string;
-  options: readonly string[];
+  options: readonly OptionItem[];
   selected: string[];
   multi: boolean;
+  isStatus?: boolean;
   placeholder?: string;
   onChange: (next: string[]) => unknown;
+  onUpdateOptions?: (next: NormalizedOption[]) => Promise<void> | void;
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
 
-  function close() {
+  const close = useCallback(() => {
     setAnchor(null);
-    btnRef.current?.focus();
-  }
+    btnRef.current?.focus({ preventScroll: true });
+  }, []);
 
   return (
     <>
@@ -161,7 +196,17 @@ export function OptionValue({ label, options, selected, multi, placeholder, onCh
       >
         {selected.length > 0 ? (
           <span className={styles.tags}>
-            {selected.map((o) => <Tag key={o} color={tagColor(options, o)}>{o}</Tag>)}
+            {selected.map((o) =>
+              isStatus ? (
+                <StatusPill key={o} color={getOptionColor(options, o, true)}>
+                  {o}
+                </StatusPill>
+              ) : (
+                <Tag key={o} color={getOptionColor(options, o, false)}>
+                  {o}
+                </Tag>
+              ),
+            )}
           </span>
         ) : placeholder ? (
           <span className={styles.placeholder}>{placeholder}</span>
@@ -175,7 +220,9 @@ export function OptionValue({ label, options, selected, multi, placeholder, onCh
             options={options}
             selected={selected}
             multi={multi}
+            isStatus={isStatus}
             onChange={onChange}
+            onUpdateOptions={onUpdateOptions}
             onClose={close}
           />,
           document.body,
@@ -184,59 +231,108 @@ export function OptionValue({ label, options, selected, multi, placeholder, onCh
   );
 }
 
-const POPOVER_W = 300; /* 08：select / multiSelect 下拉 300 宽 */
+const POPOVER_W = 304;
 
-function OptionPopover({ anchor, label, options, selected, multi, onChange, onClose }: {
+function OptionPopover({
+  anchor,
+  label,
+  options,
+  selected,
+  multi,
+  isStatus,
+  onChange,
+  onUpdateOptions,
+  onClose,
+}: {
   anchor: DOMRect;
   label: string;
-  options: readonly string[];
+  options: readonly OptionItem[];
   selected: string[];
   multi: boolean;
+  isStatus: boolean;
   onChange: (next: string[]) => unknown;
+  onUpdateOptions?: (next: NormalizedOption[]) => Promise<void> | void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const [colorEditLabel, setColorEditLabel] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const listId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const q = query.trim().toLowerCase();
-  const shown = options.filter((o) => o.toLowerCase().includes(q));
+
+  const normalized = useMemo(() => normalizeOptions(options, isStatus), [options, isStatus]);
+  const trimmed = query.trim();
+  const q = trimmed.toLowerCase();
+  const shown = useMemo(
+    () => normalized.filter((o) => o.label.toLowerCase().includes(q)),
+    [normalized, q],
+  );
+  const exactExists = normalized.some((o) => o.label.toLowerCase() === q);
+  const canCreate = Boolean(onUpdateOptions && trimmed.length > 0 && !exactExists);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (!boxRef.current?.contains(e.target as Node)) onClose();
     };
-    // 位置是打开那一刻量的；外面滚动后弹层会和格子错开，直接收起
-    const onScroll = (e: Event) => {
-      if (!boxRef.current?.contains(e.target as Node)) onClose();
-    };
     document.addEventListener("mousedown", onDown);
-    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onClose);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onClose);
     };
   }, [onClose]);
 
-  function pick(o: string) {
+  function pick(optionLabel: string) {
     if (multi) {
-      void onChange(selected.includes(o) ? selected.filter((v) => v !== o) : [...selected, o]);
+      void onChange(
+        selected.includes(optionLabel)
+          ? selected.filter((v) => v !== optionLabel)
+          : [...selected, optionLabel],
+      );
     } else {
-      void onChange([o]);
+      void onChange([optionLabel]);
       onClose();
     }
   }
 
+  async function createOption(group?: StatusGroup) {
+    if (!canCreate || !onUpdateOptions || creating) return;
+    setCreating(true);
+    try {
+      const nextOpts = appendOption(normalized, trimmed, {
+        isStatus,
+        ...(isStatus ? { group: group ?? "in_progress" } : {}),
+      });
+      await onUpdateOptions(nextOpts);
+      setQuery("");
+      pick(trimmed);
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function changeColor(optionLabel: string, color: VividTagColor) {
+    if (!onUpdateOptions) return;
+    const nextOpts = setOptionColor(normalized, optionLabel, color, isStatus);
+    await onUpdateOptions(nextOpts);
+    setColorEditLabel(null);
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
-    // 弹层里的按键不外传：Esc 只收起下拉，不连带关掉 peek
     e.stopPropagation();
     if (e.key === "Escape") {
       e.preventDefault();
-      onClose();
+      if (colorEditLabel) {
+        setColorEditLabel(null);
+      } else {
+        onClose();
+      }
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => (shown.length ? (i + 1) % shown.length : 0));
@@ -245,40 +341,150 @@ function OptionPopover({ anchor, label, options, selected, multi, onChange, onCl
       setActive((i) => (shown.length ? (i - 1 + shown.length) % shown.length : 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const o = shown[Math.min(active, shown.length - 1)];
-      if (o !== undefined) pick(o);
+      if (shown.length > 0 && (!canCreate || shown[Math.min(active, shown.length - 1)]?.label.toLowerCase() === q)) {
+        const o = shown[Math.min(active, shown.length - 1)];
+        if (o) pick(o.label);
+      } else if (canCreate) {
+        void createOption();
+      } else if (shown.length > 0) {
+        const o = shown[Math.min(active, shown.length - 1)];
+        if (o) pick(o.label);
+      }
     } else if (e.key === "Backspace" && query === "" && selected.length > 0) {
       void onChange(selected.slice(0, -1));
     }
   }
 
   const left = Math.max(8, Math.min(anchor.left - 1, window.innerWidth - POPOVER_W - 8));
-  const top = Math.max(8, anchor.top - 1);
+  const estHeight = Math.min(380, window.innerHeight - 16);
+  const top =
+    anchor.top + estHeight <= window.innerHeight - 8
+      ? Math.max(8, anchor.top - 1)
+      : Math.max(8, window.innerHeight - estHeight - 8);
+
+  function renderOptionRow(opt: NormalizedOption, idx: number) {
+    const isSel = selected.includes(opt.label);
+    const editingColor = colorEditLabel === opt.label;
+    return (
+      <li
+        key={opt.label}
+        id={`${listId}-${idx}`}
+        role="option"
+        aria-selected={isSel}
+        className={styles.optionWrap}
+      >
+        <div
+          className={styles.option}
+          data-active={idx === Math.min(active, shown.length - 1) || undefined}
+          onMouseEnter={() => setActive(idx)}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => pick(opt.label)}
+        >
+          {isStatus ? (
+            <StatusPill color={opt.color}>{opt.label}</StatusPill>
+          ) : (
+            <Tag color={opt.color}>{opt.label}</Tag>
+          )}
+          <span className={styles.optionRight}>
+            {isSel && (
+              <svg
+                className={styles.check}
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden
+              >
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+            )}
+            {onUpdateOptions && (
+              <button
+                type="button"
+                className={styles.colorTrigger}
+                aria-label={`修改「${opt.label}」颜色`}
+                title="更改颜色"
+                data-open={editingColor || undefined}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setColorEditLabel((cur) => (cur === opt.label ? null : opt.label));
+                }}
+              >
+                <span className={styles.colorTriggerDot} data-color={opt.color} />
+              </button>
+            )}
+          </span>
+        </div>
+        {editingColor && (
+          <div
+            className={styles.colorPalette}
+            role="group"
+            aria-label={`选择「${opt.label}」的颜色`}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {VIVID_TAG_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={styles.colorSwatch}
+                data-color={c}
+                data-selected={opt.color === c || undefined}
+                aria-label={TAG_COLOR_LABELS[c]}
+                title={TAG_COLOR_LABELS[c]}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void changeColor(opt.label, c);
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </li>
+    );
+  }
 
   return (
     <div
       ref={boxRef}
       className={styles.popover}
+      data-testid={isStatus ? "status-popover" : "option-popover"}
       style={{ left, top, width: POPOVER_W, maxHeight: window.innerHeight - top - 8 }}
       onKeyDown={onKeyDown}
     >
       <div className={styles.popInput}>
-        {selected.map((o) => (
-          <Tag
-            key={o}
-            color={tagColor(options, o)}
-            onRemove={() => void onChange(selected.filter((v) => v !== o))}
-            removeLabel={`移除「${o}」`}
-          >
-            {o}
-          </Tag>
-        ))}
+        {selected.map((o) =>
+          isStatus ? (
+            <StatusPill key={o} color={getOptionColor(normalized, o, true)}>
+              {o}
+            </StatusPill>
+          ) : (
+            <Tag
+              key={o}
+              color={getOptionColor(normalized, o, false)}
+              onRemove={() => void onChange(selected.filter((v) => v !== o))}
+              removeLabel={`移除「${o}」`}
+            >
+              {o}
+            </Tag>
+          ),
+        )}
         <input
           ref={inputRef}
           className={styles.search}
           value={query}
-          onChange={(e) => { setQuery(e.target.value); setActive(0); }}
-          placeholder="搜索选项…"
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          placeholder={onUpdateOptions ? "搜索或创建选项…" : "搜索选项…"}
           aria-label={`搜索「${label}」的选项`}
           role="combobox"
           aria-expanded="true"
@@ -286,40 +492,94 @@ function OptionPopover({ anchor, label, options, selected, multi, onChange, onCl
           aria-activedescendant={shown.length ? `${listId}-${Math.min(active, shown.length - 1)}` : undefined}
         />
       </div>
-      <div className={styles.groupHead}>{options.length ? "选择一个选项" : "这个字段还没有选项，到「字段设置」里添加"}</div>
-      <ul className={styles.list} role="listbox" id={listId} aria-multiselectable={multi || undefined} aria-label={label}>
-        {shown.map((o, i) => (
-          <li
-            key={o}
-            id={`${listId}-${i}`}
-            role="option"
-            aria-selected={selected.includes(o)}
-            className={styles.option}
-            data-active={i === Math.min(active, shown.length - 1) || undefined}
-            onMouseEnter={() => setActive(i)}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => pick(o)}
+
+      {isStatus ? (
+        <div className={styles.statusSections} role="listbox" id={listId} aria-label={label}>
+          {STATUS_GROUPS.map((grp) => {
+            const grpItems = shown.filter((o) => (o.group ?? "in_progress") === grp);
+            if (q && grpItems.length === 0) return null;
+            return (
+              <div key={grp} className={styles.statusSection} data-status-group={grp}>
+                <div className={styles.statusGroupHead}>{STATUS_GROUP_META[grp].label}</div>
+                <ul className={styles.list}>
+                  {grpItems.map((opt) => renderOptionRow(opt, shown.indexOf(opt)))}
+                </ul>
+              </div>
+            );
+          })}
+          {canCreate && (
+            <button
+              type="button"
+              className={styles.createOptionBtn}
+              disabled={creating}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void createOption("in_progress")}
+            >
+              + 创建状态「{trimmed}」
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className={styles.groupHead}>
+            {normalized.length
+              ? onUpdateOptions
+                ? "选择选项（点右侧色点改色）"
+                : "选择一个选项"
+              : "输入名称回车创建选项"}
+          </div>
+          <ul
+            className={styles.list}
+            role="listbox"
+            id={listId}
+            aria-multiselectable={multi || undefined}
+            aria-label={label}
           >
-            <Tag color={tagColor(options, o)}>{o}</Tag>
-            {selected.includes(o) && (
-              <svg className={styles.check} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M20 6 9 17l-5-5" />
-              </svg>
+            {shown.map((opt, idx) => renderOptionRow(opt, idx))}
+            {canCreate && (
+              <li>
+                <button
+                  type="button"
+                  className={styles.createOptionBtn}
+                  disabled={creating}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void createOption()}
+                >
+                  + 创建「{trimmed}」
+                </button>
+              </li>
             )}
-          </li>
-        ))}
-        {options.length > 0 && shown.length === 0 && <li className={styles.noMatch}>没有匹配的选项</li>}
-      </ul>
+            {normalized.length > 0 && shown.length === 0 && !canCreate && (
+              <li className={styles.noMatch}>没有匹配的选项</li>
+            )}
+          </ul>
+        </>
+      )}
     </div>
   );
 }
 
-/* ------------------------------ 类型图标 ------------------------------ */
+/* ------------------------------ 类型图标（含主标题列 Aa 与 13 种字段） ------------------------------ */
 
-export type PropType = "text" | "number" | "select" | "multiSelect" | "date" | "person" | "checkbox" | "url" | "formula" | "relation" | "rollup" | "file";
+export type PropType = FieldType;
 
-/** D-04：列头 / peek 标签前的 16×16 类型图标，颜色继承 currentColor */
-export function TypeIcon({ type, className }: { type: PropType; className?: string }) {
+/** 列头 / peek 标签前的 16×16 类型图标，主标题列显示 Notion 风格 Aa 字形 */
+export function TypeIcon({
+  type,
+  primary,
+  className,
+}: {
+  type: PropType;
+  primary?: boolean;
+  className?: string;
+}) {
+  if (primary) {
+    return (
+      <span className={`${styles.aaIcon} ${className ?? ""}`} aria-hidden="true">
+        Aa
+      </span>
+    );
+  }
   const p = {
     className,
     width: 16,
@@ -327,35 +587,97 @@ export function TypeIcon({ type, className }: { type: PropType; className?: stri
     viewBox: "0 0 24 24",
     fill: "none",
     stroke: "currentColor",
-    strokeWidth: 2,
+    strokeWidth: 1.9,
     strokeLinecap: "round" as const,
     strokeLinejoin: "round" as const,
     "aria-hidden": true,
   };
   switch (type) {
     case "number":
-      return <svg {...p}><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" />
+        </svg>
+      );
     case "select":
-      return <svg {...p}><circle cx="12" cy="12" r="9" /><path d="m8 11 4 4 4-4" /></svg>;
+      return (
+        <svg {...p}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="m8 11 4 4 4-4" />
+        </svg>
+      );
     case "multiSelect":
-      return <svg {...p}><path d="M9 6h11M9 12h11M9 18h11" /><path d="m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="M9 6h11M9 12h11M9 18h11" />
+          <path d="m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2" />
+        </svg>
+      );
+    case "status":
+      return (
+        <svg {...p}>
+          <circle cx="12" cy="12" r="8.5" strokeDasharray="4 3" />
+          <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+        </svg>
+      );
     case "date":
-      return <svg {...p}><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>;
+      return (
+        <svg {...p}>
+          <rect x="3" y="4" width="18" height="17" rx="2" />
+          <path d="M16 2v4M8 2v4M3 10h18" />
+        </svg>
+      );
     case "person":
-      return <svg {...p}><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg>;
+      return (
+        <svg {...p}>
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4 21a8 8 0 0 1 16 0" />
+        </svg>
+      );
     case "checkbox":
-      return <svg {...p}><rect x="3" y="3" width="18" height="18" rx="3" /><path d="m8 12 3 3 5-6" /></svg>;
+      return (
+        <svg {...p}>
+          <rect x="3" y="3" width="18" height="18" rx="3" />
+          <path d="m8 12 3 3 5-6" />
+        </svg>
+      );
     case "url":
-      return <svg {...p}><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" />
+          <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+        </svg>
+      );
     case "formula":
-      return <svg {...p}><path d="M18 4H6l6 8-6 8h12" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="M18 4H6l6 8-6 8h12" />
+        </svg>
+      );
     case "relation":
-      return <svg {...p}><path d="M7 17 17 7M8 7h9v9" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="M7 17 17 7M8 7h9v9" />
+        </svg>
+      );
     case "rollup":
-      return <svg {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6M11 8v6" /></svg>;
+      return (
+        <svg {...p}>
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5M8 11h6M11 8v6" />
+        </svg>
+      );
     case "file":
-      return <svg {...p}><path d="m21 11-8.5 8.5a6 6 0 0 1-8.5-8.5L12.5 2.5a4 4 0 0 1 5.7 5.7L9.6 16.8a2 2 0 0 1-2.8-2.8L15 6" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="m21 11-8.5 8.5a6 6 0 0 1-8.5-8.5L12.5 2.5a4 4 0 0 1 5.7 5.7L9.6 16.8a2 2 0 0 1-2.8-2.8L15 6" />
+        </svg>
+      );
     default:
-      return <svg {...p}><path d="M4 6h16M4 12h16M4 18h10" /></svg>;
+      return (
+        <svg {...p}>
+          <path d="M4 6h16M4 12h16M4 18h10" />
+        </svg>
+      );
   }
 }

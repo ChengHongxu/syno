@@ -1,22 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
 import { RecordPeek, UrlOpen, type Field, type FieldType, type RecordRow, type RollupFn } from "./RecordPeek.tsx";
 import { FileCell } from "./FileCell.tsx";
 import { RelationPicker } from "./RelationPicker.tsx";
-import { TemplateSplitButton, type RecordTemplateItem } from "./TemplateManagerModal.tsx";
-import { DateValue, OptionValue, TypeIcon } from "./PropertyCells.tsx";
+import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
+import { DateValue, OptionValue, StatusPill, Tag, TypeIcon } from "./PropertyCells.tsx";
+import { AddFieldPopover, ColumnMenuPopover } from "./AddFieldPopover.tsx";
 import { XIcon } from "../../components/icons.tsx";
 import { useQueryFilters, type SortRule } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
-
-const TYPE_LABEL: Record<FieldType, string> = {
-  text: "文本", number: "数字", select: "单选", multiSelect: "多选",
-  date: "日期", person: "人员", checkbox: "勾选", url: "链接",
-  formula: "计算", relation: "关联", rollup: "汇总", file: "文件",
-};
+import {
+  ALL_FIELD_TYPES,
+  CALC_LABELS,
+  COMMON_CALCS,
+  DEFAULT_SELECT_OPTIONS,
+  DEFAULT_STATUS_OPTIONS,
+  FIELD_TYPE_LABEL,
+  NUMERIC_CALCS,
+  STATUS_GROUPS,
+  computeCalculation,
+  formatDateValue,
+  getOptionLabels,
+  getPrimaryFieldId,
+  isDateObject,
+  isNumericColumn,
+  normalizeOptions,
+  type CalcType,
+  type NormalizedOption,
+} from "./optionUtils.ts";
 
 const ROLLUP_FN_LABELS: Record<RollupFn, string> = {
   count: "计数（关联记录数）",
@@ -28,36 +43,33 @@ const ROLLUP_FN_LABELS: Record<RollupFn, string> = {
   values: "拼接去重值（文本/选项/标题）",
 };
 
+const GROUPABLE_TYPES = new Set<FieldType>(["status", "select", "checkbox", "person"]);
+
 interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
   onRecordsChanged?: () => void;
-  /** 审计面板打开时自增，用来收起本视图的 Side Peek（D-25） */
   peekCloseSignal?: number;
-  /** Side Peek 开关变化时通知外层（D-25） */
   onPeekChange?: (open: boolean) => void;
+  groupBy: string | null;
+  onGroupBy: (fieldId: string | null) => void;
+  calculations: Record<string, CalcType>;
+  onCalculationsChange: (next: Record<string, CalcType>) => void;
+  persistedWidths?: Record<string, number>;
+  onPersistWidths: (next: Record<string, number>) => void;
 }
 
-/** 列宽的本地存储键。按集合分开存：不同集合的字段结构不同 */
 function widthKey(collectionId: string): string {
   return `syno:colwidths:${collectionId}`;
 }
 
-const MIN_COL_WIDTH = 100; /* 07 最小列宽 100 */
-/** 07：标题列默认 200，其他列 140 */
-const TITLE_COL_WIDTH = 200;
-const COL_WIDTH = 140;
-/** 表头末尾「+ / …」那一列的宽度：两个 28 按钮 + 内边距（推断） */
-const TAIL_COL_WIDTH = 72;
+const CHECK_COL_WIDTH = 34;
+const MIN_COL_WIDTH = 100;
+const TITLE_COL_WIDTH = 220;
+const COL_WIDTH = 148;
+const TAIL_COL_WIDTH = 44;
 const MAX_COL_WIDTH = 640;
 
-/**
- * 读取记住的列宽。
- *
- * 存本地而不是存到 collection 的 props 里：列宽是「这台设备上这个人怎么看」，
- * 不是集合的定义。存进 props 会让别人的窗口宽度决定你的表格，
- * 还会让每次拖动列宽都产生一条审计记录。
- */
 function loadWidths(collectionId: string): Record<string, number> {
   try {
     const raw = localStorage.getItem(widthKey(collectionId));
@@ -72,20 +84,32 @@ function loadWidths(collectionId: string): Record<string, number> {
     }
     return out;
   } catch {
-    return {}; // 隐私模式 / 存储被禁：只是不记住列宽，不影响使用
+    return {};
   }
 }
 
-/**
- * 集合表格视图。
- *
- * 三条取舍：
- * 1. 单元格编辑即保存。每次改动打一次 record.update，不做「保存按钮」——
- *    表格的价值就是快速录入，多一步确认会毁掉它。
- * 2. 保存中不做乐观回填：输入框用本地 state，保存成功后用返回值覆盖。
- *    直接乐观写回会让失败的编辑看起来成功了。
- * 3. 新增行追加到末尾（sort_key 递增），因此已有行不会跳位。
- */
+function formatComputedValue(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw.toLocaleString("zh-CN", { maximumFractionDigits: 4 }) : "";
+  }
+  if (typeof raw === "boolean") return raw ? "是" : "否";
+  if (isDateObject(raw)) return formatDateValue(raw);
+  if (Array.isArray(raw)) {
+    return raw.map((item) => formatComputedValue(item)).filter(Boolean).join(", ");
+  }
+  return String(raw);
+}
+
+interface RowGroup {
+  key: string;
+  label: string;
+  pillType: "status" | "tag" | "plain";
+  color?: string;
+  rows: RecordRow[];
+  createValues: Record<string, unknown>;
+}
+
 export default function TableView({
   collectionId,
   token,
@@ -97,12 +121,26 @@ export default function TableView({
   onFilters,
   onSorts,
   onFields,
+  searchQuery,
+  createdEvent,
+  schemaVersion,
+  onOpenSettings,
+  groupBy,
+  onGroupBy,
+  calculations,
+  onCalculationsChange,
+  persistedWidths,
+  onPersistWidths,
 }: Props) {
   const [fields, setFields] = useState<Field[]>([]);
-  // 字段设置面板要拿到全部字段；表格只画可见的
-  const shown = fields.filter((f) => !f.hidden);
+  const primaryFieldId = useMemo(() => getPrimaryFieldId(fields), [fields]);
+  // 主标题列始终强制可见
+  const shown = useMemo(
+    () => fields.filter((f) => !f.hidden || f.id === primaryFieldId),
+    [fields, primaryFieldId],
+  );
+
   const [rows, setRows] = useState<RecordRow[]>([]);
-  const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
   const closePeek = useCallback(() => setSelectedRecord(null), []);
@@ -112,7 +150,6 @@ export default function TableView({
     setRelationTitles((prev) => ({ ...prev, ...extra }));
   }, []);
 
-  // Side Peek 与右侧审计面板互斥（D-25）
   usePeekExclusion({
     peekOpen: selectedRecord !== null,
     onPeekChange,
@@ -121,13 +158,35 @@ export default function TableView({
   });
 
   const queryFilters = useQueryFilters(filters, fields);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  // "new"：从表头 + 进来，面板打开时直接新建一个字段
-  const [settingsOpen, setSettingsOpen] = useState<false | "edit" | "new">(false);
-  const [widths, setWidths] = useState<Record<string, number>>(() => loadWidths(collectionId));
+
+  // 列宽（优先服务端持久化，兜底 localStorage）
+  const [widths, setWidths] = useState<Record<string, number>>(() => ({
+    ...loadWidths(collectionId),
+    ...(persistedWidths ?? {}),
+  }));
+  useEffect(() => {
+    if (persistedWidths && Object.keys(persistedWidths).length > 0) {
+      setWidths((prev) => ({ ...prev, ...persistedWidths }));
+    }
+  }, [persistedWidths]);
+
+  // 轻量浮层状态：新增列 Popover、列操作菜单、内联列重命名、列尾统计菜单
+  const [addFieldAnchor, setAddFieldAnchor] = useState<DOMRect | null>(null);
+  const [colMenu, setColMenu] = useState<{ field: Field; anchor: DOMRect } | null>(null);
+  const [renamingFieldId, setRenamingFieldId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [calcMenu, setCalcMenu] = useState<{ field: Field; anchor: DOMRect } | null>(null);
+
+  // 行多选 + 折叠分组
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const lastCreatedSeqRef = useRef(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -151,11 +210,13 @@ export default function TableView({
         ),
       );
       setFields(data.fields);
-      onFields(data.fields);
+      onFields(data.fields, {
+        templates: data.templates ?? [],
+        relationTitles: data.relationTitles,
+      });
       setRows(data.rows);
-      setTotal(data.total);
-      setTemplates(data.templates ?? []);
       setRelationTitles(data.relationTitles ?? {});
+      setSelectedIds((prev) => new Set([...prev].filter((id) => data.rows.some((r) => r.id === id))));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
@@ -164,20 +225,187 @@ export default function TableView({
     }
   }, [collectionId, token, sorts, queryFilters, onFields]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load, schemaVersion]);
 
-  async function addRow() {
+  // 响应工具栏「新建 ▾」创建的记录
+  useEffect(() => {
+    if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
+    lastCreatedSeqRef.current = createdEvent.seq;
+    mergeRelationTitles(createdEvent.relationTitles);
+    setRows((prev) =>
+      prev.some((r) => r.id === createdEvent.record.id) ? prev : [...prev, createdEvent.record],
+    );
+    if (createdEvent.fromTemplate) {
+      setSelectedRecord(createdEvent.record);
+    }
+  }, [createdEvent, mergeRelationTitles]);
+
+  // 表内搜索过滤
+  const visibleRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((r) => {
+      if ((r.title || "").toLowerCase().includes(q)) return true;
+      return shown.some((f) => {
+        const v = r.props[f.id];
+        if (v === undefined || v === null) return false;
+        if (isDateObject(v)) return formatDateValue(v).toLowerCase().includes(q);
+        if (Array.isArray(v)) return v.some((x) => String(x).toLowerCase().includes(q));
+        return String(v).toLowerCase().includes(q);
+      });
+    });
+  }, [rows, shown, searchQuery]);
+
+  // 全选框 indeterminate 状态
+  const selectedVisible = useMemo(
+    () => visibleRows.filter((r) => selectedIds.has(r.id)),
+    [visibleRows, selectedIds],
+  );
+  const allChecked = visibleRows.length > 0 && selectedVisible.length === visibleRows.length;
+  const someChecked = selectedVisible.length > 0 && !allChecked;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someChecked;
+    }
+  }, [someChecked]);
+
+  // 按字段分组
+  const groupField = useMemo(
+    () => (groupBy ? fields.find((f) => f.id === groupBy && GROUPABLE_TYPES.has(f.type)) ?? null : null),
+    [fields, groupBy],
+  );
+
+  const groupedRows = useMemo((): RowGroup[] | null => {
+    if (!groupField) return null;
+    const fid = groupField.id;
+
+    if (groupField.type === "status") {
+      const opts = normalizeOptions(groupField.options, true);
+      // 按三阶段顺序排列：todo → in_progress → complete
+      const ordered = [...opts].sort(
+        (a, b) =>
+          STATUS_GROUPS.indexOf(a.group ?? "in_progress") -
+          STATUS_GROUPS.indexOf(b.group ?? "in_progress"),
+      );
+      const optionSet = new Set(ordered.map((o) => o.label));
+      const groups: RowGroup[] = ordered.map((o) => ({
+        key: `status:${o.label}`,
+        label: o.label,
+        pillType: "status",
+        color: o.color,
+        rows: visibleRows.filter((r) => r.props[fid] === o.label),
+        createValues: { [fid]: o.label },
+      }));
+      const unset = visibleRows.filter((r) => {
+        const val = r.props[fid];
+        return typeof val !== "string" || !optionSet.has(val);
+      });
+      if (unset.length > 0) {
+        groups.push({
+          key: "__unset__",
+          label: `无${groupField.name}`,
+          pillType: "plain",
+          rows: unset,
+          createValues: {},
+        });
+      }
+      return groups;
+    }
+
+    if (groupField.type === "select") {
+      const opts = normalizeOptions(groupField.options, false);
+      const optionSet = new Set(opts.map((o) => o.label));
+      const groups: RowGroup[] = opts.map((o) => ({
+        key: `select:${o.label}`,
+        label: o.label,
+        pillType: "tag",
+        color: o.color,
+        rows: visibleRows.filter((r) => r.props[fid] === o.label),
+        createValues: { [fid]: o.label },
+      }));
+      const unset = visibleRows.filter((r) => {
+        const val = r.props[fid];
+        return typeof val !== "string" || !optionSet.has(val);
+      });
+      if (unset.length > 0) {
+        groups.push({
+          key: "__unset__",
+          label: `无${groupField.name}`,
+          pillType: "plain",
+          rows: unset,
+          createValues: {},
+        });
+      }
+      return groups;
+    }
+
+    if (groupField.type === "checkbox") {
+      return [
+        {
+          key: "check:true",
+          label: `已勾选（${groupField.name}）`,
+          pillType: "plain",
+          rows: visibleRows.filter((r) => r.props[fid] === true),
+          createValues: { [fid]: true },
+        },
+        {
+          key: "check:false",
+          label: `未勾选（${groupField.name}）`,
+          pillType: "plain",
+          rows: visibleRows.filter((r) => r.props[fid] !== true),
+          createValues: { [fid]: false },
+        },
+      ];
+    }
+
+    // person
+    const byPerson = new Map<string, RecordRow[]>();
+    const empty: RecordRow[] = [];
+    for (const r of visibleRows) {
+      const raw = typeof r.props[fid] === "string" ? r.props[fid].trim() : "";
+      if (!raw) {
+        empty.push(r);
+      } else {
+        const list = byPerson.get(raw) ?? [];
+        list.push(r);
+        byPerson.set(raw, list);
+      }
+    }
+    const groups: RowGroup[] = [...byPerson.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, "zh-CN"))
+      .map(([name, list]) => ({
+        key: `person:${name}`,
+        label: name,
+        pillType: "plain",
+        rows: list,
+        createValues: { [fid]: name },
+      }));
+    if (empty.length > 0 || groups.length === 0) {
+      groups.push({
+        key: "__unset__",
+        label: "未分配",
+        pillType: "plain",
+        rows: empty,
+        createValues: {},
+      });
+    }
+    return groups;
+  }, [groupField, visibleRows]);
+
+  async function addRow(values: Record<string, unknown> = {}) {
     if (adding) return;
     setAdding(true);
     try {
       const data = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
         "record.create",
-        { collectionId, values: {} },
+        { collectionId, values },
         token,
       );
       mergeRelationTitles(data.relationTitles);
-      setRows((prev) => [...prev, data.record]);
-      setTotal((t) => t + 1);
+      setRows((prev) => (prev.some((r) => r.id === data.record.id) ? prev : [...prev, data.record]));
       onRecordsChanged?.();
       setError(null);
     } catch (e) {
@@ -187,254 +415,897 @@ export default function TableView({
     }
   }
 
-  /** 单元格保存：成功后以服务端返回为准，失败回滚到旧值 */
   function saved(updated: RecordRow) {
     setRows((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
   }
 
-  /** 列宽只在拖动结束时落盘一次，不是每一帧都写 localStorage */
+  async function persistSchema(nextFields: Field[]) {
+    const data = await callOp<{ fields: Field[] }>(
+      "collection.updateSchema",
+      {
+        collectionId,
+        fields: nextFields.map((f) => ({
+          ...f,
+          name: f.name.trim(),
+          hidden: f.id === primaryFieldId ? undefined : f.hidden || undefined,
+          sensitive: f.sensitive || undefined,
+        })),
+      },
+      token,
+    );
+    setFields(data.fields);
+    onFields(data.fields);
+    setError(null);
+    return data.fields;
+  }
+
+  const updateFieldOptions = useCallback(
+    async (fieldId: string, nextOptions: NormalizedOption[]) => {
+      const nextFields = fields.map((f) => (f.id === fieldId ? { ...f, options: nextOptions } : f));
+      try {
+        await persistSchema(nextFields);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "更新选项失败");
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fields, collectionId, token, primaryFieldId],
+  );
+
+  async function handleCreateField(newField: Field, startInlineRename: boolean) {
+    const nextFields = [...fields, newField];
+    const savedFields = await persistSchema(nextFields);
+    if (startInlineRename) {
+      const created = savedFields.find((f) => f.id === newField.id) ?? newField;
+      setRenamingFieldId(created.id);
+      setRenameDraft(created.name);
+      window.setTimeout(() => {
+        if (scrollerRef.current) {
+          scrollerRef.current.scrollLeft = scrollerRef.current.scrollWidth;
+        }
+      }, 30);
+    }
+  }
+
+  async function commitColumnRename(fieldId: string) {
+    const target = fields.find((f) => f.id === fieldId);
+    setRenamingFieldId(null);
+    if (!target) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed || trimmed === target.name) return;
+    if (fields.some((f) => f.id !== fieldId && f.name.trim() === trimmed)) {
+      setError(`列名「${trimmed}」已存在`);
+      return;
+    }
+    try {
+      await persistSchema(fields.map((f) => (f.id === fieldId ? { ...f, name: trimmed } : f)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重命名列失败");
+    }
+  }
+
+  async function hideColumn(fieldId: string) {
+    if (fieldId === primaryFieldId) return;
+    try {
+      await persistSchema(fields.map((f) => (f.id === fieldId ? { ...f, hidden: true } : f)));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "隐藏列失败");
+    }
+  }
+
+  async function deleteColumn(fieldId: string) {
+    if (fieldId === primaryFieldId || fields.length <= 1) return;
+    try {
+      await persistSchema(fields.filter((f) => f.id !== fieldId));
+      if (groupBy === fieldId) onGroupBy(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "删除列失败");
+    }
+  }
+
   function commitWidth(fieldId: string, width: number) {
-    const next = { ...widths, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, width)) };
+    const next = { ...widths, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, Math.round(width))) };
     setWidths(next);
     try {
       localStorage.setItem(widthKey(collectionId), JSON.stringify(next));
     } catch {
-      // 存不进去就只是下次打开恢复默认，不影响当前会话
+      /* ignore */
     }
+    onPersistWidths(next);
   }
 
-  /** 拖动期间只改本地 state，不落盘 */
   function previewWidth(fieldId: string, width: number) {
-    setWidths((prev) => ({ ...prev, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, width)) }));
+    setWidths((prev) => ({
+      ...prev,
+      [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, Math.round(width))),
+    }));
   }
 
-  /**
-   * 点列头：升序 → 降序 → 取消。普通点击只保留这一列；
-   * 按住 Shift 点击则在已有排序后追加（或循环这一列），实现多字段排序。
-   */
-  function toggleSort(fieldId: string, additive: boolean) {
-    const cur = sorts.find((s) => s.field === fieldId);
-    const nextDir: SortRule["dir"] | null = !cur ? "asc" : cur.dir === "asc" ? "desc" : null;
-    if (!additive) {
-      onSorts(nextDir ? [{ field: fieldId, dir: nextDir }] : []);
-      return;
+  function toggleRowSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    if (allChecked) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(visibleRows.map((r) => r.id)));
     }
-    if (!cur) {
-      onSorts([...sorts, { field: fieldId, dir: "asc" }]);
-      return;
+  }
+
+  async function handleBatchUpdate(fieldId: string, value: unknown) {
+    const ids = selectedVisible.map((r) => r.id);
+    if (ids.length === 0) return;
+    const results = await Promise.allSettled(
+      ids.map((id) =>
+        callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
+          "record.update",
+          { recordId: id, values: { [fieldId]: value } },
+          token,
+        ),
+      ),
+    );
+    const updatedMap = new Map<string, RecordRow>();
+    let failed = 0;
+    for (const res of results) {
+      if (res.status === "fulfilled") {
+        updatedMap.set(res.value.record.id, res.value.record);
+        mergeRelationTitles(res.value.relationTitles);
+      } else {
+        failed += 1;
+      }
     }
-    if (!nextDir) {
-      onSorts(sorts.filter((s) => s.field !== fieldId));
-      return;
+    setRows((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
+    if (selectedRecord && updatedMap.has(selectedRecord.id)) {
+      setSelectedRecord(updatedMap.get(selectedRecord.id) ?? null);
     }
-    onSorts(sorts.map((s) => (s.field === fieldId ? { ...s, dir: nextDir } : s)));
+    setError(failed > 0 ? `${failed} 条记录批量修改失败` : null);
+    onRecordsChanged?.();
+  }
+
+  async function handleBatchDelete() {
+    const ids = selectedVisible.map((r) => r.id);
+    if (ids.length === 0) return;
+    const results = await Promise.allSettled(
+      ids.map((id) => callOp<{ deletedIds: string[] }>("node.delete", { nodeId: id }, token)),
+    );
+    const deleted = new Set(ids.filter((_, idx) => results[idx]?.status === "fulfilled"));
+    const failed = ids.length - deleted.size;
+    setRows((prev) => prev.filter((r) => !deleted.has(r.id)));
+    setSelectedIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
+    if (selectedRecord && deleted.has(selectedRecord.id)) {
+      setSelectedRecord(null);
+    }
+    setError(failed > 0 ? `${failed} 条记录删除失败` : null);
+    onRecordsChanged?.();
+  }
+
+  function colWidth(fieldId: string): number {
+    return widths[fieldId] ?? (fieldId === primaryFieldId ? TITLE_COL_WIDTH : COL_WIDTH);
   }
 
   const activeFilters = queryFilters.length;
-  const peekIndex = selectedRecord ? rows.findIndex((r) => r.id === selectedRecord.id) : -1;
+  const peekIndex = selectedRecord ? visibleRows.findIndex((r) => r.id === selectedRecord.id) : -1;
+  const tableWidth =
+    CHECK_COL_WIDTH + shown.reduce((sum, f) => sum + colWidth(f.id), 0) + TAIL_COL_WIDTH;
+  const totalColSpan = shown.length + 2;
 
-  function colWidth(fieldId: string, index: number): number {
-    return widths[fieldId] ?? (index === 0 ? TITLE_COL_WIDTH : COL_WIDTH);
+  const batchEditableFields = useMemo(
+    () =>
+      fields.filter(
+        (f) =>
+          f.type === "status" ||
+          f.type === "select" ||
+          f.type === "checkbox" ||
+          f.type === "person" ||
+          f.type === "text",
+      ),
+    [fields],
+  );
+
+  function renderDataRow(r: RecordRow) {
+    const isChecked = selectedIds.has(r.id);
+    const isPeek = selectedRecord?.id === r.id;
+    return (
+      <tr
+        key={r.id}
+        data-row-id={r.id}
+        data-peek={isPeek ? "true" : undefined}
+        data-selected={isChecked ? "true" : undefined}
+      >
+        <td className={styles.checkTd}>
+          <input
+            type="checkbox"
+            className={styles.rowCheck}
+            checked={isChecked}
+            onChange={() => toggleRowSelect(r.id)}
+            aria-label={`选择 ${r.title || "无标题"}`}
+            data-testid="row-select-checkbox"
+          />
+        </td>
+        {shown.map((f) => {
+          const isPrimary = f.id === primaryFieldId;
+          const raw = r.props[f.id];
+          const numericComputed =
+            (f.type === "formula" || f.type === "rollup") && typeof raw === "number";
+          return (
+            <td
+              key={f.id}
+              data-type={f.type}
+              data-field-id={f.id}
+              data-numeric={numericComputed ? "true" : undefined}
+              className={isPrimary ? styles.firstCell : undefined}
+            >
+              {isPrimary && (
+                <button
+                  className={styles.openBtn}
+                  onClick={() => setSelectedRecord(isPeek ? null : r)}
+                  aria-label={isPeek ? "关闭侧边预览" : `打开 ${r.title || "无标题"}`}
+                  data-testid="row-open-btn"
+                  type="button"
+                >
+                  <OpenIcon />
+                  {isPeek ? "关闭" : "打开"}
+                </button>
+              )}
+              <Cell
+                field={f}
+                isPrimary={isPrimary}
+                row={r}
+                relationTitles={relationTitles}
+                onRelationTitles={mergeRelationTitles}
+                onUpdateFieldOptions={updateFieldOptions}
+                token={token}
+                onSaved={(updated) => {
+                  saved(updated);
+                  if (selectedRecord?.id === updated.id) {
+                    setSelectedRecord(updated);
+                  }
+                  onRecordsChanged?.();
+                }}
+                onError={setError}
+              />
+            </td>
+          );
+        })}
+        <td className={styles.tailTd} />
+      </tr>
+    );
   }
-  // 固定布局：表宽 = 各列宽之和，列宽才真正等于设定值（07 表格不撑满容器）
-  const tableWidth = shown.reduce((sum, f, i) => sum + colWidth(f.id, i), 0) + TAIL_COL_WIDTH;
 
-  if (loading && rows.length === 0) {
-    return <p className={styles.hint}>加载集合…</p>;
+  if (loading && rows.length === 0 && fields.length === 0) {
+    return <p className={styles.hint}>加载数据表中…</p>;
   }
   if (error && rows.length === 0 && fields.length === 0) {
     return <p className={styles.hint}>{error}</p>;
   }
 
   return (
-    <div className={styles.wrap}>
-      <header className={styles.toolbar}>
-        <span className={styles.count}>
-          {activeFilters > 0 ? `${rows.length} / ${total} 条记录` : `${rows.length} 条记录`}
-        </span>
-        {error && <span className={styles.error} role="alert">{error}</span>}
-        <span className={styles.spacer} />
-        <button
-          className={styles.ghostBtn}
-          onClick={() => setSettingsOpen("edit")}
-          aria-haspopup="dialog"
-          aria-label="字段设置"
-          title="字段设置"
-        >
-          <SlidersIcon />
-        </button>
-        <TemplateSplitButton
-          collectionId={collectionId}
-          token={token}
-          fields={fields}
-          templates={templates}
-          relationTitles={relationTitles}
-          onTemplatesChange={setTemplates}
-          onError={setError}
-          onRecordCreated={(rec, opts) => {
-            mergeRelationTitles(opts.relationTitles);
-            setRows((prev) => (prev.some((r) => r.id === rec.id) ? prev : [...prev, rec]));
-            setTotal((t) => t + 1);
-            onRecordsChanged?.();
-            if (opts.fromTemplate) {
-              setSelectedRecord(rec);
-            }
-          }}
-        />
-      </header>
+    <div className={styles.wrap} data-testid="table-view">
+      {error && (
+        <div className={styles.errorBanner} role="alert">
+          {error}
+        </div>
+      )}
 
-      <div className={styles.scroller}>
+      <div className={styles.scroller} ref={scrollerRef}>
         <table className={styles.table} style={{ width: tableWidth }}>
           <colgroup>
-            {shown.map((f, fi) => (
-              <col key={f.id} style={{ width: colWidth(f.id, fi) }} />
+            <col style={{ width: CHECK_COL_WIDTH }} />
+            {shown.map((f) => (
+              <col key={f.id} style={{ width: colWidth(f.id) }} />
             ))}
             <col style={{ width: TAIL_COL_WIDTH }} />
           </colgroup>
           <thead>
             <tr>
-              {shown.map((f) => (
-                <th key={f.id} scope="col" data-type={f.type}>
-                  <button
-                    className={styles.thBtn}
-                    onClick={(e) => toggleSort(f.id, e.shiftKey)}
-                    title="点击排序；按住 Shift 追加次级排序"
+              <th scope="col" className={styles.checkTh}>
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  className={styles.rowCheck}
+                  checked={allChecked}
+                  onChange={toggleSelectAll}
+                  aria-label="全选记录"
+                  data-testid="table-select-all"
+                />
+              </th>
+              {shown.map((f) => {
+                const isPrimary = f.id === primaryFieldId;
+                const isRenaming = renamingFieldId === f.id;
+                return (
+                  <th
+                    key={f.id}
+                    scope="col"
+                    data-type={f.type}
+                    data-field-id={f.id}
+                    data-primary={isPrimary ? "true" : undefined}
                   >
-                    <TypeIcon type={f.type} className={styles.typeIcon} />
-                    <span className={styles.thName}>{f.name}</span>
-                    {f.sensitive && (
-                      <span className={styles.sensitiveBadge} title="敏感字段：Agent 修改需人工审批">
-                        敏感
-                      </span>
+                    {isRenaming ? (
+                      <div className={styles.thRenameWrap}>
+                        <TypeIcon type={f.type} primary={isPrimary} className={styles.typeIcon} />
+                        <input
+                          className={styles.thRenameInput}
+                          value={renameDraft}
+                          autoFocus
+                          aria-label="重命名列"
+                          data-testid="col-rename-input"
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={() => void commitColumnRename(f.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setRenamingFieldId(null);
+                            }
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.thBtn}
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setColMenu((cur) =>
+                            cur?.field.id === f.id ? null : { field: f, anchor: rect },
+                          );
+                        }}
+                        title={`点击打开「${f.name}」列操作菜单`}
+                      >
+                        <TypeIcon type={f.type} primary={isPrimary} className={styles.typeIcon} />
+                        <span className={styles.thName}>{f.name}</span>
+                        {f.sensitive && (
+                          <span className={styles.sensitiveBadge} title="敏感字段：Agent 修改需人工审批">
+                            敏感
+                          </span>
+                        )}
+                        <SortMark sorts={sorts} fieldId={f.id} />
+                      </button>
                     )}
-                    <SortMark sorts={sorts} fieldId={f.id} />
-                  </button>
-                  <ColumnResizer
-                    fieldId={f.id}
-                    width={widths[f.id]}
-                    onPreview={previewWidth}
-                    onCommit={commitWidth}
-                  />
-                </th>
-              ))}
-              {/* D-11：表头最右的 + 和 …（07）。字段的增改仍走现有字段设置面板 */}
+                    <ColumnResizer
+                      fieldId={f.id}
+                      width={widths[f.id]}
+                      onPreview={previewWidth}
+                      onCommit={commitWidth}
+                    />
+                  </th>
+                );
+              })}
+              {/* 轻量表头 + 按钮（点击弹出 AddFieldPopover，无重复属性按钮） */}
               <th className={styles.tailTh}>
                 <span className={styles.tailBtns}>
-                  <button className={styles.tailBtn} onClick={() => setSettingsOpen("new")} aria-label="添加字段" title="添加字段" type="button">
+                  <button
+                    className={styles.tailBtn}
+                    onClick={(e) => setAddFieldAnchor(e.currentTarget.getBoundingClientRect())}
+                    aria-label="添加字段"
+                    title="添加属性列"
+                    data-testid="table-add-field-btn"
+                    type="button"
+                  >
                     <PlusIcon />
-                  </button>
-                  <button className={styles.tailBtn} onClick={() => setSettingsOpen("edit")} aria-label="字段设置" title="字段设置" type="button">
-                    <DotsIcon />
                   </button>
                 </span>
               </th>
             </tr>
           </thead>
+
           <tbody>
-            {rows.length === 0 ? (
+            {groupedRows ? (
+              groupedRows.map((group) => {
+                const collapsed = collapsedGroups.has(group.key);
+                return (
+                  <GroupSection
+                    key={group.key}
+                    group={group}
+                    collapsed={collapsed}
+                    colSpan={totalColSpan}
+                    adding={adding}
+                    onToggle={() =>
+                      setCollapsedGroups((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(group.key)) next.delete(group.key);
+                        else next.add(group.key);
+                        return next;
+                      })
+                    }
+                    onAddInGroup={() => void addRow(group.createValues)}
+                    renderRow={renderDataRow}
+                  />
+                );
+              })
+            ) : visibleRows.length === 0 ? (
               <tr>
-                {/* D-23：保留表头，下方 144 高的居中区域 + 两个描边按钮（12） */}
-                <td colSpan={shown.length + 1} className={styles.emptyCell}>
+                <td colSpan={totalColSpan} className={styles.emptyCell}>
                   <div className={styles.emptyBox}>
-                    <p className={styles.emptyText}>{activeFilters > 0 ? "没有符合筛选条件的记录" : "还没有记录"}</p>
+                    <p className={styles.emptyText}>
+                      {activeFilters > 0 || searchQuery.trim()
+                        ? "没有符合条件的记录"
+                        : "还没有记录"}
+                    </p>
                     <div className={styles.emptyActions}>
                       {activeFilters > 0 && (
-                        <button className={styles.outlineBtn} onClick={() => onFilters([])} type="button">清除筛选</button>
+                        <button
+                          className={styles.outlineBtn}
+                          onClick={() => onFilters([])}
+                          type="button"
+                        >
+                          清除筛选
+                        </button>
                       )}
-                      <button className={styles.outlineBtn} onClick={addRow} disabled={adding} type="button">
-                        <PlusIcon /> 新记录
+                      <button
+                        className={styles.outlineBtn}
+                        onClick={() => void addRow()}
+                        disabled={adding}
+                        type="button"
+                      >
+                        <PlusIcon /> 新建记录
                       </button>
                     </div>
                   </div>
                 </td>
               </tr>
             ) : (
-              rows.map((r) => (
-                <tr key={r.id} data-peek={selectedRecord?.id === r.id || undefined}>
-                  {shown.map((f, fi) => (
-                    <td key={f.id} data-type={f.type} className={fi === 0 ? styles.firstCell : undefined}>
-                      {fi === 0 && (
-                        <button
-                          className={styles.openBtn}
-                          onClick={() => setSelectedRecord(selectedRecord?.id === r.id ? null : r)}
-                          aria-label={selectedRecord?.id === r.id ? "关闭侧边预览" : `在侧边预览中打开 ${r.title || "无标题"}`}
-                          type="button"
-                        >
-                          <OpenIcon />
-                          {selectedRecord?.id === r.id ? "关闭" : "打开"}
-                        </button>
-                      )}
-                      <Cell
-                        field={f}
-                        row={r}
-                        relationTitles={relationTitles}
-                        onRelationTitles={mergeRelationTitles}
-                        token={token}
-                        onSaved={(updated) => {
-                          saved(updated);
-                          if (selectedRecord?.id === updated.id) {
-                            setSelectedRecord(updated);
-                          }
-                        }}
-                        onError={setError}
-                      />
-                    </td>
-                  ))}
-                  <td className={styles.tailTd} />
-                </tr>
-              ))
+              visibleRows.map(renderDataRow)
             )}
-            {rows.length > 0 && (
+
+            {!groupedRows && visibleRows.length > 0 && (
               <tr>
-                {/* D-10：表尾「+ 新记录」行（07 高 37），工具栏按钮保留 */}
-                <td colSpan={shown.length + 1} className={styles.newRowCell}>
-                  <button className={styles.newRowBtn} onClick={addRow} disabled={adding} type="button">
-                    <PlusIcon />
-                    {adding ? "新增中…" : "新记录"}
+                <td colSpan={totalColSpan} className={styles.newRowCell}>
+                  <button
+                    className={styles.newRowBtn}
+                    onClick={() => void addRow()}
+                    disabled={adding}
+                    type="button"
+                  >
+                    <PlusIcon /> {adding ? "创建中…" : "新建"}
                   </button>
                 </td>
               </tr>
             )}
           </tbody>
+
+          {/* 列尾统计行（Calculate） */}
+          {shown.length > 0 && (
+            <tfoot>
+              <tr className={styles.calcRow} data-testid="table-calc-row">
+                <td />
+                {shown.map((f) => {
+                  const activeCalc = calculations[f.id] ?? "none";
+                  const result = computeCalculation(activeCalc, f.id, visibleRows);
+                  return (
+                    <td key={f.id} data-type={f.type}>
+                      <button
+                        type="button"
+                        className={styles.calcBtn}
+                        data-has-calc={result ? "true" : undefined}
+                        data-calc-field={f.id}
+                        data-testid={`calc-btn-${f.id}`}
+                        aria-haspopup="menu"
+                        aria-label={`「${f.name}」列统计：${result ?? "计算"}`}
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setCalcMenu((cur) =>
+                            cur?.field.id === f.id ? null : { field: f, anchor: rect },
+                          );
+                        }}
+                      >
+                        {result ?? "计算 ▾"}
+                      </button>
+                    </td>
+                  );
+                })}
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
-      {settingsOpen && (
-        <FieldSettings
-          fields={fields}
-          startWithNew={settingsOpen === "new"}
-          token={token}
-          collectionId={collectionId}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={(next) => {
-            setFields(next);
-            onFields(next);
-            setError(null);
-            void load();
-          }}
+
+      {/* 底部浮动批量操作条 */}
+      {selectedVisible.length > 0 && (
+        <TableBatchBar
+          count={selectedVisible.length}
+          fields={batchEditableFields}
+          onApply={handleBatchUpdate}
+          onDelete={handleBatchDelete}
+          onClear={() => setSelectedIds(new Set())}
         />
       )}
+
+      {/* 表头 + 轻量新增列浮层 */}
+      {addFieldAnchor && (
+        <AddFieldPopover
+          anchor={addFieldAnchor}
+          fields={fields}
+          token={token}
+          onCreateField={handleCreateField}
+          onClose={() => setAddFieldAnchor(null)}
+        />
+      )}
+
+      {/* 列头轻量操作菜单 */}
+      {colMenu && (
+        <ColumnMenuPopover
+          anchor={colMenu.anchor}
+          field={colMenu.field}
+          isPrimary={colMenu.field.id === primaryFieldId}
+          canGroup={GROUPABLE_TYPES.has(colMenu.field.type)}
+          isGroupedByThis={groupBy === colMenu.field.id}
+          onRename={() => {
+            setRenamingFieldId(colMenu.field.id);
+            setRenameDraft(colMenu.field.name);
+          }}
+          onSortAsc={() => onSorts([{ field: colMenu.field.id, dir: "asc" }])}
+          onSortDesc={() => onSorts([{ field: colMenu.field.id, dir: "desc" }])}
+          onGroupBy={() => onGroupBy(groupBy === colMenu.field.id ? null : colMenu.field.id)}
+          onEditField={() => onOpenSettings(colMenu.field.id)}
+          onHide={() => void hideColumn(colMenu.field.id)}
+          onDelete={() => void deleteColumn(colMenu.field.id)}
+          onClose={() => setColMenu(null)}
+        />
+      )}
+
+      {/* 列尾统计选择菜单 */}
+      {calcMenu && (
+        <CalcMenuPopover
+          anchor={calcMenu.anchor}
+          field={calcMenu.field}
+          current={calculations[calcMenu.field.id] ?? "none"}
+          numeric={isNumericColumn(calcMenu.field, visibleRows, calcMenu.field.id)}
+          onSelect={(calc) => {
+            const next = { ...calculations };
+            if (calc === "none") delete next[calcMenu.field.id];
+            else next[calcMenu.field.id] = calc;
+            onCalculationsChange(next);
+            setCalcMenu(null);
+          }}
+          onClose={() => setCalcMenu(null)}
+        />
+      )}
+
       {selectedRecord && (
         <RecordPeek
           record={selectedRecord}
           fields={fields}
           relationTitles={relationTitles}
           onRelationTitles={mergeRelationTitles}
+          onUpdateFieldOptions={updateFieldOptions}
           token={token}
           onSaved={(updated) => {
             saved(updated);
             setSelectedRecord(updated);
+            onRecordsChanged?.();
           }}
           onError={setError}
           onClose={() => setSelectedRecord(null)}
-          onPrev={peekIndex > 0 ? () => setSelectedRecord(rows[peekIndex - 1] ?? null) : undefined}
-          onNext={peekIndex >= 0 && peekIndex < rows.length - 1 ? () => setSelectedRecord(rows[peekIndex + 1] ?? null) : undefined}
+          onPrev={peekIndex > 0 ? () => setSelectedRecord(visibleRows[peekIndex - 1] ?? null) : undefined}
+          onNext={
+            peekIndex >= 0 && peekIndex < visibleRows.length - 1
+              ? () => setSelectedRecord(visibleRows[peekIndex + 1] ?? null)
+              : undefined
+          }
         />
       )}
     </div>
   );
 }
 
-/** 列头的排序指示：箭头表示方向，多字段排序时再带上第几优先 */
+/* ------------------------------ 分组区块 ------------------------------ */
+
+function GroupSection({
+  group,
+  collapsed,
+  colSpan,
+  adding,
+  onToggle,
+  onAddInGroup,
+  renderRow,
+}: {
+  group: RowGroup;
+  collapsed: boolean;
+  colSpan: number;
+  adding: boolean;
+  onToggle: () => void;
+  onAddInGroup: () => void;
+  renderRow: (r: RecordRow) => React.ReactNode;
+}) {
+  return (
+    <>
+      <tr className={styles.groupRow} data-testid="table-group-header" data-group-key={group.key}>
+        <td colSpan={colSpan}>
+          <div className={styles.groupHeaderInner}>
+            <button
+              type="button"
+              className={styles.groupToggleBtn}
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? `展开「${group.label}」分组` : `折叠「${group.label}」分组`}
+              onClick={onToggle}
+            >
+              <span className={styles.groupChevron} data-collapsed={collapsed ? "true" : undefined}>
+                ▾
+              </span>
+            </button>
+            {group.pillType === "status" ? (
+              <StatusPill color={(group.color as "blue") ?? "gray"} size="sm">
+                {group.label}
+              </StatusPill>
+            ) : group.pillType === "tag" ? (
+              <Tag color={(group.color as "blue") ?? "gray"}>{group.label}</Tag>
+            ) : (
+              <span className={styles.groupLabelPlain}>{group.label}</span>
+            )}
+            <span className={styles.groupCount} data-testid="table-group-count">
+              {group.rows.length}
+            </span>
+            <button
+              type="button"
+              className={styles.groupAddBtn}
+              disabled={adding}
+              onClick={onAddInGroup}
+            >
+              + 新建
+            </button>
+          </div>
+        </td>
+      </tr>
+      {!collapsed && group.rows.map(renderRow)}
+    </>
+  );
+}
+
+/* ------------------------------ 列尾统计菜单 ------------------------------ */
+
+function CalcMenuPopover({
+  anchor,
+  field,
+  current,
+  numeric,
+  onSelect,
+  onClose,
+}: {
+  anchor: DOMRect;
+  field: Field;
+  current: CalcType;
+  numeric: boolean;
+  onSelect: (calc: CalcType) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onClose);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onClose);
+    };
+  }, [onClose]);
+
+  const menuH = numeric ? 300 : 185;
+  const width = 176;
+  const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8));
+  const spaceBelow = window.innerHeight - anchor.bottom - 8;
+  const top =
+    spaceBelow >= menuH ? anchor.bottom + 4 : Math.max(8, anchor.top - menuH - 4);
+
+  return createPortal(
+    <div
+      ref={ref}
+      className={styles.calcPopover}
+      style={{ left, top, width }}
+      role="menu"
+      aria-label={`「${field.name}」统计方式`}
+      data-testid="calc-menu-popover"
+    >
+      <div className={styles.calcPopSection}>通用统计</div>
+      {COMMON_CALCS.map((c) => (
+        <button
+          key={c}
+          type="button"
+          role="menuitemradio"
+          aria-checked={current === c}
+          className={styles.calcMenuItem}
+          data-active={current === c ? "true" : undefined}
+          data-calc-option={c}
+          onClick={() => onSelect(c)}
+        >
+          <span>{CALC_LABELS[c]}</span>
+          {current === c && <span className={styles.calcCheck}>✓</span>}
+        </button>
+      ))}
+      {numeric && (
+        <>
+          <div className={styles.calcDivider} />
+          <div className={styles.calcPopSection}>数值统计</div>
+          {NUMERIC_CALCS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              role="menuitemradio"
+              aria-checked={current === c}
+              className={styles.calcMenuItem}
+              data-active={current === c ? "true" : undefined}
+              data-calc-option={c}
+              onClick={() => onSelect(c)}
+            >
+              <span>{CALC_LABELS[c]}</span>
+              {current === c && <span className={styles.calcCheck}>✓</span>}
+            </button>
+          ))}
+        </>
+      )}
+    </div>,
+    document.body,
+  );
+}
+
+/* ------------------------------ 底部浮动批量操作条 ------------------------------ */
+
+function TableBatchBar({
+  count,
+  fields,
+  onApply,
+  onDelete,
+  onClear,
+}: {
+  count: number;
+  fields: Field[];
+  onApply: (fieldId: string, value: unknown) => Promise<void>;
+  onDelete: () => Promise<void>;
+  onClear: () => void;
+}) {
+  const defaultField =
+    fields.find((f) => f.type === "status") ??
+    fields.find((f) => f.type === "select") ??
+    fields[0];
+  const [fieldId, setFieldId] = useState(defaultField?.id ?? "");
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const activeField = fields.find((f) => f.id === fieldId) ?? defaultField ?? null;
+  const activeId = activeField?.id ?? "";
+  const optionLabels = useMemo(() => {
+    if (!activeField) return [];
+    if (activeField.type === "status") {
+      return normalizeOptions(activeField.options, true).map((o) => o.label);
+    }
+    return getOptionLabels(activeField.options);
+  }, [activeField]);
+
+  async function apply() {
+    if (!activeField || busy) return;
+    setBusy(true);
+    try {
+      let nextVal: unknown = value;
+      if (activeField.type === "checkbox") {
+        nextVal = value === "true";
+      } else if (activeField.type === "select" || activeField.type === "status") {
+        nextVal = value === "" ? null : value;
+      }
+      await onApply(activeField.id, nextVal);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={styles.batchBar} role="region" aria-label="批量操作" data-testid="table-batch-bar">
+      <span className={styles.batchCount}>已选 {count} 项</span>
+      {activeField && (
+        <>
+          <span className={styles.batchSep} />
+          <select
+            className={styles.batchSelect}
+            value={activeId}
+            aria-label="批量修改属性字段"
+            data-testid="batch-field-select"
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setFieldId(nextId);
+              const nextF = fields.find((f) => f.id === nextId);
+              setValue(nextF?.type === "checkbox" ? "true" : "");
+            }}
+          >
+            {fields.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+
+          {activeField.type === "status" || activeField.type === "select" ? (
+            <select
+              className={styles.batchSelect}
+              value={value}
+              aria-label="批量修改属性值"
+              data-testid="batch-value-select"
+              onChange={(e) => setValue(e.target.value)}
+            >
+              <option value="">（清空）</option>
+              {optionLabels.map((lbl) => (
+                <option key={lbl} value={lbl}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+          ) : activeField.type === "checkbox" ? (
+            <select
+              className={styles.batchSelect}
+              value={value || "true"}
+              aria-label="批量修改勾选状态"
+              data-testid="batch-value-select"
+              onChange={(e) => setValue(e.target.value)}
+            >
+              <option value="true">已勾选</option>
+              <option value="false">未勾选</option>
+            </select>
+          ) : (
+            <input
+              type="text"
+              className={styles.batchInput}
+              value={value}
+              placeholder="输入新值…"
+              aria-label="批量修改文本值"
+              onChange={(e) => setValue(e.target.value)}
+            />
+          )}
+
+          <button
+            type="button"
+            className={styles.batchPrimaryBtn}
+            disabled={busy}
+            data-testid="batch-apply-btn"
+            onClick={() => void apply()}
+          >
+            {busy ? "应用中…" : "批量修改"}
+          </button>
+        </>
+      )}
+      <span className={styles.batchSep} />
+      <button
+        type="button"
+        className={styles.batchDangerBtn}
+        disabled={deleting}
+        data-testid="batch-delete-btn"
+        onClick={async () => {
+          setDeleting(true);
+          try {
+            await onDelete();
+          } finally {
+            setDeleting(false);
+          }
+        }}
+      >
+        {deleting ? "删除中…" : `批量删除 (${count})`}
+      </button>
+      <button type="button" className={styles.batchGhostBtn} onClick={onClear}>
+        取消
+      </button>
+    </div>
+  );
+}
+
+/** 列头的排序指示 */
 function SortMark({ sorts, fieldId }: { sorts: SortRule[]; fieldId: string }) {
   const i = sorts.findIndex((s) => s.field === fieldId);
   if (i < 0) return null;
@@ -448,11 +1319,8 @@ function SortMark({ sorts, fieldId }: { sorts: SortRule[]; fieldId: string }) {
   );
 }
 
-/* ------------------------------ 字段设置 ------------------------------ */
+/* ------------------------------ 属性设置弹窗（4 视图共享，导出供 CollectionPane 挂载） ------------------------------ */
 
-const FIELD_TYPES: FieldType[] = ["text", "number", "select", "multiSelect", "date", "person", "checkbox", "url", "formula", "relation", "rollup", "file"];
-
-/** 新字段的 id 由显示名生成，撞了就加数字 */
 function slugId(name: string, taken: Set<string>): string {
   const base = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24);
   const stem = /^[a-z]/.test(base) ? base : `f_${base || "field"}`;
@@ -461,33 +1329,35 @@ function slugId(name: string, taken: Set<string>): string {
   return id;
 }
 
-interface SettingsProps {
+export function FieldSettingsModal({
+  fields,
+  focusFieldId,
+  token,
+  collectionId,
+  onClose,
+  onSaved,
+}: {
   fields: Field[];
-  /** 从表头 + 打开时直接追加一个新字段并进入编辑 */
-  startWithNew?: boolean;
+  focusFieldId?: string;
   token: string;
   collectionId: string;
   onClose: () => void;
   onSaved: (fields: Field[]) => void;
-}
-
-function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onSaved }: SettingsProps) {
-  const [initialNew] = useState(() => (startWithNew ? slugId("新字段", new Set(fields.map((f) => f.id))) : null));
-  const [draft, setDraft] = useState<Field[]>(() => {
-    const base = fields.map((f) => ({ ...f }));
-    return initialNew ? [...base, { id: initialNew, name: "新字段", type: "text" as const }] : base;
-  });
-  const [editing, setEditing] = useState<string | null>(initialNew);
+}) {
+  const [draft, setDraft] = useState<Field[]>(() => fields.map((f) => ({ ...f })));
+  const [editing, setEditing] = useState<string | null>(focusFieldId ?? null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // 错误显示在面板里：工具栏的提示被遮罩挡住看不到
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  const primaryFieldId = useMemo(() => getPrimaryFieldId(draft), [draft]);
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
     window.addEventListener("keydown", onKey);
-    dialogRef.current?.querySelector("button")?.focus();
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
@@ -497,38 +1367,45 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
 
   function addField() {
     const taken = new Set(draft.map((f) => f.id));
-    const id = slugId("新字段", taken);
-    setDraft((prev) => [...prev, { id, name: "新字段", type: "text" }]);
+    const names = new Set(draft.map((f) => f.name));
+    let name = "新属性";
+    for (let n = 2; names.has(name); n++) name = `新属性 ${n}`;
+    const id = slugId(name, taken);
+    setDraft((prev) => [...prev, { id, name, type: "text" }]);
     setEditing(id);
   }
 
   async function save() {
     const names = draft.map((f) => f.name.trim());
-    if (names.some((n) => n === "")) { setError("字段名不能为空"); return; }
-    if (new Set(names).size !== names.length) { setError("字段名不能重复"); return; }
+    if (names.some((n) => n === "")) {
+      setError("属性名不能为空");
+      return;
+    }
+    if (new Set(names).size !== names.length) {
+      setError("属性名不能重复");
+      return;
+    }
     for (const f of draft) {
-      if ((f.type === "select" || f.type === "multiSelect") && !(f.options && f.options.length > 0)) {
+      if ((f.type === "select" || f.type === "multiSelect" || f.type === "status") && !(f.options && f.options.length > 0)) {
         setError(`「${f.name}」是选项类型，至少要有一个选项`);
         return;
       }
-    }
-    for (const f of draft) {
       if (f.type === "formula" && !f.formula?.trim()) {
-        setError(`「${f.name}」是计算字段，必须填写公式`);
+        setError(`「${f.name}」是公式字段，必须填写公式`);
         return;
       }
       if (f.type === "relation" && !f.relationTarget?.trim()) {
-        setError(`「${f.name}」是关联字段，必须选择目标集合`);
+        setError(`「${f.name}」是关系字段，必须选择目标数据库`);
         return;
       }
       if (f.type === "rollup") {
         if (!f.rollupRelation?.trim()) {
-          setError(`「${f.name}」是汇总字段，必须选择关联字段`);
+          setError(`「${f.name}」是 Rollup 字段，必须选择关系字段`);
           return;
         }
         const rel = draft.find((x) => x.id === f.rollupRelation && x.type === "relation");
         if (!rel) {
-          setError(`汇总字段「${f.name}」引用的关联字段不存在`);
+          setError(`Rollup 字段「${f.name}」引用的关系字段不存在`);
           return;
         }
       }
@@ -543,7 +1420,7 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
           fields: draft.map((f) => ({
             ...f,
             name: f.name.trim(),
-            hidden: f.hidden || undefined,
+            hidden: f.id === primaryFieldId ? undefined : f.hidden || undefined,
             sensitive: f.sensitive || undefined,
           })),
         },
@@ -552,86 +1429,155 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
       onSaved(data.fields);
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "保存字段失败");
+      setError(e instanceof Error ? e.message : "保存属性失败");
     } finally {
       setSaving(false);
     }
   }
 
-  const visible = draft.filter((f) => !f.hidden);
+  const visible = draft.filter((f) => !f.hidden || f.id === primaryFieldId);
+  const protectedTip = "主标题列不可隐藏或删除";
 
   return (
-    <div className={styles.backdrop} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div
+      className={styles.backdrop}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         ref={dialogRef}
         className={styles.dialog}
         role="dialog"
         aria-modal="true"
-        aria-label="字段设置"
+        aria-label="属性设置"
+        data-testid="field-settings-modal"
       >
         <header className={styles.dialogHead}>
-          <h2>字段设置</h2>
-          <button className={styles.iconBtn} onClick={onClose} aria-label="关闭"><XIcon /></button>
+          <h2>属性设置</h2>
+          <button className={styles.iconBtn} onClick={onClose} aria-label="关闭" type="button">
+            <XIcon />
+          </button>
         </header>
         <ul className={styles.fieldList}>
-          {draft.map((f) => (
-            <li key={f.id} className={f.hidden ? styles.fieldHidden : undefined}>
-              {editing === f.id ? (
-                <FieldEditor
-                  field={f}
-                  allFields={draft}
-                  token={token}
-                  onChange={(p) => patch(f.id, p)}
-                  onDone={() => setEditing(null)}
-                />
-              ) : (
-                <div className={styles.fieldRow}>
-                  <button className={styles.fieldMain} onClick={() => setEditing(f.id)}>
-                    <span className={styles.fieldName}>{f.name}</span>
-                    <span className={styles.fieldType}>{TYPE_LABEL[f.type]}</span>
-                    {f.sensitive && <span className={styles.sensitiveBadge}>敏感</span>}
-                  </button>
-                  <button
-                    className={styles.iconBtn}
-                    aria-pressed={!f.hidden}
-                    aria-label={f.hidden ? `显示「${f.name}」` : `隐藏「${f.name}」`}
-                    disabled={!f.hidden && visible.length <= 1}
-                    title={!f.hidden && visible.length <= 1 ? "至少保留一个可见字段" : undefined}
-                    onClick={() => patch(f.id, { hidden: !f.hidden })}
-                  >
-                    {f.hidden ? "显示" : "隐藏"}
-                  </button>
-                  {confirmDelete === f.id ? (
-                    <span className={styles.confirmDel}>
-                      删除后数据不可恢复
-                      <button className={styles.dangerBtn} onClick={() => {
-                        setDraft((prev) => prev.filter((x) => x.id !== f.id));
-                        setConfirmDelete(null);
-                      }}>确认删除</button>
-                      <button className={styles.iconBtn} onClick={() => setConfirmDelete(null)}>取消</button>
-                    </span>
-                  ) : (
+          {draft.map((f) => {
+            const isPrimary = f.id === primaryFieldId;
+            return (
+              <li
+                key={f.id}
+                className={f.hidden && !isPrimary ? styles.fieldHidden : undefined}
+                data-field-row={f.id}
+                data-primary={isPrimary ? "true" : undefined}
+              >
+                {editing === f.id ? (
+                  <FieldEditor
+                    field={f}
+                    allFields={draft}
+                    isPrimary={isPrimary}
+                    token={token}
+                    onChange={(p) => patch(f.id, p)}
+                    onDone={() => setEditing(null)}
+                  />
+                ) : (
+                  <div className={styles.fieldRow}>
                     <button
-                      className={styles.iconBtn}
-                      aria-label={`删除字段「${f.name}」`}
-                      disabled={draft.length <= 1}
-                      title={draft.length <= 1 ? "至少保留一个字段" : undefined}
-                      onClick={() => setConfirmDelete(f.id)}
+                      type="button"
+                      className={styles.fieldMain}
+                      onClick={() => setEditing(f.id)}
                     >
-                      删除
+                      <TypeIcon type={f.type} primary={isPrimary} className={styles.typeIcon} />
+                      <span className={styles.fieldName}>{f.name}</span>
+                      <span className={styles.fieldType}>{FIELD_TYPE_LABEL[f.type]}</span>
+                      {isPrimary && <span className={styles.primaryBadge}>主标题</span>}
+                      {f.sensitive && <span className={styles.sensitiveBadge}>敏感</span>}
                     </button>
-                  )}
-                </div>
-              )}
-            </li>
-          ))}
+                    <button
+                      type="button"
+                      className={styles.iconBtn}
+                      aria-pressed={!f.hidden}
+                      aria-label={f.hidden ? `显示「${f.name}」` : `隐藏「${f.name}」`}
+                      data-testid={`field-hide-${f.id}`}
+                      disabled={isPrimary || (!f.hidden && visible.length <= 1)}
+                      title={
+                        isPrimary
+                          ? protectedTip
+                          : !f.hidden && visible.length <= 1
+                            ? "至少保留一个可见属性"
+                            : undefined
+                      }
+                      onClick={() => {
+                        if (!isPrimary) patch(f.id, { hidden: !f.hidden });
+                      }}
+                    >
+                      {f.hidden ? "显示" : "隐藏"}
+                    </button>
+                    {confirmDelete === f.id ? (
+                      <span className={styles.confirmDel}>
+                        不可恢复
+                        <button
+                          type="button"
+                          className={styles.dangerBtn}
+                          onClick={() => {
+                            setDraft((prev) => prev.filter((x) => x.id !== f.id));
+                            setConfirmDelete(null);
+                          }}
+                        >
+                          确认删除
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.iconBtn}
+                          onClick={() => setConfirmDelete(null)}
+                        >
+                          取消
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.iconBtn}
+                        aria-label={`删除属性「${f.name}」`}
+                        data-testid={`field-delete-${f.id}`}
+                        disabled={isPrimary || draft.length <= 1}
+                        title={
+                          isPrimary
+                            ? protectedTip
+                            : draft.length <= 1
+                              ? "至少保留一个属性"
+                              : undefined
+                        }
+                        onClick={() => {
+                          if (!isPrimary) setConfirmDelete(f.id);
+                        }}
+                      >
+                        删除
+                      </button>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
         <footer className={styles.dialogFoot}>
-          {error && <p className={styles.dialogError} role="alert">{error}</p>}
-          <button className={styles.ghostBtn} onClick={addField}>＋ 新增字段</button>
+          {error && (
+            <p className={styles.dialogError} role="alert">
+              {error}
+            </p>
+          )}
+          <button type="button" className={styles.ghostBtn} onClick={addField}>
+            ＋ 新增属性
+          </button>
           <span className={styles.spacer} />
-          <button className={styles.ghostBtn} onClick={onClose}>取消</button>
-          <button className={styles.addBtn} onClick={() => void save()} disabled={saving}>
+          <button type="button" className={styles.ghostBtn} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className={styles.savePrimaryBtn}
+            onClick={() => void save()}
+            disabled={saving}
+          >
             {saving ? "保存中…" : "保存"}
           </button>
         </footer>
@@ -640,17 +1586,32 @@ function FieldSettings({ fields, startWithNew, token, collectionId, onClose, onS
   );
 }
 
-function FieldEditor({ field, allFields, token, onChange, onDone }: {
+function FieldEditor({
+  field,
+  allFields,
+  isPrimary,
+  token,
+  onChange,
+  onDone,
+}: {
   field: Field;
   allFields: Field[];
+  isPrimary: boolean;
   token: string;
   onChange: (p: Partial<Field>) => void;
   onDone: () => void;
 }) {
-  const needsOptions = field.type === "select" || field.type === "multiSelect";
+  const needsOptions =
+    field.type === "select" || field.type === "multiSelect" || field.type === "status";
   const relationFields = allFields.filter((f) => f.type === "relation" && f.id !== field.id);
   const [collections, setCollections] = useState<Array<{ id: string; title: string }>>([]);
   const [targetFields, setTargetFields] = useState<Field[]>([]);
+
+  const existingNormalized = useMemo(
+    () => normalizeOptions(field.options, field.type === "status"),
+    [field.options, field.type],
+  );
+  const [optText, setOptText] = useState(() => existingNormalized.map((o) => o.label).join("\n"));
 
   useEffect(() => {
     if (field.type !== "relation") return;
@@ -665,7 +1626,7 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
         setCollections(
           res.nodes
             .filter((n) => n.type === "collection")
-            .map((n) => ({ id: n.id, title: n.title || "未命名集合" })),
+            .map((n) => ({ id: n.id, title: n.title || "未命名数据库" })),
         );
       })
       .catch(() => {
@@ -696,17 +1657,30 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
     };
   }, [field.type, selectedRel?.relationTarget, token]);
 
+  function commitOptionsText(raw: string) {
+    setOptText(raw);
+    const lines = raw
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const prevByLabel = new Map(existingNormalized.map((o) => [o.label, o]));
+    const next = lines.map((lbl) => prevByLabel.get(lbl) ?? lbl);
+    onChange({ options: normalizeOptions(next, field.type === "status") });
+  }
+
   return (
     <div className={styles.editor}>
       <label className={styles.editorLabel}>
         名称
         <input
-          className={styles.input}
+          className={styles.editorInput}
           autoFocus
           value={field.name}
           maxLength={120}
           onChange={(e) => onChange({ name: e.target.value })}
-          onKeyDown={(e) => { if (e.key === "Enter") onDone(); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") onDone();
+          }}
         />
       </label>
       <label className={styles.editorLabel}>
@@ -714,13 +1688,26 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
         <select
           className={styles.select}
           value={field.type}
+          disabled={isPrimary}
+          title={isPrimary ? "主标题列固定为文本类型" : undefined}
           onChange={(e) => {
             const type = e.target.value as FieldType;
-            const opt = type === "select" || type === "multiSelect";
+            const isOpt = type === "select" || type === "multiSelect";
+            const isSt = type === "status";
             const defaultRel = type === "rollup" ? relationFields[0]?.id : undefined;
+            const nextOpts = isSt
+              ? DEFAULT_STATUS_OPTIONS
+              : isOpt
+                ? field.options && field.options.length > 0
+                  ? normalizeOptions(field.options, false)
+                  : DEFAULT_SELECT_OPTIONS
+                : undefined;
+            if (nextOpts) {
+              setOptText(nextOpts.map((o) => o.label).join("\n"));
+            }
             onChange({
               type,
-              options: opt ? (field.options ?? ["选项 1"]) : undefined,
+              options: nextOpts,
               ...(type === "rollup"
                 ? {
                     rollupRelation: field.rollupRelation ?? defaultRel,
@@ -730,16 +1717,20 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
             });
           }}
         >
-          {FIELD_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
+          {ALL_FIELD_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {FIELD_TYPE_LABEL[t]}
+            </option>
+          ))}
         </select>
       </label>
       {field.type === "formula" && (
         <label className={styles.editorLabel}>
           公式
           <input
-            className={styles.input}
+            className={styles.editorInput}
             value={field.formula ?? ""}
-            placeholder={'e.g. prop("price") * prop("qty")'}
+            placeholder='例如：prop("num") * 2'
             onChange={(e) => onChange({ formula: e.target.value })}
           />
           <span className={styles.typeHint}>支持 prop("id")、sum、count、concat、if、四则运算</span>
@@ -747,14 +1738,14 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
       )}
       {field.type === "relation" && (
         <label className={styles.editorLabel}>
-          目标集合
+          目标数据库
           {collections.length > 0 ? (
             <select
               className={styles.select}
               value={field.relationTarget ?? ""}
               onChange={(e) => onChange({ relationTarget: e.target.value })}
             >
-              <option value="">请选择目标集合…</option>
+              <option value="">请选择目标数据库…</option>
               {collections.map((col) => (
                 <option key={col.id} value={col.id}>
                   {col.title}（{col.id.slice(-6)}）
@@ -763,9 +1754,9 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
             </select>
           ) : (
             <input
-              className={styles.input}
+              className={styles.editorInput}
               value={field.relationTarget ?? ""}
-              placeholder="集合节点的 id"
+              placeholder="数据库节点 ID"
               onChange={(e) => onChange({ relationTarget: e.target.value })}
             />
           )}
@@ -774,15 +1765,17 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
       {field.type === "rollup" && (
         <>
           <label className={styles.editorLabel}>
-            关联字段
+            关系字段
             <select
               className={styles.select}
               value={field.rollupRelation ?? ""}
               onChange={(e) => onChange({ rollupRelation: e.target.value })}
             >
-              <option value="">请选择本集合的关联字段…</option>
+              <option value="">请选择本数据库的关系字段…</option>
               {relationFields.map((rf) => (
-                <option key={rf.id} value={rf.id}>{rf.name}</option>
+                <option key={rf.id} value={rf.id}>
+                  {rf.name}
+                </option>
               ))}
             </select>
           </label>
@@ -795,7 +1788,9 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
             >
               <option value="title">记录标题</option>
               {targetFields.map((tf) => (
-                <option key={tf.id} value={tf.id}>{tf.name}（{TYPE_LABEL[tf.type]}）</option>
+                <option key={tf.id} value={tf.id}>
+                  {tf.name}（{FIELD_TYPE_LABEL[tf.type]}）
+                </option>
               ))}
             </select>
           </label>
@@ -807,7 +1802,9 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
               onChange={(e) => onChange({ rollupFn: e.target.value as RollupFn })}
             >
               {(Object.keys(ROLLUP_FN_LABELS) as RollupFn[]).map((fn) => (
-                <option key={fn} value={fn}>{ROLLUP_FN_LABELS[fn]}</option>
+                <option key={fn} value={fn}>
+                  {ROLLUP_FN_LABELS[fn]}
+                </option>
               ))}
             </select>
           </label>
@@ -815,14 +1812,11 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
       )}
       {needsOptions && (
         <label className={styles.editorLabel}>
-          选项（每行一个）
+          选项（每行一个，已有选项颜色自动保留）
           <textarea
             className={styles.optionsBox}
-            rows={3}
-            value={(field.options ?? []).join("\n")}
-            onChange={(e) => onChange({
-              options: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 50),
-            })}
+            value={optText}
+            onChange={(e) => commitOptionsText(e.target.value)}
           />
         </label>
       )}
@@ -834,40 +1828,34 @@ function FieldEditor({ field, allFields, token, onChange, onDone }: {
         />
         <span>敏感字段（Agent 修改该列值或结构时需人工审批）</span>
       </label>
-      <p className={styles.typeHint}>改类型时，能转换的值会保留，不能转换的会清空。</p>
-      <button className={styles.ghostBtn} onClick={onDone}>完成</button>
+      <p className={styles.typeHint}>修改类型时，兼容的值会保留，不兼容的会清空。</p>
+      <button type="button" className={styles.ghostBtn} onClick={onDone}>
+        完成
+      </button>
     </div>
   );
 }
 
 /* ------------------------------ 列宽拖拽 ------------------------------ */
 
-interface ResizerProps {
+function ColumnResizer({
+  fieldId,
+  width,
+  onPreview,
+  onCommit,
+}: {
   fieldId: string;
   width: number | undefined;
   onPreview: (fieldId: string, width: number) => void;
   onCommit: (fieldId: string, width: number) => void;
-}
-
-/**
- * 表头右缘的拖拽条。
- *
- * 用 pointer 事件 + setPointerCapture，而不是 mousemove：
- * 指针移出表头（甚至移出窗口）时仍能收到移动，松手也一定能收到。
- * 拖拽期间把 body 光标锁成 col-resize，否则指针会闪回默认箭头。
- *
- * 键盘也能调：左右方向键 ±16px。表格在只读或窄屏下拖不准，
- * 而键盘调节不需要精确的指针控制。
- */
-function ColumnResizer({ fieldId, width, onPreview, onCommit }: ResizerProps) {
+}) {
   const start = useRef<{ x: number; base: number } | null>(null);
 
   function begin(e: React.PointerEvent<HTMLSpanElement>) {
     e.preventDefault();
-    e.stopPropagation(); // 别让表头按钮把拖拽当成点击排序
+    e.stopPropagation();
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
-    // 没有记住过宽度时以当前实际渲染宽度为起点，否则第一次拖动会跳变
     const base = width ?? el.parentElement?.getBoundingClientRect().width ?? MIN_COL_WIDTH;
     start.current = { x: e.clientX, base };
     document.body.style.cursor = "col-resize";
@@ -913,25 +1901,29 @@ function ColumnResizer({ fieldId, width, onPreview, onCommit }: ResizerProps) {
 
 /* ------------------------------ 单元格 ------------------------------ */
 
-interface CellProps {
+function Cell({
+  field,
+  isPrimary,
+  row,
+  relationTitles,
+  onRelationTitles,
+  onUpdateFieldOptions,
+  token,
+  onSaved,
+  onError,
+}: {
   field: Field;
+  isPrimary: boolean;
   row: RecordRow;
   relationTitles: Record<string, string>;
   onRelationTitles: (extra?: Record<string, string>) => void;
+  onUpdateFieldOptions: (fieldId: string, next: NormalizedOption[]) => Promise<void>;
   token: string;
   onSaved: (r: RecordRow) => void;
   onError: (msg: string | null) => void;
-}
-
-/**
- * 单元格：按字段类型切换控件。
- * 文本类用本地 state + blur 保存，避免每个字符打一次请求；
- * 选择类立即保存，因为点击本身就是明确的完成动作。
- */
-function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, onError }: CellProps) {
+}) {
   const raw = row.props[field.id];
 
-  /** 返回是否保存成功；失败时文本格会退回上次保存的值 */
   async function save(value: unknown): Promise<boolean> {
     try {
       const data = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
@@ -949,6 +1941,20 @@ function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, on
     }
   }
 
+  if (isPrimary && field.type === "text") {
+    return (
+      <div className={styles.primaryCellInner}>
+        <DocPageIcon className={styles.docIcon} />
+        <TextCell
+          initial={typeof raw === "string" ? raw : ""}
+          placeholder="无标题"
+          onCommit={(v) => save(v)}
+          label={field.name}
+        />
+      </div>
+    );
+  }
+
   switch (field.type) {
     case "checkbox":
       return (
@@ -961,8 +1967,20 @@ function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, on
         />
       );
 
+    case "status":
+      return (
+        <OptionValue
+          label={field.name}
+          options={field.options ?? DEFAULT_STATUS_OPTIONS}
+          selected={typeof raw === "string" && raw !== "" ? [raw] : []}
+          multi={false}
+          isStatus
+          onChange={(next) => save(next[0] ?? "")}
+          onUpdateOptions={(next) => onUpdateFieldOptions(field.id, next)}
+        />
+      );
+
     case "select":
-      // D-17：标签显示、空值留白，点开 300 宽下拉（08）
       return (
         <OptionValue
           label={field.name}
@@ -970,11 +1988,11 @@ function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, on
           selected={typeof raw === "string" && raw !== "" ? [raw] : []}
           multi={false}
           onChange={(next) => save(next[0] ?? "")}
+          onUpdateOptions={(next) => onUpdateFieldOptions(field.id, next)}
         />
       );
 
     case "multiSelect":
-      // D-18：只显示已选标签，编辑走同一个下拉
       return (
         <OptionValue
           label={field.name}
@@ -982,11 +2000,11 @@ function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, on
           selected={Array.isArray(raw) ? raw.map(String) : []}
           multi
           onChange={(next) => save(next)}
+          onUpdateOptions={(next) => onUpdateFieldOptions(field.id, next)}
         />
       );
 
     case "date":
-      // D-16：中文日期、空值留白；选择器仍是原生的（退一步做法）
       return <DateValue value={raw} label={field.name} onSave={(v) => save(v)} />;
 
     case "number":
@@ -994,47 +2012,43 @@ function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, on
         <TextCell
           initial={raw === undefined || raw === null ? "" : String(raw)}
           type="number"
-          onCommit={(v) => save(v === "" ? "" : Number(v))}
+          onCommit={(v) => save(v === "" ? null : Number(v))}
           label={field.name}
         />
       );
 
-    case "url":
+    case "url": {
+      const href = typeof raw === "string" ? raw : "";
       return (
         <div className={styles.urlCell}>
-          <TextCell
-            initial={typeof raw === "string" ? raw : ""}
-            type="url"
-            onCommit={(v) => save(v)}
-            label={field.name}
-          />
-          <UrlOpen value={raw} />
+          <TextCell initial={href} type="url" onCommit={(v) => save(v)} label={field.name} />
+          <UrlOpen value={href} />
         </div>
-      );
-
-    case "file": {
-      // 文件字段：值在读取时已被服务端补全成元数据数组
-      return (
-        <FileCell
-          value={raw}
-          token={token}
-          label={field.name}
-          onChange={(ids) => save(ids)}
-          onError={onError}
-        />
       );
     }
 
+    case "file":
+      return (
+        <div className={styles.fileCellWrap}>
+          <FileCell
+            label={field.name}
+            value={raw}
+            token={token}
+            onChange={(next) => save(next)}
+            onError={onError}
+          />
+        </div>
+      );
+
     case "formula":
     case "rollup":
-      // 计算 / 汇总字段只读：显示服务端派生结果，不可编辑
       return (
         <span className={styles.formulaCell} aria-label={field.name}>
-          {raw === null || raw === undefined ? "" : String(raw)}
+          {formatComputedValue(raw)}
         </span>
       );
 
-    case "relation": {
+    case "relation":
       return (
         <RelationPicker
           label={field.name}
@@ -1045,7 +2059,6 @@ function Cell({ field, row, relationTitles, onRelationTitles, token, onSaved, on
           onChange={(next) => save(next)}
         />
       );
-    }
 
     default:
       return (
@@ -1062,24 +2075,25 @@ function TextCell({
   initial,
   onCommit,
   type = "text",
+  placeholder,
   label,
 }: {
   initial: string;
   onCommit: (v: string) => boolean | void | Promise<boolean | void>;
   type?: "text" | "number" | "url";
+  placeholder?: string;
   label: string;
 }) {
   const [value, setValue] = useState(initial);
   const committed = useRef(initial);
-  // Esc 时 setValue 还没生效，blur 读到的仍是旧 value；用这个标记跳过那一次保存
   const skipCommit = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  // 外部数据变化（保存回包、重新加载）时同步，但不打断正在输入的内容
   useEffect(() => {
-    if (document.activeElement?.getAttribute("data-cell") === label) return;
+    if (document.activeElement === inputRef.current) return;
     setValue(initial);
     committed.current = initial;
-  }, [initial, label]);
+  }, [initial]);
 
   async function commit() {
     if (skipCommit.current) {
@@ -1089,7 +2103,6 @@ function TextCell({
     if (value === committed.current) return;
     const previous = committed.current;
     committed.current = value;
-    // 服务端拒绝时（如不合法的链接）退回上次保存的值，免得格子里显示的不是真实数据
     if ((await onCommit(value)) === false) {
       committed.current = previous;
       setValue(previous);
@@ -1098,9 +2111,11 @@ function TextCell({
 
   return (
     <input
+      ref={inputRef}
       className={styles.input}
       data-cell={label}
       type={type}
+      placeholder={placeholder}
       value={value}
       onChange={(e) => setValue(e.target.value)}
       onBlur={() => void commit()}
@@ -1108,12 +2123,10 @@ function TextCell({
         const input = e.target as HTMLInputElement;
         if (e.key === "Enter") {
           e.preventDefault();
-          // 先失焦触发保存，再把焦点交给下一行同一列 —— 和电子表格一致，连续录入不用摸鼠标
           input.blur();
           focusSibling(input, e.shiftKey ? -1 : 1);
         } else if (e.key === "Escape") {
           e.preventDefault();
-          // 放弃本次编辑：回到上次保存的值再失焦，blur 时值没变就不会保存
           setValue(committed.current);
           skipCommit.current = true;
           input.blur();
@@ -1124,10 +2137,6 @@ function TextCell({
   );
 }
 
-/**
- * 把焦点移到上/下一行同一列的可编辑控件。
- * 按 DOM 结构找而不是维护一张坐标表：行会因排序、筛选重排，DOM 才是当下真实的顺序。
- */
 function focusSibling(from: HTMLElement, dir: 1 | -1) {
   const td = from.closest("td");
   const tr = td?.parentElement as HTMLTableRowElement | null;
@@ -1138,32 +2147,41 @@ function focusSibling(from: HTMLElement, dir: 1 | -1) {
   cell?.querySelector<HTMLElement>("input, select, button, [tabindex]")?.focus();
 }
 
-/* ------------------------------ 图标 ------------------------------ */
+/* ------------------------------ 单色线性图标 ------------------------------ */
 
 const ICON = {
-  width: 16,
-  height: 16,
+  width: 15,
+  height: 15,
   viewBox: "0 0 24 24",
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 2,
+  strokeWidth: 1.9,
   strokeLinecap: "round" as const,
   strokeLinejoin: "round" as const,
   "aria-hidden": true,
 };
 
-function SlidersIcon() {
-  return <svg {...ICON}><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>;
-}
-
 function PlusIcon() {
-  return <svg {...ICON}><path d="M12 5v14M5 12h14" /></svg>;
-}
-
-function DotsIcon() {
-  return <svg {...ICON}><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>;
+  return (
+    <svg {...ICON}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
 }
 
 function OpenIcon() {
-  return <svg {...ICON}><path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" /></svg>;
+  return (
+    <svg {...ICON} width={13} height={13}>
+      <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7" />
+    </svg>
+  );
+}
+
+function DocPageIcon({ className }: { className?: string }) {
+  return (
+    <svg {...ICON} className={className} width={15} height={15}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+    </svg>
+  );
 }

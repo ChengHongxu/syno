@@ -11,17 +11,20 @@
 .chip {
   display: inline-flex;
   align-items: center;
-  max-width: 180px;
+  max-width: min(100%, 180px);
+  min-width: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
   border: 1px solid var(--line, var(--surface-sunk));
 }
 
 .chip:hover {
-  border-color: var(--agent, var(--ink-3));
+  border-color: var(--hairline-strong);
 }
 
 .chipName {
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 1px 6px;
   border: none;
   background: transparent;
@@ -43,11 +46,12 @@
 .chipName:focus-visible,
 .chipRemove:focus-visible,
 .addBtn:focus-visible {
-  outline: 2px solid var(--agent, var(--ink-2));
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
 .chipRemove {
+  flex: none;
   display: grid;
   place-items: center;
   width: 18px;

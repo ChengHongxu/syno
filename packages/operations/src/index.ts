@@ -195,6 +195,42 @@ export {
 } from "./webhook-dispatch.js";
 
 export { tokenizeQuery } from "./ops/search.js";
+export {
+  FIELD_TYPES,
+  STATUS_GROUPS,
+  ROLLUP_FNS,
+  FILTER_OPS,
+  DEFAULT_STATUS_OPTIONS,
+  OptionItemSchema,
+  FieldSchema,
+  CollectionSchemaSchema,
+  RecordTemplateSchema,
+  getOptionLabel,
+  getOptionLabels,
+  normalizeOptionItem,
+  isDateFieldValue,
+  extractDateStart,
+  formatDateFieldValue,
+  normalizeFieldValue,
+  normalizeRecordProps,
+  matchesFilter,
+  compareValues,
+  evalFormula,
+  computeRollupValue,
+  convertFieldValue,
+  sameFieldValueShape,
+  hasOptionStyleDiff,
+  extractRelationIds,
+  type FieldType,
+  type StatusGroup,
+  type OptionItem,
+  type NormalizedOptionItem,
+  type CollectionField,
+  type DateFieldValue,
+  type RecordTemplate,
+  type RollupFn,
+  type RecordView,
+} from "./ops/collections.js";
 export { normalizeAgentQuota, enforceAgentQuota, type AgentQuota } from "./ops/agents.js";
 export {
   loadEffectiveBlockRestrictions,
