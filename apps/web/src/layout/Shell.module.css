@@ -517,7 +517,9 @@
 .breadcrumb {
   display: flex;
   align-items: center;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
   font-size: 14px;
   line-height: 16.8px;
   color: var(--ink);
@@ -1102,9 +1104,15 @@
   /* 窄屏遮罩一开就是抽屉，空状态在正文里，上面那段 120px 会把入口挤出首屏 */
   .emptyState { margin-top: 56px; padding: 0 4px; }
   .emptyAction { flex: 1 1 140px; justify-content: center; }
-  .topbar { padding: 0 var(--space-md); }
+  .topbar { padding: 0 var(--space-sm); gap: 2px; }
+  .breadcrumbItem:not(.breadcrumbCurrent),
+  .breadcrumbSep,
+  .editedTime { display: none; }
+  .breadcrumbCurrent { max-width: 100%; padding-inline: 4px; }
   .actionBtn { padding: 0 var(--space-sm); }
   .actionBtn > span { display: none; }
+  .topbarActionBtn { padding: 0 6px; }
+  .topbarActionBtn > span:not(.topbarBadge) { display: none; }
   .canvasScroll { padding: 0 16px 64px; }
 }
 

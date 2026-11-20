@@ -754,7 +754,12 @@
 @media (max-width: 640px) {
   .wrap :global(.tiptap) :global(.syno-column-list) {
     flex-direction: column;
+    align-items: stretch;
     gap: 12px;
+  }
+  .wrap :global(.tiptap) :global(.syno-column) {
+    width: 100%;
+    flex: none;
   }
   .wrap :global(.tiptap) :global(.syno-column) + :global(.syno-column)::before {
     display: none;
