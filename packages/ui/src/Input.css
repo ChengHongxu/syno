@@ -8,7 +8,7 @@
 
 .input-label {
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--ink);
   line-height: 1.4;
@@ -29,7 +29,7 @@
   width: 100%;
   padding: 8px 12px;
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.5;
   color: var(--ink);
   background: var(--surface-sunk);
@@ -49,8 +49,7 @@
 }
 
 .input:focus {
-  outline: none;
-  border-color: var(--agent);
+  border-color: var(--accent);
   background: var(--surface);
 }
 
@@ -70,13 +69,13 @@
 }
 
 .input-helper {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.4;
   color: var(--ink-3);
 }
 
 .input-error-text {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.4;
   color: var(--danger);
   display: flex;
@@ -117,7 +116,7 @@
 
 .input-sm {
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .input-sm.input-has-icon-left {
@@ -130,7 +129,7 @@
 
 .input-lg {
   padding: 10px 14px;
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .input-lg.input-has-icon-left {
@@ -147,12 +146,12 @@
   /* 移动端增加触摸目标 */
   .input {
     min-height: 44px;
-    font-size: 16px; /* 防止 iOS 自动缩放 */
+    font-size: var(--text-lg); /* 防止 iOS 自动缩放 */
   }
 
   .input-sm {
     min-height: 44px;
-    font-size: 14px;
+    font-size: var(--text-md);
   }
 }
 

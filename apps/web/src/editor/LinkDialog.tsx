@@ -1,3 +1,4 @@
+import { Button, ModalShell } from "@syno/ui";
 import { useState, useEffect, useRef } from "react";
 import type { Editor } from "@tiptap/react";
 import styles from "./LinkDialog.module.css";
@@ -40,11 +41,7 @@ export function LinkDialog({ editor, onClose }: Props) {
   };
 
   return (
-    <div
-      className={styles.overlay}
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <div className={styles.dialog} role="dialog" aria-modal aria-label="插入链接">
+    <ModalShell open inline transparent showCloseButton={false} onClose={onClose} className={styles.dialog} aria-label="插入链接">
         <label className={styles.label} htmlFor="link-input">链接地址</label>
         <input
           ref={inputRef}
@@ -55,20 +52,18 @@ export function LinkDialog({ editor, onClose }: Props) {
           onChange={(e) => setUrl(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") { e.preventDefault(); apply(); }
-            if (e.key === "Escape") { e.preventDefault(); onClose(); }
           }}
           placeholder="https://"
         />
         <div className={styles.actions}>
           {existing && (
-            <button type="button" className={styles.btnRemove} onClick={remove}>
+            <Button type="button" variant="danger" onClick={remove}>
               移除链接
-            </button>
+            </Button>
           )}
-          <button type="button" className={styles.btnCancel} onClick={onClose}>取消</button>
-          <button type="button" className={styles.btnApply} onClick={apply}>确认</button>
+          <Button type="button" size="lg" variant="secondary" onClick={onClose}>取消</Button>
+          <Button type="button" size="lg" variant="primary" onClick={apply}>确认</Button>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

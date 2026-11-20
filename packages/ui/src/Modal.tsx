@@ -18,6 +18,11 @@ export interface ModalProps {
   closeOnOverlayClick?: boolean;
   /** 是否显示关闭按钮 */
   showCloseButton?: boolean;
+  transparent?: boolean;
+  className?: string;
+  'aria-label'?: string;
+  drawer?: boolean;
+  inline?: boolean;
 }
 
 /**
@@ -55,8 +60,11 @@ export const Modal: React.FC<ModalProps> = ({
   size = 'md',
   closeOnOverlayClick = true,
   showCloseButton = true,
+  transparent, className, 'aria-label': label, drawer, inline,
 }) => {
   const contentRef = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -78,7 +86,8 @@ export const Modal: React.FC<ModalProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        e.preventDefault();
+        close.current();
         return;
       }
       if (e.key !== 'Tab') return;
@@ -111,6 +120,7 @@ export const Modal: React.FC<ModalProps> = ({
     };
 
     document.addEventListener('keydown', handleKeyDown);
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     // 打开时先把焦点送进弹层，否则第一次 Tab 是从页面起点走的
@@ -121,11 +131,11 @@ export const Modal: React.FC<ModalProps> = ({
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = '';
+      document.body.style.overflow = previousOverflow;
       cancelAnimationFrame(raf);
       previouslyFocused?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -135,11 +145,11 @@ export const Modal: React.FC<ModalProps> = ({
     }
   };
 
-  return createPortal(
-    <div className="modal-overlay" onClick={handleOverlayClick} role="dialog" aria-modal="true">
+  const dialog = (
+    <div className="modal-overlay" data-transparent={transparent || undefined} data-drawer={drawer || undefined} onMouseDown={handleOverlayClick}>
       <div
         ref={contentRef}
-        className={`modal-content modal-content-${size}`}
+        className={className ?? `modal-content modal-content-${size}`} role="dialog" aria-modal="true" aria-label={label ?? title}
         tabIndex={-1}
       >
         {(title || showCloseButton) && (
@@ -158,13 +168,15 @@ export const Modal: React.FC<ModalProps> = ({
           </div>
         )}
 
-        <div className="modal-body">{children}</div>
+        {className ? children : <div className="modal-body">{children}</div>}
 
         {footer && <div className="modal-footer">{footer}</div>}
       </div>
-    </div>,
-    document.body
+    </div>
   );
+  return inline ? dialog : createPortal(dialog, document.body);
 };
 
 Modal.displayName = 'Modal';
+export const ModalShell = Modal;
+export const Drawer = (props: ModalProps) => <Modal {...props} drawer />;

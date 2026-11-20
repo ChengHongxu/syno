@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
-import { Button, Input, Select, Modal, toast, ToastContainer } from '@syno/ui';
-import '@syno/ui/styles';
+import { Button, IconButton, Input, Textarea, Select, ModalShell, Drawer, Menu, MenuItem, MenuSeparator, MenuLabel, Popover, Tooltip, Tag, tagColors, EmptyState, toast, ToastContainer } from '@syno/ui';
 import './ComponentShowcase.css';
+
+const colorNames: Record<typeof tagColors[number], string> = {
+  gray: '灰色', brown: '棕色', orange: '橙色', yellow: '黄色', green: '绿色',
+  teal: '青色', blue: '蓝色', purple: '紫色', pink: '粉色', red: '红色',
+};
 
 export const ComponentShowcase: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [selectValue, setSelectValue] = useState('');
   const [tags, setTags] = useState<string[]>([]);
@@ -19,12 +24,12 @@ export const ComponentShowcase: React.FC = () => {
 
   const handleAsyncAction = async () => {
     setLoading(true);
-    toast.info('操作开始', '模拟异步操作...');
+    toast.info('正在保存', '请稍候…');
 
     await new Promise(resolve => setTimeout(resolve, 2000));
 
     setLoading(false);
-    toast.success('操作完成', '所有步骤已成功执行');
+    toast.success('操作完成', '示例已保存');
   };
 
   return (
@@ -32,19 +37,33 @@ export const ComponentShowcase: React.FC = () => {
       <ToastContainer />
 
       <header className="showcase-header">
-        <h1>Syno 组件库</h1>
-        <p>基于 MASTER.md 设计系统的 React 组件</p>
+        <h1>组件示例</h1>
+        <p>按制表键可依次体验各个控件。</p>
       </header>
 
       <div className="showcase-content">
+        <section className="showcase-section">
+          <h2>菜单与浮层</h2>
+          <div className="showcase-row">
+            <Popover label="打开菜单"><Menu aria-label="页面操作"><MenuLabel>页面</MenuLabel><MenuSeparator /><MenuItem onClick={() => toast.info('已选择')}>选择</MenuItem></Menu></Popover>
+            <Tooltip label="查看说明"><IconButton aria-label="说明">?</IconButton></Tooltip>
+            <Button variant="ghost" onClick={() => setDrawerOpen(true)}>查看详情</Button>
+          </div>
+          <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title="详情"><EmptyState>暂无详情</EmptyState></Drawer>
+        </section>
+        <section className="showcase-section">
+          <h2>标签与备注</h2>
+          {(['sm', 'md'] as const).map(size => <div className="showcase-row" key={size}>{tagColors.map(color => <Tag key={color} color={color} size={size}>{colorNames[color]}</Tag>)}</div>)}
+          <Textarea aria-label="备注" placeholder="备注" />
+        </section>
         {/* Button 示例 */}
         <section className="showcase-section">
-          <h2>Button 按钮</h2>
+          <h2>按钮</h2>
           <div className="showcase-group">
             <div className="showcase-row">
               <Button variant="default">默认按钮</Button>
               <Button variant="primary">主要按钮</Button>
-              <Button variant="danger">危险按钮</Button>
+              <Button variant="danger">危险操作</Button>
             </div>
             <div className="showcase-row">
               <Button variant="default" size="sm">小按钮</Button>
@@ -54,7 +73,7 @@ export const ComponentShowcase: React.FC = () => {
             <div className="showcase-row">
               <Button variant="default" disabled>禁用状态</Button>
               <Button variant="primary" loading={loading} onClick={handleAsyncAction}>
-                {loading ? '加载中...' : '异步操作'}
+                {loading ? '保存中…' : '保存示例'}
               </Button>
             </div>
           </div>
@@ -62,12 +81,12 @@ export const ComponentShowcase: React.FC = () => {
 
         {/* Input 示例 */}
         <section className="showcase-section">
-          <h2>Input 输入框</h2>
+          <h2>文本输入</h2>
           <div className="showcase-group">
             <Input
               label="邮箱地址"
               type="email"
-              placeholder="your@email.com"
+              placeholder="请输入邮箱地址"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
             />
@@ -75,14 +94,14 @@ export const ComponentShowcase: React.FC = () => {
               label="密码"
               type="password"
               required
-              placeholder="至少 8 位字符"
+              placeholder="至少输入 8 个字符"
               helperText="密码需包含字母和数字"
             />
             {/* 只展示样式的固定值，用 defaultValue：传 value 不给 onChange
                 React 会报「没有 onChange 的受控字段」，这里是刻意只读的 */}
             <Input
               label="错误示例"
-              defaultValue="invalid@"
+              defaultValue="地址缺少域名"
               error="邮箱格式不正确"
               readOnly
             />
@@ -97,7 +116,7 @@ export const ComponentShowcase: React.FC = () => {
 
         {/* Select 示例 */}
         <section className="showcase-section">
-          <h2>Select 下拉选择</h2>
+          <h2>下拉选择</h2>
           <div className="showcase-group">
             <Select
               label="优先级"
@@ -129,63 +148,63 @@ export const ComponentShowcase: React.FC = () => {
               onChange={(v) => setTags(v as string[])}
               placeholder="可多选，支持搜索"
               searchPlaceholder="搜索 100 个选项…"
-              helperText="搜索过滤 + 多选 + 虚拟滚动"
+              helperText="输入关键词查找标签，可选择多项。"
             />
             <Select
               label="单选（100 项）"
               options={manyOptions}
               value={longValue}
               onChange={(v) => setLongValue(v as string)}
-              placeholder="下拉即虚拟滚动"
+              placeholder="打开列表，选择一项"
             />
           </div>
         </section>
 
         {/* Modal 示例 */}
         <section className="showcase-section">
-          <h2>Modal 模态框</h2>
+          <h2>对话框</h2>
           <div className="showcase-group">
             <Button variant="primary" onClick={() => setModalOpen(true)}>
-              打开模态框
+              打开确认对话框
             </Button>
           </div>
         </section>
 
         {/* Toast 示例 */}
         <section className="showcase-section">
-          <h2>Toast 通知</h2>
+          <h2>通知</h2>
           <div className="showcase-group">
             <div className="showcase-row">
               <Button
                 variant="default"
                 onClick={() => toast.info('信息提示', '这是一条普通消息')}
               >
-                Info
+                一般提示
               </Button>
               <Button
                 variant="default"
                 onClick={() => toast.success('操作成功', '数据已保存')}
               >
-                Success
+                成功提示
               </Button>
               <Button
                 variant="default"
                 onClick={() => toast.warning('注意', '此操作存在风险')}
               >
-                Warning
+                风险提示
               </Button>
               <Button
                 variant="default"
                 onClick={() => toast.error('错误', '网络连接失败')}
               >
-                Error
+                错误提示
               </Button>
             </div>
           </div>
         </section>
       </div>
 
-      <Modal
+      <ModalShell
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title="确认操作"
@@ -210,7 +229,7 @@ export const ComponentShowcase: React.FC = () => {
         <p style={{ marginTop: '12px', fontSize: '12px', color: 'var(--ink-3)' }}>
           点击确认后将立即生效。
         </p>
-      </Modal>
+      </ModalShell>
     </div>
   );
 };

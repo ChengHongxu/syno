@@ -1,3 +1,4 @@
+import { Button } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ShareModal.module.css";
@@ -537,9 +538,9 @@ export function ShareModal({
                   </div>
 
                   <div className={styles.formActions}>
-                    <button type="submit" className={styles.primaryBtn} disabled={busy}>
+                    <Button type="submit" variant="primary" size="lg" disabled={busy}>
                       {busy ? "创建中…" : "生成公开分享链接"}
-                    </button>
+                    </Button>
                   </div>
                 </form>
               ) : (
@@ -669,14 +670,14 @@ export function ShareModal({
                                     value={pwdDraft}
                                     onChange={(e) => setPwdDraft(e.target.value)}
                                   />
-                                  <button
+                                  <Button
                                     type="button"
-                                    className={styles.primaryBtn}
+                                    variant="primary" size="lg"
                                     disabled={busy || pwdDraft.trim().length < 4}
                                     onClick={() => void handleSavePassword(s.id, false)}
                                   >
                                     保存密码
-                                  </button>
+                                  </Button>
                                   {s.hasPassword && (
                                     <button
                                       type="button"

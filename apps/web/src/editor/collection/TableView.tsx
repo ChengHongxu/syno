@@ -1,3 +1,4 @@
+import { Button, IconButton } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
@@ -643,8 +644,8 @@ export default function TableView({
               className={isPrimary ? styles.firstCell : undefined}
             >
               {isPrimary && (
-                <button
-                  className={styles.openBtn}
+                <Button
+                  variant="secondary" size="sm" className={styles.openBtn}
                   onClick={() => setSelectedRecord(isPeek ? null : r)}
                   aria-label={isPeek ? "关闭侧边预览" : `打开 ${r.title || "无标题"}`}
                   data-testid="row-open-btn"
@@ -652,7 +653,7 @@ export default function TableView({
                 >
                   <OpenIcon />
                   {isPeek ? "关闭" : "打开"}
-                </button>
+                </Button>
               )}
               <Cell
                 field={f}
@@ -750,9 +751,9 @@ export default function TableView({
                         />
                       </div>
                     ) : (
-                      <button
+                      <Button
                         type="button"
-                        className={styles.thBtn}
+                        variant="ghost" size="sm" className={styles.thBtn}
                         onClick={(e) => {
                           const rect = e.currentTarget.getBoundingClientRect();
                           setColMenu((cur) =>
@@ -769,7 +770,7 @@ export default function TableView({
                           </span>
                         )}
                         <SortMark sorts={sorts} fieldId={f.id} />
-                      </button>
+                      </Button>
                     )}
                     <ColumnResizer
                       fieldId={f.id}
@@ -783,8 +784,8 @@ export default function TableView({
               {/* 轻量表头 + 按钮（点击弹出 AddFieldPopover，无重复属性按钮） */}
               <th className={styles.tailTh}>
                 <span className={styles.tailBtns}>
-                  <button
-                    className={styles.tailBtn}
+                  <IconButton
+                    size="sm"
                     onClick={(e) => setAddFieldAnchor(e.currentTarget.getBoundingClientRect())}
                     aria-label="添加字段"
                     title="添加属性列"
@@ -792,7 +793,7 @@ export default function TableView({
                     type="button"
                   >
                     <PlusIcon />
-                  </button>
+                  </IconButton>
                 </span>
               </th>
             </tr>
@@ -833,22 +834,22 @@ export default function TableView({
                     </p>
                     <div className={styles.emptyActions}>
                       {activeFilters > 0 && (
-                        <button
-                          className={styles.outlineBtn}
+                        <Button
+                          variant="secondary" size="sm"
                           onClick={() => onFilters([])}
                           type="button"
                         >
                           清除筛选
-                        </button>
+                        </Button>
                       )}
-                      <button
-                        className={styles.outlineBtn}
+                      <Button
+                        variant="secondary" size="sm"
                         onClick={() => void addRow()}
                         disabled={adding}
                         type="button"
                       >
                         <PlusIcon /> 新建记录
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 </td>
@@ -860,14 +861,14 @@ export default function TableView({
             {!groupedRows && visibleRows.length > 0 && (
               <tr>
                 <td colSpan={totalColSpan} className={styles.newRowCell}>
-                  <button
-                    className={styles.newRowBtn}
+                  <Button
+                    variant="ghost" size="sm" className={styles.newRowBtn}
                     onClick={() => void addRow()}
                     disabled={adding}
                     type="button"
                   >
                     <PlusIcon /> {adding ? "创建中…" : "新建"}
-                  </button>
+                  </Button>
                 </td>
               </tr>
             )}
@@ -883,9 +884,9 @@ export default function TableView({
                   const result = computeCalculation(activeCalc, f.id, visibleRows);
                   return (
                     <td key={f.id} data-type={f.type}>
-                      <button
+                      <Button
                         type="button"
-                        className={styles.calcBtn}
+                        variant="ghost" size="sm" className={styles.calcBtn}
                         data-has-calc={result ? "true" : undefined}
                         data-calc-field={f.id}
                         data-testid={`calc-btn-${f.id}`}
@@ -899,7 +900,7 @@ export default function TableView({
                         }}
                       >
                         {result ?? "计算 ▾"}
-                      </button>
+                      </Button>
                     </td>
                   );
                 })}
@@ -1035,9 +1036,9 @@ function GroupSection({
       <tr className={styles.groupRow} data-testid="table-group-header" data-group-key={group.key}>
         <td colSpan={colSpan}>
           <div className={styles.groupHeaderInner}>
-            <button
+            <IconButton
               type="button"
-              className={styles.groupToggleBtn}
+              size="sm"
               aria-expanded={!collapsed}
               aria-label={collapsed ? `展开「${group.label}」分组` : `折叠「${group.label}」分组`}
               onClick={onToggle}
@@ -1045,7 +1046,7 @@ function GroupSection({
               <span className={styles.groupChevron} data-collapsed={collapsed ? "true" : undefined}>
                 ▾
               </span>
-            </button>
+            </IconButton>
             {group.pillType === "status" ? (
               <StatusPill color={(group.color as "blue") ?? "gray"} size="sm">
                 {group.label}
@@ -1058,14 +1059,14 @@ function GroupSection({
             <span className={styles.groupCount} data-testid="table-group-count">
               {group.rows.length}
             </span>
-            <button
+            <Button
               type="button"
-              className={styles.groupAddBtn}
+              variant="ghost" size="sm"
               disabled={adding}
               onClick={onAddInGroup}
             >
               + 新建
-            </button>
+            </Button>
           </div>
         </td>
       </tr>
@@ -1131,7 +1132,7 @@ function CalcMenuPopover({
     >
       <div className={styles.calcPopSection}>通用统计</div>
       {COMMON_CALCS.map((c) => (
-        <button
+        <Button variant="ghost" size="sm"
           key={c}
           type="button"
           role="menuitemradio"
@@ -1143,14 +1144,14 @@ function CalcMenuPopover({
         >
           <span>{CALC_LABELS[c]}</span>
           {current === c && <span className={styles.calcCheck}>✓</span>}
-        </button>
+        </Button>
       ))}
       {numeric && (
         <>
           <div className={styles.calcDivider} />
           <div className={styles.calcPopSection}>数值统计</div>
           {NUMERIC_CALCS.map((c) => (
-            <button
+            <Button variant="ghost" size="sm"
               key={c}
               type="button"
               role="menuitemradio"
@@ -1162,7 +1163,7 @@ function CalcMenuPopover({
             >
               <span>{CALC_LABELS[c]}</span>
               {current === c && <span className={styles.calcCheck}>✓</span>}
-            </button>
+            </Button>
           ))}
         </>
       )}
@@ -1283,21 +1284,21 @@ function TableBatchBar({
             />
           )}
 
-          <button
+          <Button
             type="button"
-            className={styles.batchPrimaryBtn}
+            variant="primary" size="sm"
             disabled={busy}
             data-testid="batch-apply-btn"
             onClick={() => void apply()}
           >
             {busy ? "应用中…" : "批量修改"}
-          </button>
+          </Button>
         </>
       )}
       <span className={styles.batchSep} />
-      <button
+      <Button
         type="button"
-        className={styles.batchDangerBtn}
+        variant="danger" size="sm"
         disabled={deleting}
         data-testid="batch-delete-btn"
         onClick={async () => {
@@ -1310,10 +1311,10 @@ function TableBatchBar({
         }}
       >
         {deleting ? "删除中…" : `批量删除 (${count})`}
-      </button>
-      <button type="button" className={styles.batchGhostBtn} onClick={onClear}>
+      </Button>
+      <Button type="button" variant="ghost" size="sm" onClick={onClear}>
         取消
-      </button>
+      </Button>
     </div>
   );
 }
@@ -1468,9 +1469,9 @@ export function FieldSettingsModal({
       >
         <header className={styles.dialogHead}>
           <h2>属性设置</h2>
-          <button className={styles.iconBtn} onClick={onClose} aria-label="关闭" type="button">
+          <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
             <XIcon />
-          </button>
+          </IconButton>
         </header>
         <ul className={styles.fieldList}>
           {draft.map((f) => {
@@ -1493,7 +1494,7 @@ export function FieldSettingsModal({
                   />
                 ) : (
                   <div className={styles.fieldRow}>
-                    <button
+                    <Button variant="ghost" size="sm"
                       type="button"
                       className={styles.fieldMain}
                       onClick={() => setEditing(f.id)}
@@ -1503,10 +1504,10 @@ export function FieldSettingsModal({
                       <span className={styles.fieldType}>{FIELD_TYPE_LABEL[f.type]}</span>
                       {isPrimary && <span className={styles.primaryBadge}>主标题</span>}
                       {f.sensitive && <span className={styles.sensitiveBadge}>敏感</span>}
-                    </button>
-                    <button
+                    </Button>
+                    <IconButton
                       type="button"
-                      className={styles.iconBtn}
+                      size="sm"
                       aria-pressed={!f.hidden}
                       aria-label={f.hidden ? `显示「${f.name}」` : `隐藏「${f.name}」`}
                       data-testid={`field-hide-${f.id}`}
@@ -1523,32 +1524,32 @@ export function FieldSettingsModal({
                       }}
                     >
                       {f.hidden ? "显示" : "隐藏"}
-                    </button>
+                    </IconButton>
                     {confirmDelete === f.id ? (
                       <span className={styles.confirmDel}>
                         不可恢复
-                        <button
+                        <Button
                           type="button"
-                          className={styles.dangerBtn}
+                          variant="danger" size="sm"
                           onClick={() => {
                             setDraft((prev) => prev.filter((x) => x.id !== f.id));
                             setConfirmDelete(null);
                           }}
                         >
                           确认删除
-                        </button>
-                        <button
+                        </Button>
+                        <IconButton
                           type="button"
-                          className={styles.iconBtn}
+                          size="sm"
                           onClick={() => setConfirmDelete(null)}
                         >
                           取消
-                        </button>
+                        </IconButton>
                       </span>
                     ) : (
-                      <button
+                      <IconButton
                         type="button"
-                        className={styles.iconBtn}
+                        size="sm"
                         aria-label={`删除属性「${f.name}」`}
                         data-testid={`field-delete-${f.id}`}
                         disabled={isPrimary || draft.length <= 1}
@@ -1564,7 +1565,7 @@ export function FieldSettingsModal({
                         }}
                       >
                         删除
-                      </button>
+                      </IconButton>
                     )}
                   </div>
                 )}
@@ -1578,21 +1579,21 @@ export function FieldSettingsModal({
               {error}
             </p>
           )}
-          <button type="button" className={styles.ghostBtn} onClick={addField}>
+          <Button type="button" variant="ghost" size="sm" onClick={addField}>
             ＋ 新增属性
-          </button>
+          </Button>
           <span className={styles.spacer} />
-          <button type="button" className={styles.ghostBtn} onClick={onClose}>
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className={styles.savePrimaryBtn}
+            variant="primary" size="sm"
             onClick={() => void save()}
             disabled={saving}
           >
             {saving ? "保存中…" : "保存"}
-          </button>
+          </Button>
         </footer>
       </div>
     </div>
@@ -1842,9 +1843,9 @@ function FieldEditor({
         <span>敏感字段（Agent 修改该列值或结构时需人工审批）</span>
       </label>
       <p className={styles.typeHint}>修改类型时，兼容的值会保留，不兼容的会清空。</p>
-      <button type="button" className={styles.ghostBtn} onClick={onDone}>
+      <Button type="button" variant="ghost" size="sm" onClick={onDone}>
         完成
-      </button>
+      </Button>
     </div>
   );
 }

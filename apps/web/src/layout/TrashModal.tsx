@@ -1,3 +1,4 @@
+import { IconButton } from "@syno/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import {
@@ -145,14 +146,13 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
             <h2 className={styles.title}>回收站</h2>
             {!loading && <span className={styles.count}>{items.length}</span>}
           </div>
-          <button
+          <IconButton
             type="button"
-            className={styles.closeBtn}
             onClick={onClose}
             aria-label="关闭回收站"
           >
             <XIcon size={16} />
-          </button>
+          </IconButton>
         </div>
 
         <div className={styles.searchBar}>

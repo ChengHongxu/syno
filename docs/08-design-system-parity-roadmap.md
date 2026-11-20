@@ -213,12 +213,13 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 
 ### D2 — 原语层接线（`packages/ui` → 主应用）
 
-- **范围**：`packages/ui/src/*`、`apps/web/src/components/primitives/`（新建）、`apps/web/src/styles/global.css`
+- **范围**：扩展 `packages/ui`。主应用通过工作区依赖 `@syno/ui` 引用。全局焦点与动效工具接入 `apps/web/src/styles/global.css`，统一在 `ComponentShowcase` 验收。
 - **任务**：
   1. 在 `packages/ui` 定稿 11 个原语，全部消费 D1 token：
      `Button`（variant: primary / secondary / ghost / danger；size: sm / md / lg）、`IconButton`、`Menu`（含 `MenuItem`/`MenuSeparator`/`MenuLabel`）、`Popover`（含定位与 arrow）、`Tooltip`、`ModalShell`（backdrop + 焦点陷阱 + Esc + 滚动锁 + `aria-modal`）、`Drawer`、`Input`/`Textarea`、`Select`（统一自绘，替换原生）、`Tag`（`--tag-*` 十色 × sm/md）、`EmptyState`、`Toast`；
   2. 每个原语写 `stories` 或更新 `ComponentShowcase`，作为唯一视觉裁决点；
   3. 先替换**最脏的 5 处**验证机制：`share/ShareModal`（主按钮）、`plugins/PluginPanel`（primaryBtn/empty）、`orgs/OrgPanel`（primaryBtn）、`layout/TrashModal`（closeBtn）、`editor/LinkDialog`（backdrop）；
+     用户已批准将 `TableView` 和 `ProposalInbox` 的按钮接入提前至 D2，由同一实现 agent 串行处理。两者联合覆盖 20 个可消除的全局唯一类名。
   4. 在 `packages/ui` 增加 `focusVisible` / `reducedMotion` 工具，组件内部统一处理。
 - **验收**：
   - `grep -rho "^\.[A-Za-z0-9_-]*[Bb]tn[A-Za-z0-9_-]*" --include="*.module.css" | sort -u | wc -l` 从 115 降至 ≤ 95（D2 阶段目标）；
@@ -364,8 +365,8 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 | 里程碑 | 名称 | 状态 | Commit | 验收脚本 | 备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | **D0** | 基线与度量（lint 脚本 + 截图基线） | `[x]` | `5b3c365` | `.tmp/design-parity/verify-d0.ts` | 64 个模块，违规 406 条（hex 39、字号 150、内外边距 181、gap 31、未定义变量引用 5）。八场景双主题共 16 张截图。 |
-| **D1** | Token 收口与双主题单源 | `[x]` | `feat(D1): 统一设计令牌和双主题色值` | `.tmp/design-parity/verify-d1.ts` | 浅色画布及面板采用暖白 `#fdfcfb`。未定义变量引用归零，总违规 401。 |
-| **D2** | 原语层接线（`@syno/ui` → 主应用） | `[ ]` | | `verify-design-d2.ts` | 后续里程碑的阻塞项 |
+| **D1** | Token 收口与双主题单源 | `[x]` | `5537c48` | `.tmp/design-parity/verify-d1.ts` | 浅色画布及面板采用暖白 `#fdfcfb`。未定义变量引用归零，总违规 401。 |
+| **D2** | 原语层接线（`@syno/ui` → 主应用） | `[x]` | `feat(D2): 接入共享原语并迁移业务按钮` | `.tmp/design-parity/verify-d2.ts` | 按钮类 95，存量违规 383，五处双主题共十组边界外像素差异均为零。 |
 | **D3** | 框架层：顶栏 / 侧栏 / 状态条 | `[ ]` | | `verify-design-d3.ts` | |
 | **D4** | 数据库视图族（密度与工具条） | `[ ]` | | `verify-design-d4.ts` | 观感差距最大 |
 | **D5** | 设置族七面板统一 | `[ ]` | | `verify-design-d5.ts` | |

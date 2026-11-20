@@ -194,21 +194,6 @@
 }
 .input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 20%, transparent); }
 
-.primaryBtn {
-  align-self: flex-start;
-  padding: var(--space-sm) var(--space-lg);
-  font-size: 13px;
-  font-weight: 500;
-  color: #fff;
-  background: var(--accent);
-  border: none;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: opacity 0.1s;
-}
-.primaryBtn:hover { opacity: 0.9; }
-.primaryBtn:disabled { opacity: 0.5; cursor: default; }
-
 .connList {
   display: flex;
   flex-direction: column;
@@ -255,15 +240,5 @@
   display: flex;
   gap: var(--space-xs);
 }
-.kindBtn {
-  padding: var(--space-xs) var(--space-md);
-  font-size: 12px;
-  font-weight: 500;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink-2);
-  cursor: pointer;
-}
-.kindBtn:hover { background: var(--hover); }
-.kindBtnActive { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+
+.createForm > button { align-self: flex-start; }

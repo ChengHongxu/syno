@@ -1,12 +1,6 @@
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-}
+
+
+:global(body):has(.dialog) :global([data-testid="bubble-toolbar"]) { visibility: hidden; }
 
 .dialog {
   background: var(--surface);
@@ -35,13 +29,11 @@
   font-size: 14px;
   font-family: var(--font-ui);
   padding: 7px 10px;
-  outline: none;
   transition: border-color 150ms ease;
 }
 
 .input:focus-visible {
-  border-color: var(--agent);
-  box-shadow: 0 0 0 3px var(--agent-wash);
+  border-color: var(--accent);
 }
 
 .actions {
@@ -50,61 +42,4 @@
   justify-content: flex-end;
   margin-top: 4px;
   align-items: center;
-}
-
-.btnRemove {
-  margin-right: auto;
-  background: none;
-  border: none;
-  color: var(--danger);
-  font-size: 12px;
-  font-family: var(--font-ui);
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-  transition: background 120ms ease;
-}
-
-.btnRemove:hover {
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-}
-
-.btnCancel,
-.btnApply {
-  padding: 6px 14px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-family: var(--font-ui);
-  cursor: pointer;
-  border: 1px solid var(--hairline);
-  transition: background 120ms ease;
-}
-
-.btnCancel {
-  background: var(--surface-sunk);
-  color: var(--ink-2);
-}
-
-.btnCancel:hover {
-  background: var(--hairline);
-  color: var(--ink);
-}
-
-.btnApply {
-  background: var(--agent);
-  color: #fff;
-  border-color: var(--agent);
-}
-
-.btnApply:hover {
-  opacity: 0.9;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .input,
-  .btnRemove,
-  .btnCancel,
-  .btnApply {
-    transition: none;
-  }
 }

@@ -238,31 +238,6 @@ tr[data-selected="true"] .rowCheck,
   padding: 0 4px;
 }
 
-.tailBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
-}
-
-.tailBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.tailBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
 /* 主标题列：左侧页面图标 + 占位“无标题” + 悬停右侧“打开” */
 .firstCell {
   position: relative;
@@ -415,26 +390,6 @@ tr[data-peek="true"] .openBtn,
   width: 100%;
 }
 
-.groupToggleBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease;
-}
-
-.groupToggleBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
 .groupChevron {
   display: inline-block;
   font-size: 11px;
@@ -456,34 +411,6 @@ tr[data-peek="true"] .openBtn,
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
-}
-
-.groupAddBtn {
-  margin-left: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-3);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  cursor: pointer;
-  opacity: 0.7;
-  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.groupRow:hover .groupAddBtn,
-.groupAddBtn:focus-visible {
-  opacity: 1;
-}
-
-.groupAddBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 /* 表尾「+ 新建」行 */
@@ -654,27 +581,6 @@ tr[data-peek="true"] .openBtn,
   gap: var(--space-sm);
 }
 
-.outlineBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.outlineBtn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
-}
-
 /* 底部浮动批量操作条 */
 .batchBar {
   position: sticky;
@@ -722,65 +628,6 @@ tr[data-peek="true"] .openBtn,
 
 .batchInput {
   width: 130px;
-}
-
-.batchPrimaryBtn {
-  height: 28px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.batchPrimaryBtn:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-
-.batchPrimaryBtn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.batchDangerBtn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--danger);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.batchDangerBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-}
-
-.batchGhostBtn {
-  height: 28px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.batchGhostBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 /* ------------------------------ 属性设置弹窗 ------------------------------ */
@@ -904,32 +751,6 @@ tr[data-peek="true"] .openBtn,
   text-decoration: line-through;
 }
 
-.iconBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.iconBtn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.iconBtn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 .confirmDel {
   display: inline-flex;
   align-items: center;
@@ -937,21 +758,6 @@ tr[data-peek="true"] .openBtn,
   color: var(--danger);
   font-size: 12px;
   white-space: nowrap;
-}
-
-.dangerBtn {
-  padding: 4px 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--danger);
-  color: #fff;
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.dangerBtn:hover:not(:disabled) {
-  filter: brightness(0.92);
 }
 
 .editor {
@@ -1046,45 +852,6 @@ tr[data-peek="true"] .openBtn,
   color: var(--danger);
 }
 
-.ghostBtn {
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.ghostBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.savePrimaryBtn {
-  height: 28px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: var(--accent);
-  color: #ffffff;
-  font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.savePrimaryBtn:hover:not(:disabled) {
-  filter: brightness(1.06);
-}
-
-.savePrimaryBtn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 @media (pointer: coarse) {
   .resizer {
     width: 24px;
@@ -1093,8 +860,7 @@ tr[data-peek="true"] .openBtn,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rowCheck,
-  .groupToggleBtn,
+.rowCheck,
   .groupChevron,
   .calcBtn {
     transition: none;

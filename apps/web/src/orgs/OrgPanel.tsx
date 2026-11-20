@@ -1,3 +1,4 @@
+import { Button } from "@syno/ui";
 import { useEffect, useState, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./OrgPanel.module.css";
@@ -163,9 +164,9 @@ export default function OrgPanel({ token, onClose, embedded = false }: Props) {
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                   />
-                  <button className={styles.primaryBtn} onClick={createOrg} disabled={creating || !newSlug || !newName}>
+                  <Button variant="primary" size="lg" onClick={createOrg} disabled={creating || !newSlug || !newName}>
                     {creating ? "创建中…" : "创建"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             </>
@@ -264,8 +265,8 @@ function SsoForm({ token, organizationId, onCreated }: { token: string; organiza
       {err && <div className={styles.errorBanner}>{err}</div>}
       <div className={styles.ssoForm}>
         <div className={styles.kindToggle}>
-          <button className={`${styles.kindBtn} ${kind === "oidc" ? styles.kindBtnActive : ""}`} onClick={() => setKind("oidc")}>OIDC</button>
-          <button className={`${styles.kindBtn} ${kind === "saml" ? styles.kindBtnActive : ""}`} onClick={() => setKind("saml")}>SAML</button>
+          <Button size="sm" aria-pressed={kind === 'oidc'} onClick={() => setKind("oidc")}>OIDC</Button>
+          <Button size="sm" aria-pressed={kind === 'saml'} onClick={() => setKind("saml")}>SAML</Button>
         </div>
         <input className={styles.input} placeholder="连接名称（如 公司 Okta）" value={name} onChange={(e) => setName(e.target.value)} />
         {kind === "oidc" ? (
@@ -278,9 +279,9 @@ function SsoForm({ token, organizationId, onCreated }: { token: string; organiza
           <input className={styles.input} placeholder="Metadata URL" value={metadataUrl} onChange={(e) => setMetadataUrl(e.target.value)} />
         )}
         <input className={styles.input} placeholder="允许的邮箱域（逗号分隔，如 acme.com,acme.cn）" value={domains} onChange={(e) => setDomains(e.target.value)} />
-        <button className={styles.primaryBtn} onClick={save} disabled={saving || !name}>
+        <Button variant="primary" size="lg" onClick={save} disabled={saving || !name}>
           {saving ? "保存中…" : "保存连接"}
-        </button>
+        </Button>
       </div>
     </div>
   );

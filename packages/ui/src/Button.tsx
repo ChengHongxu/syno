@@ -2,7 +2,7 @@ import React from 'react';
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   /** 按钮样式变体 */
-  variant?: 'default' | 'primary' | 'danger';
+  variant?: 'default' | 'secondary' | 'ghost' | 'primary' | 'danger';
   /** 按钮尺寸 */
   size?: 'sm' | 'md' | 'lg';
   /** 加载状态 */
@@ -36,7 +36,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
     {
-      variant = 'default',
+      variant = 'secondary',
       size = 'md',
       loading = false,
       iconLeft,
@@ -66,7 +66,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       >
         {loading && <span className="btn-spinner" aria-hidden="true" />}
         {!loading && iconLeft && <span className="btn-icon-left">{iconLeft}</span>}
-        {children && <span className="btn-text">{children}</span>}
+        {children}
         {!loading && iconRight && <span className="btn-icon-right">{iconRight}</span>}
       </button>
     );
@@ -74,3 +74,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 );
 
 Button.displayName = 'Button';
+
+export const IconButton = React.forwardRef<HTMLButtonElement, ButtonProps>(
+  ({className = '', variant = 'ghost', ...props}, ref) => (
+    <Button ref={ref} variant={variant} className={`ui-icon-button ${className}`} {...props} />
+  )
+);

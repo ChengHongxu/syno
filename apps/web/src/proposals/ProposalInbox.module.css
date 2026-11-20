@@ -57,25 +57,6 @@
   margin-left: var(--space-2xs);
 }
 
-.closeBtn {
-  margin-left: auto;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.closeBtn:hover {
-  background: var(--surface-sunk);
-  color: var(--ink);
-}
-
 /* ── 四类分栏标签栏 ── */
 .categoryBar {
   display: grid;
@@ -241,45 +222,6 @@
   cursor: pointer;
 }
 
-.batchBtn,
-.batchPrimaryBtn {
-  padding: 4px var(--space-md);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-}
-
-.batchBtn {
-  border: 1px solid var(--hairline);
-  background: var(--surface-sunk);
-  color: var(--ink-2);
-}
-
-.batchBtn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.batchPrimaryBtn {
-  border: none;
-  background: var(--ok);
-  color: var(--paper);
-  font-weight: 600;
-}
-
-.batchPrimaryBtn:hover:not(:disabled) {
-  filter: brightness(0.94);
-}
-
-.batchBtn:disabled,
-.batchPrimaryBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 /* ── 状态提示与空态 ── */
 .loading,
 .error,
@@ -293,17 +235,6 @@
 
 .error {
   color: var(--danger);
-}
-
-.retryBtn {
-  align-self: center;
-  padding: var(--space-xs) var(--space-md);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 13px;
-  cursor: pointer;
 }
 
 .notice,
@@ -669,24 +600,6 @@
   background: var(--code-bg);
 }
 
-.inlineLinkBtn {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-
-.inlineLinkBtn:hover {
-  color: var(--focus);
-}
-
 .partialBox {
   display: flex;
   flex-direction: column;
@@ -734,76 +647,6 @@
   margin-top: var(--space-lg);
   padding-top: var(--space-lg);
   border-top: 1px solid var(--hairline);
-}
-
-.approveBtn,
-.partialBtn,
-.undoTaskBtn,
-.secondaryBtn,
-.rejectBtn {
-  padding: var(--space-sm) var(--space-lg);
-  border: none;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 50ms ease;
-}
-
-.approveBtn {
-  background: var(--ok);
-  color: var(--paper);
-}
-
-.partialBtn {
-  background: var(--agent);
-  color: var(--paper);
-}
-
-.undoTaskBtn {
-  background: var(--danger);
-  color: var(--paper);
-}
-
-.approveBtn:hover:not(:disabled),
-.partialBtn:hover:not(:disabled),
-.undoTaskBtn:hover:not(:disabled) {
-  filter: brightness(0.93);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
-}
-
-.approveBtn:active:not(:disabled),
-.partialBtn:active:not(:disabled),
-.undoTaskBtn:active:not(:disabled) {
-  transform: translateY(0);
-}
-
-.secondaryBtn,
-.rejectBtn {
-  background: var(--surface-sunk);
-  color: var(--ink);
-  border: 1px solid var(--hairline);
-}
-
-.secondaryBtn:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.rejectBtn:hover:not(:disabled) {
-  background: var(--surface);
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.approveBtn:disabled,
-.partialBtn:disabled,
-.undoTaskBtn:disabled,
-.secondaryBtn:disabled,
-.rejectBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 @media (max-width: 680px) {

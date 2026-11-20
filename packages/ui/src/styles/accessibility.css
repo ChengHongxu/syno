@@ -1,0 +1,16 @@
+:root { --ui-focus-ring: 2px solid var(--accent); --ui-focus-offset: 2px; }
+:where(:focus-visible:not([contenteditable])) {
+  outline: var(--ui-focus-ring);
+  outline-offset: var(--ui-focus-offset);
+}
+:is(.ui-focus-visible, .btn, .input, .select-trigger, .select-search, .select-option, .toast-close, .modal-close):focus-visible {
+  outline: var(--ui-focus-ring) !important;
+  outline-offset: var(--ui-focus-offset) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-reduced-motion, .ui-reduced-motion *, .btn, .btn *, .input, .select-wrapper *, .toast-container *, .modal-overlay, .modal-overlay *, .ui-pop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

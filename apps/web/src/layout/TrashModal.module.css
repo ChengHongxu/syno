@@ -57,21 +57,6 @@
   color: var(--ink-2);
 }
 
-.closeBtn {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-md);
-  color: var(--ink-2);
-  cursor: pointer;
-}
-
-.closeBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
 .searchBar {
   padding: 10px 16px;
   border-bottom: 1px solid var(--hairline-soft);

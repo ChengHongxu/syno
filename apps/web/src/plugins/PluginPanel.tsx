@@ -1,3 +1,4 @@
+import { Button, EmptyState } from "@syno/ui";
 import { useEffect, useState, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./PluginPanel.module.css";
@@ -100,7 +101,7 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
               {plugins === null ? (
                 <div className={styles.loading}>加载中…</div>
               ) : plugins.length === 0 ? (
-                <div className={styles.empty}>还未安装任何插件</div>
+                <EmptyState>还未安装任何插件</EmptyState>
               ) : (
                 <div className={styles.pluginList}>
                   {plugins.map((p) => (
@@ -133,7 +134,7 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
               {endpoints === null ? (
                 <div className={styles.loading}>加载中…</div>
               ) : endpoints.length === 0 ? (
-                <div className={styles.empty}>还未注册任何外部 MCP 端点</div>
+                <EmptyState>还未注册任何外部 MCP 端点</EmptyState>
               ) : (
                 <div className={styles.endpointList}>
                   {endpoints.map((e) => (
@@ -218,9 +219,9 @@ function InstallForm({ token, onInstalled }: { token: string; onInstalled: () =>
           onChange={(e) => setManifest(e.target.value)}
           rows={4}
         />
-        <button className={styles.primaryBtn} onClick={save} disabled={saving || !name || !slug}>
+        <Button variant="primary" size="lg" onClick={save} disabled={saving || !name || !slug}>
           {saving ? "安装中…" : "安装"}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -274,9 +275,9 @@ function EndpointForm({ token, onCreated }: { token: string; onCreated: () => vo
           </select>
         </div>
         <input className={styles.input} type="password" placeholder="Bearer Token（可选）" value={tokenRef} onChange={(e) => setTokenRef(e.target.value)} />
-        <button className={styles.primaryBtn} onClick={save} disabled={saving || !name || !endpointUrl}>
+        <Button variant="primary" size="lg" onClick={save} disabled={saving || !name || !endpointUrl}>
           {saving ? "注册中…" : "注册"}
-        </button>
+        </Button>
       </div>
     </div>
   );

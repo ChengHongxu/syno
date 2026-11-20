@@ -1,3 +1,5 @@
+@import '@syno/ui/styles';
+
 /* 全局重置与基础排版 */
 *, *::before, *::after {
   box-sizing: border-box;
@@ -31,8 +33,6 @@ body {
 /* 焦点环只给表单控件。contenteditable 的编辑器本身就是焦点所在，
    给它画环只会在正文四周套一个框，看起来像选中态。 */
 :focus-visible:not([contenteditable]) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
   border-radius: var(--radius);
 }
 

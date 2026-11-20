@@ -1,3 +1,4 @@
+import { Button, IconButton } from "@syno/ui";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
@@ -498,9 +499,9 @@ export default function ProposalInbox({
       <div className={styles.container} role="dialog" aria-label="收件箱">
         <header className={styles.header}>
           <h2>收件箱</h2>
-          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
+          <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
             <XIcon />
-          </button>
+          </IconButton>
         </header>
         <p className={styles.loading}>加载中…</p>
       </div>
@@ -512,14 +513,14 @@ export default function ProposalInbox({
       <div className={styles.container} role="dialog" aria-label="收件箱">
         <header className={styles.header}>
           <h2>收件箱</h2>
-          <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
+          <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
             <XIcon />
-          </button>
+          </IconButton>
         </header>
         <p className={styles.error}>{loadError}</p>
-        <button className={styles.retryBtn} onClick={() => void loadAll(true)} type="button">
+        <Button variant="secondary" size="sm" onClick={() => void loadAll(true)} type="button">
           重试
-        </button>
+        </Button>
       </div>
     );
   }
@@ -538,9 +539,9 @@ export default function ProposalInbox({
           {counts.total}
         </span>
         <span className={styles.headerHint}>待办工作流中心</span>
-        <button className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
+        <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
           <XIcon />
-        </button>
+        </IconButton>
       </header>
 
       {/* 四类分栏标签栏 */}
@@ -553,7 +554,7 @@ export default function ProposalInbox({
             { id: "failedTasks", label: "失败任务", count: counts.failedTasks },
           ] as const
         ).map((tab) => (
-          <button
+          <Button variant="ghost" size="sm"
             key={tab.id}
             type="button"
             role="tab"
@@ -569,7 +570,7 @@ export default function ProposalInbox({
             <span className={styles.categoryCount} data-nonzero={tab.count > 0 || undefined}>
               {tab.count}
             </span>
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -580,7 +581,7 @@ export default function ProposalInbox({
             待审批 {openProposals.length} 份 · 已处理 {resolvedProposals.length} 份
           </span>
           <div className={styles.filterTabs} role="tablist" aria-label="提案状态筛选">
-            <button
+            <Button variant="ghost" size="sm"
               type="button"
               role="tab"
               aria-selected={proposalFilter === "open"}
@@ -592,8 +593,8 @@ export default function ProposalInbox({
               }}
             >
               待处理
-            </button>
-            <button
+            </Button>
+            <Button variant="ghost" size="sm"
               type="button"
               role="tab"
               aria-selected={proposalFilter === "resolved"}
@@ -605,7 +606,7 @@ export default function ProposalInbox({
               }}
             >
               已处理
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -613,7 +614,7 @@ export default function ProposalInbox({
       {category === "mentions" && (
         <div className={styles.subBar}>
           <div className={styles.filterTabs} role="tablist" aria-label="提及筛选">
-            <button
+            <Button variant="ghost" size="sm"
               type="button"
               role="tab"
               aria-selected={mentionFilter === "unread"}
@@ -625,8 +626,8 @@ export default function ProposalInbox({
               }}
             >
               未读 ({counts.mentions})
-            </button>
-            <button
+            </Button>
+            <Button variant="ghost" size="sm"
               type="button"
               role="tab"
               aria-selected={mentionFilter === "all"}
@@ -638,16 +639,16 @@ export default function ProposalInbox({
               }}
             >
               全部 ({mentions.length})
-            </button>
+            </Button>
           </div>
-          <button
+          <Button
             type="button"
-            className={styles.batchBtn}
+            variant="secondary" size="sm"
             disabled={actionLoading || counts.mentions === 0}
             onClick={() => void markMentionRead(undefined)}
           >
             全部标为已读
-          </button>
+          </Button>
         </div>
       )}
 
@@ -685,14 +686,14 @@ export default function ProposalInbox({
                 <option value={180}>180 天</option>
               </select>
             </label>
-            <button
+            <Button
               type="button"
-              className={styles.batchPrimaryBtn}
+              variant="primary" size="sm"
               disabled={actionLoading || checkedStaleIds.size === 0}
               onClick={() => void reverifyNodes([...checkedStaleIds])}
             >
               批量复盘确认 ({checkedStaleIds.size})
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -700,7 +701,7 @@ export default function ProposalInbox({
       {category === "failedTasks" && (
         <div className={styles.subBar}>
           <div className={styles.filterTabs} role="tablist" aria-label="失败任务筛选">
-            <button
+            <Button variant="ghost" size="sm"
               type="button"
               role="tab"
               aria-selected={failedFilter === "unacked"}
@@ -712,8 +713,8 @@ export default function ProposalInbox({
               }}
             >
               待处理 ({counts.failedTasks})
-            </button>
-            <button
+            </Button>
+            <Button variant="ghost" size="sm"
               type="button"
               role="tab"
               aria-selected={failedFilter === "all"}
@@ -725,44 +726,44 @@ export default function ProposalInbox({
               }}
             >
               全部 ({failedTasks.length})
-            </button>
+            </Button>
           </div>
-          <button
+          <Button
             type="button"
-            className={styles.batchBtn}
+            variant="secondary" size="sm"
             disabled={actionLoading || counts.failedTasks === 0}
             onClick={() => void ackFailedTasks(undefined)}
           >
             全部确认归档
-          </button>
+          </Button>
         </div>
       )}
 
       {notice && (
         <div className={styles.notice} role="status">
           <span>{notice}</span>
-          <button
+          <Button variant="ghost" size="sm"
             className={styles.noticeClose}
             onClick={() => setNotice(null)}
             aria-label="关闭提示"
             type="button"
           >
             <XIcon />
-          </button>
+          </Button>
         </div>
       )}
 
       {actionError && (
         <div className={styles.actionError} role="alert">
           <span>{actionError}</span>
-          <button
+          <Button variant="ghost" size="sm"
             className={styles.noticeClose}
             onClick={() => setActionError(null)}
             aria-label="关闭错误提示"
             type="button"
           >
             <XIcon />
-          </button>
+          </Button>
         </div>
       )}
 
@@ -911,32 +912,32 @@ export default function ProposalInbox({
 
                     <div className={styles.actions}>
                       {isPartialSelection ? (
-                        <button
+                        <Button
                           type="button"
-                          className={styles.partialBtn}
+                          variant="secondary" size="sm"
                           onClick={() => void approvePartial(selectedProposal)}
                           disabled={actionLoading}
                         >
                           接受所选（{selectedUnits.size} / {allUnitIds.length}）
-                        </button>
+                        </Button>
                       ) : (
-                        <button
+                        <Button
                           type="button"
-                          className={styles.approveBtn}
+                          variant="primary" size="sm"
                           onClick={() => void approveFull(selectedProposal)}
                           disabled={actionLoading || isNoneSelected}
                         >
                           {isNoneSelected ? "请至少勾选 1 项" : "批准"}
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
                         type="button"
-                        className={styles.rejectBtn}
+                        variant="danger" size="sm"
                         onClick={() => void rejectProposal(selectedProposal.id)}
                         disabled={actionLoading}
                       >
                         拒绝
-                      </button>
+                      </Button>
                     </div>
                   </>
                 ) : selectedProposal.resolution ? (
@@ -1016,25 +1017,25 @@ export default function ProposalInbox({
 
                 <div className={styles.actions}>
                   {onNavigateNode && (
-                    <button
+                    <Button
                       type="button"
-                      className={styles.partialBtn}
+                      variant="secondary" size="sm"
                       onClick={() => void openMentionDoc(selectedMention)}
                       disabled={actionLoading}
                     >
                       打开原文档
-                    </button>
+                    </Button>
                   )}
-                  <button
+                  <Button
                     type="button"
-                    className={styles.secondaryBtn}
+                    variant="secondary" size="sm"
                     onClick={() =>
                       void markMentionRead([selectedMention.id], Boolean(selectedMention.readAt))
                     }
                     disabled={actionLoading}
                   >
                     {selectedMention.readAt ? "标为未读" : "标为已读"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -1122,23 +1123,23 @@ export default function ProposalInbox({
                 </dl>
 
                 <div className={styles.actions}>
-                  <button
+                  <Button
                     type="button"
-                    className={styles.approveBtn}
+                    variant="primary" size="sm"
                     onClick={() => void reverifyNodes([selectedStale.nodeId])}
                     disabled={actionLoading}
                   >
                     复盘确认并顺延 {extendDays} 天
-                  </button>
+                  </Button>
                   {onNavigateNode && (
-                    <button
+                    <Button
                       type="button"
-                      className={styles.secondaryBtn}
+                      variant="secondary" size="sm"
                       onClick={() => onNavigateNode(selectedStale.nodeId)}
                       disabled={actionLoading}
                     >
                       打开页面核对正文
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -1219,13 +1220,13 @@ export default function ProposalInbox({
                   <dd>
                     {selectedTask.targetNodeId && selectedTask.targetNodeTitle ? (
                       onNavigateNode ? (
-                        <button
+                        <Button
                           type="button"
-                          className={styles.inlineLinkBtn}
+                          variant="ghost" size="sm"
                           onClick={() => onNavigateNode(selectedTask.targetNodeId!)}
                         >
                           {selectedTask.targetNodeTitle}
-                        </button>
+                        </Button>
                       ) : (
                         selectedTask.targetNodeTitle
                       )
@@ -1254,34 +1255,34 @@ export default function ProposalInbox({
 
                 <div className={styles.actions}>
                   {!selectedTask.acknowledgedAt && selectedTask.reversibleChangeCount > 0 && (
-                    <button
+                    <Button
                       type="button"
-                      className={styles.undoTaskBtn}
+                      variant="secondary" size="sm"
                       onClick={() => void undoFailedTask(selectedTask)}
                       disabled={actionLoading}
                     >
                       一键回滚会话变更（{selectedTask.reversibleChangeCount} 处）
-                    </button>
+                    </Button>
                   )}
                   {!selectedTask.acknowledgedAt && (
-                    <button
+                    <Button
                       type="button"
-                      className={styles.secondaryBtn}
+                      variant="secondary" size="sm"
                       onClick={() => void ackFailedTasks([selectedTask.sessionId])}
                       disabled={actionLoading}
                     >
                       确认归档
-                    </button>
+                    </Button>
                   )}
                   {selectedTask.targetNodeId && onNavigateNode && (
-                    <button
+                    <Button
                       type="button"
-                      className={styles.secondaryBtn}
+                      variant="secondary" size="sm"
                       onClick={() => onNavigateNode(selectedTask.targetNodeId!)}
                       disabled={actionLoading}
                     >
                       查看涉及页面
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
