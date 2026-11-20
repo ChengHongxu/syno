@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { callOp } from "../../lib/api.ts";
 import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { StatusPill, Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
+import { StatusPill, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
 import { useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
@@ -888,19 +888,7 @@ function KanbanColumn({
     >
       <div className={styles.columnHeader}>
         <div className={styles.headerMain}>
-          {column.value === null ? (
-            <span className={styles.ungroupedTitle}>{column.label}</span>
-          ) : column.isStatus ? (
-            <span className={styles.headerTag}>
-              <StatusPill color={column.tone === "none" ? "gray" : column.tone} size="sm">
-                {column.label}
-              </StatusPill>
-            </span>
-          ) : (
-            <span className={styles.headerTag}>
-              <Tag color={column.tone === "none" ? "default" : column.tone}>{column.label}</Tag>
-            </span>
-          )}
+          <span className={styles.ungroupedTitle}>{column.label}</span>
           <span className={styles.columnCount} data-testid="kanban-col-count" aria-label={`${column.records.length} 条记录`}>
             {column.records.length}
           </span>

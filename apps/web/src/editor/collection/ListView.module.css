@@ -136,13 +136,16 @@
 }
 
 .headRow {
-  height: 28px;
+  height: var(--row-h-header);
   font-size: 12px;
   color: var(--ink-3);
 }
 
 .row {
-  height: 32px;
+  box-sizing: border-box;
+  height: var(--row-h);
+  min-width: 0;
+  overflow: hidden;
 }
 
 .row:hover {

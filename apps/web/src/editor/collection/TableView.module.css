@@ -46,7 +46,7 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  height: 35px;
+  height: var(--row-h-header);
   padding: 0;
   text-align: left;
   font-weight: 400;
@@ -101,8 +101,8 @@ tr[data-selected="true"] .rowCheck,
 .resizer {
   position: absolute;
   top: 0;
-  right: -3px;
-  width: 5px;
+  right: 0;
+  width: var(--space-xs);
   height: 100%;
   cursor: col-resize;
   user-select: none;
@@ -183,8 +183,17 @@ tr[data-selected="true"] .rowCheck,
   vertical-align: super;
 }
 
+.cellContent {
+  height: calc(var(--row-h) - 1px);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .table td {
-  height: 35px;
+  box-sizing: border-box;
+  height: var(--row-h);
   padding: 0;
   overflow: hidden;
   border-right: 1px solid var(--hairline-soft);
@@ -447,8 +456,8 @@ tr[data-peek="true"] .openBtn,
 }
 
 /* 列尾统计行（Calculate） */
-.calcRow td {
-  height: 32px;
+.table .calcRow td {
+  height: var(--space-sm);
   border-right: none;
   border-bottom: none;
   padding: 0;
@@ -461,7 +470,7 @@ tr[data-peek="true"] .openBtn,
   justify-content: flex-end;
   gap: 4px;
   width: 100%;
-  height: 30px;
+  height: var(--space-sm);
   padding: 0 8px;
   border: none;
   border-radius: var(--radius-sm);
@@ -479,8 +488,9 @@ tr[data-peek="true"] .openBtn,
 }
 
 .calcRow:hover .calcBtn,
-.calcBtn[data-has-calc="true"],
+.calcRow:focus-within .calcBtn,
 .calcBtn:focus-visible {
+  height: var(--control-md);
   opacity: 1;
 }
 
@@ -855,7 +865,7 @@ tr[data-peek="true"] .openBtn,
 @media (pointer: coarse) {
   .resizer {
     width: 24px;
-    right: -10px;
+    right: 0;
   }
 }
 

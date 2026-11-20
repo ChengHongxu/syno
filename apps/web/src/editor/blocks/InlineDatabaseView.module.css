@@ -2,10 +2,9 @@
   position: relative;
   width: 100%;
   min-width: 0;
-  padding: var(--space-md) var(--space-md) var(--space-sm);
-  border: 1px solid var(--hairline-soft);
-  border-radius: var(--radius-lg);
-  background: var(--paper);
+  padding: var(--space-md) 0 var(--space-sm);
+  border-top: 1px solid var(--hairline-soft);
+  background: transparent;
   font-family: var(--font-ui);
   color: var(--ink);
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;

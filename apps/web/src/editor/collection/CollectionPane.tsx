@@ -1,3 +1,5 @@
+import { DatabaseToolbar, ToolButton } from "./DatabaseToolbar.tsx";
+import { Button } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./CollectionPane.module.css";
@@ -88,12 +90,6 @@ const isSort = (x: unknown): boolean =>
   typeof (x as SortRule).field === "string" &&
   ((x as SortRule).dir === "asc" || (x as SortRule).dir === "desc");
 
-const VIEWS: { id: CollectionView; label: string }[] = [
-  { id: "table", label: "表格" },
-  { id: "kanban", label: "看板" },
-  { id: "calendar", label: "日历" },
-  { id: "list", label: "列表" },
-];
 
 type Pop = BarPop | { kind: "pickFilter" } | { kind: "pickSort" } | { kind: "group" };
 
@@ -225,6 +221,7 @@ export default function CollectionPane({
   const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [pop, setPop] = useState<Pop>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [settingsState, setSettingsState] = useState<{ open: boolean; focusFieldId?: string }>({ open: false });
@@ -556,37 +553,17 @@ export default function CollectionPane({
             onClick={() => onOpenFullCollection(collectionId)}
             title="打开完整数据库页面"
           >
-            <span>打开完整数据库</span>
-            <span aria-hidden>↗</span>
+            ↗ 打开
           </button>
         )}
       </div>
 
       {/* 唯一单行工具栏（4 视图共享） */}
       <div className={styles.head}>
-        <div className={styles.topRow} data-testid="collection-toolbar">
-          <div className={styles.viewTabs} role="tablist" aria-label="视图">
-            {VIEWS.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                role="tab"
-                className={styles.viewTab}
-                aria-selected={view === v.id}
-                onClick={() => choose(v.id)}
-              >
-                <ViewIcon id={v.id} />
-                <span>{v.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <span className={styles.spacer} />
-
-          <div className={styles.tools}>
+        <DatabaseToolbar key={collectionId} collectionId={collectionId} view={view} choose={choose} icon={<ViewIcon id={view} />}>
             {/* 筛选 */}
             <span className={styles.anchor}>
-              <button
+              <ToolButton
                 type="button"
                 className={styles.toolBtn}
                 data-active={filters.length > 0 ? "true" : undefined}
@@ -599,9 +576,8 @@ export default function CollectionPane({
                 disabled={usable.length === 0}
               >
                 <FilterIcon />
-                <span className={styles.toolLabel}>筛选</span>
-                {filters.length > 0 && <span className={styles.badge}>{filters.length}</span>}
-              </button>
+              </ToolButton>
+              {filters.length > 0 && <button type="button" className={styles.conditionPill} aria-label="清除筛选" onClick={() => setFilters([])}>筛选 {filters.length} ×</button>}
               {pop?.kind === "pickFilter" && (
                 <PropertyPicker
                   anchorKey="tool-filter"
@@ -623,7 +599,7 @@ export default function CollectionPane({
 
             {/* 排序 */}
             <span className={styles.anchor}>
-              <button
+              <ToolButton
                 type="button"
                 className={styles.toolBtn}
                 data-active={sorts.length > 0 ? "true" : undefined}
@@ -636,9 +612,8 @@ export default function CollectionPane({
                 disabled={usable.length === 0}
               >
                 <SortIcon />
-                <span className={styles.toolLabel}>排序</span>
-                {sorts.length > 0 && <span className={styles.badge}>{sorts.length}</span>}
-              </button>
+              </ToolButton>
+              {sorts.length > 0 && <button type="button" className={styles.conditionPill} aria-label="清除排序" onClick={() => setSorts([])}>排序 {sorts.length} ×</button>}
               {pop?.kind === "pickSort" && (
                 <PropertyPicker
                   anchorKey="tool-sort"
@@ -658,7 +633,7 @@ export default function CollectionPane({
 
             {/* 分组（表格按字段分组 & 看板分组字段统一入口） */}
             <span className={styles.anchor}>
-              <button
+              <ToolButton
                 type="button"
                 className={styles.toolBtn}
                 data-active={groupSupported && groupActive ? "true" : undefined}
@@ -678,14 +653,8 @@ export default function CollectionPane({
                 onClick={clickGroup}
               >
                 <GroupIcon />
-                <span className={styles.toolLabel}>
-                  {view === "table" && activeGroupFieldName
-                    ? `分组：${activeGroupFieldName}`
-                    : view === "kanban" && activeGroupFieldName
-                      ? `分组：${activeGroupFieldName}`
-                      : "分组"}
-                </span>
-              </button>
+              </ToolButton>
+              {groupSupported && activeGroupFieldName && <button type="button" className={styles.conditionPill} onClick={() => view === "table" ? handleGroupBy(null) : clickGroup()}>分组: {activeGroupFieldName}{view === "table" ? " ×" : " ⌄"}</button>}
               {pop?.kind === "group" && (
                 <div
                   ref={groupPopRef}
@@ -806,7 +775,7 @@ export default function CollectionPane({
                 </button>
               </div>
             ) : (
-              <button
+              <ToolButton
                 type="button"
                 className={styles.toolBtn}
                 data-active={searchQuery.trim() ? "true" : undefined}
@@ -818,12 +787,11 @@ export default function CollectionPane({
                 }}
               >
                 <SearchIcon />
-                <span className={styles.toolLabel}>搜索</span>
-              </button>
+              </ToolButton>
             )}
 
             {/* 唯一属性设置按钮 */}
-            <button
+            <ToolButton
               type="button"
               className={styles.toolBtn}
               aria-haspopup="dialog"
@@ -834,9 +802,17 @@ export default function CollectionPane({
               onClick={() => openSettings()}
             >
               <SlidersIcon />
-              <span className={styles.toolLabel}>属性</span>
-            </button>
+            </ToolButton>
 
+            <ToolButton title="全屏" onClick={event => {
+              const pane = event.currentTarget.closest<HTMLElement>('[data-testid="collection-root"]');
+              const action = document.fullscreenElement ? document.exitFullscreen() : pane?.requestFullscreen();
+              void action?.catch(() => setToolbarError("无法切换全屏"));
+            }}>⛶</ToolButton>
+            <div className={styles.anchor} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }} onKeyDown={event => { if (event.key === "Escape") { setMoreOpen(false); event.currentTarget.querySelector("button")?.focus(); } }}>
+              <ToolButton title="更多" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>⋯</ToolButton>
+              {moreOpen && <div className={styles.groupPop}><Button type="button" variant="ghost" onClick={() => { setMoreOpen(false); openSettings(); }}>属性与列显示设置</Button></div>}
+            </div>
             {/* 蓝色主按钮：新建 ▾（含模板管理） */}
             <TemplateSplitButton
               collectionId={collectionId}
@@ -860,8 +836,7 @@ export default function CollectionPane({
                 onRecordsChanged();
               }}
             />
-          </div>
-        </div>
+        </DatabaseToolbar>
 
         {toolbarError && (
           <div className={styles.bannerError} role="alert">

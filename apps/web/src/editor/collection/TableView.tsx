@@ -65,9 +65,8 @@ function widthKey(collectionId: string): string {
 }
 
 const CHECK_COL_WIDTH = 34;
-const MIN_COL_WIDTH = 100;
-const TITLE_COL_WIDTH = 220;
-const COL_WIDTH = 148;
+const MIN_COL_WIDTH = 80;
+const COL_WIDTH = 140;
 const TAIL_COL_WIDTH = 44;
 const MAX_COL_WIDTH = 640;
 
@@ -588,7 +587,7 @@ export default function TableView({
   }
 
   function colWidth(fieldId: string): number {
-    return widths[fieldId] ?? (fieldId === primaryFieldId ? TITLE_COL_WIDTH : COL_WIDTH);
+    return widths[fieldId] ?? COL_WIDTH;
   }
 
   const activeFilters = queryFilters.length;
@@ -616,6 +615,7 @@ export default function TableView({
     return (
       <tr
         key={r.id}
+        data-row=""
         data-row-id={r.id}
         data-peek={isPeek ? "true" : undefined}
         data-selected={isChecked ? "true" : undefined}
@@ -655,6 +655,7 @@ export default function TableView({
                   {isPeek ? "关闭" : "打开"}
                 </Button>
               )}
+              <div className={styles.cellContent}>
               <Cell
                 field={f}
                 isPrimary={isPrimary}
@@ -672,6 +673,7 @@ export default function TableView({
                 }}
                 onError={setError}
               />
+              </div>
             </td>
           );
         })}
@@ -899,7 +901,7 @@ export default function TableView({
                           );
                         }}
                       >
-                        {result ?? "计算 ▾"}
+                        {result ?? "＋ 计算"}
                       </Button>
                     </td>
                   );
