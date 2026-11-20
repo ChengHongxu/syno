@@ -29,6 +29,8 @@ async function main() {
 
   const results = {
     typecheck: await run('pnpm run typecheck', 'TypeScript 类型检查'),
+    // 报告模式：存量违规只打印计数，不阻断（D1–D7 逐批收敛，D0 先建立基线）
+    design: await run('pnpm run lint:design', '设计令牌扫描（D0）'),
     frontend: await run('pnpm run verify:frontend', '前端页面加载'),
     browser: await run('pnpm run test:inbox', '浏览器端到端测试'),
   };
