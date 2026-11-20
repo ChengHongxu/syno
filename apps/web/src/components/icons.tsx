@@ -211,6 +211,28 @@ export function TableIcon(props: IconProps) {
   );
 }
 
+export function InlineDatabaseIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="12" cy="6" rx="8" ry="3" />
+      <path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6" />
+      <path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
+    </Svg>
+  );
+}
+
+export function LinkedDatabaseIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="5" width="14" height="15" rx="2" />
+      <path d="M3 10h14" />
+      <path d="M8 10v10" />
+      <path d="M15 4h5v5" />
+      <path d="M20 4 13 11" />
+    </Svg>
+  );
+}
+
 export function ImageIcon(props: IconProps) {
   return (
     <Svg {...props}>
@@ -245,6 +267,8 @@ export const SLASH_ICONS = {
   blockRef: BlockRefIcon,
   embedBlock: EmbedBlockIcon,
   table: TableIcon,
+  inlineDatabase: InlineDatabaseIcon,
+  linkedDatabase: LinkedDatabaseIcon,
   image: ImageIcon,
   toc: TocIcon,
 } as const;

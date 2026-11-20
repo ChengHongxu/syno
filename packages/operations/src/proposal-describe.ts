@@ -97,6 +97,7 @@ function ownText(b: { type: string; content: { text?: string }[]; props?: Record
   }
   if (b.type === "horizontalRule") return "分割线";
   if (b.type === "toc") return "目录";
+  if (b.type === "inlineDatabase") return "内联数据库";
   if (b.type === "image") {
     const alt = typeof b.props?.alt === "string" ? b.props.alt.trim() : "";
     return alt ? `图片：${alt}` : "图片";

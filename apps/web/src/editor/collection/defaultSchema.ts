@@ -12,7 +12,7 @@ import { callOp } from "../../lib/api.ts";
 export interface DefaultField {
   id: string;
   name: string;
-  type: "text" | "select" | "status";
+  type: "text" | "select" | "status" | "date";
   options?: Array<string | { label: string; color?: string; group?: "todo" | "in_progress" | "complete" }>;
 }
 
@@ -28,6 +28,22 @@ export const DEFAULT_COLLECTION_FIELDS: DefaultField[] = [
       { label: "已完成", color: "green", group: "complete" },
     ],
   },
+];
+
+/** 文档内联数据库（/database）初始列：名称 / 状态 / 优先级 / 日期 */
+export const INLINE_DATABASE_DEFAULT_FIELDS: DefaultField[] = [
+  ...DEFAULT_COLLECTION_FIELDS,
+  {
+    id: "priority",
+    name: "优先级",
+    type: "select",
+    options: [
+      { label: "高", color: "red" },
+      { label: "中", color: "yellow" },
+      { label: "低", color: "gray" },
+    ],
+  },
+  { id: "date", name: "日期", type: "date" },
 ];
 
 /** 服务端在缺 schema 时抛出的消息前缀，用来识别「需要自动初始化」的情况 */

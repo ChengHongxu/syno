@@ -39,6 +39,21 @@
   padding-inline: clamp(32px, 5vw, 96px);
 }
 
+/* 嵌入模式（RecordPeek / RecordFullPage 正文区）：取消全屏居中与 64px 左留白，紧贴属性表下方 */
+.wrap[data-embedded="true"] {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.wrap[data-embedded="true"] :global(.tiptap) {
+  min-height: 200px;
+}
+
+.wrap[data-embedded="true"] .emptyGuide {
+  top: 22px;
+}
+
 /* 画布放不下「64px 边注 + 720 栏」时（< 64 + 720 + 16 = 800 左右），左侧仍保留
    64px 边注（上面的 max() 自动落到 64），栏宽随画布收窄，右侧留 16px 不贴边。
    门槛仍是 600：AuthorGutter 在 600 以下才整层撤掉（AuthorGutter.module.css），
@@ -159,6 +174,11 @@
   .wrap :global(.tiptap) > * {
     content-visibility: auto;
     contain-intrinsic-size: auto 40px;
+  }
+  .wrap :global(.tiptap) > :has([data-type="inline-database"]),
+  .wrap :global(.tiptap) > [data-type="inline-database"] {
+    content-visibility: visible;
+    contain-intrinsic-size: auto;
   }
 }
 
@@ -295,7 +315,7 @@
 
 /* 链接（E-13）：字色同正文，1px 下划线（05 的 0.8px 是 DPR 1.75 下的 computed，
    CSS 源值推断为 1px），offset 10%，opacity 0.7，hover 不变 */ /* 推断 */
-.wrap :global(.tiptap) a {
+.wrap :global(.tiptap) a:not([data-type="inline-database"] *) {
   color: inherit;
   text-decoration: underline;
   text-decoration-thickness: 1px; /* 推断 */
@@ -303,7 +323,7 @@
   opacity: 0.7;
 }
 
-.wrap :global(.tiptap) a:hover { opacity: 0.7; }
+.wrap :global(.tiptap) a:not([data-type="inline-database"] *):hover { opacity: 0.7; }
 
 /* 加粗（E-14）：600（05）。Source Serif 4 的 600 子集已在 main.tsx 导入 */
 .wrap :global(.tiptap) strong { font-weight: 600; }
@@ -619,7 +639,7 @@
   display: none;
 }
 
-.wrap :global(.tiptap) table {
+.wrap :global(.tiptap) table:not([data-type="inline-database"] *) {
   border-collapse: collapse;
   table-layout: fixed;
   width: 100%;
@@ -627,8 +647,8 @@
   font-size: 14px;
 }
 
-.wrap :global(.tiptap) th,
-.wrap :global(.tiptap) td {
+.wrap :global(.tiptap) th:not([data-type="inline-database"] *),
+.wrap :global(.tiptap) td:not([data-type="inline-database"] *) {
   position: relative;
   border: 1px solid var(--hairline);
   padding: var(--space-sm) var(--space-md);
@@ -637,11 +657,11 @@
   transition: background 100ms ease, transform 50ms ease;
 }
 
-.wrap :global(.tiptap) td:hover {
+.wrap :global(.tiptap) td:not([data-type="inline-database"] *):hover {
   background: var(--surface-sunk);
 }
 
-.wrap :global(.tiptap) th {
+.wrap :global(.tiptap) th:not([data-type="inline-database"] *) {
   background: var(--surface-sunk);
   font-weight: 600;
   text-align: left;
@@ -715,6 +735,17 @@
   padding: 5px 10px;
   box-shadow: var(--shadow-pop);
   pointer-events: none;
+}
+
+.embeddedStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--space-sm);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--ink-3);
+  user-select: none;
 }
 
 .dot {

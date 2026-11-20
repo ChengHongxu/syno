@@ -125,6 +125,7 @@ export default function TableView({
   createdEvent,
   schemaVersion,
   onOpenSettings,
+  onOpenRecordFullPage,
   groupBy,
   onGroupBy,
   calculations,
@@ -978,6 +979,18 @@ export default function TableView({
           relationTitles={relationTitles}
           onRelationTitles={mergeRelationTitles}
           onUpdateFieldOptions={updateFieldOptions}
+          onSchemaChanged={(nextFields) => {
+            setFields(nextFields);
+            onFields(nextFields);
+            onRecordsChanged?.();
+          }}
+          onOpenFullPage={onOpenRecordFullPage}
+          onDeleted={(deletedId) => {
+            setRows((prev) => prev.filter((r) => r.id !== deletedId));
+            setSelectedRecord(null);
+            onRecordsChanged?.();
+          }}
+          onNodesChanged={onRecordsChanged}
           token={token}
           onSaved={(updated) => {
             saved(updated);

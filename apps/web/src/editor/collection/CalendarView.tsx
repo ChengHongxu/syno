@@ -108,6 +108,7 @@ export default function CalendarView({
   searchQuery,
   createdEvent,
   schemaVersion,
+  onOpenRecordFullPage,
 }: Props) {
   const today = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toLocalYmd(today), [today]);
@@ -627,6 +628,18 @@ export default function CalendarView({
           relationTitles={relationTitles}
           onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
           onUpdateFieldOptions={updateFieldOptions}
+          onSchemaChanged={(nextFields) => {
+            setAllFields(nextFields);
+            onFields(nextFields);
+            onRecordsChanged?.();
+          }}
+          onOpenFullPage={onOpenRecordFullPage}
+          onDeleted={(deletedId) => {
+            setRecords((prev) => prev.filter((r) => r.id !== deletedId));
+            closePeek();
+            onRecordsChanged?.();
+          }}
+          onNodesChanged={onRecordsChanged}
           token={token}
           onSaved={(updated) => {
             setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));

@@ -14,7 +14,14 @@
  * 这四类块是后补的，但必须补：镜像正是走 treeToMarkdown 落盘的，
  * 漏一种就等于该类型的文档在 vault 里变成空文件。
  */
-import { nodeRefBlockTarget, type Block, type BlockTree, type InlineNode, type InputBlock } from "@syno/blocks";
+import {
+  isInlineDatabaseViewType,
+  nodeRefBlockTarget,
+  type Block,
+  type BlockTree,
+  type InlineNode,
+  type InputBlock,
+} from "@syno/blocks";
 import { CALLOUT_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
 
 /* ============================== 导出 ============================== */
@@ -186,6 +193,27 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
       } else if (bId) {
         out.push(`${pad}![[#${bId}]]\n\n`);
       }
+      return;
+    }
+    case "inlineDatabase": {
+      const collectionId =
+        typeof block.props["collectionId"] === "string" ? block.props["collectionId"].trim() : "";
+      const viewType = isInlineDatabaseViewType(block.props["viewType"]) ? block.props["viewType"] : "table";
+      const linked = block.props["linked"] === true;
+      const parts = [
+        `collectionId="${escapeDirectiveAttr(collectionId)}"`,
+        `viewType="${viewType}"`,
+        `linked="${linked ? "true" : "false"}"`,
+      ];
+      const vc = block.props["viewConfig"];
+      if (vc && typeof vc === "object" && !Array.isArray(vc)) {
+        try {
+          parts.push(`viewConfig="${escapeDirectiveAttr(JSON.stringify(vc))}"`);
+        } catch {
+          // 忽略无法序列化的局部视图配置
+        }
+      }
+      out.push(`${pad}::database{${parts.join(" ")}}\n\n`);
       return;
     }
     default:
@@ -677,6 +705,14 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
+    // 内联数据库 / 链接数据库视图：::database{collectionId="..." viewType="table" linked="false"}
+    const inlineDb = parseInlineDatabaseDirective(line);
+    if (inlineDb) {
+      blocks.push(inlineDb);
+      i++;
+      continue;
+    }
+
     // 表格：首行含未转义的 |，且下一行是分隔行
     const table = parseTable(lines, i, indent);
     if (table) {
@@ -853,6 +889,7 @@ function isBlockStart(line: string): boolean {
     /^<details(\s[^>]*)?>\s*$/i.test(line) ||
     /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.test(line) ||
     /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.test(line.trim()) ||
+    /^::database\{.*\}\s*$/.test(line.trim()) ||
     /^\[toc\]\s*$/i.test(line.trim()) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
     /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
@@ -863,6 +900,45 @@ function isBlockStart(line: string): boolean {
 function normalizeTone(raw: string): string {
   const tone = raw.toLowerCase();
   return (CALLOUT_TONES as readonly string[]).includes(tone) ? tone : "note";
+}
+
+function escapeDirectiveAttr(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, " ");
+}
+
+function unescapeDirectiveAttr(value: string): string {
+  return value.replace(/\\(["\\])/g, "$1");
+}
+
+function parseInlineDatabaseDirective(rawLine: string): InputBlock | null {
+  const m = /^::database\{(.*)\}\s*$/.exec(rawLine.trim());
+  if (!m) return null;
+  const body = m[1]!;
+  const attrs: Record<string, string> = {};
+  const attrRe = /([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s}]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRe.exec(body)) !== null) {
+    const key = match[1]!;
+    const rawVal = match[2] ?? match[3] ?? match[4] ?? "";
+    attrs[key] = match[2] !== undefined || match[3] !== undefined ? unescapeDirectiveAttr(rawVal) : rawVal;
+  }
+
+  const props: Record<string, unknown> = {
+    collectionId: (attrs["collectionId"] ?? "").trim(),
+    viewType: isInlineDatabaseViewType(attrs["viewType"]) ? attrs["viewType"] : "table",
+    linked: attrs["linked"] === "true",
+  };
+  if (attrs["viewConfig"]) {
+    try {
+      const parsed = JSON.parse(attrs["viewConfig"]);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        props["viewConfig"] = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // 忽略损坏的 viewConfig JSON，不破坏整行解析
+    }
+  }
+  return { type: "inlineDatabase", props };
 }
 
 /** 按未转义的 | 切一行；首尾的空段来自表格边框，不是单元格 */

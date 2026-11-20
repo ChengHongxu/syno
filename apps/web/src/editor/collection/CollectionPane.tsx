@@ -118,6 +118,7 @@ export interface ViewQueryProps {
   createdEvent: CreatedRecordEvent | null;
   schemaVersion: number;
   onOpenSettings: (focusFieldId?: string) => void;
+  onOpenRecordFullPage?: (recordId: string) => void;
 }
 
 const TABLE_GROUPABLE_TYPES = new Set(["status", "select", "checkbox", "person"]);
@@ -133,6 +134,12 @@ export default function CollectionPane({
   onRecordsChanged,
   peekCloseSignal,
   onPeekChange,
+  inline = false,
+  linked = false,
+  initialView,
+  onViewChange,
+  onOpenFullCollection,
+  onOpenRecordFullPage,
 }: {
   collectionId: string;
   title?: string;
@@ -143,6 +150,12 @@ export default function CollectionPane({
   onRecordsChanged: () => void;
   peekCloseSignal?: number;
   onPeekChange?: (open: boolean) => void;
+  inline?: boolean;
+  linked?: boolean;
+  initialView?: CollectionView;
+  onViewChange?: (next: CollectionView) => void;
+  onOpenFullCollection?: (collectionId: string) => void;
+  onOpenRecordFullPage?: (recordId: string) => void;
 }) {
   const initialViews = useMemo(() => readCollectionViewsProps(nodeProps), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -175,7 +188,10 @@ export default function CollectionPane({
     }
   }, [titleDraft, collectionId, token, onTitleChange, onRecordsChanged]);
 
-  const [view, setView] = useState<CollectionView>(() => loadView(collectionId));
+  const [view, setView] = useState<CollectionView>(() => initialView ?? loadView(collectionId));
+  useEffect(() => {
+    if (initialView) setView(initialView);
+  }, [initialView]);
   const filtersKey = `syno-col-filters-${collectionId}`;
   const sortsKey = `syno-col-sorts-${collectionId}`;
   const barKey = `syno:colbar:${collectionId}`;
@@ -375,10 +391,13 @@ export default function CollectionPane({
   function choose(next: CollectionView) {
     setView(next);
     setPop(null);
-    try {
-      localStorage.setItem(viewKey(collectionId), next);
-    } catch {
-      /* ignore */
+    onViewChange?.(next);
+    if (!inline) {
+      try {
+        localStorage.setItem(viewKey(collectionId), next);
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -475,14 +494,29 @@ export default function CollectionPane({
     createdEvent,
     schemaVersion,
     onOpenSettings: openSettings,
+    onOpenRecordFullPage,
   };
   const barPop: BarPop =
     pop?.kind === "pickFilter" || pop?.kind === "pickSort" || pop?.kind === "group" ? null : pop;
 
   return (
-    <div className={styles.pane} data-testid="collection-root">
-      {/* 内联可编辑数据库标题 */}
+    <div
+      className={styles.pane}
+      data-testid="collection-root"
+      data-inline={inline ? "true" : undefined}
+      data-linked={linked ? "true" : undefined}
+    >
+      {/* 内联可编辑数据库标题（内联/链接视图为紧凑头 + 打开完整数据库入口） */}
       <div className={styles.titleWrap}>
+        {linked && (
+          <span
+            className={styles.linkedBadge}
+            data-testid="inline-db-linked-badge"
+            title="链接数据库视图：实时同步源数据库数据"
+          >
+            ↗ 链接视图
+          </span>
+        )}
         <input
           type="text"
           className={styles.titleInput}
@@ -490,15 +524,20 @@ export default function CollectionPane({
           placeholder="未命名数据库"
           aria-label="数据库标题"
           data-testid="collection-title-input"
+          readOnly={linked}
           onFocus={() => {
-            titleFocusedRef.current = true;
+            if (!linked) titleFocusedRef.current = true;
           }}
-          onChange={(e) => setTitleDraft(e.target.value)}
+          onChange={(e) => {
+            if (!linked) setTitleDraft(e.target.value);
+          }}
           onBlur={() => {
+            if (linked) return;
             titleFocusedRef.current = false;
             void commitTitle();
           }}
           onKeyDown={(e) => {
+            if (linked) return;
             if (e.key === "Enter") {
               e.preventDefault();
               e.currentTarget.blur();
@@ -509,6 +548,18 @@ export default function CollectionPane({
             }
           }}
         />
+        {inline && onOpenFullCollection && (
+          <button
+            type="button"
+            className={styles.openFullBtn}
+            data-testid="inline-db-open-full"
+            onClick={() => onOpenFullCollection(collectionId)}
+            title="打开完整数据库页面"
+          >
+            <span>打开完整数据库</span>
+            <span aria-hidden>↗</span>
+          </button>
+        )}
       </div>
 
       {/* 唯一单行工具栏（4 视图共享） */}

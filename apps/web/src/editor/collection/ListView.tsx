@@ -48,6 +48,7 @@ export default function ListView({
   searchQuery,
   createdEvent,
   schemaVersion,
+  onOpenRecordFullPage,
 }: Props) {
   const [allFields, setAllFields] = useState<Field[]>([]);
   const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
@@ -341,6 +342,18 @@ export default function ListView({
         relationTitles={relationTitles}
         onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
         onUpdateFieldOptions={updateFieldOptions}
+        onSchemaChanged={(nextFields) => {
+          setAllFields(nextFields);
+          onFields(nextFields);
+          onRecordsChanged?.();
+        }}
+        onOpenFullPage={onOpenRecordFullPage}
+        onDeleted={(deletedId) => {
+          setRecords((prev) => prev.filter((r) => r.id !== deletedId));
+          closePeek();
+          onRecordsChanged?.();
+        }}
+        onNodesChanged={onRecordsChanged}
         token={token}
         onSaved={(updated) => {
           setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));

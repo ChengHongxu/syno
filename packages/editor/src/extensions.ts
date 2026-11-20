@@ -18,6 +18,7 @@ import { Callout } from "./blocks/callout.js";
 import { Toggle, ToggleTitle } from "./blocks/toggle.js";
 import { EmbedBlock } from "./blocks/embed-block.js";
 import { TocBlock } from "./blocks/toc.js";
+import { InlineDatabase } from "./blocks/inline-database.js";
 import { CodeBlock, lowlight } from "./blocks/code-block.js";
 import { Clipboard } from "./clipboard.js";
 import { ImageFallback } from "./image-fallback.js";
@@ -131,6 +132,7 @@ export const BlockIdentity = Extension.create({
           "toggle",
           "embedBlock",
           "toc",
+          "inlineDatabase",
           "image",
           "table",
           "tableRow",
@@ -199,6 +201,7 @@ export function synoExtensions(): Extensions {
     Toggle,
     EmbedBlock,
     TocBlock,
+    InlineDatabase,
     BlockIdentity,
     BlockIdAssigner,
     ImeGuard,
@@ -225,6 +228,7 @@ export const BLOCK_NODE_TYPES = new Set([
   "toggle",
   "embedBlock",
   "toc",
+  "inlineDatabase",
   "image",
   // 表格结构节点也要带身份：否则 docToTree 递归到 tableRow 就断链，
   // 块的子树会整片丢失，而外层看起来一切正常

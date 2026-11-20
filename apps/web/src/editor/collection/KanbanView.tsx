@@ -129,6 +129,7 @@ export default function KanbanView({
   searchQuery,
   createdEvent,
   schemaVersion,
+  onOpenRecordFullPage,
   groupField: groupFieldProp,
   hideEmpty = false,
 }: Props) {
@@ -716,6 +717,18 @@ export default function KanbanView({
           relationTitles={relationTitles}
           onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
           onUpdateFieldOptions={updateFieldOptions}
+          onSchemaChanged={(nextFields) => {
+            setAllFields(nextFields);
+            onFields(nextFields);
+            onRecordsChanged?.();
+          }}
+          onOpenFullPage={onOpenRecordFullPage}
+          onDeleted={(deletedId) => {
+            setRecords((prev) => prev.filter((r) => r.id !== deletedId));
+            setPeekId(null);
+            onRecordsChanged?.();
+          }}
+          onNodesChanged={onRecordsChanged}
           token={token}
           onSaved={(updated) => {
             setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));

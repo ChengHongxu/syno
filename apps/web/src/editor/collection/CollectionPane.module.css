@@ -12,10 +12,12 @@
 .titleWrap {
   display: flex;
   align-items: center;
+  gap: var(--space-sm);
   min-width: 0;
 }
 
 .titleInput {
+  flex: 1;
   width: 100%;
   min-width: 0;
   padding: 2px 4px;
@@ -37,13 +39,109 @@
   color: var(--ink-4);
 }
 
-.titleInput:hover {
+.titleInput:hover:not(:read-only) {
   background: var(--hover);
 }
 
-.titleInput:focus {
+.titleInput:focus:not(:read-only) {
   background: var(--hover);
   box-shadow: 0 0 0 2px var(--focus);
+}
+
+.titleInput:read-only {
+  cursor: default;
+}
+
+/* 文档内联模式紧凑样式 */
+.pane[data-inline="true"] {
+  gap: var(--space-sm);
+}
+
+.pane[data-inline="true"] .titleWrap {
+  padding-bottom: 2px;
+}
+
+.pane[data-inline="true"] .titleInput {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 0 0 0 -4px;
+}
+
+.pane[data-inline="true"] .topRow {
+  min-height: 32px;
+  gap: 4px;
+}
+
+.pane[data-inline="true"] .viewTab {
+  height: 28px;
+  padding: 0 7px;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.pane[data-inline="true"] .viewTab[aria-selected="true"] {
+  background: var(--hover);
+}
+
+.pane[data-inline="true"] .viewTab[aria-selected="true"]::after {
+  bottom: 0;
+  left: 6px;
+  right: 6px;
+}
+
+.pane[data-inline="true"] .toolBtn {
+  height: 26px;
+  padding: 0 6px;
+  gap: 3px;
+  font-size: 12.5px;
+}
+
+.linkedBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.openFullBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.openFullBtn:hover {
+  background: var(--hover);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+
+.openFullBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .head {

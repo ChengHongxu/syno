@@ -679,3 +679,86 @@ test("Markdown 往返：toc 目录块序列化为 [TOC]，导入大小写不敏�
   );
   assert.deepEqual(kinds("[TOC]\n\n[toc]"), []);
 });
+
+test("Markdown 往返：inlineDatabase 序列化为 ::database{...} 并无损还原（含 viewConfig）", () => {
+  const viewConfig = { groupBy: "status", filters: [{ field: "owner", op: "eq", value: "甲" }] };
+  const tree = normalizeTree(
+    [
+      { type: "heading", props: { level: 2 }, text: "需求清单" },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JDB000000000000000000010",
+          viewType: "table",
+          linked: false,
+        },
+      },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JDB000000000000000000011",
+          viewType: "kanban",
+          linked: true,
+          viewConfig,
+        },
+      },
+    ],
+    "human:test",
+  );
+  const md = treeToMarkdown(tree);
+  assert.match(
+    md,
+    /^::database\{collectionId="01JDB000000000000000000010" viewType="table" linked="false"\}$/m,
+  );
+  assert.match(
+    md,
+    /^::database\{collectionId="01JDB000000000000000000011" viewType="kanban" linked="true" viewConfig=".*"\}$/m,
+  );
+
+  const after = roundTrip([
+    {
+      type: "inlineDatabase",
+      props: {
+        collectionId: "01JDB000000000000000000010",
+        viewType: "calendar",
+        linked: false,
+      },
+    },
+    {
+      type: "inlineDatabase",
+      props: {
+        collectionId: "01JDB000000000000000000011",
+        viewType: "list",
+        linked: true,
+        viewConfig,
+      },
+    },
+  ]);
+  const b0 = after.blocks[after.root[0]!]!;
+  const b1 = after.blocks[after.root[1]!]!;
+  assert.equal(b0.type, "inlineDatabase");
+  assert.equal(b0.props["collectionId"], "01JDB000000000000000000010");
+  assert.equal(b0.props["viewType"], "calendar");
+  assert.equal(b0.props["linked"], false);
+  assert.equal("viewConfig" in b0.props, false);
+
+  assert.equal(b1.type, "inlineDatabase");
+  assert.equal(b1.props["collectionId"], "01JDB000000000000000000011");
+  assert.equal(b1.props["viewType"], "list");
+  assert.equal(b1.props["linked"], true);
+  assert.deepEqual(b1.props["viewConfig"], viewConfig);
+
+  // 紧邻段落无空行、属性乱序/省略默认值均正确解析，且零警告
+  const raw = '前文段落\n::database{linked="true" collectionId="01JDB99"}\n后文段落';
+  const parsed = markdownToInput(raw);
+  assert.deepEqual(
+    parsed.map((b) => b.type),
+    ["paragraph", "inlineDatabase", "paragraph"],
+  );
+  assert.deepEqual(parsed[1]!.props, {
+    collectionId: "01JDB99",
+    viewType: "table",
+    linked: true,
+  });
+  assert.deepEqual(kinds(raw), []);
+});

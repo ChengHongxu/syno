@@ -6,6 +6,10 @@ import tippy, { type Instance as TippyInstance } from "tippy.js";
 import SlashMenuList from "./SlashMenuList.tsx";
 import { requestBlockPicker, requestPagePicker } from "../nodelink/NodeLink.tsx";
 import { requestImagePicker } from "../blocks/imageUpload.ts";
+import {
+  requestInlineDatabaseCreate,
+  requestLinkedDatabasePicker,
+} from "../blocks/inlineDatabaseRuntime.ts";
 import type { SlashIconName } from "../../components/icons.tsx";
 
 /** 菜单分组。顺序即渲染顺序，过滤后空组不显示 */
@@ -259,6 +263,30 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     icon: "table",
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+    },
+  },
+  {
+    title: "内联数据库",
+    group: "数据库",
+    description: "在文档内创建可多视图切换的结构化数据库",
+    keywords: ["database", "db", "inline-db", "table", "数据库", "表格", "内联数据库"],
+    icon: "inlineDatabase",
+    command: ({ editor, range }) => {
+      const from = range.from;
+      editor.chain().focus().deleteRange(range).run();
+      requestInlineDatabaseCreate(editor, { from, to: from });
+    },
+  },
+  {
+    title: "链接数据库视图",
+    group: "数据库",
+    description: "嵌入已有数据库的实时同步视图",
+    keywords: ["linked-db", "linked", "链接数据库", "关联视图", "链接视图"],
+    icon: "linkedDatabase",
+    command: ({ editor, range }) => {
+      const from = range.from;
+      editor.chain().focus().deleteRange(range).run();
+      requestLinkedDatabasePicker(editor, { from, to: from });
     },
   },
   {

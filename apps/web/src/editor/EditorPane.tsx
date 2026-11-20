@@ -12,6 +12,7 @@ import {
   CodeBlock,
   EditStamp,
   EmbedBlock,
+  InlineDatabase,
   SynoImage,
   TocBlock,
   inkOwner,
@@ -30,6 +31,14 @@ import { CalloutView } from "./blocks/CalloutView.tsx";
 import { CodeBlockView } from "./blocks/CodeBlockView.tsx";
 import { ImageBlockView } from "./blocks/ImageBlockView.tsx";
 import { TocBlockView } from "./blocks/TocBlockView.tsx";
+import { InlineDatabaseView } from "./blocks/InlineDatabaseView.tsx";
+import {
+  INLINE_DB_CREATE_EVENT,
+  LINKED_DB_PICKER_EVENT,
+  clearInlineDbContext,
+  updateInlineDbContext,
+  type InlineDbRangeRequest,
+} from "./blocks/inlineDatabaseRuntime.ts";
 import {
   IMAGE_PICKER_EVENT,
   updateImageRuntimeContext,
@@ -87,6 +96,7 @@ const ImageInsertPopover = lazy(() =>
 const LinkDialog = lazy(() =>
   import("./LinkDialog.tsx").then((m) => ({ default: m.LinkDialog })),
 );
+const LinkedDatabaseModal = lazy(() => import("./blocks/LinkedDatabaseModal.tsx"));
 
 type ConnStatus = "connecting" | "connected" | "error";
 
@@ -104,8 +114,12 @@ interface Props {
   onTitleChange?: (title: string) => void;
   /** 跳到另一篇文档（反链面板、正文里的页面引用） */
   onOpenNode?: (nodeId: string) => void;
-  /** 新建未创建页后刷新侧栏目录树 */
+  /** onOpenNode 的别名（供内联数据库「打开完整数据库」/ 记录「在整页中打开」复用） */
+  onNavigateNode?: (nodeId: string) => void;
+  /** 新建未创建页或内联数据库后刷新侧栏目录树 */
   onNodesChanged?: () => void;
+  /** 嵌入模式（用于 RecordPeek / RecordFullPage：隐藏页面身份头部、封面、主标题与 MiniToc） */
+  embedded?: boolean;
   /** 当前文档的在线主体列表变化时回调，用于侧栏的"Agent 在线" */
   onPresenceChange?: (present: PresenceEntry[]) => void;
   /** 页面级排版样式与锁定状态（来自节点 props.pageStyle） */
@@ -162,6 +176,7 @@ export default function EditorPane({
   token,
   onTitleChange,
   onOpenNode,
+  onNavigateNode,
   onNodesChanged,
   onPresenceChange,
   pageStyle,
@@ -171,6 +186,7 @@ export default function EditorPane({
   onMetaLoaded,
   onSaved,
   readOnly = false,
+  embedded = false,
 }: Props) {
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -241,8 +257,9 @@ export default function EditorPane({
     createMentionSuggestion(() => tokenRef.current, () => nodeIdRef.current),
   ).current;
 
-  const onOpenNodeRef = useRef(onOpenNode);
-  useEffect(() => { onOpenNodeRef.current = onOpenNode; }, [onOpenNode]);
+  const effectiveOpenNode = onNavigateNode ?? onOpenNode;
+  const onOpenNodeRef = useRef(effectiveOpenNode);
+  useEffect(() => { onOpenNodeRef.current = effectiveOpenNode; }, [effectiveOpenNode]);
   const onNodesChangedRef = useRef(onNodesChanged);
   useEffect(() => { onNodesChangedRef.current = onNodesChanged; }, [onNodesChanged]);
   const nodeMetaRef = useRef(nodeMeta);
@@ -251,10 +268,11 @@ export default function EditorPane({
   const [traceVersion, setTraceVersion] = useState(0);
   // 边注要显示「谁写的」，所以除 id 之外还要名字；先存下来，取不到名字时退回 id 尾号
   const [authors, setAuthors] = useState<ReadonlyMap<string, GutterAuthor>>(new Map());
-  // 页面选择器、块选择器与图片插入浮层；null 表示关闭
+  // 页面选择器、块选择器、图片插入浮层与链接数据库选择器；null 表示关闭
   const [picker, setPicker] = useState<{ from: number; to: number } | null>(null);
   const [blockPicker, setBlockPicker] = useState<BlockPickerRequest | null>(null);
   const [imagePicker, setImagePicker] = useState<ImagePickerRequest | null>(null);
+  const [linkedDbPicker, setLinkedDbPicker] = useState<InlineDbRangeRequest | null>(null);
   const flashedHashRef = useRef<string>("");
   // 正文变更版号（用于边注对齐）与落库确认版号（用于反向链接/未创建页出边刷新）
   const [docVersion, setDocVersion] = useState(0);
@@ -560,6 +578,21 @@ export default function EditorPane({
             },
           });
         }
+        if (ext.name === "inlineDatabase") {
+          return InlineDatabase.extend({
+            addNodeView() {
+              return ReactNodeViewRenderer(InlineDatabaseView, {
+                as: "div",
+                attrs: blockViewAttrs,
+                stopEvent: ({ event }) => {
+                  const t = event.target as HTMLElement | null;
+                  return Boolean(t?.closest('[data-inline-db-interactive="true"]'));
+                },
+                ignoreMutation: () => true,
+              });
+            },
+          });
+        }
         return ext;
       }),
       // @ 提及：输入 @ 触发页面搜索，选择后插入可点击的 @页面名 标记
@@ -764,17 +797,80 @@ export default function EditorPane({
       if (readOnlyRef.current) return;
       setPicker(null);
       setBlockPicker(null);
+      setLinkedDbPicker(null);
       setImagePicker(r);
+    };
+    const onCreateInlineDb = (r: InlineDbRangeRequest) => {
+      if (readOnlyRef.current) return;
+      setPicker(null);
+      setBlockPicker(null);
+      setImagePicker(null);
+      setLinkedDbPicker(null);
+      void (async () => {
+        try {
+          const { INLINE_DATABASE_DEFAULT_FIELDS } = await import("./collection/defaultSchema.ts");
+          const created = await callOp<{ node: { id: string; title: string } }>(
+            "node.create",
+            {
+              parentId: nodeIdRef.current,
+              type: "collection",
+              title: "未命名数据库",
+              props: { schema: { fields: INLINE_DATABASE_DEFAULT_FIELDS } },
+            },
+            tokenRef.current,
+          );
+          if (editor.isDestroyed) return;
+          const pos = Math.max(0, Math.min(r.from, editor.state.doc.content.size));
+          editor
+            .chain()
+            .focus()
+            .setTextSelection(pos)
+            .insertInlineDatabase({
+              collectionId: created.node.id,
+              viewType: "table",
+              linked: false,
+            })
+            .run();
+          onNodesChangedRef.current?.();
+        } catch (err) {
+          setLoadError(err instanceof Error ? err.message : "创建内联数据库失败");
+        }
+      })();
+    };
+    const onLinkedDb = (r: InlineDbRangeRequest) => {
+      if (readOnlyRef.current) return;
+      setPicker(null);
+      setBlockPicker(null);
+      setImagePicker(null);
+      setLinkedDbPicker(r);
     };
     editor.on(PAGE_PICKER_EVENT, onPage);
     editor.on(BLOCK_PICKER_EVENT, onBlock);
     editor.on(IMAGE_PICKER_EVENT, onImage);
+    editor.on(INLINE_DB_CREATE_EVENT, onCreateInlineDb);
+    editor.on(LINKED_DB_PICKER_EVENT, onLinkedDb);
     return () => {
       editor.off(PAGE_PICKER_EVENT, onPage);
       editor.off(BLOCK_PICKER_EVENT, onBlock);
       editor.off(IMAGE_PICKER_EVENT, onImage);
+      editor.off(INLINE_DB_CREATE_EVENT, onCreateInlineDb);
+      editor.off(LINKED_DB_PICKER_EVENT, onLinkedDb);
     };
   }, [editor]);
+
+  // 维护内联数据库块的运行时上下文（按 editor 实例隔离，支持主文档与 RecordPeek 并存）
+  useEffect(() => {
+    if (!editor) return;
+    updateInlineDbContext(editor, {
+      token,
+      spaceId: nodeMeta?.spaceId ?? null,
+      onNavigateNode: (targetId) => onOpenNodeRef.current?.(targetId),
+      onNodesChanged: () => onNodesChangedRef.current?.(),
+    });
+    return () => {
+      clearInlineDbContext(editor);
+    };
+  }, [editor, token, nodeMeta?.spaceId]);
 
   // 同步图片块运行时鉴权 token（供 /api/files/* 受保护图片拉取）
   useEffect(() => {
@@ -925,6 +1021,7 @@ export default function EditorPane({
     setPicker(null);
     setBlockPicker(null);
     setImagePicker(null);
+    setLinkedDbPicker(null);
     setCoverPickerOpen(false);
     flashedHashRef.current = "";
     setPersistedVersion(0);
@@ -934,23 +1031,26 @@ export default function EditorPane({
 
   return (
     <>
-      <PageCoverBanner
-        token={token}
-        cover={pageCover}
-        readOnly={isLocked}
-        pickerOpen={coverPickerOpen}
-        onPickerOpenChange={setCoverPickerOpen}
-        onUpdateCover={(next) => handleUpdateProps({ cover: serializePageCover(next) })}
-      />
+      {!embedded && (
+        <PageCoverBanner
+          token={token}
+          cover={pageCover}
+          readOnly={isLocked}
+          pickerOpen={coverPickerOpen}
+          onPickerOpenChange={setCoverPickerOpen}
+          onUpdateCover={(next) => handleUpdateProps({ cover: serializePageCover(next) })}
+        />
+      )}
       <div
         className={styles.wrap}
-        data-testid="editor-wrap"
+        data-testid={embedded ? "embedded-editor-wrap" : "editor-wrap"}
+        data-embedded={embedded ? "true" : undefined}
         data-font={effectiveStyle.font ?? "sans"}
         data-small-text={effectiveStyle.smallText ? "true" : undefined}
-        data-full-width={effectiveStyle.fullWidth ? "true" : undefined}
+        data-full-width={!embedded && effectiveStyle.fullWidth ? "true" : undefined}
         data-locked={isLocked ? "true" : undefined}
       >
-        {nodeMeta && (
+        {!embedded && nodeMeta && (
           <PageIdentityControls
             token={token}
             icon={pageIcon}
@@ -959,7 +1059,7 @@ export default function EditorPane({
             onUpdateProps={handleUpdateProps}
           />
         )}
-        {nodeMeta && (
+        {!embedded && nodeMeta && (
           <TitleEditor
             nodeId={nodeId}
             initialTitle={nodeMeta.title}
@@ -974,7 +1074,16 @@ export default function EditorPane({
             <span>{loadError}</span>
           </div>
         )}
-        <div ref={bodyRef} className={styles.body}>
+        <div
+          ref={bodyRef}
+          className={styles.body}
+          onClick={(e) => {
+            if (!embedded || !editor || isLocked) return;
+            if (e.target === e.currentTarget) {
+              editor.commands.focus("end");
+            }
+          }}
+        >
           <EditorContent editor={editor} />
           {editor && !isLocked && (
             <BubbleToolbar editor={editor} onLinkClick={() => setShowLinkDialog(true)} />
@@ -1023,13 +1132,45 @@ export default function EditorPane({
             authors={authors}
           />
           <LinkHoverPreview containerRef={bodyRef} token={token} />
-          <BacklinksPanel
-            nodeId={nodeId}
-            token={token}
-            version={persistedVersion}
-            onOpenNode={(id) => onOpenNodeRef.current?.(id)}
-          />
+          {!embedded && (
+            <BacklinksPanel
+              nodeId={nodeId}
+              token={token}
+              version={persistedVersion}
+              onOpenNode={(id) => onOpenNodeRef.current?.(id)}
+            />
+          )}
         </div>
+        {linkedDbPicker && editor && !isLocked && (
+          <Suspense fallback={null}>
+            <LinkedDatabaseModal
+              token={token}
+              spaceId={nodeMeta?.spaceId ?? null}
+              onSelect={(collectionId) => {
+                const target = linkedDbPicker;
+                setLinkedDbPicker(null);
+                if (editor.isDestroyed) return;
+                const pos = Math.max(0, Math.min(target.from, editor.state.doc.content.size));
+                editor
+                  .chain()
+                  .focus()
+                  .setTextSelection(pos)
+                  .insertInlineDatabase({
+                    collectionId,
+                    viewType: "table",
+                    linked: true,
+                  })
+                  .run();
+              }}
+              onClose={() => {
+                setLinkedDbPicker(null);
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+            />
+          </Suspense>
+        )}
         {picker && editor && (
           <PagePicker
             token={token}
@@ -1086,20 +1227,31 @@ export default function EditorPane({
           />
         )}
       </div>
-      {editor && headings.length >= 2 && (
+      {!embedded && editor && headings.length >= 2 && (
         <Suspense fallback={null}>
           <MiniToc editor={editor} bodyRef={bodyRef} headings={headings} />
         </Suspense>
       )}
-      {/* 放在 .wrap 外：它按 .canvas 定位，浮在视口右下，不随正文滚走 */}
-      <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
-        <span
-          className={styles.dot}
-          data-status={saveState === "failed" && status === "connected" ? "error" : status}
-          aria-hidden
-        />
-        <span>{loadError ? "无法打开" : statusLabel(status, localReady, saveState)}</span>
-      </div>
+      {/* 放在 .wrap 外：它按 .canvas 定位，浮在视口右下，不随正文滚走；嵌入模式内联展示 */}
+      {!embedded ? (
+        <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
+          <span
+            className={styles.dot}
+            data-status={saveState === "failed" && status === "connected" ? "error" : status}
+            aria-hidden
+          />
+          <span>{loadError ? "无法打开" : statusLabel(status, localReady, saveState)}</span>
+        </div>
+      ) : (
+        <div className={styles.embeddedStatus} aria-live="polite" aria-label="协作连接状态">
+          <span
+            className={styles.dot}
+            data-status={saveState === "failed" && status === "connected" ? "error" : status}
+            aria-hidden
+          />
+          <span>{loadError ? "无法打开" : statusLabel(status, localReady, saveState)}</span>
+        </div>
+      )}
     </>
   );
 }

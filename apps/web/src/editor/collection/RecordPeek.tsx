@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
-import { exportMarkdown, saveNodeMarkdown } from "../../lib/doc-io.ts";
 import { FileCell } from "./FileCell.tsx";
 import { RelationPicker, normalizeRelationArray } from "./RelationPicker.tsx";
+import { AddFieldPopover } from "./AddFieldPopover.tsx";
+import EditorBoundary from "../EditorBoundary.tsx";
+import { LazyEditorPane } from "../lazyEditorPane.ts";
 import styles from "./RecordPeek.module.css";
 import { ExternalLinkIcon } from "../../components/icons.tsx";
 import { DateValue, OptionValue, StatusPill, TypeIcon, formatDate, tagColor } from "./PropertyCells.tsx";
@@ -16,6 +19,25 @@ import {
 
 export type RollupFn = "count" | "sum" | "avg" | "min" | "max" | "values" | "checked";
 export type { FieldType, OptionItem };
+export type PeekMode = "side" | "center";
+
+const PEEK_MODE_KEY = "syno:peek-mode";
+
+function readPeekMode(): PeekMode {
+  try {
+    return localStorage.getItem(PEEK_MODE_KEY) === "center" ? "center" : "side";
+  } catch {
+    return "side";
+  }
+}
+
+function savePeekMode(mode: PeekMode): void {
+  try {
+    localStorage.setItem(PEEK_MODE_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+}
 
 export interface Field {
   id: string;
@@ -93,11 +115,11 @@ export function toneOf(field: Field, option: string): string {
 }
 
 /**
- * 侧边 peek（D-25，拍板#4 / 10 实测）：贴右缘、宽为视口一半、满高、无遮罩，
- * 左侧表格保持可见可操作。每个字段即时保存：选择类点了就写，文本类失焦时写。
- * 保存失败把错误交给外层顶栏提示，输入内容留在面板里可以重试。
- *
- * 和右侧 320 宽审计面板的互斥要改 Shell 的状态，本轮不在 C4a 范围，见 REQUESTS.md。
+ * 记录预览面板（N5 升级）：
+ * - 支持「侧边预览 (side)」与「居中预览 (center)」自由切换（持久化在 localStorage）；
+ * - 顶部支持「在整页中打开」、上一条/下一条切换、删除记录；
+ * - 属性表支持 13 种字段即时编辑，底部支持 `+ 添加属性` 实时扩展集合 Schema；
+ * - 正文区直接嵌入完整 Yjs 协作块编辑器（LazyEditorPane embedded），彻底替代原生 textarea。
  */
 export function RecordPeek({
   record,
@@ -105,6 +127,10 @@ export function RecordPeek({
   relationTitles,
   onRelationTitles,
   onUpdateFieldOptions,
+  onSchemaChanged,
+  onOpenFullPage,
+  onDeleted,
+  onNodesChanged,
   token,
   onSaved,
   onError,
@@ -117,6 +143,10 @@ export function RecordPeek({
   relationTitles?: Record<string, string>;
   onRelationTitles?: (extra: Record<string, string>) => void;
   onUpdateFieldOptions?: (fieldId: string, next: NormalizedOption[]) => Promise<void> | void;
+  onSchemaChanged?: (nextFields: Field[]) => void;
+  onOpenFullPage?: (recordId: string) => void;
+  onDeleted?: (recordId: string) => void;
+  onNodesChanged?: () => void;
   token: string;
   onSaved: (r: RecordRow) => void;
   onError: (msg: string | null) => void;
@@ -127,40 +157,57 @@ export function RecordPeek({
 }) {
   const peekRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const addPropBtnRef = useRef<HTMLButtonElement>(null);
+
+  const [mode, setMode] = useState<PeekMode>(() => readPeekMode());
+  const [addFieldAnchor, setAddFieldAnchor] = useState<DOMRect | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const toggleMode = () => {
+    setMode((cur) => {
+      const next: PeekMode = cur === "side" ? "center" : "side";
+      savePeekMode(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        // 关闭前先让面板内正在编辑的输入框失焦，触发即时保存，避免丢字
-        const active = document.activeElement;
-        if (active instanceof HTMLElement && peekRef.current?.contains(active)) {
-          active.blur();
-        }
-        onClose();
+      if (e.key !== "Escape") return;
+      if (addFieldAnchor) return;
+      if (document.querySelector(".tippy-box")) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && peekRef.current?.contains(active)) {
+        active.blur();
       }
+      onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, addFieldAnchor]);
 
-  // 打开时把焦点交给面板，键盘用户不用从页面顶部 Tab 过来
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
   }, []);
 
   if (!record) return null;
 
-  // 主标题字段直接绑定顶部大标题，下方属性表不再重复展示
   const primaryId = getPrimaryFieldId(fields);
-  const titleField = fields.find((f) => f.id === primaryId && f.type === "text") ?? fields.find((f) => f.type === "text") ?? null;
+  const titleField =
+    fields.find((f) => f.id === primaryId && f.type === "text") ??
+    fields.find((f) => f.type === "text") ??
+    null;
   const propFields = fields.filter((f) => !f.hidden && f.id !== titleField?.id);
   const initialTitle = titleField
-    ? (typeof record.props[titleField.id] === "string" && record.props[titleField.id] !== ""
-        ? String(record.props[titleField.id])
-        : record.title === "未命名记录" ? "" : record.title)
-    : (record.title === "未命名记录" ? "" : record.title);
+    ? typeof record.props[titleField.id] === "string" && record.props[titleField.id] !== ""
+      ? String(record.props[titleField.id])
+      : record.title === "未命名记录"
+        ? ""
+        : record.title
+    : record.title === "未命名记录"
+      ? ""
+      : record.title;
 
-  /** 返回是否保存成功；失败时文本框会退回上次保存的值 */
   async function save(fieldId: string, value: unknown): Promise<boolean> {
     if (!record) return false;
     try {
@@ -181,7 +228,6 @@ export function RecordPeek({
     }
   }
 
-  /** 顶部 32px 大标题直接改名，并与主标题文本字段双向同步 */
   async function saveTitle(raw: string): Promise<boolean> {
     if (!record) return false;
     const trimmed = raw.trim();
@@ -212,23 +258,123 @@ export function RecordPeek({
     }
   }
 
-  return (
-    <aside ref={peekRef} className={styles.peek} role="dialog" aria-modal="false" aria-label={record.title || "无标题"}>
+  async function handleAddField(nextField: Field) {
+    if (!record) return;
+    const res = await callOp<{ fields: Field[] }>(
+      "collection.updateSchema",
+      { collectionId: record.collectionId, fields: [...fields, nextField] },
+      token,
+    );
+    onSchemaChanged?.(res.fields);
+    onError(null);
+  }
+
+  async function handleDeleteRecord() {
+    if (!record || deleting) return;
+    setDeleting(true);
+    try {
+      await callOp("node.delete", { nodeId: record.id }, token);
+      onError(null);
+      onClose();
+      onDeleted?.(record.id);
+      onNodesChanged?.();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "删除记录失败");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const panel = (
+    <aside
+      ref={peekRef}
+      className={mode === "center" ? `${styles.peek} ${styles.peekCenter}` : styles.peek}
+      role="dialog"
+      aria-modal={mode === "center"}
+      aria-label={record.title || "无标题"}
+      data-testid="record-peek"
+      data-peek-mode={mode}
+    >
       <div className={styles.peekTop}>
         <div className={styles.topGroup}>
-          <button ref={closeRef} className={styles.topBtn} onClick={onClose} aria-label="关闭侧边预览" title="关闭（Esc）" type="button">
+          <button
+            ref={closeRef}
+            className={styles.topBtn}
+            onClick={onClose}
+            aria-label="关闭预览"
+            title="关闭（Esc）"
+            type="button"
+          >
             <CloseSideIcon />
           </button>
+          {onOpenFullPage && (
+            <button
+              className={styles.topActionBtn}
+              data-testid="peek-open-full-page"
+              onClick={() => {
+                const targetId = record.id;
+                onClose();
+                onOpenFullPage(targetId);
+              }}
+              aria-label="在整页中打开"
+              title="在整页中打开"
+              type="button"
+            >
+              <ExpandPageIcon />
+              <span>在整页中打开</span>
+            </button>
+          )}
+          <button
+            className={styles.topBtn}
+            data-dim
+            data-testid="peek-mode-toggle"
+            onClick={toggleMode}
+            aria-label={mode === "side" ? "切换为居中预览" : "切换为侧边预览"}
+            title={mode === "side" ? "切换为居中预览" : "切换为侧边预览"}
+            type="button"
+          >
+            {mode === "side" ? <CenterPeekIcon /> : <SidePeekIcon />}
+          </button>
         </div>
+
         <div className={styles.topGroup}>
-          <button className={styles.topBtn} data-dim onClick={onPrev} disabled={!onPrev} aria-label="上一条" title="上一条" type="button">
+          <button
+            className={styles.topBtn}
+            data-dim
+            onClick={onPrev}
+            disabled={!onPrev}
+            aria-label="上一条"
+            title="上一条"
+            type="button"
+          >
             <ChevronIcon dir="up" />
           </button>
-          <button className={styles.topBtn} data-dim onClick={onNext} disabled={!onNext} aria-label="下一条" title="下一条" type="button">
+          <button
+            className={styles.topBtn}
+            data-dim
+            onClick={onNext}
+            disabled={!onNext}
+            aria-label="下一条"
+            title="下一条"
+            type="button"
+          >
             <ChevronIcon dir="down" />
+          </button>
+          <button
+            className={`${styles.topBtn} ${styles.topBtnDanger}`}
+            data-dim
+            data-testid="peek-delete-record"
+            onClick={() => void handleDeleteRecord()}
+            disabled={deleting}
+            aria-label="移至回收站"
+            title="移至回收站"
+            type="button"
+          >
+            <TrashMiniIcon />
           </button>
         </div>
       </div>
+
       <div className={styles.peekScroll}>
         <PeekTitle
           key={`title-${record.id}`}
@@ -236,9 +382,10 @@ export function RecordPeek({
           label={titleField?.name ?? "记录标题"}
           onCommit={saveTitle}
         />
-        <div className={styles.props}>
+
+        <div className={styles.props} data-testid="peek-props">
           {propFields.map((field) => (
-            <div key={field.id} className={styles.propRow}>
+            <div key={field.id} className={styles.propRow} data-field-id={field.id}>
               <div className={styles.propLabel}>
                 <TypeIcon type={field.type} className={styles.propIcon} />
                 <span className={styles.propName}>{field.name}</span>
@@ -257,92 +404,87 @@ export function RecordPeek({
               </div>
             </div>
           ))}
+
+          <div className={styles.addPropRow}>
+            <button
+              ref={addPropBtnRef}
+              type="button"
+              className={styles.addPropBtn}
+              data-testid="peek-add-property"
+              onClick={() => {
+                const rect = addPropBtnRef.current?.getBoundingClientRect();
+                if (rect) setAddFieldAnchor(rect);
+              }}
+            >
+              <span aria-hidden>+</span>
+              <span>添加属性</span>
+            </button>
+          </div>
         </div>
-        <PeekBody key={`body-${record.id}`} recordId={record.id} token={token} onError={onError} />
+
+        <div className={styles.peekBodySection} data-testid="peek-editor-section">
+          <EditorBoundary key={record.id} nodeId={record.id}>
+            <Suspense
+              fallback={
+                <div className={styles.editorLoading} aria-busy="true">
+                  正在载入正文编辑器…
+                </div>
+              }
+            >
+              <LazyEditorPane
+                key={record.id}
+                nodeId={record.id}
+                token={token}
+                embedded
+                onNavigateNode={(targetId) => {
+                  onClose();
+                  onOpenFullPage?.(targetId);
+                }}
+                onNodesChanged={onNodesChanged}
+              />
+            </Suspense>
+          </EditorBoundary>
+        </div>
+
         <div className={styles.peekFooter}>
           更新于 {new Date(record.updatedAt).toLocaleString()}
         </div>
       </div>
+
+      {addFieldAnchor && (
+        <AddFieldPopover
+          anchor={addFieldAnchor}
+          fields={fields}
+          token={token}
+          onCreateField={async (field) => {
+            await handleAddField(field);
+          }}
+          onClose={() => setAddFieldAnchor(null)}
+        />
+      )}
     </aside>
   );
-}
 
-/** 记录正文编辑区：展示记录模板写入的初始 Markdown 正文，失焦自动保存为块树 */
-function PeekBody({
-  recordId,
-  token,
-  onError,
-}: {
-  recordId: string;
-  token: string;
-  onError: (msg: string | null) => void;
-}) {
-  const [body, setBody] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [savedAt, setSavedAt] = useState<string | null>(null);
-  const committedRef = useRef("");
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    exportMarkdown(recordId, token, "none")
-      .then((res) => {
-        if (cancelled) return;
-        setBody(res.markdown);
-        committedRef.current = res.markdown;
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setBody("");
-          committedRef.current = "";
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [recordId, token]);
-
-  async function commit() {
-    if (body === committedRef.current) return;
-    const prev = committedRef.current;
-    committedRef.current = body;
-    try {
-      await saveNodeMarkdown(recordId, body, token);
-      onError(null);
-      setSavedAt("已保存");
-    } catch (err) {
-      committedRef.current = prev;
-      onError(err instanceof Error ? err.message : "保存记录正文失败");
-    }
-  }
-
-  return (
-    <div className={styles.peekBodySection}>
-      <div className={styles.peekBodyHeader}>
-        <span>记录正文（支持 Markdown）</span>
-        {savedAt && <span className={styles.peekBodyStatus}>{savedAt}</span>}
-      </div>
-      <textarea
-        className={styles.peekBodyTextarea}
-        aria-label="记录正文"
-        placeholder={loading ? "加载正文中…" : "点击输入记录备注、行动项或 Markdown 内容…"}
-        value={body}
-        disabled={loading}
-        onChange={(e) => {
-          setSavedAt(null);
-          setBody(e.target.value);
+  return createPortal(
+    mode === "center" ? (
+      <div
+        className={styles.centerBackdrop}
+        data-testid="peek-center-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
         }}
-        onBlur={() => void commit()}
-      />
-    </div>
+      >
+        {panel}
+      </div>
+    ) : (
+      panel
+    ),
+    document.body,
   );
 }
 
-/** 面板里的字段控件：选择类立即保存，文本类失焦保存；空值显示「空白」（10） */
-function PeekControl({
+/** 面板与整页记录共用的字段控件：选择类立即保存，文本类失焦保存；空值显示「空白」 */
+export function PeekControl({
   field,
   value,
   relationTitles,
@@ -421,7 +563,6 @@ function PeekControl({
   }
 
   if (field.type === "file") {
-    // 文件字段：上传 / 下载 / 移除，保存的是 id 数组
     return (
       <FileCell
         value={value}
@@ -434,7 +575,6 @@ function PeekControl({
   }
 
   if (field.type === "formula" || field.type === "rollup") {
-    // 计算 / 汇总字段只读：显示服务端返回的派生结果
     const empty = value === null || value === undefined || value === "";
     return (
       <span className={styles.peekFormula} data-empty={empty || undefined} aria-label={field.name}>
@@ -474,35 +614,26 @@ function PeekControl({
   );
 }
 
-function PeekTitle({
+export function PeekTitle({
   initial,
   label,
   onCommit,
+  className,
 }: {
   initial: string;
   label: string;
   onCommit: (v: string) => Promise<boolean>;
+  className?: string;
 }) {
   const [value, setValue] = useState(initial);
   const committedRef = useRef(initial);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  function resize() {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (document.activeElement === textareaRef.current) return;
+    if (document.activeElement === inputRef.current) return;
     setValue(initial);
     committedRef.current = initial;
   }, [initial]);
-
-  useEffect(() => {
-    resize();
-  }, [value]);
 
   async function commit() {
     const normalized = value.trim();
@@ -521,16 +652,16 @@ function PeekTitle({
   }
 
   return (
-    <textarea
-      ref={textareaRef}
-      className={styles.peekTitle}
+    <input
+      ref={inputRef}
+      type="text"
+      className={className ? `${styles.peekTitle} ${className}` : styles.peekTitle}
       data-peek-title="true"
-      rows={1}
       value={value}
       placeholder="无标题"
       aria-label={label}
       spellCheck={false}
-      onChange={(e) => setValue(e.target.value.replace(/\n/g, ""))}
+      onChange={(e) => setValue(e.target.value)}
       onBlur={() => void commit()}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
@@ -555,7 +686,6 @@ function PeekText({
 }) {
   const [value, setValue] = useState(initial);
   const committedRef = useRef(initial);
-  // 外部回包更新时同步，但正在输入时不打断
   useEffect(() => {
     if (document.activeElement?.getAttribute("data-peek") === label) return;
     setValue(initial);
@@ -566,7 +696,6 @@ function PeekText({
     if (value === committedRef.current) return;
     const previous = committedRef.current;
     committedRef.current = value;
-    // 服务端拒绝时（如不合法的链接）退回上次保存的值
     if ((await onCommit(value)) === false) {
       committedRef.current = previous;
       setValue(previous);
@@ -619,17 +748,17 @@ export function UrlOpen({ value }: { value: unknown }) {
       rel="noopener noreferrer"
       title={`在新窗口打开 ${hostname}`}
       aria-label={`在新窗口打开 ${hostname}`}
+      onClick={(e) => e.stopPropagation()}
     >
       {iconFailed ? (
         <ExternalLinkIcon size={16} />
       ) : (
         <img
+          className={styles.favicon}
           src={`${origin}/favicon.ico`}
           alt=""
           width={14}
           height={14}
-          loading="lazy"
-          referrerPolicy="no-referrer"
           onError={() => setIconFailed(true)}
         />
       )}
@@ -637,24 +766,58 @@ export function UrlOpen({ value }: { value: unknown }) {
   );
 }
 
-/* 10：顶部按钮 24×24，图标 16 */
-const TOP_ICON = {
-  width: 16,
-  height: 16,
-  viewBox: "0 0 24 24",
-  fill: "none",
-  stroke: "currentColor",
-  strokeWidth: 2,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-  "aria-hidden": true,
-};
-
-/** 10：关闭按钮是「»」形，表示收回右侧 */
 function CloseSideIcon() {
-  return <svg {...TOP_ICON}><path d="m6 17 5-5-5-5M13 17l5-5-5-5" /></svg>;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m4.5 3.5 4.5 4.5-4.5 4.5" />
+      <path d="m9 3.5 4.5 4.5L9 12.5" />
+    </svg>
+  );
+}
+
+function ExpandPageIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9.5 2.5h4v4" />
+      <path d="M6.5 13.5h-4v-4" />
+      <path d="M13.5 2.5 8.8 7.2" />
+      <path d="M2.5 13.5 7.2 8.8" />
+    </svg>
+  );
+}
+
+function CenterPeekIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <rect x="4.5" y="4.5" width="7" height="7" rx="1" />
+    </svg>
+  );
+}
+
+function SidePeekIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M8.5 2.5v11" />
+    </svg>
+  );
+}
+
+function TrashMiniIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 4.5h10" />
+      <path d="M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5" />
+      <path d="M4.5 4.5 5 13a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1l.5-8.5" />
+    </svg>
+  );
 }
 
 function ChevronIcon({ dir }: { dir: "up" | "down" }) {
-  return <svg {...TOP_ICON}>{dir === "up" ? <path d="m18 15-6-6-6 6" /> : <path d="m6 9 6 6 6-6" />}</svg>;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={dir === "up" ? "M4.5 10 8 6.5 11.5 10" : "M4.5 6.5 8 10l3.5-3.5"} />
+    </svg>
+  );
 }

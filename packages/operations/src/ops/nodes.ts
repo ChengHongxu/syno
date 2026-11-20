@@ -1431,7 +1431,7 @@ export const blockSearch = defineOp({
              from nodes n
             where n.workspace_id = $1
               and n.deleted_at is null
-              and n.type = 'doc'
+              and n.type in ('doc', 'record')
               and n.doc is not null
               and ${nodeViewerAclExistsSql("$2", "n")}
             order by case when $3::text is not null and n.space_id = $3 then 0 else 1 end,

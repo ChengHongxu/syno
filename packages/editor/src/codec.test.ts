@@ -432,3 +432,82 @@ test("toc：目录块编解码、validateTree 与块 ID 稳定往返，不允许
   );
   assert.throws(() => validateTree(badChild, schema), /空块 toc 不能有内容/);
 });
+
+test("inlineDatabase：内联数据库块 BlockTree ⇄ ProseMirror 无损往返与校验", () => {
+  const viewConfig = {
+    filters: [{ field: "status", op: "neq", value: "已完成" }],
+    sorts: [{ field: "priority", dir: "asc" }],
+    groupBy: "owner",
+  };
+  const tree = normalizeTree(
+    [
+      { type: "heading", props: { level: 2 }, text: "项目追踪" },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JDB000000000000000000001",
+          viewType: "kanban",
+          linked: true,
+          viewConfig,
+        },
+      },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JDB000000000000000000002",
+        },
+      },
+    ],
+    "human:cheng",
+  );
+
+  validateTree(tree, schema);
+  const back = roundtrip(tree);
+  assert.deepEqual(back.root, tree.root);
+
+  const first = back.blocks[tree.root[1]!]!;
+  assert.equal(first.type, "inlineDatabase");
+  assert.equal(first.props["collectionId"], "01JDB000000000000000000001");
+  assert.equal(first.props["viewType"], "kanban");
+  assert.equal(first.props["linked"], true);
+  assert.deepEqual(first.props["viewConfig"], viewConfig);
+  assert.deepEqual(first.content, []);
+  assert.deepEqual(first.children, []);
+
+  const second = back.blocks[tree.root[2]!]!;
+  assert.equal(second.type, "inlineDatabase");
+  assert.equal(second.props["collectionId"], "01JDB000000000000000000002");
+  assert.equal(second.props["viewType"], "table");
+  assert.equal(second.props["linked"], false);
+  assert.equal("viewConfig" in second.props, false);
+
+  // 非法内联内容、子块或非法 viewType 应被拒绝
+  const badContent = normalizeTree(
+    [{ type: "inlineDatabase", props: { collectionId: "01JDB1" }, text: "非法正文" }],
+    "human:cheng",
+  );
+  assert.throws(() => validateTree(badContent, schema), /不能有内联内容/);
+
+  const badChildren = normalizeTree(
+    [
+      {
+        type: "inlineDatabase",
+        props: { collectionId: "01JDB1" },
+        children: [{ type: "paragraph", text: "子块" }],
+      },
+    ],
+    "human:cheng",
+  );
+  assert.throws(() => validateTree(badChildren, schema), /不能有子块/);
+
+  // renderHTML 属性检查：div[data-type="inline-database"] 携带 data-collection-id / data-view-type / data-linked / data-view-config
+  const pmDoc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  const pmInlineDb = pmDoc.child(1);
+  const toDOM = pmInlineDb.type.spec.toDOM!(pmInlineDb) as unknown as [string, Record<string, unknown>];
+  assert.equal(toDOM[0], "div");
+  assert.equal(toDOM[1]["data-type"], "inline-database");
+  assert.equal(toDOM[1]["data-collection-id"], "01JDB000000000000000000001");
+  assert.equal(toDOM[1]["data-view-type"], "kanban");
+  assert.equal(toDOM[1]["data-linked"], "true");
+  assert.deepEqual(JSON.parse(String(toDOM[1]["data-view-config"])), viewConfig);
+});

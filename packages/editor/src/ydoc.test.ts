@@ -265,3 +265,55 @@ test("N3-A 目录块：toc 块经 Y.Doc 无损往返并保留块 ID", () => {
   assert.deepEqual(back.blocks[tocId]!.content, []);
   assert.deepEqual(back.blocks[tocId]!.children, []);
 });
+
+test("N5-A 内联数据库块：inlineDatabase 经 Y.Doc 同步无损往返（含 collectionId/viewType/linked/viewConfig）", () => {
+  const viewConfig = {
+    filters: [{ field: "status", op: "eq", value: "进行中" }],
+    sorts: [{ field: "updatedAt", dir: "desc" }],
+    groupBy: "assignee",
+    hiddenColumns: ["notes"],
+  };
+  const tree = normalizeTree(
+    [
+      { type: "heading", props: { level: 2 }, text: "研发看板" },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JCOL00000000000000000100",
+          viewType: "kanban",
+          linked: true,
+          viewConfig,
+        },
+      },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JCOL00000000000000000101",
+          viewType: "list",
+          linked: false,
+        },
+      },
+    ],
+    "human:cheng",
+  );
+  const srcDoc = treeToYDoc(tree, schema);
+  const syncedDoc = new Y.Doc();
+  Y.applyUpdate(syncedDoc, Y.encodeStateAsUpdate(srcDoc));
+
+  const back = yDocToTree(syncedDoc, schema);
+  assert.deepEqual(back.root, tree.root);
+
+  const db1 = back.blocks[tree.root[1]!]!;
+  assert.equal(db1.type, "inlineDatabase");
+  assert.equal(db1.props["collectionId"], "01JCOL00000000000000000100");
+  assert.equal(db1.props["viewType"], "kanban");
+  assert.equal(db1.props["linked"], true);
+  assert.deepEqual(db1.props["viewConfig"], viewConfig);
+
+  const db2 = back.blocks[tree.root[2]!]!;
+  assert.equal(db2.type, "inlineDatabase");
+  assert.equal(db2.props["collectionId"], "01JCOL00000000000000000101");
+  assert.equal(db2.props["viewType"], "list");
+  assert.equal(db2.props["linked"], false);
+  assert.equal("viewConfig" in db2.props, false);
+});

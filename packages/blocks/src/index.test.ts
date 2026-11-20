@@ -6,6 +6,7 @@ import {
   extractPrincipalMentions,
   nodeRefTarget,
   normalizeTree,
+  patchTree,
   principalRefTarget,
   treeToInput,
 } from "./index.js";
@@ -125,4 +126,83 @@ test("extractPrincipalMentions：支持 /u/ 链接与中文旁 @handle，忽略�
   assert.equal(mentions.find((m) => m.targetPrincipalId === "P_CHENG")?.authorId, "agent:bot");
   assert.equal(mentions.find((m) => m.targetHandle === "ops-agent")?.authorId, "agent:bot");
   assert.ok(mentions[0]!.snippet.includes("@Cheng"));
+});
+
+test("inlineDatabase：normalizeTree / treeToInput / patchTree 完整保留属性并校验合法性", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JCOL00000000000000000001",
+          viewType: "kanban",
+          linked: true,
+          viewConfig: { groupBy: "status", filters: [{ field: "priority", op: "eq", value: "P0" }] },
+        },
+      },
+      {
+        type: "inlineDatabase",
+        props: {
+          collectionId: "01JCOL00000000000000000002",
+        },
+      },
+    ],
+    "human:cheng",
+  );
+  const first = tree.blocks[tree.root[0]!]!;
+  const second = tree.blocks[tree.root[1]!]!;
+  assert.equal(first.props["collectionId"], "01JCOL00000000000000000001");
+  assert.equal(first.props["viewType"], "kanban");
+  assert.equal(first.props["linked"], true);
+  assert.deepEqual(first.props["viewConfig"], {
+    groupBy: "status",
+    filters: [{ field: "priority", op: "eq", value: "P0" }],
+  });
+  assert.equal(second.props["collectionId"], "01JCOL00000000000000000002");
+  assert.equal(second.props["viewType"], "table");
+  assert.equal(second.props["linked"], false);
+  assert.equal("viewConfig" in second.props, false);
+
+  // treeToInput 往返无损
+  const roundTripped = normalizeTree(treeToInput(tree), "other");
+  assert.deepEqual(roundTripped, tree);
+
+  // patchTree 更新 viewType 与 viewConfig 无损，且不污染原树
+  const patched = patchTree(
+    tree,
+    [
+      {
+        op: "update",
+        blockId: second.id,
+        props: {
+          collectionId: "01JCOL00000000000000000002",
+          viewType: "calendar",
+          linked: false,
+          viewConfig: { dateField: "due_date" },
+        },
+      },
+    ],
+    "human:cheng",
+  );
+  assert.equal(patched.blocks[second.id]!.props["viewType"], "calendar");
+  assert.deepEqual(patched.blocks[second.id]!.props["viewConfig"], { dateField: "due_date" });
+  assert.equal(tree.blocks[second.id]!.props["viewType"], "table");
+
+  // 非法 viewType 或非对象 viewConfig 拒绝
+  assert.throws(
+    () =>
+      normalizeTree(
+        [{ type: "inlineDatabase", props: { collectionId: "c1", viewType: "gallery" } }],
+        "human:cheng",
+      ),
+    /viewType 非法/,
+  );
+  assert.throws(
+    () =>
+      normalizeTree(
+        [{ type: "inlineDatabase", props: { collectionId: "c1", viewConfig: ["not-object"] } }],
+        "human:cheng",
+      ),
+    /viewConfig 必须是纯 JSON 对象/,
+  );
 });

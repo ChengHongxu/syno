@@ -32,9 +32,24 @@
 
 /* === 侧边 peek（D-25，10 实测） === */
 
-/* 宽 = 视口 50%，贴右缘，无遮罩；底色同侧栏，shadow.card 分隔，无圆角。
-   顶部让出 44px 顶栏：peek 满高会把顶栏右侧的「更多操作 → 审计」压住，
-   用户就没法从顶栏打开审计面板（D-25 要求两个方向都能切）。 */
+/* 居中预览遮罩 */
+.centerBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-xl);
+  background: var(--overlay);
+  animation: peek-fade-in var(--dur-fast) ease;
+}
+
+@keyframes peek-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .peek {
   position: fixed;
   top: 44px;
@@ -42,13 +57,32 @@
   bottom: 0;
   z-index: 100;
   width: 50vw;
+  min-width: min(560px, 100vw);
   display: flex;
   flex-direction: column;
-  background: var(--surface-sunk); /* 10：底 = bg.sidebar */
+  background: var(--paper);
+  border-left: 1px solid var(--hairline-soft);
   box-shadow: var(--shadow-card);
   font-family: var(--font-ui);
   color: var(--ink);
   animation: peek-slide-in var(--dur-slow) ease; /* 10：transform 200ms，从右缘滑入 */
+}
+
+.peekCenter {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  z-index: 201;
+  width: min(820px, 100%);
+  min-width: 0;
+  height: min(86vh, 900px);
+  border-left: none;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  animation: peek-zoom-in var(--dur-fast) ease;
 }
 
 @keyframes peek-slide-in {
@@ -56,47 +90,82 @@
   to { transform: translateX(0); }
 }
 
-/* 10：左组「关闭」与右组「上一条 / 下一条」，按钮 24×24，y = 10 */
+@keyframes peek-zoom-in {
+  from { opacity: 0; transform: scale(0.97) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* 10：左组「关闭 / 在整页中打开 / 切换预览模式」与右组「上一条 / 下一条 / 删除」 */
 .peekTop {
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-lg); /* 10 实测组间 17px，取最近的 16 */
+  justify-content: space-between;
+  gap: var(--space-md);
   padding: calc(var(--space-sm) + var(--space-2xs)) var(--space-md);
+  border-bottom: 1px solid var(--hairline-soft);
 }
 
 .topGroup {
   display: flex;
   align-items: center;
-  gap: var(--space-2xs);
+  gap: var(--space-xs);
 }
 
 .topBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
   border-radius: var(--radius-md); /* 10 radius 6 */
   background: transparent;
   color: var(--ink); /* 10：关闭 = 主文字色 */
   cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
 .topBtn[data-dim] { color: var(--ink-2); } /* 10：上一条 / 下一条是次级色 */
-.topBtn:hover:not(:disabled) { background: var(--hover); }
+.topBtn:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.topBtnDanger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .topBtn:disabled { color: var(--ink-4); cursor: default; }
 .topBtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
-/* 10：标题 x = 面板左 + 76 */
+.topActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.topActionBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.topActionBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* 10：标题 x = 面板左 + 56（居中态略宽） */
 .peekScroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 calc(var(--space-3xl) + var(--space-xl) + var(--space-xs)) var(--space-3xl);
+  padding: 0 clamp(24px, 5vw, 64px) var(--space-3xl);
 }
 
 /* 10：标题 32 / 700 / 38.4（拍板#8：peek 标题 700），直接点击可编辑 */
@@ -222,53 +291,47 @@
 
 .peekFormula[data-empty] { color: var(--ink-3); }
 
+.addPropRow {
+  margin-top: var(--space-xs);
+}
+
+.addPropBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.addPropBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.addPropBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 .peekBodySection {
   margin-top: var(--space-lg);
-  padding-top: var(--space-md);
+  padding-top: var(--space-lg);
   border-top: 1px solid var(--hairline-soft);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
+  min-height: 220px;
 }
 
-.peekBodyHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 500;
+.editorLoading {
+  padding: var(--space-md) 0;
+  font-size: 13px;
   color: var(--ink-3);
-}
-
-.peekBodyStatus {
-  font-size: 11px;
-  color: var(--ok);
-}
-
-.peekBodyTextarea {
-  width: 100%;
-  min-height: 140px;
-  box-sizing: border-box;
-  padding: var(--space-sm) var(--space-md);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  font-family: var(--font-prose);
-  font-size: 14px;
-  line-height: 1.65;
-  resize: vertical;
-  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
-}
-
-.peekBodyTextarea::placeholder {
-  color: var(--ink-3);
-}
-
-.peekBodyTextarea:focus {
-  outline: none;
-  border-color: var(--focus);
-  box-shadow: 0 0 0 2px var(--selection);
 }
 
 .peekFooter {
@@ -282,7 +345,9 @@
 
 @media (max-width: 768px) {
   /* 窄屏半屏放不下属性列：铺满宽度 */
-  .peek { width: 100%; }
+  .peek { width: 100%; min-width: 0; }
+  .centerBackdrop { padding: var(--space-sm); }
+  .peekCenter { height: 92vh; }
   .peekScroll { padding: 0 var(--space-lg) var(--space-xl); }
   .propLabel { width: 120px; } /* 推断：窄屏缩短标签列 */
 }

@@ -13,7 +13,7 @@
  */
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { Transform } from "@tiptap/pm/transform";
-import type { Block, BlockTree, InlineNode } from "@syno/blocks";
+import { normalizeInlineDatabaseProps, type Block, type BlockTree, type InlineNode } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_LAST_EDIT, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
 
@@ -41,8 +41,8 @@ const CONTAINER_TYPES = new Set([
 ]);
 /** 空节点：既无内联也无子块 */
 const VOID_TYPES = new Set(["horizontalRule", "toc"]);
-/** 属性承载内容的叶子节点：图片的 src/alt、同步嵌入块的 targetNodeId/targetBlockId 全在 props 里，没有子块 */
-const ATOMIC_TYPES = new Set(["image", "embedBlock"]);
+/** 属性承载内容的叶子节点：图片的 src/alt、同步嵌入块的 targetNodeId/targetBlockId、内联数据库的 collectionId/viewType 等全在 props 里，没有子块 */
+const ATOMIC_TYPES = new Set(["image", "embedBlock", "inlineDatabase"]);
 
 interface PMJsonNode {
   type: string;
@@ -150,6 +150,9 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   if (isVoid && (block.children.length > 0 || block.content.length > 0)) {
     throw new AppError("bad_request", `空块 ${block.type} 不能有内容（块 ${block.id}）`);
   }
+  if (block.type === "inlineDatabase" && block.content.length > 0) {
+    throw new AppError("bad_request", `原子块 inlineDatabase 不能有内联内容（块 ${block.id}）`);
+  }
   if (!isContainer && !isVoid) {
     if (block.content.length === 0 && spec.spec.content && !/\*/.test(spec.spec.content)) {
       // 只有内容模型不允许为空（如 "inline+"）才算缺内容。
@@ -164,25 +167,28 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
     throw new AppError("bad_request", `容器块 ${block.type} 为空（块 ${block.id}）`);
   }
 
+  const effectiveProps =
+    block.type === "inlineDatabase" ? normalizeInlineDatabaseProps(block.props) : block.props;
+
   // 原生属性：block.props 里有、且 schema 认识的，提升为 PM 属性
   const attrs: Record<string, unknown> = {};
   for (const key of Object.keys(spec.spec.attrs ?? {})) {
-    if (block.props[key] !== undefined) attrs[key] = block.props[key];
+    if (effectiveProps[key] !== undefined) attrs[key] = effectiveProps[key];
   }
   // 兼容旧数据：callout 的 props.emoji 在缺少 icon 时兜底映射到 icon
   if (
     block.type === "callout" &&
     attrs["icon"] === undefined &&
-    typeof block.props["emoji"] === "string" &&
-    block.props["emoji"].length > 0
+    typeof effectiveProps["emoji"] === "string" &&
+    effectiveProps["emoji"].length > 0
   ) {
-    attrs["icon"] = block.props["emoji"];
+    attrs["icon"] = effectiveProps["emoji"];
   }
   attrs[BLOCK_ID] = block.id;
   if (block.author) attrs[BLOCK_AUTHOR] = block.author;
   if (block.lastEdit) attrs[BLOCK_LAST_EDIT] = block.lastEdit;
-  if (Object.keys(block.props).length > 0) {
-    const preserved = { ...block.props };
+  if (Object.keys(effectiveProps).length > 0) {
+    const preserved = { ...effectiveProps };
     if (block.type === "toggle") {
       // toggle 的标题真相已迁入 toggleTitle 子节点，避免旧 summary 残留在 BLOCK_PROPS 中
       delete preserved["summary"];

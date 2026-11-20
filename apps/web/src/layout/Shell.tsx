@@ -36,6 +36,11 @@ import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from ".
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
+import {
+  getLoadedEditorPane,
+  loadEditorPane,
+  type EditorPaneComponent,
+} from "../editor/lazyEditorPane.ts";
 import { DEFAULT_COLLECTION_FIELDS } from "../editor/collection/defaultSchema.ts";
 
 /* ── 首屏预算：只有用户点出来才出现的面板一律按需加载 ──
@@ -59,6 +64,7 @@ function lazyPanel<M, P>(load: () => Promise<M>, pick: (m: M) => ComponentType<P
 const QuickCapture = lazyPanel(() => import("../capture/QuickCapture.tsx"), (m) => m.default);
 const SearchPalette = lazyPanel(() => import("../editor/search/SearchPalette.tsx"), (m) => m.default);
 const CollectionPane = lazyPanel(() => import("../editor/collection/CollectionPane.tsx"), (m) => m.default);
+const RecordFullPage = lazyPanel(() => import("../editor/collection/RecordFullPage.tsx"), (m) => m.default);
 const AuditPanel = lazyPanel(() => import("./AuditPanel.tsx"), (m) => m.default);
 const ProposalInbox = lazyPanel(() => import("../proposals/ProposalInbox.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyPanel(() => import("../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
@@ -73,6 +79,7 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   HomePane.preload,
   SearchPalette.preload,
   CollectionPane.preload,
+  RecordFullPage.preload,
   QuickCapture.preload,
   ProposalInbox.preload,
   AuditPanel.preload,
@@ -113,31 +120,13 @@ function useIdlePanelPrefetch(): void {
   }, []);
 }
 
-// 编辑器栈（Tiptap/ProseMirror/Yjs/Hocuspocus）比应用其余部分加起来还大，
-// 而登录后第一屏通常先看集合或空状态。按需加载：打开文档时才请求。
-//
-// 这里不用 lazy()：lazy 的 payload 要到首次读取时才开始解析，即使 chunk
-// 已经预取好了，首次渲染仍会挂起一次再重试 —— 实测这段白等 300ms，
-// 而且此刻主线程是空闲的，纯粹是调度上的往返。模块到手就直接把组件
-// 放进 state，打开文档时同步挂载。
-type EditorPaneComponent = typeof import("../editor/EditorPane.tsx").default;
-let editorPaneModule: EditorPaneComponent | null = null;
-let editorPaneLoading: Promise<EditorPaneComponent> | null = null;
-
-function loadEditorPane(): Promise<EditorPaneComponent> {
-  editorPaneLoading ??= import("../editor/EditorPane.tsx").then((m) => (editorPaneModule = m.default));
-  return editorPaneLoading;
-}
-
 /** 编辑器组件本身；模块还没到手时返回 null，由调用方显示骨架屏 */
 function useEditorPaneComponent(): EditorPaneComponent | null {
-  const [Comp, setComp] = useState<EditorPaneComponent | null>(() => editorPaneModule);
+  const [Comp, setComp] = useState<EditorPaneComponent | null>(() => getLoadedEditorPane());
   useEffect(() => {
     if (Comp) return;
     let cancelled = false;
     // 加载失败保持骨架屏，不把整个外壳拖垮；下一次打开会重试。
-    // catch 必须挂在同一个链上：loadEditorPane 缓存的是原始 Promise，
-    // 单独再 catch 一次既不会消除 rejection，也会多挂一个回调
     loadEditorPane()
       .then((c) => { if (!cancelled) setComp(() => c); })
       .catch(() => {});
@@ -497,6 +486,9 @@ export default function Shell({ token, onLogout }: Props) {
           void CollectionPane.preload().catch(() => {});
           return;
         }
+        if (n.type === "record") {
+          void RecordFullPage.preload().catch(() => {});
+        }
         void loadEditorPane().catch(() => {});
         if (prefetchedRef.current.has(id) || getCachedDocMeta(id)) return;
         prefetchedRef.current.add(id);
@@ -789,11 +781,6 @@ export default function Shell({ token, onLogout }: Props) {
     (nodeId: string, historyMode: "push" | "replace" | "none" = "push") => {
       const known = nodes.find((n) => n.id === nodeId);
       if (known) {
-        // 侧栏列表里也有记录节点；它不是可编辑的文档，跳过它打开所属集合
-        if (known.type === "record" && known.parentId) {
-          openRef.current?.(known.parentId, historyMode === "none" ? "replace" : historyMode);
-          return;
-        }
         selectNode(known, historyMode);
         return;
       }
@@ -803,12 +790,6 @@ export default function Shell({ token, onLogout }: Props) {
         token,
       )
         .then((data) => {
-          // 记录没有自己的正文，塞进编辑器只会得到「没有权限打开」。
-          // 它是集合里的一行，打开它等于打开那个集合
-          if (data.node.type === "record" && data.node.parentId) {
-            openRef.current?.(data.node.parentId, historyMode === "none" ? "replace" : historyMode);
-            return;
-          }
           setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
           selectNode(data.node, historyMode);
         })
@@ -1160,7 +1141,7 @@ export default function Shell({ token, onLogout }: Props) {
   const isFavorite = Boolean(activeNodeRecord && readPageFavorite(activeNodeRecord.props));
 
   const favoriteNodes = useMemo(
-    () => nodes.filter((n) => n.type !== "record" && readPageFavorite(n.props)),
+    () => nodes.filter((n) => readPageFavorite(n.props)),
     [nodes],
   );
 
@@ -2259,11 +2240,47 @@ export default function Shell({ token, onLogout }: Props) {
                       onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
                       token={token}
                       onRecordsChanged={refreshNodes}
+                      onOpenRecordFullPage={(recId: string) => openById(recId)}
                       peekCloseSignal={peekCloseSignal}
                       onPeekChange={onPeekChange}
                     />
                   </Suspense>
                 </div>
+              ) : activeNode.type === "record" ? (
+                <Suspense
+                  fallback={
+                    <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入记录">
+                      <div className={styles.skelTitle} />
+                      {[84, 72, 90, 64, 78].map((w, i) => (
+                        <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
+                      ))}
+                    </div>
+                  }
+                >
+                  <RecordFullPage
+                    key={activeNode.id}
+                    recordId={activeNode.id}
+                    token={token}
+                    pageStyle={activePageStyle}
+                    nodeProps={activeNodeRecord?.props}
+                    onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
+                    onTitleChange={(nextTitle: string) => {
+                      setLiveTitle(nextTitle);
+                      setNodes((prev) =>
+                        prev.map((n) => (n.id === activeNode.id ? { ...n, title: nextTitle } : n)),
+                      );
+                      setActiveNode((cur) =>
+                        cur && cur.id === activeNode.id ? { ...cur, title: nextTitle } : cur,
+                      );
+                    }}
+                    onOpenNode={openById}
+                    onNodesChanged={refreshNodes}
+                    onPresenceChange={setCollabPresence}
+                    onWordCountChange={setWordCount}
+                    onMetaLoaded={handleEditorMetaLoaded}
+                    onSaved={handleEditorSaved}
+                  />
+                </Suspense>
               ) : (
                 <EditorBoundary key={activeNode.id} nodeId={activeNode.id}>
                   {EditorPaneComponent ? (
@@ -2675,6 +2692,7 @@ function TreeRow({
         // 标题会重复（同名文档、导入的副本）。给行留一个稳定的锚点，
         // 自动化测试和预取都要能把「这一行」和某个节点对上
         data-node-id={node.id}
+        data-node-type={node.type ?? "doc"}
       >
         {hasChildren && !collapsed ? (
           /* S-07：图标与箭头同槽，hover 时互换 */
@@ -2697,18 +2715,20 @@ function TreeRow({
         {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
         {!collapsed && (
           <>
-            <button
-              className={styles.rowAction}
-              aria-label={`在「${node.title || "无标题"}」下新建子页面`}
-              title="新建子页面"
-              onClick={(e) => {
-                e.stopPropagation();
-                onCreateChild(node);
-              }}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <PlusIcon />
-            </button>
+            {node.type !== "record" && (
+              <button
+                className={styles.rowAction}
+                aria-label={`在「${node.title || "无标题"}」下新建子页面`}
+                title="新建子页面"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCreateChild(node);
+                }}
+                onKeyDown={(e) => e.stopPropagation()}
+              >
+                <PlusIcon />
+              </button>
+            )}
             <button
               className={styles.rowAction}
               aria-label={`「${node.title || "无标题"}」的更多操作`}

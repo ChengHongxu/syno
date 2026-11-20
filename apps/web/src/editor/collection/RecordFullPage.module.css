@@ -1,0 +1,226 @@
+/* 完整记录页（RecordFullPage）：与普通文档共享阅读宽度、排版风格与页面身份控制 */
+
+.wrap {
+  --page-font: var(--font-prose);
+  --prose-size: 16px;
+  --prose-lh: 1.5;
+
+  max-width: 780px;
+  margin: 0 auto;
+  padding: var(--space-lg) 40px var(--space-3xl) 64px;
+  font-family: var(--page-font);
+  color: var(--ink);
+  transition: max-width var(--dur-base) ease;
+}
+
+.wrap[data-font="sans"] { --page-font: var(--font-prose); }
+.wrap[data-font="serif"] { --page-font: var(--font-serif); }
+.wrap[data-font="mono"] { --page-font: var(--font-mono); }
+
+.wrap[data-small-text="true"] {
+  --prose-size: 14px;
+  --prose-lh: 1.5;
+}
+
+.wrap[data-full-width="true"] {
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
+  padding-inline: clamp(32px, 5vw, 96px);
+}
+
+.parentRow {
+  margin: var(--space-xs) 0 var(--space-sm);
+}
+
+.parentPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.parentPill:hover {
+  background: var(--hover);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+
+.parentPill:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.titleInput {
+  margin: var(--space-sm) 0 var(--space-lg) !important;
+  font-family: var(--page-font) !important;
+  font-size: 38px !important;
+  font-weight: 700 !important;
+  line-height: 1.2 !important;
+  letter-spacing: -0.02em;
+}
+
+.titleReadonly {
+  margin: var(--space-sm) 0 var(--space-lg);
+  font-family: var(--page-font);
+  font-size: 38px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.propsSection {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--space-lg);
+  border-bottom: 1px solid var(--hairline-soft);
+  font-family: var(--font-ui);
+}
+
+.propRow {
+  display: flex;
+  align-items: flex-start;
+  min-height: 34px;
+  margin-bottom: var(--space-xs);
+}
+
+.propLabel {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 164px;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink-2);
+  transition: background var(--dur-hover) ease-in;
+}
+
+.propLabel:hover {
+  background: var(--hover);
+}
+
+.propIcon {
+  flex: none;
+}
+
+.propName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.propValue {
+  flex: 1;
+  min-width: 0;
+  margin-left: var(--space-xs);
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ink);
+  --cell-h: 34px;
+  --cell-pad: 6px;
+  --cell-radius: var(--radius-sm);
+}
+
+.addPropRow {
+  margin-top: var(--space-xs);
+}
+
+.addPropBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.addPropBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.addPropBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.editorSection {
+  margin-top: var(--space-lg);
+  min-height: 280px;
+}
+
+.editorLoading {
+  padding: var(--space-md) 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.errorBanner {
+  margin: var(--space-sm) 0 var(--space-md);
+  padding: 8px 12px;
+  border-left: 2px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding-top: var(--space-md);
+}
+
+.skelTitle {
+  width: 48%;
+  height: 34px;
+  border-radius: var(--radius-md);
+  background: var(--hover);
+}
+
+.skelRow {
+  width: 100%;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+}
+
+@media (max-width: 768px) {
+  .wrap {
+    padding: var(--space-md) 16px var(--space-2xl);
+  }
+  .titleInput,
+  .titleReadonly {
+    font-size: 28px !important;
+  }
+  .propLabel {
+    width: 120px;
+  }
+}

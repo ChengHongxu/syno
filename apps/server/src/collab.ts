@@ -96,7 +96,9 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         }>("select workspace_id, type, deleted_at, doc, updated_at from nodes where id = $1", [nodeId]);
         const row = res.rows[0];
         if (!row || row.deleted_at) return null;
-        if (row.type !== "doc") throw new Error("only documents can be edited collaboratively");
+        if (row.type !== "doc" && row.type !== "record") {
+          throw new Error("only documents and records can be edited collaboratively");
+        }
         if (row.workspace_id !== principal.workspace_id) return null;
         await assertAccess(c, principal, "editor", { type: "node", id: nodeId });
         return row;

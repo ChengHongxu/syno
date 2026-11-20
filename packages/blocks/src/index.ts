@@ -11,6 +11,103 @@ import { z } from "zod";
 
 export const MAX_DEPTH = 8;
 
+/** 内联数据库块支持的视图类型枚举 */
+export const INLINE_DATABASE_VIEW_TYPES = ["table", "kanban", "calendar", "list"] as const;
+export type InlineDatabaseViewType = (typeof INLINE_DATABASE_VIEW_TYPES)[number];
+
+export function isInlineDatabaseViewType(value: unknown): value is InlineDatabaseViewType {
+  return typeof value === "string" && (INLINE_DATABASE_VIEW_TYPES as readonly string[]).includes(value);
+}
+
+/** 内联数据库块（inlineDatabase）的结构化属性契约 */
+export interface InlineDatabaseAttrs {
+  collectionId: string;
+  viewType?: InlineDatabaseViewType;
+  linked?: boolean;
+  viewConfig?: Record<string, unknown> | null;
+}
+
+export const InlineDatabasePropsSchema = z.object({
+  collectionId: z.string().max(64).default(""),
+  viewType: z.enum(INLINE_DATABASE_VIEW_TYPES).optional(),
+  linked: z.boolean().optional(),
+  viewConfig: z.record(z.string(), z.unknown()).nullable().optional(),
+});
+
+/** 编辑器与块树当前内置支持的块类型 */
+export const KNOWN_BLOCK_TYPES = [
+  "paragraph",
+  "heading",
+  "blockquote",
+  "codeBlock",
+  "horizontalRule",
+  "bulletList",
+  "orderedList",
+  "listItem",
+  "taskList",
+  "taskItem",
+  "callout",
+  "toggle",
+  "embedBlock",
+  "toc",
+  "inlineDatabase",
+  "image",
+  "table",
+  "tableRow",
+  "tableCell",
+  "tableHeader",
+] as const;
+
+export type BlockType = (typeof KNOWN_BLOCK_TYPES)[number];
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 校验并归一化 inlineDatabase 块 props，确保 viewConfig 为纯 JSON 对象且不丢属性 */
+export function normalizeInlineDatabaseProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const collectionId = src["collectionId"] ?? "";
+  if (typeof collectionId !== "string" || collectionId.length > 64) {
+    throw new AppError("bad_request", "inlineDatabase.props.collectionId 必须是合法字符串");
+  }
+  const rawViewType = src["viewType"];
+  if (rawViewType !== undefined && !isInlineDatabaseViewType(rawViewType)) {
+    throw new AppError(
+      "bad_request",
+      `inlineDatabase.props.viewType 非法：${String(rawViewType)}（仅支持 ${INLINE_DATABASE_VIEW_TYPES.join("/")}）`,
+    );
+  }
+  const rawLinked = src["linked"];
+  if (rawLinked !== undefined && typeof rawLinked !== "boolean") {
+    throw new AppError("bad_request", "inlineDatabase.props.linked 必须是布尔值");
+  }
+  const rawViewConfig = src["viewConfig"];
+  let viewConfig: Record<string, unknown> | undefined;
+  if (rawViewConfig !== undefined && rawViewConfig !== null) {
+    if (!isPlainJsonObject(rawViewConfig)) {
+      throw new AppError("bad_request", "inlineDatabase.props.viewConfig 必须是纯 JSON 对象或 null");
+    }
+    try {
+      viewConfig = JSON.parse(JSON.stringify(rawViewConfig)) as Record<string, unknown>;
+    } catch {
+      throw new AppError("bad_request", "inlineDatabase.props.viewConfig 无法序列化为纯 JSON");
+    }
+  }
+  const out: Record<string, unknown> = {
+    ...src,
+    collectionId,
+    viewType: rawViewType ?? "table",
+    linked: rawLinked ?? false,
+  };
+  if (viewConfig !== undefined) {
+    out["viewConfig"] = viewConfig;
+  } else {
+    delete out["viewConfig"];
+  }
+  return out;
+}
+
 /**
  * 内联节点。两种形态：
  * - text：带可选 marks（字符串或 {type, attrs}，如 link 需要 href）
@@ -106,11 +203,13 @@ export function normalizeTree(
       const content: InlineNode[] =
         b.content ?? (b.text !== undefined ? [{ type: "text", text: b.text }] : []);
       const childIds = b.children ? walk(b.children, depth + 1) : [];
+      const props =
+        b.type === "inlineDatabase" ? normalizeInlineDatabaseProps(b.props) : (b.props ?? {});
       blocks[id] = {
         id,
         type: b.type,
         content,
-        props: b.props ?? {},
+        props,
         author: b.author ?? author,
         lastEdit: b.lastEdit ?? b.author ?? author,
         children: childIds,
@@ -535,7 +634,12 @@ export type BlockPatch = z.output<typeof BlockPatchSchema>;
 function cloneTree(tree: BlockTree): BlockTree {
   const blocks: Record<string, Block> = {};
   for (const [id, b] of Object.entries(tree.blocks)) {
-    blocks[id] = { ...b, content: [...b.content], props: { ...b.props }, children: [...b.children] };
+    blocks[id] = {
+      ...b,
+      content: [...b.content],
+      props: structuredClone(b.props),
+      children: [...b.children],
+    };
   }
   return { version: 1, root: [...tree.root], blocks };
 }
@@ -602,7 +706,11 @@ export function patchTree(
         if (p.type !== undefined) b.type = p.type;
         if (p.content !== undefined) b.content = p.content;
         else if (p.text !== undefined) b.content = [{ type: "text", text: p.text }];
-        if (p.props !== undefined) b.props = p.props;
+        if (p.props !== undefined) {
+          b.props = b.type === "inlineDatabase" ? normalizeInlineDatabaseProps(p.props) : p.props;
+        } else if (b.type === "inlineDatabase") {
+          b.props = normalizeInlineDatabaseProps(b.props);
+        }
         b.lastEdit = editor;
         break;
       }
