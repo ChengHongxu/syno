@@ -1,0 +1,61 @@
+:root[data-theme="dark"],
+:where(:root:not([data-theme="light"])) {
+  --paper:        #191919;  /* 01 bacPri */
+  --surface:      #202020;  /* 01 bacEle */
+  --surface-sunk: #202020;  /* 01 bacSec */
+  --hover:        rgba(255,255,255,0.055);  /* 01 bacIntTra */
+  --hairline:     #383836;  /* 01 borPri */
+  --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
+  --hairline-strong: #fffceb4e;                /* 01 borStrTra */
+  --divider:         rgba(255,255,243,0.22);   /* 正文分割线 <hr>（暗色清晰可见） */
+  --star:            #f2c94c;                  /* 收藏星标高亮 */
+  --ink:          #f0efed;  /* 01 texPri */
+  --ink-2:        #ada9a3;  /* 01 texSec */
+  --ink-3:        #898782;  /* 01 texTer 为 #7d7a75，取满足 4.5:1 的最近值，见 REQUESTS.md */
+  --ink-4:        #5f5e59;  /* 01 texDis */
+  --agent:        #5FC7B6;
+  --agent-wash:   #1A3430;
+  --agent-ink:    #7FD9CA;
+  --code-bg:      rgba(252,252,252,0.03);  /* 01 graBacPriTra */
+  --danger:       #E57373;
+  --warn:         #F4A836;
+  --ok:           #66BB6A;
+  --overlay:      #0f0f0fcc;  /* 01 modUndBac */
+  --shadow-sm:    0 1px 2px rgba(0,0,0,.5);
+  --shadow-md:    0 2px 6px rgba(0,0,0,.55);
+  --shadow-pop:   rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.2) 0 14px 28px -6px, rgba(25,25,25,0.118) 0 2px 4px -1px;  /* 01 */
+  --shadow-card:  rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.08) 0 4px 12px -2px;  /* 01 */
+  --tag-default-bg: rgba(255,255,243,0.082);  --tag-default-ink: #f0efed;  /* 08；字色推断 = texPri */ /* 推断 */
+  --tag-gray-bg:    rgba(255,252,235,0.306);  --tag-gray-ink:    #f0efed;  /* 08 */
+  --tag-brown-bg:   rgba(255,184,132,0.365);  --tag-brown-ink:   #f5ede9;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+  --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
+  --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+  --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
+  --tag-teal-bg:    rgba(77,208,225,0.34);    --tag-teal-ink:    #dff7fa;
+  --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
+  --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
+  --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
+  --tag-red-bg:     rgba(255,116,105,0.525);  --tag-red-ink:     #fce9e7;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+  --notion-text-gray:   #9b9b9b;  --notion-bg-gray:   #2f2f2f;
+  --notion-text-brown:  #ba856f;  --notion-bg-brown:  #4a3228;
+  --notion-text-orange: #c77d48;  --notion-bg-orange: #5c3b23;
+  --notion-text-yellow: #ca9849;  --notion-bg-yellow: #564328;
+  --notion-text-green:  #529e72;  --notion-bg-green:  #243d30;
+  --notion-text-teal:   #4db6ac;  --notion-bg-teal:   #1d3b3c;
+  --notion-text-blue:   #5e87c9;  --notion-bg-blue:   #1d3247;
+  --notion-text-purple: #9d68d3;  --notion-bg-purple: #39274a;
+  --notion-text-pink:   #d15796;  --notion-bg-pink:   #4a2439;
+  --notion-text-red:    #df5452;  --notion-bg-red:    #522626;
+  --code-syntax-comment: #8b949e;
+  --code-syntax-keyword: #ff7b72;
+  --code-syntax-string: #a5d6ff;
+  --code-syntax-number: #79c0ff;
+  --code-syntax-title: #d2a8ff;
+  --code-syntax-type: #ffa657;
+  --code-syntax-attribute: #79c0ff;
+  --code-syntax-variable: #ffa657;
+  --code-syntax-tag: #7ee787;
+  --code-syntax-punctuation: #c9d1d9;
+  --code-syntax-deletion: #ff7b72;
+  color-scheme: dark;
+}

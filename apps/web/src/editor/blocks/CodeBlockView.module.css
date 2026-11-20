@@ -194,178 +194,61 @@
   color: inherit;
 }
 
-/* ── 语法高亮（浅色主题：GitHub / Notion 风格） ── */
+/* 语法高亮 */
 .code :global(.hljs-comment),
 .code :global(.hljs-quote) {
-  color: #6a737d;
+  color: var(--code-syntax-comment);
   font-style: italic;
 }
 .code :global(.hljs-keyword),
 .code :global(.hljs-selector-tag),
 .code :global(.hljs-meta-keyword),
 .code :global(.hljs-doctag) {
-  color: #cf222e;
+  color: var(--code-syntax-keyword);
 }
 .code :global(.hljs-string),
 .code :global(.hljs-regexp),
 .code :global(.hljs-addition),
 .code :global(.hljs-template-variable) {
-  color: #0a3069;
+  color: var(--code-syntax-string);
 }
 .code :global(.hljs-number),
 .code :global(.hljs-literal),
 .code :global(.hljs-symbol),
 .code :global(.hljs-bullet) {
-  color: #0550ae;
+  color: var(--code-syntax-number);
 }
 .code :global(.hljs-title),
 .code :global(.hljs-function),
 .code :global(.hljs-section) {
-  color: #8250df;
+  color: var(--code-syntax-title);
 }
 .code :global(.hljs-type),
 .code :global(.hljs-class),
 .code :global(.hljs-built_in),
 .code :global(.hljs-meta) {
-  color: #0550ae;
+  color: var(--code-syntax-type);
 }
 .code :global(.hljs-attr),
 .code :global(.hljs-attribute),
 .code :global(.hljs-property) {
-  color: #0550ae;
+  color: var(--code-syntax-attribute);
 }
 .code :global(.hljs-variable),
 .code :global(.hljs-params),
 .code :global(.hljs-template-tag) {
-  color: #953800;
+  color: var(--code-syntax-variable);
 }
 .code :global(.hljs-tag),
 .code :global(.hljs-name),
 .code :global(.hljs-selector-class),
 .code :global(.hljs-selector-id) {
-  color: #116329;
+  color: var(--code-syntax-tag);
 }
 .code :global(.hljs-operator),
 .code :global(.hljs-punctuation) {
-  color: #57606a;
+  color: var(--code-syntax-punctuation);
 }
 .code :global(.hljs-deletion) {
-  color: #cf222e;
-}
-
-/* ── 语法高亮（暗色主题：Notion 暗色代码块质感） ── */
-:global([data-theme="dark"]) .code :global(.hljs-comment),
-:global([data-theme="dark"]) .code :global(.hljs-quote) {
-  color: #8b949e;
-}
-:global([data-theme="dark"]) .code :global(.hljs-keyword),
-:global([data-theme="dark"]) .code :global(.hljs-selector-tag),
-:global([data-theme="dark"]) .code :global(.hljs-meta-keyword),
-:global([data-theme="dark"]) .code :global(.hljs-doctag) {
-  color: #ff7b72;
-}
-:global([data-theme="dark"]) .code :global(.hljs-string),
-:global([data-theme="dark"]) .code :global(.hljs-regexp),
-:global([data-theme="dark"]) .code :global(.hljs-addition),
-:global([data-theme="dark"]) .code :global(.hljs-template-variable) {
-  color: #a5d6ff;
-}
-:global([data-theme="dark"]) .code :global(.hljs-number),
-:global([data-theme="dark"]) .code :global(.hljs-literal),
-:global([data-theme="dark"]) .code :global(.hljs-symbol),
-:global([data-theme="dark"]) .code :global(.hljs-bullet) {
-  color: #79c0ff;
-}
-:global([data-theme="dark"]) .code :global(.hljs-title),
-:global([data-theme="dark"]) .code :global(.hljs-function),
-:global([data-theme="dark"]) .code :global(.hljs-section) {
-  color: #d2a8ff;
-}
-:global([data-theme="dark"]) .code :global(.hljs-type),
-:global([data-theme="dark"]) .code :global(.hljs-class),
-:global([data-theme="dark"]) .code :global(.hljs-built_in),
-:global([data-theme="dark"]) .code :global(.hljs-meta) {
-  color: #ffa657;
-}
-:global([data-theme="dark"]) .code :global(.hljs-attr),
-:global([data-theme="dark"]) .code :global(.hljs-attribute),
-:global([data-theme="dark"]) .code :global(.hljs-property) {
-  color: #79c0ff;
-}
-:global([data-theme="dark"]) .code :global(.hljs-variable),
-:global([data-theme="dark"]) .code :global(.hljs-params),
-:global([data-theme="dark"]) .code :global(.hljs-template-tag) {
-  color: #ffa657;
-}
-:global([data-theme="dark"]) .code :global(.hljs-tag),
-:global([data-theme="dark"]) .code :global(.hljs-name),
-:global([data-theme="dark"]) .code :global(.hljs-selector-class),
-:global([data-theme="dark"]) .code :global(.hljs-selector-id) {
-  color: #7ee787;
-}
-:global([data-theme="dark"]) .code :global(.hljs-operator),
-:global([data-theme="dark"]) .code :global(.hljs-punctuation) {
-  color: #c9d1d9;
-}
-:global([data-theme="dark"]) .code :global(.hljs-deletion) {
-  color: #ff7b72;
-}
-
-@media (prefers-color-scheme: dark) {
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-comment),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-quote) {
-    color: #8b949e;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-keyword),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-selector-tag),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-meta-keyword),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-doctag) {
-    color: #ff7b72;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-string),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-regexp),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-addition),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-template-variable) {
-    color: #a5d6ff;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-number),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-literal),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-symbol),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-bullet) {
-    color: #79c0ff;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-title),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-function),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-section) {
-    color: #d2a8ff;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-type),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-class),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-built_in),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-meta) {
-    color: #ffa657;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-attr),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-attribute),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-property) {
-    color: #79c0ff;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-variable),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-params),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-template-tag) {
-    color: #ffa657;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-tag),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-name),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-selector-class),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-selector-id) {
-    color: #7ee787;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-operator),
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-punctuation) {
-    color: #c9d1d9;
-  }
-  :global(:root:not([data-theme="light"])) .code :global(.hljs-deletion) {
-    color: #ff7b72;
-  }
+  color: var(--code-syntax-deletion);
 }

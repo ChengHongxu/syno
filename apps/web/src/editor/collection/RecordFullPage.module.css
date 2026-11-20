@@ -10,7 +10,7 @@
   padding: var(--space-lg) 40px var(--space-3xl) 64px;
   font-family: var(--page-font);
   color: var(--ink);
-  transition: max-width var(--dur-base) ease;
+  transition: max-width var(--dur-mid) ease;
 }
 
 .wrap[data-font="sans"] { --page-font: var(--font-prose); }

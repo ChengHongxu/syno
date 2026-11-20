@@ -112,7 +112,7 @@
 }
 
 .inputSans {
-  font-family: var(--font-sans);
+  font-family: var(--font-ui);
 }
 
 .input:focus,

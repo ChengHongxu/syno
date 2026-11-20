@@ -15,7 +15,7 @@
   min-width: 0;
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
-  border: 1px solid var(--line, var(--surface-sunk));
+  border: 1px solid var(--surface-sunk);
 }
 
 .chip:hover {
@@ -71,7 +71,7 @@
 
 .addBtn {
   padding: 1px 6px;
-  border: 1px dashed var(--line, var(--ink-3));
+  border: 1px dashed var(--ink-3);
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-3);

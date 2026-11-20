@@ -603,7 +603,7 @@
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  color: var(--ink-1);
+  color: var(--ink-2);
   font-size: 12px;
   text-align: right;
   font-variant-numeric: tabular-nums;

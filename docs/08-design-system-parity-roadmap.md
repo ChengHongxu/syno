@@ -201,6 +201,7 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
   2. 把暗色主题拆成 `tokens.dark.css`，由 `@media` 与 `[data-theme="dark"]` **共同 import 同一份声明**（用 `@import` 或构建期拼装），消灭两份逐字复制；补齐浅色缺失的 `--block-selected`；
   3. 新增 `--code-syntax-*` 一组，迁移 `CodeBlockView.module.css:200-240` 的 33 个 hex；
   4. 修正 3 个未定义变量（`--ink-1`→`--ink-2`、`--font-sans`→`--font-ui`、`--dur-base`→`--dur-mid`）；
+     D0 实测共有 4 个变量、5 处引用。用户已确认 D1 在 `FileCell.module.css` 两处直接使用各自的回退值 `--surface-sunk` 和 `--ink-3`。
   5. 强制 `:root { color-scheme: light dark }`，保证原生 date/select 跟随主题（顺带修审计面板的原生控件穿帮）。
 - **验收**：
   - `pnpm typecheck` 0 错误；lint 脚本中 "未定义变量" 计数 = 0；
@@ -362,8 +363,8 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 
 | 里程碑 | 名称 | 状态 | Commit | 验收脚本 | 备注 |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **D0** | 基线与度量（lint 脚本 + 截图基线） | `[x]` | `feat(D0): 建立设计度量与双主题截图基线` | `.tmp/design-parity/verify-d0.ts` | 64 个模块，违规 406 条（hex 39、字号 150、内外边距 181、gap 31、未定义变量引用 5）。八场景双主题共 16 张截图。 |
-| **D1** | Token 收口与双主题单源 | `[ ]` | | `verify-design-d1.ts` | |
+| **D0** | 基线与度量（lint 脚本 + 截图基线） | `[x]` | `5b3c365` | `.tmp/design-parity/verify-d0.ts` | 64 个模块，违规 406 条（hex 39、字号 150、内外边距 181、gap 31、未定义变量引用 5）。八场景双主题共 16 张截图。 |
+| **D1** | Token 收口与双主题单源 | `[x]` | `feat(D1): 统一设计令牌和双主题色值` | `.tmp/design-parity/verify-d1.ts` | 浅色画布及面板采用暖白 `#fdfcfb`。未定义变量引用归零，总违规 401。 |
 | **D2** | 原语层接线（`@syno/ui` → 主应用） | `[ ]` | | `verify-design-d2.ts` | 后续里程碑的阻塞项 |
 | **D3** | 框架层：顶栏 / 侧栏 / 状态条 | `[ ]` | | `verify-design-d3.ts` | |
 | **D4** | 数据库视图族（密度与工具条） | `[ ]` | | `verify-design-d4.ts` | 观感差距最大 |

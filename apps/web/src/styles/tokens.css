@@ -1,12 +1,17 @@
 /* Syno Design System Tokens - 完整版本
    基于 design-system/syno/MASTER.md v1.0
    Phase B：按 Notion 实测值校准（.tmp/notion-specs/GAP.md 2.5，T-01..T-23） */
+@layer theme, system-dark;
+@import './tokens.dark.css' layer(theme);
+@import './tokens.dark.css' layer(system-dark) (prefers-color-scheme: dark);
+
+@layer theme {
 :root {
   /* === 色彩系统 - 纸墨色系 === */
 
   /* 纸 - 暖色调底色 */
-  --paper:        #ffffff;  /* 画布底色 · 01 bacPri */
-  --surface:      #ffffff;  /* 卡片、弹层 · 01 bacEle */
+  --paper:        #fdfcfb;  /* 画布底色 · 01 bacPri */
+  --surface:      #fdfcfb;  /* 卡片、弹层 · 01 bacEle */
   --surface-sunk: #f9f8f7;  /* 侧栏底 · 01 bacSec */
   --hover:        rgba(33,27,23,0.05);  /* hover 底 / 行内代码底 · 01 bacIntTra */
   --hairline:     #e6e5e3;  /* 主边框 · 01 borPri */
@@ -27,13 +32,30 @@
   --agent-ink:  #0B5A50;  /* Agent 相关文字 */
 
   /* 强调与焦点 */
-  --accent:    #2783de;  /* 强调蓝：勾选框、条件 chip · 01 bluTexAccPri */
-  --focus:     #2383e2;  /* 焦点蓝 · 01 */
+  --accent:    #2383e2;  /* 强调蓝：勾选框、条件 chip · 01 bluTexAccPri */
+  --focus:     var(--accent);  /* 焦点蓝 · 01 */
   --selection: rgba(35,131,226,0.2);  /* 文本选区 · 01，推断为选区 */ /* 推断 */
+
+  --on-accent: #ffffff;
+  --btn-primary-bg: var(--accent);
+  --btn-primary-ink: var(--on-accent);
+  --block-selected: rgba(35,131,226,0.14);
 
   /* 代码 */
   --code-ink: #cf5148;                  /* 行内代码字色 · 01 redTexSec */
   --code-bg:  rgba(66,35,3,0.03);       /* 代码块底 · 01 graBacPriTra */
+
+  --code-syntax-comment: #6a737d;
+  --code-syntax-keyword: #cf222e;
+  --code-syntax-string: #0a3069;
+  --code-syntax-number: #0550ae;
+  --code-syntax-title: #8250df;
+  --code-syntax-type: #0550ae;
+  --code-syntax-attribute: #0550ae;
+  --code-syntax-variable: #953800;
+  --code-syntax-tag: #116329;
+  --code-syntax-punctuation: #57606a;
+  --code-syntax-deletion: #cf222e;
 
   /* 语义色 */
   --danger: #B3261E;  /* 删除、不可逆操作 */
@@ -46,6 +68,7 @@
   /* === 间距系统（8px 基准）=== */
   --space-2xs: 2px;   /* 微调 */
   --space-xs:  4px;   /* 图标与文字间隙 */
+  --space-6:   6px;
   --space-sm:  8px;   /* 小组件内边距 */
   --space-md:  12px;  /* 标准内边距 */
   --space-lg:  16px;  /* 卡片内边距、段落间距 */
@@ -54,9 +77,10 @@
   --space-3xl: 48px;  /* 页面顶部留白 */
 
   /* === 圆角 === */
+  --radius-xs:   3px;
   --radius-sm:   4px;    /* 按钮、徽章 · 01 圆角阶梯 */
   --radius-md:   6px;    /* 卡片、输入框 */
-  --radius-lg:   10px;   /* 弹层、模态框 */
+  --radius-lg:   8px;   /* 弹层、模态框 */
   --radius:      6px;    /* 默认圆角（向后兼容） */
   --radius-pill: 999px;  /* 胶囊 · 01 圆角阶梯 */
 
@@ -110,132 +134,32 @@
   --rail-sm:   48px;  /* 收起图标栏，拍板#3 不动 */
   --panel-w:  320px;
 
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 30px;
+  --text-4xl: 40px;
+  --row-h: 36px;
+  --row-h-header: 36px;
+  --control-sm: 24px;
+  --control-md: 28px;
+  --control-lg: 32px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --z-header: 10;
+  --z-popover: 100;
+  --z-modal: 300;
+  --z-toast: 500;
+
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
   color-scheme: light;
 }
-
-/* === 深色模式（OS 偏好 + 显式切换） === */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --paper:        #191919;  /* 01 bacPri */
-    --surface:      #202020;  /* 01 bacEle */
-    --surface-sunk: #202020;  /* 01 bacSec */
-    --hover:        rgba(255,255,255,0.055);  /* 01 bacIntTra */
-    --hairline:     #383836;  /* 01 borPri */
-    --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
-    --hairline-strong: #fffceb4e;                /* 01 borStrTra */
-    --divider:         rgba(255,255,243,0.22);   /* 正文分割线 <hr>（暗色清晰可见） */
-    --star:            #f2c94c;                  /* 收藏星标高亮 */
-
-    --ink:   #f0efed;  /* 01 texPri */
-    --ink-2: #ada9a3;  /* 01 texSec */
-    --ink-3: #898782;  /* 01 texTer 为 #7d7a75，在 --paper 上 4.11:1，取满足 4.5:1 的最近值，见 REQUESTS.md */
-    --ink-4: #5f5e59;  /* 01 texDis */
-
-    --agent:      #5FC7B6;  /* Agent 色提亮 */
-    --agent-wash: #1A3430;
-    --agent-ink:  #7FD9CA;
-
-    --accent:    #2783de;  /* 01 bluTexAccPri */
-    --focus:     #2383e2;  /* 01 */
-    --selection: rgba(35,131,226,0.2);       /* 01，推断为选区 */ /* 推断 */
-    --block-selected: rgba(35,131,226,0.14); /* 块选中底 · 06，仅暗色 */
-
-    --code-ink: #cf5148;                  /* 01 redTexSec */
-    --code-bg:  rgba(252,252,252,0.03);   /* 01 graBacPriTra */
-
-    --danger: #E57373;
-    --warn:   #F4A836;
-    --ok:     #66BB6A;
-
-    --overlay: #0f0f0fcc;  /* 01 modUndBac */
-
-    /* 暗色浮层 / 卡片阴影自带 1px 描边环（01）。用了它的组件要去掉自己的 1px border，避免双线 */
-    --shadow-sm:   0 1px 2px rgba(0,0,0,.5);
-    --shadow-md:   0 2px 6px rgba(0,0,0,.55);
-    --shadow-pop:  rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.2) 0 14px 28px -6px, rgba(25,25,25,0.118) 0 2px 4px -1px;  /* 01 */
-    --shadow-card: rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.08) 0 4px 12px -2px;  /* 01 */
-
-    /* 标签 10 色：底 / 字（08 颜色表，dark） */
-    --tag-default-bg: rgba(255,255,243,0.082);  --tag-default-ink: #f0efed;  /* 08；字色推断 = texPri */ /* 推断 */
-    --tag-gray-bg:    rgba(255,252,235,0.306);  --tag-gray-ink:    #f0efed;  /* 08 */
-    --tag-brown-bg:   rgba(255,184,132,0.365);  --tag-brown-ink:   #f5ede9;  /* 08；字色来自 CSS 变量，未见渲染标签 */ /* 推断 */
-    --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
-    --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
-    --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
-    --tag-teal-bg:    rgba(77,208,225,0.34);    --tag-teal-ink:    #dff7fa;  /* Notion 10 色扩展：青色 */
-    --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
-    --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
-    --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
-    --tag-red-bg:     rgba(255,116,105,0.525);  --tag-red-ink:     #fce9e7;  /* 08；字色来自 CSS 变量 */ /* 推断 */
-
-    /* Notion 对齐文字色与背景高亮色（10 色，暗色） */
-    --notion-text-gray:   #9b9b9b;  --notion-bg-gray:   #2f2f2f;
-    --notion-text-brown:  #ba856f;  --notion-bg-brown:  #4a3228;
-    --notion-text-orange: #c77d48;  --notion-bg-orange: #5c3b23;
-    --notion-text-yellow: #ca9849;  --notion-bg-yellow: #564328;
-    --notion-text-green:  #529e72;  --notion-bg-green:  #243d30;
-    --notion-text-teal:   #4db6ac;  --notion-bg-teal:   #1d3b3c;
-    --notion-text-blue:   #5e87c9;  --notion-bg-blue:   #1d3247;
-    --notion-text-purple: #9d68d3;  --notion-bg-purple: #39274a;
-    --notion-text-pink:   #d15796;  --notion-bg-pink:   #4a2439;
-    --notion-text-red:    #df5452;  --notion-bg-red:    #522626;
-
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme="dark"] {
-  /* 显式切换深色模式（覆盖 OS 偏好） */
-  --paper:        #191919;  /* 01 bacPri */
-  --surface:      #202020;  /* 01 bacEle */
-  --surface-sunk: #202020;  /* 01 bacSec */
-  --hover:        rgba(255,255,255,0.055);  /* 01 bacIntTra */
-  --hairline:     #383836;  /* 01 borPri */
-  --hairline-soft:   rgba(255,255,243,0.082);  /* 01 borSecTra */
-  --hairline-strong: #fffceb4e;                /* 01 borStrTra */
-  --divider:         rgba(255,255,243,0.22);   /* 正文分割线 <hr>（暗色清晰可见） */
-  --star:            #f2c94c;                  /* 收藏星标高亮 */
-  --ink:          #f0efed;  /* 01 texPri */
-  --ink-2:        #ada9a3;  /* 01 texSec */
-  --ink-3:        #898782;  /* 01 texTer 为 #7d7a75，取满足 4.5:1 的最近值，见 REQUESTS.md */
-  --ink-4:        #5f5e59;  /* 01 texDis */
-  --agent:        #5FC7B6;
-  --agent-wash:   #1A3430;
-  --agent-ink:    #7FD9CA;
-  --accent:       #2783de;  /* 01 bluTexAccPri */
-  --focus:        #2383e2;  /* 01 */
-  --selection:    rgba(35,131,226,0.2);       /* 01，推断为选区 */ /* 推断 */
-  --block-selected: rgba(35,131,226,0.14);    /* 06，仅暗色 */
-  --code-ink:     #cf5148;  /* 01 redTexSec */
-  --code-bg:      rgba(252,252,252,0.03);  /* 01 graBacPriTra */
-  --danger:       #E57373;
-  --warn:         #F4A836;
-  --ok:           #66BB6A;
-  --overlay:      #0f0f0fcc;  /* 01 modUndBac */
-  --shadow-sm:    0 1px 2px rgba(0,0,0,.5);
-  --shadow-md:    0 2px 6px rgba(0,0,0,.55);
-  --shadow-pop:   rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.2) 0 14px 28px -6px, rgba(25,25,25,0.118) 0 2px 4px -1px;  /* 01 */
-  --shadow-card:  rgb(56,56,54) 0 0 0 1px, rgba(25,25,25,0.08) 0 4px 12px -2px;  /* 01 */
-  --tag-default-bg: rgba(255,255,243,0.082);  --tag-default-ink: #f0efed;  /* 08；字色推断 = texPri */ /* 推断 */
-  --tag-gray-bg:    rgba(255,252,235,0.306);  --tag-gray-ink:    #f0efed;  /* 08 */
-  --tag-brown-bg:   rgba(255,184,132,0.365);  --tag-brown-ink:   #f5ede9;  /* 08；字色来自 CSS 变量 */ /* 推断 */
-  --tag-orange-bg:  rgba(255,143,71,0.482);   --tag-orange-ink:  #fbebde;  /* 08 */
-  --tag-yellow-bg:  rgba(255,188,53,0.46);    --tag-yellow-ink:  #f9f3dc;  /* 08；字色来自 CSS 变量 */ /* 推断 */
-  --tag-green-bg:   rgba(113,255,175,0.337);  --tag-green-ink:   #e8f1ec;  /* 08 */
-  --tag-teal-bg:    rgba(77,208,225,0.34);    --tag-teal-ink:    #dff7fa;
-  --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
-  --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
-  --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
-  --tag-red-bg:     rgba(255,116,105,0.525);  --tag-red-ink:     #fce9e7;  /* 08；字色来自 CSS 变量 */ /* 推断 */
-  --notion-text-gray:   #9b9b9b;  --notion-bg-gray:   #2f2f2f;
-  --notion-text-brown:  #ba856f;  --notion-bg-brown:  #4a3228;
-  --notion-text-orange: #c77d48;  --notion-bg-orange: #5c3b23;
-  --notion-text-yellow: #ca9849;  --notion-bg-yellow: #564328;
-  --notion-text-green:  #529e72;  --notion-bg-green:  #243d30;
-  --notion-text-teal:   #4db6ac;  --notion-bg-teal:   #1d3b3c;
-  --notion-text-blue:   #5e87c9;  --notion-bg-blue:   #1d3247;
-  --notion-text-purple: #9d68d3;  --notion-bg-purple: #39274a;
-  --notion-text-pink:   #d15796;  --notion-bg-pink:   #4a2439;
-  --notion-text-red:    #df5452;  --notion-bg-red:    #522626;
-  color-scheme: dark;
 }
