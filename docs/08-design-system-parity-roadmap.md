@@ -231,6 +231,8 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 
 ### D3 — 框架层：顶栏、侧栏、状态条
 
+已确认顶栏常驻分享、评论计数、收藏、更多四项，复制链接移入更多菜单。
+
 - **范围**：`apps/web/src/layout/Shell.tsx`、`Shell.module.css`、`HomePane.*`
 - **任务**：
   1. **顶栏控件 9 → 4**：保留 `分享`、`复制链接`、`☆ 收藏`、`⋯`（更多）；把 `上次编辑时间` 收进 `⋯` 菜单首行；`权限` 并入 `分享` 弹层的 tab；`评论 1` 保留为图标 + 计数（与 Notion 一致）；`已验证` 徽标改为只在 hover 时以 tooltip 出现；
@@ -266,6 +268,8 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 ---
 
 ### D5 — 设置族七面板统一
+
+实测 1000px 视口下弹层宽 968px，固定 220px 导航后右栏宽 746–748px，占弹层约 77%。右栏宽度验收口径待确认。
 
 - **范围**：`settings/WorkspaceSettingsModal.*`、`agents/AgentPage.*`、`permissions/PermissionsMatrix.*`、`webhooks/WebhookPanel.*`、`billing/BillingPanel.*`、`orgs/OrgPanel.*`、`plugins/PluginPanel.*`、`portability/PortabilityModal.*`、`share/ShareModal.*`
 - **任务**：
@@ -366,8 +370,8 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | **D0** | 基线与度量（lint 脚本 + 截图基线） | `[x]` | `5b3c365` | `.tmp/design-parity/verify-d0.ts` | 64 个模块，违规 406 条（hex 39、字号 150、内外边距 181、gap 31、未定义变量引用 5）。八场景双主题共 16 张截图。 |
 | **D1** | Token 收口与双主题单源 | `[x]` | `5537c48` | `.tmp/design-parity/verify-d1.ts` | 浅色画布及面板采用暖白 `#fdfcfb`。未定义变量引用归零，总违规 401。 |
-| **D2** | 原语层接线（`@syno/ui` → 主应用） | `[x]` | `feat(D2): 接入共享原语并迁移业务按钮` | `.tmp/design-parity/verify-d2.ts` | 按钮类 95，存量违规 383，五处双主题共十组边界外像素差异均为零。 |
-| **D3** | 框架层：顶栏 / 侧栏 / 状态条 | `[ ]` | | `verify-design-d3.ts` | |
+| **D2** | 原语层接线（`@syno/ui` → 主应用） | `[x]` | `261471f` | `.tmp/design-parity/verify-d2.ts` | 按钮类 95，存量违规 383，五处双主题共十组边界外像素差异均为零。 |
+| **D3** | 框架层：顶栏 / 侧栏 / 状态条 | `[x]` | `feat(D3): 统一顶栏侧栏与状态入口` | `.tmp/design-parity/verify-d3.ts` | 双主题五档视口，四个动作中心均距顶 22px。 |
 | **D4** | 数据库视图族（密度与工具条） | `[ ]` | | `verify-design-d4.ts` | 观感差距最大 |
 | **D5** | 设置族七面板统一 | `[ ]` | | `verify-design-d5.ts` | |
 | **D6** | 协作面：评论 / 历史 / 分享 / 收件箱 | `[ ]` | | `verify-design-d6.ts` | |

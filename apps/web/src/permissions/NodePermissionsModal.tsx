@@ -88,6 +88,7 @@ export interface NodePermissionsModalProps {
   token: string;
   nodeId: string;
   initialTab?: "node" | "blocks";
+  embedded?: boolean;
   onClose: () => void;
   onOpenFullMatrix?: (objectRef: string) => void;
 }
@@ -96,6 +97,7 @@ export function NodePermissionsModal({
   token,
   nodeId,
   initialTab = "node",
+  embedded = false,
   onClose,
   onOpenFullMatrix,
 }: NodePermissionsModalProps) {
@@ -136,12 +138,13 @@ export function NodePermissionsModal({
   }, [load]);
 
   useEffect(() => {
+    if (embedded) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [embedded, onClose]);
 
   const grantablePrincipals = useMemo(() => {
     if (!data) return [];
@@ -273,11 +276,9 @@ export function NodePermissionsModal({
 
   const supportsBlocks = data?.node.type === "doc" || data?.node.type === "record";
 
-  return (
+  const form = (
     <>
-      <div className={styles.backdrop} onClick={onClose} aria-hidden />
-      <aside className={styles.drawer} role="dialog" aria-modal="true" aria-label="节点权限与块级例外">
-        <header className={styles.header}>
+        {!embedded && <header className={styles.header}>
           <div className={styles.titleGroup}>
             <h2 className={styles.title}>节点权限 · {data?.node.title ?? "加载中…"}</h2>
             <p className={styles.subtitle}>
@@ -288,7 +289,7 @@ export function NodePermissionsModal({
           <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="关闭节点权限面板">
             ×
           </button>
-        </header>
+        </header>}
 
         <div className={styles.tabs} role="tablist" aria-label="节点权限维度">
           <button
@@ -620,6 +621,14 @@ export function NodePermissionsModal({
             </button>
           )}
         </footer>
+    </>
+  );
+  if (embedded) return <section role="tabpanel" aria-label="权限">{form}</section>;
+  return (
+    <>
+      <div className={styles.backdrop} onClick={onClose} aria-hidden />
+      <aside className={styles.drawer} role="dialog" aria-modal="true" aria-label="节点权限与块级例外">
+        {form}
       </aside>
     </>
   );

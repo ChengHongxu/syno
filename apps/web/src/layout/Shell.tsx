@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
 import type { ComponentType } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { Button, IconButton, Menu, MenuItem, Tag } from "@syno/ui";
 import styles from "./Shell.module.css";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type PageStyle } from "../lib/doc-cache.ts";
@@ -11,7 +12,6 @@ import {
   MoonIcon,
   MonitorIcon,
   ShareIcon,
-  BoltIcon,
   StarIcon,
   LinkIcon,
   CheckIcon,
@@ -300,7 +300,9 @@ export default function Shell({ token, onLogout }: Props) {
   useIdleEditorPrefetch();
   useIdlePanelPrefetch();
   const EditorPaneComponent = useEditorPaneComponent();
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(() => localStorage.getItem("syno.railCollapsed") === "true");
+  useEffect(() => { localStorage.setItem("syno.railCollapsed", String(railCollapsed)); }, [railCollapsed]);
+  const [createOpen, setCreateOpen] = useState(false);
   // S-06：侧栏宽可拖 270–600，键盘步进 10px，记在 localStorage
   const [railWidth, setRailWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem(RAIL_WIDTH_KEY));
@@ -1335,20 +1337,7 @@ export default function Shell({ token, onLogout }: Props) {
   const editedRelative = formatEditedRelative(activeNodeRecord?.updatedAt);
   const editedFull = formatEditedFull(activeNodeRecord?.updatedAt);
 
-  // S-11：面包屑走完整祖先链。3 层以上的折叠规格量不到（REQUESTS），先全展开
-  const ancestors = useMemo(() => {
-    if (!activeNode) return [];
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    const chain: NavNode[] = [];
-    let parentId = activeNode.parentId ?? null;
-    while (parentId) {
-      const parent = byId.get(parentId);
-      if (!parent || chain.some((n) => n.id === parent.id)) break;
-      chain.unshift(parent);
-      parentId = parent.parentId ?? null;
-    }
-    return chain;
-  }, [activeNode, nodes]);
+  const parent = nodes.find((node) => node.id === activeNode?.parentId);
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const effectiveTheme = resolveEffectiveTheme(themePref);
@@ -1479,13 +1468,14 @@ export default function Shell({ token, onLogout }: Props) {
             onPointerDown={(e) => {
               const startX = e.clientX;
               const startW = railWidth;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              e.currentTarget.dataset.dragging = "true";
+              const handle = e.currentTarget;
+              handle.setPointerCapture(e.pointerId);
+              handle.dataset.dragging = "true";
               const move = (ev: PointerEvent) => setRailWidth(clampRailWidth(startW + ev.clientX - startX));
               const up = (ev: PointerEvent) => {
-                e.currentTarget.dataset.dragging = "false";
-                e.currentTarget.removeEventListener("pointermove", move);
-                e.currentTarget.removeEventListener("pointerup", up);
+                handle.dataset.dragging = "false";
+                handle.removeEventListener("pointermove", move);
+                handle.removeEventListener("pointerup", up);
                 localStorage.setItem(RAIL_WIDTH_KEY, String(clampRailWidth(startW + ev.clientX - startX)));
               };
               e.currentTarget.addEventListener("pointermove", move);
@@ -1506,26 +1496,23 @@ export default function Shell({ token, onLogout }: Props) {
         <div className={styles.railTop}>
           {!collapsed && <span className={styles.wordmark}>{spaceName}</span>}
           {!collapsed && (
-            <button
-              className={styles.iconBtn}
-              onClick={createDoc}
-              disabled={creating || !defaultSpaceId}
-              title="新建文档"
-              aria-label="新建文档"
-            >
-              <PlusIcon />
-            </button>
-          )}
-          {!collapsed && (
-            <button
-              className={styles.iconBtn}
-              onClick={createCollection}
-              disabled={creating || !defaultSpaceId}
-              title="新建集合"
-              aria-label="新建集合"
-            >
-              <CollectionIcon />
-            </button>
+            <div className={styles.createWrap} onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setCreateOpen(false);
+            }} onKeyDown={event => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setCreateOpen(false);
+                event.currentTarget.querySelector("button")?.focus();
+              }
+            }}>
+              <IconButton size="sm" aria-label="新建或捕获" aria-haspopup="menu" aria-expanded={createOpen}
+                onClick={() => setCreateOpen(open => !open)}><PlusIcon /></IconButton>
+              {createOpen && <div className={styles.createMenu}><Menu aria-label="新建或捕获">
+                <MenuItem disabled={creating || !defaultSpaceId} onClick={() => { setCreateOpen(false); void createDoc(); }}>新建文档</MenuItem>
+                <MenuItem disabled={creating || !defaultSpaceId} onClick={() => { setCreateOpen(false); void createCollection(); }}>新建集合</MenuItem>
+                <MenuItem onClick={() => { setCreateOpen(false); setCapture({}); setDrawerOpen(false); }}>快速捕获</MenuItem>
+              </Menu></div>}
+            </div>
           )}
           <button
             className={styles.collapseBtn}
@@ -1546,13 +1533,13 @@ export default function Shell({ token, onLogout }: Props) {
         )}
 
         <div className={styles.navTree}>
-          {!collapsed && (
             <div className={styles.navSection} data-testid="sidebar-top-nav">
-              <p className={styles.navLabel}>导航</p>
               <button
                 className={styles.navItem}
                 aria-selected={!activeNode && !inboxOpen}
                 data-testid="sidebar-home"
+                aria-label="首页"
+                title="首页"
                 onClick={() => {
                   setInboxOpen(false);
                   clearActiveNode("push");
@@ -1560,19 +1547,12 @@ export default function Shell({ token, onLogout }: Props) {
                 }}
               >
                 <HomeIcon />
-                <span className={styles.navText}>首页</span>
+                {!collapsed && <span className={styles.navText}>首页</span>}
               </button>
               <button
                 className={styles.navItem}
-                onClick={() => { setCapture({}); setDrawerOpen(false); }}
-                title="快速捕获 (⌥N)"
-              >
-                <BoltIcon />
-                <span className={styles.navText}>快速捕获</span>
-                <kbd className={styles.navKbd}>⌥N</kbd>
-              </button>
-              <button
-                className={styles.navItem}
+                aria-label={`收件箱，${inboxTotal} 条待处理`}
+                title={`收件箱，${inboxTotal} 条待处理`}
                 onClick={() => {
                   setSettingsState((prev) => ({ ...prev, open: false }));
                   setInboxOpen(true);
@@ -1580,16 +1560,10 @@ export default function Shell({ token, onLogout }: Props) {
                 }}
               >
                 <InboxIcon />
-                <span className={styles.navText}>收件箱</span>
-                {inboxStaleCount > 0 && (
-                  <span className={styles.inboxStaleBadge} title={`${inboxStaleCount} 条过期知识待复盘`}>
-                    {inboxStaleCount}
-                  </span>
-                )}
-                {inboxTotal > 0 && <span className={styles.inboxBadge}>{inboxTotal}</span>}
+                {!collapsed && <span className={styles.navText}>收件箱</span>}
+                {!collapsed && inboxTotal > 0 && <Tag color="red" size="sm">{inboxTotal}</Tag>}
               </button>
             </div>
-          )}
 
           {!collapsed && favoriteNodes.length > 0 && (
             <div className={styles.navSection} data-testid="sidebar-favorites">
@@ -1827,40 +1801,15 @@ export default function Shell({ token, onLogout }: Props) {
               </button>
             )}
             <nav className={styles.breadcrumb} aria-label="当前位置">
-              <button className={styles.breadcrumbItem} onClick={() => clearActiveNode("push")}>
-                {spaceName}
+              <button className={styles.breadcrumbItem} onClick={() => parent ? openById(parent.id) : clearActiveNode("push")}>
+                {parent ? parent.title || "无标题" : spaceName}
               </button>
-              {ancestors.map((a) => {
-                const aIcon = readPageIcon(a.props);
-                return (
-                  <span key={a.id} style={{ display: "contents" }}>
-                    <span className={styles.breadcrumbSep} aria-hidden>/</span>
-                    <button className={styles.breadcrumbItem} onClick={() => openById(a.id)}>
-                      {aIcon && <span className={styles.breadcrumbEmoji} aria-hidden>{aIcon}</span>}
-                      {a.title || "无标题"}
-                    </button>
-                  </span>
-                );
-              })}
               {activeNode && (
                 <>
                   <span className={styles.breadcrumbSep} aria-hidden>/</span>
-                  <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`} data-testid="breadcrumb-current">
-                    {readPageIcon(activeNode.props) && (
-                      <span className={styles.breadcrumbEmoji} aria-hidden>
-                        {readPageIcon(activeNode.props)}
-                      </span>
-                    )}
+                  <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`} title={currentReviewState === "verified" ? "已验证知识：Agent 修改将强制进入人工审批（L3）" : undefined} data-testid="breadcrumb-current">
                     {docTitle || "无标题"}
                   </span>
-                  {currentReviewState === "verified" && (
-                    <span
-                      className={styles.verifiedBadge}
-                      title="已验证知识：Agent 修改将强制进入人工审批（L3）"
-                    >
-                      已验证
-                    </span>
-                  )}
                   {currentReviewState === "stale" && (
                     <span
                       className={styles.staleBadge}
@@ -1883,6 +1832,7 @@ export default function Shell({ token, onLogout }: Props) {
               )}
             </nav>
             <span className={styles.spacer} />
+            {activeNode && activeNode.type !== "collection" && activeNode.type !== "record" && <span className={styles.statusAnchor} aria-hidden />}
 
             <input ref={fileInputRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={onPickFile} hidden />
             <input
@@ -1893,30 +1843,8 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickVault}
               hidden
             />
-            {activeNode && editedRelative && (
-              <span
-                className={styles.editedTime}
-                data-testid="topbar-edited-time"
-                title={editedFull ? `上次编辑：${editedFull}` : undefined}
-              >
-                {editedRelative}
-              </span>
-            )}
-            {activeNode && (
-              <button
-                type="button"
-                className={styles.topbarIconBtn}
-                data-active={copiedLink ? "true" : undefined}
-                onClick={() => void copyPageLink()}
-                title={copiedLink ? "已复制页面链接" : "复制页面链接"}
-                aria-label={copiedLink ? "已复制页面链接" : "复制链接"}
-                data-testid="topbar-copy-link"
-              >
-                {copiedLink ? <CheckIcon /> : <LinkIcon />}
-              </button>
-            )}
             {defaultSpaceId && (
-              <button
+              <Button variant="ghost"
                 type="button"
                 className={styles.topbarActionBtn}
                 onClick={() =>
@@ -1931,42 +1859,25 @@ export default function Shell({ token, onLogout }: Props) {
               >
                 <ShareIcon />
                 <span>分享</span>
-              </button>
+              </Button>
             )}
             {activeNode && (
-              <button
-                type="button"
-                className={styles.topbarActionBtn}
-                onClick={() => setNodePermTarget({ nodeId: activeNode.id, tab: "node" })}
-                title="管理当前页面权限与块级权限例外表"
-                aria-label="节点权限"
-              >
-                <ShieldIcon />
-                <span>权限</span>
-              </button>
-            )}
-            {activeNode && (
-              <button
+              <Button variant="ghost"
                 type="button"
                 className={styles.topbarActionBtn}
                 data-active={rightPanel === "comments" ? "true" : undefined}
                 aria-pressed={rightPanel === "comments"}
                 onClick={() => toggleRightPanel("comments")}
                 title="查看或发表评论"
-                aria-label="评论"
+                aria-label={`评论，${openCommentCount} 条未解决`}
                 data-testid="topbar-comments-btn"
               >
                 <CommentIcon />
-                <span>评论</span>
-                {openCommentCount > 0 && (
-                  <span className={styles.topbarBadge} data-testid="topbar-comments-badge">
-                    {openCommentCount}
-                  </span>
-                )}
-              </button>
+                <span className={styles.topbarBadge} data-testid="topbar-comments-badge">{openCommentCount}</span>
+              </Button>
             )}
             {activeNode && (
-              <button
+              <IconButton
                 type="button"
                 className={styles.topbarIconBtn}
                 data-active={isFavorite ? "true" : undefined}
@@ -1978,10 +1889,10 @@ export default function Shell({ token, onLogout }: Props) {
                 data-testid="topbar-favorite-btn"
               >
                 <StarIcon filled={isFavorite} />
-              </button>
+              </IconButton>
             )}
             <div className={styles.menuWrap} ref={menuRef}>
-              <button
+              <IconButton
                 className={styles.menuBtn}
                 onClick={() => setShowMenu((v) => !v)}
                 aria-haspopup="menu"
@@ -1991,9 +1902,14 @@ export default function Shell({ token, onLogout }: Props) {
                 data-testid="topbar-more-btn"
               >
                 <MoreIcon />
-              </button>
+              </IconButton>
               {showMenu && (
                 <div className={styles.menu} role="menu" data-testid="page-more-menu">
+                  {activeNode && editedRelative && <div className={styles.editedTime} data-testid="topbar-edited-time" title={editedFull}>{editedRelative}</div>}
+                  {activeNode && <MenuItem className={styles.menuItem} onClick={() => void copyPageLink()} data-testid="topbar-copy-link">
+                    {copiedLink ? <CheckIcon /> : <LinkIcon />}
+                    {copiedLink ? "已复制页面链接" : "复制链接"}
+                  </MenuItem>}
                   {activeNode && activeNode.type !== "collection" && (
                     <>
                       <div className={styles.fontSection}>
@@ -2591,25 +2507,13 @@ export default function Shell({ token, onLogout }: Props) {
         />
       )}
 
-      {/* 手机端快速捕获悬浮按钮：拇指区，避开底部安全区 */}
-      {narrow && !capture && !drawerOpen && !panelOpen && (
-        <button
-          type="button"
-          className={styles.captureFab}
-          onClick={() => setCapture({})}
-          aria-label="快速捕获"
-          title="快速捕获"
-        >
-          <BoltIcon />
-        </button>
-      )}
-
       {shareTarget && (
         <ShareModal
           token={token}
           nodeId={shareTarget.nodeId}
           spaceId={shareTarget.spaceId}
           initialTab={shareTarget.tab}
+          onOpenFullMatrix={object => setSettingsState({ open: true, tab: "permissions", object, principalId: null })}
           onClose={() => setShareTarget(null)}
         />
       )}

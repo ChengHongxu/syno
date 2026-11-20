@@ -1,6 +1,7 @@
 import { Button } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { NodePermissionsModal } from "../permissions/NodePermissionsModal.tsx";
 import styles from "./ShareModal.module.css";
 
 interface ShareLinkView {
@@ -87,6 +88,7 @@ export interface ShareModalProps {
   spaceId: string;
   initialTab?: "node" | "space" | "comments";
   onClose: () => void;
+  onOpenFullMatrix?: (objectRef: string) => void;
 }
 
 export function ShareModal({
@@ -95,9 +97,10 @@ export function ShareModal({
   spaceId,
   initialTab,
   onClose,
+  onOpenFullMatrix,
 }: ShareModalProps) {
   const defaultTab = initialTab ?? (nodeId ? "node" : "space");
-  const [tab, setTab] = useState<"node" | "space" | "comments">(defaultTab);
+  const [tab, setTab] = useState<"node" | "space" | "comments" | "permissions">(defaultTab);
   const [overview, setOverview] = useState<ShareOverviewResult | null>(null);
   const [comments, setComments] = useState<ShareCommentView[]>([]);
   const [canModerate, setCanModerate] = useState(false);
@@ -355,9 +358,15 @@ export function ShareModal({
             <span>访客评论</span>
             <span className={styles.badge}>{comments.length}</span>
           </button>
+          {nodeId && <Button variant="ghost" role="tab" className={styles.tab}
+            aria-selected={tab === "permissions"} data-active={String(tab === "permissions")}
+            onClick={() => setTab("permissions")}>权限</Button>}
         </div>
 
         <div className={styles.body}>
+          {tab === "permissions" && nodeId ? (
+            <NodePermissionsModal embedded token={token} nodeId={nodeId} onClose={onClose} onOpenFullMatrix={onOpenFullMatrix} />
+          ) : <>
           {error && <div className={styles.errorBox} role="alert">{error}</div>}
           {notice && <div className={styles.successBox} role="status">{notice}</div>}
 
@@ -700,6 +709,7 @@ export function ShareModal({
               </section>
             </>
           )}
+          </>}
         </div>
       </aside>
     </>
