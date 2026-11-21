@@ -11,7 +11,7 @@
   min-width: 320px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm);
 }
 
 .label {
@@ -28,7 +28,7 @@
   color: var(--ink);
   font-size: 14px;
   font-family: var(--font-ui);
-  padding: 7px 10px;
+  padding: var(--space-sm) var(--space-sm);
   transition: border-color 150ms ease;
 }
 

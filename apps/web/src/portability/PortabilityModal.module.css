@@ -214,6 +214,8 @@
 }
 
 .primaryBtn {
+  -webkit-text-stroke: var(--btn-primary-stroke);
+  paint-order: stroke fill;
   height: var(--control-lg);
   padding: 0 var(--space-md);
   border-radius: var(--radius-sm);

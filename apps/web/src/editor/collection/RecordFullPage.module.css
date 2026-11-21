@@ -38,7 +38,7 @@
   align-items: center;
   gap: 6px;
   height: 26px;
-  padding: 0 9px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--hairline-soft);
   border-radius: var(--radius-md);
   background: var(--surface-sunk);
@@ -64,7 +64,7 @@
 .titleInput {
   margin: var(--space-sm) 0 var(--space-lg) !important;
   font-family: var(--page-font) !important;
-  font-size: 38px !important;
+  font-size: var(--text-4xl) !important;
   font-weight: 700 !important;
   line-height: 1.2 !important;
   letter-spacing: -0.02em;
@@ -73,7 +73,7 @@
 .titleReadonly {
   margin: var(--space-sm) 0 var(--space-lg);
   font-family: var(--page-font);
-  font-size: 38px;
+  font-size: var(--text-4xl);
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.02em;
@@ -218,7 +218,7 @@
   }
   .titleInput,
   .titleReadonly {
-    font-size: 28px !important;
+    font-size: var(--text-3xl) !important;
   }
   .propLabel {
     width: 120px;

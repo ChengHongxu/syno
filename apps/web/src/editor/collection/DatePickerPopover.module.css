@@ -177,7 +177,7 @@
 
 .dayBtn[data-selected] {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 600;
   opacity: 1;
   box-shadow: none;
@@ -231,7 +231,7 @@
   height: 13px;
   margin-left: 2px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--on-accent);
   box-shadow: var(--shadow-sm);
   transition: transform var(--dur-fast) ease;
 }
@@ -251,7 +251,7 @@
 
 .clearBtn {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   background: transparent;
@@ -268,11 +268,11 @@
 
 .confirmBtn {
   height: 28px;
-  padding: 0 14px;
+  padding: 0 var(--space-md);
   border: none;
   border-radius: var(--radius-sm);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;

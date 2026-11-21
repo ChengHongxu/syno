@@ -18,7 +18,7 @@
 
 .dateLine {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 
@@ -42,9 +42,9 @@
 .quickBtn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 36px;
-  padding: 0 14px;
+  gap: var(--space-sm);
+  height: var(--control-lg);
+  padding: 0 var(--space-md);
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   background: var(--surface);
@@ -84,12 +84,12 @@
 }
 
 .kbd {
-  padding: 1px 5px;
+  padding: 1px var(--space-xs);
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 
@@ -129,6 +129,11 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
   gap: 12px;
+}
+
+.docCard, .favCard {
+  color: inherit;
+  text-decoration: none;
 }
 
 .docCard {
@@ -174,7 +179,7 @@
 
 .cardBody {
   position: relative;
-  padding: 20px 14px 14px;
+  padding: 20px var(--space-md) var(--space-md);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -195,7 +200,7 @@
 }
 
 .cardEmoji {
-  font-size: 18px;
+  font-size: var(--text-lg);
   line-height: 1;
 }
 
@@ -218,21 +223,21 @@
 
 .cardTime {
   margin-top: auto;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 
 .favGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  gap: var(--space-sm);
 }
 
 .favCard {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-card);
@@ -259,7 +264,7 @@
   place-items: center;
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
-  font-size: 16px;
+  font-size: var(--text-md);
   line-height: 1;
 }
 
@@ -272,7 +277,7 @@
 }
 
 .favTitle {
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--ink);
   overflow: hidden;
@@ -281,7 +286,7 @@
 }
 
 .favSub {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -312,13 +317,13 @@
 }
 
 .govLabel {
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-2);
 }
 
 .govValue {
-  font-size: 22px;
+  font-size: var(--text-xl);
   font-weight: 700;
   line-height: 1.1;
   color: var(--ink);
@@ -342,9 +347,10 @@
 }
 
 .govLinkBtn {
+  height: var(--control-sm);
   align-self: flex-start;
   padding: 4px 0;
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-2);
   cursor: pointer;

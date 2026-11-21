@@ -113,13 +113,15 @@
   gap: var(--space-xs);
 }
 
+.revisionList { margin: 0; padding: 0; list-style: none; }
+.revisionRow { display: grid; align-items: center; height: var(--row-h); }
+
 .revItem {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 0 var(--space-sm);
-  flex: 0 0 var(--row-h);
-  height: var(--row-h);
+  height: var(--control-lg);
   width: 100%;
   padding: 0 var(--space-sm);
   border: 0;
@@ -164,9 +166,9 @@
 }
 
 .reasonManual {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--tag-blue-bg);
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
-  color: var(--accent);
+  color: var(--tag-blue-ink);
 }
 
 .reasonRestore {
@@ -389,6 +391,12 @@
   .revMeta { display: none; }
 }
 .panel { container-type: inline-size; }
+@media (min-width: 1024px) {
+  .panel {
+    --text-2xs: var(--text-xs);
+    --text-sm: var(--text-md);
+  }
+}
 .previewWrap { min-width: 0; }
 
 .panel button {

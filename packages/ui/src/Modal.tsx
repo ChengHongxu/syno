@@ -141,6 +141,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   const handleOverlayClick = (e: React.MouseEvent) => {
     if (closeOnOverlayClick && e.target === e.currentTarget) {
+      e.preventDefault();
       onClose();
     }
   };

@@ -21,7 +21,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
+  padding: var(--space-xs) var(--space-sm);
   border-bottom: 1px solid var(--hairline-soft);
 }
 
@@ -32,7 +32,7 @@
 }
 
 .tabBtn {
-  padding: 5px 9px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
@@ -66,7 +66,7 @@
 
 .error {
   margin: 8px 12px 0;
-  padding: 6px 10px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   background: var(--notion-bg-red);
   color: var(--danger);
@@ -76,7 +76,7 @@
 .galleryBody {
   max-height: 280px;
   overflow-y: auto;
-  padding: 10px 12px 14px;
+  padding: var(--space-sm) var(--space-md) var(--space-md);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -120,11 +120,11 @@
 }
 
 .uploadBody {
-  padding: 16px 14px;
+  padding: var(--space-lg) var(--space-md);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-sm);
 }
 
 .uploadBtn {
@@ -158,16 +158,16 @@
 }
 
 .linkBody {
-  padding: 14px 12px;
+  padding: var(--space-md) var(--space-md);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm);
 }
 
 .urlInput {
   width: 100%;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--paper);
@@ -184,7 +184,7 @@
   height: 34px;
   border-radius: var(--radius-md);
   background: var(--focus);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;

@@ -150,7 +150,7 @@
 }
 
 .usageValue {
-  font-size: var(--text-xl);
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
@@ -184,7 +184,7 @@
   background: var(--surface);
   color: var(--ink);
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background var(--dur-hover), border-color var(--dur-hover);
 }
 .planOption:hover:not(:disabled) { background: var(--hover); }
 .planOption:disabled { opacity: 0.5; cursor: default; }

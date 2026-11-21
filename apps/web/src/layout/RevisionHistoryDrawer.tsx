@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { callOp } from "../lib/api.ts";
 import { HistoryIcon, XIcon } from "../components/icons.tsx";
 import styles from "./RevisionHistoryDrawer.module.css";
+import { DocumentPanel } from "./DocumentPanel.tsx";
 
 interface RevisionSummary {
   id: string;
@@ -42,6 +43,7 @@ interface RevisionDetail {
 }
 
 interface Props {
+  narrow: boolean;
   token: string;
   nodeId: string | null;
   nodeTitle: string | null;
@@ -169,6 +171,7 @@ function renderPreviewBlock(
  * 支持手动保存快照、历史版本列表、只读内容预览与一键恢复。
  */
 export default function RevisionHistoryDrawer({
+  narrow,
   token,
   nodeId,
   nodeTitle,
@@ -318,7 +321,7 @@ export default function RevisionHistoryDrawer({
       : "";
 
   return (
-    <aside
+    <DocumentPanel narrow={narrow} onClose={onClose}
       className={styles.panel}
       aria-label="页面历史版本"
       data-testid="revision-history-drawer"
@@ -388,7 +391,7 @@ export default function RevisionHistoryDrawer({
                 「{nodeTitle || "当前页面"}」还没有历史快照，点击上方「保存快照」即可留档。
               </EmptyState>
             ) : (
-              revisions.map((rev) => {
+              <ul className={styles.revisionList}>{revisions.map((rev) => {
                 const isSelected = rev.id === selectedId;
                 const reasonText = REASON_LABELS[rev.reason] ?? rev.reason;
                 const badgeCls =
@@ -398,11 +401,10 @@ export default function RevisionHistoryDrawer({
                       ? `${styles.reasonBadge} ${styles.reasonRestore}`
                       : styles.reasonBadge;
                 return (
+                  <li key={rev.id} className={styles.revisionRow} data-testid="revision-item">
                   <button
-                    key={rev.id}
                     type="button"
                     className={styles.revItem}
-                    data-testid="revision-item"
                     data-revision-id={rev.id}
                     title={`${formatDateTime(rev.createdAt)} · ${rev.authorName || "系统"} · ${rev.blockCount} 个块 · ${rev.previewText || rev.title}`}
                     data-reason={rev.reason}
@@ -420,8 +422,9 @@ export default function RevisionHistoryDrawer({
                       {rev.previewText || rev.title || "（空正文）"}
                     </div>
                   </button>
+                  </li>
                 );
-              })
+              })}</ul>
             )}
           </div>
 
@@ -492,6 +495,6 @@ export default function RevisionHistoryDrawer({
           </div>
         </div>
       )}
-    </aside>
+    </DocumentPanel>
   );
 }

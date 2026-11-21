@@ -58,7 +58,7 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-3);
-  padding: 0 5px;
+  padding: 0 var(--space-xs);
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
   flex-shrink: 0;

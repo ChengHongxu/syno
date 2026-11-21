@@ -815,6 +815,7 @@ export default function CollectionPane({
             </div>
             {/* 蓝色主按钮：新建 ▾（含模板管理） */}
             <TemplateSplitButton
+              inline={inline}
               collectionId={collectionId}
               token={token}
               fields={fields}

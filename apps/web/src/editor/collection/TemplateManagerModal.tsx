@@ -14,6 +14,7 @@ export interface RecordTemplateItem {
 }
 
 export function TemplateSplitButton({
+  inline = false,
   collectionId,
   token,
   fields,
@@ -23,6 +24,7 @@ export function TemplateSplitButton({
   onRecordCreated,
   onError,
 }: {
+  inline?: boolean;
   collectionId: string;
   token: string;
   fields: Field[];
@@ -74,7 +76,7 @@ export function TemplateSplitButton({
     <div ref={wrapRef} className={styles.splitWrap}>
       <button
         type="button"
-        className={styles.primaryBtn}
+        className={inline ? styles.inlineCreate : styles.primaryBtn}
         disabled={creating}
         onClick={() => void createRecord()}
       >

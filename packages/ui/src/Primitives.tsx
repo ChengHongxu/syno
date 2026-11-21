@@ -42,4 +42,4 @@ export const tagColors = ['gray','brown','orange','yellow','green','teal','blue'
 export function Tag({color='gray', size='md', children}: React.PropsWithChildren<{color?: typeof tagColors[number]; size?: 'sm'|'md'}>) {
   return <span className="ui-tag" data-size={size} style={{background:`var(--tag-${color}-bg)`,color:`var(--tag-${color}-ink)`}}>{children}</span>;
 }
-export const EmptyState = ({children}: React.PropsWithChildren) => <div className="ui-empty">{children}</div>;
+export const EmptyState = ({children, className}: React.PropsWithChildren<{className?: string}>) => <div className={['ui-empty', className].filter(Boolean).join(' ')}>{children}</div>;

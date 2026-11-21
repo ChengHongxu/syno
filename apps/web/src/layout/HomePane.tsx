@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { EmptyState } from "@syno/ui";
 import { getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
 import {
   formatRelativeTimeZh,
@@ -248,7 +249,7 @@ export default function HomePane({
           )}
         </div>
         {recentNodes.length === 0 ? (
-          <div className={styles.emptyCard}>
+          <EmptyState className={styles.emptyCard}>
             <p className={styles.emptyTitle}>工作空间还没有页面</p>
             <p className={styles.emptyDesc}>
               新建第一篇文档写起来，或将现有的 Markdown 笔记导入工作空间。
@@ -271,19 +272,23 @@ export default function HomePane({
                 导入 Markdown
               </button>
             </div>
-          </div>
+          </EmptyState>
         ) : (
           <div className={styles.cardGrid}>
             {recentNodes.map((node) => {
               const icon = readPageIcon(node.props);
               const cover = readPageCover(node.props);
               return (
-                <button
+                <a
                   key={node.id}
-                  type="button"
+                  href={`?n=${encodeURIComponent(node.id)}`}
                   className={styles.docCard}
                   data-home-node-id={node.id}
-                  onClick={() => onOpenNode(node.id)}
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    event.preventDefault();
+                    onOpenNode(node.id);
+                  }}
                 >
                   <CoverThumb cover={cover} token={token} />
                   <div className={styles.cardBody}>
@@ -301,7 +306,7 @@ export default function HomePane({
                       {formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}
                     </div>
                   </div>
-                </button>
+                </a>
               );
             })}
           </div>
@@ -322,12 +327,16 @@ export default function HomePane({
             {favoriteNodes.map((fav) => {
               const icon = readPageIcon(fav.props);
               return (
-                <button
+                <a
                   key={fav.id}
-                  type="button"
+                  href={`?n=${encodeURIComponent(fav.id)}`}
                   className={styles.favCard}
                   data-home-fav-id={fav.id}
-                  onClick={() => onOpenNode(fav.id)}
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                    event.preventDefault();
+                    onOpenNode(fav.id);
+                  }}
                 >
                   <span className={styles.favIcon} aria-hidden>
                     {icon ? (
@@ -345,7 +354,7 @@ export default function HomePane({
                       {fav.updatedAt ? ` · ${formatRelativeTimeZh(fav.updatedAt)}` : ""}
                     </span>
                   </div>
-                </button>
+                </a>
               );
             })}
           </div>

@@ -1,4 +1,6 @@
+import { EmptyState } from '@syno/ui';
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
+import { ColumnGroups, groupColumns, useContainerWidth } from '../components/ColumnGroups';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./PermissionsMatrix.module.css";
@@ -357,6 +359,13 @@ export default function PermissionsMatrix({
     });
   }, [matrix, principalFilter]);
 
+  const container = useContainerWidth();
+  const [columnAnchor, setColumnAnchor] = useState(initialPrincipalId);
+  const groups = groupColumns(visiblePrincipals, container.width - 220, () => 120);
+  const groupIndex = Math.max(0, groups.findIndex(group => group.some(principal => principal.id === columnAnchor)));
+  const pagePrincipals = groups[groupIndex]!;
+  const pendingFocus = useRef<string | null>(null);
+
   // 若筛选主体后当前选中主体不在可见列中，自动切到第一可见列
   useEffect(() => {
     if (visiblePrincipals.length === 0) return;
@@ -472,7 +481,10 @@ export default function PermissionsMatrix({
     setSelectedObject(targetRes.object);
     setSelectedPrincipalId(targetPri.id);
     const key = `${targetRes.object}::${targetPri.id}`;
-    cellRefs.current.get(key)?.focus();
+    setColumnAnchor(targetPri.id);
+    const button = cellRefs.current.get(key);
+    if (button) button.focus();
+    else pendingFocus.current = key;
   };
 
   const agentCount = matrix?.principals.filter((p) => p.kind === "agent").length ?? 0;
@@ -628,14 +640,15 @@ export default function PermissionsMatrix({
             className={styles.matrixPane}
             data-mobile-hidden={String(mobilePane !== "matrix")}
           >
-            <div className={styles.matrixScroll}>
+            <ColumnGroups index={groupIndex} count={groups.length} onChange={index => setColumnAnchor(groups[index]![0]!.id)} />
+            <div className={styles.matrixScroll} ref={container.ref}>
               <table className={styles.matrixTable} role="grid" aria-label="主体与资源权限矩阵">
                 <thead>
                   <tr>
                     <th scope="col" className={styles.cornerHeader}>
                       资源层级 \ 主体
                     </th>
-                    {visiblePrincipals.map((p) => (
+                    {pagePrincipals.map((p) => (
                       <th
                         key={p.id}
                         scope="col"
@@ -671,10 +684,10 @@ export default function PermissionsMatrix({
                   {visibleResources.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={visiblePrincipals.length + 1}
+                        colSpan={pagePrincipals.length + 1}
                         className={styles.emptyState}
                       >
-                        没有匹配的文档或空间
+                        <EmptyState>没有匹配的文档或空间</EmptyState>
                       </td>
                     </tr>
                   ) : (
@@ -738,7 +751,7 @@ export default function PermissionsMatrix({
                             </div>
                           </th>
 
-                          {visiblePrincipals.map((p, cIdx) => {
+                          {pagePrincipals.map((p) => {
                             const cell = rowCells[p.id];
                             const isSelected =
                               resItem.object === selectedObject && p.id === selectedPrincipalId;
@@ -752,7 +765,13 @@ export default function PermissionsMatrix({
                               <td key={p.id} className={styles.matrixDataCell}>
                                 <button
                                   ref={(el) => {
-                                    if (el) cellRefs.current.set(cellKey, el);
+                                    if (el) {
+                                      cellRefs.current.set(cellKey, el);
+                                      if (pendingFocus.current === cellKey) {
+                                        pendingFocus.current = null;
+                                        el.focus();
+                                      }
+                                    }
                                     else cellRefs.current.delete(cellKey);
                                   }}
                                   type="button"
@@ -768,7 +787,7 @@ export default function PermissionsMatrix({
                                       : ""
                                   }`}
                                   onClick={() => selectCell(resItem.object, p.id, true)}
-                                  onKeyDown={(e) => handleGridKeyDown(e, rIdx, cIdx)}
+                                  onKeyDown={(e) => handleGridKeyDown(e, rIdx, visiblePrincipals.indexOf(p))}
                                 >
                                   {primary && (
                                     <span className={styles.rolePill} data-rel={primary} data-mode={isDirectMode ? "direct" : "inherited"} aria-hidden>
@@ -1022,12 +1041,7 @@ export default function PermissionsMatrix({
                         data-effective={String(step.contributesEffective)}
                       >
                         <span className={styles.chainNodeDot} aria-hidden />
-                        <button
-                          type="button"
-                          className={styles.chainCard}
-                          onClick={() => locateObjectInMatrix(step.object)}
-                          title={`在矩阵中定位到 ${step.title}`}
-                        >
+                        <div className={styles.chainCard}>
                           <div className={styles.chainTopRow}>
                             <span className={styles.chainScopeTag}>
                               {step.isTarget
@@ -1038,7 +1052,10 @@ export default function PermissionsMatrix({
                               <span className={styles.effectiveSourceBadge}>当前生效来源</span>
                             )}
                           </div>
-                          <div className={styles.chainTitle}>{step.title}</div>
+                          <button type="button" className={styles.chainTitle}
+                            onClick={() => locateObjectInMatrix(step.object)} title={`在矩阵中定位到 ${step.title}`}>
+                            {step.title}
+                          </button>
                           {step.grants.length > 0 ? (
                             <div className={styles.chainGrantMeta}>
                               {step.grants
@@ -1053,7 +1070,7 @@ export default function PermissionsMatrix({
                           ) : (
                             <div className={styles.chainPassMeta}>无本级显式授权（透传上级）</div>
                           )}
-                        </button>
+                        </div>
                       </li>
                     ))}
                   </ol>

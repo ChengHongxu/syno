@@ -42,6 +42,8 @@ hr {
   border-top: 1px solid var(--hairline);
 }
 
+input, select, textarea { font-size: inherit; }
+
 button {
   font-family: var(--font-ui);
   cursor: pointer;
@@ -49,15 +51,17 @@ button {
   background: none;
   font-size: inherit;
   color: inherit;
-  /* 按压反馈统一在这里，各组件不必各写一份 :active。
-     transform 单独用 50ms：按下要立刻有回应，和过渡时长不是一件事 */
-  transition: transform 50ms ease;
+  transition: background-color var(--dur-hover) ease, color var(--dur-hover) ease, opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
 
 /* 按下去缩小 2%：触觉上像真的按到了东西。
    禁用态和 reduced-motion 下不动 —— 前者点了没反应，动一下是误导；
    后者是用户的明确偏好。 */
 @media (prefers-reduced-motion: no-preference) {
+  :where(input, select, textarea, a[href], [contenteditable="true"], [role="separator"][tabindex]) {
+    transition: background-color var(--dur-hover) ease, border-color var(--dur-hover) ease, box-shadow var(--dur-fast) ease, outline-color var(--dur-fast) ease, color var(--dur-hover) ease;
+  }
+
   button:active:not(:disabled) {
     transform: scale(0.98);
   }

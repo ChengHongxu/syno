@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chromium, expect } from '@playwright/test';
+import { openScene, scenes } from './design-parity-scenes.js';
+import { paintedText, contrast, navigateColumns, reviewStates } from './design-parity-review.js';
+import { sampleGlyphs } from './design-parity-glyphs.js';
+
+const output = '.tmp/design-parity/d7';
+const origin = 'http://localhost:5175';
+const token = process.env.HUMAN_PAT ?? /^HUMAN_PAT=(.+)$/m.exec(readFileSync('.tokens', 'utf8'))?.[1]?.trim();
+assert.ok(token, 'HUMAN_PAT required');
+
+function inspectPage() {
+  const failures: string[] = [];
+  const buttons: { name: string; height: number; primary: boolean; background: string }[] = [];
+  const sizes: Record<string, number> = {};
+  const textSizes = new Set<string>();
+  const scrollChecks: object[] = [];
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--accent)';
+  document.body.append(probe);
+  const accent = getComputedStyle(probe).color;
+  probe.remove();
+  for (const element of document.querySelectorAll('*')) {
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const css = getComputedStyle(element);
+    const name = `${element.localName}.${element.getAttribute('class') ?? ''} ${element.getAttribute('data-testid') ?? ''}`;
+    sizes[css.fontSize] = (sizes[css.fontSize] ?? 0) + 1;
+    if (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth && [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) textSizes.add(css.fontSize);
+    if (![11,12,13,14,16,20,24,30,40].includes(parseFloat(css.fontSize))) failures.push(`font ${css.fontSize} ${name}`);
+    if ((element === document.scrollingElement || ['auto','scroll','overlay'].includes(css.overflowX)) && element.scrollWidth > element.clientWidth) {
+      failures.push(`overflow ${element.scrollWidth}/${element.clientWidth} ${name}`);
+      const start = element.scrollLeft;
+      element.scrollLeft = element.scrollWidth;
+      const headers = element.querySelectorAll('thead th');
+      const last = headers[headers.length - 1]?.getBoundingClientRect();
+      scrollChecks.push({ name, width: element.clientWidth, scrollWidth: element.scrollWidth, end: element.scrollLeft, columns: headers.length, lastColumnReached: last ? last.right <= rect.right + 1 && last.left >= rect.left - 1 : null });
+      element.scrollLeft = start;
+    }
+    if (element.matches('button,[role="button"]')) {
+      const primary = /primary/i.test(element.className.toString()) || css.backgroundColor === accent;
+      buttons.push({ name, height: rect.height, primary, background: css.backgroundColor });
+      if (![24,28,32].includes(rect.height)) failures.push(`height ${rect.height} ${name}`);
+      if (primary && css.backgroundColor !== accent) failures.push(`primary ${css.backgroundColor} ${name}`);
+    }
+  }
+  const primaries = buttons.filter(button => button.primary);
+  if (primaries.length > 1) failures.push(`primary count ${primaries.length}: ${primaries.map(button => button.name).join(', ')}`);
+  const rows = [...document.querySelectorAll('tr[data-row], [role="grid"] tbody tr')].map(row => row.getBoundingClientRect().height);
+  const dialogs = document.querySelectorAll('[role="dialog"]:modal, [role="dialog"][aria-modal="true"]').length;
+  return { failures, buttons, sizes, textSizes: [...textSizes], rows, dialogs, scrollChecks };
+}
+
+mkdirSync(output, { recursive: true });
+const browser = await chromium.launch();
+let failed = 0;
+try {
+  for (const theme of ['light', 'dark'] as const) for (const width of [1000, 1280]) for (const scene of scenes) {
+    const run = `${scene}-${theme}-${width}`;
+    const context = await browser.newContext({ viewport: { width, height: 760 }, colorScheme: theme, serviceWorkers: 'block' });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const errors: string[] = [];
+    const reviewFailures: string[] = [];
+    page.on('console', message => { if (message.type() === 'error') errors.push(`console.error ${message.text()}`); });
+    page.on('pageerror', error => errors.push(`pageerror ${error.message}`));
+    context.on('response', response => { if (response.status() >= 500) errors.push(`HTTP ${response.status()} ${new URL(response.url()).pathname}`); });
+    let result: ReturnType<typeof inspectPage> | undefined;
+    try {
+      const session = await context.newCDPSession(page);
+      await session.send('Network.enable');
+      await session.send('Network.setCacheDisabled', { cacheDisabled: true });
+      await page.addInitScript(({ origin, theme, token }) => {
+        if (location.origin !== origin) return;
+        sessionStorage.setItem('syno_token', token);
+        localStorage.setItem('syno-theme', theme);
+      }, { origin, theme, token });
+      await (await openScene(page, scene)).waitFor();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await page.waitForLoadState('networkidle');
+      await page.evaluate(() => document.fonts.ready);
+      result = await page.evaluate(inspectPage);
+      await page.screenshot({ path: `${output}/${run}.png` });
+      const typography = await page.evaluate(paintedText, scene);
+      const { samples } = typography;
+      result.textSizes = Object.keys(samples);
+      const colors = await contrast(page);
+      const glyphs = await sampleGlyphs(page, `${output}/${run}`,colors.violations.flatMap(node => node.selector).filter((selector): selector is string => typeof selector === 'string'));
+      writeFileSync(`${output}/${run}-review.json`, JSON.stringify({samples, typography, colors, glyphs}, null, 2));
+      for (const [area, sizes] of Object.entries(typography.areas)) {
+        if (sizes.length > 4) reviewFailures.push(`§3 ${area} 字号 ${sizes.join(', ')}`);
+      }
+      for (const issue of colors.violations) {
+        if (!glyphs.some(label => label.passed && issue.selector.length === 1 && label.selectors.includes(String(issue.selector[0])))) reviewFailures.push(`axe 对比度 ${issue.selector}`);
+      }
+      for (const label of glyphs) if (!label.passed) reviewFailures.push(`G18 ${label.filename}`);
+      if (scene === 'table' || scene === 'permissions') {
+        const navigation = await navigateColumns(page, scene);
+        writeFileSync(`${output}/${run}-columns.json`, JSON.stringify(navigation, null, 2));
+      }
+      const states = await reviewStates(page, scene);
+      writeFileSync(`${output}/${run}-states.json`, JSON.stringify(states,null,2));
+    } catch (error) { errors.push(String(error)); }
+    await context.close();
+    const count = errors.length + (result?.failures.length ?? 0) + reviewFailures.length;
+    writeFileSync(`${output}/${run}.json`, JSON.stringify({ scene, theme, width, errors, result, reviewFailures }, null, 2));
+    console.log(run, 'D7',result?.failures.length,'errors',errors.length,'review',reviewFailures.length);
+    if (count) failed++;
+  }
+} finally { await browser.close(); }
+assert.equal(failed, 0, `${failed}/48 scenes failed`);

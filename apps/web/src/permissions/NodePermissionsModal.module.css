@@ -42,7 +42,7 @@
 
 .title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
@@ -237,7 +237,7 @@
   border: none;
   border-radius: var(--radius-sm);
   background: var(--agent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 600;

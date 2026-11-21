@@ -28,7 +28,7 @@
   gap: 4px;
   min-width: 28px;
   height: 28px;
-  padding: 0 7px;
+  padding: 0 var(--space-sm);
   border: none;
   background: transparent;
   border-radius: var(--radius-sm);
@@ -42,7 +42,7 @@
 
 .dropdownBtn {
   padding: 0 8px;
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   color: var(--ink);
 }
 
@@ -81,7 +81,7 @@
   justify-content: center;
   min-width: 18px;
   height: 18px;
-  padding: 0 3px;
+  padding: 0 var(--space-xs);
   border-radius: 3px;
   font-weight: 600;
   font-size: 13px;
@@ -93,7 +93,7 @@
   width: 1px;
   height: 18px;
   background: var(--hairline);
-  margin: 0 3px;
+  margin: 0 var(--space-xs);
   flex-shrink: 0;
 }
 
@@ -122,7 +122,7 @@
 }
 
 .sectionTitle {
-  padding: 3px 6px 5px;
+  padding: var(--space-xs) var(--space-xs) var(--space-xs);
   font-size: 11px;
   font-weight: 500;
   color: var(--ink-3);
@@ -238,7 +238,7 @@
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   outline: none;
 }
 
@@ -249,7 +249,7 @@
 .linkConfirm,
 .linkRemove {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: none;
   border-radius: var(--radius-sm);
   font-family: var(--font-ui);
@@ -260,7 +260,7 @@
 
 .linkConfirm {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 500;
 }
 

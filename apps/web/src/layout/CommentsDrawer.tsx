@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import { CommentIcon, XIcon } from "../components/icons.tsx";
 import styles from "./CommentsDrawer.module.css";
+import { DocumentPanel } from "./DocumentPanel.tsx";
 
 export interface CommentItem {
   id: string;
@@ -29,6 +30,7 @@ export interface PendingInlineComment {
 }
 
 interface Props {
+  narrow: boolean;
   token: string;
   nodeId: string | null;
   nodeTitle: string | null;
@@ -61,6 +63,7 @@ function formatRelativeTime(iso: string): string {
  * 支持行内选区锚定评论、页面级评论、线程回复、解决/重新打开、软删。
  */
 export default function CommentsDrawer({
+  narrow,
   token,
   nodeId,
   nodeTitle,
@@ -278,7 +281,7 @@ export default function CommentsDrawer({
   const hasPending = Boolean(pendingInline && pendingInline.nodeId === nodeId);
 
   return (
-    <aside
+    <DocumentPanel narrow={narrow} onClose={onClose}
       className={styles.panel}
       aria-label="评论面板"
       data-testid="comments-drawer"
@@ -565,6 +568,6 @@ export default function CommentsDrawer({
           </div>
         </div>
       )}
-    </aside>
+    </DocumentPanel>
   );
 }

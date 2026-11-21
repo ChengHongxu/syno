@@ -39,8 +39,8 @@
   height: 20px;
   padding: 0 var(--space-xs);
   border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
   font-size: var(--text-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -119,8 +119,8 @@
 }
 
 .categoryTab[data-active] .categoryCount[data-nonzero] {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
 }
 
 /* ── 二级筛选与批量操作栏 ── */
@@ -365,10 +365,10 @@
   letter-spacing: 0.02em;
 }
 
-.risk[data-level="0"] { background: var(--ink-3); }
-.risk[data-level="1"] { background: var(--accent); }
-.risk[data-level="2"] { background: var(--warn); }
-.risk[data-level="3"] { background: var(--danger); }
+.risk[data-level="0"] { background: var(--tag-gray-bg); color: var(--tag-gray-ink); }
+.risk[data-level="1"] { background: var(--tag-blue-bg); color: var(--tag-blue-ink); }
+.risk[data-level="2"] { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
+.risk[data-level="3"] { background: var(--tag-red-bg); color: var(--tag-red-ink); }
 
 .agentMiniTag {
   display: inline-flex;
@@ -665,12 +665,19 @@
 }
 
 .itemButton {
+  max-width: 100%;
+  min-height: var(--control-lg);
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: 16px;
   text-align: start;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+
+.item[data-selected] :is(.rationale, .time) {
+  color: var(--ink);
 }

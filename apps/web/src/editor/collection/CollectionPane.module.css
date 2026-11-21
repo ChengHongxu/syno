@@ -26,7 +26,7 @@
   border-radius: var(--radius-sm);
   background: transparent;
   font-family: var(--font-prose);
-  font-size: 32px;
+  font-size: var(--text-3xl);
   font-weight: 700;
   line-height: 1.25;
   letter-spacing: -0.02em;
@@ -77,9 +77,9 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--space-xs);
   height: 22px;
-  padding: 0 7px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
@@ -154,6 +154,7 @@
 .viewMenu [role="listbox"] { display: grid; }
 .viewMenu [aria-selected="true"] { color: var(--accent); }
 .conditionPill {
+  height: var(--control-sm);
   max-width: 12ch;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -231,7 +232,7 @@
   padding: 0 4px;
   border-radius: var(--radius-pill);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -414,7 +415,7 @@
 
 @media (max-width: 720px) {
   .titleInput {
-    font-size: 26px;
+    font-size: var(--text-2xl);
   }
 
   .toolLabel {

@@ -68,7 +68,7 @@
 .removeBtn {
   flex: none;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--surface);

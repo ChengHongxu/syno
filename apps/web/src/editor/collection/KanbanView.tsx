@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { callOp } from "../../lib/api.ts";
+import { EmptyState } from '@syno/ui';
 import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { StatusPill, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
@@ -633,6 +634,7 @@ export default function KanbanView({
 
       {cols.length === 0 ? (
         <div className={styles.empty}>
+          <EmptyState>{hasSearch || hasFilter ? '没有符合条件的记录' : '还没有记录'}</EmptyState>
           <div className={styles.emptyActions}>
             {hasFilter && (
               <button type="button" className={styles.outlineBtn} onClick={() => onFilters([])}>
@@ -1186,16 +1188,6 @@ function KanbanCard({
         }
         onOpen();
       }}
-      role="button"
-      tabIndex={0}
-      aria-label={`打开 ${record.title || "未命名记录"}`}
-      onKeyDown={(e) => {
-        if (isEditing) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpen();
-        }
-      }}
     >
       {/* D-34：卡片右上角 hover 工具条（编辑标题 + …） */}
       {!isEditing && (
@@ -1277,7 +1269,7 @@ function KanbanCard({
           autoFocus
         />
       ) : (
-        <div className={styles.cardTitle}>{record.title || "未命名记录"}</div>
+        <button type="button" className={styles.cardTitle} aria-label={`打开 ${record.title || "未命名记录"}`}>{record.title || "未命名记录"}</button>
       )}
 
       {propRows.length > 0 && (

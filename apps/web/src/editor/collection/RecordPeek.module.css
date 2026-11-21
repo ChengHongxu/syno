@@ -136,7 +136,7 @@
 .topActionBtn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-xs);
   height: 26px;
   padding: 0 8px;
   border: none;
@@ -181,7 +181,7 @@
   overflow: hidden;
   field-sizing: content;
   font-family: var(--font-prose);
-  font-size: 32px;
+  font-size: var(--text-3xl);
   font-weight: 700;
   line-height: 1.2;
   color: var(--ink);

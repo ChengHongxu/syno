@@ -26,7 +26,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px 12px;
+  padding: var(--space-md) var(--space-lg) var(--space-md);
   border-bottom: 1px solid var(--hairline-soft);
 }
 
@@ -42,13 +42,13 @@
 
 .title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
 
 .count {
-  padding: 1px 7px;
+  padding: 1px var(--space-sm);
   border-radius: var(--radius-pill);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
@@ -58,19 +58,19 @@
 }
 
 .searchBar {
-  padding: 10px 16px;
+  padding: var(--space-sm) var(--space-lg);
   border-bottom: 1px solid var(--hairline-soft);
 }
 
 .searchInput {
   width: 100%;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
   background: var(--paper);
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 
 .searchInput:focus-visible {
@@ -79,12 +79,12 @@
 }
 
 .error {
-  margin: 10px 16px 0;
-  padding: 8px 10px;
+  margin: var(--space-sm) var(--space-lg) 0;
+  padding: var(--space-sm) var(--space-sm);
   border-radius: var(--radius-sm);
   background: var(--notion-bg-red);
   color: var(--danger);
-  font-size: 12.5px;
+  font-size: var(--text-xs);
 }
 
 .listWrap {
@@ -115,8 +115,8 @@
 .row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-sm);
   border-radius: var(--radius-md);
   transition: background var(--dur-hover) ease-in;
 }
@@ -151,7 +151,7 @@
 }
 
 .rowTime {
-  font-size: 11.5px;
+  font-size: var(--text-2xs);
   color: var(--ink-3);
 }
 
@@ -164,7 +164,7 @@
 
 .actionBtn {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   border: 1px solid var(--hairline);
   background: var(--surface);
@@ -193,17 +193,17 @@
 .dangerConfirmBtn {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .dangerConfirmBtn:hover:not(:disabled) {
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-accent);
   filter: brightness(0.92);
 }
 
 .footer {
-  padding: 10px 16px;
+  padding: var(--space-sm) var(--space-lg);
   border-top: 1px solid var(--hairline-soft);
   background: var(--surface-sunk);
   font-size: 12px;

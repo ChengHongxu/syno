@@ -18,7 +18,7 @@
 }
 
 .errorBanner {
-  padding: 6px 10px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
@@ -39,7 +39,6 @@
   font-family: var(--font-ui);
   font-size: 14px;
   line-height: 21px;
-  min-width: 100%;
 }
 
 .table th {
@@ -109,7 +108,7 @@ tr[data-selected="true"] .rowCheck,
   touch-action: none;
   z-index: 3;
   background: transparent;
-  transition: background var(--dur-slow) ease-out;
+  transition: background var(--dur-hover) ease-out;
 }
 
 .resizer:hover,
@@ -118,7 +117,8 @@ tr[data-selected="true"] .rowCheck,
 }
 
 .resizer:focus-visible {
-  outline: none;
+  outline: var(--ui-focus-ring);
+  outline-offset: -2px;
 }
 
 .thBtn {
@@ -126,7 +126,7 @@ tr[data-selected="true"] .rowCheck,
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 35px;
+  height: var(--control-lg);
   padding: 0 var(--space-sm);
   font: inherit;
   color: inherit;
@@ -179,7 +179,7 @@ tr[data-selected="true"] .rowCheck,
 
 .sortMark sup {
   margin-left: 1px;
-  font-size: 9px;
+  font-size: var(--text-2xs);
   vertical-align: super;
 }
 
@@ -248,8 +248,11 @@ tr[data-selected="true"] .rowCheck,
 }
 
 /* 主标题列：左侧页面图标 + 占位“无标题” + 悬停右侧“打开” */
-.firstCell {
-  position: relative;
+.firstCell,
+.table th[data-primary] {
+  position: sticky;
+  left: 34px;
+  background: var(--surface);
 }
 
 .primaryCellInner {
@@ -372,7 +375,7 @@ tr[data-peek="true"] .openBtn,
 
 .formulaCell {
   display: block;
-  padding: 7px var(--space-sm);
+  padding: var(--space-sm) var(--space-sm);
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -433,7 +436,7 @@ tr[data-peek="true"] .openBtn,
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 36px;
+  height: var(--control-lg);
   padding: 0 var(--space-sm);
   border: none;
   background: transparent;
@@ -559,7 +562,7 @@ tr[data-peek="true"] .openBtn,
 
 .calcDivider {
   height: 1px;
-  margin: 3px 0;
+  margin: var(--space-xs) 0;
   background: var(--hairline-soft);
 }
 
@@ -675,7 +678,7 @@ tr[data-peek="true"] .openBtn,
 
 .dialogHead h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
@@ -703,7 +706,7 @@ tr[data-peek="true"] .openBtn,
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  padding: 5px 6px;
+  padding: var(--space-xs) var(--space-xs);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;

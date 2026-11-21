@@ -46,10 +46,10 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  padding: 6px 14px;
+  padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius-pill);
   background: rgba(15, 15, 15, 0.72);
-  color: #ffffff;
+  color: var(--on-accent);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;
@@ -84,7 +84,7 @@
 
 .coverActionBtn {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;
@@ -117,7 +117,7 @@
 }
 
 .identityHeader[data-has-cover="true"] {
-  padding-top: 14px;
+  padding-top: var(--space-md);
 }
 
 .identityHeader[data-has-cover="true"][data-has-icon="true"] {
@@ -134,8 +134,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 72px;
-  height: 72px;
+  width: var(--control-lg);
+  height: var(--control-lg);
   border-radius: var(--radius-lg);
   cursor: pointer;
   transition: background var(--dur-fast) ease;
@@ -161,7 +161,7 @@
 }
 
 .pageIconGlyph {
-  font-size: 52px;
+  font-size: var(--text-2xl);
   line-height: 1;
 }
 
@@ -170,7 +170,7 @@
   align-items: center;
   gap: 4px;
   min-height: 26px;
-  opacity: 0.45;
+  opacity: 1;
   transition: opacity var(--dur-mid) ease;
 }
 
@@ -188,12 +188,12 @@
 .hoverBtn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
+  gap: var(--space-xs);
+  height: var(--control-sm);
   padding: 0 8px;
   border-radius: var(--radius-sm);
   font-family: var(--font-ui);
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
   cursor: pointer;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
@@ -210,7 +210,7 @@
 }
 
 .hoverBtnIcon {
-  font-size: 13px;
+  font-size: var(--text-xs);
   line-height: 1;
 }
 

@@ -360,6 +360,8 @@ export default function Shell({ token, onLogout }: Props) {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const commentsButton = useRef<HTMLButtonElement>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
@@ -631,7 +633,7 @@ export default function Shell({ token, onLogout }: Props) {
     };
   }, [activeNode?.id, token]);
 
-  const overlayOpen = narrow && (drawerOpen || panelOpen);
+  const overlayOpen = narrow && (drawerOpen || rightPanel === "audit");
 
   /**
    * 抽屉侧滑关闭。
@@ -1867,6 +1869,7 @@ export default function Shell({ token, onLogout }: Props) {
                 className={styles.topbarActionBtn}
                 data-active={rightPanel === "comments" ? "true" : undefined}
                 aria-pressed={rightPanel === "comments"}
+                ref={commentsButton}
                 onClick={() => toggleRightPanel("comments")}
                 title="查看或发表评论"
                 aria-label={`评论，${openCommentCount} 条未解决`}
@@ -1894,6 +1897,7 @@ export default function Shell({ token, onLogout }: Props) {
             <div className={styles.menuWrap} ref={menuRef}>
               <IconButton
                 className={styles.menuBtn}
+                ref={moreButton}
                 onClick={() => setShowMenu((v) => !v)}
                 aria-haspopup="menu"
                 aria-expanded={showMenu}
@@ -2142,6 +2146,7 @@ export default function Shell({ token, onLogout }: Props) {
                       onClick={() => {
                         setShowMenu(false);
                         openRightPanel("revisions");
+                        moreButton.current?.focus();
                       }}
                       aria-pressed={rightPanel === "revisions"}
                       title="查看历史版本快照并按需恢复"
@@ -2377,6 +2382,7 @@ export default function Shell({ token, onLogout }: Props) {
         {rightPanel === "comments" && (
           <Suspense fallback={null}>
             <CommentsDrawer
+              narrow={narrow}
               token={token}
               nodeId={activeNode?.id ?? null}
               nodeTitle={docTitle || null}
@@ -2405,7 +2411,10 @@ export default function Shell({ token, onLogout }: Props) {
                 setActiveCommentId((cur) => (cur === commentId ? null : cur));
               }}
               onOpenCountChange={setOpenCommentCount}
-              onClose={() => setRightPanel(null)}
+              onClose={() => {
+                setRightPanel(null);
+                if (!narrow) commentsButton.current?.focus();
+              }}
             />
           </Suspense>
         )}
@@ -2413,6 +2422,7 @@ export default function Shell({ token, onLogout }: Props) {
         {rightPanel === "revisions" && (
           <Suspense fallback={null}>
             <RevisionHistoryDrawer
+              narrow={narrow}
               token={token}
               nodeId={activeNode?.id ?? null}
               nodeTitle={docTitle || null}
@@ -2441,7 +2451,10 @@ export default function Shell({ token, onLogout }: Props) {
                   });
                 }
               }}
-              onClose={() => setRightPanel(null)}
+              onClose={() => {
+                setRightPanel(null);
+                if (!narrow) moreButton.current?.focus();
+              }}
             />
           </Suspense>
         )}

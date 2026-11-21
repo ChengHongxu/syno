@@ -23,6 +23,7 @@
 }
 
 .chipName {
+  height: var(--control-sm);
   flex: 1 1 auto;
   min-width: 0;
   padding: 1px 6px;
@@ -55,7 +56,7 @@
   display: grid;
   place-items: center;
   width: 18px;
-  height: 18px;
+  height: var(--control-sm);
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
@@ -65,11 +66,12 @@
 }
 
 .chipRemove:hover {
-  background: color-mix(in srgb, var(--warn, #b4543a) 16%, transparent);
-  color: var(--warn, #b4543a);
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
 }
 
 .addBtn {
+  height: var(--control-sm);
   padding: 1px 6px;
   border: 1px dashed var(--ink-3);
   border-radius: var(--radius-sm);

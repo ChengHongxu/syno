@@ -1,5 +1,5 @@
 /* Syno Design System Tokens - 完整版本
-   基于 design-system/syno/MASTER.md v1.0
+   基于 docs/03-design.md
    Phase B：按 Notion 实测值校准（.tmp/notion-specs/GAP.md 2.5，T-01..T-23） */
 @layer theme, system-dark;
 @import './tokens.dark.css' layer(theme);
@@ -39,6 +39,7 @@
   --on-accent: #ffffff;
   --btn-primary-bg: var(--accent);
   --btn-primary-ink: var(--on-accent);
+  --btn-primary-stroke: 2px #183958;
   --block-selected: rgba(35,131,226,0.14);
 
   /* 代码 */
@@ -99,7 +100,7 @@
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
 
   /* === 动效时长 === */
-  --dur-hover: 20ms;   /* hover 背景 · 01，ease-in */
+  --dur-hover: 100ms;
   --dur-fast:  100ms;  /* 背景过渡 · 01 */
   --dur-mid:   150ms;  /* 透明度（块手柄淡入）· 01 */
   --dur-slow:  200ms;  /* 背景 / 位移 · 01 */

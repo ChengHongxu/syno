@@ -30,8 +30,9 @@
   justify-content: space-between;
   gap: var(--space-sm);
   width: 100%;
-  min-height: 36px;
-  padding: 6px 10px 6px 12px;
+  min-height: var(--control-md);
+  padding: var(--space-xs) var(--space-md);
+  height: var(--control-lg);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   line-height: 1.5;
@@ -239,14 +240,15 @@
 /* === 尺寸变体 === */
 
 .select-sm .select-trigger {
-  min-height: 30px;
+  min-height: var(--control-sm);
+  height: var(--control-sm);
   padding: 4px 8px 4px 10px;
   font-size: var(--text-xs);
 }
 
 .select-lg .select-trigger {
-  min-height: 44px;
-  padding: 8px 12px 8px 14px;
+  min-height: var(--control-lg);
+  padding: var(--space-xs) var(--space-md);
   font-size: var(--text-md);
 }
 

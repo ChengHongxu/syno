@@ -64,7 +64,7 @@
 
 .closeBtn {
   width: 30px;
-  height: 30px;
+  height: var(--control-md);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -73,7 +73,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
   flex-shrink: 0;
 }
 
@@ -92,6 +92,7 @@
 }
 
 .tab {
+  height: var(--control-lg);
   border: none;
   background: transparent;
   padding: var(--space-sm) var(--space-md);
@@ -342,8 +343,8 @@
 }
 
 .pillAgent {
-  background: var(--selection);
-  color: var(--ink-2);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
 }
 
 .urlRow {

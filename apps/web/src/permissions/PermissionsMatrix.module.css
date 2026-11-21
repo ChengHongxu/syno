@@ -127,6 +127,7 @@
 }
 
 .segBtn {
+  height: var(--control-md);
   padding: 4px var(--space-sm);
   border: none;
   border-radius: var(--radius-sm);
@@ -304,6 +305,7 @@
 
 .matrixTable {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: var(--text-xs);
@@ -433,7 +435,7 @@
   z-index: 2;
   min-width: 220px;
   max-width: 280px;
-  padding: var(--space-xs) var(--space-sm);
+  padding: var(--space-2xs) var(--space-sm);
   background: var(--paper);
   border-bottom: 1px solid var(--hairline-soft);
   border-right: 1px solid var(--hairline);
@@ -454,7 +456,7 @@
 
 .treeTwist {
   width: 18px;
-  height: 18px;
+  height: var(--control-sm);
   display: inline-grid;
   place-items: center;
   border: none;
@@ -484,6 +486,7 @@
 }
 
 .resourceTitleBtn {
+  height: var(--control-md);
   border: none;
   background: transparent;
   padding: 0;
@@ -523,7 +526,7 @@
   padding: 0 var(--space-xs);
   border-radius: var(--radius-pill);
   background: var(--tag-default-bg);
-  color: var(--ink-2);
+  color: var(--tag-default-ink);
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -531,7 +534,8 @@
 
 /* ── 矩阵单元格按钮（零下拉框堆叠） ── */
 .matrixDataCell {
-  padding: 4px;
+  height: var(--row-h);
+  padding: var(--space-2xs) var(--space-xs);
   border-bottom: 1px solid var(--hairline-soft);
   border-right: 1px solid var(--hairline-soft);
   vertical-align: middle;
@@ -711,7 +715,7 @@
   font-size: var(--text-2xs);
   font-weight: 500;
   background: var(--tag-default-bg);
-  color: var(--ink-2);
+  color: var(--tag-default-ink);
 }
 
 .kindBadge[data-kind="agent"] {
@@ -720,6 +724,7 @@
 }
 
 .jumpDocBtn {
+  min-height: var(--control-md);
   padding: var(--space-xs) 8px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
@@ -795,6 +800,7 @@
 }
 
 .roleChoiceBtn {
+  min-height: var(--control-md);
   padding: var(--space-xs) var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -843,6 +849,7 @@
 }
 
 .expiryChip {
+  min-height: var(--control-md);
   padding: 2px 8px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-pill);
@@ -883,6 +890,7 @@
 }
 
 .locateAncestorBtn {
+  min-height: var(--control-md);
   align-self: flex-start;
   padding: var(--space-xs) 8px;
   border: 1px solid var(--hairline);
@@ -1039,6 +1047,7 @@
 }
 
 .chainTitle {
+  min-height: var(--control-md);
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--ink);
@@ -1048,8 +1057,8 @@
 .effectiveSourceBadge {
   padding: 1px var(--space-xs);
   border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
   font-size: var(--text-2xs);
   font-weight: 600;
   white-space: nowrap;

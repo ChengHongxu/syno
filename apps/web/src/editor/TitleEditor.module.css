@@ -7,7 +7,7 @@
   display: block;
   width: 100%;
   font-family: var(--page-font, var(--font-prose));
-  font-size: 32px;
+  font-size: var(--text-3xl);
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: -0.02em;
@@ -19,13 +19,13 @@
   resize: none;
   overflow: hidden;
   field-sizing: content;
-  transition: color 100ms ease, transform 50ms ease;
+  transition: color var(--dur-hover) ease, transform var(--dur-fast) ease;
   border-radius: var(--radius-sm);
 }
 
 .titleInput::placeholder {
   color: var(--ink-3);
-  transition: color 100ms ease, transform 50ms ease;
+  transition: color var(--dur-hover) ease, transform var(--dur-fast) ease;
 }
 
 .titleInput:hover::placeholder {

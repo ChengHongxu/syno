@@ -19,7 +19,7 @@
 .tab {
   position: relative;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: none;
   background: transparent;
   color: var(--ink-2);
@@ -50,7 +50,7 @@
 }
 
 .body {
-  padding: 14px;
+  padding: var(--space-md);
 }
 
 .dropzone {
@@ -59,7 +59,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 18px 12px;
+  padding: var(--space-lg) var(--space-md);
   border: 1px dashed var(--hairline-strong);
   border-radius: var(--radius-md);
   background: var(--surface-sunk);
@@ -108,13 +108,13 @@
 .linkForm {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm);
 }
 
 .urlInput {
   width: 100%;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   background: var(--paper);
@@ -135,7 +135,7 @@
   border: none;
   border-radius: var(--radius-sm);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 500;

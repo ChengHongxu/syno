@@ -12,11 +12,12 @@
   cursor: pointer;
   color: var(--ink);
   background: transparent;
+  transition: background var(--dur-hover), color var(--dur-hover), transform var(--dur-hover);
 }
 .btn-sm { --button-height: var(--control-sm); padding-inline: var(--space-sm); font-size: var(--text-xs); }
 .btn-lg { --button-height: var(--control-lg); }
 .btn-secondary, .btn-default { border-color: var(--hairline); background: var(--surface); }
-.btn-primary { background: var(--btn-primary-bg); color: var(--btn-primary-ink); }
+.btn-primary { background: var(--btn-primary-bg); color: var(--btn-primary-ink); -webkit-text-stroke: var(--btn-primary-stroke); paint-order: stroke fill; }
 .btn-danger { color: var(--danger); }
 .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .btn:hover:not(:disabled) { background: var(--hover); }

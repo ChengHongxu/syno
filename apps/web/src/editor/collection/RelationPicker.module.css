@@ -9,9 +9,10 @@
 }
 
 .trigger {
+  height: var(--control-md);
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: var(--space-xs);
   width: 100%;
   min-height: 28px;

@@ -40,7 +40,7 @@
 
 .title {
   font-family: var(--font-prose);
-  font-size: 28px;
+  font-size: var(--text-3xl);
   font-weight: 600;
   color: var(--ink);
   line-height: 1.2;
@@ -57,15 +57,15 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
-  padding: 3px;
-  margin-bottom: 18px;
+  padding: var(--space-xs);
+  margin-bottom: var(--space-lg);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
 }
 
 .tab {
-  padding: 6px 10px;
+  padding: var(--space-xs) var(--space-sm);
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-3);
@@ -86,7 +86,7 @@
 .form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-sm);
 }
 
 .label {
@@ -99,7 +99,7 @@
 .input,
 .inputSans {
   font-size: 13px;
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-sm);
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
   background: var(--surface-sunk);
@@ -137,9 +137,9 @@
 
 .btn {
   margin-top: 4px;
-  padding: 9px;
+  padding: var(--space-sm);
   background: var(--agent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 500;
   font-size: 14px;
   border-radius: var(--radius);

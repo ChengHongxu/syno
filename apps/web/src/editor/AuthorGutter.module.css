@@ -34,7 +34,7 @@
   flex: none;
   border-radius: 50%;
   font-family: var(--font-ui);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   line-height: 1;
   user-select: none;
@@ -58,7 +58,7 @@
 /* Agent：实色圆牌，一眼能从这里认出来是谁在写 */
 .mark[data-agent="true"] .chip {
   background: var(--agent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .mark[data-agent="true"] .rail {
@@ -122,7 +122,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 132px;
-  padding: 6px 10px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--hairline), 0 4px 14px rgba(0, 0, 0, 0.1);
@@ -144,7 +144,7 @@
 .cardName {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-xs);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;

@@ -130,7 +130,7 @@
 .what {
   font-size: 11px;
   color: var(--ink-2);
-  margin-top: 3px;
+  margin-top: var(--space-xs);
   line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
@@ -138,7 +138,7 @@
 }
 
 .time {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--ink-3);
   font-family: var(--font-mono);
   margin-top: var(--space-xs);

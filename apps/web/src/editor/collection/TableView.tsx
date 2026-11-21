@@ -1,4 +1,5 @@
-import { Button, IconButton } from "@syno/ui";
+import { Button, EmptyState, IconButton } from "@syno/ui";
+import { ColumnGroups, groupColumns, useContainerWidth } from '../../components/ColumnGroups';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
@@ -185,7 +186,9 @@ export default function TableView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
-  const scrollerRef = useRef<HTMLDivElement>(null);
+  const container = useContainerWidth();
+  const [anchor, setAnchor] = useState('');
+  const [frozen, setFrozen] = useState<{fields: Field[]; index: number; count: number} | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const lastCreatedSeqRef = useRef(0);
 
@@ -456,15 +459,11 @@ export default function TableView({
   async function handleCreateField(newField: Field, startInlineRename: boolean) {
     const nextFields = [...fields, newField];
     const savedFields = await persistSchema(nextFields);
+    setAnchor(newField.id);
     if (startInlineRename) {
       const created = savedFields.find((f) => f.id === newField.id) ?? newField;
       setRenamingFieldId(created.id);
       setRenameDraft(created.name);
-      window.setTimeout(() => {
-        if (scrollerRef.current) {
-          scrollerRef.current.scrollLeft = scrollerRef.current.scrollWidth;
-        }
-      }, 30);
     }
   }
 
@@ -505,6 +504,8 @@ export default function TableView({
   }
 
   function commitWidth(fieldId: string, width: number) {
+    setFrozen(null);
+    if (fieldId !== primaryFieldId) setAnchor(fieldId);
     const next = { ...widths, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, Math.round(width))) };
     setWidths(next);
     try {
@@ -592,9 +593,21 @@ export default function TableView({
 
   const activeFilters = queryFilters.length;
   const peekIndex = selectedRecord ? visibleRows.findIndex((r) => r.id === selectedRecord.id) : -1;
-  const tableWidth =
-    CHECK_COL_WIDTH + shown.reduce((sum, f) => sum + colWidth(f.id), 0) + TAIL_COL_WIDTH;
-  const totalColSpan = shown.length + 2;
+  const available = Math.max(MIN_COL_WIDTH, container.width - CHECK_COL_WIDTH - TAIL_COL_WIDTH - 1);
+  const primary = shown.find(field => field.id === primaryFieldId);
+  const reserved = MIN_COL_WIDTH * (frozen?.fields.length ?? Number(shown.some(field => field !== primary)));
+  const primaryWidth = primary ? Math.min(colWidth(primary.id), Math.max(MIN_COL_WIDTH, available - reserved)) : 0;
+  const groups = groupColumns(shown.filter(field => field !== primary), available - primaryWidth, field => colWidth(field.id));
+  const groupIndex = Math.max(0, groups.findIndex(group => group.some(field => field.id === anchor)));
+  const group = frozen?.fields ?? groups[groupIndex]!;
+  const pageFields = primary ? [primary, ...group] : group;
+  const requested = group.reduce((sum, field) => sum + colWidth(field.id), 0);
+  const minimum = MIN_COL_WIDTH * group.length;
+  const scale = Math.max(0, Math.min(1, (available - primaryWidth - minimum) / Math.max(1, requested - minimum)));
+  const displayWidth = (field: Field) => field === primary ? primaryWidth : MIN_COL_WIDTH + Math.floor((colWidth(field.id) - MIN_COL_WIDTH) * scale);
+  const tableWidth = CHECK_COL_WIDTH + pageFields.reduce((sum, field) => sum + displayWidth(field), 0) + TAIL_COL_WIDTH;
+  const trailingSpace = Math.max(0, container.width - tableWidth - 1);
+  const totalColSpan = pageFields.length + 2;
 
   const batchEditableFields = useMemo(
     () =>
@@ -630,7 +643,7 @@ export default function TableView({
             data-testid="row-select-checkbox"
           />
         </td>
-        {shown.map((f) => {
+        {pageFields.map((f) => {
           const isPrimary = f.id === primaryFieldId;
           const raw = r.props[f.id];
           const numericComputed =
@@ -697,14 +710,15 @@ export default function TableView({
         </div>
       )}
 
-      <div className={styles.scroller} ref={scrollerRef}>
-        <table className={styles.table} style={{ width: tableWidth }}>
+      <ColumnGroups index={frozen?.index ?? groupIndex} count={frozen?.count ?? groups.length} onChange={index => setAnchor(groups[index]![0]!.id)} />
+      <div className={styles.scroller} ref={container.ref}>
+        <table className={styles.table} style={{ width: tableWidth + trailingSpace }}>
           <colgroup>
             <col style={{ width: CHECK_COL_WIDTH }} />
-            {shown.map((f) => (
-              <col key={f.id} style={{ width: colWidth(f.id) }} />
+            {pageFields.map((f) => (
+              <col key={f.id} style={{ width: displayWidth(f) }} />
             ))}
-            <col style={{ width: TAIL_COL_WIDTH }} />
+            <col style={{ width: TAIL_COL_WIDTH + trailingSpace }} />
           </colgroup>
           <thead>
             <tr>
@@ -719,7 +733,7 @@ export default function TableView({
                   data-testid="table-select-all"
                 />
               </th>
-              {shown.map((f) => {
+              {pageFields.map((f) => {
                 const isPrimary = f.id === primaryFieldId;
                 const isRenaming = renamingFieldId === f.id;
                 return (
@@ -775,6 +789,7 @@ export default function TableView({
                       </Button>
                     )}
                     <ColumnResizer
+                      onBegin={() => setFrozen({fields: group, index: groupIndex, count: groups.length})}
                       fieldId={f.id}
                       width={widths[f.id]}
                       onPreview={previewWidth}
@@ -828,7 +843,7 @@ export default function TableView({
             ) : visibleRows.length === 0 ? (
               <tr>
                 <td colSpan={totalColSpan} className={styles.emptyCell}>
-                  <div className={styles.emptyBox}>
+                  <EmptyState>
                     <p className={styles.emptyText}>
                       {activeFilters > 0 || searchQuery.trim()
                         ? "没有符合条件的记录"
@@ -853,7 +868,7 @@ export default function TableView({
                         <PlusIcon /> 新建记录
                       </Button>
                     </div>
-                  </div>
+                  </EmptyState>
                 </td>
               </tr>
             ) : (
@@ -881,7 +896,7 @@ export default function TableView({
             <tfoot>
               <tr className={styles.calcRow} data-testid="table-calc-row">
                 <td />
-                {shown.map((f) => {
+                {pageFields.map((f) => {
                   const activeCalc = calculations[f.id] ?? "none";
                   const result = computeCalculation(activeCalc, f.id, visibleRows);
                   return (
@@ -1855,11 +1870,13 @@ function FieldEditor({
 /* ------------------------------ 列宽拖拽 ------------------------------ */
 
 function ColumnResizer({
+  onBegin,
   fieldId,
   width,
   onPreview,
   onCommit,
 }: {
+  onBegin: () => void;
   fieldId: string;
   width: number | undefined;
   onPreview: (fieldId: string, width: number) => void;
@@ -1868,6 +1885,7 @@ function ColumnResizer({
   const start = useRef<{ x: number; base: number } | null>(null);
 
   function begin(e: React.PointerEvent<HTMLSpanElement>) {
+    onBegin();
     e.preventDefault();
     e.stopPropagation();
     const el = e.currentTarget;

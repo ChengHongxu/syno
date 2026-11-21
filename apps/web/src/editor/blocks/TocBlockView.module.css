@@ -1,6 +1,6 @@
 .tocBlock {
   margin: 8px 0;
-  padding: 12px 14px;
+  padding: var(--space-md) var(--space-md);
   border-radius: var(--radius-md);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
@@ -52,7 +52,7 @@
   padding: 4px 6px;
   border-radius: var(--radius-sm);
   text-align: left;
-  font-size: 13.5px;
+  font-size: var(--text-sm);
   line-height: 1.45;
   color: var(--ink-2);
   text-decoration: underline;

@@ -284,3 +284,7 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+.hit[data-active="true"] :is(.hitTime, .hitBreadcrumb) {
+  color: var(--ink);
+}
