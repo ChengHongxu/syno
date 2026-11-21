@@ -1,3 +1,4 @@
+import { EmptyState, Button, IconButton } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import { CommentIcon, XIcon } from "../components/icons.tsx";
@@ -272,6 +273,8 @@ export default function CommentsDrawer({
     }
   };
 
+  const actionThread = visibleThreads.find(({ root }) => root.id === activeCommentId)?.root.id ?? visibleThreads[0]?.root.id;
+  const [replyTarget, setReplyTarget] = useState("");
   const hasPending = Boolean(pendingInline && pendingInline.nodeId === nodeId);
 
   return (
@@ -286,15 +289,14 @@ export default function CommentsDrawer({
           <span>评论</span>
           <span className={styles.countPill}>{counts.open}</span>
         </div>
-        <button
+        <IconButton
           type="button"
-          className={styles.closeBtn}
           onClick={onClose}
           title="关闭评论面板"
           aria-label="关闭评论面板"
         >
           <XIcon size={16} />
-        </button>
+        </IconButton>
       </div>
 
       <div className={styles.tabs} role="tablist" aria-label="评论筛选">
@@ -363,7 +365,7 @@ export default function CommentsDrawer({
               </button>
               <button
                 type="button"
-                className={styles.btnPrimary}
+                className={styles.btnGhost}
                 data-testid="inline-comment-submit"
                 disabled={submitting || !inlineDraft.trim()}
                 onClick={() => void submitInlineComment()}
@@ -375,17 +377,17 @@ export default function CommentsDrawer({
         )}
 
         {!nodeId ? (
-          <div className={styles.empty}>请先打开一篇文档。</div>
+          <EmptyState>请先打开一篇文档。</EmptyState>
         ) : loading && comments.length === 0 ? (
           <div className={styles.empty}>正在加载评论…</div>
         ) : visibleThreads.length === 0 ? (
-          <div className={styles.empty}>
+          <EmptyState>
             {filter === "open"
               ? `「${nodeTitle || "当前页面"}」暂无未解决评论。选中正文文字点「评论」，或在下方发表页面评论。`
               : filter === "resolved"
                 ? "还没有已解决的评论线程。"
                 : "还没有任何评论。"}
-          </div>
+          </EmptyState>
         ) : (
           <div className={styles.threadList} data-testid="comments-list">
             {visibleThreads.map(({ root, replies }) => {
@@ -393,6 +395,7 @@ export default function CommentsDrawer({
               const isActive = root.id === activeCommentId;
               const isPageLevel = !root.quote && !root.blockId;
               const replyVal = replyDrafts[root.id] ?? "";
+              const deleteTarget = replies.find(reply => reply.id === replyTarget)?.id ?? root.id;
               return (
                 <article
                   key={root.id}
@@ -400,6 +403,18 @@ export default function CommentsDrawer({
                   data-testid="comment-thread"
                   data-comment-id={root.id}
                   data-status={root.status}
+                  tabIndex={actionThread === root.id ? 0 : -1}
+                  aria-label={`${root.authorName} 的评论`}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    const sibling = event.key === "ArrowDown" ? event.currentTarget.nextElementSibling
+                      : event.key === "ArrowUp" ? event.currentTarget.previousElementSibling : null;
+                    if (sibling instanceof HTMLElement) {
+                      event.preventDefault();
+                      sibling.focus();
+                      sibling.click();
+                    }
+                  }}
                   data-active={isActive ? "true" : undefined}
                   onClick={() => onSelectComment(root.id, root.blockId)}
                 >
@@ -431,7 +446,7 @@ export default function CommentsDrawer({
 
                   <p className={styles.commentBody}>{root.body}</p>
 
-                  <div
+                  {actionThread === root.id && !hasPending && <div
                     className={styles.threadActions}
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -443,15 +458,21 @@ export default function CommentsDrawer({
                     >
                       {isResolved ? "重新打开" : "解决"}
                     </button>
+                    {replies.length > 0 && (
+                      <select aria-label="删除对象" value={deleteTarget} onChange={event => setReplyTarget(event.target.value)}>
+                        <option value={root.id}>此线程</option>
+                        {replies.map(reply => <option key={reply.id} value={reply.id}>{reply.authorName} · {reply.body}</option>)}
+                      </select>
+                    )}
                     <button
                       type="button"
                       className={`${styles.miniBtn} ${styles.miniDanger}`}
                       data-testid="comment-delete-btn"
-                      onClick={() => void deleteComment(root.id, true)}
+                      onClick={() => void deleteComment(deleteTarget, deleteTarget === root.id)}
                     >
-                      删除
+                      {deleteTarget === root.id ? "删除线程" : "删除回复"}
                     </button>
-                  </div>
+                  </div>}
 
                   {replies.length > 0 && (
                     <div
@@ -471,13 +492,7 @@ export default function CommentsDrawer({
                                 {formatRelativeTime(rep.createdAt)}
                               </span>
                             </span>
-                            <button
-                              type="button"
-                              className={`${styles.miniBtn} ${styles.miniDanger}`}
-                              onClick={() => void deleteComment(rep.id, false)}
-                            >
-                              删除
-                            </button>
+
                           </div>
                           <p className={styles.commentBody}>{rep.body}</p>
                         </div>
@@ -485,7 +500,7 @@ export default function CommentsDrawer({
                     </div>
                   )}
 
-                  <form
+                  {actionThread === root.id && !hasPending && <form
                     className={styles.replyForm}
                     onClick={(e) => e.stopPropagation()}
                     onSubmit={(e) => {
@@ -512,7 +527,7 @@ export default function CommentsDrawer({
                     >
                       回复
                     </button>
-                  </form>
+                  </form>}
                 </article>
               );
             })}
@@ -520,7 +535,7 @@ export default function CommentsDrawer({
         )}
       </div>
 
-      {nodeId && (
+      {nodeId && !hasPending && (
         <div className={styles.footer} data-testid="page-comment-composer">
           <textarea
             className={styles.textarea}
@@ -538,15 +553,15 @@ export default function CommentsDrawer({
           />
           <div className={styles.footerRow}>
             <span className={styles.footerHint}>⌘/Ctrl + Enter 发送</span>
-            <button
+            <Button
               type="button"
-              className={styles.btnPrimary}
+              variant="primary"
               data-testid="page-comment-submit"
               disabled={submitting || !pageDraft.trim()}
               onClick={() => void submitPageComment()}
             >
               发表评论
-            </button>
+            </Button>
           </div>
         </div>
       )}

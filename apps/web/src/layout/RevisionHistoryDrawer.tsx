@@ -1,3 +1,5 @@
+import { Button, EmptyState } from "@syno/ui";
+import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { callOp } from "../lib/api.ts";
 import { HistoryIcon, XIcon } from "../components/icons.tsx";
@@ -354,14 +356,14 @@ export default function RevisionHistoryDrawer({
             placeholder="快照备注（可选）"
             aria-label="版本快照备注"
           />
-          <button
+          <Button
             type="submit"
-            className={styles.createBtn}
+            variant="primary"
             data-testid="revision-create-btn"
             disabled={creating}
           >
             {creating ? "保存中…" : "保存快照"}
-          </button>
+          </Button>
         </form>
       )}
 
@@ -375,16 +377,16 @@ export default function RevisionHistoryDrawer({
       )}
 
       {!nodeId ? (
-        <div className={styles.empty}>请先打开一篇文档。</div>
+        <EmptyState>请先打开一篇文档。</EmptyState>
       ) : (
         <div className={styles.split}>
           <div className={styles.listWrap} data-testid="revision-list">
             {loadingList && revisions.length === 0 ? (
               <div className={styles.empty}>正在加载历史版本…</div>
             ) : revisions.length === 0 ? (
-              <div className={styles.empty}>
+              <EmptyState>
                 「{nodeTitle || "当前页面"}」还没有历史快照，点击上方「保存快照」即可留档。
-              </div>
+              </EmptyState>
             ) : (
               revisions.map((rev) => {
                 const isSelected = rev.id === selectedId;
@@ -402,12 +404,13 @@ export default function RevisionHistoryDrawer({
                     className={styles.revItem}
                     data-testid="revision-item"
                     data-revision-id={rev.id}
+                    title={`${formatDateTime(rev.createdAt)} · ${rev.authorName || "系统"} · ${rev.blockCount} 个块 · ${rev.previewText || rev.title}`}
                     data-reason={rev.reason}
                     data-active={isSelected ? "true" : undefined}
                     onClick={() => setSelectedId(rev.id)}
                   >
                     <div className={styles.revTop}>
-                      <span className={styles.revTime}>{formatDateTime(rev.createdAt)}</span>
+                      <span className={styles.revTime} title={formatDateTime(rev.createdAt)}>{formatRelativeTimeZh(rev.createdAt)}</span>
                       <span className={badgeCls}>{reasonText}</span>
                     </div>
                     <div className={styles.revMeta}>
@@ -426,13 +429,13 @@ export default function RevisionHistoryDrawer({
             {loadingDetail ? (
               <div className={styles.empty}>正在加载版本预览…</div>
             ) : !detail ? (
-              <div className={styles.empty}>选择上方任意版本查看内容预览。</div>
+              <EmptyState>选择上方任意版本查看内容预览。</EmptyState>
             ) : (
               <>
                 <div className={styles.previewHead}>
                   <h4 className={styles.previewTitle}>{detail.title || "无标题"}</h4>
                   <div className={styles.previewSub}>
-                    {formatDateTime(detail.createdAt)} · {detail.authorName || "系统"}
+                    {formatRelativeTimeZh(detail.createdAt)} · {detail.authorName || "系统"}
                     {customLabel ? ` · 备注：${customLabel}` : ""}
                   </div>
                 </div>
@@ -442,19 +445,21 @@ export default function RevisionHistoryDrawer({
                       <div key={rid}>{renderPreviewBlock(detail.doc!, rid, 0)}</div>
                     ))
                   ) : (
-                    <div className={styles.empty}>该版本正文为空。</div>
+                    <EmptyState>该版本正文为空。</EmptyState>
                   )}
                 </div>
                 <div className={styles.previewFooter}>
                   {!confirmRestore ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="lg"
                       className={styles.restoreBtn}
                       data-testid="revision-restore-btn"
                       onClick={() => setConfirmRestore(true)}
                     >
                       恢复此版本
-                    </button>
+                    </Button>
                   ) : (
                     <div className={styles.confirmBox}>
                       <p className={styles.confirmText}>

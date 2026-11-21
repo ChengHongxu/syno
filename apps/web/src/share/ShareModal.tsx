@@ -1,4 +1,4 @@
-import { Button } from "@syno/ui";
+import { EmptyState, Button, Drawer, Input, Select } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import { NodePermissionsModal } from "../permissions/NodePermissionsModal.tsx";
@@ -156,13 +156,6 @@ export function ShareModal({
     void loadAll();
   }, [loadAll]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const activeScope: "node" | "space" = tab === "space" || !nodeId ? "space" : "node";
   const canCreateInActiveScope = useMemo(() => {
@@ -293,13 +286,7 @@ export function ShareModal({
   }
 
   return (
-    <>
-      <div className={styles.backdrop} onClick={onClose} aria-hidden="true" />
-      <aside
-        className={styles.drawer}
-        role="dialog"
-        aria-modal="true"
-        aria-label="公开分享与访客评论"
+    <Drawer open onClose={onClose} showCloseButton={false} className={styles.drawer} aria-label="公开分享与访客评论"
       >
         <div className={styles.header}>
           <div className={styles.titleGroup}>
@@ -378,7 +365,7 @@ export function ShareModal({
                 外部访客在公开分享页提交的评论会汇总在此。联系方式仅对具备发布权限的成员可见，不会在公开页面展示。
               </div>
               {comments.length === 0 ? (
-                <div className={styles.empty}>暂无外部访客评论</div>
+                <EmptyState>暂无外部访客评论</EmptyState>
               ) : (
                 <div className={styles.list}>
                   {comments.map((c) => (
@@ -484,21 +471,13 @@ export function ShareModal({
                       />
                     </div>
                     <div className={styles.field}>
-                      <label className={styles.fieldLabel} htmlFor="share-expiry-select">
-                        链接有效期
-                      </label>
-                      <select
-                        id="share-expiry-select"
-                        className={styles.select}
-                        value={expiryPreset}
-                        onChange={(e) => setExpiryPreset(e.target.value as ExpiryPreset)}
-                      >
-                        <option value="never">永久有效</option>
-                        <option value="24h">24 小时后过期</option>
-                        <option value="7d">7 天后过期</option>
-                        <option value="30d">30 天后过期</option>
-                        <option value="custom">自定义过期时间</option>
-                      </select>
+                      <Select label="链接有效期" value={expiryPreset}
+                        onChange={value => setExpiryPreset(value as ExpiryPreset)}
+                        options={[
+                          { value: "never", label: "永久有效" }, { value: "24h", label: "24 小时后过期" },
+                          { value: "7d", label: "7 天后过期" }, { value: "30d", label: "30 天后过期" },
+                          { value: "custom", label: "自定义过期时间" },
+                        ]} />
                     </div>
                     {expiryPreset === "custom" && (
                       <div className={styles.field}>
@@ -563,7 +542,7 @@ export function ShareModal({
                   <span>已有分享链接（{currentShares.length}）</span>
                 </h3>
                 {currentShares.length === 0 ? (
-                  <div className={styles.empty}>尚未创建公开分享链接</div>
+                  <EmptyState>尚未创建公开分享链接</EmptyState>
                 ) : (
                   <div className={styles.list}>
                     {currentShares.map((s) => {
@@ -595,20 +574,20 @@ export function ShareModal({
                           </div>
 
                           <div className={styles.urlRow}>
-                            <input
-                              className={styles.urlInput}
+                            <Input
+                              wrapperClassName={styles.urlInput}
                               type="text"
                               readOnly
                               value={fullUrl}
                               aria-label="公开分享链接"
                             />
-                            <button
+                            <Button
                               type="button"
-                              className={styles.ghostBtn}
+                              variant="ghost"
                               onClick={() => copyLink(s)}
                             >
-                              {copiedId === s.id ? "已复制" : "复制"}
-                            </button>
+                              {copiedId === s.id ? "已复制" : "复制链接"}
+                            </Button>
                             <a
                               className={styles.ghostBtn}
                               href={s.urlPath}
@@ -711,7 +690,6 @@ export function ShareModal({
           )}
           </>}
         </div>
-      </aside>
-    </>
+    </Drawer>
   );
 }

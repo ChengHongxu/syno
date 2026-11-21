@@ -373,7 +373,7 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 | **D2** | 原语层接线（`@syno/ui` → 主应用） | `[x]` | `261471f` | `.tmp/design-parity/verify-d2.ts` | 按钮类 95，存量违规 383，五处双主题共十组边界外像素差异均为零。 |
 | **D3** | 框架层：顶栏 / 侧栏 / 状态条 | `[x]` | `8340353` | `.tmp/design-parity/verify-d3.ts` | 双主题五档视口，四个动作中心均距顶 22px。 |
 | **D4** | 数据库视图族（密度与工具条） | `[x]` | `ff7ee8a` | `.tmp/design-parity/verify-d4.ts` | 表格和看板双主题参考已归档。1000px 下七个工具同排，记录行高 36px。 |
-| **D5** | 设置族七面板统一 | `[~]` | | `.tmp/design-parity/verify-d5.ts` | 已确认按右栏可用宽度验收，最大 880px。 |
+| **D5** | 设置族七面板统一 | `[x]` | `2c61152` | `.tmp/design-parity/verify-d5.ts` | 三档视口共 42 组通过，14 张双主题截图已归档。权限详情在窄右栏内单独展示。 |
 | **D6** | 协作面：评论 / 历史 / 分享 / 收件箱 | `[~]` | | `.tmp/design-parity/verify-d6.ts` | A/B 已有双主题记录，待视觉对照。 |
 | **D7** | 全量一致性验收与文档收口 | `[ ]` | | `verify-design-parity.ts` | |
 

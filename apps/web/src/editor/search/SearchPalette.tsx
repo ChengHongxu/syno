@@ -1,3 +1,4 @@
+import { EmptyState, ModalShell } from "@syno/ui";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import {
@@ -241,20 +242,9 @@ export default function SearchPalette({
     [onPick, onClose],
   );
 
-  // Esc 挂在 document 上：焦点落到结果项时同样可靠关闭
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
 
   function onKeyDown(e: React.KeyboardEvent) {
+    if (e.target !== inputRef.current) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (rows.length > 0) setActive((i) => (i + 1) % rows.length);
@@ -298,18 +288,8 @@ export default function SearchPalette({
   if (!open) return null;
 
   return (
-    <div
-      className={styles.backdrop}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className={styles.panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label="命令面板与全局检索"
-        data-testid="search-palette"
+    <ModalShell open onClose={onClose} showCloseButton={false} className={styles.panel} aria-label="命令面板与全局检索">
+      <div className={styles.content} data-testid="search-palette"
         onKeyDown={onKeyDown}
       >
         <div className={styles.inputRow}>
@@ -360,7 +340,7 @@ export default function SearchPalette({
           {error ? (
             <p className={styles.hint}>{error}</p>
           ) : rows.length === 0 ? (
-            <p className={styles.hint}>
+            <EmptyState>
               {loading
                 ? "检索中…"
                 : effectiveMode === "commands"
@@ -368,7 +348,7 @@ export default function SearchPalette({
                   : effectiveQuery === ""
                     ? "输入关键词搜索全文，或点击「快捷命令」执行操作"
                     : "没有匹配的文档"}
-            </p>
+            </EmptyState>
           ) : (
             rows.map((row, i) => {
               const prevGroup = i > 0 ? rows[i - 1]?.group : null;
@@ -417,7 +397,7 @@ export default function SearchPalette({
           )}
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }
 
@@ -453,7 +433,6 @@ function tokenize(q: string): string[] {
   return [...new Set(out)].slice(0, 6);
 }
 
-/** 把命中词包成 <mark>（暖黄中性高亮，不用 Agent 色） */
 function highlight(text: string, terms: string[]): React.ReactNode {
   if (terms.length === 0 || !text) return text;
   const lower = text.toLowerCase();

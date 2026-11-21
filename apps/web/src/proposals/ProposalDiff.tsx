@@ -1,3 +1,4 @@
+import { EmptyState } from "@syno/ui";
 import { useEffect, useRef } from "react";
 import styles from "./ProposalDiff.module.css";
 
@@ -156,7 +157,7 @@ export default function ProposalDiff({
     return (
       <section className={styles.container}>
         <h4 className={styles.title}>变更说明</h4>
-        <p className={styles.empty}>暂无变更详情</p>
+        <EmptyState>暂无变更详情</EmptyState>
       </section>
     );
   }

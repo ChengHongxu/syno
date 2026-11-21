@@ -1,4 +1,4 @@
-import { Button, IconButton } from "@syno/ui";
+import { EmptyState, Button, Drawer, IconButton, Tag } from "@syno/ui";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
@@ -10,6 +10,11 @@ import ProposalDiff, {
   type ProposalResolution,
 } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
+
+function StatusTag({ status, children }: { status: string; children: string }) {
+  const colors = { approved: "green", applied: "green", partial: "blue", rejected: "red", failed: "red", unread: "blue", stale: "orange" } as const;
+  return <Tag size="sm" color={colors[status as keyof typeof colors] ?? "gray"}>{children}</Tag>;
+}
 
 interface Proposal {
   id: string;
@@ -496,7 +501,7 @@ export default function ProposalInbox({
 
   if (loading) {
     return (
-      <div className={styles.container} role="dialog" aria-label="收件箱">
+      <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
         <header className={styles.header}>
           <h2>收件箱</h2>
           <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
@@ -504,13 +509,13 @@ export default function ProposalInbox({
           </IconButton>
         </header>
         <p className={styles.loading}>加载中…</p>
-      </div>
+      </Drawer>
     );
   }
 
   if (loadError) {
     return (
-      <div className={styles.container} role="dialog" aria-label="收件箱">
+      <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
         <header className={styles.header}>
           <h2>收件箱</h2>
           <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
@@ -521,7 +526,7 @@ export default function ProposalInbox({
         <Button variant="secondary" size="sm" onClick={() => void loadAll(true)} type="button">
           重试
         </Button>
-      </div>
+      </Drawer>
     );
   }
 
@@ -532,7 +537,7 @@ export default function ProposalInbox({
   const allStaleChecked = staleNodes.length > 0 && checkedStaleIds.size === staleNodes.length;
 
   return (
-    <div className={styles.container} role="dialog" aria-label="收件箱">
+    <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
       <header className={styles.header}>
         <h2>收件箱</h2>
         <span className={styles.badge} data-empty={counts.total === 0 || undefined}>
@@ -770,9 +775,9 @@ export default function ProposalInbox({
       {/* ────────────── 1. 待批提案 ────────────── */}
       {category === "proposals" &&
         (activeProposals.length === 0 ? (
-          <p className={styles.empty}>
+          <EmptyState>
             {proposalFilter === "open" ? "暂无待审批提案" : "暂无已处理提案记录"}
-          </p>
+          </EmptyState>
         ) : (
           <div className={styles.layout}>
             <ul className={styles.list}>
@@ -784,7 +789,9 @@ export default function ProposalInbox({
                   onClick={() => setSelectedProposalId(p.id)}
                 >
                   <div className={styles.itemHeader}>
-                    <h3 className={styles.itemTitle}>{p.title}</h3>
+                    <h3 className={styles.itemTitle}>
+                      <button type="button" className={styles.itemButton}>{p.title}</button>
+                    </h3>
                     {p.status === "open" ? (
                       <span
                         className={styles.risk}
@@ -800,9 +807,9 @@ export default function ProposalInbox({
                         {p.riskClass > p.baseRisk ? `L${p.baseRisk}→L${p.riskClass}` : `L${p.riskClass}`}
                       </span>
                     ) : (
-                      <span className={styles.statusPill} data-status={p.status}>
+                      <StatusTag status={p.status}>
                         {STATUS_LABEL[p.status] ?? p.status}
-                      </span>
+                      </StatusTag>
                     )}
                   </div>
                   {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
@@ -821,9 +828,9 @@ export default function ProposalInbox({
                     <>
                       <dt>处理结果</dt>
                       <dd>
-                        <span className={styles.statusPill} data-status={selectedProposal.status}>
+                        <StatusTag status={selectedProposal.status}>
                           {STATUS_LABEL[selectedProposal.status] ?? selectedProposal.status}
-                        </span>
+                        </StatusTag>
                       </dd>
                     </>
                   )}
@@ -951,11 +958,11 @@ export default function ProposalInbox({
       {/* ────────────── 2. 提及 ────────────── */}
       {category === "mentions" &&
         (visibleMentions.length === 0 ? (
-          <p className={styles.empty}>
+          <EmptyState>
             {mentionFilter === "unread"
               ? "没有未读提及。队友或 Agent 在文档中 @你 时会出现在这里。"
               : "暂无提及记录"}
-          </p>
+          </EmptyState>
         ) : (
           <div className={styles.layout}>
             <ul className={styles.list}>
@@ -968,10 +975,12 @@ export default function ProposalInbox({
                 >
                   <div className={styles.itemHeader}>
                     {!m.readAt && <span className={styles.unreadDot} aria-label="未读" />}
-                    <h3 className={styles.itemTitle}>{m.sourceTitle}</h3>
-                    <span className={styles.statusPill} data-status={m.readAt ? "read" : "unread"}>
+                    <h3 className={styles.itemTitle}>
+                      <button type="button" className={styles.itemButton}>{m.sourceTitle}</button>
+                    </h3>
+                    <StatusTag status={m.readAt ? "read" : "unread"}>
                       {m.readAt ? "已读" : "未读"}
-                    </span>
+                    </StatusTag>
                   </div>
                   {m.snippet && <p className={styles.rationale}>{m.snippet}</p>}
                   <p className={styles.time}>
@@ -988,12 +997,10 @@ export default function ProposalInbox({
                 <dl className={styles.meta}>
                   <dt>状态</dt>
                   <dd>
-                    <span
-                      className={styles.statusPill}
-                      data-status={selectedMention.readAt ? "read" : "unread"}
+                    <StatusTag status={selectedMention.readAt ? "read" : "unread"}
                     >
                       {selectedMention.readAt ? "已读" : "未读"}
-                    </span>
+                    </StatusTag>
                   </dd>
                   <dt>提及人</dt>
                   <dd>
@@ -1045,9 +1052,9 @@ export default function ProposalInbox({
       {/* ────────────── 3. 过期知识 ────────────── */}
       {category === "stale" &&
         (staleNodes.length === 0 ? (
-          <p className={styles.empty}>
+          <EmptyState>
             暂无过期知识。到达复盘限期或人工标记过期的页面会在此汇总提醒。
-          </p>
+          </EmptyState>
         ) : (
           <div className={styles.layout}>
             <ul className={styles.list}>
@@ -1067,10 +1074,12 @@ export default function ProposalInbox({
                       onClick={(e) => e.stopPropagation()}
                       aria-label={`选择「${s.title}」`}
                     />
-                    <h3 className={styles.itemTitle}>{s.title}</h3>
-                    <span className={styles.statusPill} data-status="stale">
+                    <h3 className={styles.itemTitle}>
+                      <button type="button" className={styles.itemButton}>{s.title}</button>
+                    </h3>
+                    <StatusTag status="stale">
                       已过期
-                    </span>
+                    </StatusTag>
                   </div>
                   <p className={styles.rationale}>{s.reason}</p>
                   <p className={styles.time}>
@@ -1150,11 +1159,11 @@ export default function ProposalInbox({
       {/* ────────────── 4. 失败任务 ────────────── */}
       {category === "failedTasks" &&
         (visibleFailedTasks.length === 0 ? (
-          <p className={styles.empty}>
+          <EmptyState>
             {failedFilter === "unacked"
               ? "没有待处理的失败任务。Agent 会话异常中断时会在此汇总告警。"
               : "暂无失败任务记录"}
-          </p>
+          </EmptyState>
         ) : (
           <div className={styles.layout}>
             <ul className={styles.list}>
@@ -1166,13 +1175,13 @@ export default function ProposalInbox({
                   onClick={() => setSelectedSessionId(t.sessionId)}
                 >
                   <div className={styles.itemHeader}>
-                    <h3 className={styles.itemTitle}>{t.title}</h3>
-                    <span
-                      className={styles.statusPill}
-                      data-status={t.acknowledgedAt ? "acked" : "failed"}
+                    <h3 className={styles.itemTitle}>
+                      <button type="button" className={styles.itemButton}>{t.title}</button>
+                    </h3>
+                    <StatusTag status={t.acknowledgedAt ? "acked" : "failed"}
                     >
                       {t.acknowledgedAt ? "已归档" : "失败告警"}
-                    </span>
+                    </StatusTag>
                   </div>
                   <p className={styles.rationale}>{t.errorMessage}</p>
                   <p className={styles.time}>
@@ -1204,12 +1213,10 @@ export default function ProposalInbox({
                 <dl className={styles.meta}>
                   <dt>处理状态</dt>
                   <dd>
-                    <span
-                      className={styles.statusPill}
-                      data-status={selectedTask.acknowledgedAt ? "acked" : "failed"}
+                    <StatusTag status={selectedTask.acknowledgedAt ? "acked" : "failed"}
                     >
                       {selectedTask.acknowledgedAt ? "已确认归档" : "待处理"}
-                    </span>
+                    </StatusTag>
                   </dd>
                   <dt>执行主体</dt>
                   <dd>
@@ -1289,7 +1296,7 @@ export default function ProposalInbox({
             )}
           </div>
         ))}
-    </div>
+    </Drawer>
   );
 }
 
