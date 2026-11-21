@@ -1,3 +1,4 @@
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { useState, useEffect, useCallback } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
@@ -126,8 +127,9 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
     setView("detail");
   }
 
-  const panelContent = (
-    <div className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
+  return (
+    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label="Agent 管理"
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
       <header className={styles.header}>
         <h2 className={styles.title}>
           {view === "list" && "Agent 管理"}
@@ -185,16 +187,9 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
           />
         )}
       </div>
-    </div>
+    </SettingsPanelShell>
   );
 
-  if (embedded) return panelContent;
-
-  return (
-    <div className={styles.overlay} role="dialog" aria-modal aria-label="Agent 管理">
-      {panelContent}
-    </div>
-  );
 }
 
 /* ── List ─────────────────────────────────────────────────────── */
@@ -318,7 +313,7 @@ function AgentList({
         <div className={styles.oauthActionsRow}>
           <button
             type="button"
-            className={styles.submitBtn}
+            className={styles.cancelBtn}
             onClick={launchOAuthInstallRehearsal}
             disabled={launchingOAuth}
           >
@@ -586,7 +581,7 @@ function AgentDetail({
           <dt>创建时间</dt><dd>{agent.createdAt ? new Date(agent.createdAt).toLocaleString("zh-CN") : "—"}</dd>
         </dl>
         <button
-          className={agent.status === "active" ? styles.suspendBtn : styles.submitBtn}
+          className={agent.status === "active" ? styles.suspendBtn : styles.cancelBtn}
           onClick={toggleStatus}
         >
           {agent.status === "active" ? "暂停 Agent" : "恢复 Agent"}
@@ -637,7 +632,7 @@ function AgentDetail({
         <div className={styles.trustActions}>
           {trustDraft !== agent.trustLevel && (
             <button
-              className={styles.submitBtn}
+              className={styles.cancelBtn}
               onClick={saveTrustLevel}
               disabled={updatingTrust}
             >
@@ -728,7 +723,7 @@ function AgentDetail({
         </div>
         <button
           type="button"
-          className={styles.submitBtn}
+          className={styles.cancelBtn}
           disabled={savingQuota}
           onClick={async () => {
             setSavingQuota(true);
@@ -814,7 +809,7 @@ function AgentDetail({
             onChange={(e) => setCredExpiry(e.target.value)}
             placeholder="有效天数（空=永久）"
           />
-          <button type="submit" className={styles.submitBtn} disabled={creatingCred}>
+          <button type="submit" className={styles.cancelBtn} disabled={creatingCred}>
             {creatingCred ? "生成中…" : "生成新凭据"}
           </button>
         </form>

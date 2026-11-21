@@ -1,14 +1,4 @@
 /* BillingPanel — 与 AgentPage.module.css 保持同一设计语言 */
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--overlay);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding-top: 60px;
-  z-index: 400;
-}
 
 .panel {
   background: var(--surface);
@@ -41,7 +31,7 @@
 }
 
 .title {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
   margin: 0;
@@ -50,7 +40,7 @@
 .closeBtn {
   background: none;
   border: none;
-  font-size: 16px;
+  font-size: var(--text-lg);
   color: var(--ink-2);
   cursor: pointer;
   padding: var(--space-xs);
@@ -71,13 +61,13 @@
   padding: var(--space-2xl);
   text-align: center;
   color: var(--ink-3);
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .errorBanner {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--text-sm);
   padding: var(--space-sm) var(--space-lg);
   border-bottom: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
 }
@@ -85,7 +75,7 @@
 .section {}
 
 .sectionTitle {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -110,36 +100,36 @@
 }
 
 .planName {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
 
 .statusBadge {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
-  padding: 2px 7px;
+  padding: 2px var(--space-sm);
   border-radius: var(--radius-pill);
 }
 .statusOk   { background: color-mix(in srgb, var(--ok) 12%, transparent);     color: var(--ok); }
 .statusWarn { background: color-mix(in srgb, var(--warn) 12%, transparent);   color: var(--warn); }
 
 .planMeta {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-sm) var(--space-lg);
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink-2);
 }
 
 .trialNote {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--warn);
 }
 
 .usageGrid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-md);
 }
 
@@ -155,19 +145,19 @@
 .usageExceeded { border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 
 .usageLabel {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--ink-3);
 }
 
 .usageValue {
-  font-size: 20px;
+  font-size: var(--text-xl);
   font-weight: 600;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 
 .usageBar {
-  height: 4px;
+  height: var(--control-sm);
   background: var(--hairline);
   border-radius: 2px;
   overflow: hidden;
@@ -187,7 +177,7 @@
 
 .planOption {
   padding: var(--space-sm) var(--space-md);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -200,12 +190,11 @@
 .planOption:disabled { opacity: 0.5; cursor: default; }
 .planOptionActive {
   border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  opacity: 1;
 }
 
 .planNote {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
   margin: var(--space-sm) 0 0;
 }

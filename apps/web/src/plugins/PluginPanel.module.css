@@ -1,14 +1,4 @@
 /* PluginPanel — 插件与外部 MCP 工具管理 */
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--overlay);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding-top: 60px;
-  z-index: 400;
-}
 
 .panel {
   background: var(--surface);
@@ -41,7 +31,7 @@
 }
 
 .title {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
   margin: 0;
@@ -50,7 +40,7 @@
 .closeBtn {
   background: none;
   border: none;
-  font-size: 16px;
+  font-size: var(--text-lg);
   color: var(--ink-2);
   cursor: pointer;
   padding: var(--space-xs);
@@ -71,7 +61,7 @@
   border: none;
   border-bottom: 2px solid transparent;
   padding: var(--space-sm) var(--space-md);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--ink-2);
   cursor: pointer;
@@ -83,7 +73,7 @@
 .errorBanner {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--text-sm);
   padding: var(--space-sm) var(--space-lg);
   border-bottom: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
   flex-shrink: 0;
@@ -99,7 +89,7 @@
 
 .loading {
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: var(--text-sm);
   padding: var(--space-lg) 0;
 }
 
@@ -113,7 +103,7 @@
   background: var(--surface-sunk);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-  padding: var(--space-md);
+  padding: 0 var(--space-md);
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
@@ -121,25 +111,27 @@
 .pluginDisabled { opacity: 0.55; }
 
 .pluginRow {
+  cursor: pointer;
+  height: var(--row-h);
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
-.pluginName { font-size: 13px; font-weight: 500; color: var(--ink); flex: 1; }
+.pluginName { font-size: var(--text-sm); font-weight: 500; color: var(--ink); flex: 1; }
 .pluginMeta {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-sm);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 
 .kindBadge {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 2px var(--space-sm);
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
@@ -147,18 +139,18 @@
 }
 
 .disabledBadge {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--ink-3);
   background: var(--hover);
-  padding: 2px 6px;
+  padding: 2px var(--space-xs);
   border-radius: var(--radius-pill);
 }
 
 .uninstallBtn {
   align-self: flex-start;
   margin-top: var(--space-xs);
-  padding: 2px 10px;
-  font-size: 12px;
+  padding: 2px var(--space-sm);
+  font-size: var(--text-xs);
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
@@ -168,12 +160,12 @@
 .uninstallBtn:hover { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 
 .endpointUrl { word-break: break-all; }
-.endpointError { font-size: 12px; color: var(--danger); }
+.endpointError { font-size: var(--text-xs); color: var(--danger); }
 
 .section {}
 
 .sectionTitle {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -195,18 +187,17 @@
 .input, .select, .textarea {
   width: 100%;
   padding: var(--space-sm) var(--space-md);
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-  outline: none;
   box-sizing: border-box;
   font-family: inherit;
 }
 .input:focus, .select:focus, .textarea:focus {
-  border-color: var(--focus);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 20%, transparent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .textarea { resize: vertical; }

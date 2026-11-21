@@ -1,3 +1,5 @@
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
+import { Button } from "@syno/ui";
 import { useEffect, useState, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./BillingPanel.module.css";
@@ -89,12 +91,9 @@ export default function BillingPanel({ token, onClose, embedded = false }: Props
     }
   }
 
-  const inner = (
-    <div
-      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}
-      role={embedded ? "region" : "dialog"}
-      aria-label="计费管理"
-    >
+  return (
+    <SettingsPanelShell embedded={embedded} onClose={onClose} label="计费管理"
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
       <div className={styles.header}>
         <h2 className={styles.title}>计费与套餐</h2>
         {!embedded && (
@@ -164,30 +163,23 @@ export default function BillingPanel({ token, onClose, embedded = false }: Props
               <h3 className={styles.sectionTitle}>切换套餐</h3>
               <div className={styles.planGrid}>
                 {(["free", "pro", "team", "enterprise"] as const).map((p) => (
-                  <button
+                  <Button variant="secondary"
                     key={p}
                     className={`${styles.planOption} ${billing.plan.id === p ? styles.planOptionActive : ""}`}
                     onClick={() => { if (billing.plan.id !== p) changePlan(p); }}
                     disabled={changing || billing.plan.id === p}
                   >
                     {changing && targetPlan === p ? "切换中…" : PLAN_LABEL[p]}
-                  </button>
+                  </Button>
                 ))}
               </div>
             <p className={styles.planNote}>实际付款通过外部支付平台完成，切换后须在外部完成支付方生效。</p>
           </section>
         </div>
       )}
-    </div>
+    </SettingsPanelShell>
   );
 
-  if (embedded) return inner;
-
-  return (
-    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      {inner}
-    </div>
-  );
 }
 
 function UsageStat({ label, value, max, exceeded }: { label: string; value: number; max: number | null; exceeded: boolean }) {

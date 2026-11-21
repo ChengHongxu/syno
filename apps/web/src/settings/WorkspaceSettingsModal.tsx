@@ -1,3 +1,4 @@
+import { ModalShell } from "@syno/ui";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { XIcon } from "../components/icons.tsx";
 import styles from "./WorkspaceSettingsModal.module.css";
@@ -92,29 +93,9 @@ export default function WorkspaceSettingsModal({
     setPermPrincipalId(initialPrincipalId);
   }, [initialObject, initialPrincipalId]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div
-      className={styles.backdrop}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="workspace-settings-backdrop"
-    >
-      <div
-        className={styles.modal}
-        role="dialog"
-        aria-modal="true"
-        aria-label="工作区设置"
-        data-testid="workspace-settings-modal"
-      >
+    <ModalShell open onClose={onClose} showCloseButton={false} className={styles.frame} aria-label="工作区设置">
+      <div className={styles.modal} data-testid="workspace-settings-modal">
         <nav className={styles.sidebar} aria-label="工作区设置导航">
           <div className={styles.sidebarHeader}>
             <h2 className={styles.sidebarTitle}>工作区设置</h2>
@@ -266,6 +247,6 @@ export default function WorkspaceSettingsModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

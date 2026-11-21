@@ -1,3 +1,5 @@
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
+import { EmptyState } from "@syno/ui";
 /**
  * 事件订阅工作台（M3：outbox → webhook + 过滤 DSL）。
  *
@@ -171,14 +173,6 @@ export default function WebhookPanel({
     void loadList();
   }, [loadList]);
 
-  useEffect(() => {
-    if (embedded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, embedded]);
 
   const activeSub =
     selectedId === "new" ? null : subscriptions.find((s) => s.id === selectedId) ?? null;
@@ -378,11 +372,8 @@ export default function WebhookPanel({
   }
 
   return (
-    <div
-      className={embedded ? `${styles.container} ${styles.containerEmbedded}` : styles.container}
-      role={embedded ? "region" : "dialog"}
-      aria-label="事件订阅"
-    >
+    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label="事件订阅"
+      className={embedded ? `${styles.container} ${styles.containerEmbedded}` : styles.container}>
       <header className={styles.header}>
         <div className={styles.headerTitleGroup}>
           <h2 className={styles.headerTitle}>事件订阅</h2>
@@ -421,7 +412,7 @@ export default function WebhookPanel({
           </button>
           <button
             type="button"
-            className={styles.btnPrimary}
+            className={styles.btnSecondary}
             onClick={() => {
               setFreshSecret(null);
               setNotice(null);
@@ -461,17 +452,18 @@ export default function WebhookPanel({
           aria-label="事件订阅列表"
         >
           {subscriptions.length === 0 ? (
-            <div className={styles.emptyList}>
+            <EmptyState>
               暂无事件订阅。
               <br />
               新建后即可按空间、节点类型或风险等级把变更实时推送到外部 Agent Runtime。
-            </div>
+            </EmptyState>
           ) : (
             subscriptions.map((sub) => {
               const isSelected = sub.id === selectedId;
               return (
                 <button
                   key={sub.id}
+                  title={`${sub.name} · ${sub.filterSummary} · ${sub.lastStatusCode !== null ? `最近 HTTP ${sub.lastStatusCode} · ${formatShortTime(sub.lastTriggeredAt)}` : `尚未投递 · ${sub.targetUrl}`}`}
                   type="button"
                   className={`${styles.subCard} ${isSelected ? styles.subCardActive : ""}`}
                   onClick={() => {
@@ -491,12 +483,7 @@ export default function WebhookPanel({
                       {sub.enabled ? "已启用" : "已停用"}
                     </span>
                   </div>
-                  <div className={styles.subSummary}>{sub.filterSummary}</div>
-                  <div className={styles.subMeta}>
-                    {sub.lastStatusCode !== null
-                      ? `最近 HTTP ${sub.lastStatusCode} · ${formatShortTime(sub.lastTriggeredAt)}`
-                      : `尚未投递 · ${sub.targetUrl}`}
-                  </div>
+
                 </button>
               );
             })
@@ -674,7 +661,7 @@ export default function WebhookPanel({
             <div className={styles.btnRow}>
               <button
                 type="submit"
-                className={styles.btnPrimary}
+                className={styles.btnSecondary}
                 disabled={busy || Boolean(previewError)}
               >
                 {selectedId === "new" ? "创建订阅" : "保存更改"}
@@ -747,9 +734,9 @@ export default function WebhookPanel({
               </div>
 
               {deliveries.length === 0 ? (
-                <div className={styles.emptyList}>
+                <EmptyState>
                   尚无投递记录。点击上方「发送测试推送」或在工作空间修改满足过滤规则的文档即可触发。
-                </div>
+                </EmptyState>
               ) : (
                 <div className={styles.deliveryList}>
                   {deliveries.map((d) => {
@@ -802,6 +789,6 @@ export default function WebhookPanel({
           )}
         </main>
       </div>
-    </div>
+    </SettingsPanelShell>
   );
 }

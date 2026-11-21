@@ -1,14 +1,7 @@
 /* 工作区设置双栏弹窗（N1）— 严格复用 tokens.css 设计系统 */
 
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 500;
-  background: var(--overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-lg);
+.frame {
+  width: min(1140px, 100%);
 }
 
 .modal {
@@ -36,7 +29,7 @@
 
 /* ── 左侧导航栏 ── */
 .sidebar {
-  width: 224px;
+  width: 220px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -56,7 +49,7 @@
 
 .sidebarTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
@@ -70,7 +63,7 @@
 .groupLabel {
   margin: 0 0 var(--space-xs);
   padding: 0 var(--space-sm);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   color: var(--ink-3);
   letter-spacing: 0.02em;
@@ -81,14 +74,14 @@
   align-items: center;
   gap: var(--space-sm);
   width: 100%;
-  height: 32px;
+  height: var(--control-md);
   padding: 0 var(--space-sm);
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 400;
   text-align: left;
   cursor: pointer;
@@ -110,8 +103,8 @@
 }
 
 .tabBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* ── 右侧内容区 ── */
@@ -140,8 +133,8 @@
 .contentCrumb {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--space-6);
+  font-size: var(--text-xs);
   color: var(--ink-3);
   min-width: 0;
   white-space: nowrap;
@@ -179,11 +172,13 @@
 }
 
 .closeBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .panelHost {
+  width: min(100%, 880px);
+  align-self: flex-start;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -196,7 +191,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 
@@ -232,14 +227,14 @@
 
 .vaultTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
 
 .vaultDesc {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-2);
   line-height: 1.5;
 }
@@ -252,7 +247,7 @@
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
@@ -272,13 +267,13 @@
 .noSpaceNotice {
   padding: var(--space-2xl);
   text-align: center;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 
 /* 窄屏适配：左侧栏折叠为顶部横向导航条 */
 @media (max-width: 767px) {
-  .backdrop {
+  :global(.modal-overlay):has(> .frame) {
     padding: 0;
   }
 

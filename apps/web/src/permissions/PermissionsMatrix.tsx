@@ -1,3 +1,4 @@
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./PermissionsMatrix.module.css";
@@ -130,6 +131,15 @@ const RELATION_LABEL: Record<Relation, string> = {
   editor: "编辑",
   publisher: "发布",
   owner: "所有者",
+};
+
+const RELATION_ICON: Record<Relation, string> = {
+  viewer: "M1 8s2.8-5 7-5 7 5 7 5-2.8 5-7 5-7-5-7-5Zm9 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+  commenter: "M2 3h12v8H7l-4 3v-3H2Z",
+  approver: "m3 8 3 3 7-7",
+  editor: "m3 10 8-8 3 3-8 8-4 1Z",
+  publisher: "M8 11V2m-4 4 4-4 4 4M2 10v4h12v-4",
+  owner: "m2 4 3 3 3-5 3 5 3-3-2 8H4Zm2 10h8",
 };
 
 const ROLE_ORDER: readonly Relation[] = [
@@ -469,12 +479,8 @@ export default function PermissionsMatrix({
   const humanCount = matrix?.principals.filter((p) => p.kind === "human").length ?? 0;
 
   return (
-    <div
-      className={embedded ? `${styles.container} ${styles.containerEmbedded}` : styles.container}
-      role={embedded ? "region" : "dialog"}
-      aria-modal={embedded ? undefined : "true"}
-      aria-label="权限与授权"
-    >
+    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label="权限与授权"
+      className={embedded ? `${styles.container} ${styles.containerEmbedded}` : styles.container}>
       <header className={styles.header}>
         <div className={styles.headerTitleGroup}>
           <h2 className={styles.headerTitle}>权限与授权</h2>
@@ -558,13 +564,13 @@ export default function PermissionsMatrix({
         <div className={styles.legend} aria-label="矩阵图例">
           <span className={styles.legendItem}>
             <span className={styles.legendDotDirect} aria-hidden />
-            <span>实心：本级显式授予</span>
+            <span>本级授予</span>
           </span>
           <span className={styles.legendItem}>
             <span className={styles.legendInheritedMark} aria-hidden>
               ↳
             </span>
-            <span>虚线：沿上级继承</span>
+            <span>上级继承</span>
           </span>
         </div>
       </div>
@@ -753,6 +759,7 @@ export default function PermissionsMatrix({
                                   className={styles.cellBtn}
                                   data-selected={String(isSelected)}
                                   data-blocked={cell?.statusBlocked ? "true" : undefined}
+                                  title={`${primary ? RELATION_LABEL[primary] : "无权限"}${cell?.inheritedFrom ? ` / 自${cell.inheritedFrom.title}` : ""}${cell?.directExpiresAt ? " / 临时授权" : ""}${cell?.statusBlocked ? " / 已暂停拦截" : ""}`}
                                   aria-label={`${p.displayName} 在 ${resItem.title} 上的权限：${
                                     primary ? RELATION_LABEL[primary] : "无权限"
                                   }${
@@ -763,53 +770,12 @@ export default function PermissionsMatrix({
                                   onClick={() => selectCell(resItem.object, p.id, true)}
                                   onKeyDown={(e) => handleGridKeyDown(e, rIdx, cIdx)}
                                 >
-                                  {!primary ? (
-                                    <span className={styles.cellEmpty} aria-hidden>
-                                      —
+                                  {primary && (
+                                    <span className={styles.rolePill} data-rel={primary} data-mode={isDirectMode ? "direct" : "inherited"} aria-hidden>
+                                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round">
+                                        <path d={RELATION_ICON[primary]} />
+                                      </svg>
                                     </span>
-                                  ) : (
-                                    <>
-                                      <span
-                                        className={styles.rolePill}
-                                        data-mode={isDirectMode ? "direct" : "inherited"}
-                                        data-rel={primary}
-                                        data-agent={p.kind === "agent" ? "true" : undefined}
-                                      >
-                                        {isDirectMode ? (
-                                          <span className={styles.directDot} aria-hidden />
-                                        ) : (
-                                          <span className={styles.inheritGlyph} aria-hidden>
-                                            ↳
-                                          </span>
-                                        )}
-                                        <span>{RELATION_LABEL[primary]}</span>
-                                        {cell?.directExpiresAt && isDirectMode && (
-                                          <ClockMiniIcon />
-                                        )}
-                                      </span>
-
-                                      {cell?.statusBlocked ? (
-                                        <span className={styles.cellSourceHint}>已暂停拦截</span>
-                                      ) : cell?.source === "inherited" && cell.inheritedFrom ? (
-                                        <span
-                                          className={styles.cellSourceHint}
-                                          title={`继承自 ${SCOPE_LABEL[cell.inheritedFrom.type]}：${cell.inheritedFrom.title}`}
-                                        >
-                                          自 {cell.inheritedFrom.title}
-                                        </span>
-                                      ) : cell?.source === "both" && cell.inheritedFrom ? (
-                                        <span
-                                          className={styles.cellSourceHint}
-                                          title={`本级显式「${
-                                            cell.directPrimary ? RELATION_LABEL[cell.directPrimary] : ""
-                                          }」，同时上级「${cell.inheritedFrom.title}」授予「${
-                                            RELATION_LABEL[cell.inheritedFrom.relation]
-                                          }」`}
-                                        >
-                                          含上级继承
-                                        </span>
-                                      ) : null}
-                                    </>
                                   )}
                                 </button>
                               </td>
@@ -1123,7 +1089,7 @@ export default function PermissionsMatrix({
           </aside>
         </div>
       )}
-    </div>
+    </SettingsPanelShell>
   );
 }
 
@@ -1192,15 +1158,6 @@ function ResourceTypeIcon({ type, nodeType }: { type: TargetType; nodeType: stri
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M4 2.2h5.5L13 5.7v8.1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
       <path d="M9.5 2.2v3.5H13M5.5 8.5h5M5.5 11h3.5" />
-    </svg>
-  );
-}
-
-function ClockMiniIcon() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-label="临时时效授权">
-      <circle cx="6" cy="6" r="4.5" />
-      <path d="M6 3.6V6l1.6 1" />
     </svg>
   );
 }

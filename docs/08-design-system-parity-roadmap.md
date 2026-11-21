@@ -269,7 +269,7 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 
 ### D5 — 设置族七面板统一
 
-实测 1000px 视口下弹层宽 968px，固定 220px 导航后右栏宽 746–748px，占弹层约 77%。右栏宽度验收口径待确认。
+2026-11-21 确认以右栏可用宽度验收。1000px 视口下，968px 弹层扣除 220px 导航和边框后，右栏约 746–748px。
 
 - **范围**：`settings/WorkspaceSettingsModal.*`、`agents/AgentPage.*`、`permissions/PermissionsMatrix.*`、`webhooks/WebhookPanel.*`、`billing/BillingPanel.*`、`orgs/OrgPanel.*`、`plugins/PluginPanel.*`、`portability/PortabilityModal.*`、`share/ShareModal.*`
 - **任务**：
@@ -280,7 +280,7 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
   5. **审计**：`Select` 换自绘组件，日期区间换 `DatePickerPopover`（复用数据库的日期弹层），字段全部 32px 高、标签 12px muted；
   6. **Webhook / 插件 / SSO**：列表统一 `--row-h`，按钮降为 secondary/ghost，空状态换 `EmptyState` 原语。
 - **验收**：
-  - 每个面板：内容区 `scrollWidth === clientWidth`（无横向滚动）、内容宽度 ≥ 弹层 80%；
+  - 七个面板的内容区均满足 `scrollWidth === clientWidth`。桌面布局下左导航宽 220px，内容左对齐，宽度等于 `min(右栏可用宽度, 880px)`。
   - 每个面板主按钮数 ≤ 1，且背景色 === `var(--accent)`；
   - 权限矩阵 1000px 宽度下首列固定、无单元格换行溢出；
   - 深浅两主题截图 × 7 张归档。
@@ -372,8 +372,8 @@ Syno 不缺设计 token，缺的是**把 token 接进组件的中间层**：颜�
 | **D1** | Token 收口与双主题单源 | `[x]` | `5537c48` | `.tmp/design-parity/verify-d1.ts` | 浅色画布及面板采用暖白 `#fdfcfb`。未定义变量引用归零，总违规 401。 |
 | **D2** | 原语层接线（`@syno/ui` → 主应用） | `[x]` | `261471f` | `.tmp/design-parity/verify-d2.ts` | 按钮类 95，存量违规 383，五处双主题共十组边界外像素差异均为零。 |
 | **D3** | 框架层：顶栏 / 侧栏 / 状态条 | `[x]` | `8340353` | `.tmp/design-parity/verify-d3.ts` | 双主题五档视口，四个动作中心均距顶 22px。 |
-| **D4** | 数据库视图族（密度与工具条） | `[x]` | `feat(D4): 统一数据库视图与工具条密度` | `.tmp/design-parity/verify-d4.ts` | 表格和看板双主题参考已归档。1000px 下七个工具同排，记录行高 36px。 |
-| **D5** | 设置族七面板统一 | `[~]` | | `.tmp/design-parity/verify-d5.ts` | 宽度规格待裁决 |
+| **D4** | 数据库视图族（密度与工具条） | `[x]` | `ff7ee8a` | `.tmp/design-parity/verify-d4.ts` | 表格和看板双主题参考已归档。1000px 下七个工具同排，记录行高 36px。 |
+| **D5** | 设置族七面板统一 | `[~]` | | `.tmp/design-parity/verify-d5.ts` | 已确认按右栏可用宽度验收，最大 880px。 |
 | **D6** | 协作面：评论 / 历史 / 分享 / 收件箱 | `[~]` | | `.tmp/design-parity/verify-d6.ts` | A/B 已有双主题记录，待视觉对照。 |
 | **D7** | 全量一致性验收与文档收口 | `[ ]` | | `verify-design-parity.ts` | |
 

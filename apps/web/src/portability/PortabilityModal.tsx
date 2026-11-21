@@ -1,4 +1,7 @@
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { useEffect, useRef, useState } from "react";
+import { Select } from "@syno/ui";
+import { DatePickerPopover } from "../editor/collection/DatePickerPopover.tsx";
 import { authHeaders } from "../lib/api.ts";
 import styles from "./PortabilityModal.module.css";
 
@@ -107,6 +110,12 @@ export function PortabilityModal({
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   // 审计导出状态
+  const [dateField, setDateField] = useState<{ edge: "from" | "to"; anchor: HTMLButtonElement } | null>(null);
+  useEffect(() => {
+    if (!dateField) return;
+    const picker = document.querySelector<HTMLElement>('[data-testid="date-picker-popover"]');
+    picker?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  }, [dateField]);
   const [auditFormat, setAuditFormat] = useState<"jsonl" | "csv">("jsonl");
   const [auditFrom, setAuditFrom] = useState("");
   const [auditTo, setAuditTo] = useState("");
@@ -115,14 +124,6 @@ export function PortabilityModal({
   const [auditExporting, setAuditExporting] = useState(false);
   const [auditDone, setAuditDone] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (embedded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, embedded]);
 
   useEffect(() => {
     if (tab !== "ops") return;
@@ -307,13 +308,9 @@ export function PortabilityModal({
     audit: { title: "审计导出", subtitle: "导出全部变更审计记录（JSONL / CSV），支持按时间与风险过滤" },
   };
 
-  const inner = (
-    <aside
-      className={embedded ? `${styles.drawer} ${styles.drawerEmbedded}` : styles.drawer}
-      role={embedded ? "region" : "dialog"}
-      aria-modal={embedded ? undefined : "true"}
-      aria-label={embedded ? tabMeta[tab].title : "数据迁移：全库导出与 Notion 导入"}
-    >
+  return (
+    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label={embedded ? tabMeta[tab].title : "数据导出与迁移"}
+      className={embedded ? `${styles.drawer} ${styles.drawerEmbedded}` : styles.drawer}>
       <div className={styles.header}>
         <div className={styles.titleGroup}>
           <h2 className={styles.title}>{embedded && hideTabs ? tabMeta[tab].title : "数据导出与迁移"}</h2>
@@ -692,46 +689,46 @@ export function PortabilityModal({
                 导出当前工作空间全部变更记录（审计链）为 JSONL 或 CSV，可按时间段、操作名、最低风险等级过滤。每条记录包含 seq、hash、prev_hash 与 payload，可用外部脚本独立重放验证哈希链完整性。只有工作空间所有者可导出。
               </div>
 
-              <div className={styles.card}>
+              <div className={styles.card} onKeyDown={(event) => {
+                if (event.key === "Escape" && event.defaultPrevented) event.stopPropagation();
+                if (event.key !== "Tab" || !dateField) return;
+                const picker = (event.target as Element).closest('[data-testid="date-picker-popover"]');
+                if (!picker) return;
+                event.stopPropagation();
+                const controls = picker.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+                const first = controls[0];
+                const last = controls[controls.length - 1];
+                if (event.shiftKey ? event.target === first : event.target === last) {
+                  event.preventDefault();
+                  (event.shiftKey ? last : first)?.focus();
+                }
+              }}>
                 <div className={styles.field}>
-                  <label className={styles.fieldLabel} htmlFor="audit-format-select">
-                    导出格式
-                  </label>
-                  <select
-                    id="audit-format-select"
-                    className={styles.select}
-                    value={auditFormat}
-                    onChange={(e) => setAuditFormat(e.target.value as "jsonl" | "csv")}
-                  >
-                    <option value="jsonl">JSONL（每行一条 JSON，含完整 payload，推荐用于脚本校验）</option>
-                    <option value="csv">CSV（表格可读，payload 序列化为 JSON 字符串）</option>
-                  </select>
+                  <Select label="导出格式" className={styles.select}
+                    value={auditFormat} options={[
+                      { value: "jsonl", label: "JSONL（每行一条 JSON，含完整 payload，推荐用于脚本校验）" },
+                      { value: "csv", label: "CSV（表格可读，payload 序列化为 JSON 字符串）" }
+                    ]} onChange={(value) => setAuditFormat(value as typeof auditFormat)} />
                 </div>
 
                 <div className={styles.field}>
                   <label className={styles.fieldLabel} htmlFor="audit-from-input">
                     起始时间（可选）
                   </label>
-                  <input
-                    id="audit-from-input"
-                    type="datetime-local"
-                    className={styles.select}
-                    value={auditFrom}
-                    onChange={(e) => setAuditFrom(e.target.value)}
-                  />
+                  <button aria-expanded={dateField?.edge === "from"} id="audit-from-input" type="button" className={styles.select} aria-haspopup="dialog"
+                    onClick={(event) => setDateField({ edge: "from", anchor: event.currentTarget })}>
+                    {auditFrom.replace("T", " ") || "选择日期与时间"}
+                  </button>
                 </div>
 
                 <div className={styles.field}>
                   <label className={styles.fieldLabel} htmlFor="audit-to-input">
                     截止时间（可选）
                   </label>
-                  <input
-                    id="audit-to-input"
-                    type="datetime-local"
-                    className={styles.select}
-                    value={auditTo}
-                    onChange={(e) => setAuditTo(e.target.value)}
-                  />
+                  <button aria-expanded={dateField?.edge === "to"} id="audit-to-input" type="button" className={styles.select} aria-haspopup="dialog"
+                    onClick={(event) => setDateField({ edge: "to", anchor: event.currentTarget })}>
+                    {auditTo.replace("T", " ") || "选择日期与时间"}
+                  </button>
                 </div>
 
                 <div className={styles.field}>
@@ -749,24 +746,33 @@ export function PortabilityModal({
                 </div>
 
                 <div className={styles.field}>
-                  <label className={styles.fieldLabel} htmlFor="audit-risk-select">
-                    最低风险等级（可选）
-                  </label>
-                  <select
-                    id="audit-risk-select"
-                    className={styles.select}
-                    value={auditMinRisk}
-                    onChange={(e) => setAuditMinRisk(e.target.value as "" | "0" | "1" | "2" | "3" | "4")}
-                  >
-                    <option value="">全部（0–4）</option>
-                    <option value="0">0 以上（含只读）</option>
-                    <option value="1">1 以上（含低风险）</option>
-                    <option value="2">2 以上（含中风险）</option>
-                    <option value="3">3 以上（含高风险）</option>
-                    <option value="4">4（仅不可逆）</option>
-                  </select>
+                  <Select label="最低风险等级（可选）" className={styles.select}
+                    value={auditMinRisk || "all"} options={[
+                      { value: "all", label: "全部（0–4）" },
+                      { value: "0", label: "0 以上（含只读）" },
+                      { value: "1", label: "1 以上（含低风险）" },
+                      { value: "2", label: "2 以上（含中风险）" },
+                      { value: "3", label: "3 以上（含高风险）" },
+                      { value: "4", label: "4（仅不可逆）" }
+                    ]} onChange={(value) => setAuditMinRisk((value === "all" ? "" : value) as typeof auditMinRisk)} />
                 </div>
 
+                {dateField && (
+                  <DatePickerPopover anchor={dateField.anchor.getBoundingClientRect()}
+                    label={dateField.edge === "from" ? "起始时间" : "截止时间"}
+                    value={dateField.edge === "from" ? auditFrom : auditTo}
+                    onSave={(value) => {
+                      const start = typeof value === "string" ? value : value?.start ?? "";
+                      const local = start.length === 10 ? `${start}T00:00` : start;
+                      (dateField.edge === "from" ? setAuditFrom : setAuditTo)(local);
+                      if (typeof value === "object" && value?.end) {
+                        setAuditFrom(local);
+                        setAuditTo(value.end.length === 10 ? `${value.end}T23:59` : value.end);
+                      }
+                    }}
+                    onClose={() => { dateField.anchor.focus(); setDateField(null); }}
+                  />
+                )}
                 <button
                   type="button"
                   className={styles.primaryBtn}
@@ -785,15 +791,7 @@ export function PortabilityModal({
             </>
           )}
         </div>
-      </aside>
+      </SettingsPanelShell>
   );
 
-  if (embedded) return inner;
-
-  return (
-    <>
-      <div className={styles.backdrop} onClick={onClose} aria-hidden="true" />
-      {inner}
-    </>
-  );
 }

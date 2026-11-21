@@ -1,3 +1,4 @@
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { Button, EmptyState } from "@syno/ui";
 import { useEffect, useState, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
@@ -75,12 +76,9 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
     }
   }
 
-  const inner = (
-    <div
-      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}
-      role={embedded ? "region" : "dialog"}
-      aria-label="插件管理"
-    >
+  return (
+    <SettingsPanelShell embedded={embedded} onClose={onClose} label="插件管理"
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
       <div className={styles.header}>
         <h2 className={styles.title}>插件与外部工具</h2>
         {!embedded && (
@@ -105,14 +103,14 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
               ) : (
                 <div className={styles.pluginList}>
                   {plugins.map((p) => (
-                    <div key={p.id} className={`${styles.pluginCard} ${!p.enabled ? styles.pluginDisabled : ""}`}>
-                      <div className={styles.pluginRow}>
+                    <details key={p.id} className={`${styles.pluginCard} ${!p.enabled ? styles.pluginDisabled : ""}`}>
+                      <summary className={styles.pluginRow}>
                         <span className={styles.pluginName}>{p.name}</span>
                         <span className={`${styles.kindBadge} ${styles[`kind_${p.kind}`] ?? ""}`}>
                           {KIND_LABEL[p.kind] ?? p.kind}
                         </span>
                         {!p.enabled && <span className={styles.disabledBadge}>已禁用</span>}
-                      </div>
+                      </summary>
                       <div className={styles.pluginMeta}>
                         <span>{p.slug}</span>
                         <span>v{p.version}</span>
@@ -121,7 +119,7 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
                       {p.enabled && (
                         <button className={styles.uninstallBtn} onClick={() => uninstall(p.id)}>卸载</button>
                       )}
-                    </div>
+                    </details>
                   ))}
                 </div>
               )}
@@ -138,19 +136,19 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
               ) : (
                 <div className={styles.endpointList}>
                   {endpoints.map((e) => (
-                    <div key={e.id} className={`${styles.endpointCard} ${!e.enabled ? styles.pluginDisabled : ""}`}>
-                      <div className={styles.pluginRow}>
+                    <details key={e.id} className={`${styles.endpointCard} ${!e.enabled ? styles.pluginDisabled : ""}`}>
+                      <summary className={styles.pluginRow}>
                         <span className={styles.pluginName}>{e.name}</span>
                         <span className={styles.kindBadge}>{e.transport}</span>
                         {!e.enabled && <span className={styles.disabledBadge}>已禁用</span>}
-                      </div>
+                      </summary>
                       <div className={styles.pluginMeta}>
                         <span className={styles.endpointUrl}>{e.endpointUrl}</span>
                         <span>认证: {e.authScheme}</span>
                       </div>
                       {e.lastError && <div className={styles.endpointError}>错误: {e.lastError}</div>}
                       {e.lastSeenAt && <div className={styles.pluginMeta}>最近在线: {new Date(e.lastSeenAt).toLocaleString("zh-CN")}</div>}
-                    </div>
+                    </details>
                   ))}
                 </div>
               )}
@@ -158,16 +156,9 @@ export default function PluginPanel({ token, onClose, embedded = false }: Props)
             </>
           )}
         </div>
-      </div>
+      </SettingsPanelShell>
   );
 
-  if (embedded) return inner;
-
-  return (
-    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      {inner}
-    </div>
-  );
 }
 
 function InstallForm({ token, onInstalled }: { token: string; onInstalled: () => void }) {
@@ -219,7 +210,7 @@ function InstallForm({ token, onInstalled }: { token: string; onInstalled: () =>
           onChange={(e) => setManifest(e.target.value)}
           rows={4}
         />
-        <Button variant="primary" size="lg" onClick={save} disabled={saving || !name || !slug}>
+        <Button variant="secondary" size="lg" onClick={save} disabled={saving || !name || !slug}>
           {saving ? "安装中…" : "安装"}
         </Button>
       </div>
@@ -275,7 +266,7 @@ function EndpointForm({ token, onCreated }: { token: string; onCreated: () => vo
           </select>
         </div>
         <input className={styles.input} type="password" placeholder="Bearer Token（可选）" value={tokenRef} onChange={(e) => setTokenRef(e.target.value)} />
-        <Button variant="primary" size="lg" onClick={save} disabled={saving || !name || !endpointUrl}>
+        <Button variant="secondary" size="lg" onClick={save} disabled={saving || !name || !endpointUrl}>
           {saving ? "注册中…" : "注册"}
         </Button>
       </div>

@@ -1,4 +1,5 @@
-import { Button } from "@syno/ui";
+import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
+import { Button, EmptyState } from "@syno/ui";
 import { useEffect, useState, useCallback } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./OrgPanel.module.css";
@@ -88,12 +89,9 @@ export default function OrgPanel({ token, onClose, embedded = false }: Props) {
 
   const activeOrg = orgs?.find((o) => o.id === selectedOrg);
 
-  const inner = (
-    <div
-      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}
-      role={embedded ? "region" : "dialog"}
-      aria-label="组织与 SSO"
-    >
+  return (
+    <SettingsPanelShell embedded={embedded} onClose={onClose} label="组织与 SSO"
+      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
       <div className={styles.header}>
         <h2 className={styles.title}>组织与 SSO</h2>
         {!embedded && (
@@ -126,7 +124,7 @@ export default function OrgPanel({ token, onClose, embedded = false }: Props) {
                   </button>
                 ))}
                 {orgs?.length === 0 && (
-                  <div className={styles.empty}>还没有加入任何组织</div>
+                  <EmptyState>还没有加入任何组织</EmptyState>
                 )}
               </div>
 
@@ -164,7 +162,7 @@ export default function OrgPanel({ token, onClose, embedded = false }: Props) {
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                   />
-                  <Button variant="primary" size="lg" onClick={createOrg} disabled={creating || !newSlug || !newName}>
+                  <Button variant="secondary" size="lg" onClick={createOrg} disabled={creating || !newSlug || !newName}>
                     {creating ? "创建中…" : "创建"}
                   </Button>
                 </div>
@@ -175,30 +173,30 @@ export default function OrgPanel({ token, onClose, embedded = false }: Props) {
           {tab === "sso" && (
             <>
               {!selectedOrg ? (
-                <div className={styles.empty}>请先在「组织成员」中选择一个组织</div>
+                <EmptyState>请先在「组织成员」中选择一个组织</EmptyState>
               ) : (
                 <>
                   <div className={styles.section}>
                     <h3 className={styles.sectionTitle}>SSO 连接 · {activeOrg?.name}</h3>
                     {connections.length === 0 ? (
-                      <div className={styles.empty}>还未配置 SSO 连接</div>
+                      <EmptyState>还未配置 SSO 连接</EmptyState>
                     ) : (
                       <div className={styles.connList}>
                         {connections.map((c) => (
-                          <div key={c.id} className={styles.connCard}>
-                            <div className={styles.connRow}>
+                          <details key={c.id} className={styles.connCard}>
+                            <summary className={styles.connRow}>
                               <span className={styles.connName}>{c.name}</span>
                               <span className={`${styles.kindBadge} ${c.kind === "oidc" ? styles.kindOidc : styles.kindSaml}`}>
                                 {c.kind.toUpperCase()}
                               </span>
                               {!c.enabled && <span className={styles.disabledBadge}>已禁用</span>}
-                            </div>
+                            </summary>
                             {c.issuerUrl && <div className={styles.connDetail}>Issuer: {c.issuerUrl}</div>}
                             {c.metadataUrl && <div className={styles.connDetail}>Metadata: {c.metadataUrl}</div>}
                             {c.domains.length > 0 && (
                               <div className={styles.connDetail}>邮箱域: {c.domains.join(", ")}</div>
                             )}
-                          </div>
+                          </details>
                         ))}
                       </div>
                     )}
@@ -213,16 +211,9 @@ export default function OrgPanel({ token, onClose, embedded = false }: Props) {
             </>
           )}
         </div>
-      </div>
+      </SettingsPanelShell>
   );
 
-  if (embedded) return inner;
-
-  return (
-    <div className={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      {inner}
-    </div>
-  );
 }
 
 function SsoForm({ token, organizationId, onCreated }: { token: string; organizationId: string; onCreated: () => void }) {
@@ -279,7 +270,7 @@ function SsoForm({ token, organizationId, onCreated }: { token: string; organiza
           <input className={styles.input} placeholder="Metadata URL" value={metadataUrl} onChange={(e) => setMetadataUrl(e.target.value)} />
         )}
         <input className={styles.input} placeholder="允许的邮箱域（逗号分隔，如 acme.com,acme.cn）" value={domains} onChange={(e) => setDomains(e.target.value)} />
-        <Button variant="primary" size="lg" onClick={save} disabled={saving || !name}>
+        <Button variant="secondary" size="lg" onClick={save} disabled={saving || !name}>
           {saving ? "保存中…" : "保存连接"}
         </Button>
       </div>
