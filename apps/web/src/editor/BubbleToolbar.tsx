@@ -10,6 +10,7 @@ import {
 } from "./blocks/blockTransform.ts";
 import { NOTION_BG_COLORS, NOTION_TEXT_COLORS } from "./blocks/colorPalette.ts";
 import { CommentIcon } from "../components/icons.tsx";
+import { formatShortcut } from "../lib/shortcuts.ts";
 import styles from "./BubbleToolbar.module.css";
 
 const BUBBLE_MENU_OPTIONS = { placement: "top" as const, offset: 8 };
@@ -233,7 +234,7 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             className={styles.btn}
             data-active={editor.isActive("bold")}
             onMouseDown={keepFocus(() => editor.chain().focus().toggleBold().run())}
-            title="加粗 Ctrl+B"
+            title={`加粗 ${formatShortcut("Mod+B")}`}
             aria-label="加粗"
             data-testid="bubble-bold-btn"
           >
@@ -245,7 +246,7 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             className={styles.btn}
             data-active={editor.isActive("italic")}
             onMouseDown={keepFocus(() => editor.chain().focus().toggleItalic().run())}
-            title="斜体 Ctrl+I"
+            title={`斜体 ${formatShortcut("Mod+I")}`}
             aria-label="斜体"
             data-testid="bubble-italic-btn"
           >
@@ -257,7 +258,7 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             className={styles.btn}
             data-active={editor.isActive("underline")}
             onMouseDown={keepFocus(() => editor.chain().focus().toggleUnderline().run())}
-            title="下划线 Ctrl+U"
+            title={`下划线 ${formatShortcut("Mod+U")}`}
             aria-label="下划线"
             data-testid="bubble-underline-btn"
           >
@@ -269,7 +270,7 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             className={styles.btn}
             data-active={editor.isActive("strike")}
             onMouseDown={keepFocus(() => editor.chain().focus().toggleStrike().run())}
-            title="删除线 Ctrl+Shift+S"
+            title={`删除线 ${formatShortcut("Mod+Shift+S")}`}
             aria-label="删除线"
             data-testid="bubble-strike-btn"
           >
@@ -293,7 +294,7 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             className={styles.btn}
             data-active={isLinkActive || panel === "link"}
             onMouseDown={keepFocus(openLinkEditor)}
-            title="插入链接 Ctrl+K"
+            title={`插入链接 ${formatShortcut("Mod+K")}`}
             aria-label="插入链接"
             data-testid="bubble-link-btn"
           >

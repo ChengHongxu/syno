@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { callOp } from "../lib/api.ts";
+import { formatShortcut } from "../lib/shortcuts.ts";
 import { BoltIcon, XIcon } from "../components/icons.tsx";
 import {
   buildCaptureBlocks,
@@ -236,8 +237,7 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
 
           <footer className={styles.footer}>
             <span className={styles.hint}>
-              <kbd>⌘</kbd>
-              <kbd>↵</kbd> 保存 · <kbd>Esc</kbd> 关闭
+              <kbd>{formatShortcut("Mod+Enter")}</kbd> 保存 · <kbd>{formatShortcut("Esc")}</kbd> 关闭
             </span>
             <button type="submit" className={styles.primaryBtn} disabled={empty || saving}>
               {saving ? "保存中…" : "存入收集箱"}

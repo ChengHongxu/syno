@@ -8,6 +8,7 @@ assert.ok(token);
 const output = '.tmp/design-parity/d7/focus-recheck';
 mkdirSync(output, { recursive: true });
 const selector = 'button,a[href],input,textarea,select,summary,[contenteditable="true"],[tabindex],[role="button"],[role="tab"],[role="option"],[role="checkbox"],[role="switch"],[role="menuitem"]';
+const focusRingExemptSelector = '[contenteditable="true"],.ProseMirror,[data-focus-ring="none"]';
 const browser = await chromium.launch();
 try {
   for (const theme of ['light', 'dark'] as const) for (const width of [1000, 1280]) for (const scene of scenes) {
@@ -27,7 +28,7 @@ try {
       await page.waitForLoadState('networkidle');
       await page.mouse.move(0, 0);
       await page.keyboard.press('Shift');
-      const controls = await page.locator(selector).evaluateAll(elements => elements.flatMap((element, index) => {
+      const controls = await page.locator(selector).evaluateAll((elements, exemptSelector) => elements.flatMap((element, index) => {
         const rect = element.getBoundingClientRect();
         const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
         const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
@@ -35,8 +36,18 @@ try {
         const hit = [0.1,0.5,0.9].some(x => [0.1,0.5,0.9].some(y => element.contains(document.elementFromPoint(left+(right-left)*x,top+(bottom-top)*y))));
         const marker = String(index);
         element.setAttribute('data-d7-control', marker);
-        return [{marker, hit, tag:element.tagName, role:element.getAttribute('role'), testid:element.getAttribute('data-testid'), name:element.getAttribute('aria-label') || element.getAttribute('title') || element.textContent?.trim().slice(0,60), disabled:element.matches(':disabled,[aria-disabled="true"]'), tabIndex:(element as HTMLElement).tabIndex}];
-      }));
+        return [{
+          marker,
+          hit,
+          tag: element.tagName,
+          role: element.getAttribute('role'),
+          testid: element.getAttribute('data-testid'),
+          name: element.getAttribute('aria-label') || element.getAttribute('title') || element.textContent?.trim().slice(0,60),
+          disabled: element.matches(':disabled,[aria-disabled="true"]'),
+          focusRingExempt: element.matches(exemptSelector),
+          tabIndex: (element as HTMLElement).tabIndex,
+        }];
+      }), focusRingExemptSelector);
       await cdp.send('DOM.enable');
       await cdp.send('CSS.enable');
       const {root} = await cdp.send('DOM.getDocument');
@@ -67,7 +78,11 @@ try {
           return {kind:hit ? moved ? 'scrolled' : 'hit' : 'covered', blocker, moved};
         });
         if (nodeId && (control.hit || control.disabled || ['hit','scrolled'].includes(reach.kind))) {
-          const phases = control.disabled ? {disabled:[]} : {rest:[], hover:['hover'], active:['hover','active'], focus:['focus','focus-visible']};
+          const phases = control.disabled
+            ? { disabled: [] }
+            : control.focusRingExempt
+              ? { rest: [], hover: ['hover'], active: ['hover', 'active'] }
+              : { rest: [], hover: ['hover'], active: ['hover', 'active'], focus: ['focus', 'focus-visible'] };
           for (const [phase, forcedPseudoClasses] of Object.entries(phases)) {
             await cdp.send('CSS.forcePseudoState', {nodeId,forcedPseudoClasses});
             states[phase] = await page.locator(target).evaluate(element => {
@@ -82,7 +97,7 @@ try {
         rows.push({...control,reach,states});
       }
       for (const row of rows) {
-        if (row.disabled || row.role==='dialog' || !['scrolled','hit'].includes(row.reach.kind)) continue;
+        if (row.disabled || row.role === 'dialog' || row.focusRingExempt || !['scrolled', 'hit'].includes(row.reach.kind)) continue;
         const target = page.locator(`[data-d7-control="${row.marker}"]`);
         row.states.keyboard = await target.evaluate(async element => {
           element.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});

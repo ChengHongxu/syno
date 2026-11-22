@@ -51,7 +51,16 @@
 }
 
 .createWrap { position: relative; display: flex; align-items: center; }
-.statusAnchor { anchor-name: --shell-sync; flex: 0 0 var(--control-sm); }
+.statusAnchor {
+  display: none;
+  anchor-name: --shell-sync;
+  flex: 0 0 var(--control-sm);
+  height: var(--control-sm);
+  pointer-events: none;
+}
+.canvas:has(.canvasScroll > [aria-label="协作连接状态"]:not([hidden]):not([aria-hidden="true"]):not([data-state="synced"]):not([data-status="synced"])) .statusAnchor {
+  display: block;
+}
 .canvasScroll > [aria-label="协作连接状态"] {
   position: absolute;
   position-anchor: --shell-sync;
@@ -680,14 +689,18 @@
 .offlineBanner {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px 24px 0;
+  gap: var(--space-sm);
+  margin: var(--space-sm) var(--space-xl) 0;
   padding: var(--space-sm) var(--space-md);
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--warn);
   background: color-mix(in srgb, var(--warn) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent);
   border-radius: var(--radius);
+}
+
+.offlineBanner svg {
+  flex-shrink: 0;
 }
 
 .noticeClose {

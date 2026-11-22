@@ -22,13 +22,13 @@
 
 ### 2.1 主题与操作色
 
-本文是设计规范的唯一入口。浅色值与字号、间距定义见 `apps/web/src/styles/tokens.css`，深色覆盖值见同目录的 `tokens.dark.css`。组件直接引用语义变量。画布使用 `--paper`，面板使用 `--surface`，弱背景使用 `--surface-sunk`。每面最多一个主操作，背景为 `--accent`，文字为 `--on-accent`。`--agent` 专用于身份和作者痕迹。
+本文是设计规范的唯一入口。浅色值与字号、间距定义见 `apps/web/src/styles/tokens.css`，深色覆盖值见同目录的 `tokens.dark.css`。组件直接引用语义变量。画布使用 `--paper`，面板使用 `--surface`，弱背景使用 `--surface-sunk`。每面最多一个主操作，背景为 `--btn-primary-bg`（`#196fd2`，悬停 `--btn-primary-bg-hover` `#155db1`），文字为 `--btn-primary-ink`（`#ffffff`），原生满足 WCAG AA ≥ 4.5:1 对比度，禁止使用 `-webkit-text-stroke` 描边字。`--accent` 用于勾选框、焦点环、选区与条件 chip；抽屉与弹窗激活标签下划线统一使用 `--tab-active`（默认指向 `--ink`）。`--agent` 专用于 Agent 身份和作者痕迹，不用于通用主操作或普通标签态。
 
 ### 2.2 排版与密度
 
 UI 使用 `--font-ui`，文档正文默认使用无衬线 `--font-body`，衬线选项使用 `--font-serif`，代码使用 `--font-mono`。字号使用 `--text-2xs` 至 `--text-4xl`，依次为 11、12、13、14、16、20、24、30、40px。同屏可见文字最多四档字号。编辑器与评论区实际左右并排、两侧文字同时可见时，评论区单独最多四档，编辑器与其余应用壳文字合计最多四档。评论覆盖编辑器时按整屏计算。UI 正文 14px，文档正文 16px，标题依次为 30、24、20px。
 
-间距使用 2、4、8、12、16、24、32、48px。6px 用于图文间隙或紧凑图标按钮内边距。卡片内边距 12px，卡片间距 8px，区块间距 24px，页面左右留白 `clamp(32px, 5vw, 96px)`。控件使用 24、28、32px，数据行和表头使用 36px。弹层使用 `ModalShell` 或 `Drawer`，空状态使用 `EmptyState`。
+间距使用 2、4、8、12、16、24、32、48px。6px 用于图文间隙或紧凑图标按钮内边距。卡片内边距 12px，卡片间距 8px，区块间距 24px，页面左右留白 `clamp(32px, 5vw, 96px)`。标准工具条与表单控件使用 24、28、32px（`--control-sm/md/lg`），数据行和表头使用 36px，抽屉与弹层顶栏统一为 44px；画布级页面图标与卡片入口显式标记 `data-control-kind="canvas-icon"` 或 `data-control-kind="card"`，豁免工具条按钮高度与图标字号约束。弹层使用 `ModalShell` 或 `Drawer`，空状态使用 `EmptyState`。
 
 ## 3. 空间与信息架构
 
@@ -100,7 +100,7 @@ UI 使用 `--font-ui`，文档正文默认使用无衬线 `--font-body`，衬线
 
 - [ ] 375 / 768 / 1024 / 1440 / 1920 五个宽度无横向滚动；侧栏在 < 1024 时自动折叠。
 - [ ] 正文对比度 ≥ 7:1，次级文字 ≥ 4.5:1，深色模式下重测。
-- [ ] 所有可点击元素有 `cursor: pointer` 与 100ms 的 hover 过渡；焦点环可见（不是 `outline: none`）。
+- [ ] 所有可点击元素有 `cursor: pointer` 与 100ms 的 hover 过渡；按钮、标签、下拉框、复选框与常规有框输入框在键盘聚焦时显示清晰 `:focus-visible` 焦点环；无框写作画布与无框命令面板输入框（`[contenteditable="true"]`、`.ProseMirror`、`[data-focus-ring="none"]`）以原生文本光标指示焦点，不叠加蓝色外框。
 - [ ] 图标全部用 Lucide SVG，**不用 emoji 当图标**（Agent 字形也必须是 SVG）。
 - [ ] 中文标点：行内优先全角，代码块内全半角不做转换；中英之间自动加 0.12em 间距（用 CSS `text-autospace` 或字体特性，不手插空格）。
 - [ ] 块级 hover 手柄不改变行高（绝对定位），否则会出现「鼠标一过文字就跳」。

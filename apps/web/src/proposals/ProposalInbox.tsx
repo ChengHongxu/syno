@@ -503,8 +503,10 @@ export default function ProposalInbox({
     return (
       <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
         <header className={styles.header}>
-          <h2>收件箱</h2>
-          <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
+          <div className={styles.headerLeft}>
+            <h2>收件箱</h2>
+          </div>
+          <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
             <XIcon />
           </IconButton>
         </header>
@@ -517,8 +519,10 @@ export default function ProposalInbox({
     return (
       <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
         <header className={styles.header}>
-          <h2>收件箱</h2>
-          <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
+          <div className={styles.headerLeft}>
+            <h2>收件箱</h2>
+          </div>
+          <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
             <XIcon />
           </IconButton>
         </header>
@@ -539,12 +543,14 @@ export default function ProposalInbox({
   return (
     <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
       <header className={styles.header}>
-        <h2>收件箱</h2>
-        <span className={styles.badge} data-empty={counts.total === 0 || undefined}>
-          {counts.total}
-        </span>
-        <span className={styles.headerHint}>待办工作流中心</span>
-        <IconButton size="sm" onClick={onClose} aria-label="关闭" type="button">
+        <div className={styles.headerLeft}>
+          <h2>收件箱</h2>
+          <span className={styles.badge} data-empty={counts.total === 0 || undefined}>
+            {counts.total}
+          </span>
+          <span className={styles.headerHint}>待办工作流中心</span>
+        </div>
+        <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
           <XIcon />
         </IconButton>
       </header>

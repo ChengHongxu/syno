@@ -59,8 +59,8 @@
 }
 
 .tab[aria-selected="true"] {
-  color: var(--agent-ink);
-  border-bottom-color: var(--agent);
+  color: var(--ink);
+  border-bottom-color: var(--tab-active);
   background: transparent;
 }
 
@@ -107,7 +107,7 @@
 }
 
 .item:hover .avatar {
-  border-color: var(--agent);
+  border-color: var(--hairline-strong);
   transform: scale(1.05);
 }
 

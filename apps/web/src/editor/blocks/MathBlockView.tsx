@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { renderLatexToHtml } from "./katexLoader.ts";
 import { MathIcon } from "../../components/icons.tsx";
+import { formatShortcut } from "../../lib/shortcuts.ts";
 import styles from "./MathBlockView.module.css";
 
 function useKatexHtml(latex: string, displayMode: boolean) {
@@ -167,7 +168,9 @@ export function MathBlockView({
           />
           {error && <div className={styles.errMsg}>{error}</div>}
           <div className={styles.editorFooter}>
-            <span className={styles.editorHint}>⌘/Ctrl + Enter 完成 · Esc 取消</span>
+            <span className={styles.editorHint}>
+              {`${formatShortcut("Mod+Enter")} 完成 · ${formatShortcut("Esc")} 取消`}
+            </span>
             <div className={styles.editorActions}>
               <button type="button" className={styles.btnGhost} onClick={cancel}>
                 取消

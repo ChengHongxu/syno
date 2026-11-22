@@ -7,7 +7,6 @@
   justify-content: center;
   padding: 12vh 16px 24px;
   background: var(--overlay);
-  backdrop-filter: blur(4px);
 }
 
 .modal {
@@ -26,14 +25,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: var(--space-md) var(--space-md);
+  gap: var(--space-sm);
+  min-height: 44px;
+  padding: var(--space-sm) var(--space-md);
   border-bottom: 1px solid var(--hairline-soft);
+  box-sizing: border-box;
 }
 
 .title {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
   overflow: hidden;
@@ -44,8 +45,8 @@
 .closeBtn {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: var(--control-md);
+  height: var(--control-md);
   border-radius: var(--radius-sm);
   color: var(--ink-2);
   cursor: pointer;
@@ -69,7 +70,7 @@
   border-radius: var(--radius-md);
   background: var(--paper);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .searchInput:focus-visible {
@@ -115,8 +116,11 @@
 .optionIcon {
   flex-shrink: 0;
   width: 18px;
-  text-align: center;
-  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2);
+  font-size: var(--text-md);
   line-height: 1;
 }
 
@@ -130,18 +134,18 @@
 
 .currentBadge {
   flex-shrink: 0;
-  padding: 1px 6px;
+  padding: 1px var(--space-6);
   border-radius: var(--radius-pill);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   color: var(--ink-3);
 }
 
 .empty {
   margin: 0;
-  padding: 24px 12px;
+  padding: var(--space-xl) var(--space-md);
   text-align: center;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }

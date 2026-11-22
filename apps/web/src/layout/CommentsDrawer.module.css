@@ -15,10 +15,11 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-sm);
-  height: 40px;
+  height: 44px;
   padding: 0 var(--space-md);
   border-bottom: 1px solid var(--hairline);
   flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 .titleRow {
@@ -75,7 +76,7 @@
 .tab[aria-selected="true"] {
   color: var(--ink);
   font-weight: 600;
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--tab-active);
 }
 
 .body {

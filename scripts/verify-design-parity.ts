@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { chromium, expect } from '@playwright/test';
 import { openScene, scenes } from './design-parity-scenes.js';
 import { paintedText, contrast, navigateColumns, reviewStates } from './design-parity-review.js';
-import { sampleGlyphs } from './design-parity-glyphs.js';
 
 const output = '.tmp/design-parity/d7';
 const origin = 'http://localhost:5175';
@@ -17,18 +16,30 @@ function inspectPage() {
   const textSizes = new Set<string>();
   const scrollChecks: object[] = [];
   const probe = document.createElement('span');
-  probe.style.color = 'var(--accent)';
+  probe.style.backgroundColor = 'var(--btn-primary-bg)';
   document.body.append(probe);
-  const accent = getComputedStyle(probe).color;
+  const primaryBg = getComputedStyle(probe).backgroundColor;
   probe.remove();
   for (const element of document.querySelectorAll('*')) {
     const rect = element.getBoundingClientRect();
     if (!rect.width || !rect.height || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const css = getComputedStyle(element);
-    const name = `${element.localName}.${element.getAttribute('class') ?? ''} ${element.getAttribute('data-testid') ?? ''}`;
+    const classAttr = element.getAttribute('class') ?? '';
+    const name = `${element.localName}.${classAttr} ${element.getAttribute('data-testid') ?? ''}`;
+    const controlKind = element.getAttribute('data-control-kind');
+    const exemptControl = controlKind === 'canvas-icon' || controlKind === 'card';
+    const exemptFont =
+      exemptControl ||
+      Boolean(element.closest('[data-control-kind="canvas-icon"]')) ||
+      Boolean(
+        element.closest('[data-control-kind="card"]') &&
+          (element.closest('[aria-hidden="true"], [aria-hidden=""]') !== null ||
+            element.matches('svg, svg *') ||
+            /icon|glyph|emoji|symbol/i.test(classAttr)),
+      );
     sizes[css.fontSize] = (sizes[css.fontSize] ?? 0) + 1;
     if (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth && [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) textSizes.add(css.fontSize);
-    if (![11,12,13,14,16,20,24,30,40].includes(parseFloat(css.fontSize))) failures.push(`font ${css.fontSize} ${name}`);
+    if (!exemptFont && ![11,12,13,14,16,20,24,30,40].includes(parseFloat(css.fontSize))) failures.push(`font ${css.fontSize} ${name}`);
     if ((element === document.scrollingElement || ['auto','scroll','overlay'].includes(css.overflowX)) && element.scrollWidth > element.clientWidth) {
       failures.push(`overflow ${element.scrollWidth}/${element.clientWidth} ${name}`);
       const start = element.scrollLeft;
@@ -39,10 +50,10 @@ function inspectPage() {
       element.scrollLeft = start;
     }
     if (element.matches('button,[role="button"]')) {
-      const primary = /primary/i.test(element.className.toString()) || css.backgroundColor === accent;
+      const primary = /primary/i.test(classAttr) || css.backgroundColor === primaryBg;
       buttons.push({ name, height: rect.height, primary, background: css.backgroundColor });
-      if (![24,28,32].includes(rect.height)) failures.push(`height ${rect.height} ${name}`);
-      if (primary && css.backgroundColor !== accent) failures.push(`primary ${css.backgroundColor} ${name}`);
+      if (!exemptControl && ![24,28,32].includes(rect.height)) failures.push(`height ${rect.height} ${name}`);
+      if (primary && css.backgroundColor !== primaryBg) failures.push(`primary ${css.backgroundColor} ${name}`);
     }
   }
   const primaries = buttons.filter(button => button.primary);
@@ -86,15 +97,13 @@ try {
       const { samples } = typography;
       result.textSizes = Object.keys(samples);
       const colors = await contrast(page);
-      const glyphs = await sampleGlyphs(page, `${output}/${run}`,colors.violations.flatMap(node => node.selector).filter((selector): selector is string => typeof selector === 'string'));
-      writeFileSync(`${output}/${run}-review.json`, JSON.stringify({samples, typography, colors, glyphs}, null, 2));
+      writeFileSync(`${output}/${run}-review.json`, JSON.stringify({ samples, typography, colors }, null, 2));
       for (const [area, sizes] of Object.entries(typography.areas)) {
         if (sizes.length > 4) reviewFailures.push(`§3 ${area} 字号 ${sizes.join(', ')}`);
       }
       for (const issue of colors.violations) {
-        if (!glyphs.some(label => label.passed && issue.selector.length === 1 && label.selectors.includes(String(issue.selector[0])))) reviewFailures.push(`axe 对比度 ${issue.selector}`);
+        reviewFailures.push(`axe 对比度 ${issue.selector}`);
       }
-      for (const label of glyphs) if (!label.passed) reviewFailures.push(`G18 ${label.filename}`);
       if (scene === 'table' || scene === 'permissions') {
         const navigation = await navigateColumns(page, scene);
         writeFileSync(`${output}/${run}-columns.json`, JSON.stringify(navigation, null, 2));

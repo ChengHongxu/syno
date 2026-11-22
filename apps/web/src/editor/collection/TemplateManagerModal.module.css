@@ -11,21 +11,20 @@
   border: none;
   border-right: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: var(--radius-md) 0 0 var(--radius-md);
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: filter var(--dur-fast) ease;
+  transition: background-color var(--dur-fast) ease;
 }
 
 .inlineCreate { background: var(--surface-sunk); color: var(--ink); }
-.primaryBtn { -webkit-text-stroke: var(--btn-primary-stroke); paint-order: stroke fill; }
 .inlineCreate:hover:not(:disabled) { background: var(--hover); }
 
 .primaryBtn:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: var(--btn-primary-bg-hover);
 }
 
 .primaryBtn:disabled {
@@ -309,12 +308,16 @@
   padding: var(--space-xs) var(--space-md);
   border: none;
   border-radius: var(--radius-md);
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
+}
+
+.saveBtn:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
 }
 
 .saveBtn:disabled {

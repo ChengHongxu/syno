@@ -138,7 +138,9 @@ export default function MoveNodeModal({ node, nodes, spaceName, onMove, onClose 
             data-testid="move-target-root"
             onClick={() => void handlePick(null)}
           >
-            <span className={styles.optionIcon} aria-hidden>🏠</span>
+            <span className={styles.optionIcon} aria-hidden>
+              <HomeIcon />
+            </span>
             <span className={styles.optionText}>空间根级（{spaceName}）</span>
             {!node.parentId && <span className={styles.currentBadge}>当前位置</span>}
           </button>
@@ -178,5 +180,24 @@ export default function MoveNodeModal({ node, nodes, spaceName, onMove, onClose 
         </div>
       </div>
     </div>
+  );
+}
+
+function HomeIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M2.5 7.5 8 2.75l5.5 4.75" />
+      <path d="M4 6.5V13a.75.75 0 0 0 .75.75h6.5A.75.75 0 0 0 12 13V6.5" />
+    </svg>
   );
 }

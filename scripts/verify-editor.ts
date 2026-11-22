@@ -109,16 +109,23 @@ async function main(): Promise<void> {
   const coldBlocks = opened ? await page.locator(".tiptap > *").count() : 0;
   check("冷开（全新会话）", opened && coldBlocks > 0, `${coldMs}ms, ${coldBlocks} 块`);
 
-  // 2. 状态栏显示已同步
+  // 2. 协作连接进入稳定态（U1 后正常已同步状态不再常驻绿点/提示，仅异常/连接中渲染）
   await page
     .waitForFunction(
-      () => document.querySelector('[aria-label="协作连接状态"]')?.textContent?.includes("已同步"),
+      () => {
+        const el = document.querySelector('[aria-label="协作连接状态"]');
+        if (!el) return true;
+        const text = el.textContent ?? "";
+        return text.includes("已同步") || el.getAttribute("data-state") === "synced";
+      },
       null,
       { timeout: 15_000 },
     )
     .catch(() => {});
-  const status = (await page.locator('[aria-label="协作连接状态"]').textContent())?.trim() ?? "";
-  check("协作连接已建立", status.includes("已同步"), status);
+  const statusEl = page.locator('[aria-label="协作连接状态"]');
+  const statusCount = await statusEl.count();
+  const status = statusCount > 0 ? ((await statusEl.textContent())?.trim() ?? "") : "已静默同步";
+  check("协作连接已建立", statusCount === 0 || status.includes("已同步"), status);
 
   // 3. 正文末尾输入，确认可编辑
   const before = await page.locator(".tiptap").evaluate((el) => el.textContent?.length ?? 0);

@@ -16,11 +16,26 @@
 .header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-sm);
-  padding: var(--space-md) var(--space-xl);
+  min-height: 44px;
+  padding: var(--space-sm) var(--space-xl);
   border-bottom: 1px solid var(--hairline);
   background: var(--surface);
   min-width: 0;
+  box-sizing: border-box;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.closeBtn {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .header h2 {
@@ -29,12 +44,14 @@
   font-weight: 600;
   color: var(--ink);
   letter-spacing: -0.01em;
+  flex-shrink: 0;
 }
 
 .badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   min-width: 20px;
   height: 20px;
   padding: 0 var(--space-xs);
@@ -55,6 +72,9 @@
   font-size: var(--text-xs);
   color: var(--ink-3);
   margin-left: var(--space-2xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ── 四类分栏标签栏 ── */
@@ -107,20 +127,20 @@
   padding: 0 var(--space-xs);
   border-radius: var(--radius-pill);
   background: var(--tag-default-bg);
-  color: var(--ink-3);
+  color: var(--tag-default-ink);
   font-size: var(--text-2xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .categoryCount[data-nonzero] {
-  background: var(--selection);
-  color: var(--ink-2);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
 }
 
 .categoryTab[data-active] .categoryCount[data-nonzero] {
-  background: var(--tag-blue-bg);
-  color: var(--tag-blue-ink);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
 }
 
 /* ── 二级筛选与批量操作栏 ── */
@@ -614,7 +634,7 @@
   }
 
   .header {
-    padding: var(--space-md) var(--space-lg);
+    padding: var(--space-sm) var(--space-lg);
   }
 
   .headerHint {

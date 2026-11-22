@@ -1,5 +1,5 @@
 import { IconButton } from "@syno/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import {
   formatRelativeTimeZh,
@@ -21,18 +21,30 @@ export interface TrashNodeItem {
 
 interface Props {
   token: string;
+  spaces?: Record<string, string>;
+  nodeTitleById?: Record<string, string>;
   onClose: () => void;
   onRestored: (node: { id: string; title: string; type: string; spaceId: string; parentId: string | null; props: Record<string, unknown>; updatedAt: string }) => void;
   onOpenNode: (nodeId: string) => void;
 }
 
-export default function TrashModal({ token, onClose, onRestored, onOpenNode }: Props) {
+export default function TrashModal({
+  token,
+  spaces,
+  nodeTitleById,
+  onClose,
+  onRestored,
+  onOpenNode,
+}: Props) {
   const [query, setQuery] = useState("");
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [items, setItems] = useState<TrashNodeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+  const [confirmEmptyAll, setConfirmEmptyAll] = useState(false);
+  const [emptying, setEmptying] = useState(false);
   const seqRef = useRef(0);
 
   const loadTrash = useCallback(
@@ -76,8 +88,53 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
+  const spaceOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    if (spaces) {
+      for (const [id, name] of Object.entries(spaces)) {
+        if (id) map.set(id, name || "未命名空间");
+      }
+    }
+    for (const item of items) {
+      if (item.spaceId && !map.has(item.spaceId)) {
+        map.set(item.spaceId, `空间 ${item.spaceId.slice(0, 6)}`);
+      }
+    }
+    return [...map.entries()].map(([id, name]) => ({ id, name }));
+  }, [spaces, items]);
+
+  const trashTitleById = useMemo(
+    () => new Map(items.map((item) => [item.id, item.title || "无标题"])),
+    [items],
+  );
+
+  const visibleItems = useMemo(
+    () => (selectedSpaceId ? items.filter((item) => item.spaceId === selectedSpaceId) : items),
+    [items, selectedSpaceId],
+  );
+
+  useEffect(() => {
+    if (visibleItems.length === 0 && confirmEmptyAll) {
+      setConfirmEmptyAll(false);
+    }
+  }, [visibleItems.length, confirmEmptyAll]);
+
+  const formatLocationPath = useCallback(
+    (item: TrashNodeItem): string => {
+      const spaceLabel = spaces?.[item.spaceId] ?? "";
+      const parentTitle = item.parentId
+        ? (nodeTitleById?.[item.parentId] ?? trashTitleById.get(item.parentId) ?? "")
+        : "";
+      if (spaceLabel && parentTitle) return `${spaceLabel} / ${parentTitle}`;
+      if (spaceLabel) return spaceLabel;
+      if (parentTitle) return parentTitle;
+      return "";
+    },
+    [spaces, nodeTitleById, trashTitleById],
+  );
+
   const handleRestore = async (item: TrashNodeItem, openAfter = false) => {
-    if (busyId) return;
+    if (busyId || emptying) return;
     setBusyId(item.id);
     setError(null);
     try {
@@ -96,6 +153,7 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
       const restoredSet = new Set(res.restoredIds);
       setItems((prev) => prev.filter((x) => !restoredSet.has(x.id)));
       setConfirmPurgeId(null);
+      setConfirmEmptyAll(false);
       onRestored(res.node);
       if (openAfter) {
         onClose();
@@ -109,7 +167,7 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
   };
 
   const handlePurge = async (item: TrashNodeItem) => {
-    if (busyId) return;
+    if (busyId || emptying) return;
     setBusyId(item.id);
     setError(null);
     try {
@@ -121,10 +179,38 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
       const purgedSet = new Set(res.purgedIds);
       setItems((prev) => prev.filter((x) => !purgedSet.has(x.id)));
       setConfirmPurgeId(null);
+      setConfirmEmptyAll(false);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "彻底删除失败");
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleEmptyAll = async () => {
+    if (emptying || busyId || visibleItems.length === 0) return;
+    setEmptying(true);
+    setError(null);
+    const snapshot = [...visibleItems];
+    const alreadyPurged = new Set<string>();
+    try {
+      for (const item of snapshot) {
+        if (alreadyPurged.has(item.id)) continue;
+        const res = await callOp<{ purgedIds: string[] }>(
+          "node.purge",
+          { nodeId: item.id },
+          token,
+        );
+        for (const id of res.purgedIds) alreadyPurged.add(id);
+        const purgedSet = new Set(res.purgedIds);
+        setItems((prev) => prev.filter((x) => !purgedSet.has(x.id)));
+      }
+      setConfirmEmptyAll(false);
+      setConfirmPurgeId(null);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "清空回收站失败");
+    } finally {
+      setEmptying(false);
     }
   };
 
@@ -144,7 +230,7 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
           <div className={styles.titleGroup}>
             <TrashIcon size={16} className={styles.headerIcon} />
             <h2 className={styles.title}>回收站</h2>
-            {!loading && <span className={styles.count}>{items.length}</span>}
+            {!loading && <span className={styles.count}>{visibleItems.length}</span>}
           </div>
           <IconButton
             type="button"
@@ -168,6 +254,44 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
           />
         </div>
 
+        {spaceOptions.length > 1 && (
+          <div className={styles.filterBar} role="tablist" aria-label="按空间筛选" data-testid="trash-space-filter">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selectedSpaceId === null}
+              className={styles.filterChip}
+              data-active={selectedSpaceId === null ? "true" : undefined}
+              data-testid="trash-space-all"
+              onClick={() => {
+                setSelectedSpaceId(null);
+                setConfirmPurgeId(null);
+                setConfirmEmptyAll(false);
+              }}
+            >
+              全部空间
+            </button>
+            {spaceOptions.map((sp) => (
+              <button
+                key={sp.id}
+                type="button"
+                role="tab"
+                aria-selected={selectedSpaceId === sp.id}
+                className={styles.filterChip}
+                data-active={selectedSpaceId === sp.id ? "true" : undefined}
+                data-testid={`trash-space-${sp.id}`}
+                onClick={() => {
+                  setSelectedSpaceId(sp.id);
+                  setConfirmPurgeId(null);
+                  setConfirmEmptyAll(false);
+                }}
+              >
+                {sp.name}
+              </button>
+            ))}
+          </div>
+        )}
+
         {error && (
           <div className={styles.error} role="alert">
             {error}
@@ -177,16 +301,17 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
         <div className={styles.listWrap}>
           {loading ? (
             <p className={styles.empty}>正在加载回收站…</p>
-          ) : items.length === 0 ? (
+          ) : visibleItems.length === 0 ? (
             <p className={styles.empty} data-testid="trash-empty">
-              {query.trim() ? "没有匹配的已删除页面" : "回收站为空"}
+              {query.trim() || selectedSpaceId ? "没有匹配的已删除页面" : "回收站为空"}
             </p>
           ) : (
             <ul className={styles.list} data-testid="trash-list">
-              {items.map((item) => {
+              {visibleItems.map((item) => {
                 const icon = readPageIcon(item.props);
                 const confirming = confirmPurgeId === item.id;
-                const isBusy = busyId === item.id;
+                const isBusy = busyId === item.id || emptying;
+                const locationPath = formatLocationPath(item);
                 return (
                   <li
                     key={item.id}
@@ -204,9 +329,19 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
                     </span>
                     <div className={styles.rowMeta}>
                       <span className={styles.rowTitle}>{item.title || "无标题"}</span>
-                      <span className={styles.rowTime}>
-                        删除于 {formatRelativeTimeZh(item.deletedAt) || item.deletedAt.slice(0, 10)}
-                      </span>
+                      <div className={styles.rowSub}>
+                        {locationPath && (
+                          <>
+                            <span className={styles.rowPath} title={locationPath} data-testid="trash-item-path">
+                              {locationPath}
+                            </span>
+                            <span className={styles.rowDot} aria-hidden>·</span>
+                          </>
+                        )}
+                        <span className={styles.rowTime}>
+                          删除于 {formatRelativeTimeZh(item.deletedAt) || item.deletedAt.slice(0, 10)}
+                        </span>
+                      </div>
                     </div>
                     <div className={styles.rowActions}>
                       {confirming ? (
@@ -218,7 +353,7 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
                             data-testid="trash-purge-confirm"
                             onClick={() => void handlePurge(item)}
                           >
-                            {isBusy ? "删除中…" : "确认删除"}
+                            {busyId === item.id ? "删除中…" : "确认删除"}
                           </button>
                           <button
                             type="button"
@@ -246,7 +381,10 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
                             className={`${styles.actionBtn} ${styles.dangerBtn}`}
                             disabled={isBusy}
                             data-testid="trash-purge-btn"
-                            onClick={() => setConfirmPurgeId(item.id)}
+                            onClick={() => {
+                              setConfirmEmptyAll(false);
+                              setConfirmPurgeId(item.id);
+                            }}
                             title="永久删除（不可恢复）"
                           >
                             彻底删除
@@ -262,7 +400,49 @@ export default function TrashModal({ token, onClose, onRestored, onOpenNode }: P
         </div>
 
         <div className={styles.footer}>
-          <span>回收站中的页面可随时还原；彻底删除后将无法找回。</span>
+          {confirmEmptyAll ? (
+            <div className={styles.emptyConfirmBar} data-testid="trash-empty-confirm-bar">
+              <span className={styles.emptyConfirmText}>
+                确定彻底删除当前 {visibleItems.length} 项吗？此操作不可恢复
+              </span>
+              <div className={styles.emptyConfirmActions}>
+                <button
+                  type="button"
+                  className={`${styles.actionBtn} ${styles.dangerConfirmBtn}`}
+                  disabled={emptying || visibleItems.length === 0}
+                  data-testid="trash-empty-confirm-btn"
+                  onClick={() => void handleEmptyAll()}
+                >
+                  {emptying ? "清空中…" : "确认清空"}
+                </button>
+                <button
+                  type="button"
+                  className={styles.actionBtn}
+                  disabled={emptying}
+                  data-testid="trash-empty-cancel-btn"
+                  onClick={() => setConfirmEmptyAll(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <span className={styles.footerHint}>回收站中的页面可随时还原；彻底删除后将无法找回。</span>
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.dangerBtn} ${styles.emptyTrashBtn}`}
+                disabled={loading || visibleItems.length === 0 || busyId !== null || emptying}
+                data-testid="trash-empty-all-btn"
+                onClick={() => {
+                  setConfirmPurgeId(null);
+                  setConfirmEmptyAll(true);
+                }}
+              >
+                清空回收站
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

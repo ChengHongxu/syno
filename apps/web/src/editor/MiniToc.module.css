@@ -48,8 +48,8 @@
   overflow-y: auto;
   padding: var(--space-sm) var(--space-sm);
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   box-shadow: var(--shadow-pop);
   opacity: 0;
   visibility: hidden;

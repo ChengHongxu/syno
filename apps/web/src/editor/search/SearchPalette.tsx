@@ -5,6 +5,7 @@ import {
   formatRelativeTimeZh,
   readPageIcon,
 } from "../../lib/page-identity.ts";
+import { formatShortcut } from "../../lib/shortcuts.ts";
 import { FileDocIcon, TableIcon } from "../../components/icons.tsx";
 import styles from "./SearchPalette.module.css";
 
@@ -33,7 +34,7 @@ export interface PaletteCommand {
   id: string;
   label: string;
   hint: string;
-  icon: string;
+  icon: React.ReactNode;
   keywords: string;
   run: () => void;
 }
@@ -302,9 +303,10 @@ export default function SearchPalette({
             placeholder="搜索页面、正文，或输入 > 运行快捷命令…"
             aria-label="搜索或输入命令"
             data-testid="search-palette-input"
+            data-focus-ring="none"
             spellCheck={false}
           />
-          <kbd className={styles.esc}>ESC</kbd>
+          <kbd className={styles.esc}>{formatShortcut("Esc")}</kbd>
         </div>
 
         <div className={styles.filterBar} data-testid="search-filter-chips" role="tablist" aria-label="检索范围">

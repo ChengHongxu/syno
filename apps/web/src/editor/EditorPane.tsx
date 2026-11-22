@@ -61,6 +61,7 @@ import { readPageCover, readPageIcon, serializePageCover } from "../lib/page-ide
 import { AuthorGutter, type GutterAuthor } from "./AuthorGutter.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
 import { BlockSelection } from "./blocks/BlockSelection.ts";
+import { InlinePlaceholder } from "./extensions/InlinePlaceholder.ts";
 import {
   BLOCK_PICKER_EVENT,
   NodeLink,
@@ -183,16 +184,30 @@ export interface PresenceEntry {
  */
 type SaveState = "idle" | "saving" | "saved" | "failed";
 
-/** 连接状态文案。本地副本就绪后断线，编辑仍然有效，不能只说「断开」。 */
-function statusLabel(status: ConnStatus, localReady: boolean, save: SaveState): string {
-  if (status === "connected") {
-    if (save === "saving") return "保存中…";
-    if (save === "saved") return "已保存";
-    if (save === "failed") return "保存失败，重试中";
-    return "已同步";
+interface SyncBadge {
+  label: string;
+  tone: "muted" | "warn" | "danger";
+}
+
+/**
+ * 仅在非静默同步态展示简洁中文徽标；静默已同步态返回 null（不渲染无解释绿点）。
+ */
+function resolveSyncBadge(
+  loadError: string | null,
+  status: ConnStatus,
+  localReady: boolean,
+  save: SaveState,
+): SyncBadge | null {
+  if (loadError) return { label: "无法打开", tone: "danger" };
+  if (status === "connecting") return { label: "连接中…", tone: "warn" };
+  if (status === "error") {
+    return localReady
+      ? { label: "已离线", tone: "warn" }
+      : { label: "已离线", tone: "danger" };
   }
-  if (status === "connecting") return "连接中…";
-  return localReady ? "离线编辑中" : "连接断开";
+  if (save === "saving") return { label: "同步中…", tone: "muted" };
+  if (save === "failed") return { label: "同步失败，重试中", tone: "danger" };
+  return null;
 }
 
 /**
@@ -314,8 +329,6 @@ export default function EditorPane({
   // 正文变更版号（用于边注对齐）与落库确认版号（用于反向链接/未创建页出边刷新）
   const [docVersion, setDocVersion] = useState(0);
   const [persistedVersion, setPersistedVersion] = useState(0);
-  // 正文是否为空（只有空段落）：空文档时显示引导层
-  const [docEmpty, setDocEmpty] = useState(true);
   // 行内链接对话框（BubbleToolbar 里的链接按钮或 ⌘K 有文字选区时打开）
   const [showLinkDialog, setShowLinkDialog] = useState(false);
 
@@ -716,6 +729,7 @@ export default function EditorPane({
       collaborationField(ydoc),
       SlashMenu,
       NodeLink,
+      InlinePlaceholder,
       // 顺序有意义：BlockSelection 在前，有块选区时优先接管方向键与 ⌥↑/↓
       BlockSelection,
       BlockShortcut,
@@ -1106,17 +1120,12 @@ export default function EditorPane({
 
   // 正文变化后记一个版号，反链面板据此刷新。
   // 编辑期间每次按键都算 update，所以这里只累加，真正的防抖在面板里做。
-  // 顺带同步空文档状态：跟着同一个事件走，不另外挂一份监听
   useEffect(() => {
     if (!editor) return;
     const sync = () => {
       setDocVersion((v) => v + 1);
-      setDocEmpty(editor.isEmpty);
     };
     editor.on("update", sync);
-    // 远端合入、初始 Yjs 回灌不发 update，靠 transaction 也能覆盖；
-    // 这里先按当前状态对齐一次，避免开已有文档时闪一下引导层
-    setDocEmpty(editor.isEmpty);
     return () => { editor.off("update", sync); };
   }, [editor]);
 
@@ -1220,6 +1229,8 @@ export default function EditorPane({
 
   useEffect(() => { return () => { ydoc.destroy(); }; }, [ydoc]);
 
+  const syncBadge = resolveSyncBadge(loadError, status, localReady, saveState);
+
   return (
     <>
       {!embedded && (
@@ -1242,22 +1253,22 @@ export default function EditorPane({
         data-locked={isLocked ? "true" : undefined}
       >
         {!embedded && nodeMeta && (
-          <PageIdentityControls
-            token={token}
-            icon={pageIcon}
-            cover={pageCover}
-            readOnly={isLocked}
-            onUpdateProps={handleUpdateProps}
-          />
-        )}
-        {!embedded && nodeMeta && (
-          <TitleEditor
-            nodeId={nodeId}
-            initialTitle={nodeMeta.title}
-            token={token}
-            readOnly={isLocked}
-            onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
-          />
+          <div className={styles.pageHeader} data-page-header="true">
+            <PageIdentityControls
+              token={token}
+              icon={pageIcon}
+              cover={pageCover}
+              readOnly={isLocked}
+              onUpdateProps={handleUpdateProps}
+            />
+            <TitleEditor
+              nodeId={nodeId}
+              initialTitle={nodeMeta.title}
+              token={token}
+              readOnly={isLocked}
+              onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
+            />
+          </div>
         )}
         {loadError && (
           <div className={styles.loadError} role="alert">
@@ -1310,21 +1321,6 @@ export default function EditorPane({
             <Suspense fallback={null}>
               <LinkDialog editor={editor} onClose={() => setShowLinkDialog(false)} />
             </Suspense>
-          )}
-          {docEmpty && !loadError && editor && !isLocked && (
-            <div className={styles.emptyGuide} aria-hidden>
-              <div className={styles.emptyGuideIcon}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-              </div>
-              <div className={styles.emptyGuideText}>
-                <p className={styles.emptyGuideTitle}>开始写点什么</p>
-                <p className={styles.emptyGuideHint}>
-                  输入 <kbd>/</kbd> 插入块类型，<kbd>[[</kbd> 引用页面，<kbd>((</kbd> 引用块；<kbd>⌘K</kbd> 检索全文
-                </p>
-              </div>
-            </div>
           )}
           {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} nodeId={nodeId} />}
           {imagePicker && editor && !isLocked && (
@@ -1450,24 +1446,16 @@ export default function EditorPane({
           <MiniToc editor={editor} bodyRef={bodyRef} headings={headings} />
         </Suspense>
       )}
-      {/* 放在 .wrap 外：它按 .canvas 定位，浮在视口右下，不随正文滚走；嵌入模式内联展示 */}
-      {!embedded ? (
-        <div className={styles.statusBar} aria-live="polite" aria-label="协作连接状态">
-          <span
-            className={styles.dot}
-            data-status={saveState === "failed" && status === "connected" ? "error" : status}
-            aria-hidden
-          />
-          <span>{loadError ? "无法打开" : statusLabel(status, localReady, saveState)}</span>
-        </div>
-      ) : (
-        <div className={styles.embeddedStatus} aria-live="polite" aria-label="协作连接状态">
-          <span
-            className={styles.dot}
-            data-status={saveState === "failed" && status === "connected" ? "error" : status}
-            aria-hidden
-          />
-          <span>{loadError ? "无法打开" : statusLabel(status, localReady, saveState)}</span>
+      {/* 仅在非静默同步态（连接中 / 同步中 / 已离线 / 异常）展示状态徽标 */}
+      {syncBadge && (
+        <div
+          className={embedded ? styles.embeddedStatus : styles.statusBar}
+          role="status"
+          aria-live="polite"
+          aria-label="协作连接状态"
+          data-tone={syncBadge.tone}
+        >
+          <span>{syncBadge.label}</span>
         </div>
       )}
     </>

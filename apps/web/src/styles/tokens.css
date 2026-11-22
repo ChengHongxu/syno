@@ -37,9 +37,10 @@
   --selection: rgba(35,131,226,0.2);  /* 文本选区 · 01，推断为选区 */ /* 推断 */
 
   --on-accent: #ffffff;
-  --btn-primary-bg: var(--accent);
+  --btn-primary-bg: #196fd2; /* WCAG AA 4.95:1 with #ffffff，原生达标无需描边 */
+  --btn-primary-bg-hover: #155db1; /* WCAG AA 6.50:1 with #ffffff */
   --btn-primary-ink: var(--on-accent);
-  --btn-primary-stroke: 2px #183958;
+  --tab-active: var(--ink); /* 统一抽屉与弹窗激活标签下划线色 */
   --block-selected: rgba(35,131,226,0.14);
 
   /* 代码 */
@@ -60,6 +61,7 @@
 
   /* 语义色 */
   --danger: #B3261E;  /* 删除、不可逆操作 */
+  --danger-wash: rgba(179, 38, 30, 0.10);  /* 危险提示/操作弱底色，与 --danger 对比度 5.44:1 */
   --warn:   #9A5B00;  /* L2 风险、待审 */
   --ok:     #2E6B3A;  /* 已批准、已验证 */
 

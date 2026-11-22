@@ -1,6 +1,7 @@
 import { EmptyState, Button, IconButton } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { formatShortcut } from "../lib/shortcuts.ts";
 import { CommentIcon, XIcon } from "../components/icons.tsx";
 import styles from "./CommentsDrawer.module.css";
 import { DocumentPanel } from "./DocumentPanel.tsx";
@@ -555,7 +556,7 @@ export default function CommentsDrawer({
             aria-label="页面评论内容"
           />
           <div className={styles.footerRow}>
-            <span className={styles.footerHint}>⌘/Ctrl + Enter 发送</span>
+            <span className={styles.footerHint}>{`${formatShortcut("Mod+Enter")} 发送`}</span>
             <Button
               type="button"
               variant="primary"

@@ -103,7 +103,7 @@
 .tab[data-active="true"] {
   color: var(--ink);
   font-weight: 600;
-  border-bottom-color: var(--ink);
+  border-bottom-color: var(--tab-active);
 }
 
 .body {
@@ -214,8 +214,6 @@
 }
 
 .primaryBtn {
-  -webkit-text-stroke: var(--btn-primary-stroke);
-  paint-order: stroke fill;
   height: var(--control-lg);
   padding: 0 var(--space-md);
   border-radius: var(--radius-sm);
@@ -227,6 +225,11 @@
   font-weight: 500;
   cursor: pointer;
   align-self: flex-start;
+}
+
+.primaryBtn:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-bg-hover);
 }
 
 .primaryBtn:disabled {

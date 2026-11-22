@@ -274,6 +274,7 @@ export function PageIdentityControls({
           <button
             type="button"
             className={styles.pageIconBtn}
+            data-control-kind="canvas-icon"
             data-over-cover={hasCover ? "true" : undefined}
             data-testid="page-icon-btn"
             disabled={readOnly}
@@ -315,7 +316,23 @@ export function PageIdentityControls({
                   setIconPickerOpen((v) => !v);
                 }}
               >
-                <span className={styles.hoverBtnIcon} aria-hidden>☺</span>
+                <svg
+                  className={styles.hoverBtnIcon}
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="8" cy="8" r="6" />
+                  <path d="M5.75 9.75c.55.9 1.35 1.35 2.25 1.35s1.7-.45 2.25-1.35" />
+                  <circle cx="6.1" cy="6.6" r="0.6" fill="currentColor" stroke="none" />
+                  <circle cx="9.9" cy="6.6" r="0.6" fill="currentColor" stroke="none" />
+                </svg>
                 <span>添加图标</span>
               </button>
               {iconPickerOpen && (
@@ -341,7 +358,22 @@ export function PageIdentityControls({
                   setInlineCoverPickerOpen((v) => !v);
                 }}
               >
-                <span className={styles.hoverBtnIcon} aria-hidden>▣</span>
+                <svg
+                  className={styles.hoverBtnIcon}
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="3" width="12" height="10" rx="1.75" />
+                  <circle cx="5.75" cy="6.25" r="1" />
+                  <path d="M2.5 11.25l3.25-3 2.5 2.25 2-1.75 3.25 2.75" />
+                </svg>
                 <span>添加封面</span>
               </button>
               {inlineCoverPickerOpen && (

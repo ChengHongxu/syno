@@ -20,7 +20,10 @@ import {
   SettingsIcon,
   CommentIcon,
   HistoryIcon,
+  TableIcon,
+  TrashIcon as LucideTrashIcon,
 } from "../components/icons.tsx";
+import { formatShortcut } from "../lib/shortcuts.ts";
 import type { PendingInlineComment } from "./CommentsDrawer.tsx";
 import type { SettingsTab } from "../settings/WorkspaceSettingsModal.tsx";
 import {
@@ -333,6 +336,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [peekCloseSignal, setPeekCloseSignal] = useState(0);
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
   const [nodes, setNodes] = useState<NavNode[]>([]);
+  const [spaces, setSpaces] = useState<SpaceRow[]>([]);
   const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
   const [spaceName, setSpaceName] = useState("工作空间");
   const [creating, setCreating] = useState(false);
@@ -435,6 +439,7 @@ export default function Shell({ token, onLogout }: Props) {
   useEffect(() => {
     callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
       .then((data) => {
+        setSpaces(data.spaces);
         const first = data.spaces[0];
         if (first) {
           setDefaultSpaceId(first.id);
@@ -443,6 +448,15 @@ export default function Shell({ token, onLogout }: Props) {
       })
       .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
+
+  const spaceNameById = useMemo(
+    () => Object.fromEntries(spaces.map((s) => [s.id, s.name])),
+    [spaces],
+  );
+  const nodeTitleById = useMemo(
+    () => Object.fromEntries(nodes.map((n) => [n.id, n.title || "无标题"])),
+    [nodes],
+  );
 
   const refreshNodes = useCallback(() => {
     const all: NavNode[] = [];
@@ -784,10 +798,12 @@ export default function Shell({ token, onLogout }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // 切文档时重置字数统计与复制链接反馈
+  // 切文档时重置字数统计、页面菜单与复制链接反馈
   useEffect(() => {
     setWordCount(0);
     setCopiedLink(false);
+    setShowMenu(false);
+    setExportMenuOpen(false);
     if (copyTimerRef.current !== undefined) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = undefined;
@@ -1348,7 +1364,7 @@ export default function Shell({ token, onLogout }: Props) {
         id: "new-doc",
         label: "新建文档",
         hint: "在当前空间创建空白页",
-        icon: "＋",
+        icon: <PalettePlusIcon />,
         keywords: "new doc page xinjian 新建 文档 页面",
         run: () => { void createDoc(); },
       },
@@ -1356,7 +1372,7 @@ export default function Shell({ token, onLogout }: Props) {
         id: "new-collection",
         label: "新建数据库",
         hint: "创建多视图集合表",
-        icon: "▦",
+        icon: <TableIcon size={16} />,
         keywords: "new database collection table shujuku 新建 数据库 集合",
         run: () => { void createCollection(); },
       },
@@ -1364,7 +1380,7 @@ export default function Shell({ token, onLogout }: Props) {
         id: "toggle-theme",
         label: "切换深色 / 浅色主题",
         hint: effectiveTheme === "dark" ? "当前：深色 → 切换浅色" : "当前：浅色 → 切换深色",
-        icon: effectiveTheme === "dark" ? "☀️" : "🌙",
+        icon: effectiveTheme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />,
         keywords: "theme dark light zhuti 主题 深色 浅色 暗色 亮色",
         run: () => {
           const next: ThemePref = effectiveTheme === "dark" ? "light" : "dark";
@@ -1376,7 +1392,7 @@ export default function Shell({ token, onLogout }: Props) {
         id: "open-settings",
         label: "打开工作区设置",
         hint: "成员、Agent、权限与导入导出",
-        icon: "⚙️",
+        icon: <SettingsIcon size={16} />,
         keywords: "settings workspace shezhi 设置 工作区",
         run: () => {
           setInboxOpen(false);
@@ -1393,7 +1409,7 @@ export default function Shell({ token, onLogout }: Props) {
         id: "open-trash",
         label: "打开回收站",
         hint: "还原或彻底删除已删除页面",
-        icon: "🗑️",
+        icon: <LucideTrashIcon size={16} />,
         keywords: "trash bin huishouzhan 回收站 删除 还原",
         run: () => {
           setTrashOpen(true);
@@ -1406,7 +1422,7 @@ export default function Shell({ token, onLogout }: Props) {
         id: "toggle-full-width",
         label: "切换全宽页面",
         hint: activePageStyle.fullWidth ? "恢复标准阅读宽度" : "展开为全宽画布",
-        icon: "↔️",
+        icon: <FullWidthIcon />,
         keywords: "fullwidth width quankuan 全宽 宽屏 排版",
         run: () => {
           void updatePageStyle({ fullWidth: !activePageStyle.fullWidth });
@@ -1418,7 +1434,7 @@ export default function Shell({ token, onLogout }: Props) {
       id: "go-home",
       label: "返回首页",
       hint: "打开工作台首页概览",
-      icon: "🏠",
+      icon: <PaletteHomeIcon />,
       keywords: "home dashboard shouye 首页 工作台",
       run: () => {
         clearActiveNode("push");
@@ -1519,7 +1535,13 @@ export default function Shell({ token, onLogout }: Props) {
           <button
             className={styles.collapseBtn}
             onClick={toggleRail}
-            title={narrow ? "关闭侧栏 (Esc)" : collapsed ? "展开侧栏 (⌘\\)" : "折叠侧栏 (⌘\\)"}
+            title={
+              narrow
+                ? `关闭侧栏 (${formatShortcut("Esc")})`
+                : collapsed
+                  ? `展开侧栏 (${formatShortcut("Mod+\\")})`
+                  : `折叠侧栏 (${formatShortcut("Mod+\\")})`
+            }
             aria-expanded={!collapsed}
           >
             <CollapseIcon collapsed={collapsed} />
@@ -1527,10 +1549,14 @@ export default function Shell({ token, onLogout }: Props) {
         </div>
 
         {!collapsed && (
-          <button className={styles.searchBox} onClick={() => setSearchOpen(true)} title="检索 (⌘K)">
+          <button
+            className={styles.searchBox}
+            onClick={() => setSearchOpen(true)}
+            title={`检索 (${formatShortcut("Mod+K")})`}
+          >
             <SearchIcon />
             <span>搜索文档、块、命令…</span>
-            <kbd>⌘K</kbd>
+            <kbd>{formatShortcut("Mod+K")}</kbd>
           </button>
         )}
 
@@ -1795,7 +1821,7 @@ export default function Shell({ token, onLogout }: Props) {
               <button
                 className={styles.iconBtn}
                 onClick={toggleRail}
-                title="打开侧栏 (⌘\\)"
+                title={`打开侧栏 (${formatShortcut("Mod+\\")})`}
                 aria-label="打开侧栏"
                 aria-expanded={drawerOpen}
               >
@@ -1845,15 +1871,15 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickVault}
               hidden
             />
-            {defaultSpaceId && (
+            {activeNode && defaultSpaceId && (
               <Button variant="ghost"
                 type="button"
                 className={styles.topbarActionBtn}
                 onClick={() =>
                   setShareTarget({
-                    nodeId: activeNode?.id ?? null,
-                    spaceId: activeNode?.spaceId ?? defaultSpaceId,
-                    tab: activeNode ? "node" : "space",
+                    nodeId: activeNode.id,
+                    spaceId: activeNode.spaceId ?? defaultSpaceId,
+                    tab: "node",
                   })
                 }
                 title="公开分享当前页面或整个空间，管理密码、有效期与访客评论"
@@ -1894,6 +1920,7 @@ export default function Shell({ token, onLogout }: Props) {
                 <StarIcon filled={isFavorite} />
               </IconButton>
             )}
+            {activeNode && (
             <div className={styles.menuWrap} ref={menuRef}>
               <IconButton
                 className={styles.menuBtn}
@@ -2133,7 +2160,7 @@ export default function Shell({ token, onLogout }: Props) {
                     className={styles.menuItem}
                     onClick={() => { setShowMenu(false); togglePanel(); }}
                     aria-pressed={rightPanel === "audit"}
-                    title="审计面板 (⌘⇧I)"
+                    title={`审计面板 (${formatShortcut("Mod+Shift+I")})`}
                   >
                     <PanelIcon />
                     <span>审计</span>
@@ -2194,6 +2221,7 @@ export default function Shell({ token, onLogout }: Props) {
                 </div>
               )}
             </div>
+            )}
           </header>
 
           {progress && (
@@ -2203,7 +2231,8 @@ export default function Shell({ token, onLogout }: Props) {
           )}
           {isOffline && (
             <div className={styles.offlineBanner} role="status" aria-live="assertive">
-              <span>📶 离线中 — 已缓存的内容可正常阅读，新内容将在网络恢复后同步</span>
+              <WifiOffIcon />
+              <span>离线中 — 已缓存的内容可正常阅读，新内容将在网络恢复后同步</span>
             </div>
           )}
           {notice && (
@@ -2574,6 +2603,8 @@ export default function Shell({ token, onLogout }: Props) {
       {trashOpen && (
         <TrashModal
           token={token}
+          spaces={spaceNameById}
+          nodeTitleById={nodeTitleById}
           onClose={() => setTrashOpen(false)}
           onRestored={(restored) => {
             refreshNodes();
@@ -3105,6 +3136,46 @@ function MoreIcon() {
       <circle cx="5" cy="12" r="2" />
       <circle cx="12" cy="12" r="2" />
       <circle cx="19" cy="12" r="2" />
+    </svg>
+  );
+}
+
+function PalettePlusIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M8 3.25v9.5M3.25 8h9.5" />
+    </svg>
+  );
+}
+
+function FullWidthIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M5 5 2 8l3 3" />
+      <path d="M11 5l3 3-3 3" />
+      <path d="M2 8h12" />
+    </svg>
+  );
+}
+
+function PaletteHomeIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M2.5 7.5 8 2.75l5.5 4.75" />
+      <path d="M4 6.5V13a.75.75 0 0 0 .75.75h6.5A.75.75 0 0 0 12 13V6.5" />
+    </svg>
+  );
+}
+
+function WifiOffIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M1.5 1.5 14.5 14.5" />
+      <path d="M5.6 5.6A7.2 7.2 0 0 0 2 7.2" />
+      <path d="M14 7.2a7.2 7.2 0 0 0-5.1-2.1" />
+      <path d="M4.2 9.7a4.6 4.6 0 0 1 3.1-1.3" />
+      <path d="M11.8 9.7a4.6 4.6 0 0 0-1-.7" />
+      <circle cx="8" cy="12.5" r="0.8" fill="currentColor" stroke="none" />
     </svg>
   );
 }

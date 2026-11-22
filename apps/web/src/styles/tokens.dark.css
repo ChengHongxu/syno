@@ -16,8 +16,12 @@
   --agent:        #5FC7B6;
   --agent-wash:   #1A3430;
   --agent-ink:    #7FD9CA;
+  --btn-primary-bg:       #196fd2; /* WCAG AA 4.95:1 with #ffffff */
+  --btn-primary-bg-hover: #155db1; /* WCAG AA 6.50:1 with #ffffff */
+  --code-ink:     #ff8a80;  /* 行内代码字色，暗色底对比度 ≥ 6.6:1 */
   --code-bg:      rgba(252,252,252,0.03);  /* 01 graBacPriTra */
   --danger:       #E57373;
+  --danger-wash:  rgba(217, 68, 60, 0.16); /* 与 --danger 对比度 4.66:1 */
   --warn:         #F4A836;
   --ok:           #66BB6A;
   --overlay:      #0f0f0fcc;  /* 01 modUndBac */
@@ -35,7 +39,7 @@
   --tag-blue-bg:    rgba(81,166,255,0.494);   --tag-blue-ink:    #e5f2fc;  /* 08 */
   --tag-purple-bg:  rgba(208,147,255,0.427);  --tag-purple-ink:  #f3ebf9;  /* 08 */
   --tag-pink-bg:    rgba(255,133,192,0.427);  --tag-pink-ink:    #fae9f1;  /* 08 */
-  --tag-red-bg:     rgba(255,116,105,0.525);  --tag-red-ink:     #fce9e7;  /* 08；字色来自 CSS 变量 */ /* 推断 */
+  --tag-red-bg:     rgba(217, 68, 60, 0.35);  --tag-red-ink:     #ffd4d0;  /* 暗色未读/危险红标签，在 #202020 上对比度 8.13:1 */
   --notion-text-gray:   #9b9b9b;  --notion-bg-gray:   #2f2f2f;
   --notion-text-brown:  #ba856f;  --notion-bg-brown:  #4a3228;
   --notion-text-orange: #c77d48;  --notion-bg-orange: #5c3b23;

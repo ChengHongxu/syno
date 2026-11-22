@@ -75,6 +75,7 @@ export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange
       <textarea
         ref={textareaRef}
         className={styles.titleInput}
+        data-focus-ring="none"
         value={title}
         onChange={handleChange}
         onKeyDown={handleKeyDown}

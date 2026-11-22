@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState } from "@syno/ui";
 import { getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
+import { formatShortcut } from "../lib/shortcuts.ts";
 import {
   formatRelativeTimeZh,
   readPageCover,
@@ -226,7 +227,7 @@ export default function HomePane({
         >
           <BoltIcon size={16} className={styles.quickIcon} />
           <span>快速捕获</span>
-          <kbd className={styles.kbd}>⌥N</kbd>
+          <kbd className={styles.kbd}>{formatShortcut("Alt+N")}</kbd>
         </button>
         <button
           type="button"
@@ -236,7 +237,7 @@ export default function HomePane({
         >
           <span className={styles.quickGlyph} aria-hidden>⌘</span>
           <span>命令面板</span>
-          <kbd className={styles.kbd}>⌘K</kbd>
+          <kbd className={styles.kbd}>{formatShortcut("Mod+K")}</kbd>
         </button>
       </section>
 
