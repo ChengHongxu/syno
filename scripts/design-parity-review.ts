@@ -151,7 +151,7 @@ export async function reviewStates(page: Page, scene: string) {
     empty = await state.innerText();
   }
   if (['comments','inbox','share'].includes(scene)) {
-    const tabs = scene === 'comments' ? [/已解决/] : scene === 'inbox' ? [/失败任务/,/过期知识/,/提及/] : [/访客评论/];
+    const tabs = scene === 'comments' ? [/已解决/] : scene === 'inbox' ? [/失败任务/,/过期知识/,/提及/] : [/发布/];
     for (const name of tabs) {
       await root.getByRole('tab',{name}).click();
       await page.waitForLoadState('networkidle');

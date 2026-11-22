@@ -1,7 +1,15 @@
-import { EmptyState, Button, Drawer, Input, Select } from "@syno/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
-import { NodePermissionsModal } from "../permissions/NodePermissionsModal.tsx";
+import {
+  NodePermissionsModal,
+  RELATION_LABELS,
+  RELATION_RANK,
+  SOURCE_TYPE_LABELS,
+  deduplicateInheritedGrants,
+  type DirectNodeGrantItem,
+  type NodePermissionsData,
+  type Relation,
+} from "../permissions/NodePermissionsModal.tsx";
 import styles from "./ShareModal.module.css";
 
 interface ShareLinkView {
@@ -56,20 +64,55 @@ interface ShareCommentView {
   createdAt: string;
 }
 
-type ExpiryPreset = "never" | "24h" | "7d" | "30d" | "custom";
+type ExpiryPreset = "never" | "7d" | "30d" | "90d";
+type PrimaryTab = "share" | "publish";
 
-function computeExpiryIso(preset: ExpiryPreset, customLocal: string): string | null {
+export type ShareModalInitialTab =
+  | "node"
+  | "space"
+  | "comments"
+  | "permissions"
+  | "share"
+  | "publish";
+
+export interface ShareAnchorRect {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface ShareModalProps {
+  token: string;
+  nodeId: string | null;
+  spaceId: string;
+  initialTab?: ShareModalInitialTab;
+  spaceName?: string;
+  nodeTitle?: string;
+  anchorRect?: ShareAnchorRect | null;
+  onClose: () => void;
+  onOpenFullMatrix?: (objectRef: string) => void;
+}
+
+interface DirectMemberRow {
+  principalId: string;
+  grantId: string;
+  displayName: string;
+  handle: string;
+  kind: "human" | "agent" | "service";
+  directRelation: Relation;
+  higherInheritedRelation: Relation | null;
+}
+
+function computeExpiryIso(preset: ExpiryPreset): string | null {
   if (preset === "never") return null;
-  if (preset === "24h") return new Date(Date.now() + 24 * 3600_000).toISOString();
   if (preset === "7d") return new Date(Date.now() + 7 * 86_400_000).toISOString();
   if (preset === "30d") return new Date(Date.now() + 30 * 86_400_000).toISOString();
-  if (!customLocal.trim()) return null;
-  const d = new Date(customLocal);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  return new Date(Date.now() + 90 * 86_400_000).toISOString();
 }
 
 function fmtTime(iso: string | null): string {
-  if (!iso) return "永不过期";
+  if (!iso) return "永久有效";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString("zh-CN", {
@@ -82,13 +125,20 @@ function fmtTime(iso: string | null): string {
   });
 }
 
-export interface ShareModalProps {
-  token: string;
-  nodeId: string | null;
-  spaceId: string;
-  initialTab?: "node" | "space" | "comments";
-  onClose: () => void;
-  onOpenFullMatrix?: (objectRef: string) => void;
+function initialChar(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? trimmed.slice(0, 1).toUpperCase() : "?";
+}
+
+function resolveInitialPrimaryTab(
+  initialTab: ShareModalInitialTab | undefined,
+  nodeId: string | null,
+): PrimaryTab {
+  if (initialTab === "publish" || initialTab === "space" || initialTab === "comments") {
+    return "publish";
+  }
+  if (!nodeId) return "publish";
+  return "share";
 }
 
 export function ShareModal({
@@ -96,30 +146,49 @@ export function ShareModal({
   nodeId,
   spaceId,
   initialTab,
+  spaceName,
+  nodeTitle,
+  anchorRect,
   onClose,
   onOpenFullMatrix,
 }: ShareModalProps) {
-  const defaultTab = initialTab ?? (nodeId ? "node" : "space");
-  const [tab, setTab] = useState<"node" | "space" | "comments" | "permissions">(defaultTab);
+  const [tab, setTab] = useState<PrimaryTab>(() => resolveInitialPrimaryTab(initialTab, nodeId));
+  const [publishScope, setPublishScope] = useState<"node" | "space">(() =>
+    initialTab === "space" || !nodeId ? "space" : "node",
+  );
+  const [advancedView, setAdvancedView] = useState(false);
+  const [inheritedExpanded, setInheritedExpanded] = useState(false);
+  const [commentsExpanded, setCommentsExpanded] = useState(() => initialTab === "comments");
+
+  // 数据状态
   const [overview, setOverview] = useState<ShareOverviewResult | null>(null);
   const [comments, setComments] = useState<ShareCommentView[]>([]);
   const [canModerate, setCanModerate] = useState(false);
+  const [permData, setPermData] = useState<NodePermissionsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pageCopied, setPageCopied] = useState(false);
 
-  // 创建表单状态
+  // 共享标签：邀请成员 combobox 状态
+  const [principalQuery, setPrincipalQuery] = useState("");
+  const [selectedPrincipalId, setSelectedPrincipalId] = useState("");
+  const [selectedRelation, setSelectedRelation] = useState<Relation>("editor");
+  const [principalMenuOpen, setPrincipalMenuOpen] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(0);
+  const comboboxRef = useRef<HTMLDivElement>(null);
+
+  // 发布标签：表单状态
   const [title, setTitle] = useState("");
   const [password, setPassword] = useState("");
   const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>("never");
-  const [customExpiry, setCustomExpiry] = useState("");
   const [includeChildren, setIncludeChildren] = useState(true);
   const [allowComments, setAllowComments] = useState(true);
   const [allowIndexing, setAllowIndexing] = useState(true);
 
-  // 行内修改密码展开状态
+  // 行内修改密码状态
   const [pwdEditId, setPwdEditId] = useState<string | null>(null);
   const [pwdDraft, setPwdDraft] = useState("");
 
@@ -127,7 +196,7 @@ export function ShareModal({
     setLoading(true);
     setError(null);
     try {
-      const [ov, cm] = await Promise.all([
+      const [ov, cm, perm] = await Promise.all([
         callOp<ShareOverviewResult>(
           "share.list",
           {
@@ -141,12 +210,16 @@ export function ShareModal({
           nodeId ? { nodeId } : { spaceId },
           token,
         ),
+        nodeId
+          ? callOp<NodePermissionsData>("node.permissions", { nodeId }, token).catch(() => null)
+          : Promise.resolve(null),
       ]);
       setOverview(ov);
       setComments(cm.comments);
       setCanModerate(cm.canModerate);
+      setPermData(perm);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "加载分享配置失败");
+      setError(e instanceof Error ? e.message : "加载分享设置失败");
     } finally {
       setLoading(false);
     }
@@ -156,8 +229,142 @@ export function ShareModal({
     void loadAll();
   }, [loadAll]);
 
+  // Esc 关闭弹层
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
-  const activeScope: "node" | "space" = tab === "space" || !nodeId ? "space" : "node";
+  // 点击 combobox 外部时收起候选菜单
+  useEffect(() => {
+    if (!principalMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (comboboxRef.current && !comboboxRef.current.contains(e.target as Node)) {
+        setPrincipalMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [principalMenuOpen]);
+
+  // 计算弹层锚定位置
+  const popoverStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (!anchorRect || typeof window === "undefined") return undefined;
+    if (window.innerWidth < 640) return undefined;
+    const popoverW = 460;
+    const top = Math.max(8, Math.min(anchorRect.bottom + 8, window.innerHeight - 240));
+    const right = Math.max(12, Math.min(window.innerWidth - anchorRect.right, window.innerWidth - popoverW - 12));
+    return { top: `${top}px`, right: `${right}px` };
+  }, [anchorRect]);
+
+  // 按 principalId 合并去重直接授权与继承授权（每人/Agent 仅出现一次）
+  const { directMembers, inheritedOnlyMembers } = useMemo(() => {
+    if (!permData) {
+      return { directMembers: [] as DirectMemberRow[], inheritedOnlyMembers: [] as ReturnType<typeof deduplicateInheritedGrants> };
+    }
+
+    const bestDirectByPrincipal = new Map<string, DirectNodeGrantItem>();
+    for (const g of permData.directGrants) {
+      const prev = bestDirectByPrincipal.get(g.principalId);
+      if (!prev || (RELATION_RANK[g.relation] ?? 0) > (RELATION_RANK[prev.relation] ?? 0)) {
+        bestDirectByPrincipal.set(g.principalId, g);
+      }
+    }
+
+    const dedupedInherited = deduplicateInheritedGrants(permData.inheritedGrants);
+    const inheritedByPrincipal = new Map(dedupedInherited.map((g) => [g.principalId, g]));
+
+    const directList: DirectMemberRow[] = Array.from(bestDirectByPrincipal.values())
+      .map((g) => {
+        const inh = inheritedByPrincipal.get(g.principalId);
+        const higherInheritedRelation =
+          inh && (RELATION_RANK[inh.relation] ?? 0) > (RELATION_RANK[g.relation] ?? 0)
+            ? inh.relation
+            : null;
+        return {
+          principalId: g.principalId,
+          grantId: g.id,
+          displayName: g.displayName,
+          handle: g.handle,
+          kind: g.kind,
+          directRelation: g.relation,
+          higherInheritedRelation,
+        };
+      })
+      .sort((a, b) => {
+        const aEffective = Math.max(
+          RELATION_RANK[a.directRelation] ?? 0,
+          a.higherInheritedRelation ? (RELATION_RANK[a.higherInheritedRelation] ?? 0) : 0,
+        );
+        const bEffective = Math.max(
+          RELATION_RANK[b.directRelation] ?? 0,
+          b.higherInheritedRelation ? (RELATION_RANK[b.higherInheritedRelation] ?? 0) : 0,
+        );
+        if (bEffective !== aEffective) return bEffective - aEffective;
+        return a.displayName.localeCompare(b.displayName, "zh-CN");
+      });
+
+    const inheritedOnly = dedupedInherited.filter((g) => !bestDirectByPrincipal.has(g.principalId));
+
+    return { directMembers: directList, inheritedOnlyMembers: inheritedOnly };
+  }, [permData]);
+
+  // 可邀请成员候选列表
+  const filteredPrincipals = useMemo(() => {
+    if (!permData) return [];
+    const q = principalQuery.trim().toLowerCase();
+    if (!q) return permData.candidatePrincipals;
+    return permData.candidatePrincipals.filter(
+      (p) =>
+        p.displayName.toLowerCase().includes(q) ||
+        p.handle.toLowerCase().includes(q) ||
+        (p.kind === "agent" && "agent".includes(q)),
+    );
+  }, [permData, principalQuery]);
+
+  const selectedPrincipal = useMemo(
+    () => permData?.candidatePrincipals.find((p) => p.id === selectedPrincipalId) ?? null,
+    [permData, selectedPrincipalId],
+  );
+
+  const availableRelationsForInvite = useMemo<Relation[]>(() => {
+    if (!permData) return [];
+    return permData.viewerAllowedRelations.filter((r) => {
+      if (selectedPrincipal?.kind === "agent" && (r === "owner" || r === "approver")) {
+        return false;
+      }
+      return true;
+    });
+  }, [permData, selectedPrincipal]);
+
+  useEffect(() => {
+    if (
+      availableRelationsForInvite.length > 0 &&
+      !availableRelationsForInvite.includes(selectedRelation)
+    ) {
+      const preferred: Relation = availableRelationsForInvite.includes("editor")
+        ? "editor"
+        : availableRelationsForInvite[0]!;
+      setSelectedRelation(preferred);
+    }
+  }, [availableRelationsForInvite, selectedRelation]);
+
+  useEffect(() => {
+    setHighlightedIdx(0);
+  }, [principalQuery, principalMenuOpen]);
+
+  const resolvedSpaceName =
+    spaceName || permData?.node.spaceName || overview?.spaceName || "当前空间";
+  const resolvedNodeTitle =
+    nodeTitle || permData?.node.title || overview?.nodeTitle || "当前页面";
+
+  const activeScope: "node" | "space" = !nodeId ? "space" : publishScope;
   const canCreateInActiveScope = useMemo(() => {
     if (!overview) return false;
     return activeScope === "node" ? overview.viewerCanPublishNode : overview.viewerCanPublishSpace;
@@ -168,19 +375,95 @@ export function ShareModal({
     return activeScope === "node" ? overview.nodeShares : overview.spaceShares;
   }, [activeScope, overview]);
 
-  async function handleCreate(e: React.FormEvent) {
+  const hasActivePublicShare = useMemo(() => {
+    if (!overview) return false;
+    return (
+      overview.nodeShares.some((s) => s.isActive) ||
+      overview.spaceShares.some((s) => s.isActive)
+    );
+  }, [overview]);
+
+  async function handleInviteMember(e: React.FormEvent) {
     e.preventDefault();
-    if (!overview) return;
+    if (!nodeId || busy) return;
+    let targetId = selectedPrincipalId;
+    if (!targetId && filteredPrincipals.length === 1 && principalQuery.trim()) {
+      targetId = filteredPrincipals[0]!.id;
+    }
+    if (!targetId) {
+      setPrincipalMenuOpen(true);
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const expiresAt = computeExpiryIso(expiryPreset, customExpiry);
-      if (expiryPreset === "custom" && !expiresAt) {
-        setError("请选择有效的自定义过期时间");
-        setBusy(false);
-        return;
-      }
+      await callOp(
+        "grant.create",
+        {
+          subject: `principal:${targetId}`,
+          relation: selectedRelation,
+          object: `node:${nodeId}`,
+          replaceExisting: true,
+        },
+        token,
+      );
+      setSelectedPrincipalId("");
+      setPrincipalQuery("");
+      setPrincipalMenuOpen(false);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "邀请成员失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChangeDirectRole(principalId: string, relation: Relation) {
+    if (!nodeId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await callOp(
+        "grant.create",
+        {
+          subject: `principal:${principalId}`,
+          relation,
+          object: `node:${nodeId}`,
+          replaceExisting: true,
+        },
+        token,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "调整成员权限失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeDirectGrant(grantId: string) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await callOp("grant.revoke", { grantId }, token);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "移除成员权限失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreatePublish(e: React.FormEvent) {
+    e.preventDefault();
+    if (!overview || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const expiresAt = computeExpiryIso(expiryPreset);
       const res = await callOp<{ share: ShareLinkView }>(
         "share.create",
         {
@@ -198,17 +481,16 @@ export function ShareModal({
       setTitle("");
       setPassword("");
       setExpiryPreset("never");
-      setCustomExpiry("");
-      setNotice(`已创建公开分享链接：${window.location.origin}${res.share.urlPath}`);
+      setNotice(`已发布公开链接：${window.location.origin}${res.share.urlPath}`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "创建分享链接失败");
+      setError(err instanceof Error ? err.message : "发布链接失败");
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleToggle(
+  async function handleToggleShare(
     share: ShareLinkView,
     patch: Partial<{ allowComments: boolean; allowIndexing: boolean; includeChildren: boolean }>,
   ) {
@@ -218,7 +500,7 @@ export function ShareModal({
       await callOp("share.update", { shareId: share.id, ...patch }, token);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "更新分享设置失败");
+      setError(err instanceof Error ? err.message : "更新发布设置失败");
     } finally {
       setBusy(false);
     }
@@ -238,31 +520,31 @@ export function ShareModal({
       );
       setPwdEditId(null);
       setPwdDraft("");
-      setNotice(clear ? "已移除访问密码" : "已更新访问密码，旧访客会话已失效");
+      setNotice(clear ? "已移除访问密码" : "已更新访问密码，旧访客需重新输入密码");
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "修改密码失败");
+      setError(err instanceof Error ? err.message : "修改访问密码失败");
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleRevoke(share: ShareLinkView) {
-    if (!window.confirm("撤销后外部访客将立即无法打开此链接，确认撤销？")) return;
+  async function handleRevokeShare(share: ShareLinkView) {
+    if (!window.confirm("取消发布后，外部访客将立即无法访问此链接，确认继续？")) return;
     setBusy(true);
     setError(null);
     try {
       await callOp("share.revoke", { shareId: share.id }, token);
-      setNotice("分享链接已撤销");
+      setNotice("已取消公开发布");
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "撤销分享失败");
+      setError(err instanceof Error ? err.message : "取消发布失败");
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleModerate(commentId: string, action: "hide" | "show" | "delete") {
+  async function handleModerateComment(commentId: string, action: "hide" | "show" | "delete") {
     if (action === "delete" && !window.confirm("永久删除该条访客评论？")) return;
     setBusy(true);
     setError(null);
@@ -276,7 +558,7 @@ export function ShareModal({
     }
   }
 
-  function copyLink(share: ShareLinkView) {
+  function copyShareLink(share: ShareLinkView) {
     const fullUrl = `${window.location.origin}${share.urlPath}`;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(fullUrl);
@@ -285,411 +567,917 @@ export function ShareModal({
     window.setTimeout(() => setCopiedId((prev) => (prev === share.id ? null : prev)), 1800);
   }
 
+  function copyCurrentPageLink() {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(window.location.href);
+    }
+    setPageCopied(true);
+    window.setTimeout(() => setPageCopied(false), 1800);
+  }
+
+  function handleComboboxKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (!principalMenuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      setPrincipalMenuOpen(true);
+      return;
+    }
+    if (!principalMenuOpen || filteredPrincipals.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHighlightedIdx((idx) => (idx + 1) % filteredPrincipals.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHighlightedIdx((idx) => (idx - 1 + filteredPrincipals.length) % filteredPrincipals.length);
+    } else if (e.key === "Enter" && !selectedPrincipalId) {
+      const pick = filteredPrincipals[highlightedIdx];
+      if (pick) {
+        e.preventDefault();
+        setSelectedPrincipalId(pick.id);
+        setPrincipalQuery(pick.displayName);
+        setPrincipalMenuOpen(false);
+      }
+    }
+  }
+
   return (
-    <Drawer open onClose={onClose} showCloseButton={false} className={styles.drawer} aria-label="公开分享与访客评论"
+    <>
+      <div className={styles.clickCatcher} onClick={onClose} aria-hidden />
+      <section
+        className={styles.popover}
+        style={popoverStyle}
+        role="dialog"
+        aria-modal="true"
+        aria-label="公开分享与访客评论"
+        data-testid="share-popover"
       >
-        <div className={styles.header}>
-          <div className={styles.titleGroup}>
-            <h2 className={styles.title}>公开分享</h2>
-            <p className={styles.subtitle}>
-              {overview
-                ? overview.nodeTitle
-                  ? `${overview.spaceName} / ${overview.nodeTitle}`
-                  : overview.spaceName
-                : "加载中…"}
-            </p>
-          </div>
+        {/* 顶部 44px 标签栏 / 二级视图返回栏 */}
+        <header className={styles.header}>
+          {advancedView && nodeId ? (
+            <div className={styles.subviewHeaderLeft}>
+              <button
+                type="button"
+                className={styles.backBtn}
+                onClick={() => setAdvancedView(false)}
+              >
+                <span aria-hidden>←</span>
+                <span>返回共享</span>
+              </button>
+              <span className={styles.subviewSep} aria-hidden>·</span>
+              <span className={styles.subviewTitle}>块级权限例外</span>
+            </div>
+          ) : (
+            <div className={styles.tabs} role="tablist" aria-label="分享与发布">
+              {nodeId && (
+                <button
+                  type="button"
+                  role="tab"
+                  className={styles.tab}
+                  data-active={String(tab === "share")}
+                  aria-selected={tab === "share"}
+                  data-testid="share-tab-share"
+                  onClick={() => setTab("share")}
+                >
+                  <span>共享</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                className={styles.tab}
+                data-active={String(tab === "publish")}
+                aria-selected={tab === "publish"}
+                data-testid="share-tab-publish"
+                onClick={() => setTab("publish")}
+              >
+                <span>发布</span>
+                {hasActivePublicShare && <span className={styles.liveDot} aria-label="已有公开链接" />}
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className={styles.closeBtn}
             onClick={onClose}
             aria-label="关闭分享面板"
           >
-            ✕
+            <CloseIcon />
           </button>
-        </div>
+        </header>
 
-        <div className={styles.tabs} role="tablist">
-          {nodeId && (
-            <button
-              type="button"
-              role="tab"
-              className={styles.tab}
-              data-active={String(tab === "node")}
-              aria-selected={tab === "node"}
-              onClick={() => setTab("node")}
-            >
-              <span>当前页面</span>
-              <span className={styles.badge}>{overview?.nodeShares.length ?? 0}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="tab"
-            className={styles.tab}
-            data-active={String(tab === "space")}
-            aria-selected={tab === "space"}
-            onClick={() => setTab("space")}
-          >
-            <span>整个空间</span>
-            <span className={styles.badge}>{overview?.spaceShares.length ?? 0}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className={styles.tab}
-            data-active={String(tab === "comments")}
-            aria-selected={tab === "comments"}
-            onClick={() => setTab("comments")}
-          >
-            <span>访客评论</span>
-            <span className={styles.badge}>{comments.length}</span>
-          </button>
-          {nodeId && <Button variant="ghost" role="tab" className={styles.tab}
-            aria-selected={tab === "permissions"} data-active={String(tab === "permissions")}
-            onClick={() => setTab("permissions")}>权限</Button>}
-        </div>
-
+        {/* 主体区域 */}
         <div className={styles.body}>
-          {tab === "permissions" && nodeId ? (
-            <NodePermissionsModal embedded token={token} nodeId={nodeId} onClose={onClose} onOpenFullMatrix={onOpenFullMatrix} />
-          ) : <>
-          {error && <div className={styles.errorBox} role="alert">{error}</div>}
-          {notice && <div className={styles.successBox} role="status">{notice}</div>}
-
-          {loading && !overview ? (
-            <div className={styles.empty}>正在加载分享设置…</div>
-          ) : tab === "comments" ? (
-            <section className={styles.section}>
-              <div className={styles.banner}>
-                外部访客在公开分享页提交的评论会汇总在此。联系方式仅对具备发布权限的成员可见，不会在公开页面展示。
-              </div>
-              {comments.length === 0 ? (
-                <EmptyState>暂无外部访客评论</EmptyState>
-              ) : (
-                <div className={styles.list}>
-                  {comments.map((c) => (
-                    <div key={c.id} className={styles.card}>
-                      <div className={styles.cardHead}>
-                        <span className={styles.cardTitle}>{c.authorName}</span>
-                        <div className={styles.pillRow}>
-                          <span className={styles.pill}>{c.nodeTitle}</span>
-                          <span
-                            className={`${styles.pill} ${
-                              c.status === "visible" ? styles.pillActive : styles.pillWarn
-                            }`}
-                          >
-                            {c.status === "visible" ? "公开展示" : "已隐藏"}
-                          </span>
-                        </div>
-                      </div>
-                      <p className={styles.commentBody}>{c.body}</p>
-                      <div className={styles.metaText}>
-                        <span>提交于 {fmtTime(c.createdAt)}</span>
-                        {c.authorContact && <span>联系方式：{c.authorContact}</span>}
-                      </div>
-                      {canModerate && (
-                        <div className={styles.cardActions}>
-                          {c.status === "visible" ? (
-                            <button
-                              type="button"
-                              className={styles.ghostBtn}
-                              disabled={busy}
-                              onClick={() => void handleModerate(c.id, "hide")}
-                            >
-                              隐藏评论
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className={styles.ghostBtn}
-                              disabled={busy}
-                              onClick={() => void handleModerate(c.id, "show")}
-                            >
-                              恢复展示
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className={styles.dangerBtn}
-                            disabled={busy}
-                            onClick={() => void handleModerate(c.id, "delete")}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
+          {advancedView && nodeId ? (
+            <NodePermissionsModal
+              embedded
+              mode="blocksOnly"
+              initialTab="blocks"
+              token={token}
+              nodeId={nodeId}
+              onClose={onClose}
+              onOpenFullMatrix={onOpenFullMatrix}
+            />
           ) : (
             <>
-              <div className={styles.banner}>
-                {activeScope === "node"
-                  ? "公开分享页采用服务端直出（SSR），自带 OpenGraph 与 SEO 元信息，未登录用户即可只读浏览。可按需启用密码保护、有效期与访客评论。"
-                  : "空间分享会生成带左侧目录树的只读知识站，支持访问密码、有效期控制与 XML Sitemap，适合团队文档对外发布。"}
-              </div>
-
-              {canCreateInActiveScope ? (
-                <form className={styles.formCard} onSubmit={(e) => void handleCreate(e)}>
-                  <h3 className={styles.sectionTitle}>
-                    {activeScope === "node" ? "新建页面分享链接" : "新建空间分享链接"}
-                  </h3>
-                  <div className={styles.formGrid}>
-                    <div className={styles.field}>
-                      <label className={styles.fieldLabel} htmlFor="share-title-input">
-                        分享页标题（可选）
-                      </label>
-                      <input
-                        id="share-title-input"
-                        className={styles.input}
-                        type="text"
-                        maxLength={120}
-                        placeholder={
-                          activeScope === "node"
-                            ? overview?.nodeTitle ?? "默认使用页面标题"
-                            : overview?.spaceName ?? "默认使用空间名称"
-                        }
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                      />
-                    </div>
-                    <div className={styles.field}>
-                      <label className={styles.fieldLabel} htmlFor="share-password-input">
-                        访问密码（可选，≥4 位）
-                      </label>
-                      <input
-                        id="share-password-input"
-                        className={styles.input}
-                        type="password"
-                        maxLength={128}
-                        placeholder="留空表示免密公开访问"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                      />
-                    </div>
-                    <div className={styles.field}>
-                      <Select label="链接有效期" value={expiryPreset}
-                        onChange={value => setExpiryPreset(value as ExpiryPreset)}
-                        options={[
-                          { value: "never", label: "永久有效" }, { value: "24h", label: "24 小时后过期" },
-                          { value: "7d", label: "7 天后过期" }, { value: "30d", label: "30 天后过期" },
-                          { value: "custom", label: "自定义过期时间" },
-                        ]} />
-                    </div>
-                    {expiryPreset === "custom" && (
-                      <div className={styles.field}>
-                        <label className={styles.fieldLabel} htmlFor="share-expiry-custom">
-                          到期时间
-                        </label>
-                        <input
-                          id="share-expiry-custom"
-                          className={styles.input}
-                          type="datetime-local"
-                          value={customExpiry}
-                          onChange={(e) => setCustomExpiry(e.target.value)}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  <div className={styles.toggleRow}>
-                    {activeScope === "node" && (
-                      <label className={styles.checkLabel}>
-                        <input
-                          type="checkbox"
-                          checked={includeChildren}
-                          onChange={(e) => setIncludeChildren(e.target.checked)}
-                        />
-                        <span>包含子页面导航</span>
-                      </label>
-                    )}
-                    <label className={styles.checkLabel}>
-                      <input
-                        type="checkbox"
-                        checked={allowComments}
-                        onChange={(e) => setAllowComments(e.target.checked)}
-                      />
-                      <span>允许访客评论</span>
-                    </label>
-                    <label className={styles.checkLabel}>
-                      <input
-                        type="checkbox"
-                        checked={allowIndexing}
-                        disabled={password.trim().length > 0}
-                        onChange={(e) => setAllowIndexing(e.target.checked)}
-                      />
-                      <span>允许搜索引擎收录（SEO）</span>
-                    </label>
-                  </div>
-
-                  <div className={styles.formActions}>
-                    <Button type="submit" variant="primary" size="lg" disabled={busy}>
-                      {busy ? "创建中…" : "生成公开分享链接"}
-                    </Button>
-                  </div>
-                </form>
-              ) : (
-                <div className={styles.banner}>
-                  当前账号缺少发布权限（需 publisher / owner），仅可查看已有公开分享链接。
+              {error && (
+                <div className={styles.errorBox} role="alert">
+                  {error}
+                </div>
+              )}
+              {notice && (
+                <div className={styles.successBox} role="status">
+                  {notice}
                 </div>
               )}
 
-              <section className={styles.section}>
-                <h3 className={styles.sectionTitle}>
-                  <span>已有分享链接（{currentShares.length}）</span>
-                </h3>
-                {currentShares.length === 0 ? (
-                  <EmptyState>尚未创建公开分享链接</EmptyState>
+              {tab === "share" && nodeId ? (
+                loading && !permData ? (
+                  <div className={styles.empty}>正在加载协作成员…</div>
+                ) : !permData ? (
+                  <div className={styles.empty}>暂无法读取本页成员权限</div>
                 ) : (
-                  <div className={styles.list}>
-                    {currentShares.map((s) => {
-                      const fullUrl = `${window.location.origin}${s.urlPath}`;
-                      return (
-                        <div key={s.id} className={styles.card}>
-                          <div className={styles.cardHead}>
-                            <span className={styles.cardTitle}>
-                              {s.title || s.targetTitle}
-                            </span>
-                            <div className={styles.pillRow}>
-                              {s.isActive ? (
-                                <span className={`${styles.pill} ${styles.pillActive}`}>生效中</span>
-                              ) : s.revokedAt ? (
-                                <span className={`${styles.pill} ${styles.pillDanger}`}>已撤销</span>
+                  <>
+                    {/* 顶部单行邀请条 */}
+                    {permData.viewerCanManage && (
+                      <form
+                        className={styles.inviteBar}
+                        onSubmit={(e) => void handleInviteMember(e)}
+                      >
+                        <div className={styles.comboboxWrap} ref={comboboxRef}>
+                          <input
+                            type="text"
+                            className={styles.inviteInput}
+                            role="combobox"
+                            aria-expanded={principalMenuOpen}
+                            aria-label="搜索要邀请的成员或 Agent"
+                            placeholder="添加成员或 Agent…"
+                            value={principalQuery}
+                            onFocus={() => setPrincipalMenuOpen(true)}
+                            onKeyDown={handleComboboxKeyDown}
+                            onChange={(e) => {
+                              setPrincipalQuery(e.target.value);
+                              setSelectedPrincipalId("");
+                              setPrincipalMenuOpen(true);
+                            }}
+                          />
+                          {principalMenuOpen && (
+                            <div className={styles.principalMenu} role="listbox" aria-label="成员与 Agent 候选">
+                              {filteredPrincipals.length === 0 ? (
+                                <div className={styles.principalMenuEmpty}>没有匹配的成员或 Agent</div>
                               ) : (
-                                <span className={`${styles.pill} ${styles.pillWarn}`}>已过期</span>
-                              )}
-                              {s.hasPassword && (
-                                <span className={`${styles.pill} ${styles.pillWarn}`}>需密码</span>
-                              )}
-                              {s.allowComments && (
-                                <span className={`${styles.pill} ${styles.pillAgent}`}>可评论</span>
-                              )}
-                              {s.allowIndexing && !s.hasPassword && (
-                                <span className={styles.pill}>SEO 收录</span>
+                                filteredPrincipals.map((p, idx) => (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={selectedPrincipalId === p.id}
+                                    data-active={String(idx === highlightedIdx)}
+                                    className={styles.principalOption}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onMouseEnter={() => setHighlightedIdx(idx)}
+                                    onClick={() => {
+                                      setSelectedPrincipalId(p.id);
+                                      setPrincipalQuery(p.displayName);
+                                      setPrincipalMenuOpen(false);
+                                    }}
+                                  >
+                                    <span
+                                      className={
+                                        p.kind === "agent"
+                                          ? `${styles.avatar} ${styles.avatarAgent}`
+                                          : styles.avatar
+                                      }
+                                      aria-hidden
+                                    >
+                                      {initialChar(p.displayName)}
+                                    </span>
+                                    <span className={styles.memberInfo}>
+                                      <span className={styles.memberNameLine}>
+                                        <span className={styles.memberName}>{p.displayName}</span>
+                                        {p.kind === "agent" && (
+                                          <span className={styles.agentPill}>Agent</span>
+                                        )}
+                                      </span>
+                                      <span className={styles.memberSub}>@{p.handle}</span>
+                                    </span>
+                                  </button>
+                                ))
                               )}
                             </div>
-                          </div>
-
-                          <div className={styles.urlRow}>
-                            <Input
-                              wrapperClassName={styles.urlInput}
-                              type="text"
-                              readOnly
-                              value={fullUrl}
-                              aria-label="公开分享链接"
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              onClick={() => copyLink(s)}
-                            >
-                              {copiedId === s.id ? "已复制" : "复制链接"}
-                            </Button>
-                            <a
-                              className={styles.ghostBtn}
-                              href={s.urlPath}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              打开
-                            </a>
-                          </div>
-
-                          <div className={styles.metaText}>
-                            <span>访问 {s.viewCount} 次</span>
-                            <span>评论 {s.commentCount} 条</span>
-                            <span>有效期：{fmtTime(s.expiresAt)}</span>
-                            <span>创建人：{s.createdByName}</span>
-                          </div>
-
-                          {canCreateInActiveScope && !s.revokedAt && (
-                            <>
-                              <div className={styles.cardActions}>
-                                <button
-                                  type="button"
-                                  className={styles.ghostBtn}
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void handleToggle(s, { allowComments: !s.allowComments })
-                                  }
-                                >
-                                  {s.allowComments ? "关闭评论" : "开启评论"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className={styles.ghostBtn}
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void handleToggle(s, { allowIndexing: !s.allowIndexing })
-                                  }
-                                >
-                                  {s.allowIndexing ? "禁止收录" : "允许收录"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className={styles.ghostBtn}
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setPwdEditId(pwdEditId === s.id ? null : s.id);
-                                    setPwdDraft("");
-                                  }}
-                                >
-                                  {s.hasPassword ? "修改/取消密码" : "设置密码"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className={styles.dangerBtn}
-                                  disabled={busy}
-                                  onClick={() => void handleRevoke(s)}
-                                >
-                                  撤销链接
-                                </button>
-                              </div>
-
-                              {pwdEditId === s.id && (
-                                <div className={styles.editInline}>
-                                  <input
-                                    className={styles.input}
-                                    type="password"
-                                    placeholder="输入新密码（≥4 位）"
-                                    value={pwdDraft}
-                                    onChange={(e) => setPwdDraft(e.target.value)}
-                                  />
-                                  <Button
-                                    type="button"
-                                    variant="primary" size="lg"
-                                    disabled={busy || pwdDraft.trim().length < 4}
-                                    onClick={() => void handleSavePassword(s.id, false)}
-                                  >
-                                    保存密码
-                                  </Button>
-                                  {s.hasPassword && (
-                                    <button
-                                      type="button"
-                                      className={styles.ghostBtn}
-                                      disabled={busy}
-                                      onClick={() => void handleSavePassword(s.id, true)}
-                                    >
-                                      取消密码
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
+
+                        <select
+                          className={styles.roleSelect}
+                          aria-label="选择邀请角色"
+                          value={selectedRelation}
+                          onChange={(e) => setSelectedRelation(e.target.value as Relation)}
+                        >
+                          {availableRelationsForInvite.map((r) => (
+                            <option key={r} value={r}>
+                              {RELATION_LABELS[r]}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="submit"
+                          className={styles.primaryBtn}
+                          disabled={busy || (!selectedPrincipalId && filteredPrincipals.length !== 1)}
+                        >
+                          邀请
+                        </button>
+                      </form>
+                    )}
+
+                    {/* 页面直接成员列表（去重后每人仅出现一次） */}
+                    {directMembers.length > 0 ? (
+                      <ul className={styles.memberList} aria-label="本页协作成员">
+                        {directMembers.map((m) => {
+                          const allowedRoles = permData.viewerAllowedRelations.filter(
+                            (r) => !(m.kind === "agent" && (r === "owner" || r === "approver")),
+                          );
+                          return (
+                            <li key={m.principalId} className={styles.memberRow}>
+                              <span
+                                className={
+                                  m.kind === "agent"
+                                    ? `${styles.avatar} ${styles.avatarAgent}`
+                                    : styles.avatar
+                                }
+                                aria-hidden
+                              >
+                                {initialChar(m.displayName)}
+                              </span>
+                              <div className={styles.memberInfo}>
+                                <div className={styles.memberNameLine}>
+                                  <span className={styles.memberName}>{m.displayName}</span>
+                                  {m.kind === "agent" && (
+                                    <span className={styles.agentPill}>Agent</span>
+                                  )}
+                                </div>
+                                <span className={styles.memberSub}>
+                                  @{m.handle}
+                                  {m.higherInheritedRelation
+                                    ? ` · 空间继承：${RELATION_LABELS[m.higherInheritedRelation]}`
+                                    : ""}
+                                </span>
+                              </div>
+                              <div className={styles.memberActions}>
+                                {permData.viewerCanManage ? (
+                                  <>
+                                    <select
+                                      className={styles.inlineRoleSelect}
+                                      aria-label={`调整 ${m.displayName} 的权限`}
+                                      value={m.directRelation}
+                                      disabled={busy}
+                                      onChange={(e) =>
+                                        void handleChangeDirectRole(
+                                          m.principalId,
+                                          e.target.value as Relation,
+                                        )
+                                      }
+                                    >
+                                      {allowedRoles.map((r) => (
+                                        <option key={r} value={r}>
+                                          {RELATION_LABELS[r]}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      className={styles.revokeIconBtn}
+                                      disabled={busy}
+                                      title="移除此成员的页面单独授权"
+                                      aria-label={`移除 ${m.displayName}`}
+                                      onClick={() => void handleRevokeDirectGrant(m.grantId)}
+                                    >
+                                      ×
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className={styles.roleText}>
+                                    {RELATION_LABELS[m.directRelation]}
+                                  </span>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : inheritedOnlyMembers.length === 0 ? (
+                      <div className={styles.mutedHint}>
+                        暂未单独邀请成员，请在上方搜索并邀请协作成员或 Agent。
+                      </div>
+                    ) : null}
+
+                    {/* 空间/上级继承成员折叠行（默认收起） */}
+                    {inheritedOnlyMembers.length > 0 && (
+                      <div className={styles.disclosureWrap}>
+                        <button
+                          type="button"
+                          className={styles.disclosureBtn}
+                          aria-expanded={inheritedExpanded}
+                          data-testid="share-inherited-toggle"
+                          onClick={() => setInheritedExpanded((v) => !v)}
+                        >
+                          <span className={styles.disclosureLeft}>
+                            <SpaceUsersIcon />
+                            <span className={styles.disclosureText}>
+                              来自空间「{resolvedSpaceName}」的 {inheritedOnlyMembers.length} 位成员
+                            </span>
+                          </span>
+                          <span className={styles.disclosureChevron} aria-hidden>
+                            {inheritedExpanded ? "▴" : "▾"}
+                          </span>
+                        </button>
+
+                        {inheritedExpanded && (
+                          <ul className={styles.memberList} aria-label="空间继承成员">
+                            {inheritedOnlyMembers.map((g) => (
+                              <li key={g.principalId} className={styles.memberRow}>
+                                <span
+                                  className={
+                                    g.kind === "agent"
+                                      ? `${styles.avatar} ${styles.avatarAgent}`
+                                      : styles.avatar
+                                  }
+                                  aria-hidden
+                                >
+                                  {initialChar(g.displayName)}
+                                </span>
+                                <div className={styles.memberInfo}>
+                                  <div className={styles.memberNameLine}>
+                                    <span className={styles.memberName}>{g.displayName}</span>
+                                    {g.kind === "agent" && (
+                                      <span className={styles.agentPill}>Agent</span>
+                                    )}
+                                  </div>
+                                  <span className={styles.memberSub}>
+                                    来自{SOURCE_TYPE_LABELS[g.sourceType]}「{g.sourceTitle}」
+                                  </span>
+                                </div>
+                                <div className={styles.memberActions}>
+                                  <span className={styles.roleText}>
+                                    {RELATION_LABELS[g.relation]}
+                                  </span>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )
+              ) : (
+                /* === 发布标签 === */
+                loading && !overview ? (
+                  <div className={styles.empty}>正在加载发布配置…</div>
+                ) : (
+                  <>
+                    {nodeId && (
+                      <div className={styles.scopeSwitch} role="group" aria-label="发布范围">
+                        <button
+                          type="button"
+                          className={styles.scopeBtn}
+                          data-active={String(activeScope === "node")}
+                          aria-pressed={activeScope === "node"}
+                          onClick={() => setPublishScope("node")}
+                        >
+                          当前页面
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.scopeBtn}
+                          data-active={String(activeScope === "space")}
+                          aria-pressed={activeScope === "space"}
+                          onClick={() => setPublishScope("space")}
+                        >
+                          整个空间
+                        </button>
+                      </div>
+                    )}
+
+                    <p className={styles.publishIntro}>
+                      {activeScope === "node"
+                        ? "发布后，任何获得链接的人都可以只读浏览此页面。"
+                        : "发布后，任何获得链接的人都可以通过目录树只读浏览整个空间。"}
+                    </p>
+
+                    {canCreateInActiveScope ? (
+                      <form
+                        className={styles.publishForm}
+                        onSubmit={(e) => void handleCreatePublish(e)}
+                      >
+                        <div className={styles.switchList}>
+                          {activeScope === "node" && (
+                            <SwitchRow
+                              label="包含子页面导航"
+                              checked={includeChildren}
+                              onChange={setIncludeChildren}
+                            />
+                          )}
+                          <SwitchRow
+                            label="允许访客评论"
+                            checked={allowComments}
+                            onChange={setAllowComments}
+                          />
+                          <SwitchRow
+                            label="允许搜索引擎收录"
+                            sublabel={password.trim() ? "设置访问密码时自动关闭" : undefined}
+                            checked={password.trim() ? false : allowIndexing}
+                            disabled={password.trim().length > 0}
+                            onChange={setAllowIndexing}
+                          />
+                        </div>
+
+                        <div className={styles.settingsGroup}>
+                          <div className={styles.settingRow}>
+                            <label className={styles.settingLabel} htmlFor="share-title-input">
+                              自定义标题
+                            </label>
+                            <input
+                              id="share-title-input"
+                              className={styles.settingInput}
+                              type="text"
+                              maxLength={120}
+                              placeholder={
+                                activeScope === "node" ? resolvedNodeTitle : resolvedSpaceName
+                              }
+                              value={title}
+                              onChange={(e) => setTitle(e.target.value)}
+                            />
+                          </div>
+
+                          <div className={styles.settingRow}>
+                            <label className={styles.settingLabel} htmlFor="share-password-input">
+                              访问密码
+                            </label>
+                            <input
+                              id="share-password-input"
+                              className={styles.settingInput}
+                              type="password"
+                              maxLength={128}
+                              placeholder="留空表示免密访问"
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                            />
+                          </div>
+
+                          <div className={styles.settingRow}>
+                            <label className={styles.settingLabel} htmlFor="share-expiry-select">
+                              链接有效期
+                            </label>
+                            <select
+                              id="share-expiry-select"
+                              className={styles.settingSelect}
+                              value={expiryPreset}
+                              onChange={(e) => setExpiryPreset(e.target.value as ExpiryPreset)}
+                            >
+                              <option value="never">永久有效</option>
+                              <option value="7d">7 天</option>
+                              <option value="30d">30 天</option>
+                              <option value="90d">90 天</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          className={styles.primaryBtnFull}
+                          disabled={busy}
+                        >
+                          {busy ? "发布中…" : "发布到网络"}
+                        </button>
+                      </form>
+                    ) : (
+                      <div className={styles.banner}>
+                        当前账号缺少公开发布权限，仅可查看已有公开链接。
+                      </div>
+                    )}
+
+                    {/* 已发布链接列表 */}
+                    {currentShares.length > 0 && (
+                      <section className={styles.section}>
+                        <h3 className={styles.sectionTitle}>
+                          已发布链接（{currentShares.length}）
+                        </h3>
+                        <div className={styles.list}>
+                          {currentShares.map((s) => {
+                            const fullUrl = `${window.location.origin}${s.urlPath}`;
+                            return (
+                              <div key={s.id} className={styles.card}>
+                                <div className={styles.cardHead}>
+                                  <span className={styles.cardTitle}>
+                                    {s.title || s.targetTitle}
+                                  </span>
+                                  <div className={styles.pillRow}>
+                                    {s.isActive ? (
+                                      <span className={`${styles.pill} ${styles.pillActive}`}>
+                                        已发布
+                                      </span>
+                                    ) : s.revokedAt ? (
+                                      <span className={`${styles.pill} ${styles.pillDanger}`}>
+                                        已取消
+                                      </span>
+                                    ) : (
+                                      <span className={`${styles.pill} ${styles.pillWarn}`}>
+                                        已过期
+                                      </span>
+                                    )}
+                                    {s.hasPassword && (
+                                      <span className={`${styles.pill} ${styles.pillWarn}`}>
+                                        需密码
+                                      </span>
+                                    )}
+                                    {s.allowComments && (
+                                      <span className={styles.pill}>可评论</span>
+                                    )}
+                                    {s.allowIndexing && !s.hasPassword && (
+                                      <span className={styles.pill}>允许收录</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className={styles.urlRow}>
+                                  <input
+                                    className={styles.urlReadonly}
+                                    type="text"
+                                    readOnly
+                                    value={fullUrl}
+                                    aria-label="已发布的公开链接"
+                                  />
+                                  <button
+                                    type="button"
+                                    className={styles.ghostBtn}
+                                    onClick={() => copyShareLink(s)}
+                                  >
+                                    {copiedId === s.id ? "已复制" : "复制"}
+                                  </button>
+                                  <a
+                                    className={styles.ghostBtn}
+                                    href={s.urlPath}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                  >
+                                    访问
+                                  </a>
+                                </div>
+
+                                <div className={styles.metaText}>
+                                  <span>访问 {s.viewCount} 次</span>
+                                  <span>评论 {s.commentCount} 条</span>
+                                  <span>有效期：{fmtTime(s.expiresAt)}</span>
+                                </div>
+
+                                {canCreateInActiveScope && !s.revokedAt && (
+                                  <>
+                                    <div className={styles.cardActions}>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void handleToggleShare(s, {
+                                            allowComments: !s.allowComments,
+                                          })
+                                        }
+                                      >
+                                        {s.allowComments ? "关闭评论" : "开启评论"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void handleToggleShare(s, {
+                                            allowIndexing: !s.allowIndexing,
+                                          })
+                                        }
+                                      >
+                                        {s.allowIndexing ? "禁止收录" : "允许收录"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setPwdEditId(pwdEditId === s.id ? null : s.id);
+                                          setPwdDraft("");
+                                        }}
+                                      >
+                                        {s.hasPassword ? "修改密码" : "设密码"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.dangerBtn}
+                                        disabled={busy}
+                                        onClick={() => void handleRevokeShare(s)}
+                                      >
+                                        取消发布
+                                      </button>
+                                    </div>
+
+                                    {pwdEditId === s.id && (
+                                      <div className={styles.editInline}>
+                                        <input
+                                          className={styles.settingInput}
+                                          type="password"
+                                          placeholder="输入新密码（至少 4 位）"
+                                          value={pwdDraft}
+                                          onChange={(e) => setPwdDraft(e.target.value)}
+                                        />
+                                        <button
+                                          type="button"
+                                          className={styles.primaryBtn}
+                                          disabled={busy || pwdDraft.trim().length < 4}
+                                          onClick={() => void handleSavePassword(s.id, false)}
+                                        >
+                                          保存
+                                        </button>
+                                        {s.hasPassword && (
+                                          <button
+                                            type="button"
+                                            className={styles.ghostBtn}
+                                            disabled={busy}
+                                            onClick={() => void handleSavePassword(s.id, true)}
+                                          >
+                                            取消密码
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* 可折叠的访客评论审核区 */}
+                    <div className={styles.disclosureWrap}>
+                      <button
+                        type="button"
+                        className={styles.disclosureBtn}
+                        aria-expanded={commentsExpanded}
+                        data-testid="share-comments-toggle"
+                        onClick={() => setCommentsExpanded((v) => !v)}
+                      >
+                        <span className={styles.disclosureLeft}>
+                          <span className={styles.disclosureText}>
+                            访客评论审核（{comments.length}）
+                          </span>
+                        </span>
+                        <span className={styles.disclosureChevron} aria-hidden>
+                          {commentsExpanded ? "▴" : "▾"}
+                        </span>
+                      </button>
+
+                      {commentsExpanded && (
+                        comments.length === 0 ? (
+                          <div className={styles.empty}>暂无外部访客评论</div>
+                        ) : (
+                          <div className={styles.list}>
+                            {comments.map((c) => (
+                              <div key={c.id} className={styles.card}>
+                                <div className={styles.cardHead}>
+                                  <span className={styles.cardTitle}>{c.authorName}</span>
+                                  <div className={styles.pillRow}>
+                                    <span className={styles.pill}>{c.nodeTitle}</span>
+                                    <span
+                                      className={`${styles.pill} ${
+                                        c.status === "visible" ? styles.pillActive : styles.pillWarn
+                                      }`}
+                                    >
+                                      {c.status === "visible" ? "公开展示" : "已隐藏"}
+                                    </span>
+                                  </div>
+                                </div>
+                                <p className={styles.commentBody}>{c.body}</p>
+                                <div className={styles.metaText}>
+                                  <span>{fmtTime(c.createdAt)}</span>
+                                  {c.authorContact && <span>联系：{c.authorContact}</span>}
+                                </div>
+                                {canModerate && (
+                                  <div className={styles.cardActions}>
+                                    {c.status === "visible" ? (
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={busy}
+                                        onClick={() => void handleModerateComment(c.id, "hide")}
+                                      >
+                                        隐藏评论
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={busy}
+                                        onClick={() => void handleModerateComment(c.id, "show")}
+                                      >
+                                        恢复展示
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className={styles.dangerBtn}
+                                      disabled={busy}
+                                      onClick={() => void handleModerateComment(c.id, "delete")}
+                                    >
+                                      删除
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </>
+                )
+              )}
             </>
           )}
-          </>}
         </div>
-    </Drawer>
+
+        {/* 底部操作栏 */}
+        <footer className={styles.footer}>
+          {advancedView && nodeId ? (
+            <>
+              <button
+                type="button"
+                className={styles.footerTextBtn}
+                onClick={() => setAdvancedView(false)}
+              >
+                ← 返回共享
+              </button>
+              {onOpenFullMatrix && (
+                <button
+                  type="button"
+                  className={styles.copyPageBtn}
+                  onClick={() => {
+                    onClose();
+                    onOpenFullMatrix(`node:${nodeId}`);
+                  }}
+                >
+                  完整权限管理 ↗
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div className={styles.footerLeft}>
+                <button
+                  type="button"
+                  className={
+                    hasActivePublicShare
+                      ? `${styles.accessPill} ${styles.accessPillPublic}`
+                      : styles.accessPill
+                  }
+                  title={
+                    hasActivePublicShare
+                      ? "通用访问：已开启公开只读链接，点击管理发布设置"
+                      : "通用访问：仅受邀与空间成员可访问，点击前往公开发布"
+                  }
+                  onClick={() => setTab("publish")}
+                >
+                  {hasActivePublicShare ? <GlobeIcon /> : <LockIcon />}
+                  <span>{hasActivePublicShare ? "通用访问 · 已公开" : "通用访问 · 仅受邀"}</span>
+                </button>
+
+                {nodeId ? (
+                  <button
+                    type="button"
+                    className={styles.footerTextBtn}
+                    data-testid="share-advanced-btn"
+                    onClick={() => setAdvancedView(true)}
+                  >
+                    <GearIcon />
+                    <span>高级权限</span>
+                  </button>
+                ) : onOpenFullMatrix ? (
+                  <button
+                    type="button"
+                    className={styles.footerTextBtn}
+                    onClick={() => {
+                      onClose();
+                      onOpenFullMatrix(`space:${spaceId}`);
+                    }}
+                  >
+                    <GearIcon />
+                    <span>高级权限</span>
+                  </button>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                className={styles.copyPageBtn}
+                data-testid="share-copy-link-btn"
+                onClick={copyCurrentPageLink}
+              >
+                <LinkIcon />
+                <span>{pageCopied ? "已复制" : "复制链接"}</span>
+              </button>
+            </>
+          )}
+        </footer>
+      </section>
+    </>
+  );
+}
+
+function SwitchRow({
+  label,
+  sublabel,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  sublabel?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div className={styles.switchRow}>
+      <div className={styles.switchLabelGroup}>
+        <span className={styles.switchLabel}>{label}</span>
+        {sublabel && <span className={styles.switchSub}>{sublabel}</span>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        className={styles.switchTrack}
+        data-checked={String(checked)}
+        onClick={() => onChange(!checked)}
+      >
+        <span className={styles.switchThumb} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+      <line x1="3.5" y1="3.5" x2="12.5" y2="12.5" />
+      <line x1="12.5" y1="3.5" x2="3.5" y2="12.5" />
+    </svg>
+  );
+}
+
+function SpaceUsersIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="6" cy="5.5" r="2.2" />
+      <path d="M2.2 13c.4-2.1 1.9-3.3 3.8-3.3s3.4 1.2 3.8 3.3" />
+      <circle cx="11.2" cy="6" r="1.7" />
+      <path d="M10.5 9.9c1.5.2 2.7 1.2 3.2 3.1" />
+    </svg>
+  );
+}
+
+function LockIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+      <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+    </svg>
+  );
+}
+
+function GlobeIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="8" cy="8" r="5.8" />
+      <path d="M2.5 8h11M8 2.2c1.6 1.7 2.4 3.6 2.4 5.8S9.6 12.1 8 13.8C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.2Z" />
+    </svg>
+  );
+}
+
+function GearIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9" />
+    </svg>
+  );
+}
+
+function LinkIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M6.8 9.2a2.8 2.8 0 0 0 4 0l1.9-1.9a2.8 2.8 0 1 0-4-4L7.6 4.4" />
+      <path d="M9.2 6.8a2.8 2.8 0 0 0-4 0L3.3 8.7a2.8 2.8 0 1 0 4 4l1.1-1.1" />
+    </svg>
   );
 }

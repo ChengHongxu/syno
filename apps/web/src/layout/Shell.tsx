@@ -22,6 +22,7 @@ import {
 import { formatShortcut } from "../lib/shortcuts.ts";
 import type { PendingInlineComment } from "./CommentsDrawer.tsx";
 import type { SettingsTab } from "../settings/WorkspaceSettingsModal.tsx";
+import type { ShareAnchorRect, ShareModalInitialTab } from "../share/ShareModal.tsx";
 import {
   applyThemePref,
   nextThemePref,
@@ -368,6 +369,7 @@ export default function Shell({ token, onLogout }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const commentsButton = useRef<HTMLButtonElement>(null);
+  const shareBtnRef = useRef<HTMLButtonElement | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
@@ -390,7 +392,8 @@ export default function Shell({ token, onLogout }: Props) {
   const [shareTarget, setShareTarget] = useState<{
     nodeId: string | null;
     spaceId: string;
-    tab?: "node" | "space" | "comments";
+    tab?: ShareModalInitialTab;
+    anchorRect?: ShareAnchorRect | null;
   } | null>(null);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   useEffect(() => onNetworkChange((online) => setIsOffline(!online)), []);
@@ -1915,13 +1918,18 @@ export default function Shell({ token, onLogout }: Props) {
               <Button variant="ghost"
                 type="button"
                 className={styles.topbarActionBtn}
-                onClick={() =>
+                ref={shareBtnRef}
+                onClick={() => {
+                  const rect = shareBtnRef.current?.getBoundingClientRect();
                   setShareTarget({
                     nodeId: activeNode.id,
                     spaceId: activeNode.spaceId ?? defaultSpaceId,
-                    tab: "node",
-                  })
-                }
+                    tab: "share",
+                    anchorRect: rect
+                      ? { top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left }
+                      : null,
+                  });
+                }}
                 title="公开分享当前页面或整个空间，管理密码、有效期与访客评论"
                 aria-label="公开分享"
               >
@@ -2312,6 +2320,7 @@ export default function Shell({ token, onLogout }: Props) {
         open={searchOpen}
         token={token}
         spaceName={spaceName}
+        spaces={spaces}
         nodes={nodes}
         commands={paletteCommands}
         onClose={() => setSearchOpen(false)}
@@ -2370,6 +2379,9 @@ export default function Shell({ token, onLogout }: Props) {
           nodeId={shareTarget.nodeId}
           spaceId={shareTarget.spaceId}
           initialTab={shareTarget.tab}
+          spaceName={spaceName}
+          nodeTitle={activeNode?.title}
+          anchorRect={shareTarget.anchorRect ?? null}
           onOpenFullMatrix={object => setSettingsState({ open: true, tab: "permissions", object, principalId: null })}
           onClose={() => setShareTarget(null)}
         />
