@@ -48,6 +48,8 @@ export interface ChangeDescription {
   op: string;
   /** 目标对象名称（已带书名号，如「接口规范」），便于多变更提案区分卡片对象 */
   targetTitle?: string;
+  /** 目标节点 ID（页面 / 集合 / 记录），便于审阅时直达原文档 */
+  targetNodeId?: string;
   effects: ChangeEffect[];
   /** 当单条变更包含 >= 2 个可独立接受的子项时返回完整子项列表 */
   items?: SelectableItem[];
@@ -554,8 +556,12 @@ async function describeFileDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   return out;
 }
 
+export function resolveTargetNodeId(p: Payload): string | undefined {
+  return str(p.nodeId) ?? str(p.recordId) ?? str(p.collectionId) ?? undefined;
+}
+
 async function resolveTargetTitle(c: PoolClient, op: string, p: Payload): Promise<string | undefined> {
-  const nid = str(p.nodeId) ?? str(p.recordId) ?? str(p.collectionId);
+  const nid = resolveTargetNodeId(p);
   if (nid) {
     const t = await nodeTitle(c, nid);
     if (t) return t;
@@ -640,10 +646,12 @@ export async function describeChange(
       break;
   }
   const targetTitle = await resolveTargetTitle(x.c, op, payload);
+  const targetNodeId = resolveTargetNodeId(payload);
   return {
     changeId,
     op,
     ...(targetTitle ? { targetTitle } : {}),
+    ...(targetNodeId ? { targetNodeId } : {}),
     effects,
     ...(items ? { items } : {}),
   };
@@ -651,11 +659,17 @@ export async function describeChange(
 
 /** 一条提案下所有变更的说明（按记录顺序） */
 export async function describeProposal(x: Ctx, proposalId: string): Promise<ChangeDescription[]> {
-  const r = await x.c.query<{ id: string; op: string; payload: Payload | null }>(
-    "select id, op, payload from changes where proposal_id = $1 and status = 'pending_approval' order by seq, id",
+  const r = await x.c.query<{ id: string; op: string; node_id: string | null; payload: Payload | null }>(
+    "select id, op, node_id, payload from changes where proposal_id = $1 and status = 'pending_approval' order by seq, id",
     [proposalId],
   );
   const out: ChangeDescription[] = [];
-  for (const row of r.rows) out.push(await describeChange(x, row.op, row.payload ?? {}, row.id));
+  for (const row of r.rows) {
+    const desc = await describeChange(x, row.op, row.payload ?? {}, row.id);
+    if (!desc.targetNodeId && row.node_id) {
+      desc.targetNodeId = row.node_id;
+    }
+    out.push(desc);
+  }
   return out;
 }

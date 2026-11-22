@@ -1,5 +1,5 @@
 import { EmptyState, Button, Drawer, IconButton, Tag } from "@syno/ui";
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff, {
@@ -10,6 +10,26 @@ import ProposalDiff, {
   type ProposalResolution,
 } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
+
+function ArrowUpRightIcon() {
+  return (
+    <svg
+      width={14}
+      height={14}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M7 17 17 7" />
+      <path d="M7 7h10v10" />
+    </svg>
+  );
+}
 
 function StatusTag({ status, children }: { status: string; children: string }) {
   const colors = { approved: "green", applied: "green", partial: "blue", rejected: "red", failed: "red", unread: "blue", stale: "orange" } as const;
@@ -33,6 +53,7 @@ interface Proposal {
   rejectReason: string | null;
   resolution: ProposalResolution | null;
   createdAt: string;
+  targetNodeId?: string;
   changes: ChangeDescription[];
 }
 
@@ -91,8 +112,9 @@ interface FailedTaskInboxItem {
   acknowledgedByName: string | null;
 }
 
-interface Props {
+export interface ProposalInboxProps {
   token: string;
+  leftOffset?: number;
   onClose: () => void;
   onApplied?: () => void;
   onNavigateNode?: (nodeId: string) => void;
@@ -139,12 +161,23 @@ const EMPTY_COUNTS: InboxCounts = {
 
 export default function ProposalInbox({
   token,
+  leftOffset = 270,
   onClose,
   onApplied,
   onNavigateNode,
   onCountsChange,
-}: Props) {
+}: ProposalInboxProps) {
+  const headerRef = useRef<HTMLElement>(null);
   const [category, setCategory] = useState<CategoryTab>("proposals");
+
+  useLayoutEffect(() => {
+    const dialog = headerRef.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog) return;
+    dialog.style.setProperty("--inbox-left", `${Math.max(0, leftOffset)}px`);
+    return () => {
+      dialog.style.removeProperty("--inbox-left");
+    };
+  }, [leftOffset]);
 
   // 四类汇总与三类非提案数据（由 inbox.list 返回）
   const [counts, setCounts] = useState<InboxCounts>(EMPTY_COUNTS);
@@ -499,61 +532,45 @@ export default function ProposalInbox({
     }
   }
 
-  if (loading) {
-    return (
-      <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
-        <header className={styles.header}>
-          <div className={styles.headerLeft}>
-            <h2>收件箱</h2>
-          </div>
-          <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
-            <XIcon />
-          </IconButton>
-        </header>
-        <p className={styles.loading}>加载中…</p>
-      </Drawer>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
-        <header className={styles.header}>
-          <div className={styles.headerLeft}>
-            <h2>收件箱</h2>
-          </div>
-          <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
-            <XIcon />
-          </IconButton>
-        </header>
-        <p className={styles.error}>{loadError}</p>
-        <Button variant="secondary" size="sm" onClick={() => void loadAll(true)} type="button">
-          重试
-        </Button>
-      </Drawer>
-    );
-  }
-
   const isSelectable = selectedProposal?.status === "open" && allUnitIds.length >= 2;
   const isPartialSelection =
     isSelectable && selectedUnits.size > 0 && selectedUnits.size < allUnitIds.length;
   const isNoneSelected = isSelectable && selectedUnits.size === 0;
   const allStaleChecked = staleNodes.length > 0 && checkedStaleIds.size === staleNodes.length;
+  const selectedProposalTargetNodeId =
+    selectedProposal?.targetNodeId ??
+    selectedProposal?.changes.find((c) => c.targetNodeId)?.targetNodeId;
 
   return (
-    <Drawer open onClose={onClose} showCloseButton={false} className={styles.container} aria-label="收件箱">
-      <header className={styles.header}>
+    <Drawer open onClose={onClose} transparent showCloseButton={false} className={styles.container} aria-label="收件箱">
+      <header ref={headerRef} className={styles.header}>
         <div className={styles.headerLeft}>
           <h2>收件箱</h2>
-          <span className={styles.badge} data-empty={counts.total === 0 || undefined}>
-            {counts.total}
-          </span>
-          <span className={styles.headerHint}>待办工作流中心</span>
+          {!loading && !loadError && (
+            <>
+              <span className={styles.badge} data-empty={counts.total === 0 || undefined}>
+                {counts.total}
+              </span>
+              <span className={styles.headerHint}>待办工作流中心</span>
+            </>
+          )}
         </div>
         <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
           <XIcon />
         </IconButton>
       </header>
+
+      {loading ? (
+        <p className={styles.loading}>加载中…</p>
+      ) : loadError ? (
+        <div className={styles.errorWrap}>
+          <p className={styles.error}>{loadError}</p>
+          <Button variant="secondary" size="sm" onClick={() => void loadAll(true)} type="button">
+            重试
+          </Button>
+        </div>
+      ) : (
+        <>
 
       {/* 四类分栏标签栏 */}
       <div className={styles.categoryBar} role="tablist" aria-label="收件箱分类">
@@ -796,7 +813,7 @@ export default function ProposalInbox({
                 >
                   <div className={styles.itemHeader}>
                     <h3 className={styles.itemTitle}>
-                      <button type="button" className={styles.itemButton}>{p.title}</button>
+                      <button type="button" className={styles.itemButton} data-control-kind="card">{p.title}</button>
                     </h3>
                     {p.status === "open" ? (
                       <span
@@ -828,7 +845,21 @@ export default function ProposalInbox({
 
             {selectedProposal && (
               <div className={styles.detail}>
-                <h3>{selectedProposal.title}</h3>
+                <div className={styles.detailHeader}>
+                  <h3>{selectedProposal.title}</h3>
+                  {selectedProposalTargetNodeId && onNavigateNode && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className={styles.openDocBtn}
+                      onClick={() => onNavigateNode(selectedProposalTargetNodeId)}
+                    >
+                      <span>打开原文档</span>
+                      <ArrowUpRightIcon />
+                    </Button>
+                  )}
+                </div>
                 <dl className={styles.meta}>
                   {selectedProposal.status !== "open" && (
                     <>
@@ -927,7 +958,7 @@ export default function ProposalInbox({
                       {isPartialSelection ? (
                         <Button
                           type="button"
-                          variant="secondary" size="sm"
+                          variant="primary" size="sm"
                           onClick={() => void approvePartial(selectedProposal)}
                           disabled={actionLoading}
                         >
@@ -946,6 +977,7 @@ export default function ProposalInbox({
                       <Button
                         type="button"
                         variant="danger" size="sm"
+                        className={styles.rejectBtn}
                         onClick={() => void rejectProposal(selectedProposal.id)}
                         disabled={actionLoading}
                       >
@@ -982,7 +1014,7 @@ export default function ProposalInbox({
                   <div className={styles.itemHeader}>
                     {!m.readAt && <span className={styles.unreadDot} aria-label="未读" />}
                     <h3 className={styles.itemTitle}>
-                      <button type="button" className={styles.itemButton}>{m.sourceTitle}</button>
+                      <button type="button" className={styles.itemButton} data-control-kind="card">{m.sourceTitle}</button>
                     </h3>
                     <StatusTag status={m.readAt ? "read" : "unread"}>
                       {m.readAt ? "已读" : "未读"}
@@ -1081,7 +1113,7 @@ export default function ProposalInbox({
                       aria-label={`选择「${s.title}」`}
                     />
                     <h3 className={styles.itemTitle}>
-                      <button type="button" className={styles.itemButton}>{s.title}</button>
+                      <button type="button" className={styles.itemButton} data-control-kind="card">{s.title}</button>
                     </h3>
                     <StatusTag status="stale">
                       已过期
@@ -1182,7 +1214,7 @@ export default function ProposalInbox({
                 >
                   <div className={styles.itemHeader}>
                     <h3 className={styles.itemTitle}>
-                      <button type="button" className={styles.itemButton}>{t.title}</button>
+                      <button type="button" className={styles.itemButton} data-control-kind="card">{t.title}</button>
                     </h3>
                     <StatusTag status={t.acknowledgedAt ? "acked" : "failed"}
                     >
@@ -1302,6 +1334,8 @@ export default function ProposalInbox({
             )}
           </div>
         ))}
+        </>
+      )}
     </Drawer>
   );
 }

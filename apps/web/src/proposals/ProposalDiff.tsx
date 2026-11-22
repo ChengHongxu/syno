@@ -19,6 +19,7 @@ export interface ChangeDescription {
   changeId: string;
   op: string;
   targetTitle?: string;
+  targetNodeId?: string;
   effects: ChangeEffect[];
   items?: SelectableItem[];
 }

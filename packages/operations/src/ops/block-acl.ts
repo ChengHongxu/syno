@@ -28,6 +28,19 @@ const BlockAclSubjectSchema = z
     "subject 须为 principal:<ULID>、agent:* 或 public:*",
   );
 
+const RAW_PRINCIPAL_ID_RE = /^(principal:)?[0-9A-HJKMNP-TV-Z]{26}$/i;
+
+function formatFallbackActorName(rawActor: string): string {
+  const raw = rawActor.trim();
+  if (!raw || raw === "system" || raw === "bootstrap") {
+    return "系统初始化";
+  }
+  if (raw.startsWith("principal:") || RAW_PRINCIPAL_ID_RE.test(raw)) {
+    return "已移除成员";
+  }
+  return raw;
+}
+
 const BlockAclEffectSchema = z.enum(["deny_read", "deny_write"]);
 
 export interface DirectNodeGrantItem {
@@ -183,7 +196,7 @@ export const nodePermissions = defineOp({
       const pid = g.subject.slice("principal:".length);
       const p = principalById.get(pid);
       if (!p) continue;
-      const granter = principalById.get(g.granted_by);
+      const granter = principalById.get(g.granted_by.replace(/^principal:/, ""));
       if (g.object === targetObject) {
         directGrants.push({
           id: g.id,
@@ -193,7 +206,7 @@ export const nodePermissions = defineOp({
           kind: p.kind,
           relation: g.relation,
           expiresAt: g.expires_at ? g.expires_at.toISOString() : null,
-          grantedByName: granter?.display_name || granter?.handle || g.granted_by.slice(-6),
+          grantedByName: granter?.display_name || granter?.handle || formatFallbackActorName(g.granted_by),
           createdAt: g.created_at.toISOString(),
         });
       } else {
@@ -254,10 +267,10 @@ export const nodePermissions = defineOp({
       if (r.subject.startsWith("principal:")) {
         const pid = r.subject.slice("principal:".length);
         const p = principalById.get(pid);
-        subjectLabel = p ? `${p.display_name || p.handle} (@${p.handle})` : pid;
+        subjectLabel = p ? `${p.display_name || p.handle} (@${p.handle})` : "已移除成员";
         subjectKind = p?.kind ?? "human";
       }
-      const creator = principalById.get(r.created_by);
+      const creator = principalById.get(r.created_by.replace(/^principal:/, ""));
 
       return {
         id: r.id,
@@ -270,7 +283,7 @@ export const nodePermissions = defineOp({
         subjectKind,
         effect: r.effect,
         note: r.note,
-        createdByName: creator?.display_name || creator?.handle || r.created_by.slice(-6),
+        createdByName: creator?.display_name || creator?.handle || formatFallbackActorName(r.created_by),
         createdAt: r.created_at.toISOString(),
       };
     });

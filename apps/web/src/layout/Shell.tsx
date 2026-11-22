@@ -396,7 +396,7 @@ export default function Shell({ token, onLogout }: Props) {
     tab: SettingsTab;
     object: string | null;
     principalId: string | null;
-  }>({ open: false, tab: "agents", object: null, principalId: null });
+  }>({ open: false, tab: "general", object: null, principalId: null });
   const [nodePermTarget, setNodePermTarget] = useState<{
     nodeId: string;
     tab?: "node" | "blocks";
@@ -453,7 +453,7 @@ export default function Shell({ token, onLogout }: Props) {
   const swipeTimer = useRef<number | null>(null);
   const lastSwipeEnd = useRef(0);
 
-  useEffect(() => {
+  const refreshSpaces = useCallback(() => {
     callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
       .then((data) => {
         setSpaces(data.spaces);
@@ -464,6 +464,10 @@ export default function Shell({ token, onLogout }: Props) {
       })
       .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
+
+  useEffect(() => {
+    refreshSpaces();
+  }, [refreshSpaces]);
 
   const spaceNameById = useMemo(
     () => Object.fromEntries(spaces.map((s) => [s.id, s.name])),
@@ -1467,7 +1471,7 @@ export default function Shell({ token, onLogout }: Props) {
           setTrashOpen(false);
           setSettingsState({
             open: true,
-            tab: "agents",
+            tab: "general",
             object: activeNode ? `node:${activeNode.id}` : null,
             principalId: null,
           });
@@ -1893,7 +1897,7 @@ export default function Shell({ token, onLogout }: Props) {
               setInboxOpen(false);
               setSettingsState({
                 open: true,
-                tab: "agents",
+                tab: "general",
                 object: activeNode ? `node:${activeNode.id}` : null,
                 principalId: null,
               });
@@ -2400,7 +2404,7 @@ export default function Shell({ token, onLogout }: Props) {
             setInboxOpen(false);
             setSettingsState({
               open: true,
-              tab: "agents",
+              tab: "general",
               object: activeNode ? `node:${activeNode.id}` : null,
               principalId: null,
             });
@@ -2438,6 +2442,7 @@ export default function Shell({ token, onLogout }: Props) {
       {inboxOpen && (
         <ProposalInbox
           token={token}
+          leftOffset={narrow ? 0 : collapsed ? 48 : railWidth}
           onClose={() => {
             setInboxOpen(false);
             refreshInboxCount();
@@ -2505,6 +2510,13 @@ export default function Shell({ token, onLogout }: Props) {
           token={token}
           spaceId={activeNode?.spaceId ?? defaultSpaceId}
           spaceName={spaceName}
+          spaces={spaces}
+          themePref={themePref}
+          onChangeTheme={(pref) => {
+            setThemePref(pref);
+            applyThemePref(pref);
+          }}
+          onRefreshSpaces={refreshSpaces}
           initialTab={settingsState.tab}
           initialObject={settingsState.object}
           initialPrincipalId={settingsState.principalId}

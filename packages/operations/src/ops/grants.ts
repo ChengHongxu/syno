@@ -50,6 +50,21 @@ function parseObjectTarget(objectRef: string): Target {
   return { type, id };
 }
 
+const RAW_PRINCIPAL_ID_RE = /^(principal:)?[0-9A-HJKMNP-TV-Z]{26}$/i;
+
+function formatGranterName(displayName: string | null, grantedBy: string): string {
+  const cleanName = displayName?.trim();
+  if (cleanName) return cleanName;
+  const raw = grantedBy.trim();
+  if (!raw || raw === "system" || raw === "bootstrap") {
+    return "系统初始化";
+  }
+  if (raw.startsWith("principal:") || RAW_PRINCIPAL_ID_RE.test(raw)) {
+    return "已移除成员";
+  }
+  return raw;
+}
+
 /**
  * 授权是治理的核心动作。硬规则写在这里，不在 UI 层：
  * 1. 主体只能把自己在目标对象上有效持有的权限（或其子集）授予他人，不能提权。
@@ -337,13 +352,13 @@ export const grantList = defineOp({
       node_deleted: Date | null;
     }>(
       `select g.id, g.subject, g.relation, g.object, g.expires_at, g.granted_by,
-              gp.display_name as granted_by_name,
+              coalesce(nullif(gp.display_name, ''), gp.handle) as granted_by_name,
               w.name as ws_name,
               s.name as space_name,
               n.title as node_title,
               n.deleted_at as node_deleted
          from grants g
-         left join principals gp on gp.id = g.granted_by and gp.workspace_id = g.workspace_id
+         left join principals gp on gp.id = replace(g.granted_by, 'principal:', '') and gp.workspace_id = g.workspace_id
          left join workspaces w on g.object = ('workspace:' || w.id)
          left join spaces s on g.object = ('space:' || s.id) and s.workspace_id = g.workspace_id
          left join nodes n on g.object = ('node:' || n.id) and n.workspace_id = g.workspace_id
@@ -396,7 +411,7 @@ export const grantList = defineOp({
         objectTitle,
         expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
         grantedBy: r.granted_by,
-        grantedByName: r.granted_by_name ?? r.granted_by,
+        grantedByName: formatGranterName(r.granted_by_name, r.granted_by),
       });
     }
 
@@ -533,50 +548,113 @@ export const grantMatrix = defineOp({
 
     let nodeRows: RawMatrixNode[] = [];
     if (visibleSpaceIds.length > 0) {
-      const nRes = await c.query<RawMatrixNode>(
-        `select n.id, n.space_id, n.parent_id, n.type, n.title, n.review_state, n.sort_key,
-                exists (
+      if (input.onlyExplicitNodes) {
+        // 万级文档可扩展路径：先从 SQL 层直查含显式授权或聚焦路径上的节点，再递归回查其可见祖先以保路径完整
+        const seedRes = await c.query<RawMatrixNode>(
+          `select n.id, n.space_id, n.parent_id, n.type, n.title, n.review_state, n.sort_key,
+                  exists (
+                    select 1 from grants eg
+                     where eg.workspace_id = n.workspace_id
+                       and eg.object = ('node:' || n.id)
+                       and (eg.expires_at is null or eg.expires_at > now())
+                  ) as has_explicit
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.space_id = any($2::text[])
+              and (
+                n.id = any($4::text[])
+                or exists (
                   select 1 from grants eg
                    where eg.workspace_id = n.workspace_id
                      and eg.object = ('node:' || n.id)
                      and (eg.expires_at is null or eg.expires_at > now())
-                ) as has_explicit
-           from nodes n
-          where n.workspace_id = $1
-            and n.deleted_at is null
-            and n.space_id = any($2::text[])
-            and (
-              n.type <> 'record'
-              or n.id = any($4::text[])
-              or exists (
-                select 1 from grants rg
-                 where rg.workspace_id = n.workspace_id
-                   and rg.object = ('node:' || n.id)
-                   and (rg.expires_at is null or rg.expires_at > now())
+                )
               )
-            )
-            and ${nodeViewerAclExistsSql("$3", "n")}
-          order by n.sort_key collate "C", n.id
-          limit 400`,
-        [wsId, visibleSpaceIds, viewerSubject, Array.from(mustIncludeNodeIds)],
-      );
-      nodeRows = nRes.rows;
-    }
-
-    // 若开启 onlyExplicitNodes，保留含显式授权的节点及其全部祖先文件夹（保证树不断链）
-    if (input.onlyExplicitNodes) {
-      const byId = new Map(nodeRows.map((n) => [n.id, n]));
-      const keepIds = new Set<string>(mustIncludeNodeIds);
-      for (const n of nodeRows) {
-        if (!n.has_explicit) continue;
-        let cur: RawMatrixNode | undefined = n;
-        let guard = 0;
-        while (cur && guard++ < 20) {
-          keepIds.add(cur.id);
-          cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+              and ${nodeViewerAclExistsSql("$3", "n")}
+            order by n.sort_key collate "C", n.id
+            limit 500`,
+          [wsId, visibleSpaceIds, viewerSubject, Array.from(mustIncludeNodeIds)],
+        );
+        const mergedById = new Map<string, RawMatrixNode>();
+        for (const row of seedRes.rows) {
+          mergedById.set(row.id, row);
         }
+        const missingParentIds = Array.from(
+          new Set(
+            seedRes.rows
+              .map((r) => r.parent_id)
+              .filter((pid): pid is string => Boolean(pid && !mergedById.has(pid))),
+          ),
+        );
+        if (missingParentIds.length > 0) {
+          const ancRes = await c.query<RawMatrixNode>(
+            `with recursive anc as (
+               select p.id, p.workspace_id, p.space_id, p.parent_id, p.type, p.title,
+                      p.review_state, p.sort_key, false as has_explicit, 0 as depth, array[p.id] as visited
+                 from nodes p
+                where p.workspace_id = $1
+                  and p.deleted_at is null
+                  and p.id = any($2::text[])
+               union all
+               select gp.id, gp.workspace_id, gp.space_id, gp.parent_id, gp.type, gp.title,
+                      gp.review_state, gp.sort_key, false as has_explicit, anc.depth + 1, anc.visited || gp.id
+                 from nodes gp
+                 join anc on gp.id = anc.parent_id
+                where gp.workspace_id = $1
+                  and gp.deleted_at is null
+                  and anc.depth < 16
+                  and not (gp.id = any(anc.visited))
+             )
+             select a.id, a.space_id, a.parent_id, a.type, a.title, a.review_state, a.sort_key, a.has_explicit
+               from (
+                 select distinct on (id)
+                        id, workspace_id, space_id, parent_id, type, title, review_state, sort_key, has_explicit
+                   from anc
+                  order by id
+               ) a
+              where ${nodeViewerAclExistsSql("$3", "a")}`,
+            [wsId, missingParentIds, viewerSubject],
+          );
+          for (const row of ancRes.rows) {
+            if (!mergedById.has(row.id)) {
+              mergedById.set(row.id, row);
+            }
+          }
+        }
+        nodeRows = Array.from(mergedById.values()).sort(
+          (a, b) => a.sort_key.localeCompare(b.sort_key, "en") || a.id.localeCompare(b.id, "en"),
+        );
+      } else {
+        const nRes = await c.query<RawMatrixNode>(
+          `select n.id, n.space_id, n.parent_id, n.type, n.title, n.review_state, n.sort_key,
+                  exists (
+                    select 1 from grants eg
+                     where eg.workspace_id = n.workspace_id
+                       and eg.object = ('node:' || n.id)
+                       and (eg.expires_at is null or eg.expires_at > now())
+                  ) as has_explicit
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.space_id = any($2::text[])
+              and (
+                n.type <> 'record'
+                or n.id = any($4::text[])
+                or exists (
+                  select 1 from grants rg
+                   where rg.workspace_id = n.workspace_id
+                     and rg.object = ('node:' || n.id)
+                     and (rg.expires_at is null or rg.expires_at > now())
+                )
+              )
+              and ${nodeViewerAclExistsSql("$3", "n")}
+            order by n.sort_key collate "C", n.id
+            limit 400`,
+          [wsId, visibleSpaceIds, viewerSubject, Array.from(mustIncludeNodeIds)],
+        );
+        nodeRows = nRes.rows;
       }
-      nodeRows = nodeRows.filter((n) => keepIds.has(n.id));
     }
 
     // 3. 拉取这些可见对象上的全部活跃 grants
@@ -597,9 +675,9 @@ export const grantMatrix = defineOp({
       created_at: Date;
     }>(
       `select g.id, g.subject, g.relation, g.object, g.expires_at, g.granted_by,
-              gp.display_name as granted_by_name, g.created_at
+              coalesce(nullif(gp.display_name, ''), gp.handle) as granted_by_name, g.created_at
          from grants g
-         left join principals gp on gp.id = g.granted_by and gp.workspace_id = g.workspace_id
+         left join principals gp on gp.id = replace(g.granted_by, 'principal:', '') and gp.workspace_id = g.workspace_id
         where g.workspace_id = $1
           and g.object = any($2::text[])
           and (g.expires_at is null or g.expires_at > now())
@@ -626,7 +704,7 @@ export const grantMatrix = defineOp({
         object: r.object,
         expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
         grantedBy: r.granted_by,
-        grantedByName: r.granted_by_name ?? r.granted_by,
+        grantedByName: formatGranterName(r.granted_by_name, r.granted_by),
         createdAt: r.created_at.toISOString(),
       });
       objMap.set(r.object, list);
@@ -888,9 +966,9 @@ export const grantExplain = defineOp({
       created_at: Date;
     }>(
       `select g.id, g.subject, g.relation, g.object, g.expires_at, g.granted_by,
-              gp.display_name as granted_by_name, g.created_at
+              coalesce(nullif(gp.display_name, ''), gp.handle) as granted_by_name, g.created_at
          from grants g
-         left join principals gp on gp.id = g.granted_by and gp.workspace_id = g.workspace_id
+         left join principals gp on gp.id = replace(g.granted_by, 'principal:', '') and gp.workspace_id = g.workspace_id
         where g.workspace_id = $1
           and g.subject = any($2::text[])
           and g.object = any($3::text[])
@@ -910,7 +988,7 @@ export const grantExplain = defineOp({
         object: r.object,
         expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
         grantedBy: r.granted_by,
-        grantedByName: r.granted_by_name ?? r.granted_by,
+        grantedByName: formatGranterName(r.granted_by_name, r.granted_by),
         createdAt: r.created_at.toISOString(),
       };
       if (r.subject === input.subject) {

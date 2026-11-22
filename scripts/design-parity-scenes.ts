@@ -38,7 +38,10 @@ export async function openScene(page: Page, scene: Scene) {
   await id('sidebar-workspace-settings').click();
   await id(`settings-tab-${scene}`).click();
   const panel = id(`settings-panel-${scene}`);
-  if (scene === 'permissions') return panel.getByRole('grid').locator('td button').first();
+  if (scene === 'permissions') {
+    await panel.getByRole('tablist').getByRole('tab').first().waitFor();
+    return panel.getByTestId('permissions-loaded').locator('select, button').first();
+  }
   if (scene === 'billing') return panel.locator('[class*="usageStat"]').first();
   return panel.locator('#audit-from-input');
 }

@@ -115,33 +115,45 @@ export async function navigateColumns(page: Page, scene: string) {
     };
   }
 
-  const grid = page.getByRole('grid');
-  const next = page.getByRole('button', {name:'下一组列'});
-  const previous = page.getByRole('button', {name:'上一组列'});
-  const headers = grid.locator('thead th');
-  const groups: string[][] = [];
-  do {
-    groups.push(await headers.allInnerTexts());
-    if (await next.isDisabled()) break;
-    await next.click();
-    if (groups.length > 100) throw Error('列分组循环');
-  } while (true);
-  expect(groups.length).toBeGreaterThan(1);
-  const last = headers.nth(-1);
-  await expect(last).toBeInViewport();
-  const lastTitle = await last.innerText();
-  while (await previous.isEnabled()) await previous.click();
-  await expect(headers.first()).toHaveText(groups[0]![0]!, {useInnerText:true});
-  const row = grid.locator('tbody tr').first();
-  await row.locator('td button').first().focus();
-  const total = groups.reduce((sum, group) => sum + group.length - 1, 0);
-  for (let index = 1; index < total; index++) await page.keyboard.press('ArrowRight');
-  await expect(last).toHaveText(lastTitle, {useInnerText:true});
-  await expect(row.locator('td button').last()).toBeFocused();
-  await expect(row.locator('th')).toHaveCSS('position','sticky');
-  for (let index = 1; index < total; index++) await page.keyboard.press('ArrowLeft');
-  await expect(row.locator('td button').first()).toBeFocused();
-  return {groups,lastTitle};
+  if (scene === 'permissions') {
+    const panel = page.getByTestId('settings-panel-permissions');
+    const tablist = panel.getByRole('tablist', { name: '权限治理视图' });
+    await expect(tablist).toBeVisible();
+
+    const defaultsTab = tablist.getByRole('tab', { name: /空间与工作区默认角色/ });
+    const exceptionsTab = tablist.getByRole('tab', { name: /显式权限例外/ });
+    const diagnoseTab = tablist.getByRole('tab', { name: /权限诊断器/ });
+
+    await expect(defaultsTab).toHaveAttribute('aria-selected', 'true');
+    const defaultsText = await panel.innerText();
+    expect(defaultsText).not.toMatch(/principal:01[A-Z0-9]+/i);
+
+    await exceptionsTab.click();
+    await expect(exceptionsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByTestId('permissions-exceptions-section')).toBeVisible();
+    const exceptionsText = await panel.innerText();
+    expect(exceptionsText).not.toMatch(/principal:01[A-Z0-9]+/i);
+
+    await diagnoseTab.click();
+    await expect(diagnoseTab).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByTestId('permissions-diagnose-section')).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    await expect(panel.getByTestId('permissions-diagnose-card')).toBeVisible();
+    const diagnoseText = await panel.innerText();
+    expect(diagnoseText).not.toMatch(/principal:01[A-Z0-9]+/i);
+
+    await defaultsTab.click();
+    await expect(defaultsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByTestId('permissions-default-section')).toBeVisible();
+
+    return {
+      mode: 'three-section-governance',
+      tabs: ['空间与工作区默认角色', '显式权限例外', '权限诊断器'],
+      rawPrincipalIdLeaks: 0,
+    };
+  }
+
+  throw new Error(`navigateColumns: unsupported scene ${scene}`);
 }
 
 export async function reviewStates(page: Page, scene: string) {
@@ -189,7 +201,12 @@ export async function reviewStates(page: Page, scene: string) {
   if (['search','permissions','table','board'].includes(scene)) {
     const collection = scene === 'board' ? page.getByTestId('inline-database-block').filter({has:page.getByTestId('kanban-view')}).first() : page.locator('body');
     if (scene === 'table' || scene === 'board') await collection.getByRole('button',{name:'搜索',exact:true}).click();
-    const input = scene === 'search' ? page.getByTestId('search-palette-input') : collection.getByLabel(scene === 'permissions' ? '筛选空间、目录或文档' : '搜索记录');
+    const input =
+      scene === 'search'
+        ? page.getByTestId('search-palette-input')
+        : scene === 'permissions'
+          ? root.getByLabel('筛选成员、Agent 或空间')
+          : collection.getByLabel('搜索记录');
     await input.fill('D7-无匹配-6b94ceab');
     const state = page.locator('.ui-empty').filter({hasText:/没有匹配|没有符合/}).first();
     await expect(state).toBeVisible();

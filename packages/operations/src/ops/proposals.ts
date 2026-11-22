@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AppError } from "@syno/shared";
 import { defineOp, type RiskClass } from "../types.js";
 import { createProposal, listProposals, approveProposal, rejectProposal } from "../proposal.js";
-import { describeProposal } from "../proposal-describe.js";
+import { describeProposal, resolveTargetNodeId } from "../proposal-describe.js";
 import { assertAccess, subjectOf } from "../policy.js";
 import { assessOpRisk } from "../risk.js";
 import { proposalTitle } from "../proposal-title.js";
@@ -209,12 +209,14 @@ export const proposalList = defineOp({
         rejectReason: z.string().nullable(),
         resolution: ProposalResolutionSchema.nullable().describe("部分接受时的已执行/已跳过条目明细"),
         createdAt: z.string(),
+        targetNodeId: z.string().optional().describe("提案涉及的主要文档/集合节点 ID，便于审阅时直达原文档"),
         changes: z
           .array(
             z.object({
               changeId: z.string(),
               op: z.string(),
               targetTitle: z.string().optional(),
+              targetNodeId: z.string().optional(),
               effects: z.array(
                 z.object({
                   kind: EffectKindSchema,
@@ -254,8 +256,33 @@ export const proposalList = defineOp({
       input.mine ? ctx.principal.id : null,
     );
     const x = { c, workspaceId: ctx.principal.workspace_id, viewerSubject: subjectOf(ctx.principal.id) };
+    const resolvedIds = rows.filter((r) => r.status !== "open").map((r) => r.id);
+    const resolvedTargetByProposal = new Map<string, string>();
+    if (resolvedIds.length > 0) {
+      const targetRes = await c.query<{
+        proposal_id: string;
+        node_id: string | null;
+        payload: Record<string, unknown> | null;
+      }>(
+        `select proposal_id, node_id, payload
+           from changes
+          where proposal_id = any($1::text[])
+          order by proposal_id, seq, id`,
+        [resolvedIds],
+      );
+      for (const row of targetRes.rows) {
+        if (resolvedTargetByProposal.has(row.proposal_id)) continue;
+        const nid = row.node_id ?? resolveTargetNodeId(row.payload ?? {});
+        if (nid) resolvedTargetByProposal.set(row.proposal_id, nid);
+      }
+    }
+
     const proposals = [];
     for (const r of rows) {
+      // 只给待审提案算：执行后再按当前数据描述会失真
+      const changes = r.status === "open" ? await describeProposal(x, r.id) : [];
+      const targetNodeId =
+        changes.find((ch) => ch.targetNodeId)?.targetNodeId ?? resolvedTargetByProposal.get(r.id);
       proposals.push({
         id: r.id,
         sessionId: r.session_id,
@@ -273,8 +300,8 @@ export const proposalList = defineOp({
         rejectReason: r.reject_reason ?? null,
         resolution: r.resolution ?? null,
         createdAt: r.created_at.toISOString(),
-        // 只给待审提案算：执行后再按当前数据描述会失真
-        changes: r.status === "open" ? await describeProposal(x, r.id) : [],
+        ...(targetNodeId ? { targetNodeId } : {}),
+        changes,
       });
     }
     return { proposals };

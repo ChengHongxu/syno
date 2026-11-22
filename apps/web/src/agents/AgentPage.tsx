@@ -295,44 +295,17 @@ function AgentList({
 
   return (
     <div className={styles.listWrap}>
-      <section className={styles.oauthInstallCard} aria-label="远程 MCP 安装即授权">
-        <div className={styles.oauthCardHead}>
-          <span className={styles.oauthCardTitle}>远程 MCP 接入 · 安装即授权</span>
-          <span className={styles.oauthTag}>OAuth 2.1 + DCR</span>
-        </div>
-        <p className={styles.oauthCardDesc}>
-          外部客户端连接下方地址时，自动经受保护资源元数据发现、动态客户端注册与 PKCE S256 拉起中文同意页，签发 15 分钟短时效令牌。
-        </p>
-        <div className={styles.oauthEndpointRow}>
-          <code className={styles.oauthEndpointCode}>{mcpEndpoint}</code>
-          <button type="button" className={styles.cancelBtn} onClick={copyMcpUrl}>
-            {copiedMcp ? "已复制" : "复制地址"}
-          </button>
-        </div>
-        {oauthErr && <p className={styles.errorText}>{oauthErr}</p>}
-        <div className={styles.oauthActionsRow}>
-          <button
-            type="button"
-            className={styles.cancelBtn}
-            onClick={launchOAuthInstallRehearsal}
-            disabled={launchingOAuth}
-          >
-            {launchingOAuth ? "正在注册客户端…" : "演练外部客户端安装授权"}
-          </button>
-        </div>
-      </section>
-
       {loading && <p className={styles.state}>加载中…</p>}
       {!loading && error && (
         <div className={styles.state}>
           <p className={styles.errorText}>{error}</p>
-          <button onClick={onRetry}>重试</button>
+          <button type="button" className={styles.mcpActionBtn} onClick={onRetry}>重试</button>
         </div>
       )}
       {!loading && !error && agents.length === 0 && (
         <div className={styles.empty}>
           <p>还没有 Agent</p>
-          <p className={styles.emptyHint}>点击右上角「新建 Agent」或使用上方「演练外部客户端安装授权」安装第一个。</p>
+          <p className={styles.emptyHint}>点击右上角「新建 Agent」创建第一个协作助手，或在下方展开远程 MCP 接入说明。</p>
         </div>
       )}
       {!loading && !error && agents.length > 0 && (
@@ -351,6 +324,38 @@ function AgentList({
           ))}
         </ul>
       )}
+
+      <details className={styles.mcpDisclosure}>
+        <summary className={styles.mcpSummary}>
+          <span className={styles.mcpSummaryLabel}>远程 MCP 接入与技术详情</span>
+          <span className={styles.mcpSummaryCaret} aria-hidden="true">▾</span>
+        </summary>
+        <div className={styles.mcpDisclosureBody}>
+          <p className={styles.oauthCardDesc}>
+            在支持远程 MCP 的外部客户端中填入下方服务地址，即可通过浏览器授权并自动签发短时效访问令牌。
+          </p>
+          <div className={styles.oauthEndpointRow}>
+            <code className={styles.oauthEndpointCode}>{mcpEndpoint}</code>
+            <button type="button" className={styles.mcpActionBtn} onClick={copyMcpUrl}>
+              {copiedMcp ? "已复制" : "复制地址"}
+            </button>
+          </div>
+          <p className={styles.mcpTechMeta}>
+            协议支持：OAuth 2.1 · 动态客户端注册（DCR）· PKCE S256 · 15 分钟短时效令牌
+          </p>
+          {oauthErr && <p className={styles.errorText}>{oauthErr}</p>}
+          <div className={styles.oauthActionsRow}>
+            <button
+              type="button"
+              className={styles.mcpActionBtn}
+              onClick={launchOAuthInstallRehearsal}
+              disabled={launchingOAuth}
+            >
+              {launchingOAuth ? "正在发起测试授权…" : "测试外部客户端授权流程"}
+            </button>
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
