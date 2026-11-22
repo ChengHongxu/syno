@@ -46,8 +46,18 @@ export function TemplateSplitButton({
         setMenuOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
     document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
   }, [menuOpen]);
 
   async function createRecord(templateId?: string) {
@@ -73,25 +83,43 @@ export function TemplateSplitButton({
   }
 
   return (
-    <div ref={wrapRef} className={styles.splitWrap}>
-      <button
-        type="button"
-        className={inline ? styles.inlineCreate : styles.primaryBtn}
-        disabled={creating}
-        onClick={() => void createRecord()}
+    <div ref={wrapRef} className={styles.splitAnchor}>
+      <div
+        className={inline ? styles.splitWrapInline : styles.splitWrap}
+        data-control-kind={inline ? undefined : "split-primary"}
       >
-        新建
-      </button>
-      <button
-        type="button"
-        className={styles.caretBtn}
-        aria-label="从模板新建或管理模板"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        onClick={() => setMenuOpen((v) => !v)}
-      >
-        ▾
-      </button>
+        <button
+          type="button"
+          className={inline ? styles.inlineCreate : styles.primaryBtn}
+          disabled={creating}
+          onClick={() => void createRecord()}
+        >
+          新建
+        </button>
+        <button
+          type="button"
+          className={styles.caretBtn}
+          data-control-kind="split-secondary"
+          aria-label="从模板新建或管理模板"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((v) => !v)}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+      </div>
       {menuOpen && (
         <div className={styles.menu} role="menu" aria-label="记录模板菜单">
           <div className={styles.menuSectionTitle}>从记录模板新建</div>
@@ -106,7 +134,23 @@ export function TemplateSplitButton({
                 className={styles.menuItem}
                 onClick={() => void createRecord(tpl.id)}
               >
-                <span>📄 {tpl.name}</span>
+                <span className={styles.menuItemLabel}>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                  </svg>
+                  <span>{tpl.name}</span>
+                </span>
               </button>
             ))
           )}

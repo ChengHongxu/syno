@@ -1,5 +1,4 @@
 import { Button, EmptyState, IconButton } from "@syno/ui";
-import { ColumnGroups, groupColumns, useContainerWidth } from '../../components/ColumnGroups';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
@@ -47,9 +46,17 @@ const ROLLUP_FN_LABELS: Record<RollupFn, string> = {
 
 const GROUPABLE_TYPES = new Set<FieldType>(["status", "select", "checkbox", "person"]);
 
+export interface CollectionPrincipal {
+  id: string;
+  handle: string;
+  displayName: string;
+  kind?: string;
+}
+
 interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
+  principals?: CollectionPrincipal[];
   onRecordsChanged?: () => void;
   peekCloseSignal?: number;
   onPeekChange?: (open: boolean) => void;
@@ -67,9 +74,62 @@ function widthKey(collectionId: string): string {
 
 const CHECK_COL_WIDTH = 34;
 const MIN_COL_WIDTH = 80;
-const COL_WIDTH = 140;
-const TAIL_COL_WIDTH = 44;
 const MAX_COL_WIDTH = 640;
+
+function defaultColWidth(field: Field, isPrimary: boolean): number {
+  if (isPrimary) return 240;
+  switch (field.type) {
+    case "text":
+    case "url":
+    case "relation":
+    case "file":
+    case "formula":
+    case "rollup":
+      return 180;
+    case "date":
+    case "multiSelect":
+    case "person":
+      return 160;
+    case "status":
+    case "select":
+    case "number":
+    case "checkbox":
+    default:
+      return 140;
+  }
+}
+
+const AVATAR_TONES = ["blue", "teal", "purple", "orange", "green", "pink", "brown", "yellow"] as const;
+
+function matchPrincipal(raw: string, principals: readonly CollectionPrincipal[]): CollectionPrincipal | undefined {
+  const key = raw.trim();
+  if (!key) return undefined;
+  const lower = key.toLowerCase();
+  return principals.find(
+    (p) =>
+      p.id === key ||
+      p.handle === key ||
+      p.displayName === key ||
+      p.handle.toLowerCase() === lower ||
+      p.displayName.toLowerCase() === lower,
+  );
+}
+
+function personInitial(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "?";
+  const first = Array.from(trimmed)[0] ?? "?";
+  return first.toUpperCase();
+}
+
+function avatarTone(key: string, kind?: string): string {
+  if (kind === "agent") return "agent";
+  let h = 0;
+  for (let i = 0; i < key.length; i++) {
+    h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_TONES[h % AVATAR_TONES.length]!;
+}
 
 function loadWidths(collectionId: string): Record<string, number> {
   try {
@@ -114,6 +174,7 @@ interface RowGroup {
 export default function TableView({
   collectionId,
   token,
+  principals = [],
   onRecordsChanged,
   peekCloseSignal,
   onPeekChange,
@@ -186,9 +247,7 @@ export default function TableView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
-  const container = useContainerWidth();
-  const [anchor, setAnchor] = useState('');
-  const [frozen, setFrozen] = useState<{fields: Field[]; index: number; count: number} | null>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const lastCreatedSeqRef = useRef(0);
 
@@ -257,10 +316,19 @@ export default function TableView({
         if (v === undefined || v === null) return false;
         if (isDateObject(v)) return formatDateValue(v).toLowerCase().includes(q);
         if (Array.isArray(v)) return v.some((x) => String(x).toLowerCase().includes(q));
+        if (f.type === "person" && typeof v === "string") {
+          const matched = matchPrincipal(v, principals);
+          if (
+            matched &&
+            (matched.displayName.toLowerCase().includes(q) || matched.handle.toLowerCase().includes(q))
+          ) {
+            return true;
+          }
+        }
         return String(v).toLowerCase().includes(q);
       });
     });
-  }, [rows, shown, searchQuery]);
+  }, [rows, shown, searchQuery, principals]);
 
   // 全选框 indeterminate 状态
   const selectedVisible = useMemo(
@@ -380,13 +448,16 @@ export default function TableView({
     }
     const groups: RowGroup[] = [...byPerson.entries()]
       .sort(([a], [b]) => a.localeCompare(b, "zh-CN"))
-      .map(([name, list]) => ({
-        key: `person:${name}`,
-        label: name,
-        pillType: "plain",
-        rows: list,
-        createValues: { [fid]: name },
-      }));
+      .map(([name, list]) => {
+        const matched = matchPrincipal(name, principals);
+        return {
+          key: `person:${name}`,
+          label: matched ? matched.displayName || matched.handle || name : name,
+          pillType: "plain",
+          rows: list,
+          createValues: { [fid]: name },
+        };
+      });
     if (empty.length > 0 || groups.length === 0) {
       groups.push({
         key: "__unset__",
@@ -397,7 +468,7 @@ export default function TableView({
       });
     }
     return groups;
-  }, [groupField, visibleRows]);
+  }, [groupField, visibleRows, principals]);
 
   async function addRow(values: Record<string, unknown> = {}) {
     if (adding) return;
@@ -459,7 +530,10 @@ export default function TableView({
   async function handleCreateField(newField: Field, startInlineRename: boolean) {
     const nextFields = [...fields, newField];
     const savedFields = await persistSchema(nextFields);
-    setAnchor(newField.id);
+    requestAnimationFrame(() => {
+      const el = scrollerRef.current;
+      if (el) el.scrollLeft = el.scrollWidth;
+    });
     if (startInlineRename) {
       const created = savedFields.find((f) => f.id === newField.id) ?? newField;
       setRenamingFieldId(created.id);
@@ -504,8 +578,6 @@ export default function TableView({
   }
 
   function commitWidth(fieldId: string, width: number) {
-    setFrozen(null);
-    if (fieldId !== primaryFieldId) setAnchor(fieldId);
     const next = { ...widths, [fieldId]: Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, Math.round(width))) };
     setWidths(next);
     try {
@@ -587,27 +659,19 @@ export default function TableView({
     onRecordsChanged?.();
   }
 
-  function colWidth(fieldId: string): number {
-    return widths[fieldId] ?? COL_WIDTH;
+  const orderedFields = useMemo(() => {
+    const primary = shown.find((f) => f.id === primaryFieldId);
+    if (!primary) return shown;
+    return [primary, ...shown.filter((f) => f.id !== primaryFieldId)];
+  }, [shown, primaryFieldId]);
+
+  function colWidth(field: Field): number {
+    return widths[field.id] ?? defaultColWidth(field, field.id === primaryFieldId);
   }
 
   const activeFilters = queryFilters.length;
   const peekIndex = selectedRecord ? visibleRows.findIndex((r) => r.id === selectedRecord.id) : -1;
-  const available = Math.max(MIN_COL_WIDTH, container.width - CHECK_COL_WIDTH - TAIL_COL_WIDTH - 1);
-  const primary = shown.find(field => field.id === primaryFieldId);
-  const reserved = MIN_COL_WIDTH * (frozen?.fields.length ?? Number(shown.some(field => field !== primary)));
-  const primaryWidth = primary ? Math.min(colWidth(primary.id), Math.max(MIN_COL_WIDTH, available - reserved)) : 0;
-  const groups = groupColumns(shown.filter(field => field !== primary), available - primaryWidth, field => colWidth(field.id));
-  const groupIndex = Math.max(0, groups.findIndex(group => group.some(field => field.id === anchor)));
-  const group = frozen?.fields ?? groups[groupIndex]!;
-  const pageFields = primary ? [primary, ...group] : group;
-  const requested = group.reduce((sum, field) => sum + colWidth(field.id), 0);
-  const minimum = MIN_COL_WIDTH * group.length;
-  const scale = Math.max(0, Math.min(1, (available - primaryWidth - minimum) / Math.max(1, requested - minimum)));
-  const displayWidth = (field: Field) => field === primary ? primaryWidth : MIN_COL_WIDTH + Math.floor((colWidth(field.id) - MIN_COL_WIDTH) * scale);
-  const tableWidth = CHECK_COL_WIDTH + pageFields.reduce((sum, field) => sum + displayWidth(field), 0) + TAIL_COL_WIDTH;
-  const trailingSpace = Math.max(0, container.width - tableWidth - 1);
-  const totalColSpan = pageFields.length + 2;
+  const totalColSpan = orderedFields.length + 2;
 
   const batchEditableFields = useMemo(
     () =>
@@ -643,7 +707,7 @@ export default function TableView({
             data-testid="row-select-checkbox"
           />
         </td>
-        {pageFields.map((f) => {
+        {orderedFields.map((f) => {
           const isPrimary = f.id === primaryFieldId;
           const raw = r.props[f.id];
           const numericComputed =
@@ -673,6 +737,7 @@ export default function TableView({
                 field={f}
                 isPrimary={isPrimary}
                 row={r}
+                principals={principals}
                 relationTitles={relationTitles}
                 onRelationTitles={mergeRelationTitles}
                 onUpdateFieldOptions={updateFieldOptions}
@@ -710,15 +775,14 @@ export default function TableView({
         </div>
       )}
 
-      <ColumnGroups index={frozen?.index ?? groupIndex} count={frozen?.count ?? groups.length} onChange={index => setAnchor(groups[index]![0]!.id)} />
-      <div className={styles.scroller} ref={container.ref}>
-        <table className={styles.table} style={{ width: tableWidth + trailingSpace }}>
+      <div className={styles.scroller} ref={scrollerRef} data-scroll-x="true">
+        <table className={styles.table}>
           <colgroup>
             <col style={{ width: CHECK_COL_WIDTH }} />
-            {pageFields.map((f) => (
-              <col key={f.id} style={{ width: displayWidth(f) }} />
+            {orderedFields.map((f) => (
+              <col key={f.id} style={{ width: colWidth(f) }} />
             ))}
-            <col style={{ width: TAIL_COL_WIDTH + trailingSpace }} />
+            <col />
           </colgroup>
           <thead>
             <tr>
@@ -733,7 +797,7 @@ export default function TableView({
                   data-testid="table-select-all"
                 />
               </th>
-              {pageFields.map((f) => {
+              {orderedFields.map((f) => {
                 const isPrimary = f.id === primaryFieldId;
                 const isRenaming = renamingFieldId === f.id;
                 return (
@@ -769,7 +833,9 @@ export default function TableView({
                     ) : (
                       <Button
                         type="button"
-                        variant="ghost" size="sm" className={styles.thBtn}
+                        variant="ghost"
+                        size="lg"
+                        className={styles.thBtn}
                         onClick={(e) => {
                           const rect = e.currentTarget.getBoundingClientRect();
                           setColMenu((cur) =>
@@ -789,9 +855,9 @@ export default function TableView({
                       </Button>
                     )}
                     <ColumnResizer
-                      onBegin={() => setFrozen({fields: group, index: groupIndex, count: groups.length})}
                       fieldId={f.id}
                       width={widths[f.id]}
+                      defaultWidth={defaultColWidth(f, isPrimary)}
                       onPreview={previewWidth}
                       onCommit={commitWidth}
                     />
@@ -879,7 +945,9 @@ export default function TableView({
               <tr>
                 <td colSpan={totalColSpan} className={styles.newRowCell}>
                   <Button
-                    variant="ghost" size="sm" className={styles.newRowBtn}
+                    variant="ghost"
+                    size="lg"
+                    className={styles.newRowBtn}
                     onClick={() => void addRow()}
                     disabled={adding}
                     type="button"
@@ -895,12 +963,17 @@ export default function TableView({
           {shown.length > 0 && (
             <tfoot>
               <tr className={styles.calcRow} data-testid="table-calc-row">
-                <td />
-                {pageFields.map((f) => {
+                <td className={styles.calcCheckTd} />
+                {orderedFields.map((f) => {
+                  const isPrimary = f.id === primaryFieldId;
                   const activeCalc = calculations[f.id] ?? "none";
                   const result = computeCalculation(activeCalc, f.id, visibleRows);
                   return (
-                    <td key={f.id} data-type={f.type}>
+                    <td
+                      key={f.id}
+                      data-type={f.type}
+                      className={isPrimary ? styles.calcPrimaryTd : undefined}
+                    >
                       <Button
                         type="button"
                         variant="ghost" size="sm" className={styles.calcBtn}
@@ -1870,27 +1943,26 @@ function FieldEditor({
 /* ------------------------------ 列宽拖拽 ------------------------------ */
 
 function ColumnResizer({
-  onBegin,
   fieldId,
   width,
+  defaultWidth,
   onPreview,
   onCommit,
 }: {
-  onBegin: () => void;
   fieldId: string;
   width: number | undefined;
+  defaultWidth: number;
   onPreview: (fieldId: string, width: number) => void;
   onCommit: (fieldId: string, width: number) => void;
 }) {
   const start = useRef<{ x: number; base: number } | null>(null);
 
   function begin(e: React.PointerEvent<HTMLSpanElement>) {
-    onBegin();
     e.preventDefault();
     e.stopPropagation();
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
-    const base = width ?? el.parentElement?.getBoundingClientRect().width ?? MIN_COL_WIDTH;
+    const base = width ?? el.parentElement?.getBoundingClientRect().width ?? defaultWidth;
     start.current = { x: e.clientX, base };
     document.body.style.cursor = "col-resize";
   }
@@ -1914,7 +1986,7 @@ function ColumnResizer({
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const delta = e.key === "ArrowRight" ? 16 : -16;
-    onCommit(fieldId, (width ?? MIN_COL_WIDTH) + delta);
+    onCommit(fieldId, (width ?? defaultWidth) + delta);
   }
 
   return (
@@ -1939,6 +2011,7 @@ function Cell({
   field,
   isPrimary,
   row,
+  principals,
   relationTitles,
   onRelationTitles,
   onUpdateFieldOptions,
@@ -1949,6 +2022,7 @@ function Cell({
   field: Field;
   isPrimary: boolean;
   row: RecordRow;
+  principals: CollectionPrincipal[];
   relationTitles: Record<string, string>;
   onRelationTitles: (extra?: Record<string, string>) => void;
   onUpdateFieldOptions: (fieldId: string, next: NormalizedOption[]) => Promise<void>;
@@ -2082,6 +2156,16 @@ function Cell({
         </span>
       );
 
+    case "person":
+      return (
+        <PersonCell
+          value={typeof raw === "string" ? raw : ""}
+          label={field.name}
+          principals={principals}
+          onSave={(next) => save(next)}
+        />
+      );
+
     case "relation":
       return (
         <RelationPicker
@@ -2103,6 +2187,231 @@ function Cell({
         />
       );
   }
+}
+
+function PersonCell({
+  value,
+  label,
+  principals,
+  onSave,
+}: {
+  value: string;
+  label: string;
+  principals: CollectionPrincipal[];
+  onSave: (v: string) => Promise<boolean> | boolean | void;
+}) {
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [draft, setDraft] = useState("");
+
+  const rawStr = value.trim();
+  const matched = useMemo(() => matchPrincipal(rawStr, principals), [rawStr, principals]);
+  const displayLabel = matched ? matched.displayName || matched.handle || rawStr : rawStr;
+  const tone = displayLabel ? avatarTone(matched?.id ?? displayLabel, matched?.kind) : "blue";
+
+  const close = useCallback((restoreFocus = false) => {
+    setAnchor(null);
+    if (restoreFocus) btnRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!anchor) return;
+    const onDown = (e: MouseEvent) => {
+      if (popRef.current?.contains(e.target as Node)) return;
+      if (btnRef.current?.contains(e.target as Node)) return;
+      close(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close(true);
+      }
+    };
+    const onScrollOrResize = () => close(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [anchor, close]);
+
+  const filtered = useMemo(() => {
+    const q = draft.trim().toLowerCase();
+    if (!q) return principals;
+    return principals.filter(
+      (p) =>
+        p.displayName.toLowerCase().includes(q) ||
+        p.handle.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q),
+    );
+  }, [principals, draft]);
+
+  const trimmedDraft = draft.trim();
+  const exactPrincipal = useMemo(
+    () =>
+      trimmedDraft
+        ? principals.find(
+            (p) =>
+              p.displayName.toLowerCase() === trimmedDraft.toLowerCase() ||
+              p.handle.toLowerCase() === trimmedDraft.toLowerCase(),
+          )
+        : undefined,
+    [principals, trimmedDraft],
+  );
+
+  function pick(nextValue: string) {
+    close(true);
+    if (nextValue === value) return;
+    void onSave(nextValue);
+  }
+
+  const popWidth = 240;
+  const popHeight = 260;
+  const left = anchor ? Math.max(8, Math.min(anchor.left, window.innerWidth - popWidth - 8)) : 0;
+  const top = anchor
+    ? window.innerHeight - anchor.bottom - 8 >= popHeight
+      ? anchor.bottom + 4
+      : Math.max(8, anchor.top - popHeight - 4)
+    : 0;
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={styles.personTrigger}
+        aria-label={displayLabel ? `${label}：${displayLabel}` : `${label}：空`}
+        aria-haspopup="listbox"
+        aria-expanded={Boolean(anchor)}
+        data-cell={label}
+        onClick={() => {
+          if (anchor) {
+            close(false);
+          } else {
+            setDraft("");
+            setAnchor(btnRef.current?.getBoundingClientRect() ?? null);
+          }
+        }}
+      >
+        {displayLabel ? (
+          <span className={styles.personChip} data-testid="person-chip">
+            <span className={styles.personAvatar} data-tone={tone} aria-hidden="true">
+              {personInitial(displayLabel)}
+            </span>
+            <span className={styles.personName}>{displayLabel}</span>
+          </span>
+        ) : null}
+      </button>
+
+      {anchor &&
+        createPortal(
+          <div
+            ref={popRef}
+            className={styles.personPopover}
+            style={{ left, top }}
+            role="dialog"
+            aria-label={`选择${label}`}
+            data-testid="person-picker-popover"
+          >
+            <div className={styles.personSearchWrap}>
+              <input
+                type="text"
+                className={styles.personSearchInput}
+                autoFocus
+                value={draft}
+                placeholder="搜索成员或输入姓名…"
+                aria-label={`搜索或输入${label}`}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (exactPrincipal) {
+                      pick(exactPrincipal.displayName || exactPrincipal.handle);
+                    } else if (trimmedDraft) {
+                      pick(trimmedDraft);
+                    } else if (filtered.length === 1) {
+                      const only = filtered[0]!;
+                      pick(only.displayName || only.handle);
+                    }
+                  }
+                }}
+              />
+            </div>
+
+            <div className={styles.personList} role="listbox" aria-label="成员列表">
+              {filtered.map((p) => {
+                const name = p.displayName || p.handle;
+                const active = matched?.id === p.id;
+                const pTone = avatarTone(p.id, p.kind);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={styles.personOption}
+                    data-active={active ? "true" : undefined}
+                    onClick={() => pick(name)}
+                  >
+                    <span className={styles.personOptionMain}>
+                      <span className={styles.personAvatar} data-tone={pTone} aria-hidden="true">
+                        {personInitial(name)}
+                      </span>
+                      <span className={styles.personOptionText}>{name}</span>
+                      {p.kind === "agent" && <span className={styles.personAgentTag}>Agent</span>}
+                    </span>
+                    {active && <span className={styles.calcCheck}>✓</span>}
+                  </button>
+                );
+              })}
+
+              {trimmedDraft && !exactPrincipal && (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  className={styles.personOption}
+                  onClick={() => pick(trimmedDraft)}
+                >
+                  <span className={styles.personOptionMain}>
+                    <span
+                      className={styles.personAvatar}
+                      data-tone={avatarTone(trimmedDraft)}
+                      aria-hidden="true"
+                    >
+                      {personInitial(trimmedDraft)}
+                    </span>
+                    <span className={styles.personOptionText}>使用「{trimmedDraft}」</span>
+                  </span>
+                </button>
+              )}
+
+              {filtered.length === 0 && !trimmedDraft && (
+                <div className={styles.personEmpty}>暂无成员，可直接输入姓名后回车</div>
+              )}
+
+              {rawStr && (
+                <>
+                  <div className={styles.calcDivider} />
+                  <button
+                    type="button"
+                    className={styles.personClearBtn}
+                    onClick={() => pick("")}
+                  >
+                    清除人员
+                  </button>
+                </>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 function TextCell({

@@ -10,7 +10,6 @@ import {
   XIcon,
   SunIcon,
   MoonIcon,
-  MonitorIcon,
   ShareIcon,
   StarIcon,
   LockIcon,
@@ -25,11 +24,9 @@ import type { SettingsTab } from "../settings/WorkspaceSettingsModal.tsx";
 import type { ShareAnchorRect, ShareModalInitialTab } from "../share/ShareModal.tsx";
 import {
   applyThemePref,
-  nextThemePref,
   readThemePref,
   resolveEffectiveTheme,
   subscribeSystemTheme,
-  THEME_LABEL,
   type ThemePref,
 } from "../lib/theme.ts";
 import { readPageFavorite, readPageIcon } from "../lib/page-identity.ts";
@@ -80,6 +77,7 @@ const TrashModal = lazyPanel(() => import("./TrashModal.tsx"), (m) => m.default)
 const MoveNodeModal = lazyPanel(() => import("./MoveNodeModal.tsx"), (m) => m.default);
 const PageOverflowMenu = lazyPanel(() => import("./PageOverflowMenu.tsx"), (m) => m.PageOverflowMenu);
 const SinglePageExportModal = lazyPanel(() => import("./SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
+const WorkspaceAccountMenu = lazyPanel(() => import("./WorkspaceAccountMenu.tsx"), (m) => m.default);
 
 /** 预取顺序 = 被点开的概率：首页、检索、集合、捕获最常用，工作区设置与回收站按需最后预取 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
@@ -99,6 +97,7 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   MoveNodeModal.preload,
   PageOverflowMenu.preload,
   SinglePageExportModal.preload,
+  WorkspaceAccountMenu.preload,
 ];
 
 /**
@@ -256,6 +255,9 @@ function describeWarning(w: MarkdownWarning): string {
 
 /** node.list 单页上限。侧栏翻页取全，见 refreshNodes */
 const NODE_PAGE = 200;
+/** 侧栏渐进披露阈值：超大工作区默认只展开前 15 项根页面 / 子页面 */
+const SIDEBAR_ROOT_LIMIT = 15;
+const SIDEBAR_CHILD_LIMIT = 15;
 
 /** 从地址栏读取当前打开的节点 ID（支持 ?n=<id> 与 /p/<id> 内部链接） */
 function readUrlNodeId(): string | null {
@@ -338,8 +340,18 @@ export default function Shell({ token, onLogout }: Props) {
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
   const [nodes, setNodes] = useState<NavNode[]>([]);
   const [spaces, setSpaces] = useState<SpaceRow[]>([]);
-  const [defaultSpaceId, setDefaultSpaceId] = useState<string | null>(null);
-  const [spaceName, setSpaceName] = useState("工作空间");
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const defaultSpaceId = activeSpaceId ?? spaces[0]?.id ?? null;
+  const spaceName = useMemo(
+    () => spaces.find((s) => s.id === activeSpaceId)?.name ?? spaces[0]?.name ?? "工作空间",
+    [spaces, activeSpaceId],
+  );
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const workspaceBtnRef = useRef<HTMLButtonElement>(null);
+  const [showAllRootPages, setShowAllRootPages] = useState(false);
+  useEffect(() => {
+    if (collapsed) setAccountMenuOpen(false);
+  }, [collapsed]);
   const [creating, setCreating] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
   const [liveTitle, setLiveTitle] = useState<string | null>(null);
@@ -445,11 +457,10 @@ export default function Shell({ token, onLogout }: Props) {
     callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
       .then((data) => {
         setSpaces(data.spaces);
-        const first = data.spaces[0];
-        if (first) {
-          setDefaultSpaceId(first.id);
-          setSpaceName(first.name);
-        }
+        setActiveSpaceId((prev) => {
+          if (prev && data.spaces.some((s) => s.id === prev)) return prev;
+          return data.spaces[0]?.id ?? null;
+        });
       })
       .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
@@ -626,6 +637,7 @@ export default function Shell({ token, onLogout }: Props) {
   const closeOverlays = useCallback(() => {
     setDrawerOpen(false);
     setRightPanel(null);
+    setAccountMenuOpen(false);
   }, []);
 
   // 切换页面时重置行内评论草稿与恢复标题状态，并轻拉未解决评论数给顶栏角标
@@ -1143,7 +1155,34 @@ export default function Shell({ token, onLogout }: Props) {
     [token, refreshNodes],
   );
 
-  const tree = useMemo(() => buildTree(nodes), [nodes]);
+  const sidebarNodes = useMemo(() => {
+    if (spaces.length > 1 && activeSpaceId) {
+      return nodes.filter((n) => !n.spaceId || n.spaceId === activeSpaceId);
+    }
+    return nodes;
+  }, [nodes, spaces.length, activeSpaceId]);
+
+  const tree = useMemo(() => buildTree(sidebarNodes), [sidebarNodes]);
+
+  const sidebarFocusId =
+    activeNode?.type === "record"
+      ? (activeNode.parentId ?? activeNode.id)
+      : (activeNode?.id ?? null);
+
+  const { visibleRootTree, hiddenRootCount } = useMemo(() => {
+    if (showAllRootPages || tree.length <= SIDEBAR_ROOT_LIMIT) {
+      return { visibleRootTree: tree, hiddenRootCount: 0 };
+    }
+    const head = tree.slice(0, SIDEBAR_ROOT_LIMIT);
+    const activeOutside = sidebarFocusId
+      ? tree.slice(SIDEBAR_ROOT_LIMIT).find((entry) => treeEntryContains(entry, sidebarFocusId))
+      : undefined;
+    const visible = activeOutside ? [...head, activeOutside] : head;
+    return {
+      visibleRootTree: visible,
+      hiddenRootCount: Math.max(0, tree.length - visible.length),
+    };
+  }, [tree, showAllRootPages, sidebarFocusId]);
 
   const docTitle = liveTitle ?? activeNode?.title ?? "";
 
@@ -1541,7 +1580,40 @@ export default function Shell({ token, onLogout }: Props) {
           />
         )}
         <div className={styles.railTop}>
-          {!collapsed && <span className={styles.wordmark}>{spaceName}</span>}
+          {!collapsed && (
+            <button
+              ref={workspaceBtnRef}
+              type="button"
+              className={styles.workspaceBtn}
+              data-testid="sidebar-workspace-menu"
+              aria-haspopup="menu"
+              aria-expanded={accountMenuOpen}
+              aria-label="工作区与账号菜单"
+              onClick={() => {
+                setCreateOpen(false);
+                setAccountMenuOpen((v) => !v);
+              }}
+            >
+              <span className={styles.workspaceBadge} aria-hidden="true">
+                {(spaceName.trim()[0] || "S").toUpperCase()}
+              </span>
+              <span className={styles.workspaceName}>{spaceName}</span>
+              <svg
+                className={styles.workspaceChevron}
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+          )}
           {!collapsed && (
             <div className={styles.createWrap} onBlur={event => {
               if (!event.currentTarget.contains(event.relatedTarget)) setCreateOpen(false);
@@ -1677,10 +1749,10 @@ export default function Shell({ token, onLogout }: Props) {
               onPointerLeave={cancelNavHoverPrefetch}
               onFocus={onNavHoverPrefetch}
             >
-              {nodes.length === 0 ? (
+              {tree.length === 0 ? (
                 !collapsed && <li className={styles.navEmpty}>暂无文档</li>
               ) : (
-                tree.map((entry) => (
+                visibleRootTree.map((entry) => (
                   <TreeRow
                     key={entry.node.id}
                     entry={entry}
@@ -1688,6 +1760,7 @@ export default function Shell({ token, onLogout }: Props) {
                     collapsed={collapsed}
                     collapsedFolders={collapsedFolders}
                     activeId={activeNode?.id ?? null}
+                    sidebarFocusId={sidebarFocusId}
                     allNodes={nodes}
                     dragNodeId={dragNodeId}
                     dragNodeIdRef={dragNodeIdRef}
@@ -1760,8 +1833,42 @@ export default function Shell({ token, onLogout }: Props) {
                 ))
               )}
             </ul>
+            {!collapsed && (hiddenRootCount > 0 || (showAllRootPages && tree.length > SIDEBAR_ROOT_LIMIT)) && (
+              <button
+                type="button"
+                className={styles.treeMoreBtn}
+                data-testid="sidebar-root-toggle"
+                onClick={() => setShowAllRootPages((v) => !v)}
+              >
+                <MoreIcon />
+                <span>{showAllRootPages ? "收起列表" : `展开其余 ${hiddenRootCount} 项`}</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {!collapsed && (() => {
+          const agents = presence.filter((p) => p.kind === "agent");
+          const editing = agents.filter((p) => p.activity === "editing");
+          if (agents.length === 0) return null;
+          const label = editing.length > 0
+            ? `${editing[0]!.displayName}…`
+            : agents.length === 1
+            ? agents[0]!.displayName
+            : `${agents.length} 个 Agent`;
+          const title = agents.map((a) =>
+            `${a.displayName}（${a.activity === "editing" ? "正在写入" : "正在查看"}）`
+          ).join("、");
+          return (
+            <div className={styles.agentStatus} title={title}>
+              <span className={styles.agentDot} aria-hidden />
+              <span className={styles.agentLabel}>{label}</span>
+              <span className={styles.agentCount}>
+                {editing.length > 0 ? "写入中" : "在线"}
+              </span>
+            </div>
+          );
+        })()}
 
         <div className={styles.railFooter}>
           <button
@@ -1775,7 +1882,7 @@ export default function Shell({ token, onLogout }: Props) {
             title="回收站"
             aria-label="回收站"
           >
-            <TrashIcon />
+            <LucideTrashIcon size={16} className={styles.footerIcon} />
             {!collapsed && <span className={styles.navText}>回收站</span>}
           </button>
           <button
@@ -1795,49 +1902,8 @@ export default function Shell({ token, onLogout }: Props) {
             title="工作区设置"
             aria-label="工作区设置"
           >
-            <SettingsIcon className={styles.navIcon} />
+            <SettingsIcon size={16} className={styles.footerIcon} />
             {!collapsed && <span className={styles.navText}>工作区设置</span>}
-          </button>
-        </div>
-
-        <div className={styles.railBottom}>
-          {!collapsed && (() => {
-            const agents = presence.filter((p) => p.kind === "agent");
-            const editing = agents.filter((p) => p.activity === "editing");
-            if (agents.length === 0) return null;
-            const label = editing.length > 0
-              ? `${editing[0]!.displayName}…`
-              : agents.length === 1
-              ? agents[0]!.displayName
-              : `${agents.length} 个 Agent`;
-            const title = agents.map((a) =>
-              `${a.displayName}（${a.activity === "editing" ? "正在写入" : "正在查看"}）`
-            ).join("、");
-            return (
-              <div className={styles.agentStatus} title={title}>
-                <span className={styles.agentDot} aria-hidden />
-                <span className={styles.agentLabel}>{label}</span>
-                <span className={styles.agentCount}>
-                  {editing.length > 0 ? "写入中" : "在线"}
-                </span>
-              </div>
-            );
-          })()}
-          <button
-            className={styles.themeBtn}
-            onClick={() => {
-              const next = nextThemePref(themePref);
-              setThemePref(next);
-              applyThemePref(next);
-            }}
-            title={`${THEME_LABEL[themePref]}（点击切换）`}
-            aria-label={THEME_LABEL[themePref]}
-            data-theme-pref={themePref}
-          >
-            {themePref === "light" ? <SunIcon /> : themePref === "dark" ? <MoonIcon /> : <MonitorIcon />}
-          </button>
-          <button className={styles.logoutBtn} onClick={onLogout} title="退出登录" aria-label="退出登录">
-            <LogoutIcon />
           </button>
         </div>
       </nav>
@@ -2315,6 +2381,36 @@ export default function Shell({ token, onLogout }: Props) {
       {overlayOpen && <div className={styles.scrim} onClick={closeOverlays} aria-hidden />}
 
       <Suspense fallback={null}>
+      {accountMenuOpen && !collapsed && (
+        <WorkspaceAccountMenu
+          token={token}
+          spaces={spaces}
+          activeSpaceId={defaultSpaceId}
+          themePref={themePref}
+          triggerRef={workspaceBtnRef}
+          onSelectSpace={(spaceId) => {
+            setActiveSpaceId(spaceId);
+            setShowAllRootPages(false);
+          }}
+          onChangeTheme={(pref) => {
+            setThemePref(pref);
+            applyThemePref(pref);
+          }}
+          onOpenSettings={() => {
+            setInboxOpen(false);
+            setSettingsState({
+              open: true,
+              tab: "agents",
+              object: activeNode ? `node:${activeNode.id}` : null,
+              principalId: null,
+            });
+            setDrawerOpen(false);
+          }}
+          onLogout={onLogout}
+          onClose={() => setAccountMenuOpen(false)}
+        />
+      )}
+
       {searchMounted && (
       <SearchPalette
         open={searchOpen}
@@ -2483,11 +2579,12 @@ interface TreeEntry {
   children: TreeEntry[];
 }
 
-/** 按 parentId 组树。父节点不在列表里的（分页截断）当作根，避免整棵子树消失。 */
+/** 按 parentId 组树。排除数据库 record 行（在集合视图内管理）；父节点不在列表里的当作根，避免整棵子树消失。 */
 function buildTree(nodes: NavNode[]): TreeEntry[] {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visible = nodes.filter((n) => n.type !== "record");
+  const byId = new Map(visible.map((n) => [n.id, n]));
   const children = new Map<string | null, NavNode[]>();
-  for (const n of nodes) {
+  for (const n of visible) {
     const parent = n.parentId && byId.has(n.parentId) ? n.parentId : null;
     const list = children.get(parent) ?? [];
     list.push(n);
@@ -2496,6 +2593,14 @@ function buildTree(nodes: NavNode[]): TreeEntry[] {
   const walk = (parent: string | null): TreeEntry[] =>
     (children.get(parent) ?? []).map((node) => ({ node, children: walk(node.id) }));
   return walk(null);
+}
+
+function treeEntryContains(entry: TreeEntry, targetId: string): boolean {
+  if (entry.node.id === targetId) return true;
+  for (const child of entry.children) {
+    if (treeEntryContains(child, targetId)) return true;
+  }
+  return false;
 }
 
 function isDescendant(nodes: NavNode[], ancestorId: string, targetId: string): boolean {
@@ -2549,6 +2654,7 @@ function TreeRow({
   collapsed,
   collapsedFolders,
   activeId,
+  sidebarFocusId,
   allNodes,
   dragNodeId,
   dragNodeIdRef,
@@ -2575,6 +2681,7 @@ function TreeRow({
   collapsed: boolean;
   collapsedFolders: Set<string>;
   activeId: string | null;
+  sidebarFocusId: string | null;
   allNodes: NavNode[];
   dragNodeId: string | null;
   dragNodeIdRef: React.MutableRefObject<string | null>;
@@ -2599,6 +2706,21 @@ function TreeRow({
   const { node, children } = entry;
   const hasChildren = children.length > 0;
   const folded = collapsedFolders.has(node.id);
+  const [showAllChildren, setShowAllChildren] = useState(false);
+  const { visibleChildren, hiddenChildCount } = useMemo(() => {
+    if (showAllChildren || children.length <= SIDEBAR_CHILD_LIMIT) {
+      return { visibleChildren: children, hiddenChildCount: 0 };
+    }
+    const head = children.slice(0, SIDEBAR_CHILD_LIMIT);
+    const activeOutside = sidebarFocusId
+      ? children.slice(SIDEBAR_CHILD_LIMIT).find((c) => treeEntryContains(c, sidebarFocusId))
+      : undefined;
+    const visible = activeOutside ? [...head, activeOutside] : head;
+    return {
+      visibleChildren: visible,
+      hiddenChildCount: Math.max(0, children.length - visible.length),
+    };
+  }, [children, showAllChildren, sidebarFocusId]);
   const menuOpen = rowMenu?.nodeId === node.id;
   const rowRef = useRef<HTMLLIElement>(null);
   const customIcon = readPageIcon(node.props);
@@ -2814,37 +2936,54 @@ function TreeRow({
           </>
         )}
       </li>
-      {hasChildren && !folded &&
-        children.map((child) => (
-          <TreeRow
-            key={child.node.id}
-            entry={child}
-            depth={depth + 1}
-            collapsed={collapsed}
-            collapsedFolders={collapsedFolders}
-            activeId={activeId}
-            allNodes={allNodes}
-            dragNodeId={dragNodeId}
-            dragNodeIdRef={dragNodeIdRef}
-            dropTarget={dropTarget}
-            onDragStartNode={onDragStartNode}
-            onDragOverNode={onDragOverNode}
-            onDragLeaveNode={onDragLeaveNode}
-            onDropNode={onDropNode}
-            onDragEndNode={onDragEndNode}
-            onToggle={onToggle}
-            onSelect={onSelect}
-            onCreateChild={onCreateChild}
-            onToggleFavorite={onToggleFavorite}
-            onCopyLink={onCopyLink}
-            onDuplicate={onDuplicate}
-            onMoveModal={onMoveModal}
-            onDelete={onDelete}
-            onRename={onRename}
-            rowMenu={rowMenu}
-            onRowMenu={onRowMenu}
-          />
-        ))}
+      {hasChildren && !folded && (
+        <>
+          {visibleChildren.map((child) => (
+            <TreeRow
+              key={child.node.id}
+              entry={child}
+              depth={depth + 1}
+              collapsed={collapsed}
+              collapsedFolders={collapsedFolders}
+              activeId={activeId}
+              sidebarFocusId={sidebarFocusId}
+              allNodes={allNodes}
+              dragNodeId={dragNodeId}
+              dragNodeIdRef={dragNodeIdRef}
+              dropTarget={dropTarget}
+              onDragStartNode={onDragStartNode}
+              onDragOverNode={onDragOverNode}
+              onDragLeaveNode={onDragLeaveNode}
+              onDropNode={onDropNode}
+              onDragEndNode={onDragEndNode}
+              onToggle={onToggle}
+              onSelect={onSelect}
+              onCreateChild={onCreateChild}
+              onToggleFavorite={onToggleFavorite}
+              onCopyLink={onCopyLink}
+              onDuplicate={onDuplicate}
+              onMoveModal={onMoveModal}
+              onDelete={onDelete}
+              onRename={onRename}
+              rowMenu={rowMenu}
+              onRowMenu={onRowMenu}
+            />
+          ))}
+          {!collapsed && (hiddenChildCount > 0 || (showAllChildren && children.length > SIDEBAR_CHILD_LIMIT)) && (
+            <li className={styles.treeMoreLi} role="presentation">
+              <button
+                type="button"
+                className={styles.treeMoreBtn}
+                style={{ paddingLeft: 8 + (depth + 1) * 12 }}
+                data-testid={`sidebar-children-toggle-${node.id}`}
+                onClick={() => setShowAllChildren((v) => !v)}
+              >
+                <span>{showAllChildren ? "收起列表" : `显示更多 (${hiddenChildCount})`}</span>
+              </button>
+            </li>
+          )}
+        </>
+      )}
     </>
   );
 }
@@ -2925,22 +3064,6 @@ function InboxIcon() {
   return (
     <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-    </svg>
-  );
-}
-
-function LogoutIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
     </svg>
   );
 }

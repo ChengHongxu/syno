@@ -3,7 +3,7 @@ import { Button } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./CollectionPane.module.css";
-import TableView, { FieldSettingsModal } from "./TableView.tsx";
+import TableView, { FieldSettingsModal, type CollectionPrincipal } from "./TableView.tsx";
 import KanbanView from "./KanbanView.tsx";
 import CalendarView from "./CalendarView.tsx";
 import ListView from "./ListView.tsx";
@@ -218,6 +218,7 @@ export default function CollectionPane({
 
   const [barOpen, setBarOpen] = useState<boolean>(() => loadJson(barKey, true, (v) => typeof v === "boolean"));
   const [fields, setFields] = useState<Field[]>([]);
+  const [principals, setPrincipals] = useState<CollectionPrincipal[]>([]);
   const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [pop, setPop] = useState<Pop>(null);
@@ -295,6 +296,23 @@ export default function CollectionPane({
   );
 
   useEffect(() => () => window.clearTimeout(saveTimerRef.current), []);
+
+  // 拉取工作区成员列表（用于人员列头像与成员选择器，失败静默忽略）
+  useEffect(() => {
+    let cancelled = false;
+    void callOp<{ principals: CollectionPrincipal[] }>("principal.list", {}, token)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.principals)) {
+          setPrincipals(res.principals);
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
 
   // 点击外部或 Esc 关闭分组菜单
   useEffect(() => {
@@ -560,7 +578,7 @@ export default function CollectionPane({
 
       {/* 唯一单行工具栏（4 视图共享） */}
       <div className={styles.head}>
-        <DatabaseToolbar key={collectionId} collectionId={collectionId} view={view} choose={choose} icon={<ViewIcon id={view} />}>
+        <DatabaseToolbar key={collectionId} collectionId={collectionId} view={view} choose={choose}>
             {/* 筛选 */}
             <span className={styles.anchor}>
               <ToolButton
@@ -804,14 +822,45 @@ export default function CollectionPane({
               <SlidersIcon />
             </ToolButton>
 
-            <ToolButton title="全屏" onClick={event => {
-              const pane = event.currentTarget.closest<HTMLElement>('[data-testid="collection-root"]');
-              const action = document.fullscreenElement ? document.exitFullscreen() : pane?.requestFullscreen();
-              void action?.catch(() => setToolbarError("无法切换全屏"));
-            }}>⛶</ToolButton>
-            <div className={styles.anchor} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }} onKeyDown={event => { if (event.key === "Escape") { setMoreOpen(false); event.currentTarget.querySelector("button")?.focus(); } }}>
-              <ToolButton title="更多" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>⋯</ToolButton>
-              {moreOpen && <div className={styles.groupPop}><Button type="button" variant="ghost" onClick={() => { setMoreOpen(false); openSettings(); }}>属性与列显示设置</Button></div>}
+            <ToolButton
+              title="全屏"
+              onClick={(event) => {
+                const pane = event.currentTarget.closest<HTMLElement>('[data-testid="collection-root"]');
+                const action = document.fullscreenElement ? document.exitFullscreen() : pane?.requestFullscreen();
+                void action?.catch(() => setToolbarError("无法切换全屏"));
+              }}
+            >
+              <FullscreenIcon />
+            </ToolButton>
+            <div
+              className={styles.anchor}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setMoreOpen(false);
+                  event.currentTarget.querySelector("button")?.focus();
+                }
+              }}
+            >
+              <ToolButton title="更多" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+                <MoreDotsIcon />
+              </ToolButton>
+              {moreOpen && (
+                <div className={styles.groupPop}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openSettings();
+                    }}
+                  >
+                    属性与列显示设置
+                  </Button>
+                </div>
+              )}
             </div>
             {/* 蓝色主按钮：新建 ▾（含模板管理） */}
             <TemplateSplitButton
@@ -862,6 +911,7 @@ export default function CollectionPane({
         <TableView
           collectionId={collectionId}
           token={token}
+          principals={principals}
           onRecordsChanged={onRecordsChanged}
           peekCloseSignal={peekCloseSignal}
           onPeekChange={onPeekChange}
@@ -938,42 +988,20 @@ const ICON16 = {
   "aria-hidden": true,
 };
 
-function ViewIcon({ id }: { id: CollectionView }) {
-  if (id === "table") {
-    return (
-      <svg {...ICON16}>
-        <rect x="3" y="4" width="18" height="16" rx="2" />
-        <line x1="3" y1="10" x2="21" y2="10" />
-        <line x1="9" y1="10" x2="9" y2="20" />
-      </svg>
-    );
-  }
-  if (id === "kanban") {
-    return (
-      <svg {...ICON16}>
-        <rect x="3" y="3" width="7" height="18" rx="1" />
-        <rect x="14" y="3" width="7" height="10" rx="1" />
-      </svg>
-    );
-  }
-  if (id === "calendar") {
-    return (
-      <svg {...ICON16}>
-        <rect x="3" y="4" width="18" height="17" rx="2" />
-        <line x1="16" y1="2" x2="16" y2="6" />
-        <line x1="8" y1="2" x2="8" y2="6" />
-        <line x1="3" y1="10" x2="21" y2="10" />
-      </svg>
-    );
-  }
+function FullscreenIcon() {
   return (
     <svg {...ICON16}>
-      <line x1="8" y1="6" x2="21" y2="6" />
-      <line x1="8" y1="12" x2="21" y2="12" />
-      <line x1="8" y1="18" x2="21" y2="18" />
-      <line x1="3" y1="6" x2="3.01" y2="6" />
-      <line x1="3" y1="12" x2="3.01" y2="12" />
-      <line x1="3" y1="18" x2="3.01" y2="18" />
+      <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+function MoreDotsIcon() {
+  return (
+    <svg {...ICON16}>
+      <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
     </svg>
   );
 }

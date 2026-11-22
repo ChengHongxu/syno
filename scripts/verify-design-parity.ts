@@ -40,20 +40,32 @@ function inspectPage() {
     sizes[css.fontSize] = (sizes[css.fontSize] ?? 0) + 1;
     if (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth && [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) textSizes.add(css.fontSize);
     if (!exemptFont && ![11,12,13,14,16,20,24,30,40].includes(parseFloat(css.fontSize))) failures.push(`font ${css.fontSize} ${name}`);
+    const allowScrollX = element !== document.scrollingElement && element.getAttribute('data-scroll-x') === 'true';
     if ((element === document.scrollingElement || ['auto','scroll','overlay'].includes(css.overflowX)) && element.scrollWidth > element.clientWidth) {
-      failures.push(`overflow ${element.scrollWidth}/${element.clientWidth} ${name}`);
       const start = element.scrollLeft;
       element.scrollLeft = element.scrollWidth;
       const headers = element.querySelectorAll('thead th');
       const last = headers[headers.length - 1]?.getBoundingClientRect();
-      scrollChecks.push({ name, width: element.clientWidth, scrollWidth: element.scrollWidth, end: element.scrollLeft, columns: headers.length, lastColumnReached: last ? last.right <= rect.right + 1 && last.left >= rect.left - 1 : null });
+      const lastColumnReached = last ? last.right <= rect.right + 1 && last.left >= rect.left - 1 : null;
+      scrollChecks.push({ name, width: element.clientWidth, scrollWidth: element.scrollWidth, end: element.scrollLeft, columns: headers.length, lastColumnReached, exempt: allowScrollX });
       element.scrollLeft = start;
+      if (!allowScrollX) {
+        failures.push(`overflow ${element.scrollWidth}/${element.clientWidth} ${name}`);
+      } else if (headers.length > 0 && lastColumnReached === false) {
+        failures.push(`scroll-x unreachable last column ${name}`);
+      }
     }
     if (element.matches('button,[role="button"]')) {
-      const primary = /primary/i.test(classAttr) || css.backgroundColor === primaryBg;
-      buttons.push({ name, height: rect.height, primary, background: css.backgroundColor });
+      const splitHost = element.closest('[data-control-kind="split-primary"]');
+      const effectiveBg =
+        css.backgroundColor === 'rgba(0, 0, 0, 0)' && splitHost
+          ? getComputedStyle(splitHost).backgroundColor
+          : css.backgroundColor;
+      const isSplitSecondary = controlKind === 'split-secondary';
+      const primary = !isSplitSecondary && (/primary/i.test(classAttr) || effectiveBg === primaryBg);
+      buttons.push({ name, height: rect.height, primary, background: effectiveBg });
       if (!exemptControl && ![24,28,32].includes(rect.height)) failures.push(`height ${rect.height} ${name}`);
-      if (primary && css.backgroundColor !== primaryBg) failures.push(`primary ${css.backgroundColor} ${name}`);
+      if (primary && effectiveBg !== primaryBg) failures.push(`primary ${effectiveBg} ${name}`);
     }
   }
   const primaries = buttons.filter(button => button.primary);

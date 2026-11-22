@@ -1,33 +1,89 @@
-.splitWrap {
+.splitAnchor {
   position: relative;
   display: inline-flex;
   align-items: center;
   margin-left: var(--space-xs);
 }
 
-.inlineCreate, .primaryBtn {
-  height: 28px;
+.splitWrap {
+  display: inline-flex;
+  align-items: stretch;
+  height: var(--control-md);
+  border-radius: var(--radius-sm);
+  background: var(--btn-primary-bg);
+  color: var(--on-accent);
+  overflow: hidden;
+}
+
+.splitWrapInline {
+  display: inline-flex;
+  align-items: stretch;
+  height: var(--control-md);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  box-shadow: inset 0 0 0 1px var(--hairline-soft);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.primaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-md);
   padding: 0 var(--space-md);
   border: none;
-  border-right: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-ink);
+  background: transparent;
+  color: var(--on-accent);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dur-fast) ease;
 }
 
-.inlineCreate { background: var(--surface-sunk); color: var(--ink); }
-.inlineCreate:hover:not(:disabled) { background: var(--hover); }
-
 .primaryBtn:hover:not(:disabled) {
-  background: var(--btn-primary-bg-hover);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+.primaryBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .primaryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.inlineCreate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-md);
+  padding: 0 var(--space-md);
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.inlineCreate:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.inlineCreate:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.inlineCreate:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
@@ -37,26 +93,41 @@
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 28px;
+  height: var(--control-md);
   padding: 0;
   border: none;
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  background: var(--surface-sunk);
-  color: var(--ink-2);
+  border-left: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent);
+  background: transparent;
+  color: var(--on-accent);
   font-size: var(--text-xs);
   cursor: pointer;
-  transition: filter var(--dur-fast) ease;
+  transition: background-color var(--dur-fast) ease;
 }
 
-.caretBtn:hover {
-  filter: brightness(1.06);
+.caretBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+.caretBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.splitWrapInline .caretBtn {
+  border-left-color: var(--hairline-soft);
+  color: var(--ink-2);
+}
+
+.splitWrapInline .caretBtn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + var(--space-xs));
   right: 0;
-  z-index: 900;
+  z-index: var(--z-popover);
   min-width: 220px;
   max-width: min(280px, calc(100vw - 24px));
   padding: var(--space-xs);
@@ -65,13 +136,13 @@
   box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-2xs);
 }
 
 .menuSectionTitle {
-  padding: var(--space-xs) var(--space-sm) 2px;
+  padding: var(--space-xs) var(--space-sm) var(--space-2xs);
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
 }
 
@@ -81,15 +152,23 @@
   justify-content: space-between;
   gap: var(--space-sm);
   width: 100%;
+  min-height: var(--control-md);
   padding: var(--space-xs) var(--space-sm);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
+}
+
+.menuItemLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
 }
 
 .menuItem:hover {

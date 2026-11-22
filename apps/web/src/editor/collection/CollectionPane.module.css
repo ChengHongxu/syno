@@ -126,7 +126,7 @@
   gap: var(--space-sm);
 }
 
-/* 单行统一工具栏：底部 1px 淡线贯穿，左侧视图 Tab，右侧轻量工具按钮 */
+/* 单行统一工具栏：底部 1px 淡线贯穿，左侧横向视图 Tab，右侧轻量工具按钮 */
 .topRow {
   display: flex;
   align-items: center;
@@ -134,25 +134,170 @@
   gap: var(--space-sm);
   min-height: 36px;
   border-bottom: 1px solid var(--hairline-soft);
-  padding-bottom: 4px;
+  padding-bottom: 0;
   flex-wrap: nowrap;
+}
+
+.viewBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  flex: 1 1 auto;
+  align-self: stretch;
+}
+
+.viewTabs {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2xs);
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  align-self: stretch;
+}
+
+.viewTabs::-webkit-scrollbar {
+  display: none;
+}
+
+.viewTab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  height: var(--control-lg);
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.viewTab:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.viewTab[data-active="true"] {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.viewTab[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  left: var(--space-xs);
+  right: var(--space-xs);
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--tab-active);
+}
+
+.viewTab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.viewTabIcon {
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.viewTabLabel {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addViewBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.addViewBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.addViewBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .viewMenu {
   position: absolute;
-  top: 100%;
-  display: grid;
-  min-width: 160px;
-  padding: var(--space-xs);
-  border-radius: var(--radius-md);
+  top: calc(100% + var(--space-xs));
+  left: 0;
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 220px;
+  padding: var(--space-sm);
+  border-radius: var(--radius-lg);
   z-index: var(--z-popover);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
-  left: 0;
-  right: auto;
+  font-family: var(--font-ui);
 }
-.viewMenu [role="listbox"] { display: grid; }
-.viewMenu [aria-selected="true"] { color: var(--accent); }
+
+.viewMenuTitle {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.viewInput,
+.viewSelect {
+  width: 100%;
+  box-sizing: border-box;
+  height: var(--control-md);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.viewInput:focus,
+.viewSelect:focus {
+  border-color: var(--focus);
+}
+
+.viewFormActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-xs);
+}
 .conditionPill {
   height: var(--control-sm);
   max-width: 12ch;

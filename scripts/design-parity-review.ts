@@ -56,7 +56,66 @@ export async function contrast(page: Page) {
 }
 
 export async function navigateColumns(page: Page, scene: string) {
-  const grid = scene === 'table' ? page.getByTestId('table-view').locator('table') : page.getByRole('grid');
+  if (scene === 'table') {
+    const tableView = page.getByTestId('table-view');
+    const scroller = tableView.locator('[data-scroll-x="true"]').first();
+    await expect(scroller).toBeVisible();
+    const grid = scroller.locator('table');
+    const headers = grid.locator('thead th');
+    const allHeaders = await headers.allInnerTexts();
+    expect(allHeaders.length).toBeGreaterThan(3);
+
+    const primaryHeader = grid.locator('thead th[data-primary="true"]').first();
+    await expect(primaryHeader).toBeVisible();
+    await expect(primaryHeader).toHaveCSS('position', 'sticky');
+    const primaryBefore = await primaryHeader.boundingBox();
+    expect(primaryBefore).not.toBeNull();
+
+    const scrollInfo = await scroller.evaluate((el) => {
+      const before = el.scrollLeft;
+      const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+      el.scrollLeft = maxScroll;
+      return {
+        before,
+        after: el.scrollLeft,
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+      };
+    });
+    expect(scrollInfo.scrollWidth).toBeGreaterThan(scrollInfo.clientWidth);
+    expect(scrollInfo.after).toBeGreaterThan(0);
+
+    const primaryAfter = await primaryHeader.boundingBox();
+    expect(primaryAfter).not.toBeNull();
+    expect(Math.abs(primaryAfter!.x - primaryBefore!.x)).toBeLessThanOrEqual(2);
+
+    const last = headers.nth(-2);
+    await expect(last).toBeInViewport();
+    const lastTitle = await last.innerText();
+    await last.getByRole('button').first().click();
+    await expect(page.getByTestId('column-menu-popover')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('column-menu-popover')).toHaveCount(0);
+
+    await primaryHeader.getByRole('button').first().click();
+    await expect(page.getByTestId('column-menu-popover')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('column-menu-popover')).toHaveCount(0);
+
+    await scroller.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+
+    return {
+      mode: 'scroll-x',
+      headers: allHeaders,
+      lastTitle,
+      scrollInfo,
+      primaryPinnedDelta: Math.abs(primaryAfter!.x - primaryBefore!.x),
+    };
+  }
+
+  const grid = page.getByRole('grid');
   const next = page.getByRole('button', {name:'下一组列'});
   const previous = page.getByRole('button', {name:'上一组列'});
   const headers = grid.locator('thead th');
@@ -68,34 +127,20 @@ export async function navigateColumns(page: Page, scene: string) {
     if (groups.length > 100) throw Error('列分组循环');
   } while (true);
   expect(groups.length).toBeGreaterThan(1);
-  const last = headers.nth(scene === 'table' ? -2 : -1);
+  const last = headers.nth(-1);
   await expect(last).toBeInViewport();
   const lastTitle = await last.innerText();
-  if (scene === 'table') {
-    await last.getByRole('button').first().click();
-    await expect(page.getByTestId('column-menu-popover')).toBeVisible();
-    await page.keyboard.press('Escape');
-  }
   while (await previous.isEnabled()) await previous.click();
   await expect(headers.first()).toHaveText(groups[0]![0]!, {useInnerText:true});
-  if (scene === 'permissions') {
-    const row = grid.locator('tbody tr').first();
-    await row.locator('td button').first().focus();
-    const total = groups.reduce((sum, group) => sum + group.length - 1, 0);
-    for (let index = 1; index < total; index++) await page.keyboard.press('ArrowRight');
-    await expect(last).toHaveText(lastTitle, {useInnerText:true});
-    await expect(row.locator('td button').last()).toBeFocused();
-    await expect(row.locator('th')).toHaveCSS('position','sticky');
-    for (let index = 1; index < total; index++) await page.keyboard.press('ArrowLeft');
-    await expect(row.locator('td button').first()).toBeFocused();
-  } else {
-    const viewport = page.viewportSize()!;
-    await page.setViewportSize({...viewport, width:2800});
-    await expect(next).toHaveCount(0);
-    await expect(headers).toHaveCount(3 + groups.reduce((sum, group) => sum + group.length - 3, 0));
-    await page.setViewportSize(viewport);
-    await expect(next).toBeEnabled();
-  }
+  const row = grid.locator('tbody tr').first();
+  await row.locator('td button').first().focus();
+  const total = groups.reduce((sum, group) => sum + group.length - 1, 0);
+  for (let index = 1; index < total; index++) await page.keyboard.press('ArrowRight');
+  await expect(last).toHaveText(lastTitle, {useInnerText:true});
+  await expect(row.locator('td button').last()).toBeFocused();
+  await expect(row.locator('th')).toHaveCSS('position','sticky');
+  for (let index = 1; index < total; index++) await page.keyboard.press('ArrowLeft');
+  await expect(row.locator('td button').first()).toBeFocused();
   return {groups,lastTitle};
 }
 
