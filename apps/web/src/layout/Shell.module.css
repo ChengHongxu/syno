@@ -505,6 +505,10 @@
   grid-template-columns: minmax(0, 1fr) var(--panel-w);
 }
 
+.main[data-panel-open="true"] > aside {
+  max-width: 100%;
+}
+
 .canvas {
   --shell-header-level: var(--z-header);
   display: flex;
@@ -595,46 +599,11 @@
   color: var(--tag-orange-ink);
 }
 
-.dueDaysRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  padding: 4px var(--space-md);
-  min-height: 32px;
-}
-
-.dueDaysLabel {
-  font-size: 12px;
-  color: var(--ink-2);
-  white-space: nowrap;
-}
-
-.dueDaysInput {
-  width: 60px;
-  padding: 2px 6px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: 12px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  outline-offset: 2px;
-}
-.dueDaysInput:focus-visible {
-  outline: 2px solid var(--accent);
-}
-
 /* 浅色 --shadow-pop 不带描边环，补 1px 边框；暗色阴影自带，去掉边框 */
-:root:not([data-theme="dark"]) .menu,
-:root:not([data-theme="dark"]) .exportMenu,
 :root:not([data-theme="dark"]) .rowMenu {
   border: 1px solid var(--hairline);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .menu,
-  :root:not([data-theme="light"]) .exportMenu,
   :root:not([data-theme="light"]) .rowMenu { border: none; }
 }
 
@@ -930,21 +899,6 @@
   outline-offset: 1px;
 }
 
-/* S-16：暗色浮层阴影自带 1px 描边环，不另加边框；圆角 10 为推断 */
-.menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 20;
-  width: 252px;
-  max-height: min(82vh, 640px);
-  overflow-y: auto;
-  padding: 6px;
-  background: var(--surface);
-  border-radius: var(--radius-lg); /* 推断 */
-  box-shadow: var(--shadow-pop);
-}
-
 .menuItem {
   display: flex;
   align-items: center;
@@ -974,40 +928,6 @@
   outline: 2px solid var(--agent);
   outline-offset: -1px;
 }
-
-/* 导出：按钮 + 块 ID 档位小菜单。
-   独立用时 inline-flex；嵌在 .menu 里时 width: 100% 撑满 */
-.exportWrap { position: relative; display: block; width: 100%; }
-
-.exportMenu {
-  margin: var(--space-xs) 0 var(--space-xs) var(--space-sm);
-  padding: 4px;
-  background: var(--surface-sunk);
-  border-radius: var(--radius-md);
-}
-
-.exportLabel {
-  margin: 4px 8px 6px;
-  font-size: 11px;
-  color: var(--ink-3);
-}
-
-.exportItem {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  width: 100%;
-  padding: 6px 8px;
-  font-size: 14px;
-  text-align: left;
-  color: var(--ink);
-  border-radius: var(--radius-md);
-}
-
-.exportItem:hover { background: var(--surface-sunk); }
-.exportItem:focus-visible { outline: 2px solid var(--agent); outline-offset: -1px; }
-
-.exportHint { font-size: 11px; color: var(--ink-3); }
 
 /* 窄屏抽屉的遮罩，只在窄屏且有抽屉打开时渲染 */
 .scrim {
@@ -1138,7 +1058,7 @@
   .topbar { padding: 0 var(--space-sm); gap: 2px; }
   .breadcrumbItem:not(.breadcrumbCurrent),
   .breadcrumbSep,
-  .editedTime { display: none; }
+  .topbarEditedBtn { display: none; }
   .breadcrumbCurrent { max-width: 100%; padding-inline: 4px; }
   .actionBtn { padding: 0 var(--space-sm); }
   .actionBtn > span { display: none; }
@@ -1246,20 +1166,33 @@
   height: 12px;
 }
 
-.menu .editedTime {
-  display: block;
-  font-size: var(--text-xs);
+.topbarEditedBtn {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-md);
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
   color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: 1;
   white-space: nowrap;
-  padding: var(--space-xs) var(--space-sm);
   flex-shrink: 0;
-  user-select: none;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
-@media (max-width: 767px) {
-  .editedTime {
-    display: none;
-  }
+.topbarEditedBtn:hover,
+.topbarEditedBtn[data-active="true"] {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.topbarEditedBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .topbarIconBtn {
@@ -1293,158 +1226,10 @@
   outline-offset: 1px;
 }
 
-/* ⋯ 页面菜单：字体卡片 + 开关行 + 底部统计 */
-.fontSection {
-  padding: 4px 6px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.menuSectionLabel {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-3);
-  padding: 0 2px;
-}
-
-.fontGrid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-
-.fontCard {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: var(--space-sm) var(--space-xs) var(--space-xs);
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
-}
-
-.fontCard:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.fontCard[data-active="true"] {
-  background: var(--hover);
-  border-color: var(--focus);
-  color: var(--ink);
-}
-
-.fontCard:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -1px;
-}
-
-.fontSample {
-  font-size: var(--text-xl);
-  line-height: 22px;
-  font-weight: 500;
-}
-
-.fontSampleSans {
-  font-family: var(--font-body);
-}
-
-.fontSampleSerif {
-  font-family: var(--font-serif);
-}
-
-.fontSampleMono {
-  font-family: var(--font-mono);
-}
-
-.fontCardLabel {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--ink-2);
-}
-
-.fontCard[data-active="true"] .fontCardLabel {
-  color: var(--ink);
-  font-weight: 500;
-}
-
 .menuDivider {
   height: 1px;
   margin: var(--space-xs) var(--space-xs);
   background: var(--hairline);
-}
-
-.menuSwitchItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  width: 100%;
-  padding: var(--space-sm) var(--space-sm);
-  font-size: 14px;
-  font-weight: 400;
-  color: var(--ink);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
-}
-
-.menuSwitchItem:hover {
-  background: var(--hover);
-}
-
-.menuSwitchItem:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -1px;
-}
-
-.menuSwitchLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-sm);
-}
-
-.menuSwitchIcon,
-.menuItemIcon {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
-
-.switchTrack {
-  position: relative;
-  width: 30px;
-  height: 17px;
-  border-radius: var(--radius-pill);
-  background: var(--hairline-strong);
-  flex-shrink: 0;
-  transition: background var(--dur-fast) ease;
-}
-
-.switchTrack[data-checked="true"] {
-  background: var(--accent);
-}
-
-.switchThumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-  transition: transform var(--dur-fast) ease;
-}
-
-.switchTrack[data-checked="true"] .switchThumb {
-  transform: translateX(13px);
 }
 
 .menuItemDanger {
@@ -1454,15 +1239,4 @@
 .menuItemDanger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
-}
-
-.menuFooter {
-  padding: var(--space-xs) var(--space-sm) var(--space-xs);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: var(--text-2xs);
-  line-height: 1.5;
-  color: var(--ink-3);
-  user-select: none;
 }

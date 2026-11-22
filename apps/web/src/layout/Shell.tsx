@@ -13,13 +13,9 @@ import {
   MonitorIcon,
   ShareIcon,
   StarIcon,
-  LinkIcon,
-  CheckIcon,
   LockIcon,
-  CopyIcon,
   SettingsIcon,
   CommentIcon,
-  HistoryIcon,
   TableIcon,
   TrashIcon as LucideTrashIcon,
 } from "../components/icons.tsx";
@@ -81,6 +77,8 @@ const WorkspaceSettingsModal = lazyPanel(() => import("../settings/WorkspaceSett
 const HomePane = lazyPanel(() => import("./HomePane.tsx"), (m) => m.default);
 const TrashModal = lazyPanel(() => import("./TrashModal.tsx"), (m) => m.default);
 const MoveNodeModal = lazyPanel(() => import("./MoveNodeModal.tsx"), (m) => m.default);
+const PageOverflowMenu = lazyPanel(() => import("./PageOverflowMenu.tsx"), (m) => m.PageOverflowMenu);
+const SinglePageExportModal = lazyPanel(() => import("./SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
 
 /** 预取顺序 = 被点开的概率：首页、检索、集合、捕获最常用，工作区设置与回收站按需最后预取 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
@@ -98,6 +96,8 @@ const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   WorkspaceSettingsModal.preload,
   TrashModal.preload,
   MoveNodeModal.preload,
+  PageOverflowMenu.preload,
+  SinglePageExportModal.preload,
 ];
 
 /**
@@ -185,23 +185,23 @@ interface NavNode {
   updatedAt?: string;
 }
 
-/** 将 ISO 时间格式化为中文简洁上次编辑标签 */
+/** 将 ISO 时间格式化为中文简洁相对时间（不含「编辑」前缀/后缀，便于顶栏与页脚复用） */
 function formatEditedRelative(iso?: string): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚编辑";
+  if (diffSec < 60) return "刚刚";
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前编辑`;
+  if (diffMin < 60) return `${diffMin} 分钟前`;
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前编辑`;
+  if (diffHour < 24) return `${diffHour} 小时前`;
   const d = new Date(ts);
   const now = new Date();
   if (d.getFullYear() === now.getFullYear()) {
-    return `${d.getMonth() + 1}月${d.getDate()}日编辑`;
+    return `${d.getMonth() + 1}月${d.getDate()}日`;
   }
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日编辑`;
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
 function formatEditedFull(iso?: string): string {
@@ -325,7 +325,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const collapsed = railCollapsed && !narrow;
   const [rightPanel, setRightPanel] = useState<"audit" | "comments" | "revisions" | null>(null);
-  const panelOpen = rightPanel !== null;
+  const panelOpen = rightPanel === "audit" || rightPanel === "comments";
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [pendingInlineComment, setPendingInlineComment] = useState<PendingInlineComment | null>(null);
   const [openCommentCount, setOpenCommentCount] = useState(0);
@@ -361,7 +361,9 @@ export default function Shell({ token, onLogout }: Props) {
   // 检索面板第一次打开后才挂载，之后常驻（保留它自己的状态与关闭动画）
   const [searchMounted, setSearchMounted] = useState(false);
   useEffect(() => { if (searchOpen) setSearchMounted(true); }, [searchOpen]);
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [singleExportOpen, setSingleExportOpen] = useState(false);
+  const [singleExporting, setSingleExporting] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
@@ -647,7 +649,7 @@ export default function Shell({ token, onLogout }: Props) {
     };
   }, [activeNode?.id, token]);
 
-  const overlayOpen = narrow && (drawerOpen || rightPanel === "audit");
+  const overlayOpen = narrow && drawerOpen;
 
   /**
    * 抽屉侧滑关闭。
@@ -766,7 +768,7 @@ export default function Shell({ token, onLogout }: Props) {
       }
     };
     const keyHandler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowMenu(false);
+      if (e.key === "Escape" && !e.defaultPrevented) setShowMenu(false);
     };
     document.addEventListener("mousedown", handler);
     document.addEventListener("keydown", keyHandler);
@@ -803,7 +805,7 @@ export default function Shell({ token, onLogout }: Props) {
     setWordCount(0);
     setCopiedLink(false);
     setShowMenu(false);
-    setExportMenuOpen(false);
+    setSingleExportOpen(false);
     if (copyTimerRef.current !== undefined) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = undefined;
@@ -940,16 +942,41 @@ export default function Shell({ token, onLogout }: Props) {
     }
   }
 
-  async function exportDoc(blockIds: BlockIdExport) {
-    if (!activeNode || busy) return;
-    setExportMenuOpen(false);
+  async function exportDoc(blockIds: BlockIdExport, includeSubpages = false) {
+    if (!activeNode || busy || singleExporting) return;
     setBusy("export");
+    setSingleExporting(true);
     try {
-      const { title, markdown } = await exportMarkdown(activeNode.id, token, blockIds);
-      downloadMarkdown(liveTitle ?? activeNode.title ?? title, markdown);
+      const root = await exportMarkdown(activeNode.id, token, blockIds);
+      const rootTitle = liveTitle ?? activeNode.title ?? root.title;
+      const descendants =
+        includeSubpages && activeHasChildren
+          ? collectDescendantDocs(nodes, activeNode.id, activeNodeRecord?.spaceId)
+          : [];
+      if (descendants.length > 0) {
+        const rootHeading = `# ${rootTitle || "无标题"}`;
+        const sections: string[] = [
+          root.markdown.trim() ? `${rootHeading}\n\n${root.markdown}` : rootHeading,
+        ];
+        for (const { node: child, depth } of descendants) {
+          const childRes = await exportMarkdown(child.id, token, blockIds);
+          const hashes = "#".repeat(Math.min(6, depth + 1));
+          const childTitle = childRes.title || child.title || "无标题";
+          sections.push(
+            childRes.markdown.trim()
+              ? `${hashes} ${childTitle}\n\n${childRes.markdown}`
+              : `${hashes} ${childTitle}`,
+          );
+        }
+        downloadMarkdown(rootTitle, sections.join("\n\n---\n\n"));
+      } else {
+        downloadMarkdown(rootTitle, root.markdown);
+      }
+      setSingleExportOpen(false);
     } catch (e) {
       setNotice({ title: `导出失败：${errText(e)}` });
     } finally {
+      setSingleExporting(false);
       setBusy(null);
     }
   }
@@ -1123,7 +1150,8 @@ export default function Shell({ token, onLogout }: Props) {
   }, [activeNode, nodes]);
 
   async function updateReviewState(next: "draft" | "verified" | "stale") {
-    if (!activeNode) return;
+    if (!activeNode || reviewBusy) return;
+    setReviewBusy(true);
     const reviewDueAt =
       next === "verified"
         ? new Date(Date.now() + verifyDueDays * 86_400_000).toISOString()
@@ -1139,12 +1167,9 @@ export default function Shell({ token, onLogout }: Props) {
       refreshInboxCount();
     } catch (e) {
       setNotice({ title: `设置审阅状态失败：${errText(e)}` });
+    } finally {
+      setReviewBusy(false);
     }
-  }
-
-  async function toggleVerified() {
-    const next = currentReviewState === "verified" ? "draft" : "verified";
-    await updateReviewState(next);
   }
 
   // 当前活动节点最新的元信息（优先 activeNode 乐观更新，补齐 nodes 中的字段）
@@ -1354,6 +1379,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const editedRelative = formatEditedRelative(activeNodeRecord?.updatedAt);
   const editedFull = formatEditedFull(activeNodeRecord?.updatedAt);
+  const activeHasChildren = activeNode ? nodes.some((n) => n.parentId === activeNode.id) : false;
 
   const parent = nodes.find((node) => node.id === activeNode?.parentId);
 
@@ -1871,6 +1897,20 @@ export default function Shell({ token, onLogout }: Props) {
               onChange={onPickVault}
               hidden
             />
+            {activeNode && editedRelative && (
+              <button
+                type="button"
+                className={styles.topbarEditedBtn}
+                data-testid="topbar-edited-time"
+                data-active={rightPanel === "audit" ? "true" : undefined}
+                aria-pressed={rightPanel === "audit"}
+                aria-label="查看页面动态"
+                title={editedFull || undefined}
+                onClick={togglePanel}
+              >
+                上次编辑 {editedRelative}
+              </button>
+            )}
             {activeNode && defaultSpaceId && (
               <Button variant="ghost"
                 type="button"
@@ -1935,290 +1975,58 @@ export default function Shell({ token, onLogout }: Props) {
                 <MoreIcon />
               </IconButton>
               {showMenu && (
-                <div className={styles.menu} role="menu" data-testid="page-more-menu">
-                  {activeNode && editedRelative && <div className={styles.editedTime} data-testid="topbar-edited-time" title={editedFull}>{editedRelative}</div>}
-                  {activeNode && <MenuItem className={styles.menuItem} onClick={() => void copyPageLink()} data-testid="topbar-copy-link">
-                    {copiedLink ? <CheckIcon /> : <LinkIcon />}
-                    {copiedLink ? "已复制页面链接" : "复制链接"}
-                  </MenuItem>}
-                  {activeNode && activeNode.type !== "collection" && (
-                    <>
-                      <div className={styles.fontSection}>
-                        <span className={styles.menuSectionLabel}>字体</span>
-                        <div className={styles.fontGrid} role="group" aria-label="页面字体风格">
-                          {(
-                            [
-                              { id: "sans", label: "默认", cls: styles.fontSampleSans },
-                              { id: "serif", label: "衬线", cls: styles.fontSampleSerif },
-                              { id: "mono", label: "等宽", cls: styles.fontSampleMono },
-                            ] as const
-                          ).map((opt) => {
-                            const selected = (activePageStyle.font ?? "sans") === opt.id;
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                className={styles.fontCard}
-                                data-active={selected ? "true" : undefined}
-                                aria-pressed={selected}
-                                data-testid={`page-font-${opt.id}`}
-                                onClick={() => void updatePageStyle({ font: opt.id })}
-                              >
-                                <span className={`${styles.fontSample} ${opt.cls}`}>Ag</span>
-                                <span className={styles.fontCardLabel}>{opt.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className={styles.menuDivider} role="separator" />
-
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={Boolean(activePageStyle.smallText)}
-                        className={styles.menuSwitchItem}
-                        data-testid="page-toggle-small-text"
-                        onClick={() => void updatePageStyle({ smallText: !activePageStyle.smallText })}
-                      >
-                        <span className={styles.menuSwitchLabel}>小字号</span>
-                        <span className={styles.switchTrack} data-checked={Boolean(activePageStyle.smallText) ? "true" : "false"} aria-hidden>
-                          <span className={styles.switchThumb} />
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={Boolean(activePageStyle.fullWidth)}
-                        className={styles.menuSwitchItem}
-                        data-testid="page-toggle-full-width"
-                        onClick={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}
-                      >
-                        <span className={styles.menuSwitchLabel}>全宽页面</span>
-                        <span className={styles.switchTrack} data-checked={Boolean(activePageStyle.fullWidth) ? "true" : "false"} aria-hidden>
-                          <span className={styles.switchThumb} />
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={Boolean(activePageStyle.locked)}
-                        className={styles.menuSwitchItem}
-                        data-testid="page-toggle-lock"
-                        onClick={() => void updatePageStyle({ locked: !activePageStyle.locked })}
-                      >
-                        <span className={styles.menuSwitchLabel}>
-                          <LockIcon size={16} className={styles.menuSwitchIcon} />
-                          <span>锁定页面</span>
-                        </span>
-                        <span className={styles.switchTrack} data-checked={Boolean(activePageStyle.locked) ? "true" : "false"} aria-hidden>
-                          <span className={styles.switchThumb} />
-                        </span>
-                      </button>
-
-                      <div className={styles.menuDivider} role="separator" />
-                    </>
-                  )}
-
-                  {activeNode && (
-                    <button
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="page-duplicate-btn"
-                      onClick={() => void duplicateActiveNode()}
-                      disabled={duplicating}
-                      title="在同级目录复制当前页面及其全部内容"
-                    >
-                      <CopyIcon size={16} className={styles.menuItemIcon} />
-                      <span>创建副本</span>
-                    </button>
-                  )}
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); fileInputRef.current?.click(); }}
-                    disabled={!defaultSpaceId || busy !== null}
-                    title="导入单篇 Markdown（新建文档）"
-                  >
-                    <ImportIcon />
-                    <span>导入 Markdown</span>
-                  </button>
-                  <div className={styles.exportWrap}>
-                    <button
-                      role="menuitem"
-                      className={styles.menuItem}
-                      onClick={() => setExportMenuOpen((v) => !v)}
-                      disabled={!activeNode || busy !== null}
-                      aria-haspopup="menu"
-                      aria-expanded={exportMenuOpen}
-                    >
-                      <ExportIcon />
-                      <span>导出 Markdown</span>
-                    </button>
-                    {exportMenuOpen && (
-                      <div className={styles.exportMenu} role="menu">
-                        <p className={styles.exportLabel}>块 ID 注释</p>
-                        <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("none")}>
-                          <span>不导出</span>
-                          <span className={styles.exportHint}>干净的标准 Markdown</span>
-                        </button>
-                        <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("referenced")}>
-                          <span>仅被引用的块</span>
-                          <span className={styles.exportHint}>默认，块引用需要它</span>
-                        </button>
-                        <button role="menuitem" className={styles.exportItem} onClick={() => void exportDoc("all")}>
-                          <span>全部块</span>
-                          <span className={styles.exportHint}>每块都带 ID 注释</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className={styles.menuDivider} role="separator" />
-
-                  {currentReviewState !== "verified" && (
-                    <div className={styles.dueDaysRow}>
-                      <label htmlFor="verify-due-days" className={styles.dueDaysLabel}>
-                        有效期（天）
-                      </label>
-                      <input
-                        id="verify-due-days"
-                        type="number"
-                        min={1}
-                        max={3650}
-                        step={1}
-                        value={verifyDueDays}
-                        onChange={(e) => {
-                          const v = parseInt(e.target.value, 10);
-                          if (!isNaN(v) && v >= 1) setVerifyDueDays(v);
-                        }}
-                        className={styles.dueDaysInput}
-                        onClick={(e) => e.stopPropagation()}
-                      />
-                    </div>
-                  )}
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); void toggleVerified(); }}
-                    disabled={!activeNode || busy !== null}
-                    aria-pressed={currentReviewState === "verified"}
-                    title="已验证的页面或集合受风险分级保护，Agent 修改必须经人工审批"
-                  >
-                    <VerifiedIcon />
-                    <span>{currentReviewState === "verified" ? "取消已验证" : "标记为已验证"}</span>
-                  </button>
-                  {currentReviewState !== "stale" && (
-                    <button
-                      role="menuitem"
-                      className={styles.menuItem}
-                      onClick={() => { setShowMenu(false); void updateReviewState("stale"); }}
-                      disabled={!activeNode || busy !== null}
-                      title="标记为已过期并送入收件箱「过期知识」分栏等待人工复盘"
-                    >
-                      <VerifiedIcon />
-                      <span>标记为已过期</span>
-                    </button>
-                  )}
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => {
-                      setShowMenu(false);
-                      if (activeNode) setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" });
-                    }}
-                    disabled={!activeNode}
-                    title="管理当前节点的成员授权与块级权限例外表（block_acl）"
-                  >
-                    <ShieldIcon />
-                    <span>块级权限例外</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => {
-                      setShowMenu(false);
+                <Suspense fallback={null}>
+                  <PageOverflowMenu
+                    open={showMenu}
+                    onClose={() => setShowMenu(false)}
+                    isCollection={activeNode.type === "collection"}
+                    font={activePageStyle.font ?? "sans"}
+                    onSetFont={(font) => void updatePageStyle({ font })}
+                    smallText={Boolean(activePageStyle.smallText)}
+                    onToggleSmallText={() => void updatePageStyle({ smallText: !activePageStyle.smallText })}
+                    fullWidth={Boolean(activePageStyle.fullWidth)}
+                    onToggleFullWidth={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}
+                    locked={Boolean(activePageStyle.locked)}
+                    onToggleLocked={() => void updatePageStyle({ locked: !activePageStyle.locked })}
+                    reviewState={currentReviewState}
+                    verifyDueDays={verifyDueDays}
+                    onChangeVerifyDueDays={setVerifyDueDays}
+                    onMarkVerified={() => void updateReviewState("verified")}
+                    onClearVerified={() => void updateReviewState("draft")}
+                    onMarkStale={() => void updateReviewState("stale")}
+                    reviewBusy={reviewBusy || busy !== null}
+                    copiedLink={copiedLink}
+                    duplicating={duplicating}
+                    importDisabled={!defaultSpaceId || busy !== null}
+                    exportDisabled={!activeNode || busy !== null || singleExporting}
+                    auditActive={rightPanel === "audit"}
+                    historyActive={rightPanel === "revisions"}
+                    onCopyLink={() => void copyPageLink()}
+                    onDuplicate={() => void duplicateActiveNode()}
+                    onMove={() => setMoveTargetNode(activeNode)}
+                    onTrash={() => void deleteNode(activeNode)}
+                    onOpenBlockAcl={() => setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" })}
+                    onOpenPermissions={() => {
                       setInboxOpen(false);
                       setSettingsState({
                         open: true,
                         tab: "permissions",
-                        object: activeNode ? `node:${activeNode.id}` : null,
+                        object: `node:${activeNode.id}`,
                         principalId: null,
                       });
                     }}
-                    disabled={!activeNode}
-                    title="查看当前节点的主体 × 动作权限矩阵与上级继承链"
-                  >
-                    <ShieldIcon />
-                    <span>权限与继承链</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    className={styles.menuItem}
-                    onClick={() => { setShowMenu(false); togglePanel(); }}
-                    aria-pressed={rightPanel === "audit"}
-                    title={`审计面板 (${formatShortcut("Mod+Shift+I")})`}
-                  >
-                    <PanelIcon />
-                    <span>审计</span>
-                  </button>
-                  {activeNode && activeNode.type !== "collection" && (
-                    <button
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="page-history-btn"
-                      onClick={() => {
-                        setShowMenu(false);
-                        openRightPanel("revisions");
-                        moreButton.current?.focus();
-                      }}
-                      aria-pressed={rightPanel === "revisions"}
-                      title="查看历史版本快照并按需恢复"
-                    >
-                      <HistoryIcon />
-                      <span>页面历史</span>
-                    </button>
-                  )}
-
-                  {activeNode && (
-                    <>
-                      <button
-                        role="menuitem"
-                        className={styles.menuItem}
-                        data-testid="page-move-btn"
-                        onClick={() => {
-                          setShowMenu(false);
-                          setMoveTargetNode(activeNode);
-                        }}
-                        title="移动到其他父页面或空间根目录"
-                      >
-                        <MoveIcon />
-                        <span>移动到…</span>
-                      </button>
-                      <div className={styles.menuDivider} role="separator" />
-                      <button
-                        role="menuitem"
-                        className={`${styles.menuItem} ${styles.menuItemDanger}`}
-                        onClick={() => { setShowMenu(false); void deleteNode(activeNode); }}
-                      >
-                        <TrashIcon />
-                        <span>移至回收站</span>
-                      </button>
-                      <div className={styles.menuDivider} role="separator" />
-                      <div className={styles.menuFooter} data-testid="page-menu-footer">
-                        {activeNode.type !== "collection" && (
-                          <div data-testid="page-word-count">字数统计：{wordCount} 字</div>
-                        )}
-                        {editedFull && (
-                          <div data-testid="page-edited-meta">上次编辑：{editedFull}</div>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
+                    onOpenAudit={() => togglePanel()}
+                    onOpenHistory={() => openRightPanel("revisions")}
+                    onImportMarkdown={() => fileInputRef.current?.click()}
+                    onOpenExport={() => {
+                      setShowMenu(false);
+                      setSingleExportOpen(true);
+                    }}
+                    wordCount={activeNode.type === "collection" ? null : wordCount}
+                    editedRelative={editedRelative || null}
+                    editedFull={editedFull || null}
+                  />
+                </Suspense>
               )}
             </div>
             )}
@@ -2404,6 +2212,13 @@ export default function Shell({ token, onLogout }: Props) {
               token={token}
               nodeId={activeNode?.id ?? null}
               nodeTitle={docTitle || null}
+              narrow={narrow}
+              onClose={() => setRightPanel(null)}
+              onOpenHistory={() => openRightPanel("revisions")}
+              onSelectNode={(nodeId) => {
+                if (narrow) setRightPanel(null);
+                openById(nodeId);
+              }}
             />
           </Suspense>
         )}
@@ -2631,6 +2446,21 @@ export default function Shell({ token, onLogout }: Props) {
           onClose={() => setMoveTargetNode(null)}
         />
       )}
+
+      {singleExportOpen && activeNode && (
+        <SinglePageExportModal
+          open={singleExportOpen}
+          nodeTitle={docTitle || "无标题"}
+          hasChildren={activeHasChildren}
+          exporting={singleExporting}
+          onExport={({ blockIds, includeSubpages }) => {
+            void exportDoc(blockIds, includeSubpages);
+          }}
+          onClose={() => {
+            if (!singleExporting) setSingleExportOpen(false);
+          }}
+        />
+      )}
       </Suspense>
     </div>
   );
@@ -2667,6 +2497,38 @@ function isDescendant(nodes: NavNode[], ancestorId: string, targetId: string): b
     cur = byId.get(cur)?.parentId ?? null;
   }
   return false;
+}
+
+/** 深度优先收集指定节点在当前空间下的所有子文档，供「包含子页面」单文件导出串联 */
+function collectDescendantDocs(
+  nodes: NavNode[],
+  rootId: string,
+  spaceId?: string,
+): Array<{ node: NavNode; depth: number }> {
+  const childrenMap = new Map<string, NavNode[]>();
+  for (const n of nodes) {
+    if (!n.parentId) continue;
+    if (spaceId && n.spaceId && n.spaceId !== spaceId) continue;
+    const list = childrenMap.get(n.parentId) ?? [];
+    list.push(n);
+    childrenMap.set(n.parentId, list);
+  }
+  const out: Array<{ node: NavNode; depth: number }> = [];
+  const visited = new Set<string>([rootId]);
+  const walk = (parentId: string, depth: number) => {
+    const kids = childrenMap.get(parentId);
+    if (!kids) return;
+    for (const child of kids) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      if (child.type !== "collection" && child.type !== "record") {
+        out.push({ node: child, depth });
+      }
+      walk(child.id, depth + 1);
+    }
+  };
+  walk(rootId, 1);
+  return out;
 }
 
 function TreeRow({
@@ -2984,39 +2846,6 @@ function clampRailWidth(n: number): number {
 }
 
 /* ── 内联 SVG 图标（Lucide 风格） ── */
-function ImportIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 5 17 10" /><line x1="12" y1="5" x2="12" y2="16" />
-    </svg>
-  );
-}
-
-function MoveIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M13 17l5-5-5-5" /><path d="M6 17l5-5-5-5" />
-    </svg>
-  );
-}
-
-function ExportIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
-    </svg>
-  );
-}
-
-function VerifiedIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-      <polyline points="9 12 11 14 15 10" />
-    </svg>
-  );
-}
-
 function MenuIcon() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -3064,14 +2893,6 @@ function CollectionIcon({ className }: { className?: string }) {
   );
 }
 
-function PanelIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="15" y1="3" x2="15" y2="21" />
-    </svg>
-  );
-}
-
 function SearchIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -3092,15 +2913,6 @@ function InboxIcon() {
   return (
     <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M22 12h-6l-2 3h-4l-2-3H2" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-    </svg>
-  );
-}
-
-function ShieldIcon() {
-  return (
-    <svg className={styles.navIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-      <path d="m9 12 2 2 4-4" />
     </svg>
   );
 }
