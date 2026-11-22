@@ -381,6 +381,7 @@ export default function Shell({ token, onLogout }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const commentsButton = useRef<HTMLButtonElement>(null);
+  const editedButton = useRef<HTMLButtonElement>(null);
   const shareBtnRef = useRef<HTMLButtonElement | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
@@ -1972,6 +1973,7 @@ export default function Shell({ token, onLogout }: Props) {
             />
             {activeNode && editedRelative && (
               <button
+                ref={editedButton}
                 type="button"
                 className={styles.topbarEditedBtn}
                 data-testid="topbar-edited-time"
@@ -2291,7 +2293,10 @@ export default function Shell({ token, onLogout }: Props) {
               nodeId={activeNode?.id ?? null}
               nodeTitle={docTitle || null}
               narrow={narrow}
-              onClose={() => setRightPanel(null)}
+              onClose={() => {
+                setRightPanel(null);
+                if (!narrow) editedButton.current?.focus();
+              }}
               onOpenHistory={() => openRightPanel("revisions")}
               onSelectNode={(nodeId) => {
                 if (narrow) setRightPanel(null);
@@ -2375,7 +2380,7 @@ export default function Shell({ token, onLogout }: Props) {
               }}
               onClose={() => {
                 setRightPanel(null);
-                if (!narrow) moreButton.current?.focus();
+                moreButton.current?.focus();
               }}
             />
           </Suspense>

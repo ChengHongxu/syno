@@ -655,6 +655,7 @@ export default function KanbanView({
         <div
           ref={boardRef}
           className={styles.board}
+          data-scroll-x="true"
           onDragOver={draggedCard ? handleBoardDragOver : undefined}
           onDragLeave={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) stopAutoScroll();

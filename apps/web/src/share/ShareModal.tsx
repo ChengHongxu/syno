@@ -631,6 +631,7 @@ export function ShareModal({
                   type="button"
                   role="tab"
                   className={styles.tab}
+                  data-control-kind="card"
                   data-active={String(tab === "share")}
                   aria-selected={tab === "share"}
                   data-testid="share-tab-share"
@@ -643,6 +644,7 @@ export function ShareModal({
                 type="button"
                 role="tab"
                 className={styles.tab}
+                data-control-kind="card"
                 data-active={String(tab === "publish")}
                 aria-selected={tab === "publish"}
                 data-testid="share-tab-publish"
@@ -876,6 +878,7 @@ export function ShareModal({
                         <button
                           type="button"
                           className={styles.disclosureBtn}
+                          data-control-kind="card"
                           aria-expanded={inheritedExpanded}
                           data-testid="share-inherited-toggle"
                           onClick={() => setInheritedExpanded((v) => !v)}
@@ -1221,6 +1224,7 @@ export function ShareModal({
                       <button
                         type="button"
                         className={styles.disclosureBtn}
+                        data-control-kind="card"
                         aria-expanded={commentsExpanded}
                         data-testid="share-comments-toggle"
                         onClick={() => setCommentsExpanded((v) => !v)}

@@ -29,7 +29,7 @@ export async function openScene(page: Page, scene: Scene) {
       return id('comment-thread').first();
     case 'history': await id('topbar-more-btn').click(); await id('page-history-btn').click(); return id('revision-item').first();
     case 'share': await page.getByLabel('公开分享', { exact: true }).click(); return page.getByRole('dialog').getByRole('button', { name: '邀请', exact: true });
-    case 'search': await page.keyboard.press('Control+k'); await id('search-palette-input').fill('D6'); return id('search-palette').getByRole('option').first();
+    case 'search': await page.keyboard.press('Control+k'); await id('search-palette-input').fill('D6'); return id('search-palette').getByRole('listbox').getByRole('option').first();
   }
   const opener = page.getByRole('button', { name: '打开侧栏', exact: true });
   if (await opener.isVisible()) await opener.click();

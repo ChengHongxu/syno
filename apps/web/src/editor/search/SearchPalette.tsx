@@ -595,6 +595,7 @@ export default function SearchPalette({
                         role="option"
                         aria-selected={i === active}
                         className={styles.hit}
+                        data-control-kind="card"
                         data-active={String(i === active)}
                         data-testid={`palette-command-${row.command.id}`}
                         onMouseEnter={() => setActive(i)}
@@ -1028,6 +1029,7 @@ function ResultRow({
       role="option"
       aria-selected={active}
       className={styles.hit}
+      data-control-kind="card"
       data-active={String(active)}
       data-hit-node-id={hit.nodeId}
       onMouseEnter={onHover}

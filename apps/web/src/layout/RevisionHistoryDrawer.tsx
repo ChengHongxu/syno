@@ -543,7 +543,7 @@ function renderBlockList(
       return wrap(
         <div className={styles.prevCodeWrap}>
           {lang && <div className={styles.prevCodeLang}>{lang}</div>}
-          <pre className={styles.prevCode}>{plain}</pre>
+          <pre className={styles.prevCode} data-scroll-x="true">{plain}</pre>
         </div>,
       );
     }
@@ -682,13 +682,71 @@ export default function RevisionHistoryDrawer({
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const detailCacheRef = useRef<Map<string, RevisionDetail>>(new Map());
 
-  // 挂载时聚焦对话框容器以支持 Escape / 方向键直接操作
+  // 全屏模态对话框焦点管理：打开时记录触发焦点并聚焦关闭按钮、循环捕获 Tab，关闭时归还焦点
   useEffect(() => {
-    overlayRef.current?.focus();
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    previouslyFocusedRef.current = previouslyFocused;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    (closeBtnRef.current ?? overlayRef.current)?.focus();
+
+    const getFocusables = (): HTMLElement[] => {
+      const root = overlayRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    };
+
+    const handleTabTrap = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const items = getFocusables();
+      if (items.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      const active = document.activeElement;
+      const inside = overlayRef.current?.contains(active as Node) ?? false;
+
+      if (!inside || active === overlayRef.current) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+      }
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleTabTrap);
+    return () => {
+      document.removeEventListener("keydown", handleTabTrap);
+      document.body.style.overflow = previousOverflow;
+      const prev = previouslyFocusedRef.current;
+      const active = document.activeElement;
+      const shouldRestore =
+        !active ||
+        active === document.body ||
+        Boolean(overlayRef.current?.contains(active));
+      if (shouldRestore && prev && prev.isConnected && prev !== document.body) {
+        prev.focus();
+      }
+    };
   }, []);
 
   // 切换文档时清理缓存
@@ -1073,6 +1131,7 @@ export default function RevisionHistoryDrawer({
                         }}
                         type="button"
                         className={styles.revItem}
+                        data-control-kind="card"
                         data-revision-id={rev.id}
                         data-reason={rev.reason}
                         data-active={isSelected ? "true" : undefined}
@@ -1202,6 +1261,7 @@ export default function RevisionHistoryDrawer({
             )}
 
             <button
+              ref={closeBtnRef}
               type="button"
               className={styles.closeBtn}
               onClick={onClose}

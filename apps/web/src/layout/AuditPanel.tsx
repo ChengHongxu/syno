@@ -336,6 +336,7 @@ export default function AuditPanel({
     <DocumentPanel
       narrow={Boolean(narrow)}
       aria-label="页面动态"
+      data-testid="audit-drawer"
       onClose={onClose ?? NOOP}
       className={styles.panel}
       data-narrow={narrow ? "true" : undefined}

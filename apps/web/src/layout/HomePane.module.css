@@ -25,7 +25,7 @@
 .greeting {
   margin: 0;
   font-family: var(--font-body);
-  font-size: 30px;
+  font-size: var(--text-3xl);
   font-weight: 700;
   line-height: 1.25;
   letter-spacing: -0.02em;
@@ -49,7 +49,7 @@
   border: 1px solid var(--hairline);
   background: var(--surface);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 500;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
@@ -73,7 +73,7 @@
 }
 
 .quickGlyph {
-  font-size: 14px;
+  font-size: var(--text-md);
   color: var(--ink-2);
   line-height: 1;
 }
@@ -111,7 +111,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink-2);
 }
@@ -121,7 +121,7 @@
 }
 
 .sectionMeta {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 
@@ -205,13 +205,13 @@
 }
 
 .cardFallbackGlyph {
-  font-size: 14px;
+  font-size: var(--text-md);
   line-height: 1;
   color: var(--ink-2);
 }
 
 .cardTitle {
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
   line-height: 1.35;
@@ -277,7 +277,7 @@
 }
 
 .favTitle {
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--ink);
   overflow: hidden;
@@ -340,7 +340,7 @@
 
 .govHint {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   color: var(--ink-3);
   flex: 1;
@@ -375,14 +375,14 @@
 
 .emptyTitle {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--text-lg);
   font-weight: 600;
   color: var(--ink);
 }
 
 .emptyDesc {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--ink-3);
 }
 
@@ -400,7 +400,7 @@
     gap: 24px;
   }
   .greeting {
-    font-size: 24px;
+    font-size: var(--text-2xl);
   }
   .govGrid {
     grid-template-columns: 1fr;

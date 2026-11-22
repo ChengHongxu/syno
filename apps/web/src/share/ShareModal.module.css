@@ -316,7 +316,7 @@
 
 .primaryBtnFull {
   width: 100%;
-  height: var(--row-h);
+  height: var(--control-lg);
   padding: 0 var(--space-md);
   border: none;
   border-radius: var(--radius-md);
