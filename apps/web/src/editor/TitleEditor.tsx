@@ -250,6 +250,8 @@ export default function TitleEditor({
   return (
     <div className={styles.titleWrap} data-title-editor="true">
       <textarea
+        id={`doc-title-${nodeId}`}
+        name="docTitle"
         ref={textareaRef}
         className={styles.titleInput}
         data-focus-ring="none"

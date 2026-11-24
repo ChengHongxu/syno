@@ -13,7 +13,12 @@ import {
 import { syncNodeMentions } from "../mentions.js";
 import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
-import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import {
+  assertAccess,
+  nodeEditorAclExistsSql,
+  nodeViewerAclExistsSql,
+  subjectOf,
+} from "../policy.js";
 import {
   assertPatchBlocksAllowed,
   assertSetBlocksAllowed,
@@ -1101,14 +1106,19 @@ export const nodeListTrash = defineOp({
   name: "node.listTrash",
   title: "列出回收站节点",
   description:
-    "列出当前工作空间（或指定空间）回收站中已软删除的节点，支持按标题关键字过滤，按删除时间倒序返回。只读操作。",
+    "列出当前工作空间（或指定空间）回收站中已软删除的节点，支持按标题关键字过滤与分页，返回真实总数，按删除时间倒序返回。只读操作。",
   input: z.object({
     spaceId: z.string().optional(),
     query: z.string().max(200).optional(),
     limit: z.number().int().min(1).max(200).default(100),
+    offset: z.number().int().min(0).default(0),
   }),
   output: z.object({
     nodes: z.array(z.custom<TrashNodeView>()),
+    total: z.number().int().min(0),
+    offset: z.number().int().min(0),
+    limit: z.number().int().min(1),
+    hasMore: z.boolean(),
   }),
   relation: "viewer",
   target: (input, ctx) =>
@@ -1121,24 +1131,40 @@ export const nodeListTrash = defineOp({
   async execute(input, ctx, c) {
     const q = input.query?.trim() ?? "";
     const pattern = q ? `%${q.replace(/[%_\\]/g, (m) => `\\${m}`)}%` : null;
+    const subject = subjectOf(ctx.principal.id);
+    const whereSql = `
+      where n.workspace_id = $1
+        and n.deleted_at is not null
+        and ($2::text is null or n.space_id = $2)
+        and ($3::text is null or n.title ilike $3 escape '\\')
+        and ${nodeViewerAclExistsSql("$4", "n", true)}
+    `;
+    const filterParams = [
+      ctx.principal.workspace_id,
+      input.spaceId ?? null,
+      pattern,
+      subject,
+    ];
+    const countRes = await c.query<{ total: number }>(
+      `select count(*)::int as total from nodes n ${whereSql}`,
+      filterParams,
+    );
+    const total = countRes.rows[0]?.total ?? 0;
     const res = await c.query<NodeRow>(
       `select n.* from nodes n
-        where n.workspace_id = $1
-          and n.deleted_at is not null
-          and ($2::text is null or n.space_id = $2)
-          and ($3::text is null or n.title ilike $3 escape '\\')
-          and ${nodeViewerAclExistsSql("$5", "n", true)}
+       ${whereSql}
         order by n.deleted_at desc, n.id desc
-        limit $4`,
-      [
-        ctx.principal.workspace_id,
-        input.spaceId ?? null,
-        pattern,
-        input.limit,
-        subjectOf(ctx.principal.id),
-      ],
+        limit $5 offset $6`,
+      [...filterParams, input.limit, input.offset],
     );
-    return { nodes: res.rows.map(toTrashNodeView) };
+    const nodes = res.rows.map(toTrashNodeView);
+    return {
+      nodes,
+      total,
+      offset: input.offset,
+      limit: input.limit,
+      hasMore: input.offset + nodes.length < total,
+    };
   },
 });
 
@@ -1294,6 +1320,126 @@ export const nodePurge = defineOp({
     });
 
     return { nodeId: input.nodeId, purgedIds, count: purgedIds.length };
+  },
+});
+
+export const nodeEmptyTrash = defineOp({
+  name: "node.emptyTrash",
+  title: "清空回收站",
+  description:
+    "从回收站批量永久删除所有匹配的已软删除节点及其子孙（不可恢复）。" +
+    "支持按空间或标题关键字限定清空范围，并自动跳过调用方仅具备只读权限的回收站节点。",
+  input: z.object({
+    spaceId: z.string().min(1).optional(),
+    query: z.string().max(200).optional(),
+  }),
+  output: z.object({
+    purgedCount: z.number().int().min(0),
+    purgedIds: z.array(z.string()),
+    skippedCount: z.number().int().min(0),
+  }),
+  relation: "editor",
+  target: (input, ctx) =>
+    input.spaceId
+      ? { type: "space", id: input.spaceId }
+      : { type: "workspace", id: ctx.principal.workspace_id, anyScope: true },
+  baseRisk: 3,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const q = input.query?.trim() ?? "";
+    const pattern = q ? `%${q.replace(/[%_\\]/g, (m) => `\\${m}`)}%` : null;
+    const subject = subjectOf(ctx.principal.id);
+
+    const candidates = await c.query<{ id: string; can_edit: boolean }>(
+      `select n.id,
+              (${nodeEditorAclExistsSql("$4", "n", true)}) as can_edit
+         from nodes n
+        where n.workspace_id = $1
+          and n.deleted_at is not null
+          and ($2::text is null or n.space_id = $2)
+          and ($3::text is null or n.title ilike $3 escape '\\')
+          and ${nodeViewerAclExistsSql("$4", "n", true)}
+        order by n.deleted_at desc, n.id desc`,
+      [ctx.principal.workspace_id, input.spaceId ?? null, pattern, subject],
+    );
+
+    const editableIds: string[] = [];
+    let skippedCount = 0;
+    for (const row of candidates.rows) {
+      if (row.can_edit) {
+        editableIds.push(row.id);
+      } else {
+        skippedCount++;
+      }
+    }
+
+    let rootIds: string[] = [];
+    let purgedIds: string[] = [];
+
+    if (editableIds.length > 0) {
+      const subtree = await c.query<{ root_id: string; id: string }>(
+        `with recursive t(root_id, id, visited) as (
+           select n.id, n.id, array[n.id]
+             from nodes n
+            where n.workspace_id = $1
+              and n.id = any($2::text[])
+           union all
+           select t.root_id, child.id, t.visited || child.id
+             from nodes child
+             join t on child.parent_id = t.id
+            where child.workspace_id = $1
+              and not (child.id = any(t.visited))
+         )
+         select distinct root_id, id from t`,
+        [ctx.principal.workspace_id, editableIds],
+      );
+
+      const strictDescendants = new Set<string>();
+      const purgedSet = new Set<string>();
+      for (const r of subtree.rows) {
+        purgedSet.add(r.id);
+        if (r.id !== r.root_id) {
+          strictDescendants.add(r.id);
+        }
+      }
+      rootIds = editableIds.filter((id) => !strictDescendants.has(id));
+      purgedIds = [...purgedSet];
+
+      if (purgedIds.length > 0) {
+        await c.query(
+          "delete from grants where workspace_id = $1 and object = any($2::text[])",
+          [ctx.principal.workspace_id, purgedIds.map((id) => `node:${id}`)],
+        );
+      }
+      if (rootIds.length > 0) {
+        await c.query(
+          "delete from nodes where workspace_id = $1 and id = any($2::text[])",
+          [ctx.principal.workspace_id, rootIds],
+        );
+      }
+    }
+
+    await recordChange(c, ctx, {
+      op: "node.emptyTrash",
+      riskClass: 3,
+      nodeId: null,
+      payload: {
+        spaceId: input.spaceId ?? null,
+        query: q || null,
+        purgedCount: purgedIds.length,
+        purgedIds,
+        rootIds,
+        skippedCount,
+      },
+      inverse: null,
+    });
+
+    return {
+      purgedCount: purgedIds.length,
+      purgedIds,
+      skippedCount,
+    };
   },
 });
 

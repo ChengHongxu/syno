@@ -7,7 +7,7 @@
  *
  * 值形状：服务端读出来是 [{ id, name, mime, size, url }]，写入时只取 id。
  */
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { authHeaders, callOp } from "../../lib/api.ts";
 import styles from "./FileCell.module.css";
 import { XIcon } from "../../components/icons.tsx";
@@ -53,6 +53,7 @@ export function FileCell({
   label: string;
 }) {
   const files = toFileList(value);
+  const fileInputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
 
@@ -118,6 +119,8 @@ export function FileCell({
         {busy ? "上传中…" : files.length === 0 ? "+ 添加文件" : "+"}
       </button>
       <input
+        id={fileInputId}
+        name="fileUpload"
         ref={inputRef}
         type="file"
         multiple

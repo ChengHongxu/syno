@@ -472,22 +472,51 @@ export default function Shell({ token, onLogout }: Props) {
   }, [activeNode?.id]);
 
   useEffect(() => {
-    let cancelled = false;
+    let alive = true;
+    let timer: number | null = null;
+
     const poll = () => {
+      if (!alive || document.hidden) return;
       fetch("/api/presence", { credentials: "include", headers: authHeaders(token) })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { entries?: PresenceEntry[] } | null) => {
-          if (!cancelled && Array.isArray(d?.entries)) {
+          if (alive && Array.isArray(d?.entries)) {
             setHttpPresence(d.entries);
           }
         })
         .catch(() => {});
     };
-    poll();
-    const timer = window.setInterval(poll, 4000);
-    return () => {
-      cancelled = true;
+
+    const startTimer = () => {
+      if (timer !== null || document.hidden || !alive) return;
+      timer = window.setInterval(poll, 4000);
+    };
+
+    const stopTimer = () => {
+      if (timer === null) return;
       window.clearInterval(timer);
+      timer = null;
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        void poll();
+        startTimer();
+      }
+    };
+
+    if (!document.hidden) {
+      void poll();
+      startTimer();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      alive = false;
+      stopTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [token]);
 
@@ -2145,8 +2174,18 @@ export default function Shell({ token, onLogout }: Props) {
             <span className={styles.spacer} />
             {activeNode && activeNode.type !== "collection" && activeNode.type !== "record" && <span className={styles.statusAnchor} aria-hidden />}
 
-            <input ref={fileInputRef} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={onPickFile} hidden />
             <input
+              id="syno-import-md-input"
+              name="importMarkdownFile"
+              ref={fileInputRef}
+              type="file"
+              accept=".md,.markdown,.txt,text/markdown,text/plain"
+              onChange={onPickFile}
+              hidden
+            />
+            <input
+              id="syno-import-vault-input"
+              name="importVaultFile"
               ref={vaultInputRef}
               type="file"
               multiple
@@ -3109,6 +3148,8 @@ function TreeRow({
               <div className={styles.rowMenu} role="menu" data-testid="tree-row-menu" onClick={(e) => e.stopPropagation()}>
                 {rowMenu.renaming ? (
                   <input
+                    id={`sidebar-rename-${node.id}`}
+                    name="nodeRename"
                     autoFocus
                     defaultValue={node.title}
                     aria-label="新标题"

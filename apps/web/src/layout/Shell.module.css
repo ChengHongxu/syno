@@ -1164,22 +1164,6 @@
   }
 }
 
-@media (max-width: 640px) {
-  /* 窄屏遮罩一开就是抽屉，空状态在正文里，上面那段 120px 会把入口挤出首屏 */
-  .emptyState { margin-top: 56px; padding: 0 4px; }
-  .emptyAction { flex: 1 1 140px; justify-content: center; }
-  .topbar { padding: 0 var(--space-sm); gap: 2px; }
-  .breadcrumbItem:not(.breadcrumbCurrent),
-  .breadcrumbSep,
-  .topbarEditedBtn { display: none; }
-  .breadcrumbCurrent { max-width: 100%; padding-inline: 4px; }
-  .actionBtn { padding: 0 var(--space-sm); }
-  .actionBtn > span { display: none; }
-  .topbarActionBtn { padding: 0 6px; }
-  .topbarActionBtn > span:not(.topbarBadge) { display: none; }
-  .canvasScroll { padding: 0 16px 64px; }
-}
-
 /* 触摸设备：桌面为了紧凑把折叠箭头、删除按钮压到 14/18px，鼠标点得到，
    手指点不到。粗指针下扩到 44px 的可点区域，图标本身不变。
    只在 (pointer: coarse) 生效，鼠标端布局保持原样。 */
@@ -1363,4 +1347,56 @@
 .menuItemDanger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
+}
+
+/* ── R4 (#13 / D-R7)：窄屏（≤ 640px）顶栏与触控目标，放在文件末尾以确保覆盖基础规则 ── */
+@media (max-width: 640px) {
+  /* 窄屏遮罩一开就是抽屉，空状态在正文里，上面那段 120px 会把入口挤出首屏 */
+  .emptyState { margin-top: 56px; padding: 0 var(--space-xs); }
+  .emptyAction { flex: 1 1 140px; justify-content: center; }
+  .topbar {
+    min-height: 48px;
+    height: 48px;
+    padding: 0 var(--space-sm);
+    gap: var(--space-2xs);
+  }
+  .breadcrumb {
+    flex: 1 1 auto;
+    min-width: 96px;
+    overflow: hidden;
+  }
+  .breadcrumbItem:not(.breadcrumbCurrent):not(:only-child),
+  .breadcrumbSep,
+  .topbarEditedBtn,
+  .spacer {
+    display: none;
+  }
+  .breadcrumbCurrent {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+    padding-inline: var(--space-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .actionBtn { padding: 0 var(--space-sm); }
+  .actionBtn > span { display: none; }
+  .topbar .iconBtn,
+  .topbar .topbarIconBtn,
+  .topbar .menuBtn {
+    --button-height: 36px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .topbar .topbarActionBtn {
+    --button-height: 36px;
+    min-width: 36px;
+    height: 36px;
+    padding: 0 var(--space-xs);
+  }
+  .topbarActionBtn > span:not(.topbarBadge) { display: none; }
+  .canvasScroll { padding: 0 var(--space-lg) 64px; }
 }

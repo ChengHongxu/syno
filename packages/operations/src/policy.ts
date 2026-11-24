@@ -201,15 +201,17 @@ export async function resolveTargetChain(
 }
 
 /**
- * 列表/检索/反链/收件箱通用的行级节点可见性 SQL 谓词：
+ * 列表/检索/反链/收件箱/回收站通用的行级节点权限 SQL 谓词：
  * 支持沿 parent_id 父目录递归向上匹配 node:<ancestorId>、space:<spaceId> 或 workspace:<wsId> 上的有效授权。
  */
-export function nodeViewerAclExistsSql(
+export function nodeAclExistsSql(
   subjectParam: string,
+  allowedRelations: readonly Relation[],
   nodeAlias = "n",
   includeDeleted = false,
 ): string {
   const deletedFilter = includeDeleted ? "" : "p.deleted_at is null\n         and ";
+  const relList = allowedRelations.map((r) => `'${r}'`).join(",");
   return `exists (
     with recursive anc(id, parent_id, depth, visited) as (
       select ${nodeAlias}.id, ${nodeAlias}.parent_id, 0, array[${nodeAlias}.id]
@@ -228,9 +230,35 @@ export function nodeViewerAclExistsSql(
          or g.object = 'space:' || ${nodeAlias}.space_id
          or g.object in (select 'node:' || anc.id from anc)
        )
-       and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
+       and g.relation = any(array[${relList}])
        and (g.expires_at is null or g.expires_at > now())
   )`;
+}
+
+export function nodeViewerAclExistsSql(
+  subjectParam: string,
+  nodeAlias = "n",
+  includeDeleted = false,
+): string {
+  return nodeAclExistsSql(
+    subjectParam,
+    ["viewer", "commenter", "approver", "editor", "publisher", "owner"],
+    nodeAlias,
+    includeDeleted,
+  );
+}
+
+export function nodeEditorAclExistsSql(
+  subjectParam: string,
+  nodeAlias = "n",
+  includeDeleted = false,
+): string {
+  return nodeAclExistsSql(
+    subjectParam,
+    ["editor", "publisher", "owner"],
+    nodeAlias,
+    includeDeleted,
+  );
 }
 
 /**

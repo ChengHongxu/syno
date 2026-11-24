@@ -374,3 +374,203 @@ test("公开分享页 SSR 渲染 node.props.icon、cover（含 /api/files 重写
   assert.ok(html.includes("核心架构"));
   assert.equal((html.match(/aria-label="目录"/g) ?? []).length, 1, "存在内联 toc 块时不应重复渲染顶部目录");
 });
+
+test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛选一致", async () => {
+  const createdA: string[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const id = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+      spaceId: spaceA,
+      title: `分页回收站A-${i}`,
+    })).node.id;
+    await execAs(editorId, "node.delete", { nodeId: id });
+    createdA.push(id);
+  }
+  const createdB: string[] = [];
+  for (let i = 1; i <= 2; i++) {
+    const id = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+      spaceId: spaceB,
+      title: `分页回收站B-${i}`,
+    })).node.id;
+    await execAs(editorId, "node.delete", { nodeId: id });
+    createdB.push(id);
+  }
+
+  // 全空间关键字过滤 + 多页翻页
+  const page1 = await execAs<{
+    nodes: TrashNodeView[];
+    total: number;
+    offset: number;
+    limit: number;
+    hasMore: boolean;
+  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 0 });
+  assert.equal(page1.total, 7);
+  assert.equal(page1.offset, 0);
+  assert.equal(page1.limit, 3);
+  assert.equal(page1.nodes.length, 3);
+  assert.equal(page1.hasMore, true);
+
+  const page2 = await execAs<{
+    nodes: TrashNodeView[];
+    total: number;
+    offset: number;
+    limit: number;
+    hasMore: boolean;
+  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 3 });
+  assert.equal(page2.total, 7);
+  assert.equal(page2.offset, 3);
+  assert.equal(page2.nodes.length, 3);
+  assert.equal(page2.hasMore, true);
+
+  const page3 = await execAs<{
+    nodes: TrashNodeView[];
+    total: number;
+    offset: number;
+    limit: number;
+    hasMore: boolean;
+  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 6 });
+  assert.equal(page3.total, 7);
+  assert.equal(page3.offset, 6);
+  assert.equal(page3.nodes.length, 1);
+  assert.equal(page3.hasMore, false);
+
+  const allPagedIds = [...page1.nodes, ...page2.nodes, ...page3.nodes].map((n) => n.id);
+  assert.equal(new Set(allPagedIds).size, 7);
+  assert.deepEqual([...allPagedIds].sort(), [...createdA, ...createdB].sort());
+
+  // 叠加 spaceId 过滤后 total 应仅统计该空间匹配项
+  const spaceAOnly = await execAs<{
+    nodes: TrashNodeView[];
+    total: number;
+    hasMore: boolean;
+  }>(editorId, "node.listTrash", { spaceId: spaceA, query: "分页回收站", limit: 2, offset: 0 });
+  assert.equal(spaceAOnly.total, 5);
+  assert.equal(spaceAOnly.nodes.length, 2);
+  assert.equal(spaceAOnly.hasMore, true);
+
+  // 只读成员只能看到有 viewer 权限的 spaceB 项
+  const limitedPage = await execAs<{
+    nodes: TrashNodeView[];
+    total: number;
+    hasMore: boolean;
+  }>(limitedViewerId, "node.listTrash", { query: "分页回收站", limit: 10, offset: 0 });
+  assert.equal(limitedPage.total, 2);
+  assert.equal(limitedPage.hasMore, false);
+  assert.deepEqual(limitedPage.nodes.map((n) => n.id).sort(), [...createdB].sort());
+});
+
+test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联）并严格遵守 ACL 与 Agent L3 审批", async () => {
+  // 1. 仅具备 viewer 权限的主体禁止清空回收站
+  await assert.rejects(
+    execAs(limitedViewerId, "node.emptyTrash", {}),
+    /需要 editor 权限/,
+  );
+
+  // 2. 构造 spaceA（含父子目录 + 节点级授权）与 spaceB 的回收站数据
+  const parentA = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+    spaceId: spaceA,
+    title: "清空测试-A父目录",
+  })).node.id;
+  const childA = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+    parentId: parentA,
+    title: "清空测试-A子页",
+  })).node.id;
+  const extraA = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+    spaceId: spaceA,
+    title: "清空测试-A独立页",
+  })).node.id;
+  const keepA = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+    spaceId: spaceA,
+    title: "保留测试-A独立页",
+  })).node.id;
+  const docB = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
+    spaceId: spaceB,
+    title: "清空测试-B只读区",
+  })).node.id;
+
+  await pool.query(
+    "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
+    [ulid(), workspaceId, `principal:${limitedViewerId}`, `node:${childA}`, editorId],
+  );
+
+  await execAs(editorId, "node.delete", { nodeId: parentA });
+  await execAs(editorId, "node.delete", { nodeId: extraA });
+  await execAs(editorId, "node.delete", { nodeId: keepA });
+  await execAs(editorId, "node.delete", { nodeId: docB });
+
+  // 3. 部分权限主体：spaceA 为 editor，spaceB 仅为 viewer
+  const partialEditorId = ulid();
+  await pool.query(
+    `insert into principals (id, workspace_id, kind, handle, display_name, status)
+     values ($1,$2,'human','pe','部分编辑者','active')`,
+    [partialEditorId, workspaceId],
+  );
+  for (const [relation, object] of [
+    ["editor", `space:${spaceA}`],
+    ["viewer", `space:${spaceB}`],
+  ] as const) {
+    await pool.query(
+      "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
+      [ulid(), workspaceId, `principal:${partialEditorId}`, relation, object, editorId],
+    );
+  }
+
+  // 按 query 筛选清空：仅清空 spaceA 中匹配「清空测试」的节点，保留「保留测试」并跳过只读的 spaceB 节点
+  const filteredEmpty = await execAs<{
+    purgedCount: number;
+    purgedIds: string[];
+    skippedCount: number;
+  }>(partialEditorId, "node.emptyTrash", { query: "清空测试" });
+  assert.equal(filteredEmpty.purgedCount, 3);
+  assert.deepEqual([...filteredEmpty.purgedIds].sort(), [parentA, childA, extraA].sort());
+  assert.equal(filteredEmpty.skippedCount, 1);
+
+  // 节点级授权已随清空一起清理
+  const grantLeft = await pool.query("select id from grants where object = $1", [`node:${childA}`]);
+  assert.equal(grantLeft.rowCount, 0);
+
+  // 未匹配的 keepA 与只读的 docB 必须完好保留在回收站
+  const dbCheck = await pool.query<{ id: string }>(
+    "select id from nodes where id = any($1::text[])",
+    [[parentA, childA, extraA, keepA, docB]],
+  );
+  assert.deepEqual(dbCheck.rows.map((r) => r.id).sort(), [keepA, docB].sort());
+
+  // 4. Agent 调用 node.emptyTrash 必须走 L3 审批提案，不可直接清空
+  const agentId = ulid();
+  await pool.query(
+    `insert into principals (id, workspace_id, kind, handle, display_name, status, trust_level)
+     values ($1,$2,'agent','trash-bot','回收站助手','active',4)`,
+    [agentId, workspaceId],
+  );
+  await pool.query(
+    "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'editor',$4,$5)",
+    [ulid(), workspaceId, `principal:${agentId}`, `space:${spaceA}`, editorId],
+  );
+  const agentRes = await execAs<{ proposal?: { id: string; status: string; riskClass: number } }>(
+    agentId,
+    "node.emptyTrash",
+    { spaceId: spaceA },
+  );
+  assert.equal(agentRes.proposal?.status, "pending_approval");
+  assert.equal(agentRes.proposal?.riskClass, 3);
+  const keepStillThere = await pool.query("select id from nodes where id = $1", [keepA]);
+  assert.equal(keepStillThere.rowCount, 1);
+
+  // 5. 人类 owner 全量清空整个工作区回收站（跨空间、多条记录一次清空）
+  const fullEmpty = await execAs<{
+    purgedCount: number;
+    purgedIds: string[];
+    skippedCount: number;
+  }>(editorId, "node.emptyTrash", {});
+  assert.ok(fullEmpty.purgedCount >= 2);
+  assert.equal(fullEmpty.skippedCount, 0);
+
+  const trashAfterAll = await execAs<{ nodes: TrashNodeView[]; total: number; hasMore: boolean }>(
+    editorId,
+    "node.listTrash",
+    {},
+  );
+  assert.equal(trashAfterAll.total, 0);
+  assert.equal(trashAfterAll.nodes.length, 0);
+  assert.equal(trashAfterAll.hasMore, false);
+});

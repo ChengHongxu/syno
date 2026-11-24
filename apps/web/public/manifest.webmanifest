@@ -7,9 +7,17 @@
   "background_color": "#ffffff",
   "theme_color": "#ffffff",
   "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
   "share_target": {
     "action": "/",
     "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
     "params": {
       "title": "capture_title",
       "text": "capture_text",

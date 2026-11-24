@@ -533,6 +533,8 @@ export default function CollectionPane({
           </span>
         )}
         <input
+          id={`collection-title-${collectionId}`}
+          name="collectionTitle"
           type="text"
           className={styles.titleInput}
           value={titleDraft}
@@ -743,6 +745,8 @@ export default function CollectionPane({
                       <label className={styles.popToggleRow}>
                         <span>隐藏空列</span>
                         <input
+                          id={`collection-hide-empty-${collectionId}`}
+                          name="hideEmptyColumns"
                           type="checkbox"
                           checked={hideEmpty}
                           onChange={(e) => toggleHideEmpty(e.target.checked)}
@@ -761,6 +765,8 @@ export default function CollectionPane({
                   <SearchIcon />
                 </span>
                 <input
+                  id={`collection-search-${collectionId}`}
+                  name="collectionSearch"
                   ref={searchInputRef}
                   type="text"
                   className={styles.searchInput}

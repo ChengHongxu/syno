@@ -81,6 +81,15 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
       const name = await nodeTitle(c, nodeId);
       return name ? `彻底删除${name}` : null;
     }
+    case "node.emptyTrash": {
+      const spaceId = str(input.spaceId);
+      const query = str(input.query)?.trim();
+      const space = spaceId ? await spaceName(c, spaceId) : null;
+      if (space && query) return `清空${space}回收站（筛选：${quoteName(query)}）`;
+      if (space) return `清空${space}回收站`;
+      if (query) return `清空回收站（筛选：${quoteName(query)}）`;
+      return "清空回收站";
+    }
     case "node.move": {
       if (!nodeId) return null;
       const name = await nodeTitle(c, nodeId);

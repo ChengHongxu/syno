@@ -489,6 +489,8 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
       <div className={styles.searchWrap}>
         <SearchIcon className={styles.searchIcon} />
         <input
+          id="page-menu-search"
+          name="pageMenuSearch"
           ref={searchRef}
           type="text"
           className={styles.searchInput}

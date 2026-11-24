@@ -198,6 +198,8 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
           </div>
 
           <textarea
+            id="quick-capture-content"
+            name="captureContent"
             ref={textRef}
             className={styles.textarea}
             value={text}
@@ -216,6 +218,8 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
           {kind !== "todo" && (
             <div className={styles.sourceRow}>
               <input
+                id="quick-capture-source-url"
+                name="captureSourceUrl"
                 className={styles.input}
                 type="url"
                 inputMode="url"
@@ -225,6 +229,8 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
                 aria-label="来源链接"
               />
               <input
+                id="quick-capture-source-title"
+                name="captureSourceTitle"
                 className={styles.input}
                 value={sourceTitle}
                 onChange={(e) => setSourceTitle(e.target.value)}

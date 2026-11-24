@@ -1,5 +1,5 @@
 import { Button, EmptyState, IconButton } from "@syno/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
@@ -699,6 +699,8 @@ export default function TableView({
       >
         <td className={styles.checkTd}>
           <input
+            id={`table-row-select-${r.id}`}
+            name="tableRowSelect"
             type="checkbox"
             className={styles.rowCheck}
             checked={isChecked}
@@ -788,6 +790,8 @@ export default function TableView({
             <tr>
               <th scope="col" className={styles.checkTh}>
                 <input
+                  id={`table-select-all-${collectionId}`}
+                  name="tableSelectAll"
                   ref={selectAllRef}
                   type="checkbox"
                   className={styles.rowCheck}
@@ -812,6 +816,8 @@ export default function TableView({
                       <div className={styles.thRenameWrap}>
                         <TypeIcon type={f.type} primary={isPrimary} className={styles.typeIcon} />
                         <input
+                          id={`table-col-rename-${collectionId}-${f.id}`}
+                          name="columnRename"
                           className={styles.thRenameInput}
                           value={renameDraft}
                           autoFocus
@@ -1277,6 +1283,7 @@ function TableBatchBar({
   onDelete: () => Promise<void>;
   onClear: () => void;
 }) {
+  const batchId = useId();
   const defaultField =
     fields.find((f) => f.type === "status") ??
     fields.find((f) => f.type === "select") ??
@@ -1319,6 +1326,8 @@ function TableBatchBar({
         <>
           <span className={styles.batchSep} />
           <select
+            id={`${batchId}-field`}
+            name="batchField"
             className={styles.batchSelect}
             value={activeId}
             aria-label="批量修改属性字段"
@@ -1339,6 +1348,8 @@ function TableBatchBar({
 
           {activeField.type === "status" || activeField.type === "select" ? (
             <select
+              id={`${batchId}-value-option`}
+              name="batchValue"
               className={styles.batchSelect}
               value={value}
               aria-label="批量修改属性值"
@@ -1354,6 +1365,8 @@ function TableBatchBar({
             </select>
           ) : activeField.type === "checkbox" ? (
             <select
+              id={`${batchId}-value-checkbox`}
+              name="batchValue"
               className={styles.batchSelect}
               value={value || "true"}
               aria-label="批量修改勾选状态"
@@ -1365,6 +1378,8 @@ function TableBatchBar({
             </select>
           ) : (
             <input
+              id={`${batchId}-value-text`}
+              name="batchValue"
               type="text"
               className={styles.batchInput}
               value={value}
@@ -1777,6 +1792,8 @@ function FieldEditor({
       <label className={styles.editorLabel}>
         名称
         <input
+          id={`field-editor-name-${field.id}`}
+          name="fieldName"
           className={styles.editorInput}
           autoFocus
           value={field.name}
@@ -1790,6 +1807,8 @@ function FieldEditor({
       <label className={styles.editorLabel}>
         类型
         <select
+          id={`field-editor-type-${field.id}`}
+          name="fieldType"
           className={styles.select}
           value={field.type}
           disabled={isPrimary}
@@ -1832,6 +1851,8 @@ function FieldEditor({
         <label className={styles.editorLabel}>
           公式
           <input
+            id={`field-editor-formula-${field.id}`}
+            name="fieldFormula"
             className={styles.editorInput}
             value={field.formula ?? ""}
             placeholder='例如：prop("num") * 2'
@@ -1845,6 +1866,8 @@ function FieldEditor({
           目标数据库
           {collections.length > 0 ? (
             <select
+              id={`field-editor-relation-${field.id}`}
+              name="fieldRelationTarget"
               className={styles.select}
               value={field.relationTarget ?? ""}
               onChange={(e) => onChange({ relationTarget: e.target.value })}
@@ -1858,6 +1881,8 @@ function FieldEditor({
             </select>
           ) : (
             <input
+              id={`field-editor-relation-id-${field.id}`}
+              name="fieldRelationTarget"
               className={styles.editorInput}
               value={field.relationTarget ?? ""}
               placeholder="数据库节点 ID"
@@ -1871,6 +1896,8 @@ function FieldEditor({
           <label className={styles.editorLabel}>
             关系字段
             <select
+              id={`field-editor-rollup-rel-${field.id}`}
+              name="fieldRollupRelation"
               className={styles.select}
               value={field.rollupRelation ?? ""}
               onChange={(e) => onChange({ rollupRelation: e.target.value })}
@@ -1886,6 +1913,8 @@ function FieldEditor({
           <label className={styles.editorLabel}>
             目标字段
             <select
+              id={`field-editor-rollup-target-${field.id}`}
+              name="fieldRollupTargetField"
               className={styles.select}
               value={field.rollupTargetField ?? "title"}
               onChange={(e) => onChange({ rollupTargetField: e.target.value })}
@@ -1901,6 +1930,8 @@ function FieldEditor({
           <label className={styles.editorLabel}>
             汇总方式
             <select
+              id={`field-editor-rollup-fn-${field.id}`}
+              name="fieldRollupFn"
               className={styles.select}
               value={field.rollupFn ?? "count"}
               onChange={(e) => onChange({ rollupFn: e.target.value as RollupFn })}
@@ -1918,6 +1949,8 @@ function FieldEditor({
         <label className={styles.editorLabel}>
           选项（每行一个，已有选项颜色自动保留）
           <textarea
+            id={`field-editor-options-${field.id}`}
+            name="fieldOptions"
             className={styles.optionsBox}
             value={optText}
             onChange={(e) => commitOptionsText(e.target.value)}
@@ -1926,6 +1959,8 @@ function FieldEditor({
       )}
       <label className={styles.checkRow}>
         <input
+          id={`field-editor-sensitive-${field.id}`}
+          name="fieldSensitive"
           type="checkbox"
           checked={Boolean(field.sensitive)}
           onChange={(e) => onChange({ sensitive: e.target.checked || undefined })}
@@ -2049,11 +2084,16 @@ function Cell({
     }
   }
 
+  const cellInputId = `cell-${row.id}-${field.id}`;
+  const cellInputName = `cell-${field.id}`;
+
   if (isPrimary && field.type === "text") {
     return (
       <div className={styles.primaryCellInner}>
         <DocPageIcon className={styles.docIcon} />
         <TextCell
+          id={cellInputId}
+          name={cellInputName}
           initial={typeof raw === "string" ? raw : ""}
           placeholder="无标题"
           onCommit={(v) => save(v)}
@@ -2067,6 +2107,8 @@ function Cell({
     case "checkbox":
       return (
         <input
+          id={cellInputId}
+          name={cellInputName}
           type="checkbox"
           className={styles.check}
           checked={raw === true}
@@ -2118,6 +2160,8 @@ function Cell({
     case "number":
       return (
         <TextCell
+          id={cellInputId}
+          name={cellInputName}
           initial={raw === undefined || raw === null ? "" : String(raw)}
           type="number"
           onCommit={(v) => save(v === "" ? null : Number(v))}
@@ -2129,7 +2173,14 @@ function Cell({
       const href = typeof raw === "string" ? raw : "";
       return (
         <div className={styles.urlCell}>
-          <TextCell initial={href} type="url" onCommit={(v) => save(v)} label={field.name} />
+          <TextCell
+            id={cellInputId}
+            name={cellInputName}
+            initial={href}
+            type="url"
+            onCommit={(v) => save(v)}
+            label={field.name}
+          />
           <UrlOpen value={href} />
         </div>
       );
@@ -2159,6 +2210,8 @@ function Cell({
     case "person":
       return (
         <PersonCell
+          inputId={`${cellInputId}-search`}
+          inputName={cellInputName}
           value={typeof raw === "string" ? raw : ""}
           label={field.name}
           principals={principals}
@@ -2181,6 +2234,8 @@ function Cell({
     default:
       return (
         <TextCell
+          id={cellInputId}
+          name={cellInputName}
           initial={typeof raw === "string" ? raw : ""}
           onCommit={(v) => save(v)}
           label={field.name}
@@ -2190,11 +2245,15 @@ function Cell({
 }
 
 function PersonCell({
+  inputId,
+  inputName,
   value,
   label,
   principals,
   onSave,
 }: {
+  inputId: string;
+  inputName: string;
   value: string;
   label: string;
   principals: CollectionPrincipal[];
@@ -2319,6 +2378,8 @@ function PersonCell({
           >
             <div className={styles.personSearchWrap}>
               <input
+                id={inputId}
+                name={inputName}
                 type="text"
                 className={styles.personSearchInput}
                 autoFocus
@@ -2415,12 +2476,16 @@ function PersonCell({
 }
 
 function TextCell({
+  id,
+  name,
   initial,
   onCommit,
   type = "text",
   placeholder,
   label,
 }: {
+  id: string;
+  name: string;
   initial: string;
   onCommit: (v: string) => boolean | void | Promise<boolean | void>;
   type?: "text" | "number" | "url";
@@ -2454,6 +2519,8 @@ function TextCell({
 
   return (
     <input
+      id={id}
+      name={name}
       ref={inputRef}
       className={styles.input}
       data-cell={label}

@@ -454,6 +454,8 @@ export default function SearchPalette({
             <SearchIcon />
           </span>
           <input
+            id="search-palette-input"
+            name="searchQuery"
             ref={inputRef}
             className={styles.input}
             value={query}
@@ -521,6 +523,8 @@ export default function SearchPalette({
               <>
                 <span className={styles.filterDivider} aria-hidden />
                 <select
+                  id="search-space-select"
+                  name="searchSpaceId"
                   className={styles.spaceSelect}
                   aria-label="按空间筛选"
                   data-testid="search-space-select"
