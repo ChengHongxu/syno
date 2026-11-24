@@ -270,22 +270,6 @@ export const Clipboard = Extension.create({
             const isEmpty = isEmptySlice(slice);
             const isFlat = isFlatSlice(slice);
 
-            // 调试日志 - 同时输出到控制台和页面
-            const debugInfo = `[paste] text: ${text.length}字符, isMarkdown: ${isMarkdownText}, isEmpty: ${isEmpty}, isFlat: ${isFlat}, childCount: ${slice.content.childCount}`;
-            console.log(debugInfo);
-
-            // 在页面上显示调试信息（移动端可见）
-            if (typeof document !== 'undefined') {
-              const debugEl = document.getElementById('paste-debug') || (() => {
-                const el = document.createElement('div');
-                el.id = 'paste-debug';
-                el.style.cssText = 'position:fixed;top:50px;right:10px;background:#000;color:#0f0;padding:10px;font-size:12px;max-width:300px;z-index:9999;font-family:monospace;white-space:pre-wrap;';
-                document.body.appendChild(el);
-                return el;
-              })();
-              debugEl.textContent = debugInfo + '\n触发时间: ' + new Date().toLocaleTimeString();
-            }
-
             // 三种情况改走纯文本 Markdown 解析：
             // 1. HTML 解析没产出东西（别让粘贴变成删除）
             // 2. HTML 只是纯文本外壳、而文本本身是 Markdown 源码
@@ -294,10 +278,8 @@ export const Clipboard = Extension.create({
             const htmlLostStructure = isMarkdownText && isFlat;
 
             if (!isEmpty && !htmlLostStructure) {
-              console.log('[paste] 使用 HTML 解析结果，跳过 Markdown 处理');
               return false;
             }
-            console.log('[paste] 触发 Markdown / 纯文本粘贴处理');
             const { schema } = view.state;
             if (!isMarkdownText) {
               const nodes = plainTextToParagraphNodes(text, schema);
@@ -357,8 +339,6 @@ export const Clipboard = Extension.create({
             if (!allParagraphs || textContent.length < 500) return;
             if (!looksLikeMarkdown(textContent)) return;
 
-            console.log('[mobile-paste] 检测到 Markdown 纯文本，尝试转换');
-
             const snapshotSize = doc.content.size;
             const snapshotCount = doc.childCount;
             void pasteNodesFromTextAsync(textContent, editorView.state.schema)
@@ -369,7 +349,6 @@ export const Clipboard = Extension.create({
                 if (nodes.length > 0 && nodes.length !== curDoc.childCount) {
                   const tr = editorView.state.tr.replaceWith(0, curDoc.content.size, nodes);
                   editorView.dispatch(tr);
-                  console.log('[mobile-paste] 转换成功');
                 }
               })
               .catch((e) => {

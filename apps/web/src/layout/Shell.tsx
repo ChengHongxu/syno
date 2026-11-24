@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
+import { createPortal } from "react-dom";
 import type { ComponentType } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Button, IconButton, Menu, MenuItem, Tag } from "@syno/ui";
@@ -309,6 +310,19 @@ export default function Shell({ token, onLogout }: Props) {
   const [railCollapsed, setRailCollapsed] = useState(() => localStorage.getItem("syno.railCollapsed") === "true");
   useEffect(() => { localStorage.setItem("syno.railCollapsed", String(railCollapsed)); }, [railCollapsed]);
   const [createOpen, setCreateOpen] = useState(false);
+  const createBtnRef = useRef<HTMLButtonElement>(null);
+  const createMenuRef = useRef<HTMLDivElement>(null);
+  const [createMenuPos, setCreateMenuPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
+  const updateCreateMenuPos = useCallback(() => {
+    const rect = createBtnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const top = Math.round(rect.bottom + 4);
+    if (rect.right >= 160) {
+      setCreateMenuPos({ top, right: Math.max(8, Math.round(window.innerWidth - rect.right)) });
+    } else {
+      setCreateMenuPos({ top, left: Math.max(8, Math.round(rect.left)) });
+    }
+  }, []);
   // S-06：侧栏宽可拖 270–600，键盘步进 10px，记在 localStorage
   const [railWidth, setRailWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem(RAIL_WIDTH_KEY));
@@ -334,10 +348,13 @@ export default function Shell({ token, onLogout }: Props) {
   const [openCommentCount, setOpenCommentCount] = useState(0);
   const [removeCommentSignal, setRemoveCommentSignal] = useState<{ commentId: string; seq: number } | null>(null);
   const [focusCommentSignal, setFocusCommentSignal] = useState<{ commentId: string; blockId: string | null; seq: number } | null>(null);
-  const [restoredTitle, setRestoredTitle] = useState<string | null>(null);
+  const [externalTitle, setExternalTitle] = useState<{ title: string; version: number } | null>(null);
+  const [autoFocusNodeId, setAutoFocusNodeId] = useState<string | null>(null);
   // 自增信号：右侧面板打开时通知集合视图关掉自己的 Side Peek（D-25）
   const [peekCloseSignal, setPeekCloseSignal] = useState(0);
   const [activeNode, setActiveNode] = useState<NavNode | null>(null);
+  const activeNodeIdRef = useRef<string | null>(null);
+  activeNodeIdRef.current = activeNode?.id ?? null;
   const [nodes, setNodes] = useState<NavNode[]>([]);
   const [spaces, setSpaces] = useState<SpaceRow[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
@@ -350,8 +367,40 @@ export default function Shell({ token, onLogout }: Props) {
   const workspaceBtnRef = useRef<HTMLButtonElement>(null);
   const [showAllRootPages, setShowAllRootPages] = useState(false);
   useEffect(() => {
-    if (collapsed) setAccountMenuOpen(false);
+    if (collapsed) {
+      setAccountMenuOpen(false);
+      setCreateOpen(false);
+    }
   }, [collapsed]);
+
+  // 新建菜单（Portal）打开时追踪触发器位置，并处理点外关闭 / Escape 关闭
+  useEffect(() => {
+    if (!createOpen) return;
+    updateCreateMenuPos();
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (createMenuRef.current?.contains(target)) return;
+      if (createBtnRef.current?.contains(target)) return;
+      setCreateOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setCreateOpen(false);
+        createBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("resize", updateCreateMenuPos);
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("resize", updateCreateMenuPos);
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [createOpen, updateCreateMenuPos]);
   const [creating, setCreating] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
   const [liveTitle, setLiveTitle] = useState<string | null>(null);
@@ -643,13 +692,14 @@ export default function Shell({ token, onLogout }: Props) {
     setDrawerOpen(false);
     setRightPanel(null);
     setAccountMenuOpen(false);
+    setCreateOpen(false);
   }, []);
 
-  // 切换页面时重置行内评论草稿与恢复标题状态，并轻拉未解决评论数给顶栏角标
+  // 切换页面时重置行内评论草稿与外部标题同步状态，并轻拉未解决评论数给顶栏角标
   useEffect(() => {
     setActiveCommentId(null);
     setPendingInlineComment(null);
-    setRestoredTitle(null);
+    setExternalTitle(null);
     setOpenCommentCount(0);
     if (!activeNode) return;
     let cancelled = false;
@@ -860,9 +910,49 @@ export default function Shell({ token, onLogout }: Props) {
     return () => window.removeEventListener("keydown", handler);
   }, [overlayOpen, closeOverlays, toggleRail, togglePanel]);
 
+  const syncNodeTitle = useCallback(
+    (
+      nodeId: string,
+      nextTitle: string,
+      opts?: { updatedAt?: string; pushToEditor?: boolean },
+    ) => {
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === nodeId
+            ? { ...n, title: nextTitle, updatedAt: opts?.updatedAt ?? n.updatedAt }
+            : n,
+        ),
+      );
+      setActiveNode((cur) =>
+        cur && cur.id === nodeId
+          ? { ...cur, title: nextTitle, updatedAt: opts?.updatedAt ?? cur.updatedAt }
+          : cur,
+      );
+      if (activeNodeIdRef.current === nodeId) {
+        setLiveTitle(nextTitle);
+        if (opts?.pushToEditor) {
+          setExternalTitle((prev) => ({
+            title: nextTitle,
+            version: (prev?.version ?? 0) + 1,
+          }));
+        }
+      }
+      const cached = getCachedDocMeta(nodeId);
+      if (cached) {
+        putCachedDocMeta({
+          ...cached,
+          title: nextTitle,
+          updatedAt: opts?.updatedAt ?? cached.updatedAt,
+        });
+      }
+    },
+    [],
+  );
+
   const selectNode = useCallback((node: NavNode, historyMode: "push" | "replace" | "none" = "push") => {
     setActiveNode(node);
     setLiveTitle(null);
+    setAutoFocusNodeId((cur) => (cur === node.id ? cur : null));
     setDrawerOpen(false);
     if (historyMode !== "none") syncUrlNodeId(node.id, historyMode);
   }, []);
@@ -870,6 +960,7 @@ export default function Shell({ token, onLogout }: Props) {
   const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
     setActiveNode(null);
     setLiveTitle(null);
+    setAutoFocusNodeId(null);
     if (historyMode !== "none") syncUrlNodeId(null, historyMode);
   }, []);
 
@@ -926,8 +1017,23 @@ export default function Shell({ token, onLogout }: Props) {
         type: "doc",
         title: "",
       }, token);
+      const createdNode: NavNode = {
+        ...data.node,
+        spaceId: data.node.spaceId ?? defaultSpaceId,
+      };
+      putCachedDocMeta({
+        id: createdNode.id,
+        title: createdNode.title,
+        spaceId: createdNode.spaceId ?? defaultSpaceId,
+        props: createdNode.props,
+        updatedAt: createdNode.updatedAt,
+      });
+      setNodes((prev) =>
+        prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode],
+      );
+      setAutoFocusNodeId(createdNode.id);
+      selectNode(createdNode, "push");
       refreshNodes();
-      selectNode(data.node, "push");
     } catch (e) {
       setNotice({ title: `新建文档失败：${errText(e)}` });
     } finally {
@@ -1070,14 +1176,32 @@ export default function Shell({ token, onLogout }: Props) {
         type: "doc",
         title: "",
       }, token);
-      refreshNodes();
+      const createdNode: NavNode = {
+        ...data.node,
+        parentId: data.node.parentId ?? parent.id,
+        spaceId: data.node.spaceId ?? parent.spaceId ?? defaultSpaceId ?? undefined,
+      };
+      if (createdNode.spaceId) {
+        putCachedDocMeta({
+          id: createdNode.id,
+          title: createdNode.title,
+          spaceId: createdNode.spaceId,
+          props: createdNode.props,
+          updatedAt: createdNode.updatedAt,
+        });
+      }
+      setNodes((prev) =>
+        prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode],
+      );
       setCollapsedFolders((prev) => {
         if (!prev.has(parent.id)) return prev;
         const next = new Set(prev);
         next.delete(parent.id);
         return next;
       });
-      selectNode(data.node, "push");
+      setAutoFocusNodeId(createdNode.id);
+      selectNode(createdNode, "push");
+      refreshNodes();
     } catch (e) {
       setNotice({ title: `新建子页面失败：${errText(e)}` });
     } finally {
@@ -1088,8 +1212,7 @@ export default function Shell({ token, onLogout }: Props) {
   async function renameNode(node: NavNode, title: string) {
     try {
       await callOp("node.updateTitle", { nodeId: node.id, title }, token);
-      setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, title } : n)));
-      setActiveNode((cur) => (cur?.id === node.id ? { ...cur, title } : cur));
+      syncNodeTitle(node.id, title, { pushToEditor: true });
     } catch (e) {
       setNotice({ title: `重命名失败：${errText(e)}` });
     }
@@ -1190,6 +1313,16 @@ export default function Shell({ token, onLogout }: Props) {
   }, [tree, showAllRootPages, sidebarFocusId]);
 
   const docTitle = liveTitle ?? activeNode?.title ?? "";
+
+  // 同步浏览器标签页标题：首页显示「首页 — 同知 Syno」，节点页显示「<标题> — 同知 Syno」
+  useEffect(() => {
+    if (!activeNode) {
+      document.title = "首页 — 同知 Syno";
+      return;
+    }
+    const title = docTitle.trim() || "无标题";
+    document.title = `${title} — 同知 Syno`;
+  }, [activeNode, docTitle]);
 
   const currentReviewState = useMemo(() => {
     if (!activeNode) return "draft";
@@ -1620,22 +1753,22 @@ export default function Shell({ token, onLogout }: Props) {
             </button>
           )}
           {!collapsed && (
-            <div className={styles.createWrap} onBlur={event => {
-              if (!event.currentTarget.contains(event.relatedTarget)) setCreateOpen(false);
-            }} onKeyDown={event => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setCreateOpen(false);
-                event.currentTarget.querySelector("button")?.focus();
-              }
-            }}>
-              <IconButton size="sm" aria-label="新建或捕获" aria-haspopup="menu" aria-expanded={createOpen}
-                onClick={() => setCreateOpen(open => !open)}><PlusIcon /></IconButton>
-              {createOpen && <div className={styles.createMenu}><Menu aria-label="新建或捕获">
-                <MenuItem disabled={creating || !defaultSpaceId} onClick={() => { setCreateOpen(false); void createDoc(); }}>新建文档</MenuItem>
-                <MenuItem disabled={creating || !defaultSpaceId} onClick={() => { setCreateOpen(false); void createCollection(); }}>新建集合</MenuItem>
-                <MenuItem onClick={() => { setCreateOpen(false); setCapture({}); setDrawerOpen(false); }}>快速捕获</MenuItem>
-              </Menu></div>}
+            <div className={styles.createWrap}>
+              <IconButton
+                ref={createBtnRef}
+                size="sm"
+                aria-label="新建或捕获"
+                aria-haspopup="menu"
+                aria-expanded={createOpen}
+                data-testid="sidebar-create-trigger"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  if (!createOpen) updateCreateMenuPos();
+                  setCreateOpen((open) => !open);
+                }}
+              >
+                <PlusIcon />
+              </IconButton>
             </div>
           )}
           <button
@@ -1745,7 +1878,22 @@ export default function Shell({ token, onLogout }: Props) {
           )}
 
           <div className={styles.navSection} style={{ flex: 1 }}>
-            {!collapsed && <p className={styles.navLabel}>空间</p>}
+            {!collapsed && (
+              <div className={styles.navLabelRow}>
+                <p className={styles.navLabel}>空间</p>
+                <button
+                  type="button"
+                  className={styles.navLabelAction}
+                  aria-label="在当前空间新建空白文档"
+                  title="新建空白文档"
+                  data-testid="space-create-doc-btn"
+                  disabled={creating || !defaultSpaceId}
+                  onClick={() => void createDoc()}
+                >
+                  <PlusIcon />
+                </button>
+              </div>
+            )}
             <ul
               className={styles.navList}
               role="listbox"
@@ -2156,15 +2304,7 @@ export default function Shell({ token, onLogout }: Props) {
                       key={activeNode.id}
                       collectionId={activeNode.id}
                       title={docTitle}
-                      onTitleChange={(nextTitle: string) => {
-                        setLiveTitle(nextTitle);
-                        setNodes((prev) =>
-                          prev.map((n) => (n.id === activeNode.id ? { ...n, title: nextTitle } : n)),
-                        );
-                        setActiveNode((cur) =>
-                          cur && cur.id === activeNode.id ? { ...cur, title: nextTitle } : cur,
-                        );
-                      }}
+                      onTitleChange={(nextTitle: string) => syncNodeTitle(activeNode.id, nextTitle)}
                       nodeProps={activeNodeRecord?.props}
                       onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
                       token={token}
@@ -2193,15 +2333,7 @@ export default function Shell({ token, onLogout }: Props) {
                     pageStyle={activePageStyle}
                     nodeProps={activeNodeRecord?.props}
                     onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
-                    onTitleChange={(nextTitle: string) => {
-                      setLiveTitle(nextTitle);
-                      setNodes((prev) =>
-                        prev.map((n) => (n.id === activeNode.id ? { ...n, title: nextTitle } : n)),
-                      );
-                      setActiveNode((cur) =>
-                        cur && cur.id === activeNode.id ? { ...cur, title: nextTitle } : cur,
-                      );
-                    }}
+                    onTitleChange={(nextTitle: string) => syncNodeTitle(activeNode.id, nextTitle)}
                     onOpenNode={openById}
                     onNodesChanged={refreshNodes}
                     onPresenceChange={setCollabPresence}
@@ -2216,7 +2348,7 @@ export default function Shell({ token, onLogout }: Props) {
                     <EditorPaneComponent
                       nodeId={activeNode.id}
                       token={token}
-                      onTitleChange={setLiveTitle}
+                      onTitleChange={(nextTitle) => syncNodeTitle(activeNode.id, nextTitle)}
                       onOpenNode={openById}
                       onNodesChanged={refreshNodes}
                       onPresenceChange={setCollabPresence}
@@ -2226,7 +2358,11 @@ export default function Shell({ token, onLogout }: Props) {
                       onWordCountChange={setWordCount}
                       onMetaLoaded={handleEditorMetaLoaded}
                       onSaved={handleEditorSaved}
-                      externalTitle={restoredTitle}
+                      externalTitle={externalTitle}
+                      autoFocusTitle={activeNode.id === autoFocusNodeId}
+                      onTitleAutoFocused={() =>
+                        setAutoFocusNodeId((cur) => (cur === activeNode.id ? null : cur))
+                      }
                       activeCommentId={activeCommentId}
                       onRequestInlineComment={(req) => {
                         setPendingInlineComment(req);
@@ -2354,21 +2490,11 @@ export default function Shell({ token, onLogout }: Props) {
               nodeId={activeNode?.id ?? null}
               nodeTitle={docTitle || null}
               onRestored={(restored) => {
-                setRestoredTitle(restored.title);
-                setLiveTitle(restored.title);
-                setNodes((prev) =>
-                  prev.map((n) =>
-                    n.id === restored.id
-                      ? { ...n, title: restored.title, updatedAt: restored.updatedAt ?? n.updatedAt }
-                      : n,
-                  ),
-                );
-                setActiveNode((cur) =>
-                  cur && cur.id === restored.id
-                    ? { ...cur, title: restored.title, updatedAt: restored.updatedAt ?? cur.updatedAt }
-                    : cur,
-                );
-                if (activeNode && activeNode.id === restored.id && activeNode.spaceId) {
+                syncNodeTitle(restored.id, restored.title, {
+                  updatedAt: restored.updatedAt,
+                  pushToEditor: true,
+                });
+                if (!getCachedDocMeta(restored.id) && activeNode && activeNode.id === restored.id && activeNode.spaceId) {
                   putCachedDocMeta({
                     id: restored.id,
                     title: restored.title,
@@ -2388,6 +2514,51 @@ export default function Shell({ token, onLogout }: Props) {
       </div>
 
       {overlayOpen && <div className={styles.scrim} onClick={closeOverlays} aria-hidden />}
+
+      {createOpen && !collapsed && createMenuPos && createPortal(
+        <div
+          ref={createMenuRef}
+          className={styles.createMenu}
+          data-testid="sidebar-create-menu"
+          style={{
+            top: createMenuPos.top,
+            ...(createMenuPos.right !== undefined
+              ? { right: createMenuPos.right }
+              : { left: createMenuPos.left }),
+          }}
+        >
+          <Menu aria-label="新建或捕获">
+            <MenuItem
+              disabled={creating || !defaultSpaceId}
+              onClick={() => {
+                setCreateOpen(false);
+                void createDoc();
+              }}
+            >
+              新建文档
+            </MenuItem>
+            <MenuItem
+              disabled={creating || !defaultSpaceId}
+              onClick={() => {
+                setCreateOpen(false);
+                void createCollection();
+              }}
+            >
+              新建集合
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setCreateOpen(false);
+                setCapture({});
+                setDrawerOpen(false);
+              }}
+            >
+              快速捕获
+            </MenuItem>
+          </Menu>
+        </div>,
+        document.body,
+      )}
 
       <Suspense fallback={null}>
       {accountMenuOpen && !collapsed && (
@@ -2743,6 +2914,12 @@ function TreeRow({
   const customIcon = readPageIcon(node.props);
   const isFav = readPageFavorite(node.props);
   const activeDropZone = dropTarget?.nodeId === node.id ? dropTarget.zone : undefined;
+  const isActive = activeId === node.id;
+
+  useEffect(() => {
+    if (!isActive) return;
+    rowRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [isActive]);
 
   useEffect(() => {
     if (!menuOpen) return;

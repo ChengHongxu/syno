@@ -147,8 +147,12 @@ interface Props {
   onSaved?: () => void;
   /** 只读模式（向后兼容，等价于锁定态） */
   readOnly?: boolean;
-  /** 外层历史版本恢复后同步更新标题 */
-  externalTitle?: string | null;
+  /** 外层标题同步（侧栏重命名 / 历史版本恢复） */
+  externalTitle?: string | { title: string; version: number } | null;
+  /** 新建空白文档时自动聚焦标题编辑器 */
+  autoFocusTitle?: boolean;
+  /** 标题自动聚焦完成后通知外层清理标记 */
+  onTitleAutoFocused?: () => void;
   /** 当前激活高亮的评论 ID（用于 .syno-comment-mark[data-comment-active="true"]） */
   activeCommentId?: string | null;
   /** 选中正文点击气泡工具条「评论」时回调外层打开行内评论输入 */
@@ -230,6 +234,8 @@ export default function EditorPane({
   readOnly = false,
   embedded = false,
   externalTitle,
+  autoFocusTitle = false,
+  onTitleAutoFocused,
   activeCommentId = null,
   onRequestInlineComment,
   onSelectComment,
@@ -245,7 +251,11 @@ export default function EditorPane({
   // 初值直接取缓存：点开的那一下侧栏本来就有标题，先画出来，
   // 后台请求回来再覆盖。为空才走「等请求」的老路
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(() => getCachedDocMeta(nodeId));
-  const [titleLive, setTitleLive] = useState("");
+  const [titleLive, setTitleLive] = useState(() => getCachedDocMeta(nodeId)?.title ?? "");
+  const titleLiveRef = useRef(titleLive);
+  titleLiveRef.current = titleLive;
+  const localTitleEditedRef = useRef<string | null>(null);
+  const [externalTitleVersion, setExternalTitleVersion] = useState(0);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const effectiveProps = nodeProps ?? nodeMeta?.props;
   const pageIcon = useMemo(() => readPageIcon(effectiveProps), [effectiveProps]);
@@ -364,6 +374,8 @@ export default function EditorPane({
 
   // 拉节点元信息（标题）
   useEffect(() => {
+    let cancelled = false;
+    localTitleEditedRef.current = null;
     // 不要先清空：缓存里有标题时清空会闪一下空白。
     // 只有切到一篇完全没缓存过的文档时，nodeMeta 本来就是 null
     const cached = getCachedDocMeta(nodeId);
@@ -374,16 +386,25 @@ export default function EditorPane({
     setLoadError(null);
     callOp<{ node: NodeMeta }>("node.get", { nodeId, includeDoc: false }, token)
       .then((data) => {
-        setNodeMeta(data.node);
-        setTitleLive(data.node.title);
-        putCachedDocMeta(data.node);
-        onMetaLoadedRef.current?.(data.node);
+        if (cancelled) return;
+        const merged =
+          localTitleEditedRef.current === nodeId
+            ? { ...data.node, title: titleLiveRef.current }
+            : data.node;
+        setNodeMeta(merged);
+        setTitleLive(merged.title);
+        putCachedDocMeta(merged);
+        onMetaLoadedRef.current?.(merged);
       })
       .catch((e) => {
+        if (cancelled) return;
         // 缓存里有标题就继续用；否则报错
         if (!cached) setNodeMeta(null);
         setLoadError(`无法读取文档信息：${e instanceof Error ? e.message : String(e)}`);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [nodeId, token]);
 
   const [ydoc] = useState(() => new Y.Doc());
@@ -570,7 +591,7 @@ export default function EditorPane({
     // 就抛错并卸载整棵树。改成挂载后再创建，实例从出生起就是活的
     immediatelyRender: false,
     extensions: [
-      ...synoExtensions().map((ext) => {
+      ...synoExtensions({ collaborative: true }).map((ext) => {
         // 外层容器仅透传块身份与作者属性，避免与内部 NodeViewWrapper 重复挂 data-type / data-tone 等属性
         const blockViewAttrs = ({ HTMLAttributes }: { HTMLAttributes: Record<string, unknown> }) => {
           const out: Record<string, string> = {};
@@ -582,9 +603,11 @@ export default function EditorPane({
         };
         if (ext.name === "starterKit") {
           // 统一在 StarterKit 内配置 link（openOnClick=false：编辑态点链接交由 handleClick 处理），
+          // 协作态禁用本地 UndoRedo（由 Yjs yUndoPlugin 独占撤销栈），
           // 避免重复注册 Link 扩展触发 Duplicate extension names 警告
           return StarterKit.configure({
             codeBlock: false,
+            undoRedo: false,
             link: { openOnClick: false, autolink: true },
           });
         }
@@ -1181,12 +1204,19 @@ export default function EditorPane({
     setPersistedVersion(0);
   }, [nodeId]);
 
-  // 历史版本恢复后，将外层最新标题同步回本地标题编辑器
+  // 外层标题变更（侧栏重命名 / 历史版本恢复）时，将最新标题同步回本地标题编辑器与缓存
   useEffect(() => {
-    if (typeof externalTitle !== "string") return;
-    setNodeMeta((cur) => (cur ? { ...cur, title: externalTitle } : cur));
-    setTitleLive(externalTitle);
-  }, [externalTitle]);
+    if (externalTitle === null || externalTitle === undefined) return;
+    const nextTitle = typeof externalTitle === "string" ? externalTitle : externalTitle.title;
+    localTitleEditedRef.current = null;
+    setNodeMeta((cur) => (cur ? { ...cur, title: nextTitle } : cur));
+    setTitleLive(nextTitle);
+    const curMeta = nodeMetaRef.current ?? getCachedDocMeta(nodeId);
+    if (curMeta) {
+      putCachedDocMeta({ ...curMeta, title: nextTitle });
+    }
+    setExternalTitleVersion((v) => v + 1);
+  }, [externalTitle, nodeId]);
 
   // 同步当前激活评论的高亮态（.syno-comment-mark[data-comment-active="true"]）
   useEffect(() => {
@@ -1227,7 +1257,27 @@ export default function EditorPane({
     }
   }, [focusCommentSignal]);
 
-  useEffect(() => { return () => { ydoc.destroy(); }; }, [ydoc]);
+  // 延迟销毁 Y.Doc：React 19 StrictMode 在开发态会同步执行「挂载 → 清理 → 重新挂载」，
+  // 并保留 useState 里的同一份 ydoc 与 useEditor 实例。若清理阶段同步调用 ydoc.destroy()，
+  // 会提前触发 UndoManager.destroy() 把 undoManager 自身从 trackedOrigins 移除，使重挂后
+  // 仅撤销生效而重做（redoStack）恒空。短延迟并在重挂时取消，既避开 StrictMode 误杀，
+  // 也在真实卸载（晚于 useEditor 1ms 销毁编辑器）后彻底释放 Y.Doc 及其监听。
+  const pendingYdocDestroyRef = useRef<{ doc: Y.Doc; timer: number } | null>(null);
+  useEffect(() => {
+    if (pendingYdocDestroyRef.current?.doc === ydoc) {
+      window.clearTimeout(pendingYdocDestroyRef.current.timer);
+      pendingYdocDestroyRef.current = null;
+    }
+    return () => {
+      const timer = window.setTimeout(() => {
+        if (pendingYdocDestroyRef.current?.timer === timer) {
+          pendingYdocDestroyRef.current = null;
+        }
+        ydoc.destroy();
+      }, 20);
+      pendingYdocDestroyRef.current = { doc: ydoc, timer };
+    };
+  }, [ydoc]);
 
   const syncBadge = resolveSyncBadge(loadError, status, localReady, saveState);
 
@@ -1264,9 +1314,21 @@ export default function EditorPane({
             <TitleEditor
               nodeId={nodeId}
               initialTitle={nodeMeta.title}
+              externalVersion={externalTitleVersion}
               token={token}
               readOnly={isLocked}
-              onTitleChange={(t) => { setTitleLive(t); onTitleChange?.(t); }}
+              autoFocus={autoFocusTitle}
+              onAutoFocused={onTitleAutoFocused}
+              onTitleChange={(t) => {
+                localTitleEditedRef.current = nodeId;
+                setTitleLive(t);
+                setNodeMeta((cur) => (cur ? { ...cur, title: t } : cur));
+                const curMeta = nodeMetaRef.current ?? getCachedDocMeta(nodeId);
+                if (curMeta) {
+                  putCachedDocMeta({ ...curMeta, title: t });
+                }
+                onTitleChange?.(t);
+              }}
             />
           </div>
         )}

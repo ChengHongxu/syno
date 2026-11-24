@@ -1,51 +1,216 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import styles from "./TitleEditor.module.css";
 import { callOp } from "../lib/api.ts";
 
 interface Props {
   nodeId: string;
   initialTitle: string;
+  /** 外层主动同步版本号（侧栏重命名 / 历史恢复时递增） */
+  externalVersion?: number;
   token: string;
   onTitleChange?: (title: string) => void;
   /** 沉浸阅读时只读 */
   readOnly?: boolean;
+  /** 新建空白页时自动聚焦标题框 */
+  autoFocus?: boolean;
+  /** 自动聚焦完成后回调外层清理一次性信号 */
+  onAutoFocused?: () => void;
 }
 
 /**
  * 文档标题内联编辑。
  * - textarea 自适应高度（field-sizing: content，降级时用 scrollHeight）
- * - blur 时防抖落库，空标题不写（保留占位符体验）
+ * - 输入后 500ms 防抖落库，blur / 切换文档 / 卸载时立即冲刷未落库改动
+ * - 落库失败时行内提示并支持一键重试
  * - Enter 聚焦到编辑器正文区域
  */
-export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange, readOnly = false }: Props) {
+export default function TitleEditor({
+  nodeId,
+  initialTitle,
+  externalVersion = 0,
+  token,
+  onTitleChange,
+  readOnly = false,
+  autoFocus = false,
+  onAutoFocused,
+}: Props) {
   const [title, setTitle] = useState(initialTitle);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // nodeId 切换时重置标题
-  useEffect(() => { setTitle(initialTitle); }, [nodeId, initialTitle]);
+  const mountedRef = useRef(true);
+  const latestTitleRef = useRef(initialTitle);
+  const lastSavedTitleRef = useRef(initialTitle);
+  const inFlightTitleRef = useRef<string | null>(null);
+  const dirtyRef = useRef(false);
+  const nodeIdRef = useRef(nodeId);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const focusedRef = useRef(false);
+  const prevExternalVersionRef = useRef(externalVersion);
+  const saveSeqRef = useRef(0);
+  const onAutoFocusedRef = useRef(onAutoFocused);
+  onAutoFocusedRef.current = onAutoFocused;
 
   // 自适应高度降级方案（field-sizing 兼容性不足时）
-  function resize() {
+  const resize = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }
+  }, []);
+
+  const persistTitle = useCallback((targetNodeId: string, targetTitle: string) => {
+    const seq = ++saveSeqRef.current;
+    inFlightTitleRef.current = targetTitle;
+    callOp("node.updateTitle", { nodeId: targetNodeId, title: targetTitle }, tokenRef.current)
+      .then(() => {
+        if (!mountedRef.current || nodeIdRef.current !== targetNodeId) return;
+        if (inFlightTitleRef.current === targetTitle) {
+          inFlightTitleRef.current = null;
+        }
+        lastSavedTitleRef.current = targetTitle;
+        if (latestTitleRef.current === targetTitle) {
+          dirtyRef.current = false;
+        }
+        if (seq === saveSeqRef.current) {
+          setSaveError(null);
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || nodeIdRef.current !== targetNodeId) return;
+        if (inFlightTitleRef.current === targetTitle) {
+          inFlightTitleRef.current = null;
+        }
+        if (seq === saveSeqRef.current && latestTitleRef.current === targetTitle) {
+          setSaveError("标题保存失败");
+        }
+      });
+  }, []);
+
+  const flushSave = useCallback(() => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (readOnlyRef.current) return;
+    const targetNodeId = nodeIdRef.current;
+    const targetTitle = latestTitleRef.current;
+    if (!dirtyRef.current || targetTitle === lastSavedTitleRef.current) {
+      dirtyRef.current = false;
+      return;
+    }
+    if (inFlightTitleRef.current === targetTitle) return;
+    persistTitle(targetNodeId, targetTitle);
+  }, [persistTitle]);
+
+  // nodeId 切换或外层主动同步标题时刷新状态
+  useEffect(() => {
+    if (nodeIdRef.current !== nodeId) {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      if (
+        !readOnlyRef.current &&
+        dirtyRef.current &&
+        latestTitleRef.current !== lastSavedTitleRef.current &&
+        latestTitleRef.current !== inFlightTitleRef.current
+      ) {
+        void callOp(
+          "node.updateTitle",
+          { nodeId: nodeIdRef.current, title: latestTitleRef.current },
+          tokenRef.current,
+        ).catch(() => {});
+      }
+      nodeIdRef.current = nodeId;
+      latestTitleRef.current = initialTitle;
+      lastSavedTitleRef.current = initialTitle;
+      inFlightTitleRef.current = null;
+      dirtyRef.current = false;
+      prevExternalVersionRef.current = externalVersion;
+      setTitle(initialTitle);
+      setSaveError(null);
+      const raf = window.requestAnimationFrame(() => resize());
+      return () => window.cancelAnimationFrame(raf);
+    }
+
+    if (externalVersion !== prevExternalVersionRef.current) {
+      prevExternalVersionRef.current = externalVersion;
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+      latestTitleRef.current = initialTitle;
+      lastSavedTitleRef.current = initialTitle;
+      inFlightTitleRef.current = null;
+      dirtyRef.current = false;
+      setTitle(initialTitle);
+      setSaveError(null);
+      const raf = window.requestAnimationFrame(() => resize());
+      return () => window.cancelAnimationFrame(raf);
+    }
+
+    if (!focusedRef.current && !dirtyRef.current && initialTitle !== latestTitleRef.current) {
+      latestTitleRef.current = initialTitle;
+      lastSavedTitleRef.current = initialTitle;
+      setTitle(initialTitle);
+      const raf = window.requestAnimationFrame(() => resize());
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [nodeId, initialTitle, externalVersion, resize]);
+
+  // 新建空白页时自动聚焦标题框
+  useEffect(() => {
+    if (!autoFocus || readOnlyRef.current) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+      onAutoFocusedRef.current?.();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [autoFocus, nodeId]);
 
   function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    if (readOnlyRef.current) return;
     const val = e.target.value.replace(/\n/g, ""); // 标题不允许换行
     setTitle(val);
+    latestTitleRef.current = val;
+    setSaveError(null);
     onTitleChange?.(val);
     resize();
 
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+
+    if (val === lastSavedTitleRef.current) {
+      dirtyRef.current = false;
+      return;
+    }
+
+    dirtyRef.current = true;
     // 500ms 防抖落库
-    if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      if (val !== initialTitle) {
-        callOp("node.updateTitle", { nodeId, title: val }, token).catch(() => {});
-      }
+      saveTimer.current = null;
+      flushSave();
     }, 500);
+  }
+
+  function handleFocus() {
+    focusedRef.current = true;
+  }
+
+  function handleBlur() {
+    focusedRef.current = false;
+    flushSave();
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -58,16 +223,28 @@ export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange
     }
   }
 
-  // 组件卸载时立即落库（防止切换文档丢失最后一次改动）
+  // 组件卸载时立即落库最新标题（读 ref 而非陈旧闭包，仅当确实存在未落库改动）
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (saveTimer.current) {
         clearTimeout(saveTimer.current);
-        callOp("node.updateTitle", { nodeId, title }, token).catch(() => {});
+        saveTimer.current = null;
+      }
+      if (
+        !readOnlyRef.current &&
+        dirtyRef.current &&
+        latestTitleRef.current !== lastSavedTitleRef.current &&
+        latestTitleRef.current !== inFlightTitleRef.current
+      ) {
+        void callOp(
+          "node.updateTitle",
+          { nodeId: nodeIdRef.current, title: latestTitleRef.current },
+          tokenRef.current,
+        ).catch(() => {});
       }
     };
-    // eslint intentional: only run on unmount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -78,6 +255,8 @@ export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange
         data-focus-ring="none"
         value={title}
         onChange={handleChange}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
         onKeyDown={handleKeyDown}
         onInput={resize}
         placeholder="无标题"
@@ -86,6 +265,21 @@ export default function TitleEditor({ nodeId, initialTitle, token, onTitleChange
         aria-label="文档标题"
         spellCheck={false}
       />
+      {saveError && (
+        <div className={styles.saveError} role="alert" data-testid="title-save-error">
+          <span>{saveError}</span>
+          <button
+            type="button"
+            className={styles.retryBtn}
+            onClick={() => {
+              setSaveError(null);
+              flushSave();
+            }}
+          >
+            重试
+          </button>
+        </div>
+      )}
     </div>
   );
 }

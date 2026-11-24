@@ -194,15 +194,23 @@ export const BlockIdentity = Extension.create({
   },
 });
 
+export interface SynoExtensionsOptions {
+  /** 协作编辑模式：禁用 StarterKit 本地 UndoRedo，由 Yjs yUndoPlugin 独占撤销栈 */
+  collaborative?: boolean;
+}
+
 /**
  * 当前编辑器支持的块与行内标记集合。
  * StarterKit v3 自带段落、标题、列表、引用、分隔线、underline、link；
  * 代码块替换为带 lowlight 高亮与 wrap 属性的 CodeBlock；
  * 额外挂载 TextStyle、Color、Highlight（multicolor）与自定义块节点。
  */
-export function synoExtensions(): Extensions {
+export function synoExtensions(options: SynoExtensionsOptions = {}): Extensions {
   return [
-    StarterKit.configure({ codeBlock: false }),
+    StarterKit.configure({
+      codeBlock: false,
+      ...(options.collaborative ? { undoRedo: false } : {}),
+    }),
     CodeBlock.configure({ lowlight, defaultLanguage: null }),
     TextStyle,
     Color,
