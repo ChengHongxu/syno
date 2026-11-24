@@ -24,6 +24,7 @@ import {
   lowlight,
   synoExtensions,
   type AuthorTraceOptions,
+  type MarkdownPasteEvent,
 } from "@syno/editor";
 import StarterKit from "@tiptap/starter-kit";
 import Mention from "@tiptap/extension-mention";
@@ -31,6 +32,7 @@ import { collaborationField } from "./collab-field.ts";
 import { SlashMenu } from "./slash/SlashMenu.ts";
 import { createMentionSuggestion } from "./mentionSuggestion.ts";
 import TitleEditor from "./TitleEditor.tsx";
+import { PasteMarkdownToast } from "./PasteMarkdownToast.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
 import { CalloutView } from "./blocks/CalloutView.tsx";
 import { CodeBlockView } from "./blocks/CodeBlockView.tsx";
@@ -256,6 +258,14 @@ export default function EditorPane({
   titleLiveRef.current = titleLive;
   const localTitleEditedRef = useRef<string | null>(null);
   const [externalTitleVersion, setExternalTitleVersion] = useState(0);
+  const [markdownPasteEvent, setMarkdownPasteEvent] = useState<MarkdownPasteEvent | null>(null);
+  const onMarkdownPasteRef = useRef<(ev: MarkdownPasteEvent) => void>(() => {});
+  onMarkdownPasteRef.current = (ev: MarkdownPasteEvent) => {
+    setMarkdownPasteEvent(ev);
+  };
+  useEffect(() => {
+    setMarkdownPasteEvent(null);
+  }, [nodeId]);
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const effectiveProps = nodeProps ?? nodeMeta?.props;
   const pageIcon = useMemo(() => readPageIcon(effectiveProps), [effectiveProps]);
@@ -591,7 +601,12 @@ export default function EditorPane({
     // 就抛错并卸载整棵树。改成挂载后再创建，实例从出生起就是活的
     immediatelyRender: false,
     extensions: [
-      ...synoExtensions({ collaborative: true }).map((ext) => {
+      ...synoExtensions({
+        collaborative: true,
+        clipboard: {
+          onMarkdownPaste: (ev) => onMarkdownPasteRef.current(ev),
+        },
+      }).map((ext) => {
         // 外层容器仅透传块身份与作者属性，避免与内部 NodeViewWrapper 重复挂 data-type / data-tone 等属性
         const blockViewAttrs = ({ HTMLAttributes }: { HTMLAttributes: Record<string, unknown> }) => {
           const out: Record<string, string> = {};
@@ -1519,6 +1534,12 @@ export default function EditorPane({
         >
           <span>{syncBadge.label}</span>
         </div>
+      )}
+      {!embedded && (
+        <PasteMarkdownToast
+          event={markdownPasteEvent}
+          onDismiss={() => setMarkdownPasteEvent(null)}
+        />
       )}
     </>
   );

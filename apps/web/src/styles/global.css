@@ -42,6 +42,12 @@ hr {
   border-top: 1px solid var(--hairline);
 }
 
+/* 默认高亮标记：替代浏览器刺眼黄底，确保深/浅双主题高对比度（行内 style 仍可覆盖） */
+mark {
+  background-color: var(--notion-bg-yellow);
+  color: inherit;
+}
+
 input, select, textarea { font-size: inherit; }
 
 button {

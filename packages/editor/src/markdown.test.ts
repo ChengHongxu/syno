@@ -8,7 +8,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeTree, type BlockTree, type InputBlock } from "@syno/blocks";
+import { docToTree, treeToDoc, validateTree } from "./codec.js";
 import { markdownToInput, markdownToInputWithReport, parseInline, treeToMarkdown } from "./markdown.js";
+import { getSchema } from "./schema.js";
 
 function roundTrip(input: InputBlock[]): BlockTree {
   return normalizeTree(markdownToInput(treeToMarkdown(normalizeTree(input, "human:test"))), "human:test");
@@ -495,10 +497,16 @@ test("往返：字面的 &copy; 与含空格的链接地址不走样", () => {
   assert.equal(hrefOf(content[1]), "a b(.md");
 });
 
-test("gist：HTML 属性里的网址不当裸链接，空地址链接只留文字", () => {
-  const html = parseInline('<a href="https://oschina.net">hhh</a>');
-  assert.equal(html.some((n) => marksOf(n).includes("link")), false);
-  assert.equal(plain(html), '<a href="https://oschina.net">hhh</a>');
+test("gist：非白名单 HTML 属性里的网址不当裸链接，白名单 <a> 正常建链，空地址链接只留文字", () => {
+  const safeLink = parseInline('<a href="https://oschina.net">hhh</a>');
+  assert.equal(safeLink.some((n) => marksOf(n).includes("link")), true);
+  assert.equal(hrefOf(safeLink[0]), "https://oschina.net");
+  assert.equal(plain(safeLink), "hhh");
+
+  const nonWhitelist = parseInline('<div data-url="https://oschina.net">hhh</div>');
+  assert.equal(nonWhitelist.some((n) => marksOf(n).includes("link")), false);
+  assert.equal(plain(nonWhitelist), '<div data-url="https://oschina.net">hhh</div>');
+
   const empty = parseInline("[links]() 与 [test link](#)");
   assert.deepEqual(marksOf(empty[0]), []);
   assert.equal(hrefOf(empty.find((n) => n.text === "test link")), "#");
@@ -526,13 +534,13 @@ const kinds = (md: string) => markdownToInputWithReport(md).warnings.map((w) => 
 
 test("报告：常见不支持写法各报一条，带次数和例子", () => {
   const { warnings } = markdownToInputWithReport(
-    "文字 ![a](b.png) 和 ![c](d.png)\n\n<b>粗</b> <br> <u>下</u>\n\n脚注[^1]\n\n[^1]: 注释\n\n$$x_1^2$$",
+    "文字 ![a](b.png) 和 ![c](d.png)\n\n<div>盒</div> <iframe src=\"https://x.com\"></iframe> <b>粗</b> <br> <u>下</u>\n\n脚注[^1]\n\n[^1]: 注释\n\n$$x_1^2$$",
   );
   assert.deepEqual(
     warnings.map((w) => [w.kind, w.count]),
-    [["inline-image", 2], ["html", 2], ["footnote", 2], ["math", 1]],
+    [["inline-image", 2], ["html", 2], ["footnote", 2]],
   );
-  assert.equal(warnings.find((w) => w.kind === "html")!.sample, "<b>");
+  assert.equal(warnings.find((w) => w.kind === "html")!.sample, "<div>");
   for (const w of warnings) assert.ok(w.message && w.hint);
 });
 
@@ -552,8 +560,9 @@ test("报告：代码里的 HTML、公式不报", () => {
   assert.deepEqual(kinds("`<div>` 和 `$$a$$`\n\n```html\n<div></div>\n```"), []);
 });
 
-test("公式整段按字面保留，下划线不当斜体", () => {
-  assert.deepEqual(parseInline("$$a_1 + b_1$$"), [{ type: "text", text: "$$a_1 + b_1$$" }]);
+test("行内 $$ 公式解析为 inlineMath，下划线不当斜体且不触发过时警告", () => {
+  assert.deepEqual(parseInline("$$a_1 + b_1$$"), [{ type: "inlineMath", latex: "a_1 + b_1" }]);
+  assert.deepEqual(kinds("行内公式 $$a_1 + b_1$$ 正常渲染"), []);
 });
 
 test("脚注定义不当链接定义吃掉", () => {
@@ -569,8 +578,8 @@ test("像块开头却没被认领的行不丢", () => {
 });
 
 test("报告不影响 markdownToInput 的后续调用", () => {
-  markdownToInputWithReport("<b>x</b>");
-  assert.deepEqual(markdownToInput("<b>x</b>"), [{ type: "paragraph", content: [{ type: "text", text: "<b>x</b>" }] }]);
+  markdownToInputWithReport("<span>x</span>");
+  assert.deepEqual(markdownToInput("<span>x</span>"), [{ type: "paragraph", content: [{ type: "text", text: "<span>x</span>" }] }]);
 });
 
 /* ------------------- N2-A：callout icon/tone、toggle 富文本标题、图片 caption、highlight/textStyle ------------------- */
@@ -865,5 +874,225 @@ test("Markdown 往返（N6-A）：mathBlock / inlineMath / bookmark / fileBlock 
   assert.equal(after.blocks[subId!]!.props["nodeId"], "01JSUB1");
   assert.equal(after.blocks[subId!]!.props["title"], "架构子页");
   assert.equal(after.blocks[subId!]!.props["icon"], "🧩");
+});
+
+/* ------------------- R2 (#5)：公式、表格表头/对齐/归一化、安全内联 HTML ------------------- */
+
+test("R2-公式：单行 $$、多行 $$、```math 与 ```katex 围栏均解析为 mathBlock，零过时警告并无损往返", () => {
+  const md = [
+    "前段文字",
+    "$$E = mc^2$$",
+    "",
+    "$$",
+    "\\int_0^1 x^2 \\, dx = \\frac{1}{3}",
+    "$$",
+    "",
+    "```math",
+    "a^2 + b^2 = c^2",
+    "```",
+    "",
+    "```KaTeX",
+    "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}",
+    "```",
+    "",
+    "行内 $x^2$ 与双美元 $$\\alpha + \\beta$$",
+  ].join("\n");
+
+  const { blocks, warnings } = markdownToInputWithReport(md);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["paragraph", "mathBlock", "mathBlock", "mathBlock", "mathBlock", "paragraph"],
+  );
+  assert.equal(blocks[1]!.props?.["latex"], "E = mc^2");
+  assert.equal(blocks[2]!.props?.["latex"], "\\int_0^1 x^2 \\, dx = \\frac{1}{3}");
+  assert.equal(blocks[3]!.props?.["latex"], "a^2 + b^2 = c^2");
+  assert.equal(blocks[4]!.props?.["latex"], "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}");
+
+  const lastContent = blocks[5]!.content!;
+  assert.ok(lastContent.some((n) => n.type === "inlineMath" && n.latex === "x^2"));
+  assert.ok(lastContent.some((n) => n.type === "inlineMath" && n.latex === "\\alpha + \\beta"));
+
+  // 验证 schema 校验与 treeToMarkdown 往返
+  const schema = getSchema();
+  const tree = normalizeTree(blocks, "human:test");
+  validateTree(tree, schema);
+  const exported = treeToMarkdown(tree, { blockIds: "none" });
+  assert.match(exported, /\$\$\nE = mc\^2\n\$\$/);
+  assert.match(exported, /\$x\^2\$/);
+  const reimported = markdownToInput(exported);
+  assert.equal(reimported[1]!.type, "mathBlock");
+  assert.equal(reimported[1]!.props?.["latex"], "E = mc^2");
+});
+
+test("R2-表格：首行生成 tableHeader、保留列对齐（left/center/right）、缺列补齐超列截断，全链路无损往返", () => {
+  const md = [
+    "| 名称 | 居中列 | 数值 | 默认列 |",
+    "| :--- | :---: | ---: | --- |",
+    "| 甲 | 中 | 100 | 备注 |",
+    "| 乙 | 少两列 |",
+    "| 丙 | 中 | 300 | 正常 | 多余列应截断 |",
+  ].join("\n");
+
+  const blocks = markdownToInput(md);
+  assert.equal(blocks.length, 1);
+  const table = blocks[0]!;
+  assert.equal(table.type, "table");
+  assert.equal(table.children!.length, 4);
+
+  // 第 0 行为 tableHeader + 对应 align
+  const headerCells = table.children![0]!.children!;
+  assert.deepEqual(
+    headerCells.map((c) => [c.type, c.props?.["align"] ?? null]),
+    [
+      ["tableHeader", "left"],
+      ["tableHeader", "center"],
+      ["tableHeader", "right"],
+      ["tableHeader", null],
+    ],
+  );
+
+  // 数据行统一归一化为 4 列 tableCell 并继承列对齐
+  for (const row of table.children!.slice(1)) {
+    assert.equal(row.children!.length, 4);
+    assert.deepEqual(
+      row.children!.map((c) => [c.type, c.props?.["align"] ?? null]),
+      [
+        ["tableCell", "left"],
+        ["tableCell", "center"],
+        ["tableCell", "right"],
+        ["tableCell", null],
+      ],
+    );
+  }
+  // 缺列行补空段落、超列行截断
+  assert.deepEqual(table.children![2]!.children![2]!.children, [{ type: "paragraph", content: [] }]);
+  assert.equal(plain(table.children![3]!.children![3]!.children![0]!.content ?? []), "正常");
+
+  // 全链路：markdownToInput -> normalizeTree -> treeToDoc -> PM -> docToTree -> treeToMarkdown
+  const schema = getSchema();
+  const tree = normalizeTree(blocks, "human:test");
+  const pmDoc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  pmDoc.check();
+  const pmHeaderRow = pmDoc.child(0).child(0);
+  assert.equal(pmHeaderRow.child(0).type.name, "tableHeader");
+  assert.equal(pmHeaderRow.child(0).attrs["align"], "left");
+  assert.equal(pmHeaderRow.child(1).attrs["align"], "center");
+  assert.equal(pmHeaderRow.child(2).attrs["align"], "right");
+  assert.equal(pmHeaderRow.child(3).attrs["align"], null);
+
+  const backTree = docToTree(pmDoc, { authorFallback: "human:test" });
+  const exported = treeToMarkdown(backTree, { blockIds: "none" });
+  assert.match(exported, /^\| :--- \| :---: \| ---: \| --- \|$/m);
+});
+
+test("R2-HTML 白名单：常见安全内联标签、嵌套、实体解码与独立/行内 <img> 全部正确解析且通过 schema 校验", () => {
+  const schema = getSchema();
+  const md = [
+    '<b>粗1</b> <strong>粗2</strong> <i>斜1</i> <em>斜2</em> <u>下划线</u> <mark data-color="#fef3c7">高亮</mark> <mark style="background-color: yellow">样式高亮</mark> <s>删1</s> <del>删2</del>',
+    "",
+    '<code>&lt;div&gt; &amp; &quot;hi&quot; &#39;x&#39;</code>',
+    "",
+    '第一行<br>第二行<br/>第三行<br />第四行',
+    "",
+    '<b><i>粗斜嵌套</i></b> 与 <a href="https://example.com/guide" title="指南"><strong>Syno</strong></a>',
+    "",
+    '<img src="https://example.com/logo.png" alt="Logo" title="封面图" />',
+    "",
+    '<img src="data:image/png;base64,iVBORw0KGgo=" alt="像素图" />',
+    "",
+    '行内图标 <img src="https://example.com/icon.png" alt="图标" /> 说明',
+  ].join("\n");
+
+  const { blocks, warnings } = markdownToInputWithReport(md);
+  // 只有最后一段行内 <img> 会产生 inline-image 降级提示，不应有 html 警告
+  assert.deepEqual(
+    warnings.map((w) => w.kind),
+    ["inline-image"],
+  );
+
+  // 校验整篇可无损投影至 ProseMirror
+  validateTree(normalizeTree(blocks, "human:test"), schema);
+
+  // 1. 基础样式标签
+  const p0 = blocks[0]!.content!;
+  assert.ok(p0.some((n) => n.text === "粗1" && marksOf(n).includes("bold")));
+  assert.ok(p0.some((n) => n.text === "粗2" && marksOf(n).includes("bold")));
+  assert.ok(p0.some((n) => n.text === "斜1" && marksOf(n).includes("italic")));
+  assert.ok(p0.some((n) => n.text === "斜2" && marksOf(n).includes("italic")));
+  assert.ok(p0.some((n) => n.text === "下划线" && marksOf(n).includes("underline")));
+  assert.ok(p0.some((n) => n.text === "高亮" && marksOf(n).includes("highlight")));
+  assert.ok(p0.some((n) => n.text === "样式高亮" && marksOf(n).includes("highlight")));
+  assert.ok(p0.some((n) => n.text === "删1" && marksOf(n).includes("strike")));
+  assert.ok(p0.some((n) => n.text === "删2" && marksOf(n).includes("strike")));
+
+  // 2. <code> 实体解码
+  assert.deepEqual(blocks[1]!.content, [
+    { type: "text", text: "<div> & \"hi\" 'x'", marks: ["code"] },
+  ]);
+
+  // 3. <br> / <br/> / <br /> → hardBreak
+  assert.deepEqual(
+    blocks[2]!.content!.map((n) => (n.type === "hardBreak" ? "<br>" : n.text)),
+    ["第一行", "<br>", "第二行", "<br>", "第三行", "<br>", "第四行"],
+  );
+
+  // 4. 嵌套标签
+  const nested = blocks[3]!.content!;
+  const boldItalic = nested.find((n) => n.text === "粗斜嵌套");
+  assert.deepEqual(marksOf(boldItalic).sort(), ["bold", "italic"]);
+  const linkBold = nested.find((n) => n.text === "Syno");
+  assert.deepEqual(marksOf(linkBold).sort(), ["bold", "link"]);
+  assert.equal(hrefOf(linkBold), "https://example.com/guide");
+
+  // 5. 独立安全 <img>（https 与安全 png base64）解析为 image 块
+  assert.equal(blocks[4]!.type, "image");
+  assert.deepEqual(blocks[4]!.props, {
+    src: "https://example.com/logo.png",
+    alt: "Logo",
+    title: "封面图",
+  });
+  assert.equal(blocks[5]!.type, "image");
+  assert.equal(blocks[5]!.props?.["src"], "data:image/png;base64,iVBORw0KGgo=");
+
+  // 6. 行内 <img> 安全退化为指向图片的链接
+  const inlineImgNode = blocks[6]!.content!.find((n) => n.text === "图标");
+  assert.equal(hrefOf(inlineImgNode), "https://example.com/icon.png");
+});
+
+test("R2-HTML 安全防护：危险标签与 XSS 协议被拒绝并保留为纯文本，附带汇总 html 警告", () => {
+  const schema = getSchema();
+  const md = [
+    "<script>alert(1)</script>",
+    "",
+    '<iframe src="https://evil.example"></iframe>',
+    "",
+    '<svg onload="alert(1)"><circle r="1"/></svg>',
+    "",
+    '<div onclick="alert(1)">点击</div>',
+    "",
+    '<a href="javascript:alert(1)">恶意链接</a> 与 <a href="&#106;avascript:alert(2)">编码恶意链接</a>',
+    "",
+    '<img src="javascript:alert(1)" alt="xss" />',
+    "",
+    '<img src="data:image/svg+xml,<svg onload=alert(1)>" alt="svg-xss" />',
+    "",
+    '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="svg-b64" />',
+  ].join("\n");
+
+  const { blocks, warnings } = markdownToInputWithReport(md);
+  // 全部应安全降级为 paragraph，不得产生任何 image 块或 link mark
+  assert.equal(blocks.every((b) => b.type === "paragraph"), true);
+  for (const b of blocks) {
+    for (const node of b.content ?? []) {
+      assert.equal(marksOf(node).includes("link"), false, `不应存在恶意 link mark: ${JSON.stringify(node)}`);
+    }
+  }
+  const htmlWarning = warnings.find((w) => w.kind === "html");
+  assert.ok(htmlWarning, "应记录 html 安全汇总警告");
+  assert.ok(htmlWarning.count >= 8, `应汇总全部危险标签计数，实际 ${htmlWarning.count}`);
+
+  // 整篇可安全投影至 ProseMirror
+  validateTree(normalizeTree(blocks, "human:test"), schema);
 });
 

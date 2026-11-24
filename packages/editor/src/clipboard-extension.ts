@@ -16,11 +16,42 @@
  * 这些都是「看起来很智能、实际猜错比不支持更烦」的东西。
  */
 import { Extension } from "@tiptap/core";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Fragment, Slice, type Node as PMNode, type Schema } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
 
-export const ClipboardKey = new PluginKey("clipboard");
+export interface MarkdownPasteEvent {
+  plainText: string;
+  revertToPlainText: () => boolean;
+  revertToCodeBlock: () => boolean;
+}
+
+export interface ClipboardOptions {
+  /** 自动按 Markdown 粘贴完成后触发（供外层展示「转为纯文本 / 转为代码块」回退提示） */
+  onMarkdownPaste?: (event: MarkdownPasteEvent) => void;
+}
+
+interface TrackedPasteRange {
+  id: number;
+  from: number;
+  to: number;
+  plainText: string;
+  invalidated: boolean;
+}
+
+interface ClipboardPluginState {
+  pendingUpgrade: TrackedPasteRange | null;
+  lastMarkdownPaste: TrackedPasteRange | null;
+}
+
+interface ClipboardMeta {
+  setPendingUpgrade?: TrackedPasteRange | null;
+  clearPendingUpgrade?: number | true;
+  setLastMarkdownPaste?: TrackedPasteRange | null;
+  clearLastMarkdownPaste?: number | true;
+}
+
+export const ClipboardKey = new PluginKey<ClipboardPluginState>("clipboard");
 
 /** Word 导出的列表容器：<p style="mso-list:l0 level1 lfo1"> 没有 ul/ol 包裹 */
 const MSO_LIST = /mso-list:\s*\S+\s+level(\d+)/i;
@@ -146,13 +177,29 @@ export function plainTextToParagraphNodes(text: string, schema: Schema): PMNode[
 type MarkdownPasteModule = typeof import("./clipboard-markdown.js");
 let cachedMarkdownPaste: MarkdownPasteModule | null = null;
 let loadingMarkdownPaste: Promise<MarkdownPasteModule> | null = null;
+let customMarkdownPasteLoader: (() => Promise<MarkdownPasteModule>) | null = null;
+let pasteBatchSeq = 0;
+
+/** @internal 仅供单测模拟首次粘贴异步加载延迟与竞态 */
+export function _setMarkdownPasteLoaderForTest(
+  loader: (() => Promise<MarkdownPasteModule>) | null,
+): void {
+  cachedMarkdownPaste = null;
+  loadingMarkdownPaste = null;
+  customMarkdownPasteLoader = loader;
+}
 
 function loadMarkdownPasteModule(): Promise<MarkdownPasteModule> {
   if (cachedMarkdownPaste) return Promise.resolve(cachedMarkdownPaste);
-  loadingMarkdownPaste ??= import("./clipboard-markdown.js").then((mod) => {
-    cachedMarkdownPaste = mod;
-    return mod;
-  });
+  loadingMarkdownPaste ??= (customMarkdownPasteLoader ? customMarkdownPasteLoader() : import("./clipboard-markdown.js"))
+    .then((mod) => {
+      cachedMarkdownPaste = mod;
+      return mod;
+    })
+    .catch((err) => {
+      loadingMarkdownPaste = null;
+      throw err;
+    });
   return loadingMarkdownPaste;
 }
 
@@ -170,24 +217,148 @@ export async function pasteNodesFromTextAsync(text: string, schema: Schema): Pro
   return plainTextToParagraphNodes(normalized, schema);
 }
 
-/** 至少两处块级 Markdown 标记才算「明显是 Markdown」，避免单行以 # 开头就被改写 */
+const INLINE_MD_LINK_RE = /!?\[[^\]\n]+\]\((?:https?:\/\/|\/|#)[^)\s]+\)/;
+const INLINE_MD_BOLD_RE = /(?:^|[^\w*])\*\*[^\s*](?:[^*\n]*?[^\s*])?\*\*(?!\*)/;
+const INLINE_MD_STRIKE_RE = /(?:^|[^~])~~[^\s~](?:[^~\n]*?[^\s~])?~~(?!~)/;
+
+function isLikelyMathExpression(inner: string): boolean {
+  // 排除纯数字或货币符号尾缀（如 $100 / $5- / $1,000.50）
+  if (/^\d[\d,.\s]*[-–—~/+,]*$/.test(inner)) return false;
+  const hasLatexSignal = /\\[a-zA-Z]+|[_^{}]/.test(inner);
+  // 排除「数字 + 空格 + 英文单词」且无数学信号的短语（如 $5 to$10）
+  if (/^\d[\d,.]*\s+[a-zA-Z]/.test(inner) && !hasLatexSignal && !/[=<>]/.test(inner)) {
+    return false;
+  }
+  if (hasLatexSignal) return true;
+  if (/[a-zA-Z0-9)\]}]\s*[=<>+\-*/]\s*[a-zA-Z0-9(\[{]/.test(inner)) {
+    const words = inner.match(/\b[a-zA-Z]{2,}\b/g) ?? [];
+    if (words.length >= 3) return false;
+    return true;
+  }
+  if (/^[a-zA-Z]\([a-zA-Z0-9,\s]+\)$/.test(inner)) return true;
+  return false;
+}
+
+function hasInlineLatexMath(line: string): boolean {
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const run = /^`+/.exec(line.slice(i))![0];
+      const close = line.indexOf(run, i + run.length);
+      i = close >= 0 ? close + run.length : i + run.length;
+      continue;
+    }
+    if (ch === "$" && line[i + 1] !== "$" && line[i + 1] !== undefined && !/\s/.test(line[i + 1]!)) {
+      let close = -1;
+      for (let j = i + 1; j < line.length; j++) {
+        if (line[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (line[j] === "$") {
+          if (line[j + 1] !== "$" && j > i + 1 && !/\s/.test(line[j - 1]!)) {
+            close = j;
+          }
+          break;
+        }
+      }
+      if (close > i + 1) {
+        const afterClose = line[close + 1] ?? "";
+        const inner = line.slice(i + 1, close);
+        // 闭合 $ 紧跟数字（如 $5-$10 / $100/$200）属于货币区间，不判为数学公式
+        if (!/^\d/.test(afterClose) && isLikelyMathExpression(inner)) {
+          return true;
+        }
+        i = close + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
+/**
+ * 判断纯文本是否具有明显的 Markdown 特征：
+ * - 单行强块级特征（ATX 标题、任务列表项、单行/成对 $$ 公式块、闭合代码围栏对）命中 1 处即成立；
+ * - 明确行内语法（Markdown 链接/图片、**粗体**、~~删除线~~、排除货币区间的行内 $LaTeX$）命中 1 处即成立；
+ * - 普通列表、引用、表格行、分隔线等弱块级特征仍需命中至少 2 处，避免误改普通自然语言。
+ */
 export function looksLikeMarkdown(text: string): boolean {
-  const lines = text.split("\n");
-  let hits = 0;
-  let inFence = false;
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  let weakHits = 0;
+  let openFenceChar: string | null = null;
+  let openFenceLen = 0;
+  let inMathBlock = false;
+  let mathHasContent = false;
+
   for (const line of lines) {
     const t = line.trim();
-    if (/^```/.test(t)) { inFence = !inFence; hits++; continue; }
-    if (inFence) continue;
+
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(t);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (openFenceChar === null) {
+        openFenceChar = marker[0]!;
+        openFenceLen = marker.length;
+      } else if (marker[0] === openFenceChar && marker.length >= openFenceLen && fenceMatch[2]!.trim() === "") {
+        return true;
+      }
+      continue;
+    }
+    if (openFenceChar !== null) continue;
+
+    if (/^\$\$\s*$/.test(t)) {
+      if (!inMathBlock) {
+        inMathBlock = true;
+        mathHasContent = false;
+      } else {
+        inMathBlock = false;
+        if (mathHasContent) return true;
+      }
+      continue;
+    }
+    if (inMathBlock) {
+      if (t.length > 0) mathHasContent = true;
+      continue;
+    }
+
+    if (!t) continue;
+
     if (
       /^#{1,6}\s+\S/.test(t) ||
+      /^\s*[-*+]\s+\[[ xX]\]\s+\S/.test(line) ||
+      (t.startsWith("$$") && t.endsWith("$$") && t.length > 4 && t.slice(2, -2).trim().length > 0)
+    ) {
+      return true;
+    }
+
+    const withoutInlineCode = t.replace(/`+[^`\n]*?`+/g, "");
+    if (
+      INLINE_MD_LINK_RE.test(withoutInlineCode) ||
+      INLINE_MD_BOLD_RE.test(withoutInlineCode) ||
+      INLINE_MD_STRIKE_RE.test(withoutInlineCode) ||
+      hasInlineLatexMath(t)
+    ) {
+      return true;
+    }
+
+    if (
       /^[-*+]\s+\S/.test(t) ||
-      /^\d+\.\s+\S/.test(t) ||
+      /^\d+[.)]\s+\S/.test(t) ||
       /^>\s+\S/.test(t) ||
       /^\|.+\|$/.test(t) ||
-      /^-{3,}$/.test(t)
-    ) hits++;
-    if (hits >= 2) return true;
+      /^(?:-{3,}|\*{3,}|_{3,})$/.test(t)
+    ) {
+      weakHits++;
+      if (weakHits >= 2) return true;
+    }
   }
   return false;
 }
@@ -233,23 +404,311 @@ export function isEmptySlice(slice: Slice): boolean {
   return true;
 }
 
+const PLAIN_OR_MARKDOWN_LANGUAGES = new Set([
+  "",
+  "plaintext",
+  "plain",
+  "text",
+  "txt",
+  "md",
+  "markdown",
+]);
+
+const CODE_VIEW_TABLE_HTML_RE =
+  /\b(?:blob-code|blob-num|js-file-line|react-code-lines|hljs-ln|code-line)\b/i;
+
+/** 是否来自 ProseMirror / Syno 站内富文本剪贴板切片 */
+export function isInternalPmHtml(html: string): boolean {
+  return /\bdata-pm-slice\s*=/i.test(html);
+}
+
+function isPlainCodeBlockNode(node: PMNode): boolean {
+  if (node.type.name !== "codeBlock") return false;
+  const rawLang = node.attrs["language"];
+  const lang = typeof rawLang === "string" ? rawLang.trim().toLowerCase() : "";
+  return PLAIN_OR_MARKDOWN_LANGUAGES.has(lang);
+}
+
 /**
- * Clipboard 扩展：在 ProseMirror 解析之前改写 HTML。
- *
- * 只在「有 HTML 且解析后为空」时才介入 —— 正常的站内复制粘贴不经过
- * 这套降级，避免把自家导出再规整一遍引入不必要的变形。
+ * slice 是否仅包含单个未标定编程语言的 codeBlock（允许前后夹带浏览器选区产生的空段落）。
+ * 典型来源：Chrome Raw `.md` / GitHub Raw / `<pre>` 包裹的 Markdown 文本。
  */
-export const Clipboard = Extension.create({
+export function isPlainCodeBlockSlice(slice: Slice): boolean {
+  if (slice.content.childCount === 0) return false;
+  let codeBlockCount = 0;
+  let valid = true;
+  slice.content.forEach((node) => {
+    if (isPlainCodeBlockNode(node)) {
+      codeBlockCount++;
+      return;
+    }
+    if (node.type.name === "paragraph" && node.textContent.trim() === "" && node.childCount === 0) {
+      return;
+    }
+    valid = false;
+  });
+  return valid && codeBlockCount === 1;
+}
+
+/** 检查 HTML 中的 `<pre>`/`<code>` 标签是否显式标定了非 Markdown 的编程语言类（如 `language-typescript`） */
+export function hasExplicitNonMarkdownCodeLanguage(html: string): boolean {
+  if (!html) return false;
+  const tagRe = /<(?:pre|code)\b[^>]*\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  for (const tagMatch of html.matchAll(tagRe)) {
+    const cls = tagMatch[1] ?? tagMatch[2] ?? tagMatch[3] ?? "";
+    for (const langMatch of cls.matchAll(/\b(?:language|lang)-([a-z0-9_+#-]+)\b/gi)) {
+      const lang = (langMatch[1] ?? "").trim().toLowerCase();
+      if (lang && !PLAIN_OR_MARKDOWN_LANGUAGES.has(lang)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 识别 GitHub Gist / Blob / Highlight.js 等带行号代码视图复制产生的 `<table>` 包装，
+ * 避免粘贴 Markdown 源码时被塞进表格单元格，同时不影响真实富文本表格粘贴。
+ */
+export function isCodeViewTableSlice(html: string, slice: Slice): boolean {
+  if (!html || slice.content.childCount === 0) return false;
+  let tableCount = 0;
+  let onlyTableAndEmpty = true;
+  slice.content.forEach((node) => {
+    if (node.type.name === "table") {
+      tableCount++;
+      return;
+    }
+    if (node.type.name === "paragraph" && node.textContent.trim() === "" && node.childCount === 0) {
+      return;
+    }
+    onlyTableAndEmpty = false;
+  });
+  if (!onlyTableAndEmpty || tableCount !== 1) return false;
+
+  if (CODE_VIEW_TABLE_HTML_RE.test(html)) return true;
+  if (/<table\b/i.test(html) && /<pre\b/i.test(html)) return true;
+  return false;
+}
+
+/** 判断本次外部粘贴是否应进入 Markdown 解析管线 */
+export function shouldInterceptMarkdownPaste(input: {
+  html: string;
+  text: string;
+  slice: Slice;
+}): boolean {
+  if (!input.text.trim()) return false;
+  if (isInternalPmHtml(input.html)) return false;
+  const stripped = stripPastedFrontmatter(input.text);
+  if (!looksLikeMarkdown(stripped)) return false;
+  if (isEmptySlice(input.slice) || isFlatSlice(input.slice)) return true;
+  if (isPlainCodeBlockSlice(input.slice) && !hasExplicitNonMarkdownCodeLanguage(input.html)) {
+    return true;
+  }
+  if (isCodeViewTableSlice(input.html, input.slice)) return true;
+  return false;
+}
+
+function makePasteSlice(nodes: PMNode[]): Slice {
+  if (nodes.length === 1 && nodes[0]!.type.name === "paragraph") {
+    return new Slice(Fragment.from(nodes), 1, 1);
+  }
+  return new Slice(Fragment.from(nodes), 0, 0);
+}
+
+function computeInsertedRange(tr: Transaction): { from: number; to: number } | null {
+  if (tr.steps.length === 0) return null;
+  let from = Infinity;
+  let to = -Infinity;
+  for (let i = 0; i < tr.steps.length; i++) {
+    const map = tr.mapping.maps[i]!;
+    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      const mappedStart = tr.mapping.slice(i + 1).map(newStart, -1);
+      const mappedEnd = tr.mapping.slice(i + 1).map(newEnd, 1);
+      if (mappedStart < from) from = mappedStart;
+      if (mappedEnd > to) to = mappedEnd;
+    });
+  }
+  return Number.isFinite(from) && from <= to ? { from, to } : null;
+}
+
+/** 识别 BlockIdAssigner / EditStamp 补发元数据属性时的等长同类型 setNodeMarkup 事务 */
+function isMetadataOnlyTransaction(tr: Transaction, oldDoc: PMNode): boolean {
+  if (tr.getMeta("addToHistory") !== false) return false;
+  if (tr.steps.length === 0) return true;
+  let curDoc = oldDoc;
+  for (const step of tr.steps) {
+    const s = step as {
+      from?: number;
+      to?: number;
+      gapFrom?: number;
+      gapTo?: number;
+      insert?: number;
+      slice?: Slice;
+    };
+    const isSameTypeMarkup =
+      typeof s.from === "number" &&
+      typeof s.to === "number" &&
+      typeof s.gapFrom === "number" &&
+      typeof s.gapTo === "number" &&
+      s.gapFrom === s.from + 1 &&
+      s.gapTo === s.to - 1 &&
+      s.insert === 1 &&
+      s.slice !== undefined &&
+      s.slice.size === 2 &&
+      s.slice.content.childCount === 1 &&
+      curDoc.nodeAt(s.from)?.type === s.slice.content.firstChild?.type;
+    if (!isSameTypeMarkup) return false;
+    const applied = step.apply(curDoc);
+    if (!applied.doc) return false;
+    curDoc = applied.doc;
+  }
+  return true;
+}
+
+function mapTrackedRange(
+  tr: Transaction,
+  tracked: TrackedPasteRange | null,
+  oldDoc: PMNode,
+): TrackedPasteRange | null {
+  if (!tracked || !tr.docChanged || tracked.invalidated) return tracked;
+  if (isMetadataOnlyTransaction(tr, oldDoc)) return tracked;
+
+  let from = tracked.from;
+  let to = tracked.to;
+  for (const map of tr.mapping.maps) {
+    let touched = false;
+    map.forEach((oldStart, oldEnd) => {
+      // 纯点插入恰好位于区间两端（例如 TrailingNode 在粘贴后于文档末尾追加空段落）
+      // 属于区间外部，不应使刚粘贴的回退范围失效；仅改动严格落入内部或替换跨入区间时失效
+      if (oldStart === oldEnd) {
+        if (oldStart > from && oldStart < to) {
+          touched = true;
+        }
+      } else if (oldStart < to && oldEnd > from) {
+        touched = true;
+      }
+    });
+    if (touched) {
+      return { ...tracked, invalidated: true };
+    }
+    from = map.map(from, 1);
+    to = map.map(to, -1);
+    if (from > to) {
+      return { ...tracked, invalidated: true };
+    }
+  }
+  return { ...tracked, from, to };
+}
+
+function createMarkdownPasteEvent(
+  view: EditorView,
+  batchId: number,
+  plainText: string,
+): MarkdownPasteEvent {
+  const revert = (mode: "plain" | "code"): boolean => {
+    if (view.isDestroyed) return false;
+    const pluginState = ClipboardKey.getState(view.state);
+    const tracked = pluginState?.lastMarkdownPaste;
+    if (!tracked || tracked.id !== batchId || tracked.invalidated) return false;
+    const docSize = view.state.doc.content.size;
+    if (tracked.from < 0 || tracked.to > docSize || tracked.from > tracked.to) return false;
+
+    const { schema } = view.state;
+    let replacement: Slice;
+    if (mode === "plain") {
+      const nodes = plainTextToParagraphNodes(tracked.plainText, schema);
+      if (nodes.length === 0) return false;
+      replacement = makePasteSlice(nodes);
+    } else {
+      const codeBlockType = schema.nodes["codeBlock"];
+      if (!codeBlockType) return false;
+      const normalized = tracked.plainText.replace(/\r\n?/g, "\n");
+      const codeNode = codeBlockType.create(null, normalized ? schema.text(normalized) : undefined);
+      replacement = new Slice(Fragment.from(codeNode), 0, 0);
+    }
+
+    const tr = view.state.tr.replaceRange(tracked.from, tracked.to, replacement);
+    tr.setMeta(ClipboardKey, { clearLastMarkdownPaste: batchId } satisfies ClipboardMeta);
+    view.dispatch(tr);
+    return true;
+  };
+
+  return {
+    plainText,
+    revertToPlainText: () => revert("plain"),
+    revertToCodeBlock: () => revert("code"),
+  };
+}
+
+/**
+ * Clipboard 扩展：规整外部 HTML、智能识别外部 Markdown 粘贴，并提供回退至纯文本/代码块的回调。
+ */
+export const Clipboard = Extension.create<ClipboardOptions>({
   name: "clipboard",
 
+  addOptions() {
+    return {
+      onMarkdownPaste: undefined,
+    };
+  },
+
   addProseMirrorPlugins() {
+    const options = this.options;
     return [
-      new Plugin({
+      new Plugin<ClipboardPluginState>({
         key: ClipboardKey,
+
+        state: {
+          init: () => ({ pendingUpgrade: null, lastMarkdownPaste: null }),
+          apply(tr, prev, oldState) {
+            const meta = tr.getMeta(ClipboardKey) as ClipboardMeta | undefined;
+            if (meta) {
+              let pendingUpgrade = prev.pendingUpgrade;
+              let lastMarkdownPaste = prev.lastMarkdownPaste;
+
+              if (meta.clearPendingUpgrade === true) {
+                pendingUpgrade = null;
+              } else if (
+                typeof meta.clearPendingUpgrade === "number" &&
+                pendingUpgrade?.id === meta.clearPendingUpgrade
+              ) {
+                pendingUpgrade = null;
+              }
+              if (meta.setPendingUpgrade !== undefined) {
+                pendingUpgrade = meta.setPendingUpgrade;
+              }
+
+              if (meta.clearLastMarkdownPaste === true) {
+                lastMarkdownPaste = null;
+              } else if (
+                typeof meta.clearLastMarkdownPaste === "number" &&
+                lastMarkdownPaste?.id === meta.clearLastMarkdownPaste
+              ) {
+                lastMarkdownPaste = null;
+              }
+              if (meta.setLastMarkdownPaste !== undefined) {
+                lastMarkdownPaste = meta.setLastMarkdownPaste;
+              }
+
+              return { pendingUpgrade, lastMarkdownPaste };
+            }
+
+            if (!tr.docChanged) return prev;
+            const pendingUpgrade = mapTrackedRange(tr, prev.pendingUpgrade, oldState.doc);
+            const lastMarkdownPaste = mapTrackedRange(tr, prev.lastMarkdownPaste, oldState.doc);
+            if (pendingUpgrade === prev.pendingUpgrade && lastMarkdownPaste === prev.lastMarkdownPaste) {
+              return prev;
+            }
+            return { pendingUpgrade, lastMarkdownPaste };
+          },
+        },
 
         props: {
           transformPastedHTML(html: string): string {
-            // 没有外部容器特征时原样返回：站内复制是干净的
+            // 站内 ProseMirror 复制原样保留
+            if (isInternalPmHtml(html)) return html;
+            // 没有外部容器特征时原样返回
             if (!/<\/?(div|section|article|h[7-9]|o:p)\b/i.test(html) && !/mso-|font-weight:\s*normal/i.test(html)) {
               return html;
             }
@@ -265,125 +724,157 @@ export const Clipboard = Extension.create({
             // 代码块里粘贴就是源码，原样进去
             if (view.state.selection.$from.parent.type.spec.code) return false;
 
-            const stripped = stripPastedFrontmatter(text);
-            const isMarkdownText = looksLikeMarkdown(stripped);
+            const html = event.clipboardData?.getData("text/html") ?? "";
+            // 站内复制（带 data-pm-slice）不经过 Markdown 拦截，保护站内代码块与含 Markdown 符号的段落
+            if (isInternalPmHtml(html)) return false;
+
+            const normalizedRaw = text.replace(/\r\n?/g, "\n");
             const isEmpty = isEmptySlice(slice);
-            const isFlat = isFlatSlice(slice);
+            const interceptMarkdown = shouldInterceptMarkdownPaste({ html, text: normalizedRaw, slice });
 
-            // 三种情况改走纯文本 Markdown 解析：
-            // 1. HTML 解析没产出东西（别让粘贴变成删除）
-            // 2. HTML 只是纯文本外壳、而文本本身是 Markdown 源码
-            // 3. 文本明显是 Markdown（多个标题/列表/代码块），但 HTML 解析出来结构简单
-            //    （只有段落和少量内联元素如链接图片），说明 HTML 丢失了块级结构
-            const htmlLostStructure = isMarkdownText && isFlat;
-
-            if (!isEmpty && !htmlLostStructure) {
+            if (!isEmpty && !interceptMarkdown) {
               return false;
             }
+
             const { schema } = view.state;
-            if (!isMarkdownText) {
-              const nodes = plainTextToParagraphNodes(text, schema);
+            if (!interceptMarkdown) {
+              // 仅 HTML 解析为空且非 Markdown 时兜底按纯文本粘贴
+              const nodes = plainTextToParagraphNodes(normalizedRaw, schema);
               if (nodes.length === 0) return false;
-              view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)));
+              view.dispatch(view.state.tr.replaceSelection(makePasteSlice(nodes)));
               return true;
             }
+
+            const batchId = ++pasteBatchSeq;
             if (cachedMarkdownPaste) {
-              const nodes = cachedMarkdownPaste.pasteNodesFromText(text, schema);
+              const nodes = cachedMarkdownPaste.pasteNodesFromText(normalizedRaw, schema);
               if (nodes.length === 0) return false;
-              view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)));
+              const tr = view.state.tr.replaceSelection(makePasteSlice(nodes));
+              const range = computeInsertedRange(tr);
+              tr.setMeta(ClipboardKey, {
+                clearPendingUpgrade: true,
+                setLastMarkdownPaste: range
+                  ? {
+                      id: batchId,
+                      from: range.from,
+                      to: range.to,
+                      plainText: normalizedRaw,
+                      invalidated: false,
+                    }
+                  : null,
+              } satisfies ClipboardMeta);
+              view.dispatch(tr);
+              if (range && options.onMarkdownPaste) {
+                options.onMarkdownPaste(createMarkdownPasteEvent(view, batchId, normalizedRaw));
+              }
               return true;
             }
-            void pasteNodesFromTextAsync(text, schema)
-              .then((nodes) => {
-                if (nodes.length === 0 || view.isDestroyed) return;
-                view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)));
+
+            // 冷启动路径：先同步落入纯文本并记录精确映射区间，模块就绪后原地无损升级，避免异步选区竞态与丢字
+            const plainNodes = plainTextToParagraphNodes(normalizedRaw, schema);
+            if (plainNodes.length === 0) return false;
+            const initialTr = view.state.tr.replaceSelection(makePasteSlice(plainNodes));
+            const initialRange = computeInsertedRange(initialTr);
+            initialTr.setMeta(ClipboardKey, {
+              setPendingUpgrade: initialRange
+                ? {
+                    id: batchId,
+                    from: initialRange.from,
+                    to: initialRange.to,
+                    plainText: normalizedRaw,
+                    invalidated: false,
+                  }
+                : null,
+              clearLastMarkdownPaste: true,
+            } satisfies ClipboardMeta);
+            view.dispatch(initialTr);
+
+            if (!initialRange) return true;
+
+            void loadMarkdownPasteModule()
+              .then((mod) => {
+                if (view.isDestroyed) return;
+                const pluginState = ClipboardKey.getState(view.state);
+                const pending = pluginState?.pendingUpgrade;
+                if (!pending || pending.id !== batchId || pending.invalidated) return;
+                const docSize = view.state.doc.content.size;
+                if (pending.from < 0 || pending.to > docSize || pending.from > pending.to) return;
+
+                const nodes = mod.pasteNodesFromText(normalizedRaw, view.state.schema);
+                if (nodes.length === 0) return;
+
+                const upgradeTr = view.state.tr.replaceRange(pending.from, pending.to, makePasteSlice(nodes));
+                const upgradedRange = computeInsertedRange(upgradeTr);
+                upgradeTr.setMeta(ClipboardKey, {
+                  clearPendingUpgrade: batchId,
+                  setLastMarkdownPaste: upgradedRange
+                    ? {
+                        id: batchId,
+                        from: upgradedRange.from,
+                        to: upgradedRange.to,
+                        plainText: normalizedRaw,
+                        invalidated: false,
+                      }
+                    : null,
+                } satisfies ClipboardMeta);
+                view.dispatch(upgradeTr);
+
+                if (upgradedRange && options.onMarkdownPaste) {
+                  options.onMarkdownPaste(createMarkdownPasteEvent(view, batchId, normalizedRaw));
+                }
               })
               .catch((err) => {
-                console.warn("[paste] 动态加载 Markdown 解析器失败，降级为纯文本粘贴", err);
-                if (view.isDestroyed) return;
-                const nodes = plainTextToParagraphNodes(text, view.state.schema);
-                if (nodes.length > 0) {
-                  view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0)));
+                console.warn("[paste] 动态加载 Markdown 解析器失败，保留纯文本粘贴结果", err);
+                if (!view.isDestroyed) {
+                  const pluginState = ClipboardKey.getState(view.state);
+                  if (pluginState?.pendingUpgrade?.id === batchId) {
+                    view.dispatch(
+                      view.state.tr.setMeta(ClipboardKey, { clearPendingUpgrade: batchId } satisfies ClipboardMeta),
+                    );
+                  }
                 }
               });
             return true;
           },
         },
 
-        // 移动端兼容：监听输入事件检测被当作纯文本粘贴的 Markdown
-        view(editorView) {
-          let debounceTimer: NodeJS.Timeout | null = null;
-          let lastDocSize = 0;
-          let largeChangeTime: number | null = null;
-          let initialized = false;
+        // 空闲预加载 clipboard-markdown 动态模块，消除绝大多数首次粘贴的异步等待，同时不污染编辑器首包
+        view() {
+          if (cachedMarkdownPaste || typeof window === "undefined") {
+            return {};
+          }
+          const win = window as Window & {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          };
+          let idleId: number | null = null;
+          let timerId: ReturnType<typeof setTimeout> | null = null;
 
-          const checkAndConvertMarkdown = () => {
-            const { doc } = editorView.state;
-
-            // 严格条件 1：只在最近 1 秒内有大量内容变化时触发（判断为粘贴）
-            if (!largeChangeTime || Date.now() - largeChangeTime > 1000) {
-              return;
-            }
-
-            // 严格条件 2：内容要足够多
-            if (doc.childCount < 10) return;
-
-            // 检查是否全是段落
-            let allParagraphs = true;
-            let textContent = '';
-            doc.forEach(node => {
-              if (node.type.name !== 'paragraph') allParagraphs = false;
-              textContent += node.textContent + '\n';
+          const preload = () => {
+            idleId = null;
+            timerId = null;
+            void loadMarkdownPasteModule().catch(() => {
+              // 忽略预加载失败，真正粘贴时仍会按需重试并兜底纯文本
             });
-
-            if (!allParagraphs || textContent.length < 500) return;
-            if (!looksLikeMarkdown(textContent)) return;
-
-            const snapshotSize = doc.content.size;
-            const snapshotCount = doc.childCount;
-            void pasteNodesFromTextAsync(textContent, editorView.state.schema)
-              .then((nodes) => {
-                if (editorView.isDestroyed) return;
-                const curDoc = editorView.state.doc;
-                if (curDoc.content.size !== snapshotSize || curDoc.childCount !== snapshotCount) return;
-                if (nodes.length > 0 && nodes.length !== curDoc.childCount) {
-                  const tr = editorView.state.tr.replaceWith(0, curDoc.content.size, nodes);
-                  editorView.dispatch(tr);
-                }
-              })
-              .catch((e) => {
-                console.warn('[mobile-paste] 转换失败', e);
-              });
           };
 
+          if (typeof win.requestIdleCallback === "function") {
+            idleId = win.requestIdleCallback(preload, { timeout: 2000 });
+          } else {
+            timerId = setTimeout(preload, 500);
+          }
+
           return {
-            update(view, prevState) {
-              // 跳过首次加载
-              if (!initialized) {
-                initialized = true;
-                lastDocSize = view.state.doc.content.size;
-                return;
+            destroy() {
+              if (idleId !== null && typeof win.cancelIdleCallback === "function") {
+                win.cancelIdleCallback(idleId);
+                idleId = null;
               }
-
-              // 文档内容变化时检查
-              if (view.state.doc !== prevState.doc) {
-                const currentSize = view.state.doc.content.size;
-                const sizeDelta = Math.abs(currentSize - lastDocSize);
-
-                // 严格条件：单次变化 >500 字符才认为是粘贴
-                if (sizeDelta > 500) {
-                  largeChangeTime = Date.now();
-                }
-
-                lastDocSize = currentSize;
-
-                if (debounceTimer) clearTimeout(debounceTimer);
-                debounceTimer = setTimeout(() => checkAndConvertMarkdown(), 500);
+              if (timerId !== null) {
+                clearTimeout(timerId);
+                timerId = null;
               }
             },
-            destroy() {
-              if (debounceTimer) clearTimeout(debounceTimer);
-            }
           };
         },
       }),

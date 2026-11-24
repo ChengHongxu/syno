@@ -142,7 +142,10 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
     case "image": {
       const src = typeof block.props["src"] === "string" ? block.props["src"] : "";
       const alt = typeof block.props["alt"] === "string" ? block.props["alt"] : "";
-      const caption = typeof block.props["caption"] === "string" ? block.props["caption"].trim() : "";
+      const caption =
+        (typeof block.props["caption"] === "string" && block.props["caption"].trim()) ||
+        (typeof block.props["title"] === "string" && block.props["title"].trim()) ||
+        "";
       // 没有 src 的图片没有任何可还原的信息，写一行注释比写个坏链接诚实
       if (!src) {
         out.push(`${pad}<!-- 图片缺少 src -->\n\n`);
@@ -305,8 +308,19 @@ function renderTable(tree: BlockTree, table: Block, out: string[]): void {
     return `| ${filled.join(" | ")} |`;
   };
 
+  const headerRow = rows[0]!;
+  const sepCells = Array.from({ length: width }, (_, colIdx) => {
+    const cellId = headerRow.children[colIdx];
+    const cell = cellId ? tree.blocks[cellId] : undefined;
+    const align = cell?.props["align"];
+    if (align === "center") return ":---:";
+    if (align === "right") return "---:";
+    if (align === "left") return ":---";
+    return "---";
+  });
+
   out.push(`${pad(rowsText[0]!)}\n`);
-  out.push(`| ${Array(width).fill("---").join(" | ")} |\n`);
+  out.push(`| ${sepCells.join(" | ")} |\n`);
   for (const cells of rowsText.slice(1)) out.push(`${pad(cells)}\n`);
   out.push("\n");
 }
@@ -480,7 +494,6 @@ export interface MarkdownWarning {
 export type MarkdownWarningKind =
   | "inline-image"
   | "html"
-  | "math"
   | "toc"
   | "footnote"
   | "unclosed-fence"
@@ -492,12 +505,8 @@ const WARNING_TEXT: Record<MarkdownWarningKind, { message: string; hint: string 
     hint: "把图片单独放一行（前后空一行），就会导入为图片块",
   },
   html: {
-    message: "HTML 标签不支持，按原样保留为文字",
-    hint: "改用 Markdown 写法：<b> → **粗体**，<a> → [文字](地址)，<img> → ![说明](地址)，<br> 直接换行；只有 <u>、<details>、<summary> 能识别",
-  },
-  math: {
-    message: "数学公式（$$）不支持，按原样保留为文字",
-    hint: "可以放进代码块（```latex）保留公式源码",
+    message: "非白名单 HTML 标签或危险属性已按纯文本安全保留",
+    hint: "仅安全解析 <a>、<img>、<b>/<strong>、<i>/<em>、<u>、<mark>、<code>、<s>/<del>、<br>、<details>/<summary>，其余标签或脚本协议不会执行",
   },
   toc: {
     message: "目录标记 [TOC] 不支持，按原样保留为文字",
@@ -640,11 +649,12 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 围栏代码块
+    // 围栏代码块（math / katex 围栏按 mathBlock 公式块导入）
     const fence = /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       const marker = fence[1]!;
       const lang = fence[2]!.trim();
+      const langToken = lang.split(/\s+/)[0] ?? "";
       const body: string[] = [];
       let closed = false;
       i++;
@@ -659,11 +669,18 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         i++;
       }
       if (!closed && body.some((l) => l.trim() !== "")) warn("unclosed-fence", line);
-      blocks.push({
-        type: "codeBlock",
-        props: lang ? { language: lang } : {},
-        content: body.length ? [{ type: "text", text: body.join("\n") }] : [],
-      });
+      if (/^(?:math|katex)$/i.test(langToken)) {
+        blocks.push({
+          type: "mathBlock",
+          props: { latex: body.join("\n") },
+        });
+      } else {
+        blocks.push({
+          type: "codeBlock",
+          props: lang ? { language: lang } : {},
+          content: body.length ? [{ type: "text", text: body.join("\n") }] : [],
+        });
+      }
       continue;
     }
 
@@ -769,7 +786,13 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 块级数学公式：独占一行的 $$ ... $$
+    // 块级数学公式：单行 $$E = mc^2$$ 或多行 $$ ... $$
+    const singleMath = matchSingleLineMathBlock(line.trim());
+    if (singleMath !== null) {
+      blocks.push({ type: "mathBlock", props: { latex: singleMath } });
+      i++;
+      continue;
+    }
     if (/^\$\$\s*$/.test(line.trim())) {
       const body: string[] = [];
       i++;
@@ -802,10 +825,16 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    // 图片：独占一行的 ![alt](src)
+    // 图片：独占一行的 ![alt](src) 或安全 HTML <img src="..." />
     const image = line.startsWith("![") ? matchLink(line, 1) : null;
     if (image && line.slice(image.end).trim() === "") {
       blocks.push(imageBlock(image));
+      i++;
+      continue;
+    }
+    const standaloneHtmlImg = parseStandaloneHtmlImage(line.trim(), true);
+    if (standaloneHtmlImg) {
+      blocks.push(standaloneHtmlImg);
       i++;
       continue;
     }
@@ -999,20 +1028,32 @@ function parseList(lines: string[], start: number, indent: number): { block: Inp
   return { block, next: i };
 }
 
+/** 识别独占一行的单行块级数学公式 `$$E = mc^2$$`，排除同行多个公式夹正文 */
+function matchSingleLineMathBlock(trimmed: string): string | null {
+  if (!trimmed.startsWith("$$") || !trimmed.endsWith("$$") || trimmed.length <= 4) return null;
+  const inner = trimmed.slice(2, -2);
+  if (/(?<!\\)\$\$/.test(inner)) return null;
+  const latex = inner.trim();
+  return latex.length > 0 ? latex : null;
+}
+
 /** 该行是否是一个块的开头（用于结束段落） */
 function isBlockStart(line: string): boolean {
+  const trimmed = line.trim();
   return (
     /^(#{1,6})\s+/.test(line) ||
     /^(`{3,}|~{3,})/.test(line) ||
     /^>\s?/.test(line) ||
     /^<details(\s[^>]*)?>\s*$/i.test(line) ||
     /^!\[((?:\\.|[^\]])*)\]\((\S+?)\)\s*$/.test(line) ||
-    /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.test(line.trim()) ||
-    /^::database\{.*\}\s*$/.test(line.trim()) ||
-    /^::(?:bookmark|file|subpage)\{.*\}\s*$/.test(line.trim()) ||
-    /^:::columns\s*$/.test(line.trim()) ||
-    /^\$\$\s*$/.test(line.trim()) ||
-    /^\[toc\]\s*$/i.test(line.trim()) ||
+    parseStandaloneHtmlImage(trimmed, false) !== null ||
+    /^!\[\[(?:p:([A-Za-z0-9_-]{1,64}))?#([A-Za-z0-9_-]{1,64})\]\]\s*$/.test(trimmed) ||
+    /^::database\{.*\}\s*$/.test(trimmed) ||
+    /^::(?:bookmark|file|subpage)\{.*\}\s*$/.test(trimmed) ||
+    /^:::columns\s*$/.test(trimmed) ||
+    /^\$\$\s*$/.test(trimmed) ||
+    matchSingleLineMathBlock(trimmed) !== null ||
+    /^\[toc\]\s*$/i.test(trimmed) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
     /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
   );
@@ -1246,6 +1287,18 @@ function splitRow(line: string): string[] {
   return cells.map((c) => c.trim());
 }
 
+type TableColumnAlign = "left" | "center" | "right" | null;
+
+function parseColumnAlign(sepCell: string): TableColumnAlign {
+  const t = sepCell.trim();
+  const left = t.startsWith(":");
+  const right = t.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return null;
+}
+
 /**
  * GFM 管道表 → 表格块。
  *
@@ -1256,31 +1309,44 @@ function parseTable(lines: string[], start: number, indent: number): { block: In
   const header = lines[start]!;
   if (indent > 0 || !header.includes("|")) return null;
   const sep = lines[start + 1];
-  if (!sep || !/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(sep)) return null;
+  if (!sep || !/^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(sep)) return null;
 
   const heads = splitRow(header);
   const aligns = splitRow(sep);
   if (heads.length === 0 || aligns.length !== heads.length) return null;
+  // 单列表格若分隔行没有管道符，要求至少 3 个连字符避免误判
+  if (aligns.length === 1 && !sep.includes("|") && !/^:?-{3,}:?$/.test(sep.trim())) return null;
 
-  const cell = (text: string): InputBlock => {
+  const colCount = heads.length;
+  const colAligns: TableColumnAlign[] = aligns.map(parseColumnAlign);
+
+  const buildCell = (text: string, cellType: "tableHeader" | "tableCell", colIdx: number): InputBlock => {
     const parts = text.split(/<br\s*\/?>/i);
-    return {
-      type: "tableCell",
+    const align = colAligns[colIdx] ?? null;
+    const cellBlock: InputBlock = {
+      type: cellType,
       children: parts.map((p) => ({ type: "paragraph", content: parseInline(p.trim().replace(/\\\|/g, "|")) })),
     };
+    if (align) cellBlock.props = { align };
+    return cellBlock;
   };
-  const row = (cells: string[]): InputBlock => ({
-    type: "tableRow",
-    children: cells.map(cell),
-  });
 
-  const rows: InputBlock[] = [row(heads)];
+  const buildRow = (rawCells: string[], isHeader: boolean): InputBlock => {
+    const cellType = isHeader ? "tableHeader" : "tableCell";
+    const normalized = Array.from({ length: colCount }, (_, idx) => rawCells[idx] ?? "");
+    return {
+      type: "tableRow",
+      children: normalized.map((text, colIdx) => buildCell(text, cellType, colIdx)),
+    };
+  };
+
+  const rows: InputBlock[] = [buildRow(heads, true)];
   let i = start + 2;
   while (i < lines.length) {
     const l = lines[i]!;
     if (l.trim() === "" || !l.includes("|")) break;
     if (isBlockStart(l) && !l.trim().startsWith("|")) break;
-    rows.push(row(splitRow(l)));
+    rows.push(buildRow(splitRow(l), false));
     i++;
   }
 
@@ -1327,6 +1393,28 @@ function splitImages(text: string): InputBlock[] | null {
           blocks.push(imageBlock(inner));
           i = outer.end;
           continue;
+        }
+      }
+      return null;
+    } else if (text[i] === "<") {
+      const open = parseHtmlOpenTag(text, i);
+      if (open && open.name === "img") {
+        const imgBlock = htmlTagToImageBlock(open, false);
+        if (!imgBlock) return null;
+        blocks.push(imgBlock);
+        i = open.end;
+        continue;
+      }
+      if (open && open.name === "a") {
+        const closing = findClosingTag(text, "a", open.end);
+        if (closing) {
+          const innerTrimmed = text.slice(open.end, closing.contentEnd).trim();
+          const innerImg = parseStandaloneHtmlImage(innerTrimmed, false);
+          if (innerImg) {
+            blocks.push(innerImg);
+            i = closing.tagEnd;
+            continue;
+          }
         }
       }
       return null;
@@ -1387,6 +1475,216 @@ function matchEntity(text: string, start: number): { value: string; end: number 
   }
   return value === undefined ? null : { value, end: start + m[0].length };
 }
+
+/** 解码字符串中的常见 HTML 实体（供 <code> 内容与 HTML 属性值复用） */
+function decodeHtmlEntities(raw: string): string {
+  if (!raw.includes("&")) return raw;
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] === "&") {
+      const entity = matchEntity(raw, i);
+      if (entity) {
+        out += entity.value;
+        i = entity.end;
+        continue;
+      }
+    }
+    out += raw[i]!;
+    i++;
+  }
+  return out;
+}
+
+interface ParsedHtmlTag {
+  name: string;
+  attrs: Record<string, string>;
+  hasEventAttr: boolean;
+  selfClosing: boolean;
+  end: number;
+  raw: string;
+}
+
+/** 线性解析 HTML 开始/自闭合标签，支持引号内含 `<`/`>` 且无回溯风险 */
+function parseHtmlOpenTag(text: string, start: number): ParsedHtmlTag | null {
+  if (text[start] !== "<") return null;
+  const nameMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(text.slice(start));
+  if (!nameMatch) return null;
+  const name = nameMatch[1]!.toLowerCase();
+  let i = start + nameMatch[0].length;
+  const afterName = text[i];
+  if (afterName !== undefined && !/[\s/>]/.test(afterName)) return null;
+
+  const attrs: Record<string, string> = {};
+  let hasEventAttr = false;
+
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+    if (i >= text.length) return null;
+
+    if (text[i] === ">") {
+      return { name, attrs, hasEventAttr, selfClosing: false, end: i + 1, raw: text.slice(start, i + 1) };
+    }
+    if (text[i] === "/" && text[i + 1] === ">") {
+      return { name, attrs, hasEventAttr, selfClosing: true, end: i + 2, raw: text.slice(start, i + 2) };
+    }
+    if (text[i] === "<") return null;
+
+    const attrNameStart = i;
+    while (i < text.length && !/[\s=/>"'<]/.test(text[i]!)) i++;
+    if (i === attrNameStart) return null;
+    const attrName = text.slice(attrNameStart, i).toLowerCase();
+    if (/^on[a-z]+$/.test(attrName)) hasEventAttr = true;
+
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+    let attrVal = "";
+    if (text[i] === "=") {
+      i++;
+      while (i < text.length && /\s/.test(text[i]!)) i++;
+      if (i >= text.length) return null;
+      const quote = text[i];
+      if (quote === '"' || quote === "'") {
+        i++;
+        const valStart = i;
+        const closeQuote = text.indexOf(quote, i);
+        if (closeQuote < 0) return null;
+        attrVal = text.slice(valStart, closeQuote);
+        i = closeQuote + 1;
+      } else {
+        const valStart = i;
+        while (i < text.length && !/[\s>]/.test(text[i]!)) {
+          if (text[i] === "/" && text[i + 1] === ">") break;
+          i++;
+        }
+        attrVal = text.slice(valStart, i);
+      }
+    }
+    attrs[attrName] = attrVal;
+  }
+  return null;
+}
+
+/** 按标签嵌套深度寻找匹配的闭合标签 `</tagName>`（大小写不敏感） */
+function findClosingTag(
+  text: string,
+  tagName: string,
+  from: number,
+): { contentEnd: number; tagEnd: number } | null {
+  const lower = tagName.toLowerCase();
+  let depth = 1;
+  let i = from;
+  while (i < text.length) {
+    const nextLt = text.indexOf("<", i);
+    if (nextLt < 0) return null;
+    if (text[nextLt + 1] === "/") {
+      const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/.exec(text.slice(nextLt));
+      if (closeMatch && closeMatch[1]!.toLowerCase() === lower) {
+        depth--;
+        if (depth === 0) {
+          return { contentEnd: nextLt, tagEnd: nextLt + closeMatch[0].length };
+        }
+        i = nextLt + closeMatch[0].length;
+        continue;
+      }
+    } else {
+      const nestedOpen = parseHtmlOpenTag(text, nextLt);
+      if (nestedOpen) {
+        if (nestedOpen.name === lower && !nestedOpen.selfClosing) depth++;
+        i = nestedOpen.end;
+        continue;
+      }
+    }
+    i = nextLt + 1;
+  }
+  return null;
+}
+
+/** 校验 `<a href>` 安全协议：允许 http/https/mailto/#/根相对/普通相对路径，拒绝 javascript:/vbscript:/data: */
+function isSafeLinkHref(raw: string): boolean {
+  const decoded = decodeHtmlEntities(raw).trim();
+  if (!decoded) return false;
+  const compact = decoded.replace(/[\u0000- \u007f]+/g, "");
+  if (!compact) return false;
+  if (/^(?:https?:\/\/|mailto:)/i.test(compact)) return true;
+  if (compact.startsWith("#")) return true;
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  if (compact.startsWith("//")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(compact)) return false;
+  return true;
+}
+
+/** 校验 `<img src>` 安全地址：允许 http/https/根相对/普通相对路径与安全位图 base64，严禁 javascript: 与 data:image/svg+xml */
+function isSafeImageSrc(raw: string): boolean {
+  const decoded = decodeHtmlEntities(raw).trim();
+  if (!decoded) return false;
+  const compact = decoded.replace(/[\u0000- \u007f]+/g, "");
+  if (!compact) return false;
+  if (/^https?:\/\//i.test(compact)) return true;
+  if (/^data:/i.test(compact)) {
+    return /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(compact);
+  }
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  if (compact.startsWith("//")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(compact)) return false;
+  return true;
+}
+
+function isSafeCssColor(raw: string): boolean {
+  const v = raw.trim();
+  if (!v || v.length > 64) return false;
+  return (
+    /^#[0-9a-fA-F]{3,8}$/.test(v) ||
+    /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s/]+\s*\)$/i.test(v) ||
+    /^[a-zA-Z]{3,20}$/.test(v) ||
+    /^var\(--[a-zA-Z0-9_-]+\)$/.test(v)
+  );
+}
+
+function extractMarkColor(attrs: Record<string, string>): string | null {
+  const dataColor = decodeHtmlEntities(attrs["data-color"] ?? "").trim();
+  if (dataColor && isSafeCssColor(dataColor)) return dataColor;
+  const style = decodeHtmlEntities(attrs["style"] ?? "");
+  const bgMatch = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i.exec(style);
+  const bgColor = bgMatch?.[1]?.trim() ?? "";
+  if (bgColor && isSafeCssColor(bgColor)) return bgColor;
+  return null;
+}
+
+function htmlTagToImageBlock(tag: ParsedHtmlTag, recordEventWarning: boolean): InputBlock | null {
+  if (tag.name !== "img") return null;
+  const src = decodeHtmlEntities(tag.attrs["src"] ?? "").trim();
+  if (!isSafeImageSrc(src)) return null;
+  if (recordEventWarning && tag.hasEventAttr) warn("html", tag.raw);
+  const alt = decodeHtmlEntities(tag.attrs["alt"] ?? "");
+  const title = decodeHtmlEntities(tag.attrs["title"] ?? "").trim();
+  return {
+    type: "image",
+    props: {
+      src,
+      alt,
+      ...(title ? { title } : {}),
+    },
+  };
+}
+
+function parseStandaloneHtmlImage(trimmed: string, recordEventWarning: boolean): InputBlock | null {
+  if (!trimmed.startsWith("<")) return null;
+  const tag = parseHtmlOpenTag(trimmed, 0);
+  if (!tag || tag.name !== "img" || tag.end !== trimmed.length) return null;
+  return htmlTagToImageBlock(tag, recordEventWarning);
+}
+
+const PAIRED_HTML_MARK_TAGS: Record<string, string> = {
+  b: "bold",
+  strong: "bold",
+  i: "italic",
+  em: "italic",
+  u: "underline",
+  s: "strike",
+  del: "strike",
+};
+
+const DANGEROUS_RAW_HTML_TAGS = new Set(["script", "style", "iframe", "svg", "object", "embed"]);
 
 /* ------------------------------ 内联解析 ------------------------------ */
 
@@ -1512,47 +1810,169 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
       }
     }
 
-    // 下划线 <u>...</u>
-    if (text.startsWith("<u>", i)) {
-      const close = text.indexOf("</u>", i + 3);
-      if (close > 0) {
-        flush();
-        const inner = parseInline(text.slice(i + 3, close), inLink);
-        out.push(...applyMark(inner, "underline"));
-        i = close + 4;
+    // 安全白名单内联 HTML 标签、危险标签转义与注释
+    if (ch === "<") {
+      // HTML 注释按字面保留并记一条提示
+      if (text.startsWith("<!--", i)) {
+        const closeComment = text.indexOf("-->", i + 4);
+        const end = closeComment >= 0 ? closeComment + 3 : i + 4;
+        warn("html", "<!--");
+        buffer += text.slice(i, end);
+        i = end;
         continue;
       }
-    }
 
-    // 高亮 <mark>...</mark> 或 <mark data-color="...">...</mark>
-    if (text.startsWith("<mark", i)) {
-      const open = /^<mark(?:\s+data-color="([^"<>]*)")?\s*>/i.exec(text.slice(i));
-      if (open) {
-        const close = text.indexOf("</mark>", i + open[0].length);
-        if (close > 0) {
+      // 孤立闭合标签（如 </div>）按字面保留，不重复计数
+      const strayClose = /^<\/[a-zA-Z][a-zA-Z0-9-]*\s*>/.exec(text.slice(i));
+      if (strayClose) {
+        buffer += strayClose[0];
+        i += strayClose[0].length;
+        continue;
+      }
+
+      const openTag = parseHtmlOpenTag(text, i);
+      if (openTag) {
+        // 1. 换行标签：<br> / <br/> / <br />
+        if (openTag.name === "br") {
+          if (openTag.hasEventAttr) warn("html", openTag.raw);
           flush();
-          const inner = parseInline(text.slice(i + open[0].length, close), inLink);
-          const color = open[1]?.trim();
-          const mark: MarkSpec = color ? { type: "highlight", attrs: { color } } : "highlight";
-          out.push(...applyMark(inner, mark));
-          i = close + 7;
+          out.push({ type: "hardBreak" });
+          i = openTag.end;
+          continue;
+        }
+
+        // 2. 行内图片：<img src="..." alt="..." title="..." />
+        if (openTag.name === "img") {
+          const src = decodeHtmlEntities(openTag.attrs["src"] ?? "").trim();
+          if (!src || !isSafeImageSrc(src)) {
+            warn("html", openTag.raw);
+            buffer += openTag.raw;
+            i = openTag.end;
+            continue;
+          }
+          if (openTag.hasEventAttr) warn("html", openTag.raw);
+          warn("inline-image", openTag.raw);
+          const alt = decodeHtmlEntities(openTag.attrs["alt"] ?? "");
+          if (isSafeLinkHref(src) && !inLink) {
+            pushLink([{ type: "text", text: alt || src }], src);
+          } else {
+            buffer += alt || "[图片]";
+          }
+          i = openTag.end;
+          continue;
+        }
+
+        // 3. 安全链接：<a href="..." [title="..."]>inner</a>
+        if (openTag.name === "a" && !openTag.selfClosing) {
+          const closing = findClosingTag(text, "a", openTag.end);
+          if (closing) {
+            const rawHref = openTag.attrs["href"];
+            const href = rawHref !== undefined ? decodeHtmlEntities(rawHref).trim() : "";
+            if (href && !isSafeLinkHref(href)) {
+              // 危险协议（如 javascript: / vbscript: / data:）：绝不生成 link mark，整段按纯文本安全保留并提示
+              warn("html", openTag.raw);
+              buffer += text.slice(i, closing.tagEnd);
+              i = closing.tagEnd;
+              continue;
+            }
+            if (openTag.hasEventAttr) warn("html", openTag.raw);
+            flush();
+            const inner = parseInline(text.slice(openTag.end, closing.contentEnd), true);
+            const title = decodeHtmlEntities(openTag.attrs["title"] ?? "").trim();
+            if (href && !inLink) {
+              const linkAttrs: Record<string, unknown> = title ? { href, title } : { href };
+              out.push(...applyMark(inner, { type: "link", attrs: linkAttrs }));
+            } else {
+              out.push(...inner);
+            }
+            i = closing.tagEnd;
+            continue;
+          }
+        }
+
+        // 4. 行内代码：<code>...</code>（仅解码常见 HTML 实体，不递归解析内联标记）
+        if (openTag.name === "code" && !openTag.selfClosing) {
+          const closing = findClosingTag(text, "code", openTag.end);
+          if (closing) {
+            if (openTag.hasEventAttr) warn("html", openTag.raw);
+            flush();
+            const decoded = decodeHtmlEntities(text.slice(openTag.end, closing.contentEnd));
+            if (decoded.length > 0) {
+              out.push({ type: "text", text: decoded, marks: ["code"] });
+            }
+            i = closing.tagEnd;
+            continue;
+          }
+        }
+
+        // 5. 高亮：<mark>...</mark> / <mark data-color="..."> / <mark style="background-color:...">
+        if (openTag.name === "mark" && !openTag.selfClosing) {
+          const closing = findClosingTag(text, "mark", openTag.end);
+          if (closing) {
+            if (openTag.hasEventAttr) warn("html", openTag.raw);
+            flush();
+            const inner = parseInline(text.slice(openTag.end, closing.contentEnd), inLink);
+            const color = extractMarkColor(openTag.attrs);
+            const mark: MarkSpec = color ? { type: "highlight", attrs: { color } } : "highlight";
+            out.push(...applyMark(inner, mark));
+            i = closing.tagEnd;
+            continue;
+          }
+        }
+
+        // 6. 白名单成对样式标签：<b> / <strong> / <i> / <em> / <u> / <s> / <del>
+        const simpleMark = PAIRED_HTML_MARK_TAGS[openTag.name];
+        if (simpleMark && !openTag.selfClosing) {
+          const closing = findClosingTag(text, openTag.name, openTag.end);
+          if (closing) {
+            if (openTag.hasEventAttr) warn("html", openTag.raw);
+            flush();
+            const inner = parseInline(text.slice(openTag.end, closing.contentEnd), inLink);
+            out.push(...applyMark(inner, simpleMark));
+            i = closing.tagEnd;
+            continue;
+          }
+        }
+
+        // 7. 危险或非白名单标签：绝不解释执行，整段按纯文本安全保留并记录汇总提示
+        warn("html", openTag.raw);
+        if (DANGEROUS_RAW_HTML_TAGS.has(openTag.name) && !openTag.selfClosing) {
+          const closing = findClosingTag(text, openTag.name, openTag.end);
+          if (closing) {
+            buffer += text.slice(i, closing.tagEnd);
+            i = closing.tagEnd;
+            continue;
+          }
+        }
+        buffer += openTag.raw;
+        i = openTag.end;
+        continue;
+      }
+    } else if (ch === "$" && text[i + 1] === "$") {
+      // 行内双美元公式 $$...$$ → inlineMath（不跨行、内容非空，内部 _ * 不当强调解析）
+      let close = -1;
+      for (let j = i + 2; j < text.length - 1; j++) {
+        if (text[j] === "\\") {
+          j++;
+          continue;
+        }
+        if (text[j] === "\n") break;
+        if (text[j] === "$" && text[j + 1] === "$") {
+          close = j;
+          break;
+        }
+      }
+      if (close > i + 2) {
+        const latex = text.slice(i + 2, close).trim();
+        if (latex.length > 0) {
+          flush();
+          out.push({ type: "inlineMath", latex });
+          i = close + 2;
           continue;
         }
       }
-    }
-
-    // 其他 HTML 标签、注释、$$ 公式：按字面保留，记一条提示
-    // 结束标签不单独计数，一对标签算一处
-    if (ch === "<") {
-      const tag = /^(?:<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>|<!--)/.exec(text.slice(i));
-      if (tag && !/^<(?:u|mark(?:\s+data-color="[^"<>]*")?)>$/i.test(tag[0])) warn("html", tag[0]);
-    } else if (ch === "$" && text[i + 1] === "$") {
-      // 单行内的 $$...$$ 按字面收下，里面的 _ * 不当强调解析
-      const close = text.indexOf("$$", i + 2);
-      const end = close < 0 ? i + 2 : close + 2;
-      warn("math", text.slice(i, end));
-      buffer += text.slice(i, end);
-      i = end;
+      buffer += "$$";
+      i += 2;
       continue;
     } else if (ch === "$" && text[i + 1] !== undefined && text[i + 1] !== "$" && !/\s/.test(text[i + 1]!)) {
       // 行内数学公式：$...$（非空、首尾不贴空格、不跨行）
@@ -1596,6 +2016,7 @@ type MarkSpec = string | { type: string; attrs: Record<string, unknown> };
  * 免得丢掉地址；粗体、斜体这类只是样式，让给代码。
  */
 function applyMark(nodes: InlineNode[], mark: MarkSpec): InlineNode[] {
+  const targetName = typeof mark === "string" ? mark : mark.type;
   return nodes.map((n) => {
     if (n.type === "hardBreak") return n;
     const marks = (n.marks ?? []) as MarkSpec[];
@@ -1603,6 +2024,7 @@ function applyMark(nodes: InlineNode[], mark: MarkSpec): InlineNode[] {
       if (typeof mark === "string" || mark.type !== "link") return n;
       return { ...n, marks: [...marks.filter((m) => m !== "code"), mark] as InlineNode["marks"] };
     }
+    if (marks.some((m) => (typeof m === "string" ? m : m.type) === targetName)) return n;
     return { ...n, marks: [...marks, mark] as InlineNode["marks"] };
   });
 }

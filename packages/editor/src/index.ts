@@ -22,3 +22,4 @@ export * from "./blocks/embed-block.js";
 export * from "./blocks/toc.js";
 export * from "./blocks/inline-database.js";
 export * from "./marks/comment.js";
+export { Clipboard, type ClipboardOptions, type MarkdownPasteEvent } from "./clipboard-extension.js";

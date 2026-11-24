@@ -26,7 +26,7 @@ import { TocBlock } from "./blocks/toc.js";
 import { InlineDatabase } from "./blocks/inline-database.js";
 import { CodeBlock, lowlight } from "./blocks/code-block.js";
 import { CommentMark } from "./marks/comment.js";
-import { Clipboard } from "./clipboard-extension.js";
+import { Clipboard, type ClipboardOptions } from "./clipboard-extension.js";
 import { ImageFallback } from "./image-fallback.js";
 
 /** Yjs 协作快照固定 fragment 名（与服务端 yjs_snapshots.fragment 一致；放此处避免前端仅引 FRAGMENT 时拖入 ydoc/codec/zod） */
@@ -197,6 +197,8 @@ export const BlockIdentity = Extension.create({
 export interface SynoExtensionsOptions {
   /** 协作编辑模式：禁用 StarterKit 本地 UndoRedo，由 Yjs yUndoPlugin 独占撤销栈 */
   collaborative?: boolean;
+  /** 剪贴板粘贴扩展配置（如 Markdown 自动粘贴后的回退提示回调） */
+  clipboard?: ClipboardOptions;
 }
 
 /**
@@ -236,7 +238,7 @@ export function synoExtensions(options: SynoExtensionsOptions = {}): Extensions 
     BlockIdentity,
     BlockIdAssigner,
     ImeGuard,
-    Clipboard,
+    options.clipboard ? Clipboard.configure(options.clipboard) : Clipboard,
     // 只加 DOM 标记，不动 schema —— 服务端校验用同一份列表，多一个
     // 「会给节点加属性」的扩展会让两端解析结果不一致
     ImageFallback,
