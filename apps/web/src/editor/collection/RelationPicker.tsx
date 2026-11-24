@@ -158,14 +158,14 @@ export function RelationPicker({
           >
             <input
               className={styles.searchInput}
-              placeholder="搜索目标集合记录…"
+              placeholder="搜索目标数据库记录…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoFocus
             />
             <div className={styles.list} role="listbox" aria-multiselectable="true" aria-label={label}>
               {!targetCollectionId ? (
-                <div className={styles.empty}>请先在列设置中填写目标集合 ID</div>
+                <div className={styles.empty}>请先在列设置中填写目标数据库 ID</div>
               ) : loading ? (
                 <div className={styles.empty}>正在加载关联记录…</div>
               ) : filtered.length === 0 ? (

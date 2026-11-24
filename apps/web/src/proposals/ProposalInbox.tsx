@@ -115,13 +115,15 @@ interface FailedTaskInboxItem {
 export interface ProposalInboxProps {
   token: string;
   leftOffset?: number;
+  initialTab?: CategoryTab;
+  initialTabVersion?: number;
   onClose: () => void;
   onApplied?: () => void;
   onNavigateNode?: (nodeId: string) => void;
   onCountsChange?: (total: number) => void;
 }
 
-type CategoryTab = "proposals" | "mentions" | "stale" | "failedTasks";
+export type CategoryTab = "proposals" | "mentions" | "stale" | "failedTasks";
 type ProposalFilter = "open" | "resolved";
 type MentionFilter = "unread" | "all";
 type FailedFilter = "unacked" | "all";
@@ -145,7 +147,7 @@ const OP_LABEL: Record<string, string> = {
   "node.restore": "恢复节点",
   "record.create": "新建记录",
   "record.update": "修改记录",
-  "collection.updateSchema": "修改集合字段",
+  "collection.updateSchema": "修改数据库字段",
   "file.upload": "上传文件",
   "file.delete": "删除文件",
   "proposal.create": "提交提案",
@@ -162,13 +164,23 @@ const EMPTY_COUNTS: InboxCounts = {
 export default function ProposalInbox({
   token,
   leftOffset = 270,
+  initialTab,
+  initialTabVersion,
   onClose,
   onApplied,
   onNavigateNode,
   onCountsChange,
 }: ProposalInboxProps) {
   const headerRef = useRef<HTMLElement>(null);
-  const [category, setCategory] = useState<CategoryTab>("proposals");
+  const initialTabRef = useRef<CategoryTab | undefined>(initialTab);
+  initialTabRef.current = initialTab;
+  const [category, setCategory] = useState<CategoryTab>(initialTab ?? "proposals");
+
+  useEffect(() => {
+    if (initialTab) {
+      setCategory(initialTab);
+    }
+  }, [initialTab, initialTabVersion]);
 
   useLayoutEffect(() => {
     const dialog = headerRef.current?.closest<HTMLElement>('[role="dialog"]');
@@ -240,8 +252,9 @@ export default function ProposalInbox({
       setOpenProposals(openData.proposals);
       setResolvedProposals(recentData.proposals.filter((p) => p.status !== "open"));
 
-      // 首次打开收件箱时，若当前默认分栏为空而其他分栏有待办，保留用户的感知但默认优先切到首个非空待办分栏
-      if (isInitial) {
+      // 首次打开收件箱时，若未显式指定分栏，则优先切到首个非空待办分栏；
+      // 若调用方显式指定了 initialTab（例如首页「过期知识提醒」直达 stale），始终停留在目标分栏。
+      if (isInitial && !initialTabRef.current) {
         if (inboxData.counts.proposals > 0) setCategory("proposals");
         else if (inboxData.counts.mentions > 0) setCategory("mentions");
         else if (inboxData.counts.stale > 0) setCategory("stale");

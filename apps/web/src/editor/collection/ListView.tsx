@@ -280,7 +280,7 @@ export default function ListView({
       {visible.length === 0 ? (
         <div className={styles.state}>
           {records.length === 0 && !filterActive && !searchQuery.trim() ? (
-            <p>集合里还没有记录，点击右上角「新建」添加第一条。</p>
+            <p>数据库里还没有记录，点击右上角「新建」添加第一条。</p>
           ) : (
             <>
               <p>没有匹配的记录</p>

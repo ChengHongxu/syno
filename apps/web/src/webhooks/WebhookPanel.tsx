@@ -68,7 +68,7 @@ const FILTER_PRESETS: Array<{ label: string; dsl: string }> = [
   { label: "全部事件", dsl: "" },
   { label: "仅 Agent 改动", dsl: "actor:agent" },
   { label: "文档正文变更", dsl: "type:doc op:node.*" },
-  { label: "集合与记录变更", dsl: "type:collection,record op:collection.*,record.*" },
+  { label: "数据库与记录变更", dsl: "type:collection,record op:collection.*,record.*" },
   { label: "高风险动作（L2+）", dsl: "risk>=2" },
   { label: "Agent 高风险提案", dsl: "actor:agent risk>=2 status:pending_approval,applied" },
 ];

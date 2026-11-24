@@ -410,7 +410,7 @@ export default function CalendarView({
     return (
       <div className={styles.wrap} data-testid="calendar-view">
         <div className={styles.emptyState}>
-          <h3 className={styles.emptyTitle}>当前集合还没有「日期」字段</h3>
+          <h3 className={styles.emptyTitle}>当前数据库还没有「日期」字段</h3>
           <p className={styles.emptyDesc}>
             日历视图需要按一个日期字段排列记录。你可以一键添加默认「日期」字段，或在表格字段设置中自行配置。
           </p>

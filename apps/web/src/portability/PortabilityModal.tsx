@@ -553,7 +553,7 @@ export function PortabilityModal({
               </summary>
               <pre className={styles.treeList}>{`syno-export-<workspace>.zip
 ├── manifest.json          # 导出清单与数量统计
-├── markdown/<空间>/       # 层级目录 .md 文档与集合 .csv / .schema.json
+├── markdown/<空间>/       # 层级目录 .md 文档与数据库 .csv / .schema.json
 ├── json/                  # 无损 nodes.json / spaces.json / edges.json / files.json
 └── attachments/           # 原始图片与附件字节（Markdown 已改写为相对路径）`}</pre>
             </details>
@@ -731,11 +731,11 @@ export function PortabilityModal({
                   </div>
                   <div className={styles.statItem}>
                     <span className={styles.statVal}>{importResult.stats.collections}</span>
-                    <span className={styles.statLabel}>转换集合</span>
+                    <span className={styles.statLabel}>转换数据库</span>
                   </div>
                   <div className={styles.statItem}>
                     <span className={styles.statVal}>{importResult.stats.records}</span>
-                    <span className={styles.statLabel}>集合记录</span>
+                    <span className={styles.statLabel}>数据库记录</span>
                   </div>
                   <div className={styles.statItem}>
                     <span className={styles.statVal}>{importResult.stats.attachments}</span>

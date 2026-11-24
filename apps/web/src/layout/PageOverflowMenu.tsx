@@ -301,16 +301,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         onSelect: () => runAndClose(onMove),
       },
       {
-        id: "trash",
-        label: "移至回收站",
-        keywords: "删除 移至 回收站 垃圾箱 trash delete",
-        icon: <TrashIcon />,
-        danger: true,
-        disabled: !canEdit,
-        testId: "page-trash-btn",
-        onSelect: () => runAndClose(onTrash),
-      },
-      {
         id: "verify",
         label: reviewState === "verified" ? "取消已验证" : "标记为已验证",
         keywords: "知识 治理 验证 复审 审批 verified",
@@ -390,6 +380,16 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         disabled: exportDisabled,
         testId: "page-export-btn",
         onSelect: () => runAndClose(onOpenExport),
+      },
+      {
+        id: "trash",
+        label: "移至回收站",
+        keywords: "删除 移至 回收站 垃圾箱 trash delete",
+        icon: <TrashIcon />,
+        danger: true,
+        disabled: !canEdit,
+        testId: "page-trash-btn",
+        onSelect: () => runAndClose(onTrash),
       },
     );
 
@@ -727,7 +727,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               className={styles.item}
               disabled={!canEdit || reviewBusy}
               data-testid="page-verify-btn"
-              title="已验证的页面或集合受风险分级保护，Agent 修改必须经人工审批"
+              title="已验证的页面或数据库受风险分级保护，Agent 修改必须经人工审批"
               onClick={() =>
                 runAndClose(reviewState === "verified" ? onClearVerified : onMarkVerified)
               }
@@ -864,20 +864,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               </span>
               <span className={styles.itemLabel}>移动到…</span>
             </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className={`${styles.item} ${styles.itemDanger}`}
-              disabled={!canEdit}
-              data-testid="page-trash-btn"
-              onClick={() => runAndClose(onTrash)}
-            >
-              <span className={styles.itemIcon}>
-                <TrashIcon />
-              </span>
-              <span className={styles.itemLabel}>移至回收站</span>
-            </button>
           </div>
 
           <hr className={styles.divider} role="separator" />
@@ -1004,6 +990,24 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                 <ExportIcon />
               </span>
               <span className={styles.itemLabel}>导出…</span>
+            </button>
+          </div>
+
+          <hr className={styles.divider} role="separator" />
+
+          <div className={styles.section} role="group" aria-label="危险操作">
+            <button
+              type="button"
+              role="menuitem"
+              className={`${styles.item} ${styles.itemDanger}`}
+              disabled={!canEdit}
+              data-testid="page-trash-btn"
+              onClick={() => runAndClose(onTrash)}
+            >
+              <span className={styles.itemIcon}>
+                <TrashIcon />
+              </span>
+              <span className={styles.itemLabel}>移至回收站</span>
             </button>
           </div>
 

@@ -21,6 +21,7 @@ import {
 } from "../components/icons.tsx";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import type { PendingInlineComment } from "./CommentsDrawer.tsx";
+import type { CategoryTab as InboxCategoryTab } from "../proposals/ProposalInbox.tsx";
 import type { SettingsTab } from "../settings/WorkspaceSettingsModal.tsx";
 import type { ShareAnchorRect, ShareModalInitialTab } from "../share/ShareModal.tsx";
 import {
@@ -437,6 +438,10 @@ export default function Shell({ token, onLogout }: Props) {
   // S-08：侧栏行的 ⋯ 菜单（重命名 / 删除），一次只开一个
   const [rowMenu, setRowMenu] = useState<{ nodeId: string; renaming: boolean } | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxTabRequest, setInboxTabRequest] = useState<{
+    tab: InboxCategoryTab;
+    version: number;
+  } | null>(null);
   const [inboxTotal, setInboxTotal] = useState(0);
   const [inboxStaleCount, setInboxStaleCount] = useState(0);
   const [verifyDueDays, setVerifyDueDays] = useState(90);
@@ -504,7 +509,7 @@ export default function Shell({ token, onLogout }: Props) {
   const lastSwipeEnd = useRef(0);
 
   const refreshSpaces = useCallback(() => {
-    callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
+    return callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
       .then((data) => {
         setSpaces(data.spaces);
         setActiveSpaceId((prev) => {
@@ -514,6 +519,37 @@ export default function Shell({ token, onLogout }: Props) {
       })
       .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
+
+  const handleCreateSpace = useCallback(async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const created = await callOp<{ space: { id: string; name: string } }>(
+      "space.create",
+      { name: trimmed },
+      token,
+    );
+    setSpaces((prev) =>
+      prev.some((s) => s.id === created.space.id) ? prev : [...prev, created.space],
+    );
+    await refreshSpaces();
+    setActiveSpaceId(created.space.id);
+    setShowAllRootPages(false);
+    setAccountMenuOpen(false);
+    setNotice({ title: `已创建空间「${created.space.name}」` });
+  }, [token, refreshSpaces]);
+
+  const openInbox = useCallback((tab?: InboxCategoryTab) => {
+    setSettingsState((prev) => ({ ...prev, open: false }));
+    setAccountMenuOpen(false);
+    setCreateOpen(false);
+    setDrawerOpen(false);
+    if (tab) {
+      setInboxTabRequest((prev) => ({ tab, version: (prev?.version ?? 0) + 1 }));
+    } else {
+      setInboxTabRequest(null);
+    }
+    setInboxOpen(true);
+  }, []);
 
   useEffect(() => {
     refreshSpaces();
@@ -1062,7 +1098,7 @@ export default function Shell({ token, onLogout }: Props) {
       refreshNodes();
       selectNode(data.node, "push");
     } catch (e) {
-      setNotice({ title: `新建集合失败：${errText(e)}` });
+      setNotice({ title: `新建数据库失败：${errText(e)}` });
     } finally {
       setCreating(false);
     }
@@ -1577,7 +1613,7 @@ export default function Shell({ token, onLogout }: Props) {
       {
         id: "new-collection",
         label: "新建数据库",
-        hint: "创建多视图集合表",
+        hint: "创建多视图数据库",
         icon: <TableIcon size={16} />,
         keywords: "new database collection table shujuku 新建 数据库 集合",
         run: () => { void createCollection(); },
@@ -1809,6 +1845,7 @@ export default function Shell({ token, onLogout }: Props) {
                 title="首页"
                 onClick={() => {
                   setInboxOpen(false);
+                  setInboxTabRequest(null);
                   clearActiveNode("push");
                   setDrawerOpen(false);
                 }}
@@ -1818,13 +1855,11 @@ export default function Shell({ token, onLogout }: Props) {
               </button>
               <button
                 className={styles.navItem}
+                aria-selected={inboxOpen}
+                data-testid="sidebar-inbox"
                 aria-label={`收件箱，${inboxTotal} 条待处理`}
                 title={`收件箱，${inboxTotal} 条待处理`}
-                onClick={() => {
-                  setSettingsState((prev) => ({ ...prev, open: false }));
-                  setInboxOpen(true);
-                  setDrawerOpen(false);
-                }}
+                onClick={() => openInbox()}
               >
                 <InboxIcon />
                 {!collapsed && <span className={styles.navText}>收件箱</span>}
@@ -2293,7 +2328,7 @@ export default function Shell({ token, onLogout }: Props) {
                   {/* 标题与单行统一工具栏全部由 CollectionPane 承接（N4 校准） */}
                   <Suspense
                     fallback={
-                      <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入集合">
+                      <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入数据库">
                         {[0, 1, 2, 3, 4].map((i) => (
                           <div key={i} className={styles.skelLine} style={{ width: "100%" }} />
                         ))}
@@ -2411,10 +2446,7 @@ export default function Shell({ token, onLogout }: Props) {
                   onCreateCollection={() => void createCollection()}
                   onOpenCapture={() => setCapture({})}
                   onOpenSearch={() => setSearchOpen(true)}
-                  onOpenInbox={() => {
-                    setSettingsState((prev) => ({ ...prev, open: false }));
-                    setInboxOpen(true);
-                  }}
+                  onOpenInbox={openInbox}
                   onImportMarkdown={() => fileInputRef.current?.click()}
                 />
               </Suspense>
@@ -2544,7 +2576,18 @@ export default function Shell({ token, onLogout }: Props) {
                 void createCollection();
               }}
             >
-              新建集合
+              新建数据库
+            </MenuItem>
+            <MenuItem
+              disabled={!defaultSpaceId || busy !== null}
+              data-testid="sidebar-create-import-md"
+              onClick={() => {
+                setCreateOpen(false);
+                setDrawerOpen(false);
+                fileInputRef.current?.click();
+              }}
+            >
+              导入 Markdown
             </MenuItem>
             <MenuItem
               onClick={() => {
@@ -2572,6 +2615,7 @@ export default function Shell({ token, onLogout }: Props) {
             setActiveSpaceId(spaceId);
             setShowAllRootPages(false);
           }}
+          onCreateSpace={handleCreateSpace}
           onChangeTheme={(pref) => {
             setThemePref(pref);
             applyThemePref(pref);
@@ -2619,8 +2663,11 @@ export default function Shell({ token, onLogout }: Props) {
         <ProposalInbox
           token={token}
           leftOffset={narrow ? 0 : collapsed ? 48 : railWidth}
+          initialTab={inboxTabRequest?.tab}
+          initialTabVersion={inboxTabRequest?.version}
           onClose={() => {
             setInboxOpen(false);
+            setInboxTabRequest(null);
             refreshInboxCount();
           }}
           onApplied={() => {
@@ -2629,6 +2676,7 @@ export default function Shell({ token, onLogout }: Props) {
           }}
           onNavigateNode={(nodeId) => {
             setInboxOpen(false);
+            setInboxTabRequest(null);
             openById(nodeId);
           }}
           onCountsChange={setInboxTotal}

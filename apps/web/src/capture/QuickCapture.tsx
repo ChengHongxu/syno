@@ -15,6 +15,7 @@ import styles from "./QuickCapture.module.css";
 
 interface InboxCandidate {
   id: string;
+  spaceId?: string;
   title: string;
   type?: string;
   props?: Record<string, unknown>;
@@ -23,11 +24,11 @@ interface InboxCandidate {
 interface Props {
   token: string;
   spaceId: string | null;
-  /** 侧栏已载入的节点；用来找已有的收集箱，省一次往返 */
+  /** 侧栏已载入的节点；用来找已有的速记本，省一次往返 */
   nodes: InboxCandidate[];
   initial?: Partial<CaptureDraft>;
   onClose: () => void;
-  /** 收集箱新建或追加成功后：刷新侧栏 */
+  /** 速记本新建或追加成功后：刷新侧栏 */
   onSaved: (inboxId: string, created: boolean) => void;
   onOpenInbox: (inboxId: string) => void;
 }
@@ -45,10 +46,10 @@ function errText(e: unknown): string {
 }
 
 /**
- * 快速捕获：任何页面一键记下闪念 / 待办 / 摘录，统一落进「收集箱」文档。
+ * 快速捕获：任何页面一键记下闪念 / 待办 / 摘录，统一落进「速记本」文档（兼容历史空间的「收集箱」）。
  *
  * 写入走 node.create / node.patchBlocks，和其他编辑一样进审计哈希链、
- * 可撤销；收集箱正被别人打开时，服务端会把追加推进协作文档，不会冲掉对方的编辑。
+ * 可撤销；速记本正被别人打开时，服务端会把追加推进协作文档，不会冲掉对方的编辑。
  */
 export default function QuickCapture({ token, spaceId, nodes, initial, onClose, onSaved, onOpenInbox }: Props) {
   const [kind, setKind] = useState<CaptureKind>(initial?.kind ?? "note");
@@ -57,7 +58,7 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
   const [sourceTitle, setSourceTitle] = useState(initial?.sourceTitle ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<{ inboxId: string; count: number } | null>(null);
+  const [saved, setSaved] = useState<{ inboxId: string; inboxTitle: string; count: number } | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -78,10 +79,15 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
   const draft: CaptureDraft = { kind, text, sourceUrl, sourceTitle };
   const empty = captureIsEmpty(draft);
 
-  async function findInbox(): Promise<string | null> {
-    const local = nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
-    if (local) return local.id;
-    // 侧栏可能还没载完（或收集箱刚被别处建出来），向服务端再确认一遍
+  async function findInbox(): Promise<{ id: string; title: string } | null> {
+    const local = nodes.find(
+      (n) =>
+        n.type === "doc" &&
+        n.props?.[CAPTURE_INBOX_PROP] === true &&
+        (!spaceId || !n.spaceId || n.spaceId === spaceId),
+    );
+    if (local) return { id: local.id, title: local.title.trim() || CAPTURE_INBOX_TITLE };
+    // 侧栏可能还没载完（或速记本刚被别处建出来），向服务端再确认一遍
     if (!spaceId) return null;
     let after: { sortKey: string; id: string } | undefined;
     for (let i = 0; i < 20; i++) {
@@ -90,7 +96,7 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
         nextCursor: { sortKey: string; id: string } | null;
       }>("node.list", { spaceId, limit: 200, after }, token);
       const hit = page.nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
-      if (hit) return hit.id;
+      if (hit) return { id: hit.id, title: hit.title.trim() || CAPTURE_INBOX_TITLE };
       if (!page.nextCursor) break;
       after = page.nextCursor;
     }
@@ -108,22 +114,24 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
     setError(null);
     try {
       const blocks = buildCaptureBlocks(draft);
-      const inboxId = await findInbox();
+      const existingInbox = await findInbox();
       let targetId: string;
+      let targetTitle: string;
       let created = false;
-      if (inboxId) {
+      if (existingInbox) {
         await callOp(
           "node.patchBlocks",
           {
-            nodeId: inboxId,
+            nodeId: existingInbox.id,
             patches: blocks.map((block) => ({ op: "insert", block })),
             rationale: `快速捕获：${CAPTURE_KIND_LABEL[kind]}`,
           },
           token,
         );
-        targetId = inboxId;
+        targetId = existingInbox.id;
+        targetTitle = existingInbox.title;
       } else {
-        const res = await callOp<{ node: { id: string } }>(
+        const res = await callOp<{ node: { id: string; title?: string } }>(
           "node.create",
           {
             spaceId,
@@ -135,15 +143,20 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
           token,
         );
         targetId = res.node.id;
+        targetTitle = res.node.title?.trim() || CAPTURE_INBOX_TITLE;
         created = true;
       }
       onSaved(targetId, created);
-      setSaved((prev) => ({ inboxId: targetId, count: (prev?.count ?? 0) + 1 }));
+      setSaved((prev) => ({
+        inboxId: targetId,
+        inboxTitle: targetTitle,
+        count: (prev?.count ?? 0) + 1,
+      }));
       setText("");
       setSourceUrl("");
       setSourceTitle("");
     } catch (err) {
-      setError(`没有存进收集箱：${errText(err)}`);
+      setError(`没有存进速记本：${errText(err)}`);
     } finally {
       setSaving(false);
     }
@@ -223,14 +236,17 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
 
           {error && <div className={styles.error} role="alert">{error}</div>}
           {saved && !error && (
-            <div className={styles.success} role="status">
-              <span>已存入收集箱{saved.count > 1 ? `（本次共 ${saved.count} 条）` : ""}</span>
+            <div className={styles.success} role="status" data-testid="quick-capture-success">
+              <span>
+                已存入「{saved.inboxTitle}」{saved.count > 1 ? `（本次共 ${saved.count} 条）` : ""}
+              </span>
               <button
                 type="button"
                 className={styles.linkBtn}
+                data-testid="quick-capture-open-inbox"
                 onClick={() => onOpenInbox(saved.inboxId)}
               >
-                打开收集箱
+                立即打开查看 →
               </button>
             </div>
           )}
@@ -240,7 +256,7 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
               <kbd>{formatShortcut("Mod+Enter")}</kbd> 保存 · <kbd>{formatShortcut("Esc")}</kbd> 关闭
             </span>
             <button type="submit" className={styles.primaryBtn} disabled={empty || saving}>
-              {saving ? "保存中…" : "存入收集箱"}
+              {saving ? "保存中…" : "存入速记本"}
             </button>
           </footer>
         </form>

@@ -16,6 +16,7 @@ export interface WorkspaceAccountMenuProps {
   themePref: ThemePref;
   triggerRef?: React.RefObject<HTMLElement | null>;
   onSelectSpace: (spaceId: string) => void;
+  onCreateSpace?: (name: string) => Promise<void>;
   onChangeTheme: (pref: ThemePref) => void;
   onOpenSettings: () => void;
   onLogout: () => void;
@@ -38,15 +39,29 @@ export default function WorkspaceAccountMenu({
   themePref,
   triggerRef,
   onSelectSpace,
+  onCreateSpace,
   onChangeTheme,
   onOpenSettings,
   onLogout,
   onClose,
 }: WorkspaceAccountMenuProps) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
+  const [creatingSpace, setCreatingSpace] = useState(false);
+  const [newSpaceName, setNewSpaceName] = useState("");
+  const [submittingSpace, setSubmittingSpace] = useState(false);
+  const [createSpaceError, setCreateSpaceError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const spaceInputRef = useRef<HTMLInputElement>(null);
+  const creatingSpaceRef = useRef(creatingSpace);
+  creatingSpaceRef.current = creatingSpace;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (creatingSpace) {
+      spaceInputRef.current?.focus();
+    }
+  }, [creatingSpace]);
 
   useEffect(() => {
     let cancelled = false;
@@ -72,6 +87,12 @@ export default function WorkspaceAccountMenu({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (creatingSpaceRef.current) {
+          setCreatingSpace(false);
+          setNewSpaceName("");
+          setCreateSpaceError(null);
+          return;
+        }
         onCloseRef.current();
         triggerRef?.current?.focus();
       }
@@ -83,6 +104,26 @@ export default function WorkspaceAccountMenu({
       document.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [triggerRef]);
+
+  async function handleSubmitCreateSpace() {
+    if (!onCreateSpace || submittingSpace) return;
+    const trimmed = newSpaceName.trim();
+    if (!trimmed) {
+      setCreateSpaceError("请输入空间名称");
+      return;
+    }
+    setSubmittingSpace(true);
+    setCreateSpaceError(null);
+    try {
+      await onCreateSpace(trimmed);
+      setNewSpaceName("");
+      setCreatingSpace(false);
+    } catch (err) {
+      setCreateSpaceError(err instanceof Error ? err.message : "创建空间失败");
+    } finally {
+      setSubmittingSpace(false);
+    }
+  }
 
   const displayName = self?.displayName?.trim() || "当前账号";
   const subtitle = self?.email?.trim() || self?.handle?.trim() || "";
@@ -113,39 +154,112 @@ export default function WorkspaceAccountMenu({
         </div>
       </div>
 
-      {spaces.length > 0 && (
+      {(spaces.length > 0 || onCreateSpace) && (
         <>
           <div className={styles.section}>
             <div className={styles.sectionLabel}>空间切换</div>
-            <div className={styles.spaceList}>
-              {spaces.map((space) => {
-                const isActive = space.id === effectiveSpaceId;
-                const badgeChar = (space.name.trim()[0] || "S").toUpperCase();
-                return (
-                  <button
-                    key={space.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isActive}
-                    data-active={isActive ? "true" : undefined}
-                    data-testid={`workspace-space-${space.id}`}
-                    className={styles.menuItem}
-                    onClick={() => {
-                      onSelectSpace(space.id);
-                      onClose();
+            {spaces.length > 0 && (
+              <div className={styles.spaceList}>
+                {spaces.map((space) => {
+                  const isActive = space.id === effectiveSpaceId;
+                  const badgeChar = (space.name.trim()[0] || "S").toUpperCase();
+                  return (
+                    <button
+                      key={space.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      data-active={isActive ? "true" : undefined}
+                      data-testid={`workspace-space-${space.id}`}
+                      className={styles.menuItem}
+                      onClick={() => {
+                        onSelectSpace(space.id);
+                        onClose();
+                      }}
+                    >
+                      <span className={styles.spaceBadge} aria-hidden="true">
+                        {badgeChar}
+                      </span>
+                      <span className={styles.itemText} title={space.name}>
+                        {space.name}
+                      </span>
+                      {isActive && <CheckIcon size={16} className={styles.checkIcon} />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {onCreateSpace && (
+              creatingSpace ? (
+                <form
+                  className={styles.spaceCreateForm}
+                  data-testid="workspace-create-space-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSubmitCreateSpace();
+                  }}
+                >
+                  <input
+                    ref={spaceInputRef}
+                    id="new-space-name-input"
+                    name="newSpaceName"
+                    type="text"
+                    className={styles.spaceCreateInput}
+                    value={newSpaceName}
+                    onChange={(e) => {
+                      setNewSpaceName(e.target.value);
+                      if (createSpaceError) setCreateSpaceError(null);
                     }}
-                  >
-                    <span className={styles.spaceBadge} aria-hidden="true">
-                      {badgeChar}
-                    </span>
-                    <span className={styles.itemText} title={space.name}>
-                      {space.name}
-                    </span>
-                    {isActive && <CheckIcon size={16} className={styles.checkIcon} />}
-                  </button>
-                );
-              })}
-            </div>
+                    placeholder="输入新空间名称"
+                    aria-label="新空间名称"
+                    maxLength={200}
+                    disabled={submittingSpace}
+                  />
+                  {createSpaceError && (
+                    <div className={styles.spaceCreateError} role="alert">
+                      {createSpaceError}
+                    </div>
+                  )}
+                  <div className={styles.spaceCreateActions}>
+                    <button
+                      type="submit"
+                      className={styles.spaceCreateSubmit}
+                      data-testid="workspace-create-space-submit"
+                      disabled={submittingSpace || !newSpaceName.trim()}
+                    >
+                      {submittingSpace ? "创建中…" : "创建"}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.spaceCreateCancel}
+                      data-testid="workspace-create-space-cancel"
+                      disabled={submittingSpace}
+                      onClick={() => {
+                        setCreatingSpace(false);
+                        setNewSpaceName("");
+                        setCreateSpaceError(null);
+                      }}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`${styles.menuItem} ${styles.createSpaceBtn}`}
+                  data-testid="workspace-create-space-trigger"
+                  onClick={() => {
+                    setCreatingSpace(true);
+                    setCreateSpaceError(null);
+                  }}
+                >
+                  <span className={styles.createSpaceIcon} aria-hidden="true">+</span>
+                  <span className={styles.itemText}>新建空间</span>
+                </button>
+              )
+            )}
           </div>
           <div className={styles.divider} role="separator" />
         </>

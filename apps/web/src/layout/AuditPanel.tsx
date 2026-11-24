@@ -234,7 +234,7 @@ function backlinkKindLabel(kind?: string, targetBlockId?: string | null, fieldNa
     case "embeds":
       return "同步嵌入";
     case "rel_field":
-      return fieldName ? `集合关联 · ${fieldName}` : "集合关联";
+      return fieldName ? `数据库关联 · ${fieldName}` : "数据库关联";
     case "uncreated":
       return "待建已绑定";
     default:

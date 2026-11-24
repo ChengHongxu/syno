@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState } from "@syno/ui";
-import { getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
+import { callOp, getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import {
   formatRelativeTimeZh,
@@ -31,6 +31,8 @@ export interface HomeNodeItem {
   updatedAt?: string;
 }
 
+export type HomeInboxTab = "proposals" | "mentions" | "stale" | "failedTasks";
+
 interface Props {
   token: string;
   spaceName: string;
@@ -46,8 +48,93 @@ interface Props {
   onCreateCollection: () => void;
   onOpenCapture: () => void;
   onOpenSearch: () => void;
-  onOpenInbox: () => void;
+  onOpenInbox: (tab?: HomeInboxTab) => void;
   onImportMarkdown: () => void;
+}
+
+const MAX_EXCERPT_LEN = 120;
+const excerptCache = new Map<string, { updatedAt: string; text: string }>();
+const excerptInFlight = new Map<string, Promise<string>>();
+
+function normalizeExcerpt(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  return collapsed.length > MAX_EXCERPT_LEN
+    ? `${collapsed.slice(0, MAX_EXCERPT_LEN - 1)}…`
+    : collapsed;
+}
+
+function extractStaticExcerpt(node: HomeNodeItem): string | null {
+  const props = node.props;
+  if (props) {
+    const desc = typeof props.description === "string" ? normalizeExcerpt(props.description) : "";
+    if (desc) return desc;
+    const summary = typeof props.summary === "string" ? normalizeExcerpt(props.summary) : "";
+    if (summary) return summary;
+  }
+  if (node.type === "collection") {
+    const schema = props?.schema as { fields?: Array<{ name?: unknown }> } | undefined;
+    if (schema && Array.isArray(schema.fields) && schema.fields.length > 0) {
+      const names = schema.fields
+        .map((f) => (typeof f?.name === "string" ? f.name.trim() : ""))
+        .filter(Boolean);
+      if (names.length > 0) {
+        const preview = names.slice(0, 4).join("、");
+        return `包含 ${names.length} 个字段：${preview}${names.length > 4 ? "…" : ""}`;
+      }
+    }
+    return "多视图结构化数据库";
+  }
+  return null;
+}
+
+function fetchDocExcerpt(nodeId: string, updatedAt: string, token: string): Promise<string> {
+  const cached = excerptCache.get(nodeId);
+  if (cached && cached.updatedAt === updatedAt) {
+    return Promise.resolve(cached.text);
+  }
+  const inflightKey = `${nodeId}:${updatedAt}`;
+  const existing = excerptInFlight.get(inflightKey);
+  if (existing) return existing;
+
+  const req = callOp<{ text?: string }>(
+    "node.get",
+    { nodeId, includeDoc: true },
+    token,
+  )
+    .then((res) => {
+      const text = normalizeExcerpt(typeof res.text === "string" ? res.text : "");
+      excerptCache.set(nodeId, { updatedAt, text });
+      return text;
+    })
+    .catch(() => "")
+    .finally(() => {
+      excerptInFlight.delete(inflightKey);
+    });
+  excerptInFlight.set(inflightKey, req);
+  return req;
+}
+
+function ImportMdIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      width={16}
+      height={16}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" y1="3" x2="12" y2="15" />
+    </svg>
+  );
 }
 
 function greetingPrefix(): string {
@@ -71,11 +158,11 @@ function formatTodayZh(): string {
   }
 }
 
-function CoverThumb({ cover, token }: { cover: PageCover | null; token: string }) {
+function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
   const [resolvedUrl, setResolvedUrl] = useState("");
 
   useEffect(() => {
-    if (!cover || cover.type !== "url") {
+    if (cover.type !== "url") {
       setResolvedUrl("");
       return;
     }
@@ -98,9 +185,6 @@ function CoverThumb({ cover, token }: { cover: PageCover | null; token: string }
     };
   }, [cover, token]);
 
-  if (!cover) {
-    return <div className={styles.cardCoverPlaceholder} aria-hidden />;
-  }
   if (cover.type === "url") {
     return (
       <div className={styles.cardCover}>
@@ -113,7 +197,7 @@ function CoverThumb({ cover, token }: { cover: PageCover | null; token: string }
             loading="lazy"
           />
         ) : (
-          <div className={styles.cardCoverPlaceholder} aria-hidden />
+          <div className={styles.cardCoverLoading} aria-hidden />
         )}
       </div>
     );
@@ -170,6 +254,76 @@ export default function HomePane({
       .slice(0, 8);
   }, [visibleNodes]);
 
+  const [docExcerpts, setDocExcerpts] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const [id, entry] of excerptCache.entries()) {
+      init[id] = entry.text;
+    }
+    return init;
+  });
+
+  useEffect(() => {
+    const cachedSync: Record<string, string> = {};
+    let hasCachedSync = false;
+    const targets: HomeNodeItem[] = [];
+
+    for (const node of recentNodes) {
+      if (node.type === "collection") continue;
+      if (readPageCover(node.props)) continue;
+      if (extractStaticExcerpt(node) !== null) continue;
+      const stamp = node.updatedAt ?? "";
+      const cached = excerptCache.get(node.id);
+      if (cached && cached.updatedAt === stamp) {
+        cachedSync[node.id] = cached.text;
+        hasCachedSync = true;
+      } else {
+        targets.push(node);
+      }
+    }
+
+    if (hasCachedSync) {
+      setDocExcerpts((prev) => {
+        for (const [id, text] of Object.entries(cachedSync)) {
+          if (prev[id] !== text) return { ...prev, ...cachedSync };
+        }
+        return prev;
+      });
+    }
+
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    const batchSize = 4;
+    void (async () => {
+      for (let i = 0; i < targets.length; i += batchSize) {
+        if (cancelled) return;
+        const batch = targets.slice(i, i + batchSize);
+        const results = await Promise.all(
+          batch.map(async (node) => {
+            const text = await fetchDocExcerpt(node.id, node.updatedAt ?? "", token);
+            return [node.id, text] as const;
+          }),
+        );
+        if (cancelled) return;
+        setDocExcerpts((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [id, text] of results) {
+            if (next[id] !== text) {
+              next[id] = text;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [recentNodes, token]);
+
   const stats = useMemo(() => {
     let docs = 0;
     let collections = 0;
@@ -218,6 +372,16 @@ export default function HomePane({
         >
           <TableIcon size={16} className={styles.quickIcon} />
           <span>新建数据库</span>
+        </button>
+        <button
+          type="button"
+          className={styles.quickBtn}
+          onClick={onImportMarkdown}
+          disabled={!canCreate || busyImport}
+          data-testid="home-import-markdown"
+        >
+          <ImportMdIcon className={styles.quickIcon} />
+          <span>{busyImport ? "导入中…" : "导入 Markdown"}</span>
         </button>
         <button
           type="button"
@@ -279,34 +443,79 @@ export default function HomePane({
             {recentNodes.map((node) => {
               const icon = readPageIcon(node.props);
               const cover = readPageCover(node.props);
+              const isCollection = node.type === "collection";
+              const typeLabel = isCollection ? "数据库" : "文档";
+              const staticExcerpt = extractStaticExcerpt(node);
+              const hasFetchedExcerpt = Object.prototype.hasOwnProperty.call(docExcerpts, node.id);
+              const excerptText = staticExcerpt ?? (hasFetchedExcerpt ? docExcerpts[node.id] : null);
+              const timeText = formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新";
+
               return (
                 <a
                   key={node.id}
                   href={`?n=${encodeURIComponent(node.id)}`}
                   className={styles.docCard}
                   data-home-node-id={node.id}
+                  data-has-cover={cover ? "true" : "false"}
                   onClick={(event) => {
                     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                     event.preventDefault();
                     onOpenNode(node.id);
                   }}
                 >
-                  <CoverThumb cover={cover} token={token} />
-                  <div className={styles.cardBody}>
-                    <div className={styles.cardIconWrap} aria-hidden>
-                      {icon ? (
-                        <span className={styles.cardEmoji}>{icon}</span>
-                      ) : node.type === "collection" ? (
-                        <TableIcon size={16} className={styles.quickIcon} />
-                      ) : (
-                        <FileDocIcon size={16} className={styles.quickIcon} />
-                      )}
-                    </div>
-                    <div className={styles.cardTitle}>{node.title || "无标题"}</div>
-                    <div className={styles.cardTime}>
-                      {formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}
-                    </div>
-                  </div>
+                  {cover ? (
+                    <>
+                      <CoverThumb cover={cover} token={token} />
+                      <div className={styles.cardBody}>
+                        <div className={styles.cardIconWrap} aria-hidden>
+                          {icon ? (
+                            <span className={styles.cardEmoji}>{icon}</span>
+                          ) : isCollection ? (
+                            <TableIcon size={16} className={styles.quickIcon} />
+                          ) : (
+                            <FileDocIcon size={16} className={styles.quickIcon} />
+                          )}
+                        </div>
+                        <div className={styles.cardTitle}>{node.title || "无标题"}</div>
+                        <div className={styles.cardFooter}>
+                          <span className={styles.cardTime}>{timeText}</span>
+                          <span className={styles.cardTypeBadge}>{typeLabel}</span>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className={styles.cardCompactHeader}>
+                        <div className={styles.cardCompactIcon} aria-hidden>
+                          {icon ? (
+                            <span className={styles.cardEmoji}>{icon}</span>
+                          ) : isCollection ? (
+                            <TableIcon size={16} className={styles.quickIcon} />
+                          ) : (
+                            <FileDocIcon size={16} className={styles.quickIcon} />
+                          )}
+                        </div>
+                        <span className={styles.cardTypeBadge}>{typeLabel}</span>
+                      </div>
+                      <div className={styles.cardBodyNoCover}>
+                        <div className={styles.cardTitle}>{node.title || "无标题"}</div>
+                        {excerptText !== null && (
+                          <p
+                            className={
+                              excerptText
+                                ? styles.cardExcerpt
+                                : `${styles.cardExcerpt} ${styles.cardExcerptEmpty}`
+                            }
+                          >
+                            {excerptText || "空白文档"}
+                          </p>
+                        )}
+                        <div className={styles.cardFooter}>
+                          <span className={styles.cardTime}>{timeText}</span>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </a>
               );
             })}
@@ -386,7 +595,8 @@ export default function HomePane({
             <button
               type="button"
               className={styles.govLinkBtn}
-              onClick={onOpenInbox}
+              data-testid="home-open-inbox-proposals"
+              onClick={() => onOpenInbox("proposals")}
             >
               进入收件箱 →
             </button>
@@ -410,7 +620,8 @@ export default function HomePane({
             <button
               type="button"
               className={styles.govLinkBtn}
-              onClick={onOpenInbox}
+              data-testid="home-open-inbox-stale"
+              onClick={() => onOpenInbox("stale")}
             >
               查看复盘清单 →
             </button>

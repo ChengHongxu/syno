@@ -17,9 +17,9 @@ export const CAPTURE_KIND_LABEL: Record<CaptureKind, string> = {
   quote: "摘录",
 };
 
-/** 收集箱节点的标记：props.captureInbox === true */
+/** 速记本（历史版本称「收集箱」）节点的标记：props.captureInbox === true */
 export const CAPTURE_INBOX_PROP = "captureInbox";
-export const CAPTURE_INBOX_TITLE = "收集箱";
+export const CAPTURE_INBOX_TITLE = "速记本";
 
 type Inline =
   | { type: "text"; text: string; marks?: (string | { type: string; attrs: Record<string, unknown> })[] }

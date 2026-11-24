@@ -33,7 +33,7 @@ function kindLabel(link: Backlink): string {
     case "embeds":
       return "同步嵌入";
     case "rel_field":
-      return link.fieldName ? `集合关联 · ${link.fieldName}` : "集合关联";
+      return link.fieldName ? `数据库关联 · ${link.fieldName}` : "数据库关联";
     case "uncreated":
       return "待建已绑定";
     default:
