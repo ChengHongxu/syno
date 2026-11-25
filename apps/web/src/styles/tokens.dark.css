@@ -61,5 +61,25 @@
   --code-syntax-tag: #7ee787;
   --code-syntax-punctuation: #c9d1d9;
   --code-syntax-deletion: #ff7b72;
+  --pele-bg:          var(--paper);
+  --pele-fg:          var(--ink);
+  --pele-fg-on-light: #100f0f;
+  --pele-fg-on-dark:  #fffcf0;
+  --pele-muted:       var(--ink-2);
+  --pele-line:        var(--ink-2);
+  --pele-surface:     var(--surface-sunk);
+  --pele-surface-alt: #2a2a28;
+  --pele-border:      var(--hairline-strong);
+  --pele-accent:      #4385be;
+  --pele-critical:    #d14d41;
+  --pele-error:       var(--danger);
+  --pele-series-1:    #4385be;
+  --pele-series-2:    #3aa99f;
+  --pele-series-3:    #879a39;
+  --pele-series-4:    #d0a215;
+  --pele-series-5:    #da702c;
+  --pele-series-6:    #8b7ec8;
+  --pele-series-7:    #ce5d97;
+  --pele-series-8:    #d14d41;
   color-scheme: dark;
 }

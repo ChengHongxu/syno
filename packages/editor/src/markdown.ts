@@ -23,6 +23,11 @@ import {
   type InputBlock,
 } from "@syno/blocks";
 import { CALLOUT_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
+import { normalizeCodeLanguage } from "./blocks/code-block.js";
+import { normalizeMathLatex } from "./blocks/math.js";
+import { matchEmojiShortcode } from "./emoji.js";
+
+export { normalizeMathLatex };
 
 /* ============================== 导出 ============================== */
 
@@ -142,17 +147,24 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
     case "image": {
       const src = typeof block.props["src"] === "string" ? block.props["src"] : "";
       const alt = typeof block.props["alt"] === "string" ? block.props["alt"] : "";
-      const caption =
-        (typeof block.props["caption"] === "string" && block.props["caption"].trim()) ||
-        (typeof block.props["title"] === "string" && block.props["title"].trim()) ||
-        "";
+      const href = typeof block.props["href"] === "string" ? block.props["href"].trim() : "";
+      const title = typeof block.props["title"] === "string" ? block.props["title"].trim() : "";
+      const caption = typeof block.props["caption"] === "string" ? block.props["caption"].trim() : "";
       // 没有 src 的图片没有任何可还原的信息，写一行注释比写个坏链接诚实
       if (!src) {
         out.push(`${pad}<!-- 图片缺少 src -->\n\n`);
         return;
       }
-      const titleSuffix = caption ? ` "${caption.replace(/([\\"])/g, "\\$1")}"` : "";
-      out.push(`${pad}![${alt.replace(/([[\]])/g, "\\$1")}](${src}${titleSuffix})\n\n`);
+      const escapedAlt = alt.replace(/([[\]])/g, "\\$1");
+      if (href) {
+        const linkTitle = title || caption;
+        const linkTitleSuffix = linkTitle ? ` "${linkTitle.replace(/([\\"])/g, "\\$1")}"` : "";
+        out.push(`${pad}[![${escapedAlt}](${linkDest(src)})](${linkDest(href)}${linkTitleSuffix})\n\n`);
+        return;
+      }
+      const label = caption || title;
+      const titleSuffix = label ? ` "${label.replace(/([\\"])/g, "\\$1")}"` : "";
+      out.push(`${pad}![${escapedAlt}](${src}${titleSuffix})\n\n`);
       return;
     }
     case "callout": {
@@ -406,6 +418,8 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
       if (has("italic")) piece = `*${piece}*`;
       if (has("strike")) piece = `~~${piece}~~`;
       if (has("underline")) piece = `<u>${piece}</u>`;
+      if (has("subscript")) piece = `<sub>${piece}</sub>`;
+      if (has("superscript")) piece = `<sup>${piece}</sup>`;
       if (highlight) {
         const color = markAttr(highlight, "color");
         piece = color ? `<mark data-color="${escapeHtmlAttr(color)}">${piece}</mark>` : `<mark>${piece}</mark>`;
@@ -413,7 +427,9 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
       // textStyle（文字颜色）在纯 Markdown 中安全降级为正文，不输出脏 HTML span
       if (link) {
         const href = linkHref(link);
-        piece = href ? `[${piece}](${linkDest(href)})` : piece;
+        const title = markAttr(link, "title").trim();
+        const titleSuffix = title ? ` "${title.replace(/([\\"])/g, "\\$1")}"` : "";
+        piece = href ? `[${piece}](${linkDest(href)}${titleSuffix})` : piece;
       }
     }
     out += piece;
@@ -506,7 +522,7 @@ const WARNING_TEXT: Record<MarkdownWarningKind, { message: string; hint: string 
   },
   html: {
     message: "非白名单 HTML 标签或危险属性已按纯文本安全保留",
-    hint: "仅安全解析 <a>、<img>、<b>/<strong>、<i>/<em>、<u>、<mark>、<code>、<s>/<del>、<br>、<details>/<summary>，其余标签或脚本协议不会执行",
+    hint: "仅安全解析 <a>、<img>、<b>/<strong>、<i>/<em>、<u>、<sub>、<sup>、<mark>、<code>、<s>/<del>、<br>、<details>/<summary>，其余标签或脚本协议不会执行",
   },
   toc: {
     message: "目录标记 [TOC] 不支持，按原样保留为文字",
@@ -562,12 +578,17 @@ export function markdownToInputWithReport(markdown: string): {
   }
 }
 
+interface RefDef {
+  href: string;
+  title?: string;
+}
+
 /**
  * 引用式链接的定义 `[id]: url "title"`。定义可以写在使用之后，所以先扫一遍；
  * 定义行本身不是正文，就地清成空行。围栏代码块里的不算。
  * 只在一次 markdownToInput 调用期间有值，调用结束即清空。
  */
-let refDefs = new Map<string, string>();
+let refDefs = new Map<string, RefDef>();
 
 /**
  * 容器块至少要有一个子块：单独一行 `>` 在 Markdown 里是合法的空引用，
@@ -577,8 +598,8 @@ function orEmptyParagraph(blocks: InputBlock[]): InputBlock[] {
   return blocks.length > 0 ? blocks : [{ type: "paragraph", content: [] }];
 }
 
-function collectRefDefs(lines: string[]): Map<string, string> {
-  const defs = new Map<string, string>();
+function collectRefDefs(lines: string[]): Map<string, RefDef> {
+  const defs = new Map<string, RefDef>();
   let fence: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -589,12 +610,16 @@ function collectRefDefs(lines: string[]): Map<string, string> {
       continue;
     }
     if (fence !== null) continue;
-    const m = /^ {0,3}\[((?:\\.|[^\]\\])+)\]:\s*(<[^>]*>|\S+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/.exec(line);
+    const m = /^ {0,3}\[((?:\\.|[^\]\\])+)\]:\s*(<[^>]*>|\S+)(?:\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|\(((?:\\.|[^)\\])*)\)))?\s*$/.exec(line);
     // [^1]: … 是脚注定义，不是链接定义，留在正文里
     if (!m || m[1]!.startsWith("^")) continue;
     const label = normalizeLabel(m[1]!);
     const dest = m[2]!.startsWith("<") ? m[2]!.slice(1, -1) : m[2]!;
-    if (!defs.has(label)) defs.set(label, unescapePunct(dest));
+    const rawTitle = m[3] ?? m[4] ?? m[5];
+    const title = rawTitle ? unescapePunct(rawTitle) : undefined;
+    if (!defs.has(label)) {
+      defs.set(label, title ? { href: unescapePunct(dest), title } : { href: unescapePunct(dest) });
+    }
     lines[i] = "";
   }
   return defs;
@@ -669,15 +694,17 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         i++;
       }
       if (!closed && body.some((l) => l.trim() !== "")) warn("unclosed-fence", line);
-      if (/^(?:math|katex)$/i.test(langToken)) {
+      if (/^(?:math|katex|latex|tex)$/i.test(langToken)) {
         blocks.push({
           type: "mathBlock",
-          props: { latex: body.join("\n") },
+          props: { latex: normalizeMathLatex(body.join("\n")) },
         });
       } else {
+        const normalizedLang = lang ? normalizeCodeLanguage(langToken) || lang : "";
+        const finalLang = lang && langToken.toLowerCase() === "mmd" ? normalizedLang : lang;
         blocks.push({
           type: "codeBlock",
-          props: lang ? { language: lang } : {},
+          props: finalLang ? { language: finalLang } : {},
           content: body.length ? [{ type: "text", text: body.join("\n") }] : [],
         });
       }
@@ -801,7 +828,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
         i++;
       }
       if (i < lines.length) i++; // 跳过闭合 $$
-      blocks.push({ type: "mathBlock", props: { latex: body.join("\n") } });
+      blocks.push({ type: "mathBlock", props: { latex: normalizeMathLatex(body.join("\n")) } });
       continue;
     }
 
@@ -1033,7 +1060,7 @@ function matchSingleLineMathBlock(trimmed: string): string | null {
   if (!trimmed.startsWith("$$") || !trimmed.endsWith("$$") || trimmed.length <= 4) return null;
   const inner = trimmed.slice(2, -2);
   if (/(?<!\\)\$\$/.test(inner)) return null;
-  const latex = inner.trim();
+  const latex = normalizeMathLatex(inner);
   return latex.length > 0 ? latex : null;
 }
 
@@ -1385,12 +1412,22 @@ function splitImages(text: string): InputBlock[] | null {
     let img: LinkMatch | null = null;
     if (text[i] === "!") img = matchLink(text, i + 1);
     else if (text[i] === "[") {
-      // [![alt](src)](href)：链接文字本身必须恰好是一张图
-      const outer = matchLink(text, i);
+      // [![alt](src "imgTitle")](href "linkTitle") 或引用式 [![alt](src)][id]：链接文字本身必须恰好是一张图
+      const outer = matchLink(text, i) ?? matchRefLink(text, i);
       if (outer && outer.text.startsWith("!")) {
         const inner = matchLink(outer.text, 1);
         if (inner && inner.end === outer.text.length) {
-          blocks.push(imageBlock(inner));
+          const safeHref = outer.href && isSafeLinkHref(outer.href) ? outer.href : undefined;
+          const title = outer.title || inner.title || undefined;
+          blocks.push({
+            type: "image",
+            props: {
+              src: inner.href,
+              alt: unescapePunct(inner.text),
+              ...(safeHref ? { href: safeHref } : {}),
+              ...(title ? { title } : {}),
+            },
+          });
           i = outer.end;
           continue;
         }
@@ -1411,7 +1448,15 @@ function splitImages(text: string): InputBlock[] | null {
           const innerTrimmed = text.slice(open.end, closing.contentEnd).trim();
           const innerImg = parseStandaloneHtmlImage(innerTrimmed, false);
           if (innerImg) {
-            blocks.push(innerImg);
+            const rawHref = open.attrs["href"];
+            const href = rawHref !== undefined ? decodeHtmlEntities(rawHref).trim() : "";
+            const linkTitle = decodeHtmlEntities(open.attrs["title"] ?? "").trim();
+            const imgTitle = typeof innerImg.props?.["title"] === "string" ? innerImg.props["title"] : "";
+            const title = linkTitle || imgTitle;
+            const props: Record<string, unknown> = { ...(innerImg.props ?? {}) };
+            if (href && isSafeLinkHref(href)) props["href"] = href;
+            if (title) props["title"] = title;
+            blocks.push({ ...innerImg, props });
             i = closing.tagEnd;
             continue;
           }
@@ -1682,6 +1727,8 @@ const PAIRED_HTML_MARK_TAGS: Record<string, string> = {
   u: "underline",
   s: "strike",
   del: "strike",
+  sub: "subscript",
+  sup: "superscript",
 };
 
 const DANGEROUS_RAW_HTML_TAGS = new Set(["script", "style", "iframe", "svg", "object", "embed"]);
@@ -1703,10 +1750,15 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
       buffer = "";
     }
   };
-  const pushLink = (label: InlineNode[], href: string) => {
+  const pushLink = (label: InlineNode[], href: string, title?: string) => {
     flush();
     // [x]() 这种空地址点了没去处，只留文字
-    out.push(...(href ? applyMark(label, { type: "link", attrs: { href } }) : label));
+    if (!href) {
+      out.push(...label);
+      return;
+    }
+    const attrs: Record<string, unknown> = title ? { href, title } : { href };
+    out.push(...applyMark(label, { type: "link", attrs }));
   };
 
   while (i < text.length) {
@@ -1791,7 +1843,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
         warn("inline-image", text.slice(i, img.end));
         const alt = unescapePunct(img.text) || img.href;
         if (inLink) buffer += alt;
-        else pushLink([{ type: "text", text: alt }], img.href);
+        else pushLink([{ type: "text", text: alt }], img.href, img.title);
         i = img.end;
         continue;
       }
@@ -1804,7 +1856,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
       if (link) {
         const label = parseInline(link.text, true);
         if (inLink) out.push(...(flush(), label));
-        else pushLink(label, link.href);
+        else pushLink(label, link.href, link.title);
         i = link.end;
         continue;
       }
@@ -1853,8 +1905,9 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
           if (openTag.hasEventAttr) warn("html", openTag.raw);
           warn("inline-image", openTag.raw);
           const alt = decodeHtmlEntities(openTag.attrs["alt"] ?? "");
+          const title = decodeHtmlEntities(openTag.attrs["title"] ?? "").trim();
           if (isSafeLinkHref(src) && !inLink) {
-            pushLink([{ type: "text", text: alt || src }], src);
+            pushLink([{ type: "text", text: alt || src }], src, title || undefined);
           } else {
             buffer += alt || "[图片]";
           }
@@ -1920,7 +1973,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
           }
         }
 
-        // 6. 白名单成对样式标签：<b> / <strong> / <i> / <em> / <u> / <s> / <del>
+        // 6. 白名单成对样式标签：<b> / <strong> / <i> / <em> / <u> / <s> / <del> / <sub> / <sup>
         const simpleMark = PAIRED_HTML_MARK_TAGS[openTag.name];
         if (simpleMark && !openTag.selfClosing) {
           const closing = findClosingTag(text, openTag.name, openTag.end);
@@ -1929,6 +1982,19 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
             flush();
             const inner = parseInline(text.slice(openTag.end, closing.contentEnd), inLink);
             out.push(...applyMark(inner, simpleMark));
+            i = closing.tagEnd;
+            continue;
+          }
+        }
+
+        // 6.5. 语义缩写标签：<abbr title="...">inner</abbr> —— 展开内部行内内容，不残留裸标签
+        if (openTag.name === "abbr" && !openTag.selfClosing) {
+          const closing = findClosingTag(text, "abbr", openTag.end);
+          if (closing) {
+            if (openTag.hasEventAttr) warn("html", openTag.raw);
+            flush();
+            const inner = parseInline(text.slice(openTag.end, closing.contentEnd), inLink);
+            out.push(...inner);
             i = closing.tagEnd;
             continue;
           }
@@ -1963,7 +2029,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
         }
       }
       if (close > i + 2) {
-        const latex = text.slice(i + 2, close).trim();
+        const latex = normalizeMathLatex(text.slice(i + 2, close));
         if (latex.length > 0) {
           flush();
           out.push({ type: "inlineMath", latex });
@@ -1992,9 +2058,20 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
         }
       }
       if (end > i + 1) {
-        flush();
-        out.push({ type: "inlineMath", latex: text.slice(i + 1, end) });
-        i = end + 1;
+        const latex = normalizeMathLatex(text.slice(i + 1, end));
+        if (latex.length > 0) {
+          flush();
+          out.push({ type: "inlineMath", latex });
+          i = end + 1;
+          continue;
+        }
+      }
+    } else if (ch === ":") {
+      // 标准 Emoji 短代码：仅在普通正文段中替换已知短代码，避开行内代码、链接地址、公式与反斜杠转义
+      const emoji = matchEmojiShortcode(text, i);
+      if (emoji) {
+        buffer += emoji.char;
+        i = emoji.end;
         continue;
       }
     }
@@ -2025,6 +2102,12 @@ function applyMark(nodes: InlineNode[], mark: MarkSpec): InlineNode[] {
       return { ...n, marks: [...marks.filter((m) => m !== "code"), mark] as InlineNode["marks"] };
     }
     if (marks.some((m) => (typeof m === "string" ? m : m.type) === targetName)) return n;
+    if (
+      (targetName === "subscript" && marks.some((m) => (typeof m === "string" ? m : m.type) === "superscript")) ||
+      (targetName === "superscript" && marks.some((m) => (typeof m === "string" ? m : m.type) === "subscript"))
+    ) {
+      return n;
+    }
     return { ...n, marks: [...marks, mark] as InlineNode["marks"] };
   });
 }
@@ -2182,11 +2265,15 @@ function matchRefLink(text: string, start: number): LinkMatch | null {
     if (end < 0) return null;
     const id = text.slice(close + 2, end);
     if (id.includes("[")) return null;
-    const href = refDefs.get(normalizeLabel(id || label));
-    return href === undefined ? null : { text: label, href, end: end + 1 };
+    const def = refDefs.get(normalizeLabel(id || label));
+    return def === undefined
+      ? null
+      : { text: label, href: def.href, ...(def.title ? { title: def.title } : {}), end: end + 1 };
   }
-  const href = refDefs.get(normalizeLabel(label));
-  return href === undefined ? null : { text: label, href, end: close + 1 };
+  const def = refDefs.get(normalizeLabel(label));
+  return def === undefined
+    ? null
+    : { text: label, href: def.href, ...(def.title ? { title: def.title } : {}), end: close + 1 };
 }
 
 // 裸链接遇到空白、<、全角标点即止，中文句子里的网址不会吞掉后面的逗号

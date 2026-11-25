@@ -59,6 +59,28 @@
   --code-syntax-punctuation: #57606a;
   --code-syntax-deletion: #cf222e;
 
+  /* Mermaid / Pele 图表令牌（Flexoki Colorful，浅色） */
+  --pele-bg:          var(--paper);
+  --pele-fg:          var(--ink);
+  --pele-fg-on-light: #100f0f;
+  --pele-fg-on-dark:  #fffcf0;
+  --pele-muted:       var(--ink-2);
+  --pele-line:        var(--ink-2);
+  --pele-surface:     var(--surface-sunk);
+  --pele-surface-alt: #f1f0ec;
+  --pele-border:      var(--hairline-strong);
+  --pele-accent:      #205ea6;
+  --pele-critical:    #af3029;
+  --pele-error:       var(--danger);
+  --pele-series-1:    #205ea6;
+  --pele-series-2:    #24837b;
+  --pele-series-3:    #66800b;
+  --pele-series-4:    #ad8301;
+  --pele-series-5:    #bc5215;
+  --pele-series-6:    #5e409d;
+  --pele-series-7:    #a02f6f;
+  --pele-series-8:    #af3029;
+
   /* 语义色 */
   --danger: #B3261E;  /* 删除、不可逆操作 */
   --danger-wash: rgba(179, 38, 30, 0.10);  /* 危险提示/操作弱底色，与 --danger 对比度 5.44:1 */

@@ -5,8 +5,8 @@
  * extensions。任何一处单独拼装 extension 列表，都会让 schema 悄悄分叉，
  * 最后表现为「本地能打开、服务端解析失败」这类最难查的问题。
  */
-import { Extension, mergeAttributes, type Extensions } from "@tiptap/core";
-import StarterKit from "@tiptap/starter-kit";
+import { Extension, Mark, mergeAttributes, type Extensions } from "@tiptap/core";
+import StarterKit, { type StarterKitOptions } from "@tiptap/starter-kit";
 import { Color, TextStyle } from "@tiptap/extension-text-style";
 import Highlight from "@tiptap/extension-highlight";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
@@ -26,6 +26,8 @@ import { TocBlock } from "./blocks/toc.js";
 import { InlineDatabase } from "./blocks/inline-database.js";
 import { CodeBlock, lowlight } from "./blocks/code-block.js";
 import { CommentMark } from "./marks/comment.js";
+import { SubscriptMark } from "./marks/subscript.js";
+import { SuperscriptMark } from "./marks/superscript.js";
 import { Clipboard, type ClipboardOptions } from "./clipboard-extension.js";
 import { ImageFallback } from "./image-fallback.js";
 
@@ -43,6 +45,64 @@ export const IMAGE_ALIGNS = ["left", "center", "right"] as const;
 export type ImageAlign = (typeof IMAGE_ALIGNS)[number];
 
 /**
+ * 统一的 Link 配置：
+ * - 编辑态关闭点击直接跳转，交由上层 handleClick 决定；
+ * - 仅对显式协议（`https://`、`http://`、`mailto:`）或 `www.` 自动建链，
+ *   避免 `Editor.md`、`README.md`、`main.py`、`run.sh` 等文件名被 ccTLD 误判成链接。
+ */
+export const SYNO_LINK_OPTIONS: NonNullable<Exclude<StarterKitOptions["link"], false>> = {
+  openOnClick: false,
+  autolink: true,
+  shouldAutoLink: (url: string): boolean => /^(?:https?:\/\/\S|mailto:\S|www\.\S)/i.test(url.trim()),
+};
+
+function extractStarterKitMark(name: "bold" | "italic" | "strike"): Mark {
+  const addExtensions = StarterKit.config.addExtensions;
+  const list = addExtensions?.call({ options: {} } as never) ?? [];
+  const found = list.find((ext) => ext.name === name);
+  if (!found) {
+    throw new Error(`StarterKit 中缺少扩展: ${name}`);
+  }
+  return found as Mark;
+}
+
+/**
+ * 禁用内置 Markdown markPasteRule，保留 addInputRules() 与快捷键：
+ * 纯文本 Markdown 粘贴统一走 ClipboardExtension → markdown.ts，
+ * 避免外部已渲染 HTML 中原本转义过的字面 `*literal*` / `**bold**` / `~~strike~~` 在粘贴时被二次改写。
+ */
+export const SynoBold = extractStarterKitMark("bold").extend({
+  addPasteRules() {
+    return [];
+  },
+});
+
+export const SynoItalic = extractStarterKitMark("italic").extend({
+  addPasteRules() {
+    return [];
+  },
+});
+
+export const SynoStrike = extractStarterKitMark("strike").extend({
+  addPasteRules() {
+    return [];
+  },
+});
+
+function isSafeImageHref(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const compact = trimmed.replace(/[\u0000- \u007f]+/g, "");
+  if (!compact) return false;
+  if (/^(?:https?:\/\/|mailto:)/i.test(compact)) return true;
+  if (compact.startsWith("#")) return true;
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  if (compact.startsWith("//")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(compact)) return false;
+  return true;
+}
+
+/**
  * 扩展图片节点：
  * - 仍禁用 base64（防止块树 JSONB 与 Yjs 膨胀），渲染时附加 lazy / async。
  * - `width`：`number | null`（默认 `null`）。约定存容器宽度百分比 `20`–`100`
@@ -50,11 +110,36 @@ export type ImageAlign = (typeof IMAGE_ALIGNS)[number];
  *   若外部传入 > 100 的数值则按 px 渲染兜底。
  * - `align`：`"left" | "center" | "right"`（默认 `"center"`）。
  * - `caption`：`string | null`（默认 `null`，图注文字）。
+ * - `href`：`string | null`（默认 `null`，图片外层包裹链接目标，渲染为 `data-href`）。
+ * - `title`：`string | null`（默认 `null`，图片或外层链接的 title 提示）。
  */
 export const SynoImage = Image.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
+      href: {
+        default: null,
+        parseHTML: (el) => {
+          const raw = el.getAttribute("data-href") || el.closest("a")?.getAttribute("href") || null;
+          const trimmed = raw?.trim() ?? "";
+          return trimmed && isSafeImageHref(trimmed) ? trimmed : null;
+        },
+        renderHTML: (attrs) => {
+          const href = typeof attrs["href"] === "string" ? attrs["href"].trim() : "";
+          return href && isSafeImageHref(href) ? { "data-href": href } : {};
+        },
+      },
+      title: {
+        default: null,
+        parseHTML: (el) => {
+          const raw = el.getAttribute("title") || el.closest("a")?.getAttribute("title") || null;
+          return raw && raw.length > 0 ? raw : null;
+        },
+        renderHTML: (attrs) =>
+          typeof attrs["title"] === "string" && attrs["title"].length > 0
+            ? { title: attrs["title"] }
+            : {},
+      },
       width: {
         default: null,
         parseHTML: (el) => {
@@ -202,21 +287,41 @@ export interface SynoExtensionsOptions {
 }
 
 /**
+ * 统一的 StarterKit 配置，供 `synoExtensions()` 与前端编辑器复用，
+ * 避免重复注册 `codeBlock` / `bold` / `italic` / `strike` / `link`。
+ */
+export function synoStarterKitOptions(
+  options: Pick<SynoExtensionsOptions, "collaborative"> = {},
+): Partial<StarterKitOptions> {
+  return {
+    codeBlock: false,
+    italic: false,
+    bold: false,
+    strike: false,
+    link: SYNO_LINK_OPTIONS,
+    ...(options.collaborative ? { undoRedo: false } : {}),
+  };
+}
+
+/**
  * 当前编辑器支持的块与行内标记集合。
  * StarterKit v3 自带段落、标题、列表、引用、分隔线、underline、link；
  * 代码块替换为带 lowlight 高亮与 wrap 属性的 CodeBlock；
- * 额外挂载 TextStyle、Color、Highlight（multicolor）与自定义块节点。
+ * bold/italic/strike 替换为关闭 markPasteRule 的 SynoBold/SynoItalic/SynoStrike；
+ * 额外挂载 TextStyle、Color、Highlight（multicolor）、Subscript、Superscript 与自定义块节点。
  */
 export function synoExtensions(options: SynoExtensionsOptions = {}): Extensions {
   return [
-    StarterKit.configure({
-      codeBlock: false,
-      ...(options.collaborative ? { undoRedo: false } : {}),
-    }),
+    StarterKit.configure(synoStarterKitOptions(options)),
+    SynoBold,
+    SynoItalic,
+    SynoStrike,
     CodeBlock.configure({ lowlight, defaultLanguage: null }),
     TextStyle,
     Color,
     Highlight.configure({ multicolor: true }),
+    SubscriptMark,
+    SuperscriptMark,
     TaskList,
     TaskItem.configure({ nested: true }),
     SynoImage,

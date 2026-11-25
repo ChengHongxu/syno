@@ -9,7 +9,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeTree, type BlockTree, type InputBlock } from "@syno/blocks";
 import { docToTree, treeToDoc, validateTree } from "./codec.js";
-import { markdownToInput, markdownToInputWithReport, parseInline, treeToMarkdown } from "./markdown.js";
+import {
+  markdownToInput,
+  markdownToInputWithReport,
+  normalizeMathLatex,
+  parseInline,
+  treeToMarkdown,
+} from "./markdown.js";
+import { replaceEmojiShortcodes } from "./emoji.js";
 import { getSchema } from "./schema.js";
 
 function roundTrip(input: InputBlock[]): BlockTree {
@@ -1095,4 +1102,180 @@ test("R2-HTML 安全防护：危险标签与 XSS 协议被拒绝并保留为纯�
   // 整篇可安全投影至 ProseMirror
   validateTree(normalizeTree(blocks, "human:test"), schema);
 });
+
+test("I-1 / P-7：<sub> 与 <sup> 解析为 subscript/superscript 并无损往返，<abbr> 平滑展开且危险标签仍安全转义", () => {
+  const schema = getSchema();
+  const md = [
+    "水分子 H<sub>2</sub>O 与质能方程 E = mc<sup>2</sup>",
+    "",
+    '<abbr title="Hyper Text Markup Language">HTML</abbr> 与 <abbr title="Cascading">**CSS**</abbr>',
+    "",
+    "互斥嵌套 <sub>a<sup>b</sup></sub> 不破坏 schema",
+  ].join("\n");
+
+  const { blocks, warnings } = markdownToInputWithReport(md);
+  assert.deepEqual(warnings, [], "<sub>/<sup>/<abbr> 不应触发 html 警告");
+
+  const p0 = blocks[0]!.content!;
+  assert.ok(p0.some((n) => n.text === "2" && marksOf(n).includes("subscript")));
+  assert.ok(p0.some((n) => n.text === "2" && marksOf(n).includes("superscript")));
+
+  const p1 = blocks[1]!.content!;
+  assert.equal(plain(p1), "HTML 与 CSS");
+  assert.ok(!plain(p1).includes("<abbr"));
+  assert.ok(p1.some((n) => n.text === "CSS" && marksOf(n).includes("bold")));
+
+  // 整篇校验通过并支持 treeToMarkdown 往返
+  const tree = normalizeTree(blocks, "human:test");
+  validateTree(tree, schema);
+  const exported = treeToMarkdown(tree, { blockIds: "none" });
+  assert.match(exported, /H<sub>2<\/sub>O/);
+  assert.match(exported, /mc<sup>2<\/sup>/);
+  assert.ok(!exported.includes("<abbr"));
+
+  const reimported = markdownToInput(exported);
+  assert.ok(reimported[0]!.content!.some((n) => n.text === "2" && marksOf(n).includes("subscript")));
+  assert.ok(reimported[0]!.content!.some((n) => n.text === "2" && marksOf(n).includes("superscript")));
+
+  // 危险标签仍然按纯文本保留并报警
+  const xss = markdownToInputWithReport("<script>alert(1)</script> <style>body{}</style>");
+  assert.equal(xss.warnings.some((w) => w.kind === "html"), true);
+  assert.match(plain(xss.blocks[0]!.content ?? []), /<script>alert\(1\)<\/script>/);
+});
+
+test("I-2 / I-3 / B-3：latex/tex 围栏解析为 mathBlock，剥离外层 \\(...\\)/\\[...\\]，且绝不改写 \\_", () => {
+  // normalizeMathLatex 单元测试
+  assert.equal(normalizeMathLatex("\\(\\sqrt{3x-1}+(1+x)^2\\)"), "\\sqrt{3x-1}+(1+x)^2");
+  assert.equal(normalizeMathLatex("  \\[ E = mc^2 \\]  "), "E = mc^2");
+  assert.equal(normalizeMathLatex("\\(a\\) + \\(b\\)"), "\\(a\\) + \\(b\\)");
+  assert.equal(normalizeMathLatex("f(x) = a\\_b + c\\_d"), "f(x) = a\\_b + c\\_d");
+
+  const md = [
+    "```latex",
+    "\\(\\frac{a}{b} = c\\)",
+    "```",
+    "",
+    "```tex",
+    "\\[x^2 + y^2 = r^2\\]",
+    "```",
+    "",
+    "$$\\(\\sqrt{3x-1}+(1+x)^2\\)$$",
+    "",
+    "```math",
+    "f(x) = a\\_b + c\\_d",
+    "```",
+    "",
+    "行内公式 $$\\(\\alpha + \\beta\\)$$ 与 $a\\_b$",
+  ].join("\n");
+
+  const { blocks, warnings } = markdownToInputWithReport(md);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["mathBlock", "mathBlock", "mathBlock", "mathBlock", "paragraph"],
+  );
+  assert.equal(blocks[0]!.props?.["latex"], "\\frac{a}{b} = c");
+  assert.equal(blocks[1]!.props?.["latex"], "x^2 + y^2 = r^2");
+  assert.equal(blocks[2]!.props?.["latex"], "\\sqrt{3x-1}+(1+x)^2");
+  // I-3：\_ 必须原样保留
+  assert.equal(blocks[3]!.props?.["latex"], "f(x) = a\\_b + c\\_d");
+
+  const inlineNodes = blocks[4]!.content!;
+  assert.ok(inlineNodes.some((n) => n.type === "inlineMath" && n.latex === "\\alpha + \\beta"));
+  assert.ok(inlineNodes.some((n) => n.type === "inlineMath" && n.latex === "a\\_b"));
+});
+
+test("B-4：带链接图片 [![](img)](url \"title\") 与链接 title 解析、编解码往返及导出", () => {
+  const schema = getSchema();
+  const md = [
+    '[![封面](https://img.example/a.png)](https://example.com "示例标题")',
+    "",
+    '[![图题优先降级](https://img.example/b.png "图片标题")](https://example.com/b)',
+    "",
+    '<a href="https://example.com/html" title="HTML链接"><img src="https://img.example/c.png" alt="C" /></a>',
+    "",
+    '[![不安全](https://img.example/d.png)](javascript:alert(1))',
+    "",
+    '参见 [Syno 官网](https://example.com/site "官网提示") 与 [参考文档][ref1]',
+    "",
+    '[ref1]: https://example.com/ref "引用提示"',
+  ].join("\n");
+
+  const blocks = markdownToInput(md);
+  assert.equal(blocks[0]!.type, "image");
+  assert.deepEqual(blocks[0]!.props, {
+    src: "https://img.example/a.png",
+    alt: "封面",
+    href: "https://example.com",
+    title: "示例标题",
+  });
+  assert.equal(blocks[1]!.props?.["href"], "https://example.com/b");
+  assert.equal(blocks[1]!.props?.["title"], "图片标题");
+  assert.equal(blocks[2]!.props?.["href"], "https://example.com/html");
+  assert.equal(blocks[2]!.props?.["title"], "HTML链接");
+  // javascript: 协议必须被拒
+  assert.equal(blocks[3]!.props?.["href"], undefined);
+
+  // 行内链接与引用链接都保留 title
+  const para = blocks[4]!.content!;
+  const siteLink = para.find((n) => n.text === "Syno 官网");
+  const refLink = para.find((n) => n.text === "参考文档");
+  assert.deepEqual(siteLink?.marks, [
+    { type: "link", attrs: { href: "https://example.com/site", title: "官网提示" } },
+  ]);
+  assert.deepEqual(refLink?.marks, [
+    { type: "link", attrs: { href: "https://example.com/ref", title: "引用提示" } },
+  ]);
+
+  // 全链路：BlockTree -> PM -> BlockTree -> treeToMarkdown -> markdownToInput
+  const tree = normalizeTree(blocks.slice(0, 1).concat(blocks.slice(4, 5)), "human:test");
+  const pmDoc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  pmDoc.check();
+  const backTree = docToTree(pmDoc, { authorFallback: "human:test" });
+  const exported = treeToMarkdown(backTree, { blockIds: "none" });
+  assert.match(exported, /^\[!\[封面\]\(https:\/\/img\.example\/a\.png\)\]\(https:\/\/example\.com "示例标题"\)$/m);
+  assert.match(exported, /\[Syno 官网\]\(https:\/\/example\.com\/site "官网提示"\)/);
+  assert.match(exported, /\[参考文档\]\(https:\/\/example\.com\/ref "引用提示"\)/);
+
+  const reimported = markdownToInput(exported);
+  assert.equal(reimported[0]!.props?.["href"], "https://example.com");
+  assert.equal(reimported[0]!.props?.["title"], "示例标题");
+});
+
+test("B-6：标准 Emoji 短代码转换、边界隔离（代码/转义/链接/公式/未知短代码）与 Mermaid 围栏归一化", () => {
+  assert.equal(replaceEmojiShortcodes("Hi :smiley: :star: :+1: :-1: :clock12:"), "Hi 😃 ⭐ 👍 👎 🕛");
+  assert.equal(replaceEmojiShortcodes(":fa-star: :editormd-logo: 12:30:00 :toString:"), ":fa-star: :editormd-logo: 12:30:00 :toString:");
+
+  const md = [
+    "发布成功 :smiley: :star: :fa-star: :editormd-logo: `:smiley:` \\:smiley: [链接 :rocket:](https://example.com/:star:) $a :x: b$",
+    "",
+    "```mermaid",
+    "graph TD",
+    "  A --> B",
+    "```",
+    "",
+    "```mmd",
+    "sequenceDiagram",
+    "  Alice->>Bob: :smiley:",
+    "```",
+  ].join("\n");
+
+  const blocks = markdownToInput(md);
+  const p = blocks[0]!.content!;
+  const joined = plain(p);
+  assert.match(joined, /发布成功 😃 ⭐ :fa-star: :editormd-logo:/);
+  assert.ok(p.some((n) => n.text === ":smiley:" && marksOf(n).includes("code")), "行内代码中的短代码不得替换");
+  assert.ok(joined.includes(":smiley:"), "反斜杠转义 \\:smiley: 应保留字面量");
+  const linkNode = p.find((n) => marksOf(n).includes("link"));
+  assert.equal(linkNode?.text, "链接 🚀");
+  assert.equal(hrefOf(linkNode), "https://example.com/:star:", "URL 中的短代码不得替换");
+  assert.ok(p.some((n) => n.type === "inlineMath" && n.latex === "a :x: b"), "数学公式中的短代码不得替换");
+
+  assert.equal(blocks[1]!.type, "codeBlock");
+  assert.equal(blocks[1]!.props?.["language"], "mermaid");
+  assert.equal(blocks[2]!.type, "codeBlock");
+  assert.equal(blocks[2]!.props?.["language"], "mermaid", "mmd 应归一化为 mermaid");
+  assert.match(plain(blocks[2]!.content ?? []), /:smiley:/, "代码块内的短代码不得替换");
+});
+
 

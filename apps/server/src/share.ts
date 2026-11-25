@@ -376,6 +376,12 @@ function renderInlineNodes(
           case "underline":
             html = `<u>${html}</u>`;
             break;
+          case "subscript":
+            html = `<sub>${html}</sub>`;
+            break;
+          case "superscript":
+            html = `<sup>${html}</sup>`;
+            break;
           case "highlight": {
             const bg = sanitizeCssColor(attrs.color);
             html = `<mark class="doc-highlight"${bg ? ` style="background-color:${escapeHtml(bg)}"` : ""}>${html}</mark>`;
@@ -388,17 +394,19 @@ function renderInlineNodes(
           }
           case "link": {
             const rawHref = typeof attrs.href === "string" ? attrs.href.trim() : "";
+            const rawTitle = typeof attrs.title === "string" && attrs.title.trim() ? attrs.title.trim() : "";
+            const titleAttr = rawTitle ? ` title="${escapeHtml(rawTitle)}"` : "";
             const targetNodeId = rawHref ? nodeRefTarget(rawHref) : null;
             if (targetNodeId) {
               if (allowedNodeIds.has(targetNodeId)) {
                 const hashMatch = rawHref.match(/(#[A-Za-z0-9_-]+)$/);
                 const hash = hashMatch ? `#b-${escapeHtml(hashMatch[1]!.slice(1))}` : "";
-                html = `<a class="internal-link" href="/s/${encodeURIComponent(shareToken)}/n/${encodeURIComponent(targetNodeId)}${hash}">${html}</a>`;
+                html = `<a class="internal-link" href="/s/${encodeURIComponent(shareToken)}/n/${encodeURIComponent(targetNodeId)}${hash}"${titleAttr}>${html}</a>`;
               } else {
                 html = `<span class="internal-ref" title="该链接指向未在此次分享范围内的内部页面">${html}</span>`;
               }
             } else if (rawHref && isSafeExternalUrl(rawHref)) {
-              html = `<a href="${escapeHtml(rawHref)}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+              html = `<a href="${escapeHtml(rawHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${html}</a>`;
             }
             break;
           }
@@ -720,8 +728,16 @@ function renderBlockTreeHtml(
           b.props?.align === "left" || b.props?.align === "right" || b.props?.align === "center"
             ? b.props.align
             : "center";
+        const rawHref = typeof b.props?.href === "string" ? b.props.href.trim() : "";
+        const imgTitle = typeof b.props?.title === "string" && b.props.title.trim() ? b.props.title.trim() : "";
+        const titleAttr = imgTitle ? ` title="${escapeHtml(imgTitle)}"` : "";
         if (!safeSrc) return "";
-        return `<figure id="${safeId}" class="doc-img align-${align}" data-align="${align}"><img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}"${widthStyle} loading="lazy" />${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>`;
+        const imgTag = `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}"${titleAttr}${widthStyle} loading="lazy" />`;
+        const wrappedImg =
+          rawHref && isSafeExternalUrl(rawHref)
+            ? `<a href="${escapeHtml(rawHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${imgTag}</a>`
+            : imgTag;
+        return `<figure id="${safeId}" class="doc-img align-${align}" data-align="${align}">${wrappedImg}${caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ""}</figure>`;
       }
       case "table":
         return `<div id="${safeId}" class="doc-table-wrap"><table class="doc-table"><tbody>${childrenHtml}</tbody></table></div>`;

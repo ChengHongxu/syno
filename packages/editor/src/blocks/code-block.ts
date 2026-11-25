@@ -50,6 +50,7 @@ export const CODE_LANGUAGES: readonly CodeLanguageOption[] = [
   { value: "scss", label: "SCSS", aliases: ["sass"] },
   { value: "less", label: "Less" },
   { value: "markdown", label: "Markdown", aliases: ["md"] },
+  { value: "mermaid", label: "Mermaid", aliases: ["mmd"] },
   { value: "diff", label: "Diff", aliases: ["patch"] },
   { value: "php", label: "PHP" },
   { value: "ruby", label: "Ruby", aliases: ["rb"] },
@@ -66,6 +67,14 @@ export const CODE_LANGUAGES: readonly CodeLanguageOption[] = [
   { value: "wasm", label: "WebAssembly", aliases: ["wat"] },
   { value: "arduino", label: "Arduino", aliases: ["ino"] },
 ] as const;
+
+/** 归一化代码块语言标识（如 `mmd` → `mermaid`） */
+export function normalizeCodeLanguage(raw: string | null | undefined): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return "";
+  if (/^mmd$/i.test(trimmed)) return "mermaid";
+  return trimmed;
+}
 
 export const lowlight = createLowlight();
 
@@ -87,6 +96,8 @@ export function ensureLowlightLoaded(): Promise<void> {
     loadPromise = import("./code-languages-common.js")
       .then(({ common }) => {
         lowlight.register(common);
+        // Mermaid 不在 lowlight common 中，注册为 plaintext 别名，避免触发误判的 highlightAuto
+        lowlight.registerAlias({ plaintext: ["mermaid", "mmd"] });
         loaded = true;
       })
       .catch((err) => {

@@ -17,33 +17,103 @@
 .header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: var(--space-6);
+}
+
+.tocBlock[data-collapsed="true"] .header {
+  margin-bottom: 0;
+}
+
+.toggleBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: var(--space-2xs) var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.toggleBtn:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.toggleBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.headerLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.chevron {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  transition: transform var(--dur-fast) ease;
+}
+
+.chevron[data-collapsed="true"] {
+  transform: rotate(-90deg);
 }
 
 .label {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--ink-3);
 }
 
 .count {
-  font-size: 11px;
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+}
+
+.toggleText {
+  font-size: var(--text-2xs);
   color: var(--ink-3);
 }
 
 .empty {
   margin: 0;
-  padding: 4px 0;
-  font-size: 13px;
+  padding: var(--space-xs) var(--space-xs);
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 
 .list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-2xs);
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: var(--space-xs);
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+
+.list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.list::-webkit-scrollbar-thumb {
+  background: var(--hairline-strong);
+  border-radius: var(--radius-pill);
 }
 
 .link {

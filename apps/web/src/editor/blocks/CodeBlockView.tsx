@@ -6,11 +6,29 @@ import {
   LOWLIGHT_REFRESH_META,
   ensureLowlightLoaded,
 } from "@syno/editor";
+import { MermaidPreview, type MermaidTheme } from "./MermaidPreview.tsx";
 import styles from "./CodeBlockView.module.css";
+
+type MermaidViewMode = "preview" | "split" | "code";
+
+const MERMAID_LANG_OPTION = {
+  value: "mermaid",
+  label: "Mermaid 图表",
+  aliases: ["mmd", "diagram", "flowchart"],
+} as const;
+
+const AVAILABLE_LANGUAGES = CODE_LANGUAGES.some((opt) => opt.value === "mermaid")
+  ? CODE_LANGUAGES
+  : [...CODE_LANGUAGES, MERMAID_LANG_OPTION];
+
+function isMermaidLanguage(value: string): boolean {
+  const norm = value.trim().toLowerCase();
+  return norm === "mermaid" || norm === "mmd";
+}
 
 function languageLabel(value: string): string {
   const norm = value.trim().toLowerCase();
-  const hit = CODE_LANGUAGES.find(
+  const hit = AVAILABLE_LANGUAGES.find(
     (opt) =>
       opt.value === norm ||
       opt.aliases?.some((a) => a.toLowerCase() === norm),
@@ -21,9 +39,14 @@ function languageLabel(value: string): string {
 
 export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
   const language = String(node.attrs["language"] ?? "");
+  const isMermaid = isMermaidLanguage(language);
   const wrap = Boolean(node.attrs["wrap"]);
   const editable = editor.isEditable;
 
+  const [mermaidMode, setMermaidMode] = useState<MermaidViewMode>(() =>
+    node.textContent.trim().length > 0 ? "preview" : "split",
+  );
+  const [mermaidTheme, setMermaidTheme] = useState<MermaidTheme>("colorful");
   const [langMenu, setLangMenu] = useState<{ left: number; top: number } | null>(null);
   const [search, setSearch] = useState("");
   const [copied, setCopied] = useState(false);
@@ -31,6 +54,8 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
   const dropdownRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<number | undefined>(undefined);
+
+  const effectiveMermaidMode: MermaidViewMode = !editable ? "preview" : mermaidMode;
 
   const toggleLangMenu = (trigger: HTMLElement | null) => {
     setLangMenu((cur) => {
@@ -87,8 +112,8 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return CODE_LANGUAGES;
-    return CODE_LANGUAGES.filter(
+    if (!q) return AVAILABLE_LANGUAGES;
+    return AVAILABLE_LANGUAGES.filter(
       (opt) =>
         opt.label.toLowerCase().includes(q) ||
         opt.value.toLowerCase().includes(q) ||
@@ -98,6 +123,9 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
 
   const selectLanguage = (val: string) => {
     updateAttributes({ language: val || null });
+    if (isMermaidLanguage(val)) {
+      setMermaidMode(node.textContent.trim().length > 0 ? "preview" : "split");
+    }
     setLangMenu(null);
     setSearch("");
     // 立即刷新语法高亮 Decoration，避免光标不在代码块内时未重算
@@ -136,6 +164,7 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
       className={styles.block}
       data-type="code-block"
       data-language={language || undefined}
+      data-mermaid={isMermaid ? "true" : undefined}
       data-wrap={wrap ? "true" : undefined}
     >
       <div className={styles.toolbar} contentEditable={false}>
@@ -171,6 +200,7 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
               >
                 <input
                   ref={searchRef}
+                  name="codeLanguageSearch"
                   type="text"
                   className={styles.searchInput}
                   value={search}
@@ -211,7 +241,62 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
         </div>
 
         <div className={styles.actions}>
-          {editable && (
+          {isMermaid && editable && (
+            <div className={styles.segmented} role="group" aria-label="Mermaid 视图模式">
+              {(
+                [
+                  ["preview", "预览"],
+                  ["split", "分栏"],
+                  ["code", "源码"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={styles.segBtn}
+                  data-active={effectiveMermaidMode === mode ? "true" : undefined}
+                  aria-pressed={effectiveMermaidMode === mode}
+                  data-testid={`mermaid-mode-${mode}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMermaidMode(mode);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isMermaid && effectiveMermaidMode !== "code" && (
+            <div className={styles.segmented} role="group" aria-label="Mermaid 配色主题">
+              {(
+                [
+                  ["colorful", "多彩"],
+                  ["neutral", "极简"],
+                ] as const
+              ).map(([t, label]) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={styles.segBtn}
+                  data-active={mermaidTheme === t ? "true" : undefined}
+                  aria-pressed={mermaidTheme === t}
+                  data-testid={`mermaid-theme-${t}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMermaidTheme(t);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {editable && (!isMermaid || effectiveMermaidMode !== "preview") && (
             <button
               type="button"
               className={styles.actionBtn}
@@ -245,11 +330,35 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
         </div>
       </div>
 
-      <pre className={styles.pre} data-wrap={wrap ? "true" : undefined}>
-        <code className={styles.code}>
-          <NodeViewContent />
-        </code>
-      </pre>
+      <div
+        className={styles.body}
+        data-mermaid-mode={isMermaid ? effectiveMermaidMode : undefined}
+      >
+        <pre
+          className={styles.pre}
+          data-wrap={wrap ? "true" : undefined}
+          data-hidden={isMermaid && effectiveMermaidMode === "preview" ? "true" : undefined}
+        >
+          <code className={styles.code}>
+            <NodeViewContent />
+          </code>
+        </pre>
+
+        {isMermaid && (
+          <div
+            className={styles.mermaidPane}
+            contentEditable={false}
+            data-hidden={effectiveMermaidMode === "code" ? "true" : undefined}
+          >
+            <MermaidPreview
+              source={node.textContent}
+              theme={mermaidTheme}
+              editable={editable}
+              onRequestEdit={() => setMermaidMode("split")}
+            />
+          </div>
+        )}
+      </div>
     </NodeViewWrapper>
   );
 }

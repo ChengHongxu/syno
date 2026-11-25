@@ -247,9 +247,17 @@
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-sm);
   overflow-x: auto;
   min-height: 26px;
   display: flex;
   align-items: center;
+}
+
+/* KaTeX 语法错误在浅色与暗色主题下统一使用 --danger，确保对比度可读 */
+.blockRendered :global(.katex-error),
+.inlineChip :global(.katex-error),
+.inlinePreview :global(.katex-error),
+:global(.katex-error) {
+  color: var(--danger) !important;
 }

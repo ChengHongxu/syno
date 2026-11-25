@@ -32,6 +32,53 @@ declare module "@tiptap/core" {
 /** 行内公式输入规则：匹配 `$...$`（非空、非 `$$`、起止不贴空格、不跨行） */
 const INLINE_MATH_INPUT_RE = /(?<![$\\])\$(?!\s)([^$\n]+?)(?<!\s)\$$/;
 
+function hasSingleOuterMathWrapper(text: string, open: "\\(" | "\\[", close: "\\)" | "\\]"): boolean {
+  if (!text.startsWith(open) || !text.endsWith(close) || text.length < 4) return false;
+  let trailingSlashes = 0;
+  for (let k = text.length - 2; k >= 0 && text[k] === "\\"; k--) {
+    trailingSlashes++;
+  }
+  if (trailingSlashes % 2 === 0) return false;
+
+  let depth = 1;
+  for (let i = 2; i < text.length - 2; i++) {
+    if (text[i] !== "\\") continue;
+    const next = text[i + 1];
+    if (next === "\\") {
+      i++;
+      continue;
+    }
+    const pair = `\\${next ?? ""}`;
+    if (pair === open) {
+      depth++;
+      i++;
+    } else if (pair === close) {
+      depth--;
+      if (depth === 0) return false;
+      i++;
+    }
+  }
+  return depth === 1;
+}
+
+/**
+ * 归一化 LaTeX 公式源码：
+ * - 去除首尾空白；
+ * - 若整段公式被多余的一层 `\(...\)` 或 `\[...\]` 包裹，剥离该单层外框后再去首尾空白；
+ * - 绝不改写 `\_` 等 LaTeX 自身转义序列。
+ */
+export function normalizeMathLatex(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (hasSingleOuterMathWrapper(trimmed, "\\(", "\\)")) {
+    return trimmed.slice(2, -2).trim();
+  }
+  if (hasSingleOuterMathWrapper(trimmed, "\\[", "\\]")) {
+    return trimmed.slice(2, -2).trim();
+  }
+  return trimmed;
+}
+
 export const MathBlock = Node.create<MathBlockOptions>({
   name: "mathBlock",
   group: "block",

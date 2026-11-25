@@ -642,3 +642,75 @@ test("N6-A 块与评论标记：columnList/column/mathBlock/inlineMath/bookmark/
   assert.throws(() => validateTree(badColumnList, schema));
 });
 
+test("B-4 / I-1 / B-6：image(href/title)、link(title)、subscript/superscript 与 Mermaid 语言清单往返", async () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "image",
+        props: {
+          src: "https://example.com/diagram.png",
+          alt: "示意图",
+          href: "https://example.com/full",
+          title: "点击查看大图",
+        },
+      },
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "H" },
+          { type: "text", text: "2", marks: ["subscript"] },
+          { type: "text", text: "O 与 x" },
+          { type: "text", text: "2", marks: ["superscript"] },
+          { type: "text", text: " " },
+          {
+            type: "text",
+            text: "文档",
+            marks: [{ type: "link", attrs: { href: "https://example.com/docs", title: "官方文档" } }],
+          },
+        ],
+      },
+      {
+        type: "codeBlock",
+        props: { language: "mermaid" },
+        text: "graph LR\n  A --> B",
+      },
+    ],
+    "human:cheng",
+  );
+
+  validateTree(tree, schema);
+  const back = roundtrip(tree);
+
+  const img = back.blocks[tree.root[0]!]!;
+  assert.equal(img.props["href"], "https://example.com/full");
+  assert.equal(img.props["title"], "点击查看大图");
+
+  // 清空 href / title 后回写同步移除
+  const pmDoc = schema.nodeFromJSON(treeToDoc(back, schema));
+  const pmImg = pmDoc.child(0);
+  const clearedImg = pmImg.type.create({ ...pmImg.attrs, href: null, title: null });
+  const afterClear = docToTree(schema.nodes["doc"]!.create(null, [clearedImg]));
+  assert.equal(afterClear.blocks[afterClear.root[0]!]!.props["href"], undefined);
+  assert.equal(afterClear.blocks[afterClear.root[0]!]!.props["title"], undefined);
+
+  // subscript / superscript / link title 无损保留
+  const para = back.blocks[tree.root[1]!]!;
+  assert.deepEqual(para.content[1], { type: "text", text: "2", marks: ["subscript"] });
+  assert.deepEqual(para.content[3], { type: "text", text: "2", marks: ["superscript"] });
+  assert.deepEqual(para.content[5], {
+    type: "text",
+    text: "文档",
+    marks: [{ type: "link", attrs: { href: "https://example.com/docs", title: "官方文档" } }],
+  });
+
+  // Mermaid 在 CODE_LANGUAGES 且 lowlight 已注册
+  const mermaidOpt = CODE_LANGUAGES.find((l) => l.value === "mermaid");
+  assert.ok(mermaidOpt);
+  assert.equal(mermaidOpt.label, "Mermaid");
+  assert.ok(mermaidOpt.aliases?.includes("mmd"));
+  await ensureLowlightLoaded();
+  assert.equal(lowlight.registered("mermaid"), true);
+  assert.equal(lowlight.registered("mmd"), true);
+});
+
+

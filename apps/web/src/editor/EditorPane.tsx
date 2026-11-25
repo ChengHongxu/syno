@@ -23,6 +23,7 @@ import {
   inkOwner,
   lowlight,
   synoExtensions,
+  synoStarterKitOptions,
   type AuthorTraceOptions,
   type MarkdownPasteEvent,
 } from "@syno/editor";
@@ -617,14 +618,10 @@ export default function EditorPane({
           return out;
         };
         if (ext.name === "starterKit") {
-          // 统一在 StarterKit 内配置 link（openOnClick=false：编辑态点链接交由 handleClick 处理），
-          // 协作态禁用本地 UndoRedo（由 Yjs yUndoPlugin 独占撤销栈），
-          // 避免重复注册 Link 扩展触发 Duplicate extension names 警告
-          return StarterKit.configure({
-            codeBlock: false,
-            undoRedo: false,
-            link: { openOnClick: false, autolink: true },
-          });
+          // 统一复用 @syno/editor 的 StarterKit 配置（协作态禁用本地 UndoRedo，
+          // Link 仅对显式协议/www. 自动建链，Bold/Italic/Strike 由去 pasteRule 版本接管），
+          // 避免重复注册扩展触发 Duplicate extension names 警告
+          return StarterKit.configure(synoStarterKitOptions({ collaborative: true }));
         }
         if (ext.name === "callout") {
           return Callout.extend({

@@ -353,6 +353,30 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    title: "Mermaid 图表",
+    group: "高级块",
+    description: "使用 Mermaid 语法绘制流程图、时序图等",
+    keywords: ["mermaid", "mmd", "diagram", "flowchart", "sequence", "chart", "图表", "流程图", "时序图"],
+    icon: "code",
+    command: ({ editor, range }) => {
+      editor
+        .chain()
+        .focus()
+        .deleteRange(range)
+        .insertContent({
+          type: "codeBlock",
+          attrs: { language: "mermaid" },
+          content: [
+            {
+              type: "text",
+              text: "flowchart TD\n  A[开始] --> B{判断}\n  B -->|通过| C[完成]\n  B -->|重试| A",
+            },
+          ],
+        })
+        .run();
+    },
+  },
+  {
     title: "网页书签",
     group: "媒体",
     description: "粘贴网址生成带摘要的书签卡片",

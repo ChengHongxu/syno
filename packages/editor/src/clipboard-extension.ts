@@ -19,6 +19,8 @@ import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Fragment, Slice, type Node as PMNode, type Schema } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
+import { normalizeMathLatex } from "./blocks/math.js";
+import { hasEmojiShortcode, replaceEmojiShortcodes } from "./emoji.js";
 
 export interface MarkdownPasteEvent {
   plainText: string;
@@ -58,6 +60,41 @@ const MSO_LIST = /mso-list:\s*\S+\s+level(\d+)/i;
 const MSO_HEADING = /mso-heading\s*:\s*(\d)/i;
 const HEADING_STYLE = /^(?:heading|title)\s*([1-6])$/i;
 
+/** 外部 HTML 具备以下任一结构特征时进入 normalizePastedHtml 规整管线 */
+const NEEDS_HTML_NORMALIZE_RE =
+  /<\/?(?:div|section|article|h[7-9]|o:p|img|a|mjx-[a-z0-9-]+|math)\b|mso-|font-weight:\s*normal|task-list-item|type\s*=\s*["']?checkbox\b|katex|mjx-|\bmath\b|\b(?:language|lang)-(?:math|katex|latex|tex)\b|data-language\s*=\s*["']?(?:math|katex|latex|tex)\b|class\s*=\s*["'][^"']*\btag\b|\[toc\]/i;
+
+const MATH_LANG_CLASS_RE = /\b(?:language|lang)-(?:math|katex|latex|tex)\b/i;
+const MATH_LANG_VALUE_RE = /^(?:math|katex|latex|tex)$/i;
+const MATH_CONTAINER_SELECTOR = [
+  ".katex-display",
+  ".math-block",
+  ".math-inline",
+  "mjx-container",
+  ".katex",
+  "span.math",
+  "div.math",
+  'script[type^="math/tex"]',
+].join(", ");
+const MATHJAX_V2_SIBLING_SELECTOR =
+  ".MathJax, .MathJax_Display, .MathJax_Preview, .MathJax_CHTML, .MathJax_SVG";
+const PRESERVED_DIV_SELECTOR = 'div[data-type="math-block"], div[data-type="toc"]';
+const EMOJI_SKIP_SELECTOR =
+  'code, pre, a, script, style, [data-latex], [data-type="math-block"], [data-type="inline-math"]';
+
+function isSafePastedHref(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const compact = trimmed.replace(/[\u0000- \u007f]+/g, "");
+  if (!compact) return false;
+  if (/^(?:https?:\/\/|mailto:)/i.test(compact)) return true;
+  if (compact.startsWith("#")) return true;
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  if (compact.startsWith("//")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(compact)) return false;
+  return true;
+}
+
 /**
  * 把外部剪贴板 HTML 规整成本 schema 能直接解析的结构。
  *
@@ -68,14 +105,364 @@ export function normalizePastedHtml(html: string, doc: Document): DocumentFragme
   const holder = doc.createElement("div");
   holder.innerHTML = html;
 
+  normalizeMathElements(holder);
   stripWordNoise(holder);
+  normalizeTaskLists(holder);
+  normalizeTagLinks(holder);
+  normalizeLinkedImages(holder);
   promoteStyles(holder);
   unwrapBlockLike(holder);
   liftHeadings(holder);
+  unwrapSoleBlockWrappers(holder);
+  normalizeTocParagraphs(holder);
+  normalizeEmojiTextNodes(holder);
 
   const frag = doc.createDocumentFragment();
   frag.append(...Array.from(holder.childNodes));
   return frag;
+}
+
+function isSoleMeaningfulChildOfBlock(el: Element, root: HTMLElement): boolean {
+  const parent = el.parentElement;
+  if (!parent || parent === root) return false;
+  if (parent.tagName !== "P" && parent.tagName !== "DIV") return false;
+  for (const sibling of Array.from(parent.childNodes)) {
+    if (sibling === el) continue;
+    if (sibling.nodeType === 3 && !sibling.textContent?.trim()) continue;
+    if (sibling.nodeType === 8) continue;
+    return false;
+  }
+  return true;
+}
+
+function extractLatexFromElement(el: HTMLElement): string {
+  if (el.tagName === "SCRIPT") {
+    return el.textContent ?? "";
+  }
+  const directAttr = el.getAttribute("data-latex");
+  if (directAttr && directAttr.trim()) return directAttr;
+  const nestedDataLatex = el.querySelector("[data-latex]")?.getAttribute("data-latex");
+  if (nestedDataLatex && nestedDataLatex.trim()) return nestedDataLatex;
+
+  const texAnnotation =
+    el.querySelector('annotation[encoding="application/x-tex"]')?.textContent ??
+    el.querySelector("annotation")?.textContent;
+  if (texAnnotation && texAnnotation.trim()) return texAnnotation;
+
+  const mathScript = el.querySelector('script[type^="math/tex"]')?.textContent;
+  if (mathScript && mathScript.trim()) return mathScript;
+
+  const mathAltText =
+    el.querySelector("math[alttext]")?.getAttribute("alttext") ?? el.getAttribute("alttext");
+  if (mathAltText && mathAltText.trim()) return mathAltText;
+
+  if (
+    el.matches(".math-block, .math-inline, span.math, div.math") &&
+    !el.querySelector(".katex-html, mjx-math, svg, .MathJax")
+  ) {
+    return el.textContent ?? "";
+  }
+  return "";
+}
+
+/** P-1：将外部数学代码块、KaTeX、MathJax 与 Obsidian 公式容器规整为 Syno 的 math-block / inline-math */
+function normalizeMathElements(root: HTMLElement): void {
+  // 1. <pre><code class="language-math|katex|latex|tex"> 或 <pre data-language="math|...">
+  for (const pre of Array.from(root.querySelectorAll("pre"))) {
+    if (!root.contains(pre)) continue;
+    const code = pre.querySelector("code");
+    const preClass = pre.getAttribute("class") ?? "";
+    const preLang = (pre.getAttribute("data-language") ?? pre.getAttribute("data-lang") ?? "").trim();
+    const codeClass = code?.getAttribute("class") ?? "";
+    const codeLang = (code?.getAttribute("data-language") ?? code?.getAttribute("data-lang") ?? "").trim();
+    const isMathPre =
+      MATH_LANG_CLASS_RE.test(preClass) ||
+      MATH_LANG_VALUE_RE.test(preLang) ||
+      MATH_LANG_CLASS_RE.test(codeClass) ||
+      MATH_LANG_VALUE_RE.test(codeLang);
+    if (!isMathPre) continue;
+
+    const latex = normalizeMathLatex((code ?? pre).textContent ?? "");
+    const div = pre.ownerDocument.createElement("div");
+    div.setAttribute("data-type", "math-block");
+    div.setAttribute("data-latex", latex);
+    pre.replaceWith(div);
+  }
+
+  // 2. 外部 KaTeX / MathJax / Obsidian 公式容器（按文档顺序从外向内，避免 .katex-display > .katex 重复处理）
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>(MATH_CONTAINER_SELECTOR))) {
+    if (!root.contains(el)) continue;
+    if (el.matches('div[data-type="math-block"], span[data-type="inline-math"]')) continue;
+
+    const latex = normalizeMathLatex(extractLatexFromElement(el));
+    if (!latex) continue;
+
+    // MathJax v2 在 <script type="math/tex"> 前通常会放视觉渲染节点，先清掉避免正文重复
+    if (el.tagName === "SCRIPT") {
+      let prev = el.previousSibling;
+      while (prev) {
+        const nextPrev = prev.previousSibling;
+        if (prev.nodeType === 3 && !prev.textContent?.trim()) {
+          prev = nextPrev;
+          continue;
+        }
+        if (prev.nodeType === 1 && (prev as Element).matches(MATHJAX_V2_SIBLING_SELECTOR)) {
+          prev.parentNode?.removeChild(prev);
+          prev = nextPrev;
+          continue;
+        }
+        break;
+      }
+    }
+
+    const scriptType = el.tagName === "SCRIPT" ? (el.getAttribute("type") ?? "") : "";
+    const explicitBlock =
+      el.classList.contains("katex-display") ||
+      el.classList.contains("math-block") ||
+      el.getAttribute("display") === "true" ||
+      el.getAttribute("display") === "block" ||
+      /mode\s*=\s*display/i.test(scriptType) ||
+      el.querySelector('mjx-container[display="true"], .katex-display, math[display="block"], script[type*="mode=display"]') !==
+        null;
+    const explicitInline = el.classList.contains("math-inline") && !explicitBlock;
+    const isBlock =
+      explicitBlock ||
+      (el.tagName === "DIV" && el.classList.contains("math") && !explicitInline) ||
+      (!explicitInline && isSoleMeaningfulChildOfBlock(el, root));
+
+    const replacement = el.ownerDocument.createElement(isBlock ? "div" : "span");
+    replacement.setAttribute("data-type", isBlock ? "math-block" : "inline-math");
+    replacement.setAttribute("data-latex", latex);
+    el.replaceWith(replacement);
+  }
+}
+
+function firstMeaningfulChild(el: Element): ChildNode | null {
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 3 && !child.textContent?.trim()) continue;
+    if (child.nodeType === 8) continue;
+    return child;
+  }
+  return null;
+}
+
+function isCheckboxInput(node: ChildNode | null): node is HTMLInputElement {
+  return (
+    node !== null &&
+    node.nodeType === 1 &&
+    (node as Element).tagName === "INPUT" &&
+    ((node as Element).getAttribute("type") ?? "").toLowerCase() === "checkbox"
+  );
+}
+
+function findLeadingCheckbox(li: HTMLElement): { checkbox: HTMLInputElement; label?: HTMLElement } | null {
+  const first = firstMeaningfulChild(li);
+  if (!first) return null;
+  if (isCheckboxInput(first)) return { checkbox: first };
+  if (first.nodeType !== 1) return null;
+
+  const firstEl = first as HTMLElement;
+  if (firstEl.tagName === "LABEL") {
+    const inner = firstMeaningfulChild(firstEl);
+    if (isCheckboxInput(inner)) return { checkbox: inner, label: firstEl };
+    return null;
+  }
+  if (firstEl.tagName === "P" || firstEl.tagName === "SPAN") {
+    const inner = firstMeaningfulChild(firstEl);
+    if (isCheckboxInput(inner)) return { checkbox: inner };
+    if (inner && inner.nodeType === 1 && (inner as Element).tagName === "LABEL") {
+      const deep = firstMeaningfulChild(inner as Element);
+      if (isCheckboxInput(deep)) return { checkbox: deep, label: inner as HTMLElement };
+    }
+  }
+  return null;
+}
+
+function isTaskListItemEl(li: HTMLElement): boolean {
+  return (
+    li.getAttribute("data-type") === "taskItem" ||
+    li.classList.contains("task-list-item") ||
+    findLeadingCheckbox(li) !== null
+  );
+}
+
+function convertLiToTaskItem(li: HTMLElement): void {
+  if (li.getAttribute("data-type") === "taskItem") return;
+  const hit = findLeadingCheckbox(li);
+  let checked = false;
+  if (hit) {
+    if (hit.checkbox.hasAttribute("checked")) {
+      checked = hit.checkbox.getAttribute("checked")?.toLowerCase() !== "false";
+    } else {
+      checked = Boolean(hit.checkbox.checked);
+    }
+    const afterCheckbox = hit.checkbox.nextSibling;
+    hit.checkbox.remove();
+    if (afterCheckbox && afterCheckbox.nodeType === 3 && afterCheckbox.nodeValue) {
+      afterCheckbox.nodeValue = afterCheckbox.nodeValue.replace(/^[ \t]+/, "");
+    }
+    if (hit.label) {
+      const afterLabel = hit.label.nextSibling;
+      if (!hit.label.textContent?.trim() && hit.label.children.length === 0) {
+        hit.label.remove();
+        if (afterLabel && afterLabel.nodeType === 3 && afterLabel.nodeValue) {
+          afterLabel.nodeValue = afterLabel.nodeValue.replace(/^[ \t]+/, "");
+        }
+      } else {
+        replaceWithChildren(hit.label);
+      }
+    }
+  } else {
+    const dc = li.getAttribute("data-checked");
+    checked = dc === "" || dc === "true";
+  }
+  li.classList.remove("task-list-item");
+  li.setAttribute("data-type", "taskItem");
+  li.setAttribute("data-checked", checked ? "true" : "false");
+}
+
+/** P-2：将 GFM / Obsidian 风格的任务列表（含嵌套任务列表）规整为 Tiptap taskList / taskItem */
+function normalizeTaskLists(root: HTMLElement): void {
+  for (const ul of Array.from(root.querySelectorAll("ul")).reverse()) {
+    if (!root.contains(ul)) continue;
+    if (ul.getAttribute("data-type") === "taskList") continue;
+    const directLis = Array.from(ul.children).filter((c): c is HTMLElement => c.tagName === "LI");
+    if (directLis.length === 0) continue;
+
+    const flags = directLis.map((li) => isTaskListItemEl(li));
+    if (!flags.some(Boolean)) continue;
+
+    if (flags.every(Boolean)) {
+      ul.setAttribute("data-type", "taskList");
+      for (const li of directLis) convertLiToTaskItem(li);
+      continue;
+    }
+
+    // 混合列表按连续任务项 / 普通项拆分，满足 taskList schema 的 taskItem+ 约束
+    const doc = ul.ownerDocument;
+    const fragments: HTMLUListElement[] = [];
+    let currentList: HTMLUListElement | null = null;
+    let currentIsTask: boolean | null = null;
+
+    for (let idx = 0; idx < directLis.length; idx++) {
+      const li = directLis[idx]!;
+      const isTask = flags[idx]!;
+      if (currentList === null || currentIsTask !== isTask) {
+        currentList = doc.createElement("ul");
+        if (isTask) currentList.setAttribute("data-type", "taskList");
+        fragments.push(currentList);
+        currentIsTask = isTask;
+      }
+      if (isTask) convertLiToTaskItem(li);
+      currentList.append(li);
+    }
+    ul.replaceWith(...fragments);
+  }
+}
+
+/** P-6：Obsidian 导出的标签链接 `<a class="tag" href="#...">` 还原为纯文本 */
+function normalizeTagLinks(root: HTMLElement): void {
+  for (const a of Array.from(root.querySelectorAll("a"))) {
+    const href = a.getAttribute("href")?.trim() ?? "";
+    if (a.classList.contains("tag") && href.startsWith("#")) {
+      a.replaceWith(a.ownerDocument.createTextNode(a.textContent ?? ""));
+    }
+  }
+}
+
+/** P-3 / B-4：`<a href="..." title="..."><img ...></a>` 提取安全 href/title 到 img 并去掉外层 a */
+function normalizeLinkedImages(root: HTMLElement): void {
+  for (const a of Array.from(root.querySelectorAll("a"))) {
+    if (!root.contains(a)) continue;
+    const imgs: HTMLImageElement[] = [];
+    let onlyImg = true;
+    for (const child of Array.from(a.childNodes)) {
+      if (child.nodeType === 3) {
+        if (child.textContent?.trim()) {
+          onlyImg = false;
+          break;
+        }
+      } else if (child.nodeType === 1 && (child as Element).tagName === "IMG") {
+        imgs.push(child as HTMLImageElement);
+      } else {
+        onlyImg = false;
+        break;
+      }
+    }
+    if (!onlyImg || imgs.length !== 1) continue;
+
+    const img = imgs[0]!;
+    const href = a.getAttribute("href")?.trim() ?? "";
+    if (href && isSafePastedHref(href) && !img.getAttribute("data-href")) {
+      img.setAttribute("data-href", href);
+    }
+    const linkTitle = a.getAttribute("title")?.trim() ?? "";
+    if (linkTitle && !img.getAttribute("title")?.trim()) {
+      img.setAttribute("title", linkTitle);
+    }
+    a.replaceWith(img);
+  }
+}
+
+/** P-3 / P-1：拆掉仅含 `<img>` 或仅含 `<div data-type="math-block">` 的 `<p>`/`<div>`，消除上方多余空段落 */
+function unwrapSoleBlockWrappers(root: HTMLElement): void {
+  for (const el of Array.from(root.querySelectorAll("p, div")).reverse()) {
+    if (!root.contains(el)) continue;
+    if (el.matches(PRESERVED_DIV_SELECTOR)) continue;
+    const blockChildren: Element[] = [];
+    let onlyTargetBlocks = true;
+    for (const child of Array.from(el.childNodes)) {
+      if (child.nodeType === 3) {
+        if (child.textContent?.trim()) {
+          onlyTargetBlocks = false;
+          break;
+        }
+      } else if (child.nodeType === 8) {
+        continue;
+      } else if (
+        child.nodeType === 1 &&
+        ((child as Element).tagName === "IMG" || (child as Element).matches('div[data-type="math-block"]'))
+      ) {
+        blockChildren.push(child as Element);
+      } else {
+        onlyTargetBlocks = false;
+        break;
+      }
+    }
+    if (onlyTargetBlocks && blockChildren.length > 0) {
+      el.replaceWith(...blockChildren);
+    }
+  }
+}
+
+/** P-4：独立纯文本 `[TOC]` 段落转为 `<div data-type="toc"></div>` */
+function normalizeTocParagraphs(root: HTMLElement): void {
+  for (const p of Array.from(root.querySelectorAll("p"))) {
+    if (p.children.length > 0) continue;
+    if (/^\[toc\]$/i.test(p.textContent?.trim() ?? "")) {
+      const toc = p.ownerDocument.createElement("div");
+      toc.setAttribute("data-type", "toc");
+      p.replaceWith(toc);
+    }
+  }
+}
+
+/** B-6：在富文本正文文本节点中替换标准 Emoji 短代码，跳过 code / pre / a / 公式节点 */
+function normalizeEmojiTextNodes(node: Node): void {
+  if (node.nodeType === 3) {
+    const val = node.nodeValue;
+    if (val && val.includes(":")) {
+      const next = replaceEmojiShortcodes(val);
+      if (next !== val) node.nodeValue = next;
+    }
+    return;
+  }
+  if (node.nodeType === 1 && (node as Element).matches(EMOJI_SKIP_SELECTOR)) {
+    return;
+  }
+  for (const child of Array.from(node.childNodes)) {
+    normalizeEmojiTextNodes(child);
+  }
 }
 
 /** 去掉 Word 的 o:p、Mso 注释、条件注释 —— 它们会变成空段落或乱码正文 */
@@ -125,16 +512,18 @@ const BLOCK_LIKE_SELECTOR = "div, section, article, header, footer, main, aside"
 
 /** div/section 等当段落用；嵌套时只动最外层，避免产生空段落 */
 function unwrapBlockLike(root: HTMLElement): void {
-  const BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, ul, ol, li, table, blockquote, pre";
+  const BLOCK_SELECTOR =
+    'p, h1, h2, h3, h4, h5, h6, ul, ol, li, table, blockquote, pre, img, hr, div[data-type="math-block"], div[data-type="toc"]';
   // 从内向外处理：先摊平最外层，里面的节点才不会被重复包裹。
   // 自己本身就是块级标签时也要摊平 —— 否则会包成 <p><p>…</p></p>，
   // 嵌套 p 在浏览器里会被拆成两个段落，粘进来凭空多一行。
   for (const el of Array.from(root.querySelectorAll(BLOCK_LIKE_SELECTOR)).reverse()) {
+    if (el.matches(PRESERVED_DIV_SELECTOR)) continue;
     if (el.matches(BLOCK_SELECTOR) || el.querySelector(BLOCK_SELECTOR)) {
       replaceWithChildren(el);
       continue;
     }
-    if (el.textContent?.trim()) {
+    if (el.textContent?.trim() || el.querySelector('span[data-type="inline-math"]')) {
       const p = el.ownerDocument.createElement("p");
       p.append(...Array.from(el.childNodes));
       el.replaceWith(p);
@@ -705,15 +1094,17 @@ export const Clipboard = Extension.create<ClipboardOptions>({
         },
 
         props: {
-          transformPastedHTML(html: string): string {
+          transformPastedHTML(html: string, view?: EditorView): string {
             // 站内 ProseMirror 复制原样保留
             if (isInternalPmHtml(html)) return html;
-            // 没有外部容器特征时原样返回
-            if (!/<\/?(div|section|article|h[7-9]|o:p)\b/i.test(html) && !/mso-|font-weight:\s*normal/i.test(html)) {
+            // 没有需要规整的外部 HTML 特征时原样返回
+            if (!NEEDS_HTML_NORMALIZE_RE.test(html) && !hasEmojiShortcode(html)) {
               return html;
             }
-            const frag = normalizePastedHtml(html, document);
-            const tmp = document.createElement("div");
+            const doc = typeof document !== "undefined" ? document : (view?.dom?.ownerDocument ?? null);
+            if (!doc) return html;
+            const frag = normalizePastedHtml(html, doc);
+            const tmp = doc.createElement("div");
             tmp.append(frag);
             return tmp.innerHTML;
           },

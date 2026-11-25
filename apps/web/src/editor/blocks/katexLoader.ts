@@ -22,17 +22,41 @@ function loadKatex(): Promise<KatexModule> {
   return katexPromise;
 }
 
+function hasSingleOuterDelimiter(s: string, open: string, close: string): boolean {
+  if (!s.startsWith(open) || !s.endsWith(close) || s.length < open.length + close.length) {
+    return false;
+  }
+  const inner = s.slice(open.length, -close.length);
+  return !inner.includes(close);
+}
+
+/**
+ * 规范化传入 KaTeX 的公式源码：
+ * 仅剥离外层多余的 `\(...\)` 或 `\[...\]` 包裹，保留内部转义（如 `\_`）原样不动。
+ */
+export function normalizeMathSource(raw: string): string {
+  const s = raw.trim();
+  if (hasSingleOuterDelimiter(s, "\\(", "\\)")) {
+    return s.slice(2, -2).trim();
+  }
+  if (hasSingleOuterDelimiter(s, "\\[", "\\]")) {
+    return s.slice(2, -2).trim();
+  }
+  return s;
+}
+
 export async function renderLatexToHtml(
   latex: string,
   displayMode: boolean,
 ): Promise<string> {
-  const trimmed = latex.trim();
-  if (!trimmed) return "";
+  const normalized = normalizeMathSource(latex);
+  if (!normalized) return "";
   const katex = await loadKatex();
-  return katex.renderToString(trimmed, {
+  return katex.renderToString(normalized, {
     displayMode,
     throwOnError: false,
     strict: "ignore",
     output: "htmlAndMathml",
+    errorColor: "var(--danger)",
   });
 }

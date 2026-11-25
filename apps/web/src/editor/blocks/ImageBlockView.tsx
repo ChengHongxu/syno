@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { ImageAlign } from "@syno/editor";
 import {
@@ -12,6 +12,7 @@ import styles from "./ImageBlockView.module.css";
 
 const MIN_WIDTH = 20;
 const MAX_WIDTH = 100;
+const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:|\/(?!\/))/i;
 
 function clampWidth(pct: number): number {
   return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(pct)));
@@ -25,8 +26,12 @@ export function ImageBlockView({
   editor,
   getPos,
 }: NodeViewProps) {
+  const uid = useId();
   const src = String(node.attrs["src"] ?? "");
   const alt = String(node.attrs["alt"] ?? "");
+  const href = typeof node.attrs["href"] === "string" ? node.attrs["href"].trim() : "";
+  const imgTitle = typeof node.attrs["title"] === "string" ? node.attrs["title"] : "";
+  const safeHref = SAFE_HREF_RE.test(href) ? href : "";
   const storedWidth = typeof node.attrs["width"] === "number" && node.attrs["width"] > 0
     ? (node.attrs["width"] as number)
     : null;
@@ -41,6 +46,7 @@ export function ImageBlockView({
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">(() =>
     isProtectedFileUrl(src) ? "loading" : src ? "ready" : "error",
   );
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [draftWidth, setDraftWidth] = useState<number | null>(null);
   const [captionDraft, setCaptionDraft] = useState(caption);
   const [editingCaption, setEditingCaption] = useState(false);
@@ -60,6 +66,7 @@ export function ImageBlockView({
 
   // 受保护文件（/api/files/*）带 Bearer / Cookie 拉取 Blob ObjectURL，避免 <img> 直接 401
   useEffect(() => {
+    setNaturalSize(null);
     if (!src) {
       setResolvedSrc("");
       setLoadState("error");
@@ -91,9 +98,34 @@ export function ImageBlockView({
   }, [src, token]);
 
   const activeWidth = draftWidth ?? storedWidth;
+  const isBadge = Boolean(
+    naturalSize &&
+      naturalSize.h > 0 &&
+      naturalSize.h <= 44 &&
+      naturalSize.w > 0 &&
+      naturalSize.w <= 320 &&
+      activeWidth === null &&
+      !caption,
+  );
   const figureStyle: React.CSSProperties | undefined = activeWidth
     ? { width: activeWidth <= 100 ? `${activeWidth}%` : `${activeWidth}px` }
     : undefined;
+  const linkTooltip = safeHref ? (imgTitle ? `${imgTitle} (${safeHref})` : safeHref) : undefined;
+  const showCaption = Boolean(caption || (editable && (!isBadge || selected || editingCaption)));
+
+  const openHref = (e: React.MouseEvent) => {
+    if (!safeHref) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.open(safeHref, "_blank", "noopener,noreferrer");
+  };
+
+  const handleImageClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!safeHref) return;
+    if (!editable || e.metaKey || e.ctrlKey) {
+      openHref(e);
+    }
+  };
 
   const startResize = (side: "left" | "right") => (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!editable) return;
@@ -163,6 +195,10 @@ export function ImageBlockView({
       data-type="image-block"
       data-align={align}
       data-width={activeWidth ?? undefined}
+      data-sized={activeWidth !== null ? "true" : undefined}
+      data-badge={isBadge ? "true" : undefined}
+      data-linked={safeHref ? "true" : undefined}
+      data-editable={editable ? "true" : "false"}
       data-selected={selected ? "true" : undefined}
       data-resizing={draftWidth !== null ? "true" : undefined}
       contentEditable={false}
@@ -182,14 +218,53 @@ export function ImageBlockView({
               className={styles.img}
               src={resolvedSrc}
               alt={alt}
+              title={imgTitle || undefined}
               draggable={false}
+              onClick={handleImageClick}
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                }
+              }}
               onError={() => setLoadState("error")}
             />
+          )}
+
+          {safeHref && !isBadge && loadState === "ready" && (
+            <a
+              className={styles.linkBadge}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={linkTooltip}
+              aria-label="打开图片链接"
+              data-testid="image-link-badge"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <ExternalLinkMiniIcon />
+              <span>打开链接</span>
+            </a>
           )}
 
           {editable && (
             <>
               <div className={styles.toolbar} role="toolbar" aria-label="图片操作">
+                {safeHref && (
+                  <>
+                    <button
+                      type="button"
+                      className={`${styles.toolBtn} ${styles.toolLink}`}
+                      onClick={openHref}
+                      title={linkTooltip}
+                      aria-label="打开图片链接"
+                      data-testid="image-open-link-btn"
+                    >
+                      打开链接
+                    </button>
+                    <span className={styles.toolDivider} aria-hidden />
+                  </>
+                )}
                 <button
                   type="button"
                   className={styles.toolBtn}
@@ -271,14 +346,17 @@ export function ImageBlockView({
           )}
         </div>
 
-        {(caption || editable) && (
+        {showCaption && (
           <figcaption
             className={styles.captionWrap}
             data-empty={!caption && !editingCaption ? "true" : undefined}
           >
             {editable ? (
               <input
+                id={`image-caption-${uid}`}
+                name="imageCaption"
                 type="text"
+                size={1}
                 className={styles.captionInput}
                 value={captionDraft}
                 placeholder="添加图注…"
@@ -306,5 +384,25 @@ export function ImageBlockView({
         )}
       </figure>
     </NodeViewWrapper>
+  );
+}
+
+function ExternalLinkMiniIcon() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M15 3h6v6" />
+      <path d="M10 14 21 3" />
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </svg>
   );
 }

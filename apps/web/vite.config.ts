@@ -30,6 +30,10 @@ export default defineConfig({
           if (/node_modules\/\.pnpm\/katex@/.test(id)) {
             return "katex";
           }
+          // Pele（Mermaid 渲染器）走 pele/lazy 按图表类型动态分包，返回 undefined 避免落入首屏 vendor
+          if (/node_modules\/\.pnpm\/pele@/.test(id)) {
+            return undefined;
+          }
           // 编辑器栈连同它的传递依赖一起归组。少列一个就会形成
           // 「editor -> vendor -> editor」的循环：两边互相静态引用，Rollup
           // 无法保持加载顺序。orderedmap / rope-sequence / w3c-keyname 是
