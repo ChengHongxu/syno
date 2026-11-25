@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-  padding: var(--space-md) var(--space-lg) var(--space-lg);
+  padding: var(--space-md) var(--space-md) var(--space-lg);
   min-height: 72px;
   font-family: var(--font-ui);
 }
@@ -19,7 +19,7 @@
   padding: var(--space-md);
   border: 1px dashed var(--hairline);
   border-radius: var(--radius-md);
-  background: var(--paper);
+  background: var(--surface-sunk);
   color: var(--ink-3);
   font-size: var(--text-sm);
   text-align: center;
@@ -76,221 +76,422 @@
   color: var(--danger);
 }
 
+/* 单层舞台容器：去除外框内再套独立背景框的割裂感，与代码块主体自然融合 */
+.stage {
+  position: relative;
+}
+
 .canvas {
-  --mermaid-node-mix: 16%;
-  --mermaid-stroke-mix: 72%;
-  --mermaid-cluster-mix: 8%;
+  --mermaid-node-mix: 14%;
+  --mermaid-stroke-mix: 68%;
+  --mermaid-cluster-mix: 6%;
+  --pele-bg: var(--paper);
+  --pele-fg: var(--ink);
+  --pele-muted: var(--ink-2);
+  --pele-line: var(--ink-2);
+  --pele-surface: var(--surface-sunk);
+  --pele-border: var(--hairline-strong);
   --pele-font: var(--font-ui);
   --pele-font-mono: var(--font-mono);
   --pele-radius: var(--radius-sm);
   overflow-x: auto;
-  padding: var(--space-sm) var(--space-xs);
-  border-radius: var(--radius-md);
-  background: var(--paper);
+  padding: var(--space-xs) var(--space-xs) var(--space-sm);
+  background: transparent;
   transition: opacity var(--dur-fast) ease;
+}
+
+.canvas[data-zoomed="true"] {
+  max-height: 520px;
+  overflow: auto;
 }
 
 .canvas[data-stale="true"] {
   opacity: 0.45;
 }
 
-.canvas svg {
+.svgHost {
+  margin: 0 auto;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.canvas[data-zoomed="true"] .svgHost {
+  max-width: none;
+}
+
+.svgHost svg {
   display: block;
+  width: 100%;
   max-width: 100%;
   height: auto;
   margin: 0 auto;
 }
 
-/* 暗色模式下提高色彩混合比例，保证多彩节点在深色画布上通透清晰 */
+.canvas[data-zoomed="true"] .svgHost svg {
+  max-width: none;
+}
+
+/* 暗色模式下提高色彩混合比例与连线可见度，保证深色画布通透清晰 */
 :global(:root[data-theme="dark"]) .canvas {
   --mermaid-node-mix: 22%;
   --mermaid-stroke-mix: 76%;
-  --mermaid-cluster-mix: 14%;
+  --mermaid-cluster-mix: 12%;
+  --pele-line: color-mix(in srgb, var(--ink-2) 86%, var(--ink));
 }
 
 @media (prefers-color-scheme: dark) {
   :global(:root:not([data-theme="light"])) .canvas {
     --mermaid-node-mix: 22%;
     --mermaid-stroke-mix: 76%;
-    --mermaid-cluster-mix: 14%;
+    --mermaid-cluster-mix: 12%;
+    --pele-line: color-mix(in srgb, var(--ink-2) 86%, var(--ink));
   }
 }
 
-/* ── Colorful 默认多彩主题（不覆盖用户通过 Mermaid `style` 显式指定的 fill / stroke） ── */
-
-/* Flowchart / Graph：6 色循环 */
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 1) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-1) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 1) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-1) var(--mermaid-stroke-mix), var(--pele-border));
-}
-
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 2) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-2) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 2) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-2) var(--mermaid-stroke-mix), var(--pele-border));
-}
-
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 3) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-3) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 3) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-3) var(--mermaid-stroke-mix), var(--pele-border));
+/* 悬浮缩放 / 全屏轻工具条：默认静默，hover 或聚焦时浮现 */
+.floatBar {
+  position: absolute;
+  right: var(--space-xs);
+  bottom: var(--space-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(6px);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+  transition: opacity var(--dur-mid) ease;
 }
 
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 4) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-4) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 4) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-4) var(--mermaid-stroke-mix), var(--pele-border));
-}
-
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 5) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-5) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 5) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-5) var(--mermaid-stroke-mix), var(--pele-border));
+.stage:hover .floatBar,
+.stage:focus-within .floatBar,
+.stage[data-zoomed="true"] .floatBar {
+  opacity: 1;
 }
 
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 6) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-6) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(6n + 6) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-6) var(--mermaid-stroke-mix), var(--pele-border));
+@media (hover: none) {
+  .floatBar {
+    opacity: 0.92;
+  }
 }
 
-/* 决策菱形：暖琥珀色强调 */
+.floatBtn,
+.floatPctBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.floatBtn {
+  width: var(--control-sm);
+  padding: 0;
+}
+
+.floatPctBtn {
+  min-width: 40px;
+  padding: 0 var(--space-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.floatBtn:hover:not(:disabled),
+.floatPctBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.floatBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.floatSep {
+  width: 1px;
+  height: 12px;
+  margin: 0 var(--space-2xs);
+  background: var(--hairline);
+}
+
+/* 全屏预览灯箱 */
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-xl);
+  background: var(--overlay);
+  backdrop-filter: blur(4px);
+}
+
+.modalCard {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, 94vw);
+  max-height: 90vh;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--surface);
+}
+
+.modalTitle {
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.modalControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.modalBtn,
+.modalPctBtn,
+.modalActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: var(--control-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
+}
+
+.modalBtn {
+  width: var(--control-md);
+  padding: 0;
+}
+
+.modalPctBtn {
+  min-width: 48px;
+  padding: 0 var(--space-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.modalActionBtn {
+  padding: 0 var(--space-sm);
+  border-color: var(--hairline);
+  background: var(--paper);
+}
+
+.modalBtn:hover:not(:disabled),
+.modalPctBtn:hover,
+.modalActionBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.modalBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.modalViewport {
+  flex: 1;
+  min-height: 240px;
+  overflow: auto;
+  padding: var(--space-xl);
+  background: var(--paper);
+}
+
+.modalViewport .canvas[data-zoomed="true"] {
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+}
+
+/* ── Colorful 默认多彩主题（语义收敛配色 + 核心令牌兜底，不覆盖用户显式 style） ── */
+
+/* 连线与边标签清晰度增强 */
+.canvas[data-mermaid-theme="colorful"] :global(.pele-edge) > path:not([style*="stroke:"]) {
+  stroke-width: 1.35px;
+}
+
+.canvas[data-mermaid-theme="colorful"] :global(.pele-edge-label) > rect:not([style*="fill:"]) {
+  fill: var(--paper);
+}
+
+/* Flowchart 普通步骤节点：克制的蓝 / 青 / 靛三色冷调谐和层次（用 :where 降低优先级，确保菱形/起止等语义节点规则优先命中） */
+.canvas[data-mermaid-theme="colorful"] :where(:global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(3n + 1) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"])) {
+  fill: color-mix(in srgb, var(--pele-series-1, var(--accent)) var(--mermaid-node-mix), var(--paper));
+}
+.canvas[data-mermaid-theme="colorful"] :where(:global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(3n + 1) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"])) {
+  stroke: color-mix(in srgb, var(--pele-series-1, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
+}
+
+.canvas[data-mermaid-theme="colorful"] :where(:global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(3n + 2) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"])) {
+  fill: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-node-mix), var(--paper));
+}
+.canvas[data-mermaid-theme="colorful"] :where(:global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(3n + 2) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"])) {
+  stroke: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-stroke-mix), var(--hairline-strong));
+}
+
+.canvas[data-mermaid-theme="colorful"] :where(:global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(3n + 3) > :is(rect, polygon, path, circle, ellipse):not([fill="none"]):not([style*="fill:"])) {
+  fill: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-node-mix), var(--paper));
+}
+.canvas[data-mermaid-theme="colorful"] :where(:global(.pele-flowchart) :global(.pele-nodes) > :global(.pele-node):nth-child(3n + 3) > :is(rect, polygon, path, circle, ellipse):not([style*="stroke:"])) {
+  stroke: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
+}
+
+/* 决策菱形：暖琥珀语义强调 */
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-diam) > polygon:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-4) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-4, var(--warn)) var(--mermaid-node-mix), var(--paper));
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-diam) > polygon:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-4) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-4, var(--warn)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
-/* 圆形 / 胶囊起止节点：青绿色强调 */
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-circle) > circle:not([fill="none"]):not([style*="fill:"]),
+/* 起点胶囊节点：青绿语义强调 */
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-stadium) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-2) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-node-mix), var(--paper));
 }
-.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-circle) > circle:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-stadium) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-2) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
+/* 终点圆形 / 双圆节点：稳重翠绿语义强调 */
+.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-circle) > circle:not([fill="none"]):not([style*="fill:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-dbl-circ) > circle:not([fill="none"]):not([style*="fill:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-doublecircle) > circle:not([fill="none"]):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-3) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-3, var(--ok)) var(--mermaid-node-mix), var(--paper));
 }
+.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-circle) > circle:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-dbl-circ) > circle:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-doublecircle) > circle:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-3) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-3, var(--ok)) var(--mermaid-stroke-mix), var(--hairline-strong));
+}
+
+/* 数据库圆柱 / 六边形子程序：靛紫语义强调 */
+.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-cyl) > :is(path, ellipse):not([fill="none"]):not([style*="fill:"]),
+.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-hex) > polygon:not([style*="fill:"]) {
+  fill: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-node-mix), var(--paper));
+}
+.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-cyl) > :is(path, ellipse):not([style*="stroke:"]),
+.canvas[data-mermaid-theme="colorful"] :global(.pele-flowchart) :global(.pele-shape-hex) > polygon:not([style*="stroke:"]) {
+  stroke: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
 /* 子图 / 分组（Cluster） */
 .canvas[data-mermaid-theme="colorful"] :global(.pele-cluster) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-accent) var(--mermaid-cluster-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-accent, var(--accent)) var(--mermaid-cluster-mix), var(--paper));
   fill-opacity: 1;
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-cluster) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-accent) 45%, var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-accent, var(--accent)) 45%, var(--hairline-strong));
   stroke-dasharray: 4 3;
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-cluster-label) {
-  fill: var(--pele-accent);
+  fill: var(--pele-accent, var(--accent));
   font-weight: 600;
 }
 
 /* Sequence 时序图：参与者头尾配对着色（蓝 / 青 / 紫 / 橙） */
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 1 of .pele-actor-footer)) > rect:not([style*="fill:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 1 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-1) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-1, var(--accent)) var(--mermaid-node-mix), var(--paper));
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 1 of .pele-actor-footer)) > rect:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 1 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-1) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-1, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 2 of .pele-actor-footer)) > rect:not([style*="fill:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 2 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-2) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-node-mix), var(--paper));
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 2 of .pele-actor-footer)) > rect:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 2 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-2) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 3 of .pele-actor-footer)) > rect:not([style*="fill:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 3 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-6) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-node-mix), var(--paper));
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 3 of .pele-actor-footer)) > rect:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 3 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-6) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 4 of .pele-actor-footer)) > rect:not([style*="fill:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 4 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-5) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-5, var(--warn)) var(--mermaid-node-mix), var(--paper));
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor-footer:nth-child(4n + 4 of .pele-actor-footer)) > rect:not([style*="stroke:"]),
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence .pele-actor:not(.pele-actor-footer):nth-child(4n + 4 of .pele-actor:not(.pele-actor-footer))) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-5) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-5, var(--warn)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
 /* Sequence 注释与激活条 */
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence) :global(.pele-note) > :is(rect, path):not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-4) var(--mermaid-node-mix), var(--paper));
+  fill: color-mix(in srgb, var(--pele-series-4, var(--warn)) var(--mermaid-node-mix), var(--paper));
 }
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence) :global(.pele-note) > :is(rect, path):not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-4) var(--mermaid-stroke-mix), var(--pele-border));
+  stroke: color-mix(in srgb, var(--pele-series-4, var(--warn)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
 .canvas[data-mermaid-theme="colorful"] :global(.pele-sequence) :global(.pele-activation) {
-  fill: color-mix(in srgb, var(--pele-accent) var(--mermaid-node-mix), var(--paper));
-  stroke: color-mix(in srgb, var(--pele-accent) var(--mermaid-stroke-mix), var(--pele-border));
+  fill: color-mix(in srgb, var(--pele-accent, var(--accent)) var(--mermaid-node-mix), var(--paper));
+  stroke: color-mix(in srgb, var(--pele-accent, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
-/* State / Class / ER 节点：6 色循环 */
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 1) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-1) var(--mermaid-node-mix), var(--paper));
+/* State / Class / ER 节点：蓝 / 青 / 靛 / 绿 谐和循环 */
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 1) > rect:not([style*="fill:"]) {
+  fill: color-mix(in srgb, var(--pele-series-1, var(--accent)) var(--mermaid-node-mix), var(--paper));
 }
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 1) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-1) var(--mermaid-stroke-mix), var(--pele-border));
-}
-
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 2) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-2) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 2) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-2) var(--mermaid-stroke-mix), var(--pele-border));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 1) > rect:not([style*="stroke:"]) {
+  stroke: color-mix(in srgb, var(--pele-series-1, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 3) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-3) var(--mermaid-node-mix), var(--paper));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 2) > rect:not([style*="fill:"]) {
+  fill: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-node-mix), var(--paper));
 }
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 3) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-3) var(--mermaid-stroke-mix), var(--pele-border));
-}
-
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 4) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-4) var(--mermaid-node-mix), var(--paper));
-}
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 4) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-4) var(--mermaid-stroke-mix), var(--pele-border));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 2) > rect:not([style*="stroke:"]) {
+  stroke: color-mix(in srgb, var(--pele-series-2, var(--agent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 5) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-5) var(--mermaid-node-mix), var(--paper));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 3) > rect:not([style*="fill:"]) {
+  fill: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-node-mix), var(--paper));
 }
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 5) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-5) var(--mermaid-stroke-mix), var(--pele-border));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 3) > rect:not([style*="stroke:"]) {
+  stroke: color-mix(in srgb, var(--pele-series-6, var(--accent)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }
 
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 6) > rect:not([style*="fill:"]) {
-  fill: color-mix(in srgb, var(--pele-series-6) var(--mermaid-node-mix), var(--paper));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 4) > rect:not([style*="fill:"]) {
+  fill: color-mix(in srgb, var(--pele-series-3, var(--ok)) var(--mermaid-node-mix), var(--paper));
 }
-.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(6n + 6) > rect:not([style*="stroke:"]) {
-  stroke: color-mix(in srgb, var(--pele-series-6) var(--mermaid-stroke-mix), var(--pele-border));
+.canvas[data-mermaid-theme="colorful"] :global(.pele-nodes) > :is(:global(.pele-state), :global(.pele-class), :global(.pele-entity)):nth-child(4n + 4) > rect:not([style*="stroke:"]) {
+  stroke: color-mix(in srgb, var(--pele-series-3, var(--ok)) var(--mermaid-stroke-mix), var(--hairline-strong));
 }

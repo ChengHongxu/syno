@@ -8,7 +8,7 @@
  *  - 其他：直接网络
  */
 
-const CACHE_VERSION = "syno-v1";
+const CACHE_VERSION = "syno-v2";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const API_CACHE = `${CACHE_VERSION}-api`;
 
@@ -24,6 +24,12 @@ self.addEventListener("install", (event) => {
     )
   );
   self.skipWaiting();
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 // ── Activate ─────────────────────────────────────────────────────────────────
@@ -114,7 +120,19 @@ async function networkFirstNavigate(request) {
 }
 
 function isStaticAsset(pathname) {
-  return /\.(js|css|woff2?|ttf|otf|png|jpg|jpeg|svg|ico|webp)$/.test(pathname);
+  // 绝不拦截开发态源码与无 hash 路径，避免 Vite dev CSS/JS 永久命中陈旧缓存
+  if (
+    pathname.startsWith("/src/") ||
+    pathname.startsWith("/@") ||
+    pathname.startsWith("/node_modules/")
+  ) {
+    return false;
+  }
+  // 仅对生产构建带内容 hash 的 /assets/ 产物走 Cache-First
+  return (
+    pathname.startsWith("/assets/") &&
+    /\.(js|css|woff2?|ttf|otf|png|jpg|jpeg|svg|ico|webp)$/.test(pathname)
+  );
 }
 
 // ── 离线提交队列（sync.checkpointUpsert / offline.submit）──────────────────

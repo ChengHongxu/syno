@@ -6,6 +6,12 @@
   border: 1px solid var(--hairline-soft);
 }
 
+.block[data-mermaid="true"] {
+  background: var(--paper);
+  border-color: var(--hairline);
+  overflow: hidden;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -14,6 +20,12 @@
   padding: var(--space-xs) var(--space-sm) 0 var(--space-md);
   font-family: var(--font-ui);
   user-select: none;
+}
+
+.block[data-mermaid="true"] .toolbar {
+  padding: var(--space-xs) var(--space-sm) var(--space-xs) var(--space-md);
+  background: var(--surface-sunk);
+  border-bottom: 1px solid var(--hairline-soft);
 }
 
 .langWrap {
@@ -172,6 +184,45 @@
   box-shadow: var(--shadow-sm);
 }
 
+.themeToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: var(--control-sm);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
+}
+
+.themeToggleBtn:hover {
+  background: var(--hover);
+  border-color: var(--hairline);
+  color: var(--ink);
+}
+
+.themeDot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: conic-gradient(
+    var(--pele-series-1, var(--accent)) 0deg 120deg,
+    var(--pele-series-2, var(--agent)) 120deg 240deg,
+    var(--pele-series-4, var(--warn)) 240deg 360deg
+  );
+  flex-shrink: 0;
+}
+
+.themeToggleBtn[data-theme-mode="neutral"] .themeDot {
+  background: var(--ink-3);
+}
+
 .actionBtn {
   height: 24px;
   padding: 0 8px;
@@ -207,13 +258,12 @@
 
 .body[data-mermaid-mode="split"] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
   align-items: stretch;
-  border-top: 1px solid var(--hairline-soft);
-  margin-top: var(--space-xs);
 }
 
 .body[data-mermaid-mode="split"] .pre {
+  background: var(--surface-sunk) !important;
   border-right: 1px solid var(--hairline-soft) !important;
 }
 

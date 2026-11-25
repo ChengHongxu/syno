@@ -33,24 +33,49 @@ createRoot(root).render(
   </StrictMode>,
 );
 
-// 离线缓存 Service Worker
+// 离线缓存 Service Worker：仅在生产构建注册；开发态主动清理历史残留 SW 与缓存，
+// 彻底杜绝 Vite 无 hash CSS/JS 被旧 SW Cache-First 劫持导致样式错乱
 if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker
-      .register("/sw.js", { scope: "/" })
-      .then((reg) => {
-        // 有新版本时静默更新
-        reg.addEventListener("updatefound", () => {
-          reg.installing?.addEventListener("statechange", (e) => {
-            const sw = e.target as ServiceWorker;
-            if (sw.state === "installed" && navigator.serviceWorker.controller) {
-              sw.postMessage({ type: "SKIP_WAITING" });
-            }
-          });
-        });
+  if (import.meta.env.DEV) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    void Promise.all([
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister()))),
+      "caches" in window
+        ? caches
+            .keys()
+            .then((keys) =>
+              Promise.all(keys.filter((k) => k.startsWith("syno-")).map((k) => caches.delete(k))),
+            )
+        : Promise.resolve([]),
+    ])
+      .then(([unregistered]) => {
+        const cleaned = unregistered.some(Boolean);
+        if ((hadController || cleaned) && !sessionStorage.getItem("syno_dev_sw_cleaned")) {
+          sessionStorage.setItem("syno_dev_sw_cleaned", "1");
+          window.location.reload();
+        }
       })
-      .catch(() => {
-        // SW 注册失败不影响主应用
-      });
-  });
+      .catch(() => {});
+  } else {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/" })
+        .then((reg) => {
+          // 有新版本时静默更新
+          reg.addEventListener("updatefound", () => {
+            reg.installing?.addEventListener("statechange", (e) => {
+              const sw = e.target as ServiceWorker;
+              if (sw.state === "installed" && navigator.serviceWorker.controller) {
+                sw.postMessage({ type: "SKIP_WAITING" });
+              }
+            });
+          });
+        })
+        .catch(() => {
+          // SW 注册失败不影响主应用
+        });
+    });
+  }
 }

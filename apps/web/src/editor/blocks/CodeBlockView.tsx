@@ -270,30 +270,22 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
           )}
 
           {isMermaid && effectiveMermaidMode !== "code" && (
-            <div className={styles.segmented} role="group" aria-label="Mermaid 配色主题">
-              {(
-                [
-                  ["colorful", "多彩"],
-                  ["neutral", "极简"],
-                ] as const
-              ).map(([t, label]) => (
-                <button
-                  key={t}
-                  type="button"
-                  className={styles.segBtn}
-                  data-active={mermaidTheme === t ? "true" : undefined}
-                  aria-pressed={mermaidTheme === t}
-                  data-testid={`mermaid-theme-${t}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setMermaidTheme(t);
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              className={styles.themeToggleBtn}
+              data-theme-mode={mermaidTheme}
+              aria-pressed={mermaidTheme === "colorful"}
+              data-testid="mermaid-theme-toggle"
+              title={mermaidTheme === "colorful" ? "当前为多彩主题，点击切换极简" : "当前为极简主题，点击切换多彩"}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setMermaidTheme((prev) => (prev === "colorful" ? "neutral" : "colorful"));
+              }}
+            >
+              <span className={styles.themeDot} aria-hidden="true" />
+              <span>{mermaidTheme === "colorful" ? "多彩" : "极简"}</span>
+            </button>
           )}
 
           {editable && (!isMermaid || effectiveMermaidMode !== "preview") && (
