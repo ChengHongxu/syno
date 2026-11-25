@@ -362,9 +362,51 @@
   outline-offset: -2px;
 }
 
+.shell[data-rail-collapsed="true"] .navTree {
+  padding: var(--space-sm) var(--space-xs);
+  gap: var(--space-xs);
+  align-items: center;
+  overflow-y: hidden;
+}
+
+.shell[data-rail-collapsed="true"] .navSection {
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+}
+
 .shell[data-rail-collapsed="true"] .navItem {
+  position: relative;
+  width: var(--control-lg);
+  height: var(--control-lg);
   justify-content: center;
-  padding: 6px 0;
+  padding: 0;
+  border-radius: var(--radius-md);
+}
+
+.shell[data-rail-collapsed="true"] .navItem:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.collapsedDivider {
+  width: 20px;
+  height: 1px;
+  margin: var(--space-xs) auto;
+  background: var(--hairline);
+  flex-shrink: 0;
+}
+
+.collapsedInboxDot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--surface-sunk);
+  pointer-events: none;
 }
 
 .navIcon {
@@ -1238,12 +1280,14 @@
 
 .shell[data-rail-collapsed="true"] .railFooter {
   flex-direction: column;
-  padding: var(--space-xs);
+  align-items: center;
+  padding: var(--space-sm) var(--space-xs);
 }
 
 .shell[data-rail-collapsed="true"] .settingsEntryBtn {
   flex: none;
-  width: 100%;
+  width: var(--control-lg);
+  height: var(--control-lg);
   justify-content: center;
   padding: 0;
 }

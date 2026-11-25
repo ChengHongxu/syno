@@ -17,6 +17,7 @@ import {
   SettingsIcon,
   CommentIcon,
   TableIcon,
+  BoltIcon,
   TrashIcon as LucideTrashIcon,
 } from "../components/icons.tsx";
 import { formatShortcut } from "../lib/shortcuts.ts";
@@ -1865,6 +1866,45 @@ export default function Shell({ token, onLogout }: Props) {
         )}
 
         <div className={styles.navTree}>
+          {collapsed && (
+            <>
+              <div className={styles.navSection} data-testid="sidebar-collapsed-actions">
+                <button
+                  type="button"
+                  className={styles.navItem}
+                  data-testid="sidebar-collapsed-search"
+                  aria-label="搜索文档、块、命令"
+                  title={`搜索 (${formatShortcut("Mod+K")})`}
+                  onClick={() => setSearchOpen(true)}
+                >
+                  <SearchIcon />
+                </button>
+                <button
+                  type="button"
+                  className={styles.navItem}
+                  data-testid="sidebar-collapsed-create"
+                  aria-label="新建空白文档"
+                  title="新建空白文档"
+                  disabled={creating || !defaultSpaceId}
+                  onClick={() => void createDoc()}
+                >
+                  <PlusIcon />
+                </button>
+                <button
+                  type="button"
+                  className={styles.navItem}
+                  data-testid="sidebar-collapsed-capture"
+                  aria-label="快速捕获"
+                  title={`快速捕获 (${formatShortcut("Alt+N")})`}
+                  onClick={() => setCapture({})}
+                >
+                  <BoltIcon size={16} />
+                </button>
+              </div>
+              <div className={styles.collapsedDivider} role="separator" />
+            </>
+          )}
+
             <div className={styles.navSection} data-testid="sidebar-top-nav">
               <button
                 className={styles.navItem}
@@ -1893,6 +1933,7 @@ export default function Shell({ token, onLogout }: Props) {
                 <InboxIcon />
                 {!collapsed && <span className={styles.navText}>收件箱</span>}
                 {!collapsed && inboxTotal > 0 && <Tag color="red" size="sm">{inboxTotal}</Tag>}
+                {collapsed && inboxTotal > 0 && <span className={styles.collapsedInboxDot} aria-hidden="true" />}
               </button>
             </div>
 
@@ -1941,23 +1982,22 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
+          {!collapsed && (
           <div className={styles.navSection} style={{ flex: 1 }}>
-            {!collapsed && (
-              <div className={styles.navLabelRow}>
-                <p className={styles.navLabel}>空间</p>
-                <button
-                  type="button"
-                  className={styles.navLabelAction}
-                  aria-label="在当前空间新建空白文档"
-                  title="新建空白文档"
-                  data-testid="space-create-doc-btn"
-                  disabled={creating || !defaultSpaceId}
-                  onClick={() => void createDoc()}
-                >
-                  <PlusIcon />
-                </button>
-              </div>
-            )}
+            <div className={styles.navLabelRow}>
+              <p className={styles.navLabel}>空间</p>
+              <button
+                type="button"
+                className={styles.navLabelAction}
+                aria-label="在当前空间新建空白文档"
+                title="新建空白文档"
+                data-testid="space-create-doc-btn"
+                disabled={creating || !defaultSpaceId}
+                onClick={() => void createDoc()}
+              >
+                <PlusIcon />
+              </button>
+            </div>
             <ul
               className={styles.navList}
               role="listbox"
@@ -2050,7 +2090,7 @@ export default function Shell({ token, onLogout }: Props) {
                 ))
               )}
             </ul>
-            {!collapsed && (hiddenRootCount > 0 || (showAllRootPages && tree.length > SIDEBAR_ROOT_LIMIT)) && (
+            {(hiddenRootCount > 0 || (showAllRootPages && tree.length > SIDEBAR_ROOT_LIMIT)) && (
               <button
                 type="button"
                 className={styles.treeMoreBtn}
@@ -2062,6 +2102,7 @@ export default function Shell({ token, onLogout }: Props) {
               </button>
             )}
           </div>
+          )}
         </div>
 
         {!collapsed && (() => {
