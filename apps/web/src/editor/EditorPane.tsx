@@ -43,6 +43,7 @@ import { InlineDatabaseView } from "./blocks/InlineDatabaseView.tsx";
 import { InlineMathView, MathBlockView } from "./blocks/MathBlockView.tsx";
 import { BookmarkBlockView } from "./blocks/BookmarkBlockView.tsx";
 import { FileBlockView } from "./blocks/FileBlockView.tsx";
+import { TableControls } from "./blocks/TableControls.tsx";
 import { SubpageBlockView } from "./blocks/SubpageBlockView.tsx";
 import {
   INLINE_DB_CREATE_EVENT,
@@ -1397,6 +1398,9 @@ export default function EditorPane({
             </Suspense>
           )}
           {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} nodeId={nodeId} />}
+          {editor && !isLocked && (
+            <TableControls editor={editor} containerRef={bodyRef} readOnly={readOnly} />
+          )}
           {imagePicker && editor && !isLocked && (
             <Suspense fallback={null}>
               <ImageInsertPopover

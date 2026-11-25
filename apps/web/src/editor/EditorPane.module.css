@@ -721,12 +721,23 @@
   border-bottom-color: var(--star);
 }
 
+.wrap :global(.tiptap) :global(.tableWrapper):not([data-type="inline-database"] *) {
+  position: relative;
+  overflow-x: auto;
+  max-width: 100%;
+  margin: var(--space-lg) 0;
+}
+
 .wrap :global(.tiptap) table:not([data-type="inline-database"] *) {
   border-collapse: collapse;
   table-layout: fixed;
   width: 100%;
-  margin: 1em 0;
-  font-size: 14px;
+  margin: var(--space-lg) 0;
+  font-size: var(--text-md);
+}
+
+.wrap :global(.tiptap) :global(.tableWrapper) > table:not([data-type="inline-database"] *) {
+  margin: 0;
 }
 
 .wrap :global(.tiptap) th:not([data-type="inline-database"] *),
@@ -736,10 +747,10 @@
   padding: var(--space-sm) var(--space-md);
   vertical-align: top;
   min-width: 80px;
-  transition: background 100ms ease, transform 50ms ease;
+  transition: background var(--dur-hover) ease, transform 50ms ease;
 }
 
-.wrap :global(.tiptap) td:not([data-type="inline-database"] *):hover {
+.wrap :global(.tiptap) td:not([data-type="inline-database"] *):not([data-bg-color]):hover {
   background: var(--surface-sunk);
 }
 
@@ -748,17 +759,32 @@
   font-weight: 600;
   text-align: left;
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-sm);
   letter-spacing: 0.01em;
 }
 
-/* 选中的单元格：用 outline 而不是背景色，避免盖住内容 */
+.wrap :global(.tiptap) :global(.column-resize-handle) {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  right: -2px;
+  width: 4px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.wrap :global(.tiptap.resize-cursor) {
+  cursor: col-resize;
+}
+
+/* 选中的单元格：用蓝色选区底色与细描边突出多格选区，与 Agent 绿语义隔离 */
 .wrap :global(.tiptap) :global(.selectedCell)::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--agent-wash);
-  opacity: 0.5;
+  background: var(--block-selected);
+  box-shadow: inset 0 0 0 1px var(--accent);
   pointer-events: none;
 }
 

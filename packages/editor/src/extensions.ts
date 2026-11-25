@@ -11,7 +11,7 @@ import { Color, TextStyle } from "@tiptap/extension-text-style";
 import Highlight from "@tiptap/extension-highlight";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Image from "@tiptap/extension-image";
-import { TableKit } from "@tiptap/extension-table";
+import { TableCell, TableHeader, TableKit } from "@tiptap/extension-table";
 import { ImeGuard } from "./ime-guard.js";
 import { BlockIdAssigner } from "./block-id-plugin.js";
 import { Callout } from "./blocks/callout.js";
@@ -192,6 +192,61 @@ export const SynoImage = Image.extend({
   },
 }).configure({ inline: false, allowBase64: false });
 
+const SAFE_CELL_BG_RE =
+  /^(?:var\(--[a-zA-Z0-9_-]+\)|#[0-9a-fA-F]{3,8}|rgba?\([0-9.,%\s/]+\)|transparent)$/;
+
+const tableCellBackgroundColorAttr = {
+  default: null as string | null,
+  parseHTML: (el: HTMLElement): string | null => {
+    const raw = (el.getAttribute("data-bg-color") || el.style.backgroundColor || "").trim();
+    return raw && SAFE_CELL_BG_RE.test(raw) ? raw : null;
+  },
+  renderHTML: (attrs: Record<string, unknown>): Record<string, string> => {
+    const bg =
+      typeof attrs["backgroundColor"] === "string" &&
+      SAFE_CELL_BG_RE.test(attrs["backgroundColor"].trim())
+        ? attrs["backgroundColor"].trim()
+        : null;
+    return bg ? { "data-bg-color": bg, style: `background-color: ${bg};` } : {};
+  },
+};
+
+/**
+ * 扩展表格数据单元格：保留内置 colspan / rowspan / colwidth / align，
+ * 新增经过白名单校验的 `backgroundColor` 属性（与 `text-align` 通过 mergeAttributes 合并到 style）。
+ */
+export const SynoTableCell = TableCell.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      backgroundColor: tableCellBackgroundColorAttr,
+    };
+  },
+});
+
+/**
+ * 扩展表格表头单元格：保留内置 colspan / rowspan / colwidth / align，
+ * 新增经过白名单校验的 `backgroundColor` 属性（与 `text-align` 通过 mergeAttributes 合并到 style）。
+ */
+export const SynoTableHeader = TableHeader.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      backgroundColor: tableCellBackgroundColorAttr,
+    };
+  },
+});
+
+/** 安全判断选区是否为 ProseMirror 表格单元格选区（CellSelection） */
+export function isCellSelection(selection: unknown): boolean {
+  return (
+    selection !== null &&
+    typeof selection === "object" &&
+    "$anchorCell" in selection &&
+    "$headCell" in selection
+  );
+}
+
 /**
  * 给所有块节点挂上稳定身份与作者。
  *
@@ -325,7 +380,9 @@ export function synoExtensions(options: SynoExtensionsOptions = {}): Extensions 
     TaskList,
     TaskItem.configure({ nested: true }),
     SynoImage,
-    TableKit.configure({ table: { resizable: true } }),
+    TableKit.configure({ table: { resizable: true }, tableCell: false, tableHeader: false }),
+    SynoTableCell,
+    SynoTableHeader,
     Callout,
     ToggleTitle,
     Toggle,

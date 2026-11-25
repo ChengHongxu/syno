@@ -1,17 +1,17 @@
 .wrap {
   position: relative;
-  z-index: 45;
+  z-index: var(--z-popover);
   font-family: var(--font-ui);
 }
 
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-2xs);
   background: var(--surface);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
-  padding: 4px 6px;
+  padding: var(--space-xs) var(--space-6);
 }
 
 .menuAnchor {
@@ -267,6 +267,13 @@
 .linkRemove {
   background: var(--hover);
   color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .toolbar {
+    max-width: calc(100vw - 32px);
+    flex-wrap: wrap;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

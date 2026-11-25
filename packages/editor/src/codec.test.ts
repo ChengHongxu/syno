@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { DOMParser as PMDOMParser, DOMSerializer } from "@tiptap/pm/model";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { CellSelection } from "@tiptap/pm/tables";
 import { normalizeTree, type BlockTree } from "@syno/blocks";
 import { docToTree, treeToDoc, validateTree } from "./codec.js";
 import { getSchema } from "./schema.js";
+import { SynoTableCell, SynoTableHeader, isCellSelection } from "./index.js";
 import { CALLOUT_NOTION_TONES, CALLOUT_SEMANTIC_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
 import { CODE_LANGUAGES, ensureLowlightLoaded, lowlight } from "./blocks/code-block.js";
 
@@ -712,5 +717,268 @@ test("B-4 / I-1 / B-6：image(href/title)、link(title)、subscript/superscript 
   assert.equal(lowlight.registered("mermaid"), true);
   assert.equal(lowlight.registered("mmd"), true);
 });
+
+test("table：tableHeader / tableCell 保留 colspan / rowspan / colwidth / align / backgroundColor 往返并合并 style", () => {
+  assert.equal(SynoTableCell.name, "tableCell");
+  assert.equal(SynoTableHeader.name, "tableHeader");
+
+  const tree = normalizeTree(
+    [
+      {
+        type: "table",
+        children: [
+          {
+            type: "tableRow",
+            children: [
+              {
+                type: "tableHeader",
+                props: {
+                  colspan: 2,
+                  rowspan: 2,
+                  colwidth: [180, 180],
+                  align: "center",
+                  backgroundColor: "var(--notion-bg-blue)",
+                },
+                children: [{ type: "paragraph", text: "合并居中蓝底表头" }],
+              },
+              {
+                type: "tableHeader",
+                props: {
+                  align: "right",
+                  backgroundColor: "#f1f1ef",
+                },
+                children: [{ type: "paragraph", text: "右对齐表头" }],
+              },
+            ],
+          },
+          {
+            type: "tableRow",
+            children: [
+              {
+                type: "tableCell",
+                props: {
+                  align: "left",
+                  backgroundColor: "rgba(35, 131, 226, 0.14)",
+                },
+                children: [{ type: "paragraph", text: "第二行第三列" }],
+              },
+            ],
+          },
+          {
+            type: "tableRow",
+            children: [
+              {
+                type: "tableCell",
+                props: {
+                  colspan: 2,
+                  rowspan: 2,
+                  colwidth: [160, 200],
+                  align: "center",
+                  backgroundColor: "var(--notion-bg-blue)",
+                },
+                children: [{ type: "paragraph", text: "合并居中蓝底数据格" }],
+              },
+              {
+                type: "tableCell",
+                children: [{ type: "paragraph", text: "普通数据格" }],
+              },
+            ],
+          },
+          {
+            type: "tableRow",
+            children: [
+              {
+                type: "tableCell",
+                props: { backgroundColor: "transparent" },
+                children: [{ type: "paragraph", text: "末行" }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    "human:cheng",
+  );
+
+  // validateTree 通过
+  validateTree(tree, schema);
+
+  // blocksToPM (treeToDoc) ⇄ pmToBlocks (docToTree) 无损往返
+  const pmDoc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  const back = docToTree(pmDoc, { authorFallback: "human:test" });
+
+  const tableId = tree.root[0]!;
+  const rowIds = back.blocks[tableId]!.children;
+  const headerId = back.blocks[rowIds[0]!]!.children[0]!;
+  const dataCellId = back.blocks[rowIds[2]!]!.children[0]!;
+  const plainCellId = back.blocks[rowIds[2]!]!.children[1]!;
+
+  const headerBlock = back.blocks[headerId]!;
+  assert.equal(headerBlock.type, "tableHeader");
+  assert.equal(headerBlock.props["colspan"], 2);
+  assert.equal(headerBlock.props["rowspan"], 2);
+  assert.deepEqual(headerBlock.props["colwidth"], [180, 180]);
+  assert.equal(headerBlock.props["align"], "center");
+  assert.equal(headerBlock.props["backgroundColor"], "var(--notion-bg-blue)");
+
+  const dataCellBlock = back.blocks[dataCellId]!;
+  assert.equal(dataCellBlock.type, "tableCell");
+  assert.equal(dataCellBlock.props["colspan"], 2);
+  assert.equal(dataCellBlock.props["rowspan"], 2);
+  assert.deepEqual(dataCellBlock.props["colwidth"], [160, 200]);
+  assert.equal(dataCellBlock.props["align"], "center");
+  assert.equal(dataCellBlock.props["backgroundColor"], "var(--notion-bg-blue)");
+
+  // 清空 backgroundColor / align 后回写同步移除
+  const clearedDoc = schema.nodeFromJSON(treeToDoc(back, schema));
+  const tableNode = clearedDoc.child(0);
+  const row2 = tableNode.child(2);
+  const cell0 = row2.child(0);
+  const clearedCell = cell0.type.create({ ...cell0.attrs, align: null, backgroundColor: null }, cell0.content);
+  const updatedRow2 = row2.type.create(row2.attrs, [clearedCell, row2.child(1)]);
+  const updatedTable = tableNode.type.create(tableNode.attrs, [
+    tableNode.child(0),
+    tableNode.child(1),
+    updatedRow2,
+    tableNode.child(3),
+  ]);
+  const afterClear = docToTree(schema.nodes["doc"]!.create(null, [updatedTable]), { authorFallback: "human:test" });
+  assert.equal(afterClear.blocks[dataCellId]!.props["align"], undefined);
+  assert.equal(afterClear.blocks[dataCellId]!.props["backgroundColor"], undefined);
+
+  // HTML 序列化同时保留 text-align: center 与 background-color: var(--notion-bg-blue)
+  const dom = new JSDOM("<!doctype html><html><body></body></html>");
+  const container = dom.window.document.createElement("div");
+  const fragment = DOMSerializer.fromSchema(schema).serializeFragment(pmDoc.content, {
+    document: dom.window.document,
+  });
+  container.appendChild(fragment);
+
+  const th = container.querySelector("th")!;
+  assert.equal(th.getAttribute("colspan"), "2");
+  assert.equal(th.getAttribute("rowspan"), "2");
+  assert.equal(th.getAttribute("data-bg-color"), "var(--notion-bg-blue)");
+  const thStyle = th.getAttribute("style") ?? "";
+  assert.ok(thStyle.includes("text-align: center"), `th style 应包含 text-align: center，实际为: ${thStyle}`);
+  assert.ok(
+    thStyle.includes("background-color: var(--notion-bg-blue)"),
+    `th style 应包含 background-color: var(--notion-bg-blue)，实际为: ${thStyle}`,
+  );
+
+  const tds = container.querySelectorAll("td");
+  const mergedTd = tds[1]!;
+  assert.equal(mergedTd.getAttribute("colspan"), "2");
+  assert.equal(mergedTd.getAttribute("rowspan"), "2");
+  assert.equal(mergedTd.getAttribute("data-bg-color"), "var(--notion-bg-blue)");
+  const tdStyle = mergedTd.getAttribute("style") ?? "";
+  assert.ok(tdStyle.includes("text-align: center"), `td style 应包含 text-align: center，实际为: ${tdStyle}`);
+  assert.ok(
+    tdStyle.includes("background-color: var(--notion-bg-blue)"),
+    `td style 应包含 background-color: var(--notion-bg-blue)，实际为: ${tdStyle}`,
+  );
+
+  // 默认 colspan=1 / rowspan=1 单元格不输出冗余 span 属性
+  const plainTd = tds[2]!;
+  assert.equal(plainTd.getAttribute("colspan"), null);
+  assert.equal(plainTd.getAttribute("rowspan"), null);
+  assert.equal(back.blocks[plainCellId]!.props["backgroundColor"], undefined);
+
+  // HTML -> PM DOMParser 往返解析保持 align 与 backgroundColor
+  const parsedDoc = PMDOMParser.fromSchema(schema).parse(container);
+  const parsedTh = parsedDoc.child(0).child(0).child(0);
+  const parsedTd = parsedDoc.child(0).child(2).child(0);
+  assert.equal(parsedTh.type.name, "tableHeader");
+  assert.equal(parsedTh.attrs["colspan"], 2);
+  assert.equal(parsedTh.attrs["rowspan"], 2);
+  assert.equal(parsedTh.attrs["align"], "center");
+  assert.equal(parsedTh.attrs["backgroundColor"], "var(--notion-bg-blue)");
+  assert.equal(parsedTd.type.name, "tableCell");
+  assert.equal(parsedTd.attrs["colspan"], 2);
+  assert.equal(parsedTd.attrs["rowspan"], 2);
+  assert.equal(parsedTd.attrs["align"], "center");
+  assert.equal(parsedTd.attrs["backgroundColor"], "var(--notion-bg-blue)");
+});
+
+test("SynoTableCell / SynoTableHeader：拒绝不安全的 backgroundColor（renderHTML 与 parseHTML）", () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>");
+  const serializer = DOMSerializer.fromSchema(schema);
+  const parser = PMDOMParser.fromSchema(schema);
+  const unsafeValues = [
+    "url(javascript:alert(1))",
+    "expression(alert(1))",
+    "red; background-image: url(https://evil.example/x)",
+    "var(--ok); color: red",
+    "javascript:alert(1)",
+  ];
+
+  for (const unsafe of unsafeValues) {
+    for (const nodeName of ["tableCell", "tableHeader"] as const) {
+      const cellNode = schema.nodes[nodeName]!.create(
+        { backgroundColor: unsafe, align: "center" },
+        [schema.nodes["paragraph"]!.create(null, schema.text("危险值"))],
+      );
+      const tableNode = schema.nodes["table"]!.create(null, [
+        schema.nodes["tableRow"]!.create(null, [cellNode]),
+      ]);
+      const container = dom.window.document.createElement("div");
+      container.appendChild(
+        serializer.serializeNode(tableNode, { document: dom.window.document }),
+      );
+      const el = container.querySelector(nodeName === "tableHeader" ? "th" : "td")!;
+      assert.equal(el.getAttribute("data-bg-color"), null, `${nodeName} 不应输出不安全 data-bg-color: ${unsafe}`);
+      const style = el.getAttribute("style") ?? "";
+      assert.ok(style.includes("text-align: center"), `${nodeName} 应保留合法 text-align`);
+      assert.ok(!style.includes("background-color"), `${nodeName} 不应输出不安全 background-color: ${unsafe}`);
+      assert.ok(!style.includes("javascript"), `${nodeName} style 不应包含 javascript`);
+      assert.ok(!style.includes("expression"), `${nodeName} style 不应包含 expression`);
+    }
+
+    // parseHTML 拒绝不安全 data-bg-color 与 style
+    const htmlContainer = dom.window.document.createElement("div");
+    htmlContainer.innerHTML = `<table><tbody><tr><td data-bg-color="${unsafe}" style="background-color: ${unsafe};"><p>cell</p></td><th data-bg-color="${unsafe}"><p>head</p></th></tr></tbody></table>`;
+    const parsed = parser.parse(htmlContainer);
+    const parsedRow = parsed.child(0).child(0);
+    assert.equal(
+      parsedRow.child(0).attrs["backgroundColor"],
+      null,
+      `parseHTML tableCell 应拒绝不安全值: ${unsafe}`,
+    );
+    assert.equal(
+      parsedRow.child(1).attrs["backgroundColor"],
+      null,
+      `parseHTML tableHeader 应拒绝不安全值: ${unsafe}`,
+    );
+  }
+});
+
+test("isCellSelection：准确区分 ProseMirror CellSelection 与 TextSelection", () => {
+  const p = (text: string) => schema.nodes["paragraph"]!.create(null, schema.text(text));
+  const cell = (text: string) => schema.nodes["tableCell"]!.create(null, [p(text)]);
+  const doc = schema.nodes["doc"]!.create(null, [
+    schema.nodes["table"]!.create(null, [
+      schema.nodes["tableRow"]!.create(null, [cell("A1"), cell("B1")]),
+      schema.nodes["tableRow"]!.create(null, [cell("A2"), cell("B2")]),
+    ]),
+  ]);
+
+  const cellPositions: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "tableCell") cellPositions.push(pos);
+    return true;
+  });
+  assert.equal(cellPositions.length, 4);
+
+  const state = EditorState.create({ doc });
+  const textSel = TextSelection.create(state.doc, cellPositions[0]! + 2);
+  const cellSel = CellSelection.create(state.doc, cellPositions[0]!, cellPositions[3]!);
+
+  assert.equal(isCellSelection(cellSel), true);
+  assert.equal(isCellSelection(textSel), false);
+  assert.equal(isCellSelection(null), false);
+  assert.equal(isCellSelection(undefined), false);
+  assert.equal(isCellSelection({}), false);
+  assert.equal(isCellSelection("cell"), false);
+});
+
 
 

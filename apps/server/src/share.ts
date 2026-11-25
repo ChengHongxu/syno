@@ -332,7 +332,7 @@ async function loadSharedScope(
   return { spaceName, navNodes, byId, rootTree, defaultNodeId };
 }
 
-const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\([0-9.,%\s/]+\)|var\(--[a-zA-Z0-9-]+\)|[a-zA-Z]{3,20})$/;
+const SAFE_CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\([0-9.,%\s/]+\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{3,20})$/;
 
 function sanitizeCssColor(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
@@ -744,9 +744,32 @@ function renderBlockTreeHtml(
       case "tableRow":
         return `<tr>${childrenHtml}</tr>`;
       case "tableHeader":
-        return `<th>${inline}${childrenHtml}</th>`;
-      case "tableCell":
-        return `<td>${inline}${childrenHtml}</td>`;
+      case "tableCell": {
+        const tag = b.type === "tableHeader" ? "th" : "td";
+        const rawColspan = b.props?.colspan;
+        const colspan =
+          typeof rawColspan === "number" && Number.isInteger(rawColspan) && rawColspan > 1
+            ? rawColspan
+            : null;
+        const rawRowspan = b.props?.rowspan;
+        const rowspan =
+          typeof rawRowspan === "number" && Number.isInteger(rawRowspan) && rawRowspan > 1
+            ? rawRowspan
+            : null;
+        const rawAlign = b.props?.align;
+        const align =
+          rawAlign === "left" || rawAlign === "center" || rawAlign === "right" ? rawAlign : null;
+        const bg = sanitizeCssColor(b.props?.backgroundColor);
+        const styles: string[] = [];
+        if (align) styles.push(`text-align:${align}`);
+        if (bg) styles.push(`background-color:${escapeHtml(bg)}`);
+        const attrs: string[] = [];
+        if (colspan) attrs.push(`colspan="${colspan}"`);
+        if (rowspan) attrs.push(`rowspan="${rowspan}"`);
+        if (styles.length > 0) attrs.push(`style="${styles.join(";")}"`);
+        const attrStr = attrs.length > 0 ? ` ${attrs.join(" ")}` : "";
+        return `<${tag}${attrStr}>${inline}${childrenHtml}</${tag}>`;
+      }
       case "embedBlock": {
         const targetNodeId = typeof b.props?.targetNodeId === "string" ? b.props.targetNodeId.trim() : "";
         const targetBlockId = typeof b.props?.targetBlockId === "string" ? b.props.targetBlockId.trim() : "";
@@ -1093,6 +1116,16 @@ const SHARE_CSS = `
   --danger: #B3261E;
   --warn: #9A5B00;
   --ok: #2E6B3A;
+  --notion-bg-gray: #f1f1ef;
+  --notion-bg-brown: #f4eeee;
+  --notion-bg-orange: #fbecdd;
+  --notion-bg-yellow: #fbf3db;
+  --notion-bg-green: #edf3ec;
+  --notion-bg-teal: #e6f4f3;
+  --notion-bg-blue: #e7f3f8;
+  --notion-bg-purple: #f6f3f9;
+  --notion-bg-pink: #faf1f5;
+  --notion-bg-red: #fdebec;
   --font-ui: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
   --font-body: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
@@ -1117,6 +1150,16 @@ const SHARE_CSS = `
     --danger: #E57373;
     --warn: #F4A836;
     --ok: #66BB6A;
+    --notion-bg-gray: #2f2f2f;
+    --notion-bg-brown: #4a3228;
+    --notion-bg-orange: #5c3b23;
+    --notion-bg-yellow: #564328;
+    --notion-bg-green: #243d30;
+    --notion-bg-teal: #1d3b3c;
+    --notion-bg-blue: #1d3247;
+    --notion-bg-purple: #39274a;
+    --notion-bg-pink: #4a2439;
+    --notion-bg-red: #522626;
     color-scheme: dark;
   }
 }
@@ -1138,6 +1181,16 @@ const SHARE_CSS = `
   --danger: #E57373;
   --warn: #F4A836;
   --ok: #66BB6A;
+  --notion-bg-gray: #2f2f2f;
+  --notion-bg-brown: #4a3228;
+  --notion-bg-orange: #5c3b23;
+  --notion-bg-yellow: #564328;
+  --notion-bg-green: #243d30;
+  --notion-bg-teal: #1d3b3c;
+  --notion-bg-blue: #1d3247;
+  --notion-bg-purple: #39274a;
+  --notion-bg-pink: #4a2439;
+  --notion-bg-red: #522626;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
