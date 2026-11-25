@@ -1,10 +1,30 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
-import { isTextSelection } from "@tiptap/core";
 import type { Editor } from "@tiptap/react";
-import type { Node as PMNode, ResolvedPos } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { TableMap } from "@tiptap/pm/tables";
 import { NOTION_BG_COLORS } from "./colorPalette.ts";
+import {
+  AlignCenterIcon,
+  AlignLeftIcon,
+  AlignRightIcon,
+  ColInsertAfterIcon,
+  ColInsertBeforeIcon,
+  HeaderColIcon,
+  HeaderRowIcon,
+  RowInsertAfterIcon,
+  RowInsertBeforeIcon,
+  TrashIcon,
+  applyCellAttribute,
+  canDeleteSelectedColumn,
+  canDeleteSelectedRow,
+  findActiveTableNode,
+  getActiveCellAlign,
+  getActiveCellBgColor,
+  getTableHeaderState,
+  isCellSelection,
+  shouldShowBubbleForSelection,
+  type ActiveTableInfo,
+} from "./tableHelpers.tsx";
 import styles from "./TableControls.module.css";
 
 export interface TableControlsProps {
@@ -14,20 +34,6 @@ export interface TableControlsProps {
 }
 
 type OpenMenu = "row" | "col" | "bg" | null;
-type CellAlign = "left" | "center" | "right";
-
-interface CellSelectionLike {
-  $anchorCell: ResolvedPos;
-  $headCell: ResolvedPos;
-  forEachCell?: (f: (node: PMNode, pos: number) => void) => void;
-}
-
-interface ActiveTableInfo {
-  node: PMNode;
-  pos: number;
-  start: number;
-  depth: number;
-}
 
 interface TableGeom {
   top: number;
@@ -39,6 +45,7 @@ interface TableGeom {
   toolbarTop: number;
   toolbarLeft: number;
   dockBelow: boolean;
+  hideToolbar: boolean;
   popoverUp: boolean;
   showRightAdd: boolean;
   tableKey: number;
@@ -48,34 +55,8 @@ interface TableGeom {
 const TOOLBAR_OFFSET_TOP = 38;
 const TOOLBAR_OFFSET_BOTTOM = 30;
 const TOOLBAR_HEIGHT_EST = 36;
-const BUBBLE_TOP_THRESHOLD = 48;
 const EDGE_GAP = 4;
 const EDGE_SIZE = 20;
-
-function isCellSelection(sel: unknown): sel is CellSelectionLike {
-  return Boolean(sel && typeof sel === "object" && "$anchorCell" in sel && "$headCell" in sel);
-}
-
-function applyCellAttribute(editor: Editor, name: string, value: string | null): void {
-  if (editor.chain().focus().setCellAttribute(name, value).run()) return;
-  // prosemirror-tables 的 setCellAttr 在锚点单元格已是目标值时会直接返回 false；
-  // 混合多格选区时遍历补齐其余单元格，确保批量对齐与填充色可靠生效。
-  const sel = editor.state.selection;
-  if (isCellSelection(sel) && typeof sel.forEachCell === "function") {
-    const tr = editor.state.tr;
-    let changed = false;
-    sel.forEachCell((node, pos) => {
-      if (name in node.attrs && node.attrs[name] !== value) {
-        tr.setNodeMarkup(pos, null, { ...node.attrs, [name]: value });
-        changed = true;
-      }
-    });
-    if (changed) {
-      editor.view.dispatch(tr);
-      editor.view.focus();
-    }
-  }
-}
 
 function scrollParent(el: HTMLElement): HTMLElement {
   let cur = el.parentElement;
@@ -85,23 +66,6 @@ function scrollParent(el: HTMLElement): HTMLElement {
     cur = cur.parentElement;
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
-}
-
-function findActiveTableNode(state: Editor["state"]): ActiveTableInfo | null {
-  const sel = state.selection;
-  const $pos = isCellSelection(sel) ? sel.$anchorCell : sel.$from;
-  for (let d = $pos.depth; d >= 1; d--) {
-    const node = $pos.node(d);
-    if (node.type.name === "table") {
-      return {
-        node,
-        pos: $pos.before(d),
-        start: $pos.start(d),
-        depth: d,
-      };
-    }
-  }
-  return null;
 }
 
 function findActiveTableElement(editor: Editor): HTMLTableElement | null {
@@ -129,11 +93,6 @@ function findActiveTableElement(editor: Editor): HTMLTableElement | null {
   return tableEl;
 }
 
-function getRowIndexAtPos($pos: ResolvedPos, tableDepth: number): number | null {
-  if ($pos.depth < tableDepth + 1) return null;
-  return $pos.index(tableDepth);
-}
-
 function sameGeom(a: TableGeom | null, b: TableGeom | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -147,6 +106,7 @@ function sameGeom(a: TableGeom | null, b: TableGeom | null): boolean {
     Math.abs(a.toolbarTop - b.toolbarTop) < 0.5 &&
     Math.abs(a.toolbarLeft - b.toolbarLeft) < 0.5 &&
     a.dockBelow === b.dockBelow &&
+    a.hideToolbar === b.hideToolbar &&
     a.popoverUp === b.popoverUp &&
     a.showRightAdd === b.showRightAdd &&
     a.tableKey === b.tableKey
@@ -155,8 +115,8 @@ function sameGeom(a: TableGeom | null, b: TableGeom | null): boolean {
 
 /**
  * 表格专属浮动控制条与边缘 + 增行/增列栏：
- * - 浮动工具条：行/列操作菜单、单元格对齐、填充色、合并/拆分、删除表格
- * - 自动检测首行 BubbleToolbar 避让（首行有文字选区或单元格选区时平滑停靠到底部 + 栏下方）
+ * - 单格光标态显示浮动表格工具条（行/列操作菜单、单元格对齐、填充色、合并/拆分、删除表格）
+ * - 文字选区或多格选区（CellSelection）激活 BubbleToolbar 时自动隐藏浮动工具条，保证同一时刻仅有一个编辑工具条
  * - 边缘 + 栏：底部新增一行 / 右侧新增一列（窄屏或横向滚动时自动隐藏右侧 + 栏）
  */
 export function TableControls({ editor, containerRef, readOnly = false }: TableControlsProps) {
@@ -211,52 +171,11 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
     const right = visRightClient - containerRect.left + container.scrollLeft;
     const height = tableRect.height;
 
-    // 检测 BubbleToolbar 是否会浮在表格顶部区域，避免重叠
-    const sel = editor.state.selection;
-    const inCellSel = isCellSelection(sel);
-    const inTextBubble =
-      !inCellSel &&
-      isTextSelection(sel) &&
-      !sel.empty &&
-      editor.state.doc.textBetween(sel.from, sel.to).length > 0 &&
-      !editor.isActive("codeBlock");
-
-    let bubbleNearTop = false;
-    if (inCellSel) {
-      const r1 = getRowIndexAtPos(sel.$anchorCell, tableInfo.depth);
-      const r2 = getRowIndexAtPos(sel.$headCell, tableInfo.depth);
-      const inFirstRow = r1 === 0 || r2 === 0;
-      let selTopClient: number | null = null;
-      const anchorDom = editor.view.nodeDOM(sel.$anchorCell.pos);
-      const headDom = editor.view.nodeDOM(sel.$headCell.pos);
-      if (anchorDom instanceof HTMLElement && headDom instanceof HTMLElement) {
-        selTopClient = Math.min(
-          anchorDom.getBoundingClientRect().top,
-          headDom.getBoundingClientRect().top,
-        );
-      }
-      bubbleNearTop =
-        inFirstRow ||
-        (selTopClient !== null && selTopClient - tableRect.top <= BUBBLE_TOP_THRESHOLD);
-    } else if (inTextBubble) {
-      const r1 = getRowIndexAtPos(sel.$from, tableInfo.depth);
-      const r2 = getRowIndexAtPos(sel.$to, tableInfo.depth);
-      const inFirstRow = r1 === 0 || r2 === 0;
-      let selTopClient: number | null = null;
-      try {
-        const c1 = editor.view.coordsAtPos(sel.from);
-        const c2 = editor.view.coordsAtPos(sel.to);
-        selTopClient = Math.min(c1.top, c2.top);
-      } catch {
-        selTopClient = null;
-      }
-      bubbleNearTop =
-        inFirstRow ||
-        (selTopClient !== null && selTopClient - tableRect.top <= BUBBLE_TOP_THRESHOLD);
-    }
+    // BubbleToolbar 激活（文字选区或多单元格选区）时隐藏表格工具条，确保同一时刻仅有一个编辑工具条
+    const hideToolbar = shouldShowBubbleForSelection(editor);
 
     const topViewportClearance = tableRect.top - Math.max(0, scrollerRect.top);
-    const dockBelow = bubbleNearTop || topViewportClearance < TOOLBAR_OFFSET_TOP;
+    const dockBelow = topViewportClearance < TOOLBAR_OFFSET_TOP;
 
     const toolbarTop = dockBelow
       ? bottom + TOOLBAR_OFFSET_BOTTOM
@@ -319,6 +238,7 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
         toolbarTop,
         toolbarLeft,
         dockBelow,
+        hideToolbar,
         popoverUp,
         showRightAdd,
         tableKey: tableKeyRef.current,
@@ -372,7 +292,7 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
         }
       }
 
-      if (!nextGeom) {
+      if (!nextGeom || nextGeom.hideToolbar) {
         setOpenMenu(null);
       }
       setGeom((prev) => (sameGeom(prev, nextGeom) ? prev : nextGeom));
@@ -419,15 +339,15 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
   }, [editor, containerRef, readOnly, measure]);
 
   // 首次挂出工具条后用真实宽度复测一次，避免窄屏右边界估算偏差
-  const hasGeom = geom !== null;
+  const hasToolbar = geom !== null && !geom.hideToolbar;
   useEffect(() => {
-    if (!hasGeom) return;
+    if (!hasToolbar) return;
     const id = window.requestAnimationFrame(() => {
       const { geom: next } = measure();
       setGeom((prev) => (sameGeom(prev, next) ? prev : next));
     });
     return () => window.cancelAnimationFrame(id);
-  }, [hasGeom, measure]);
+  }, [hasToolbar, measure]);
 
   // 点击外部或按 Escape 收起子菜单
   useEffect(() => {
@@ -512,43 +432,12 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
     return null;
   }
 
-  const tableInfo = findActiveTableNode(editor.state);
-  let isHeaderRow = false;
-  let isHeaderCol = false;
-  if (tableInfo) {
-    try {
-      const map = TableMap.get(tableInfo.node);
-      if (map.width > 0 && map.height > 0) {
-        const firstRowCells = map.cellsInRect({ left: 0, top: 0, right: map.width, bottom: 1 });
-        isHeaderRow =
-          firstRowCells.length > 0 &&
-          firstRowCells.every((relPos) => tableInfo.node.nodeAt(relPos)?.type.name === "tableHeader");
+  const { isHeaderRow, isHeaderCol } = getTableHeaderState(editor.state);
+  const activeAlign = getActiveCellAlign(editor);
+  const activeBg = getActiveCellBgColor(editor);
 
-        const firstColCells = map.cellsInRect({ left: 0, top: 0, right: 1, bottom: map.height });
-        isHeaderCol =
-          firstColCells.length > 0 &&
-          firstColCells.every((relPos) => tableInfo.node.nodeAt(relPos)?.type.name === "tableHeader");
-      }
-    } catch {
-      isHeaderRow = false;
-      isHeaderCol = false;
-    }
-  }
-
-  const rawAlign =
-    (editor.getAttributes("tableCell")["align"] as string | undefined) ||
-    (editor.getAttributes("tableHeader")["align"] as string | undefined) ||
-    null;
-  const activeAlign: CellAlign =
-    rawAlign === "center" || rawAlign === "right" ? rawAlign : "left";
-
-  const activeBg =
-    (editor.getAttributes("tableCell")["backgroundColor"] as string | undefined) ||
-    (editor.getAttributes("tableHeader")["backgroundColor"] as string | undefined) ||
-    null;
-
-  const canDeleteRow = editor.can().deleteRow();
-  const canDeleteCol = editor.can().deleteColumn();
+  const canDeleteRow = canDeleteSelectedRow(editor);
+  const canDeleteCol = canDeleteSelectedColumn(editor);
   const canMergeCells = editor.can().mergeCells();
   const canSplitCell = editor.can().splitCell();
 
@@ -559,7 +448,8 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
 
   return (
     <>
-      {/* 浮动表格操作工具条 */}
+      {/* 浮动表格操作工具条（BubbleToolbar 激活时隐藏，避免同屏出现双编辑条） */}
+      {!geom.hideToolbar && (
       <div
         ref={toolbarRef}
         className={styles.toolbar}
@@ -638,6 +528,7 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
                 role="menuitem"
                 className={`${styles.menuItem} ${styles.menuItemDanger}`}
                 disabled={!canDeleteRow}
+                title={canDeleteRow ? "删除当前行" : "表格仅剩一行，无法删除"}
                 onMouseDown={preventFocusLoss}
                 onClick={() => {
                   if (!canDeleteRow) return;
@@ -720,6 +611,7 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
                 role="menuitem"
                 className={`${styles.menuItem} ${styles.menuItemDanger}`}
                 disabled={!canDeleteCol}
+                title={canDeleteCol ? "删除当前列" : "表格仅剩一列，无法删除"}
                 onMouseDown={preventFocusLoss}
                 onClick={() => {
                   if (!canDeleteCol) return;
@@ -890,6 +782,7 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
           <TrashIcon />
         </button>
       </div>
+      )}
 
       {/* 底部边缘 + 增行栏 */}
       <button
@@ -949,108 +842,6 @@ function PlusIcon() {
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
       <line x1="12" y1="5" x2="12" y2="19" />
       <line x1="5" y1="12" x2="19" y2="12" />
-    </svg>
-  );
-}
-
-function AlignLeftIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="3" y1="12" x2="15" y2="12" />
-      <line x1="3" y1="18" x2="18" y2="18" />
-    </svg>
-  );
-}
-
-function AlignCenterIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="6" y1="12" x2="18" y2="12" />
-      <line x1="4" y1="18" x2="20" y2="18" />
-    </svg>
-  );
-}
-
-function AlignRightIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="9" y1="12" x2="21" y2="12" />
-      <line x1="6" y1="18" x2="21" y2="18" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M3 6h18" />
-      <path d="M8 6V4h8v2" />
-      <path d="M6 6l1 14h10l1-14" />
-    </svg>
-  );
-}
-
-function RowInsertBeforeIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="13" width="18" height="7" rx="1.5" />
-      <line x1="12" y1="4" x2="12" y2="10" />
-      <line x1="9" y1="7" x2="15" y2="7" />
-    </svg>
-  );
-}
-
-function RowInsertAfterIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="4" width="18" height="7" rx="1.5" />
-      <line x1="12" y1="14" x2="12" y2="20" />
-      <line x1="9" y1="17" x2="15" y2="17" />
-    </svg>
-  );
-}
-
-function HeaderRowIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-      <line x1="9" y1="10" x2="9" y2="20" />
-      <line x1="15" y1="10" x2="15" y2="20" />
-    </svg>
-  );
-}
-
-function ColInsertBeforeIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="13" y="3" width="7" height="18" rx="1.5" />
-      <line x1="7" y1="9" x2="7" y2="15" />
-      <line x1="4" y1="12" x2="10" y2="12" />
-    </svg>
-  );
-}
-
-function ColInsertAfterIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="4" y="3" width="7" height="18" rx="1.5" />
-      <line x1="17" y1="9" x2="17" y2="15" />
-      <line x1="14" y1="12" x2="20" y2="12" />
-    </svg>
-  );
-}
-
-function HeaderColIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="9" y1="4" x2="9" y2="20" />
-      <line x1="9" y1="10" x2="21" y2="10" />
-      <line x1="9" y1="15" x2="21" y2="15" />
     </svg>
   );
 }

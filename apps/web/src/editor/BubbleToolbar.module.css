@@ -64,6 +64,11 @@
   color: var(--accent);
 }
 
+.btnDanger:hover:not(:disabled) {
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+
 .underlineGlyph {
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -119,6 +124,95 @@
   left: auto;
   right: 0;
   width: 224px;
+}
+
+.alignPopover {
+  min-width: 124px;
+}
+
+.actionPopover {
+  min-width: 160px;
+}
+
+.actionPopoverRight {
+  left: auto;
+  right: 0;
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  height: var(--control-md);
+  padding: 0 var(--space-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
+}
+
+.menuItem:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.menuItem:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.menuItem:disabled {
+  color: var(--ink-4);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.menuItem[data-active="true"] {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.menuItemDanger {
+  color: var(--danger);
+}
+
+.menuItemDanger:hover:not(:disabled) {
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+
+.menuItemIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--ink-2);
+}
+
+.menuItem[data-active="true"] .menuItemIcon {
+  color: var(--accent);
+}
+
+.menuItemDanger .menuItemIcon {
+  color: var(--danger);
+}
+
+.menuItemDanger:disabled .menuItemIcon {
+  color: var(--ink-4);
+}
+
+.menuItemLabel {
+  flex: 1;
+  min-width: 0;
 }
 
 .sectionTitle {

@@ -209,6 +209,10 @@
   color: var(--danger);
 }
 
+.menuItemDanger:disabled .menuItemIcon {
+  color: var(--ink-4);
+}
+
 .menuItemLabel {
   flex: 1;
   min-width: 0;

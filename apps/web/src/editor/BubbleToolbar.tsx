@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isTextSelection } from "@tiptap/core";
 import { BubbleMenu } from "@tiptap/react/menus";
 import type { Editor } from "@tiptap/react";
 import {
@@ -9,44 +8,33 @@ import {
   type BlockTransformTarget,
 } from "./blocks/blockTransform.ts";
 import { NOTION_BG_COLORS, NOTION_TEXT_COLORS } from "./blocks/colorPalette.ts";
+import {
+  AlignCenterIcon,
+  AlignLeftIcon,
+  AlignRightIcon,
+  ColInsertAfterIcon,
+  ColInsertBeforeIcon,
+  HeaderColIcon,
+  HeaderRowIcon,
+  MergeCellsIcon,
+  RowInsertAfterIcon,
+  RowInsertBeforeIcon,
+  SplitCellIcon,
+  TrashIcon,
+  applyCellAttribute,
+  canDeleteSelectedColumn,
+  canDeleteSelectedRow,
+  getActiveCellAlign,
+  getActiveCellBgColor,
+  getTableHeaderState,
+  isCellSelection,
+  shouldShowBubbleForSelection,
+} from "./blocks/tableHelpers.tsx";
 import { CommentIcon } from "../components/icons.tsx";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import styles from "./BubbleToolbar.module.css";
 
 const BUBBLE_MENU_OPTIONS = { placement: "top" as const, offset: 8 };
-
-type CellAlign = "left" | "center" | "right";
-
-interface CellSelectionLike {
-  $anchorCell: { pos: number };
-  $headCell: { pos: number };
-  forEachCell?: (f: (node: { attrs: Record<string, unknown> }, pos: number) => void) => void;
-}
-
-function isCellSelection(sel: unknown): sel is CellSelectionLike {
-  return Boolean(sel && typeof sel === "object" && "$anchorCell" in sel && "$headCell" in sel);
-}
-
-function applyCellAttribute(editor: Editor, name: string, value: string | null): void {
-  if (editor.chain().focus().setCellAttribute(name, value).run()) return;
-  // prosemirror-tables 的 setCellAttr 在锚点格已等于目标值时会直接返回 false；
-  // 混合多格选区时遍历补齐其余不同值的单元格。
-  const sel = editor.state.selection;
-  if (isCellSelection(sel) && typeof sel.forEachCell === "function") {
-    const tr = editor.state.tr;
-    let changed = false;
-    sel.forEachCell((node, pos) => {
-      if (name in node.attrs && node.attrs[name] !== value) {
-        tr.setNodeMarkup(pos, null, { ...node.attrs, [name]: value });
-        changed = true;
-      }
-    });
-    if (changed) {
-      editor.view.dispatch(tr);
-      editor.view.focus();
-    }
-  }
-}
 
 export interface BubbleCommentRequest {
   from: number;
@@ -63,14 +51,13 @@ interface Props {
   onCommentClick?: (req: BubbleCommentRequest) => void;
 }
 
-type OpenPanel = "convert" | "color" | "link" | null;
+type OpenPanel = "convert" | "color" | "link" | "align" | "row" | "col" | null;
 
 /**
- * 选中文字时浮出的格式工具条（Notion 对齐升级版）：
- * - 转换为 ▾（11 种顶级块互转）
- * - B / I / U / S / </> / 🔗（内联链接输入，非 window.prompt）
- * - A ▾（10 色文字色 + 10 色背景高亮，双主题自适应）
- * - 评论（行内选区锚定评论）
+ * 选中文字或多单元格时浮出的统一编辑工具条（Notion 对齐升级版）：
+ * - 普通文字选区：转换为 ▾ / B / I / U / S / </> / 🔗 / A ▾ / 评论
+ * - 表格多格选区（CellSelection）：批量 B / I / U / S / </> / 对齐 ▾ / A ▾（文字+单元格底色）/ 行 ▾ / 列 ▾ / 合并或拆分 / 删除表格
+ *   此时 TableControls 浮动条自动隐藏，保证同一时刻屏幕上最多仅有一个编辑工具条。
  */
 export function BubbleToolbar({ editor, onCommentClick }: Props) {
   const [, setTick] = useState(0);
@@ -91,6 +78,15 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
         if (panelRef.current === "convert" || panelRef.current === "link") {
           setPanel(null);
         }
+        return;
+      }
+      if (
+        panelRef.current === "align" ||
+        panelRef.current === "row" ||
+        panelRef.current === "col" ||
+        (panelRef.current === "convert" && editor.isActive("table"))
+      ) {
+        setPanel(null);
         return;
       }
       if (sel.empty && panelRef.current !== "link") {
@@ -146,7 +142,14 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
     fn();
   };
 
+  const runAndClose = (fn: () => void) =>
+    keepFocus(() => {
+      setPanel(null);
+      fn();
+    });
+
   const cellSelMode = isCellSelection(editor.state.selection);
+  const inTable = editor.isActive("table");
 
   // 当前选区所在顶层块类型
   const { $from } = editor.state.selection;
@@ -157,19 +160,15 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
 
   const activeTextColor = (editor.getAttributes("textStyle")["color"] as string | undefined) ?? null;
   const activeHighlightColor = (editor.getAttributes("highlight")["color"] as string | undefined) ?? null;
-  const activeCellBgColor =
-    (editor.getAttributes("tableCell")["backgroundColor"] as string | undefined) ||
-    (editor.getAttributes("tableHeader")["backgroundColor"] as string | undefined) ||
-    null;
+  const activeCellBgColor = cellSelMode ? getActiveCellBgColor(editor) : null;
   const activeBgColor = cellSelMode ? activeCellBgColor : activeHighlightColor;
+  const activeCellAlign = cellSelMode ? getActiveCellAlign(editor) : "left";
 
-  const rawCellAlign =
-    (editor.getAttributes("tableCell")["align"] as string | undefined) ||
-    (editor.getAttributes("tableHeader")["align"] as string | undefined) ||
-    null;
-  const activeCellAlign: CellAlign =
-    rawCellAlign === "center" || rawCellAlign === "right" ? rawCellAlign : "left";
-
+  const { isHeaderRow, isHeaderCol } = cellSelMode
+    ? getTableHeaderState(editor.state)
+    : { isHeaderRow: false, isHeaderCol: false };
+  const canDeleteRow = cellSelMode && canDeleteSelectedRow(editor);
+  const canDeleteCol = cellSelMode && canDeleteSelectedColumn(editor);
   const canMergeCells = cellSelMode && editor.can().mergeCells();
   const canSplitCell = cellSelMode && !canMergeCells && editor.can().splitCell();
   const isLinkActive = editor.isActive("link");
@@ -222,13 +221,7 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
   const shouldShow = useCallback(
     ({ state, from, to }: { state: Editor["state"]; from: number; to: number }) => {
       if (panelRef.current === "link") return true;
-      if (isCellSelection(state.selection)) return true;
-      return (
-        isTextSelection(state.selection) &&
-        !state.selection.empty &&
-        state.doc.textBetween(from, to).length > 0 &&
-        !editor.isActive("codeBlock")
-      );
+      return shouldShowBubbleForSelection(editor, state, from, to);
     },
     [editor],
   );
@@ -243,10 +236,10 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
         <div
           className={styles.toolbar}
           role="toolbar"
-          aria-label={cellSelMode ? "单元格批量格式工具条" : "文本格式工具条"}
+          aria-label={cellSelMode ? "单元格批量编辑工具条" : "文本格式工具条"}
         >
-          {/* 转换为 ▾（单元格多选态隐藏，避免误替换整张表格） */}
-          {!cellSelMode && (
+          {/* 转换为 ▾（表格内隐藏，避免误替换整张表格） */}
+          {!cellSelMode && !inTable && (
             <>
               <div className={styles.menuAnchor}>
                 <button
@@ -372,43 +365,83 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
           {cellSelMode && (
             <>
               <span className={styles.divider} aria-hidden />
-              <button
-                type="button"
-                className={styles.btn}
-                data-active={activeCellAlign === "left"}
-                onMouseDown={keepFocus(() => applyCellAttribute(editor, "align", "left"))}
-                title="左对齐"
-                aria-label="左对齐"
-                data-testid="bubble-align-left"
-              >
-                <AlignLeftIcon />
-              </button>
-              <button
-                type="button"
-                className={styles.btn}
-                data-active={activeCellAlign === "center"}
-                onMouseDown={keepFocus(() => applyCellAttribute(editor, "align", "center"))}
-                title="居中"
-                aria-label="居中"
-                data-testid="bubble-align-center"
-              >
-                <AlignCenterIcon />
-              </button>
-              <button
-                type="button"
-                className={styles.btn}
-                data-active={activeCellAlign === "right"}
-                onMouseDown={keepFocus(() => applyCellAttribute(editor, "align", "right"))}
-                title="右对齐"
-                aria-label="右对齐"
-                data-testid="bubble-align-right"
-              >
-                <AlignRightIcon />
-              </button>
+              <div className={styles.menuAnchor}>
+                <button
+                  type="button"
+                  className={styles.dropdownBtn}
+                  data-active={panel === "align"}
+                  onMouseDown={keepFocus(() =>
+                    setPanel((cur) => (cur === "align" ? null : "align")),
+                  )}
+                  title="单元格对齐方式"
+                  aria-label="单元格对齐方式"
+                  aria-haspopup="menu"
+                  aria-expanded={panel === "align"}
+                  data-testid="bubble-align-btn"
+                >
+                  {activeCellAlign === "center" ? (
+                    <AlignCenterIcon />
+                  ) : activeCellAlign === "right" ? (
+                    <AlignRightIcon />
+                  ) : (
+                    <AlignLeftIcon />
+                  )}
+                  <ChevronDownIcon />
+                </button>
+
+                {panel === "align" && (
+                  <div
+                    className={`${styles.popover} ${styles.alignPopover}`}
+                    role="menu"
+                    aria-label="选择对齐方式"
+                    data-testid="bubble-align-menu"
+                  >
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={activeCellAlign === "left"}
+                      className={styles.menuItem}
+                      data-active={activeCellAlign === "left" ? "true" : undefined}
+                      onMouseDown={runAndClose(() => applyCellAttribute(editor, "align", "left"))}
+                      data-testid="bubble-align-left"
+                    >
+                      <span className={styles.menuItemIcon}><AlignLeftIcon /></span>
+                      <span className={styles.menuItemLabel}>左对齐</span>
+                      {activeCellAlign === "left" && <span className={styles.check} aria-hidden>✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={activeCellAlign === "center"}
+                      className={styles.menuItem}
+                      data-active={activeCellAlign === "center" ? "true" : undefined}
+                      onMouseDown={runAndClose(() => applyCellAttribute(editor, "align", "center"))}
+                      data-testid="bubble-align-center"
+                    >
+                      <span className={styles.menuItemIcon}><AlignCenterIcon /></span>
+                      <span className={styles.menuItemLabel}>居中</span>
+                      {activeCellAlign === "center" && <span className={styles.check} aria-hidden>✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={activeCellAlign === "right"}
+                      className={styles.menuItem}
+                      data-active={activeCellAlign === "right" ? "true" : undefined}
+                      onMouseDown={runAndClose(() => applyCellAttribute(editor, "align", "right"))}
+                      data-testid="bubble-align-right"
+                    >
+                      <span className={styles.menuItemIcon}><AlignRightIcon /></span>
+                      <span className={styles.menuItemLabel}>右对齐</span>
+                      {activeCellAlign === "right" && <span className={styles.check} aria-hidden>✓</span>}
+                    </button>
+                  </div>
+                )}
+              </div>
             </>
           )}
 
-          <span className={styles.divider} aria-hidden />
+          {!cellSelMode && <span className={styles.divider} aria-hidden />}
 
           {/* A ▾ 文字颜色与背景高亮 / 单元格背景 */}
           <div className={styles.menuAnchor}>
@@ -519,36 +552,207 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             )}
           </div>
 
-          {canMergeCells && (
+          {cellSelMode && (
             <>
               <span className={styles.divider} aria-hidden />
-              <button
-                type="button"
-                className={styles.dropdownBtn}
-                onMouseDown={keepFocus(() => editor.chain().focus().mergeCells().run())}
-                title="合并选中的单元格"
-                aria-label="合并单元格"
-                data-testid="bubble-merge-cells"
-              >
-                <MergeCellsIcon />
-                <span>合并单元格</span>
-              </button>
-            </>
-          )}
 
-          {canSplitCell && (
-            <>
+              {/* 行 ▾ 下拉菜单 */}
+              <div className={styles.menuAnchor}>
+                <button
+                  type="button"
+                  className={styles.dropdownBtn}
+                  data-active={panel === "row"}
+                  onMouseDown={keepFocus(() =>
+                    setPanel((cur) => (cur === "row" ? null : "row")),
+                  )}
+                  title="行操作"
+                  aria-label="行操作"
+                  aria-haspopup="menu"
+                  aria-expanded={panel === "row"}
+                  data-testid="bubble-row-menu-btn"
+                >
+                  <span>行</span>
+                  <ChevronDownIcon />
+                </button>
+
+                {panel === "row" && (
+                  <div
+                    className={`${styles.popover} ${styles.actionPopover} ${styles.actionPopoverRight}`}
+                    role="menu"
+                    aria-label="行操作"
+                    data-testid="bubble-row-menu"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onMouseDown={runAndClose(() => editor.chain().focus().addRowBefore().run())}
+                      data-testid="bubble-add-row-before"
+                    >
+                      <span className={styles.menuItemIcon}><RowInsertBeforeIcon /></span>
+                      <span className={styles.menuItemLabel}>在上方插入行</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onMouseDown={runAndClose(() => editor.chain().focus().addRowAfter().run())}
+                      data-testid="bubble-add-row-after"
+                    >
+                      <span className={styles.menuItemIcon}><RowInsertAfterIcon /></span>
+                      <span className={styles.menuItemLabel}>在下方插入行</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={isHeaderRow}
+                      className={styles.menuItem}
+                      data-active={isHeaderRow ? "true" : undefined}
+                      onMouseDown={runAndClose(() => editor.chain().focus().toggleHeaderRow().run())}
+                      data-testid="bubble-toggle-header-row"
+                    >
+                      <span className={styles.menuItemIcon}><HeaderRowIcon /></span>
+                      <span className={styles.menuItemLabel}>标题行</span>
+                      {isHeaderRow && <span className={styles.check} aria-hidden>✓</span>}
+                    </button>
+                    <div className={styles.popDivider} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                      disabled={!canDeleteRow}
+                      title={canDeleteRow ? "删除选中行" : "不能删除表格的全部行"}
+                      onMouseDown={runAndClose(() => {
+                        if (!canDeleteRow) return;
+                        editor.chain().focus().deleteRow().run();
+                      })}
+                      data-testid="bubble-delete-row"
+                    >
+                      <span className={styles.menuItemIcon}><TrashIcon /></span>
+                      <span className={styles.menuItemLabel}>删除选中行</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 列 ▾ 下拉菜单 */}
+              <div className={styles.menuAnchor}>
+                <button
+                  type="button"
+                  className={styles.dropdownBtn}
+                  data-active={panel === "col"}
+                  onMouseDown={keepFocus(() =>
+                    setPanel((cur) => (cur === "col" ? null : "col")),
+                  )}
+                  title="列操作"
+                  aria-label="列操作"
+                  aria-haspopup="menu"
+                  aria-expanded={panel === "col"}
+                  data-testid="bubble-col-menu-btn"
+                >
+                  <span>列</span>
+                  <ChevronDownIcon />
+                </button>
+
+                {panel === "col" && (
+                  <div
+                    className={`${styles.popover} ${styles.actionPopover} ${styles.actionPopoverRight}`}
+                    role="menu"
+                    aria-label="列操作"
+                    data-testid="bubble-col-menu"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onMouseDown={runAndClose(() => editor.chain().focus().addColumnBefore().run())}
+                      data-testid="bubble-add-col-before"
+                    >
+                      <span className={styles.menuItemIcon}><ColInsertBeforeIcon /></span>
+                      <span className={styles.menuItemLabel}>在左侧插入列</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.menuItem}
+                      onMouseDown={runAndClose(() => editor.chain().focus().addColumnAfter().run())}
+                      data-testid="bubble-add-col-after"
+                    >
+                      <span className={styles.menuItemIcon}><ColInsertAfterIcon /></span>
+                      <span className={styles.menuItemLabel}>在右侧插入列</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={isHeaderCol}
+                      className={styles.menuItem}
+                      data-active={isHeaderCol ? "true" : undefined}
+                      onMouseDown={runAndClose(() => editor.chain().focus().toggleHeaderColumn().run())}
+                      data-testid="bubble-toggle-header-col"
+                    >
+                      <span className={styles.menuItemIcon}><HeaderColIcon /></span>
+                      <span className={styles.menuItemLabel}>标题列</span>
+                      {isHeaderCol && <span className={styles.check} aria-hidden>✓</span>}
+                    </button>
+                    <div className={styles.popDivider} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                      disabled={!canDeleteCol}
+                      title={canDeleteCol ? "删除选中列" : "不能删除表格的全部列"}
+                      onMouseDown={runAndClose(() => {
+                        if (!canDeleteCol) return;
+                        editor.chain().focus().deleteColumn().run();
+                      })}
+                      data-testid="bubble-delete-col"
+                    >
+                      <span className={styles.menuItemIcon}><TrashIcon /></span>
+                      <span className={styles.menuItemLabel}>删除选中列</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {canMergeCells && (
+                <button
+                  type="button"
+                  className={styles.dropdownBtn}
+                  onMouseDown={runAndClose(() => editor.chain().focus().mergeCells().run())}
+                  title="合并选中的单元格"
+                  aria-label="合并单元格"
+                  data-testid="bubble-merge-cells"
+                >
+                  <MergeCellsIcon />
+                  <span>合并</span>
+                </button>
+              )}
+
+              {canSplitCell && (
+                <button
+                  type="button"
+                  className={styles.dropdownBtn}
+                  onMouseDown={runAndClose(() => editor.chain().focus().splitCell().run())}
+                  title="拆分合并的单元格"
+                  aria-label="拆分单元格"
+                  data-testid="bubble-split-cell"
+                >
+                  <SplitCellIcon />
+                  <span>拆分</span>
+                </button>
+              )}
+
               <span className={styles.divider} aria-hidden />
+
               <button
                 type="button"
-                className={styles.dropdownBtn}
-                onMouseDown={keepFocus(() => editor.chain().focus().splitCell().run())}
-                title="拆分合并的单元格"
-                aria-label="拆分单元格"
-                data-testid="bubble-split-cell"
+                className={`${styles.btn} ${styles.btnDanger}`}
+                onMouseDown={runAndClose(() => editor.chain().focus().deleteTable().run())}
+                title="删除整个表格"
+                aria-label="删除整个表格"
+                data-testid="bubble-delete-table"
               >
-                <SplitCellIcon />
-                <span>拆分单元格</span>
+                <TrashIcon />
               </button>
             </>
           )}
@@ -643,58 +847,6 @@ function ChevronDownIcon() {
   return (
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <polyline points="6 9 12 15 18 9" />
-    </svg>
-  );
-}
-
-function AlignLeftIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="3" y1="12" x2="15" y2="12" />
-      <line x1="3" y1="18" x2="18" y2="18" />
-    </svg>
-  );
-}
-
-function AlignCenterIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="6" y1="12" x2="18" y2="12" />
-      <line x1="4" y1="18" x2="20" y2="18" />
-    </svg>
-  );
-}
-
-function AlignRightIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <line x1="3" y1="6" x2="21" y2="6" />
-      <line x1="9" y1="12" x2="21" y2="12" />
-      <line x1="6" y1="18" x2="21" y2="18" />
-    </svg>
-  );
-}
-
-function MergeCellsIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M8 12h8" />
-      <path d="m11 9-3 3 3 3" />
-      <path d="m13 9 3 3-3 3" />
-    </svg>
-  );
-}
-
-function SplitCellIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <line x1="12" y1="4" x2="12" y2="20" />
-      <path d="m9 9-3 3 3 3" />
-      <path d="m15 9 3 3-3 3" />
     </svg>
   );
 }
