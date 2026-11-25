@@ -35,7 +35,8 @@ export async function openScene(page: Page, scene: Scene) {
   if (await opener.isVisible()) await opener.click();
   if (scene === 'home') { await id('sidebar-home').click(); return id('home-pane'); }
   if (scene === 'inbox') { await page.getByRole('button', { name: /^收件箱，/ }).click(); return page.getByRole('dialog').locator('h3 button').first(); }
-  await id('sidebar-workspace-settings').click();
+  await id('sidebar-workspace-menu').click();
+  await id('workspace-menu-settings').click();
   await id(`settings-tab-${scene}`).click();
   const panel = id(`settings-panel-${scene}`);
   if (scene === 'permissions') {

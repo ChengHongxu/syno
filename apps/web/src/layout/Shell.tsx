@@ -2102,26 +2102,6 @@ export default function Shell({ token, onLogout }: Props) {
             <LucideTrashIcon size={16} className={styles.footerIcon} />
             {!collapsed && <span className={styles.navText}>回收站</span>}
           </button>
-          <button
-            type="button"
-            className={styles.settingsEntryBtn}
-            data-testid="sidebar-workspace-settings"
-            onClick={() => {
-              setInboxOpen(false);
-              setSettingsState({
-                open: true,
-                tab: "general",
-                object: activeNode ? `node:${activeNode.id}` : null,
-                principalId: null,
-              });
-              setDrawerOpen(false);
-            }}
-            title="工作区设置"
-            aria-label="工作区设置"
-          >
-            <SettingsIcon size={16} className={styles.footerIcon} />
-            {!collapsed && <span className={styles.navText}>工作区设置</span>}
-          </button>
         </div>
       </nav>
 
