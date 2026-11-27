@@ -33,6 +33,14 @@ import {
   type ThemePref,
 } from "../lib/theme.ts";
 import { readPageFavorite, readPageIcon } from "../lib/page-identity.ts";
+import {
+  filterNodesBySpace,
+  pickDeleteFallbackNode,
+  readStoredSpaceId,
+  resolveBreadcrumbSpaceName,
+  shouldClearActiveNodeOnSpaceSwitch,
+  writeStoredSpaceId,
+} from "./space-scope.ts";
 import type { PaletteCommand } from "../editor/search/SearchPalette.tsx";
 import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
@@ -359,7 +367,12 @@ export default function Shell({ token, onLogout }: Props) {
   activeNodeIdRef.current = activeNode?.id ?? null;
   const [nodes, setNodes] = useState<NavNode[]>([]);
   const [spaces, setSpaces] = useState<SpaceRow[]>([]);
-  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(() => readStoredSpaceId());
+  const activeSpaceIdRef = useRef<string | null>(activeSpaceId);
+  activeSpaceIdRef.current = activeSpaceId;
+  useEffect(() => {
+    writeStoredSpaceId(activeSpaceId);
+  }, [activeSpaceId]);
   const defaultSpaceId = activeSpaceId ?? spaces[0]?.id ?? null;
   const spaceName = useMemo(
     () => spaces.find((s) => s.id === activeSpaceId)?.name ?? spaces[0]?.name ?? "工作空间",
@@ -549,24 +562,6 @@ export default function Shell({ token, onLogout }: Props) {
       })
       .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
-
-  const handleCreateSpace = useCallback(async (name: string) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    const created = await callOp<{ space: { id: string; name: string } }>(
-      "space.create",
-      { name: trimmed },
-      token,
-    );
-    setSpaces((prev) =>
-      prev.some((s) => s.id === created.space.id) ? prev : [...prev, created.space],
-    );
-    await refreshSpaces();
-    setActiveSpaceId(created.space.id);
-    setShowAllRootPages(false);
-    setAccountMenuOpen(false);
-    setNotice({ title: `已创建空间「${created.space.name}」` });
-  }, [token, refreshSpaces]);
 
   const openInbox = useCallback((tab?: InboxCategoryTab) => {
     setSettingsState((prev) => ({ ...prev, open: false }));
@@ -1020,6 +1015,10 @@ export default function Shell({ token, onLogout }: Props) {
     setLiveTitle(null);
     setAutoFocusNodeId((cur) => (cur === node.id ? cur : null));
     setDrawerOpen(false);
+    if (node.spaceId && activeSpaceIdRef.current !== node.spaceId) {
+      setActiveSpaceId(node.spaceId);
+      setShowAllRootPages(false);
+    }
     if (historyMode !== "none") syncUrlNodeId(node.id, historyMode);
   }, []);
 
@@ -1182,7 +1181,7 @@ export default function Shell({ token, onLogout }: Props) {
     try {
       const { node, warnings } = await importMarkdown(file, defaultSpaceId, token);
       refreshNodes();
-      selectNode(node);
+      selectNode({ ...node, spaceId: defaultSpaceId });
       setNotice(
         warnings.length > 0
           ? {
@@ -1211,7 +1210,7 @@ export default function Shell({ token, onLogout }: Props) {
       });
       refreshNodes();
       const first = result.imported[0];
-      if (first) selectNode({ id: first.id, title: first.title, type: "doc" });
+      if (first) selectNode({ id: first.id, title: first.title, type: "doc", spaceId: defaultSpaceId });
 
       const parts = [`导入 ${result.imported.length} 篇`];
       if (result.skipped.length > 0) parts.push(`跳过 ${result.skipped.length} 个`);
@@ -1289,10 +1288,8 @@ export default function Shell({ token, onLogout }: Props) {
       const res = await callOp<{ deletedIds: string[] }>("node.delete", { nodeId: node.id }, token);
       const deletedSet = new Set(res.deletedIds);
       if (activeNode && deletedSet.has(activeNode.id)) {
-        // 自动切至邻近节点或首页
-        const remaining = nodes.filter((n) => !deletedSet.has(n.id) && n.type !== "record");
-        const sameParent = remaining.find((n) => (n.parentId ?? null) === (node.parentId ?? null));
-        const fallback = sameParent ?? remaining[0] ?? null;
+        // 自动切至同空间邻近节点或本空间首页，不误跳到其他空间
+        const fallback = pickDeleteFallbackNode(nodes, deletedSet, node);
         if (fallback) selectNode(fallback, "replace");
         else clearActiveNode("replace");
       }
@@ -1349,12 +1346,10 @@ export default function Shell({ token, onLogout }: Props) {
     [token, refreshNodes],
   );
 
-  const sidebarNodes = useMemo(() => {
-    if (spaces.length > 1 && activeSpaceId) {
-      return nodes.filter((n) => !n.spaceId || n.spaceId === activeSpaceId);
-    }
-    return nodes;
-  }, [nodes, spaces.length, activeSpaceId]);
+  const sidebarNodes = useMemo(
+    () => filterNodesBySpace(nodes, defaultSpaceId),
+    [nodes, defaultSpaceId],
+  );
 
   const tree = useMemo(() => buildTree(sidebarNodes), [sidebarNodes]);
 
@@ -1487,8 +1482,54 @@ export default function Shell({ token, onLogout }: Props) {
   const isFavorite = Boolean(activeNodeRecord && readPageFavorite(activeNodeRecord.props));
 
   const favoriteNodes = useMemo(
-    () => nodes.filter((n) => readPageFavorite(n.props)),
-    [nodes],
+    () => sidebarNodes.filter((n) => readPageFavorite(n.props)),
+    [sidebarNodes],
+  );
+
+  const breadcrumbSpaceName = useMemo(
+    () => resolveBreadcrumbSpaceName(activeNodeRecord?.spaceId, defaultSpaceId, spaces),
+    [activeNodeRecord?.spaceId, defaultSpaceId, spaces],
+  );
+
+  const switchSpace = useCallback(
+    (spaceId: string) => {
+      const prevSpaceId = activeSpaceIdRef.current ?? spaces[0]?.id ?? null;
+      setActiveSpaceId(spaceId);
+      if (prevSpaceId === spaceId) return;
+      setShowAllRootPages(false);
+      setRowMenu(null);
+      setInboxOpen(false);
+      if (shouldClearActiveNodeOnSpaceSwitch(activeNodeRecord, spaceId)) {
+        clearActiveNode("push");
+      }
+    },
+    [spaces, activeNodeRecord, clearActiveNode],
+  );
+
+  const handleCreateSpace = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const created = await callOp<{ space: { id: string; name: string } }>(
+        "space.create",
+        { name: trimmed },
+        token,
+      );
+      setSpaces((prev) =>
+        prev.some((s) => s.id === created.space.id) ? prev : [...prev, created.space],
+      );
+      setActiveSpaceId(created.space.id);
+      setShowAllRootPages(false);
+      setRowMenu(null);
+      setInboxOpen(false);
+      setAccountMenuOpen(false);
+      if (activeNodeIdRef.current) {
+        clearActiveNode("push");
+      }
+      await refreshSpaces();
+      setNotice({ title: `已创建空间「${created.space.name}」` });
+    },
+    [token, refreshSpaces, clearActiveNode],
   );
 
   const toggleFavorite = useCallback(
@@ -1593,6 +1634,13 @@ export default function Shell({ token, onLogout }: Props) {
   }, [activeNode, duplicateNodeById]);
 
   const handleEditorMetaLoaded = useCallback((meta: DocMeta) => {
+    if (
+      meta.spaceId &&
+      activeNodeIdRef.current === meta.id &&
+      activeSpaceIdRef.current !== meta.spaceId
+    ) {
+      setActiveSpaceId(meta.spaceId);
+    }
     setActiveNode((cur) =>
       cur && cur.id === meta.id
         ? {
@@ -2163,7 +2211,7 @@ export default function Shell({ token, onLogout }: Props) {
             )}
             <nav className={styles.breadcrumb} aria-label="当前位置">
               <button className={styles.breadcrumbItem} onClick={() => parent ? openById(parent.id) : clearActiveNode("push")}>
-                {parent ? parent.title || "无标题" : spaceName}
+                {parent ? parent.title || "无标题" : breadcrumbSpaceName}
               </button>
               {activeNode && (
                 <>
@@ -2494,7 +2542,7 @@ export default function Shell({ token, onLogout }: Props) {
                 <HomePane
                   token={token}
                   spaceName={spaceName}
-                  nodes={nodes}
+                  nodes={sidebarNodes}
                   favoriteNodes={favoriteNodes}
                   inboxTotal={inboxTotal}
                   inboxStaleCount={inboxStaleCount}
@@ -2671,10 +2719,7 @@ export default function Shell({ token, onLogout }: Props) {
           activeSpaceId={defaultSpaceId}
           themePref={themePref}
           triggerRef={workspaceBtnRef}
-          onSelectSpace={(spaceId) => {
-            setActiveSpaceId(spaceId);
-            setShowAllRootPages(false);
-          }}
+          onSelectSpace={switchSpace}
           onCreateSpace={handleCreateSpace}
           onChangeTheme={(pref) => {
             setThemePref(pref);
@@ -2764,7 +2809,7 @@ export default function Shell({ token, onLogout }: Props) {
           nodeId={shareTarget.nodeId}
           spaceId={shareTarget.spaceId}
           initialTab={shareTarget.tab}
-          spaceName={spaceName}
+          spaceName={spaceNameById[shareTarget.spaceId] ?? spaceName}
           nodeTitle={activeNode?.title}
           anchorRect={shareTarget.anchorRect ?? null}
           onOpenFullMatrix={object => setSettingsState({ open: true, tab: "permissions", object, principalId: null })}
@@ -2839,8 +2884,12 @@ export default function Shell({ token, onLogout }: Props) {
       {moveTargetNode && (
         <MoveNodeModal
           node={moveTargetNode}
-          nodes={nodes}
-          spaceName={spaceName}
+          nodes={filterNodesBySpace(nodes, moveTargetNode.spaceId ?? defaultSpaceId)}
+          spaceName={
+            moveTargetNode.spaceId
+              ? (spaceNameById[moveTargetNode.spaceId] ?? spaceName)
+              : spaceName
+          }
           onMove={async (targetParentId) => {
             await moveNode(moveTargetNode.id, {
               parentId: targetParentId,

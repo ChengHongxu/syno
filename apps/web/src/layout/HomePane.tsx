@@ -415,9 +415,9 @@ export default function HomePane({
         </div>
         {recentNodes.length === 0 ? (
           <EmptyState className={styles.emptyCard}>
-            <p className={styles.emptyTitle}>工作空间还没有页面</p>
+            <p className={styles.emptyTitle}>当前空间还没有页面</p>
             <p className={styles.emptyDesc}>
-              新建第一篇文档写起来，或将现有的 Markdown 笔记导入工作空间。
+              新建第一篇文档写起来，或将现有的 Markdown 笔记导入「{spaceName}」。
             </p>
             <div className={styles.emptyActions}>
               <button
