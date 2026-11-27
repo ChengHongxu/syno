@@ -36,6 +36,7 @@ export type HomeInboxTab = "proposals" | "mentions" | "stale" | "failedTasks";
 interface Props {
   token: string;
   spaceName: string;
+  spaceCount?: number;
   nodes: HomeNodeItem[];
   favoriteNodes: HomeNodeItem[];
   inboxTotal: number;
@@ -214,6 +215,7 @@ function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
 export default function HomePane({
   token,
   spaceName,
+  spaceCount = 1,
   nodes,
   favoriteNodes,
   inboxTotal,
@@ -579,7 +581,9 @@ export default function HomePane({
         <div className={styles.govGrid}>
           <div className={styles.govCard}>
             <div className={styles.govTop}>
-              <span className={styles.govLabel}>收件箱待审</span>
+              <span className={styles.govLabel}>
+                {spaceCount > 1 ? "收件箱待审 · 全部空间" : "收件箱待审"}
+              </span>
               <span
                 className={styles.govValue}
                 data-accent={inboxTotal > 0 ? "true" : undefined}
@@ -589,7 +593,7 @@ export default function HomePane({
             </div>
             <p className={styles.govHint}>
               {inboxTotal > 0
-                ? `当前有 ${inboxTotal} 条 Agent 提案或待复核条目等待处理`
+                ? `${spaceCount > 1 ? "全工作空间共有" : "当前有"} ${inboxTotal} 条 Agent 提案或待复核条目等待处理`
                 : "暂无待审提案，工作区运转顺畅"}
             </p>
             <button
@@ -604,7 +608,9 @@ export default function HomePane({
 
           <div className={styles.govCard}>
             <div className={styles.govTop}>
-              <span className={styles.govLabel}>过期知识提醒</span>
+              <span className={styles.govLabel}>
+                {spaceCount > 1 ? "过期知识提醒 · 全部空间" : "过期知识提醒"}
+              </span>
               <span
                 className={styles.govValue}
                 data-warn={inboxStaleCount > 0 ? "true" : undefined}
@@ -614,7 +620,7 @@ export default function HomePane({
             </div>
             <p className={styles.govHint}>
               {inboxStaleCount > 0
-                ? `${inboxStaleCount} 篇已验证知识到达复盘周期`
+                ? `${spaceCount > 1 ? "全工作空间有 " : ""}${inboxStaleCount} 篇已验证知识到达复盘周期`
                 : "所有已验证文档均在有效期内"}
             </p>
             <button

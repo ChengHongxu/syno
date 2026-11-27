@@ -210,6 +210,10 @@ export const proposalList = defineOp({
         resolution: ProposalResolutionSchema.nullable().describe("部分接受时的已执行/已跳过条目明细"),
         createdAt: z.string(),
         targetNodeId: z.string().optional().describe("提案涉及的主要文档/集合节点 ID，便于审阅时直达原文档"),
+        spaceId: z.string().nullable().optional().describe("提案涉及的主要所属空间 ID"),
+        spaceName: z.string().nullable().optional().describe("提案涉及的主要所属空间名称"),
+        spaceIds: z.array(z.string()).optional().describe("提案涉及的全部去重空间 ID 列表（支持跨空间提案）"),
+        spaceNames: z.array(z.string()).optional().describe("提案涉及的全部去重空间名称列表"),
         changes: z
           .array(
             z.object({
@@ -256,10 +260,15 @@ export const proposalList = defineOp({
       input.mine ? ctx.principal.id : null,
     );
     const x = { c, workspaceId: ctx.principal.workspace_id, viewerSubject: subjectOf(ctx.principal.id) };
-    const resolvedIds = rows.filter((r) => r.status !== "open").map((r) => r.id);
+    const allProposalIds = rows.map((r) => r.id);
     const resolvedTargetByProposal = new Map<string, string>();
-    if (resolvedIds.length > 0) {
-      const targetRes = await c.query<{
+    const nodeIdsByProposal = new Map<string, string[]>();
+    const directSpaceIdsByProposal = new Map<string, string[]>();
+    const allNodeIds = new Set<string>();
+    const allDirectSpaceIds = new Set<string>();
+
+    if (allProposalIds.length > 0) {
+      const changeRows = await c.query<{
         proposal_id: string;
         node_id: string | null;
         payload: Record<string, unknown> | null;
@@ -268,21 +277,99 @@ export const proposalList = defineOp({
            from changes
           where proposal_id = any($1::text[])
           order by proposal_id, seq, id`,
-        [resolvedIds],
+        [allProposalIds],
       );
-      for (const row of targetRes.rows) {
-        if (resolvedTargetByProposal.has(row.proposal_id)) continue;
-        const nid = row.node_id ?? resolveTargetNodeId(row.payload ?? {});
-        if (nid) resolvedTargetByProposal.set(row.proposal_id, nid);
+      for (const row of changeRows.rows) {
+        const payload = row.payload ?? {};
+        const nid = row.node_id ?? resolveTargetNodeId(payload);
+        if (nid) {
+          if (!resolvedTargetByProposal.has(row.proposal_id)) {
+            resolvedTargetByProposal.set(row.proposal_id, nid);
+          }
+          const list = nodeIdsByProposal.get(row.proposal_id) ?? [];
+          list.push(nid);
+          nodeIdsByProposal.set(row.proposal_id, list);
+          allNodeIds.add(nid);
+        }
+        const directSpaceId =
+          typeof payload.spaceId === "string" && payload.spaceId.trim()
+            ? payload.spaceId.trim()
+            : null;
+        if (directSpaceId) {
+          const list = directSpaceIdsByProposal.get(row.proposal_id) ?? [];
+          list.push(directSpaceId);
+          directSpaceIdsByProposal.set(row.proposal_id, list);
+          allDirectSpaceIds.add(directSpaceId);
+        }
+      }
+    }
+
+    const describedByProposal = new Map<string, Awaited<ReturnType<typeof describeProposal>>>();
+    for (const r of rows) {
+      // 只给待审提案算：执行后再按当前数据描述会失真
+      const changes = r.status === "open" ? await describeProposal(x, r.id) : [];
+      describedByProposal.set(r.id, changes);
+      for (const ch of changes) {
+        if (ch.targetNodeId) {
+          const list = nodeIdsByProposal.get(r.id) ?? [];
+          list.push(ch.targetNodeId);
+          nodeIdsByProposal.set(r.id, list);
+          allNodeIds.add(ch.targetNodeId);
+        }
+      }
+    }
+
+    const spaceByNodeId = new Map<string, { id: string; name: string }>();
+    if (allNodeIds.size > 0) {
+      const nodeSpaceRows = await c.query<{ id: string; space_id: string; space_name: string }>(
+        `select n.id, n.space_id, sp.name as space_name
+           from nodes n
+           join spaces sp on sp.id = n.space_id
+          where n.id = any($1::text[])`,
+        [[...allNodeIds]],
+      );
+      for (const nr of nodeSpaceRows.rows) {
+        spaceByNodeId.set(nr.id, { id: nr.space_id, name: nr.space_name });
+      }
+    }
+
+    const spaceNameByDirectId = new Map<string, string>();
+    if (allDirectSpaceIds.size > 0) {
+      const spaceRows = await c.query<{ id: string; name: string }>(
+        `select id, name from spaces where workspace_id = $1 and id = any($2::text[])`,
+        [ctx.principal.workspace_id, [...allDirectSpaceIds]],
+      );
+      for (const sr of spaceRows.rows) {
+        spaceNameByDirectId.set(sr.id, sr.name);
       }
     }
 
     const proposals = [];
     for (const r of rows) {
-      // 只给待审提案算：执行后再按当前数据描述会失真
-      const changes = r.status === "open" ? await describeProposal(x, r.id) : [];
+      const changes = describedByProposal.get(r.id) ?? [];
       const targetNodeId =
         changes.find((ch) => ch.targetNodeId)?.targetNodeId ?? resolvedTargetByProposal.get(r.id);
+
+      const spaceIds: string[] = [];
+      const spaceNames: string[] = [];
+      const seenSpaces = new Set<string>();
+      for (const nid of nodeIdsByProposal.get(r.id) ?? []) {
+        const sp = spaceByNodeId.get(nid);
+        if (sp && !seenSpaces.has(sp.id)) {
+          seenSpaces.add(sp.id);
+          spaceIds.push(sp.id);
+          spaceNames.push(sp.name);
+        }
+      }
+      for (const sid of directSpaceIdsByProposal.get(r.id) ?? []) {
+        const sname = spaceNameByDirectId.get(sid);
+        if (sname && !seenSpaces.has(sid)) {
+          seenSpaces.add(sid);
+          spaceIds.push(sid);
+          spaceNames.push(sname);
+        }
+      }
+
       proposals.push({
         id: r.id,
         sessionId: r.session_id,
@@ -301,6 +388,10 @@ export const proposalList = defineOp({
         resolution: r.resolution ?? null,
         createdAt: r.created_at.toISOString(),
         ...(targetNodeId ? { targetNodeId } : {}),
+        spaceId: spaceIds[0] ?? null,
+        spaceName: spaceNames[0] ?? null,
+        spaceIds,
+        spaceNames,
         changes,
       });
     }

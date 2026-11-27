@@ -1974,12 +1974,23 @@ export default function Shell({ token, onLogout }: Props) {
                 className={styles.navItem}
                 aria-selected={inboxOpen}
                 data-testid="sidebar-inbox"
-                aria-label={`收件箱，${inboxTotal} 条待处理`}
-                title={`收件箱，${inboxTotal} 条待处理`}
+                aria-label={
+                  spaces.length > 1
+                    ? `全局收件箱（全部空间），${inboxTotal} 条待处理`
+                    : `收件箱，${inboxTotal} 条待处理`
+                }
+                title={
+                  spaces.length > 1
+                    ? `全局收件箱（跨全部空间汇总），${inboxTotal} 条待处理`
+                    : `收件箱，${inboxTotal} 条待处理`
+                }
                 onClick={() => openInbox()}
               >
                 <InboxIcon />
                 {!collapsed && <span className={styles.navText}>收件箱</span>}
+                {!collapsed && spaces.length > 1 && (
+                  <span className={styles.navScopeHint} data-testid="sidebar-inbox-scope">全部</span>
+                )}
                 {!collapsed && inboxTotal > 0 && <Tag color="red" size="sm">{inboxTotal}</Tag>}
                 {collapsed && inboxTotal > 0 && <span className={styles.collapsedInboxDot} aria-hidden="true" />}
               </button>
@@ -2542,6 +2553,7 @@ export default function Shell({ token, onLogout }: Props) {
                 <HomePane
                   token={token}
                   spaceName={spaceName}
+                  spaceCount={spaces.length}
                   nodes={sidebarNodes}
                   favoriteNodes={favoriteNodes}
                   inboxTotal={inboxTotal}
@@ -2768,6 +2780,8 @@ export default function Shell({ token, onLogout }: Props) {
         <ProposalInbox
           token={token}
           leftOffset={narrow ? 0 : collapsed ? 48 : railWidth}
+          spaces={spaces}
+          activeSpaceId={defaultSpaceId}
           initialTab={inboxTabRequest?.tab}
           initialTabVersion={inboxTabRequest?.version}
           onClose={() => {

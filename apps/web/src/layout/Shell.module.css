@@ -362,6 +362,13 @@
   outline-offset: -2px;
 }
 
+.navScopeHint {
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+  flex-shrink: 0;
+  line-height: 1;
+}
+
 .shell[data-rail-collapsed="true"] .navTree {
   padding: var(--space-sm) var(--space-xs);
   gap: var(--space-xs);

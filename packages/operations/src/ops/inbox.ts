@@ -36,6 +36,7 @@ export interface MentionInboxItem {
   sourceNodeId: string;
   sourceTitle: string;
   sourceType: string;
+  spaceId: string;
   spaceName: string;
   blockId: string;
   snippet: string;
@@ -51,6 +52,7 @@ export interface StaleNodeInboxItem {
   nodeId: string;
   title: string;
   type: string;
+  spaceId: string;
   spaceName: string;
   verifiedByName: string | null;
   verifiedAt: string | null;
@@ -71,6 +73,8 @@ export interface FailedTaskInboxItem {
   failedOp: string | null;
   targetNodeId: string | null;
   targetNodeTitle: string | null;
+  spaceId: string | null;
+  spaceName: string | null;
   reversibleChangeCount: number;
   startedAt: string;
   failedAt: string;
@@ -178,6 +182,7 @@ const MentionInboxItemSchema = z.object({
   sourceNodeId: z.string(),
   sourceTitle: z.string(),
   sourceType: z.string(),
+  spaceId: z.string(),
   spaceName: z.string(),
   blockId: z.string(),
   snippet: z.string(),
@@ -193,6 +198,7 @@ const StaleNodeInboxItemSchema = z.object({
   nodeId: z.string(),
   title: z.string(),
   type: z.string(),
+  spaceId: z.string(),
   spaceName: z.string(),
   verifiedByName: z.string().nullable(),
   verifiedAt: z.string().nullable(),
@@ -213,6 +219,8 @@ const FailedTaskInboxItemSchema = z.object({
   failedOp: z.string().nullable(),
   targetNodeId: z.string().nullable(),
   targetNodeTitle: z.string().nullable(),
+  spaceId: z.string().nullable(),
+  spaceName: z.string().nullable(),
   reversibleChangeCount: z.number(),
   startedAt: z.string(),
   failedAt: z.string(),
@@ -274,6 +282,7 @@ export const inboxList = defineOp({
       source_node_id: string;
       source_title: string;
       source_type: string;
+      space_id: string;
       space_name: string;
       block_id: string;
       snippet: string;
@@ -288,6 +297,7 @@ export const inboxList = defineOp({
               m.source_node_id,
               n.title as source_title,
               n.type as source_type,
+              n.space_id as space_id,
               sp.name as space_name,
               m.block_id,
               m.snippet,
@@ -316,6 +326,7 @@ export const inboxList = defineOp({
       sourceNodeId: r.source_node_id,
       sourceTitle: r.source_title || "无标题",
       sourceType: r.source_type,
+      spaceId: r.space_id,
       spaceName: r.space_name,
       blockId: r.block_id,
       snippet: r.snippet,
@@ -331,6 +342,7 @@ export const inboxList = defineOp({
       id: string;
       title: string;
       type: string;
+      space_id: string;
       space_name: string;
       verified_by_name: string | null;
       verified_at: Date | null;
@@ -342,6 +354,7 @@ export const inboxList = defineOp({
       `select n.id,
               n.title,
               n.type,
+              n.space_id as space_id,
               sp.name as space_name,
               vp.display_name as verified_by_name,
               n.verified_at,
@@ -379,6 +392,7 @@ export const inboxList = defineOp({
         nodeId: r.id,
         title: r.title || "无标题",
         type: r.type,
+        spaceId: r.space_id,
         spaceName: r.space_name,
         verifiedByName: r.verified_by_name,
         verifiedAt: r.verified_at ? r.verified_at.toISOString() : null,
@@ -400,6 +414,8 @@ export const inboxList = defineOp({
       failed_op: string | null;
       target_node_id: string | null;
       target_node_title: string | null;
+      space_id: string | null;
+      space_name: string | null;
       reversible_count: string;
       started_at: Date;
       closed_at: Date | null;
@@ -416,6 +432,8 @@ export const inboxList = defineOp({
               s.failed_op,
               s.target_node_id,
               tn.title as target_node_title,
+              tn.space_id as space_id,
+              sp.name as space_name,
               (
                 select count(*)::text
                   from changes c
@@ -431,6 +449,7 @@ export const inboxList = defineOp({
          from agent_sessions s
          join principals ap on ap.id = s.principal_id
          left join nodes tn on tn.id = s.target_node_id and tn.deleted_at is null
+         left join spaces sp on sp.id = tn.space_id
          left join principals kp on kp.id = s.acknowledged_by
         where s.workspace_id = $1
           and s.status = 'failed'
@@ -460,6 +479,8 @@ export const inboxList = defineOp({
       failedOp: r.failed_op,
       targetNodeId: r.target_node_id,
       targetNodeTitle: r.target_node_title ? r.target_node_title || "无标题" : null,
+      spaceId: r.space_id ?? null,
+      spaceName: r.space_name ?? null,
       reversibleChangeCount: Number(r.reversible_count ?? 0),
       startedAt: r.started_at.toISOString(),
       failedAt: (r.closed_at ?? r.created_at).toISOString(),

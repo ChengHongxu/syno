@@ -460,7 +460,13 @@ export default function SearchPalette({
             className={styles.input}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`在 ${spaceName || "工作空间"} 中搜索页面、正文，或输入 > 运行命令…`}
+            placeholder={
+              selectedSpaceId
+                ? `在「${spaces?.find((s) => s.id === selectedSpaceId)?.name ?? spaceName ?? "空间"}」中搜索页面、正文，或输入 > 运行命令…`
+                : spaces && spaces.length > 1
+                  ? "在全部空间中搜索页面、正文，或输入 > 运行命令…"
+                  : `在 ${spaceName || "工作空间"} 中搜索页面、正文，或输入 > 运行命令…`
+            }
             aria-label="搜索或输入命令"
             data-testid="search-palette-input"
             data-focus-ring="none"
