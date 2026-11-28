@@ -1886,6 +1886,7 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
           <button
+            type="button"
             className={styles.collapseBtn}
             onClick={toggleRail}
             title={
@@ -3082,6 +3083,7 @@ function TreeRow({
   }, [children, showAllChildren, sidebarFocusId]);
   const menuOpen = rowMenu?.nodeId === node.id;
   const rowRef = useRef<HTMLLIElement>(null);
+  const [menuPlaceTop, setMenuPlaceTop] = useState(false);
   const customIcon = readPageIcon(node.props);
   const isFav = readPageFavorite(node.props);
   const activeDropZone = dropTarget?.nodeId === node.id ? dropTarget.zone : undefined;
@@ -3093,7 +3095,15 @@ function TreeRow({
   }, [isActive]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      setMenuPlaceTop(false);
+      return;
+    }
+    const rect = rowRef.current?.getBoundingClientRect();
+    if (rect) {
+      const spaceBelow = window.innerHeight - rect.bottom;
+      setMenuPlaceTop(spaceBelow < 280 && rect.top > 240);
+    }
     const close = (e: MouseEvent) => {
       if (rowRef.current && !rowRef.current.contains(e.target as Node)) onRowMenu(null);
     };
@@ -3119,6 +3129,8 @@ function TreeRow({
       <span className={styles.navEmoji} aria-hidden>{customIcon}</span>
     ) : node.type === "collection" ? (
       <CollectionIcon className={styles.navIcon} />
+    ) : hasChildren ? (
+      <NestedDocIcon className={`${styles.navIcon} ${styles.parentDocIcon}`} />
     ) : (
       <DocIcon className={styles.navIcon} />
     );
@@ -3129,14 +3141,16 @@ function TreeRow({
         ref={rowRef}
         role="option"
         aria-selected={activeId === node.id}
-        className={styles.navItem}
-        // S-01：每深一层缩进 8px（推断，02 给的是「每层 +8px」）
-        style={{ paddingLeft: collapsed ? undefined : 8 + depth * 12, position: "relative" }}
+        className={`${styles.navItem} ${styles.treeRow}`}
+        style={collapsed ? { position: "relative" } : ({ "--tree-depth": depth, position: "relative" } as React.CSSProperties)}
         draggable={!collapsed && !(menuOpen && rowMenu?.renaming)}
         data-dragging={dragNodeId === node.id ? "true" : undefined}
         data-drop-zone={activeDropZone}
         data-depth={depth}
         data-parent-id={node.parentId ?? ""}
+        data-has-children={hasChildren ? "true" : undefined}
+        data-folded={hasChildren && folded ? "true" : undefined}
+        data-menu-open={menuOpen ? "true" : undefined}
         onDragStart={(e) => {
           e.stopPropagation();
           e.dataTransfer.effectAllowed = "move";
@@ -3171,65 +3185,98 @@ function TreeRow({
         onDragEnd={onDragEndNode}
         onClick={() => onSelect(node)}
         tabIndex={0}
-        onKeyDown={(e) => e.key === "Enter" && onSelect(node)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            onSelect(node);
+          } else if (e.key === "ArrowRight" && hasChildren && folded) {
+            e.preventDefault();
+            onToggle(node.id);
+          } else if (e.key === "ArrowLeft" && hasChildren && !folded) {
+            e.preventDefault();
+            onToggle(node.id);
+          }
+        }}
         title={node.title || "无标题"}
         // 标题会重复（同名文档、导入的副本）。给行留一个稳定的锚点，
         // 自动化测试和预取都要能把「这一行」和某个节点对上
         data-node-id={node.id}
         data-node-type={node.type ?? "doc"}
       >
-        {hasChildren && !collapsed ? (
-          /* S-07：图标与箭头同槽，hover 时互换 */
-          <span className={styles.slot}>
-            {renderNodeIcon()}
+        {!collapsed &&
+          (hasChildren ? (
             <button
+              type="button"
               className={styles.chevron}
-              aria-label={folded ? "展开" : "折叠"}
+              aria-expanded={!folded}
+              aria-label={folded ? `展开「${node.title || "无标题"}」` : `折叠「${node.title || "无标题"}」`}
+              data-folded={folded ? "true" : undefined}
+              data-testid={`tree-toggle-${node.id}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggle(node.id);
               }}
+              onKeyDown={(e) => e.stopPropagation()}
             >
               <ChevronIcon open={!folded} />
             </button>
-          </span>
-        ) : (
-          renderNodeIcon()
-        )}
+          ) : (
+            <span className={styles.chevronSpacer} aria-hidden="true" />
+          ))}
+        {renderNodeIcon()}
         {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
+        {!collapsed && hasChildren && folded && (
+          <span
+            className={styles.childCount}
+            data-testid={`tree-count-${node.id}`}
+            title={`包含 ${children.length} 个子页面`}
+            aria-label={`包含 ${children.length} 个子页面`}
+          >
+            {children.length}
+          </span>
+        )}
         {!collapsed && (
           <>
-            {node.type !== "record" && (
+            <span className={styles.rowActions}>
+              {node.type !== "record" && (
+                <button
+                  type="button"
+                  className={`${styles.rowAction} ${styles.rowActionCreate}`}
+                  aria-label={`在「${node.title || "无标题"}」下新建子页面`}
+                  title="新建子页面"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCreateChild(node);
+                  }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <PlusIcon />
+                </button>
+              )}
               <button
-                className={styles.rowAction}
-                aria-label={`在「${node.title || "无标题"}」下新建子页面`}
-                title="新建子页面"
+                type="button"
+                className={`${styles.rowAction} ${styles.rowActionMore}`}
+                aria-label={`「${node.title || "无标题"}」的更多操作`}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title="更多操作"
+                data-testid={`tree-row-more-${node.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCreateChild(node);
+                  onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
                 }}
                 onKeyDown={(e) => e.stopPropagation()}
               >
-                <PlusIcon />
+                <MoreIcon />
               </button>
-            )}
-            <button
-              className={styles.rowAction}
-              aria-label={`「${node.title || "无标题"}」的更多操作`}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              title="更多操作"
-              data-testid={`tree-row-more-${node.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
-              }}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <MoreIcon />
-            </button>
+            </span>
             {menuOpen && (
-              <div className={styles.rowMenu} role="menu" data-testid="tree-row-menu" onClick={(e) => e.stopPropagation()}>
+              <div
+                className={styles.rowMenu}
+                role="menu"
+                data-testid="tree-row-menu"
+                data-placement={menuPlaceTop ? "top" : undefined}
+                onClick={(e) => e.stopPropagation()}
+              >
                 {rowMenu.renaming ? (
                   <input
                     id={`sidebar-rename-${node.id}`}
@@ -3247,7 +3294,19 @@ function TreeRow({
                   />
                 ) : (
                   <>
+                    {node.type !== "record" && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.menuItem}
+                        data-testid="tree-menu-create-child"
+                        onClick={() => { onRowMenu(null); onCreateChild(node); }}
+                      >
+                        新建子页面
+                      </button>
+                    )}
                     <button
+                      type="button"
                       role="menuitem"
                       className={styles.menuItem}
                       data-testid="tree-menu-rename"
@@ -3256,6 +3315,7 @@ function TreeRow({
                       重命名
                     </button>
                     <button
+                      type="button"
                       role="menuitem"
                       className={styles.menuItem}
                       data-testid="tree-menu-favorite"
@@ -3264,6 +3324,7 @@ function TreeRow({
                       {isFav ? "取消收藏" : "收藏"}
                     </button>
                     <button
+                      type="button"
                       role="menuitem"
                       className={styles.menuItem}
                       data-testid="tree-menu-copy-link"
@@ -3272,6 +3333,7 @@ function TreeRow({
                       复制链接
                     </button>
                     <button
+                      type="button"
                       role="menuitem"
                       className={styles.menuItem}
                       data-testid="tree-menu-duplicate"
@@ -3280,6 +3342,7 @@ function TreeRow({
                       创建副本
                     </button>
                     <button
+                      type="button"
                       role="menuitem"
                       className={styles.menuItem}
                       data-testid="tree-menu-move"
@@ -3289,6 +3352,7 @@ function TreeRow({
                     </button>
                     <div className={styles.menuDivider} role="separator" />
                     <button
+                      type="button"
                       role="menuitem"
                       className={`${styles.menuItem} ${styles.menuItemDanger}`}
                       data-testid="tree-menu-trash"
@@ -3341,7 +3405,7 @@ function TreeRow({
               <button
                 type="button"
                 className={styles.treeMoreBtn}
-                style={{ paddingLeft: 8 + (depth + 1) * 12 }}
+                style={{ "--tree-depth": depth + 1 } as React.CSSProperties}
                 data-testid={`sidebar-children-toggle-${node.id}`}
                 onClick={() => setShowAllChildren((v) => !v)}
               >
@@ -3397,6 +3461,16 @@ function DocIcon({ className }: { className?: string }) {
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
       <polyline points="14 2 14 8 20 8" />
+    </svg>
+  );
+}
+
+function NestedDocIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M15 2H9a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7z" />
+      <polyline points="15 2 15 7 20 7" />
+      <path d="M4 7v12a2 2 0 0 0 2 2h9" />
     </svg>
   );
 }

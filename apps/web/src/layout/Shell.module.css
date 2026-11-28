@@ -173,6 +173,7 @@
 
 .iconBtn,
 .collapseBtn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -477,9 +478,31 @@
   text-overflow: ellipsis;
 }
 
-/* S-07：箭头与图标同槽（20×20），折叠指向右，旋转 200ms ease-out */
+/* 页面树行：固定左侧展开箭头列（含子页常显 ▸/▾，单页留等宽占位）+ 页面图标 + 标题 + 折叠计数 + 操作区 */
+.treeRow {
+  --tree-depth: 0;
+  gap: var(--space-xs);
+  padding-left: calc(var(--space-xs) + min(var(--tree-depth), 6) * var(--space-md));
+  padding-right: var(--space-xs);
+}
+
+.treeRow .navIcon,
+.treeRow .navEmoji {
+  width: 18px;
+  height: 18px;
+}
+
+.treeRow .navText {
+  margin-left: var(--space-2xs);
+}
+
+.parentDocIcon {
+  color: var(--ink-2);
+}
+
 .chevron {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 20px;
@@ -487,91 +510,140 @@
   flex-shrink: 0;
   color: var(--ink-3);
   border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: color var(--dur-fast) ease-in-out, background var(--dur-fast) ease-in-out;
 }
 
-.chevron:hover { color: var(--ink); background: var(--hover); }
+.chevron[data-folded="true"] {
+  color: var(--ink-2);
+}
 
-.chevron svg { transition: transform var(--dur-slow) ease-out; }
+.chevron:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
 
-/* S-07：图标与箭头同槽，行 hover 时互换（无子节点的行没有箭头可换） */
-.slot {
-  position: relative;
+.chevron:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.chevron svg {
+  transition: transform var(--dur-slow) ease-out;
+}
+
+.chevronSpacer {
+  display: inline-block;
   width: 20px;
   height: 20px;
   flex-shrink: 0;
 }
 
-.slot .navIcon,
-.slot .navEmoji {
-  position: absolute;
-  inset: 0;
+.childCount {
+  flex-shrink: 0;
+  min-width: 18px;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--hover);
+  color: var(--ink-3);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* S-08：桌面端行 hover / focus-within / 菜单展开时出现 + 与 ⋯，常态收起不挤占标题宽度 */
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  flex-shrink: 0;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
   transition: opacity var(--dur-fast) ease-in-out;
 }
 
-.slot .chevron {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease-in-out, background var(--dur-fast) ease-in-out;
+.navItem:hover .rowActions,
+.navItem:focus-within .rowActions,
+.navItem[data-menu-open="true"] .rowActions {
+  width: auto;
+  overflow: visible;
+  opacity: 1;
 }
 
-.navItem:hover .slot .navIcon,
-.navItem:focus-within .slot .navIcon,
-.navItem:hover .slot .navEmoji,
-.navItem:focus-within .slot .navEmoji { opacity: 0; }
+.navItem:hover .childCount,
+.navItem:focus-within .childCount,
+.navItem[data-menu-open="true"] .childCount {
+  display: none;
+}
 
-.navItem:hover .slot .chevron,
-.navItem:focus-within .slot .chevron { opacity: 1; }
-
-.shell[data-rail-collapsed="true"] .slot .chevron { display: none; }
-.shell[data-rail-collapsed="true"] .navItem:hover .slot .navIcon,
-.shell[data-rail-collapsed="true"] .navItem:hover .slot .navEmoji { opacity: 1; }
-
-/* S-08：行 hover 出 + 和 ⋯ 两个 20×20 按钮，平时不占视觉 */
 .rowAction {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
   color: var(--ink-2);
   border-radius: var(--radius-sm);
-  opacity: 0;
-  transition: background var(--dur-fast) ease-in-out;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease-in-out, color var(--dur-fast) ease-in-out, opacity var(--dur-fast) ease-in-out;
 }
 
-.navItem:hover .rowAction,
-.navItem:focus-within .rowAction,
-.rowAction:focus-visible { opacity: 1; }
+.navItem > .rowAction {
+  opacity: 0;
+}
 
-.rowAction:hover { color: var(--ink); background: var(--hover); }
+.navItem:hover > .rowAction,
+.navItem:focus-within > .rowAction,
+.navItem > .rowAction:focus-visible {
+  opacity: 1;
+}
 
-/* 行内 ⋯ 菜单，贴在按钮正下方 */
+.rowAction:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.rowAction:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.rowActionCreate,
+.rowActionMore {
+  /* 语义钩子：触摸端隐藏 rowActionCreate，保留克制的 rowActionMore */
+}
+
+/* 行内 ⋯ 菜单，贴在按钮正下方；近底部时自动上翻 */
 .rowMenu {
   position: absolute;
   top: calc(100% + 2px);
   right: 0;
   z-index: 30;
   min-width: 164px;
-  padding: 6px;
+  padding: var(--space-6);
   background: var(--surface);
   border-radius: var(--radius-lg); /* 推断 */
   box-shadow: var(--shadow-pop);
 }
 
+.rowMenu[data-placement="top"] {
+  top: auto;
+  bottom: calc(100% + 2px);
+}
+
 .rowMenu input {
   width: 100%;
-  padding: 6px 8px;
-  font-size: 14px;
+  padding: var(--space-6) var(--space-sm);
+  font-size: var(--text-md);
   color: var(--ink);
   background: var(--paper);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-}
-
-@media (hover: none) {
-  .rowAction { opacity: 0.6; }
 }
 
 .navEmpty {
@@ -588,6 +660,7 @@
 }
 
 .treeMoreBtn {
+  --tree-depth: 0;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -595,6 +668,7 @@
   width: 100%;
   height: var(--control-md);
   padding: 0 var(--space-sm);
+  padding-left: calc(var(--space-xs) + min(var(--tree-depth), 6) * var(--space-md) + var(--control-sm));
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
@@ -1127,13 +1201,21 @@
     position: fixed;
     inset: 0 auto 0 0;
     z-index: 40;
-    width: min(var(--rail-w), 85vw);
+    width: min(max(var(--rail-w), 300px), 85vw);
     box-shadow: var(--shadow-pop);
     transform: translateX(-100%);
     visibility: hidden;
     /* 关闭时先滑出再隐藏：visibility 用 0s 延时等到 transform 走完，
        否则抽屉会在动画中途消失。这是唯一一处有意超过 100ms 的时长 */
     transition: transform 100ms ease-out, visibility 0s 100ms;
+  }
+
+  .navTree {
+    scroll-padding-bottom: calc(var(--space-xl) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .railFooter {
+    padding-bottom: max(var(--space-sm), env(safe-area-inset-bottom, 0px));
   }
 
   /* 侧滑关闭的接管范围：抽屉自身和每个后代都声明 pan-y。
@@ -1213,24 +1295,103 @@
   }
 }
 
-/* 触摸设备：桌面为了紧凑把折叠箭头、删除按钮压到 14/18px，鼠标点得到，
-   手指点不到。粗指针下扩到 44px 的可点区域，图标本身不变。
-   只在 (pointer: coarse) 生效，鼠标端布局保持原样。 */
-@media (pointer: coarse) {
-  /* 行高 30px，44px 的可点区会溢出；负外边距把溢出收回行内 */
-  .slot { width: 44px; height: 44px; margin-block: calc(-1 * var(--space-sm)); }
-  .chevron, .rowAction {
-    width: 44px;
-    height: 44px;
-    margin-block: calc(-1 * var(--space-sm));
+/* 触摸设备适配（平板 / 手机）：
+   遵循 WCAG 2.5.5：行高扩至 44px，视觉图标保持紧凑，通过伪元素把小控件热区扩展到 44×44；
+   同时隐藏行内冗余「+」（已收入「⋯」菜单首项），避免双列常驻按钮挤压页面标题。 */
+@media (hover: none), (pointer: coarse) {
+  .navTree {
+    gap: var(--space-lg);
   }
-  .chevron { margin-left: 0; }
-  .rowAction { opacity: 1; } /* 没有 hover，常显 */
+
+  .searchBox {
+    min-height: 40px;
+  }
+
+  .searchBox kbd {
+    display: none;
+  }
+
+  .iconBtn::after,
+  .collapseBtn::after {
+    content: "";
+    position: absolute;
+    inset: -8px -4px;
+  }
+
+  .navItem {
+    height: auto;
+    min-height: 44px;
+    padding-block: var(--space-xs);
+  }
+
+  .chevron {
+    width: var(--control-sm);
+    height: 36px;
+  }
+
+  .chevron::after {
+    content: "";
+    position: absolute;
+    inset: -4px -8px -4px -12px;
+  }
+
+  .chevronSpacer {
+    width: var(--control-sm);
+    height: 20px;
+  }
+
+  .rowActions {
+    width: auto;
+    overflow: visible;
+    opacity: 1;
+  }
+
+  .rowActionCreate {
+    display: none;
+  }
+
+  .rowAction {
+    width: var(--control-lg);
+    height: 36px;
+  }
+
+  .rowAction::after {
+    content: "";
+    position: absolute;
+    inset: -4px -6px;
+  }
+
+  .rowActionMore {
+    opacity: 0.45;
+  }
+
+  .navItem[aria-selected="true"] .rowActionMore,
+  .navItem[data-menu-open="true"] .rowActionMore,
+  .rowActionMore:focus-visible {
+    opacity: 1;
+  }
+
+  .navItem > .rowAction {
+    opacity: 0.7;
+  }
+
+  .navItem:hover .childCount,
+  .navItem:focus-within .childCount,
+  .navItem[data-menu-open="true"] .childCount {
+    display: inline-block;
+  }
+
+  .menuItem {
+    min-height: 40px;
+  }
+
   .actionBtn {
     min-height: 44px;
     padding: 0 var(--space-md);
   }
-  .navItem {
+
+  .treeMoreBtn {
+    height: auto;
     min-height: 44px;
   }
 }
