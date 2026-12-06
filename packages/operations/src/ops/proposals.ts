@@ -17,6 +17,23 @@ const ProposalResolutionSchema = z.object({
   skippedItems: z.array(z.string()),
 });
 
+const InlineBlockSuggestionSchema = z.object({
+  itemKey: z.string().optional(),
+  op: z.enum(["insert", "update", "delete", "move"]),
+  blockId: z.string().optional(),
+  afterBlockId: z.string().nullable().optional(),
+  beforeText: z.string().optional(),
+  afterText: z.string().optional(),
+  blockType: z.string().optional(),
+  provenance: z
+    .object({
+      source: z.string().optional(),
+      tool: z.string().optional(),
+      rationale: z.string().optional(),
+    })
+    .optional(),
+});
+
 export const proposalCreate = defineOp({
   name: "proposal.create",
   title: "提交变更提案",
@@ -117,6 +134,9 @@ export const proposalCreate = defineOp({
         innerTarget.type === "node"
           ? innerTarget.id
           : ((innerInput as { nodeId?: string }).nodeId ?? null);
+      if (targetNodeId) {
+        (ctx.externalProposalUpdates ??= []).push(targetNodeId);
+      }
 
       const prevEffective = ctx.effectiveRisk;
       ctx.effectiveRisk = assessment.risk;
@@ -188,6 +208,7 @@ export const proposalList = defineOp({
   input: z.object({
     status: z.enum(["open", "approved", "rejected", "partial"]).optional(),
     mine: z.boolean().optional().describe("只看当前主体自己发起的提案"),
+    nodeId: z.string().optional().describe("可选：仅返回涉及指定节点的提案（用于编辑器行内建议）"),
     limit: z.number().int().min(1).max(100).default(20),
   }),
   output: z.object({
@@ -236,6 +257,7 @@ export const proposalList = defineOp({
                   }),
                 )
                 .optional(),
+              blockSuggestions: z.array(InlineBlockSuggestionSchema).optional(),
             }),
           )
           .describe("待审提案的逐条影响说明与可勾选子项（按当前数据计算）；已处理的提案为空数组"),
@@ -243,11 +265,14 @@ export const proposalList = defineOp({
     ),
   }),
   relation: "viewer",
-  target: (input, ctx) => ({
-    type: "workspace",
-    id: ctx.principal.workspace_id,
-    anyScope: input.mine === true,
-  }),
+  target: (input, ctx) =>
+    input.nodeId
+      ? { type: "node", id: input.nodeId }
+      : {
+          type: "workspace",
+          id: ctx.principal.workspace_id,
+          anyScope: input.mine === true,
+        },
   baseRisk: 0,
   reversible: false,
   mcp: true,
@@ -258,6 +283,7 @@ export const proposalList = defineOp({
       input.status ?? null,
       input.limit,
       input.mine ? ctx.principal.id : null,
+      input.nodeId ?? null,
     );
     const x = {
       c,
@@ -311,8 +337,11 @@ export const proposalList = defineOp({
 
     const describedByProposal = new Map<string, Awaited<ReturnType<typeof describeProposal>>>();
     for (const r of rows) {
-      // 只给待审提案算：执行后再按当前数据描述会失真
-      const changes = r.status === "open" ? await describeProposal(x, r.id) : [];
+      // 只给待审提案算：执行后再按当前数据描述会失真；指定 nodeId 时只描述目标节点所属变更避免越权泄露多节点内容
+      const rawChanges = r.status === "open" ? await describeProposal(x, r.id) : [];
+      const changes = input.nodeId
+        ? rawChanges.filter((ch) => ch.targetNodeId === input.nodeId)
+        : rawChanges;
       describedByProposal.set(r.id, changes);
       for (const ch of changes) {
         if (ch.targetNodeId) {
@@ -404,6 +433,22 @@ export const proposalList = defineOp({
   },
 });
 
+async function collectProposalTargetNodeIds(
+  c: import("pg").PoolClient,
+  proposalId: string,
+): Promise<string[]> {
+  const res = await c.query<{ node_id: string | null; payload: Record<string, unknown> | null }>(
+    "select node_id, payload from changes where proposal_id = $1",
+    [proposalId],
+  );
+  const out = new Set<string>();
+  for (const row of res.rows) {
+    const nid = row.node_id ?? (row.payload ? resolveTargetNodeId(row.payload) : undefined);
+    if (nid) out.add(nid);
+  }
+  return [...out];
+}
+
 export const proposalApprove = defineOp({
   name: "proposal.approve",
   title: "批准提案",
@@ -450,6 +495,7 @@ export const proposalApprove = defineOp({
   mcp: true,
   humanOnly: true,
   async execute(input, ctx, c) {
+    const targetNodeIds = await collectProposalTargetNodeIds(c, input.proposalId);
     const { status, appliedCount, resolution, promoted } = await approveProposal(
       c,
       ctx,
@@ -459,6 +505,9 @@ export const proposalApprove = defineOp({
         reason: input.reason,
       },
     );
+    if (targetNodeIds.length > 0) {
+      (ctx.externalProposalUpdates ??= []).push(...targetNodeIds);
+    }
     return { ok: true, status, appliedCount, resolution, promoted };
   },
 });
@@ -484,7 +533,11 @@ export const proposalReject = defineOp({
   mcp: true,
   humanOnly: true,
   async execute(input, ctx, c) {
+    const targetNodeIds = await collectProposalTargetNodeIds(c, input.proposalId);
     await rejectProposal(c, ctx, input.proposalId, input.reason?.trim() || null);
+    if (targetNodeIds.length > 0) {
+      (ctx.externalProposalUpdates ??= []).push(...targetNodeIds);
+    }
     return { ok: true };
   },
 });

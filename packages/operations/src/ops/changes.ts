@@ -1,9 +1,15 @@
 import { z } from "zod";
-import { isBlockTree } from "@syno/blocks";
+import { AppError } from "@syno/shared";
+import type { NodeRow } from "@syno/db";
+import { isBlockTree, treeText } from "@syno/blocks";
 import { defineOp } from "../types.js";
-import { verifyAuditChain } from "../audit.js";
-import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { recordChange, verifyAuditChain } from "../audit.js";
+import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
+import { syncNodeLinks } from "../links.js";
+import { syncNodeMentions } from "../mentions.js";
+import { captureNodeRevision } from "./revisions.js";
+import { hasNodesPlainTextColumn } from "../plain-text.js";
 
 export interface ChangeView {
   seq: string;
@@ -187,6 +193,151 @@ export const changeVerify = defineOp({
       checked: res.checked,
       brokenAtSeq: res.brokenAt,
       headHash: res.headHash,
+    };
+  },
+});
+
+/**
+ * 撤销单条由 Agent 执行的正文变更（L1 直写 5 秒后悔药用）：
+ * 只追加一条新的 change.undo 审计记录，绝不修改历史变更行以维持 SHA-256 哈希链不可篡改。
+ */
+export const changeUndo = defineOp({
+  name: "change.undo",
+  title: "撤销单条正文变更",
+  description:
+    "撤销指定变更记录对文档正文造成的修改，恢复到修改前版本并同步在线协作与审计链。" +
+    "只能由人类编辑者以上权限调用，支持单条 Agent 实时改写的即时回滚。",
+  input: z.object({
+    changeId: z.string().min(1),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    nodeId: z.string(),
+    revertedChangeId: z.string(),
+    undoChangeId: z.string(),
+  }),
+  relation: "editor",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 2,
+  reversible: true,
+  mcp: false,
+  humanOnly: true,
+  async execute(input, ctx, c) {
+    if (ctx.principal.kind === "agent") {
+      throw new AppError("forbidden", "Agent 不能发起变更撤销；请由人类操作");
+    }
+
+    const rowRes = await c.query<{
+      id: string;
+      op: string;
+      node_id: string | null;
+      status: string;
+      inverse: Record<string, unknown> | null;
+    }>(
+      `select id, op, node_id, status, inverse
+         from changes
+        where id = $1 and workspace_id = $2`,
+      [input.changeId, ctx.principal.workspace_id],
+    );
+    const row = rowRes.rows[0];
+    if (!row) {
+      throw new AppError("not_found", "目标变更记录不存在");
+    }
+    if (row.status !== "applied") {
+      throw new AppError("bad_request", `仅已生效的变更可撤销（当前状态: ${row.status}）`);
+    }
+
+    const inv = row.inverse as { kind?: unknown; nodeId?: unknown; doc?: unknown } | null;
+    if (!inv || inv.kind !== "node.restoreDoc" || typeof inv.nodeId !== "string" || !isBlockTree(inv.doc)) {
+      throw new AppError("bad_request", "该变更不支持单条正文一键撤销");
+    }
+
+    const alreadyRes = await c.query<{ id: string }>(
+      `select id from changes
+        where workspace_id = $1
+          and op = 'change.undo'
+          and status = 'applied'
+          and payload->>'revertedChangeId' = $2
+        limit 1`,
+      [ctx.principal.workspace_id, row.id],
+    );
+    if (alreadyRes.rows[0]) {
+      throw new AppError("bad_request", "该变更已被撤销");
+    }
+
+    const targetNodeId = inv.nodeId;
+    await assertAccess(c, ctx.principal, "editor", { type: "node", id: targetNodeId });
+
+    const nodeRes = await c.query<NodeRow>(
+      "select * from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update",
+      [targetNodeId, ctx.principal.workspace_id],
+    );
+    const nodeRow = nodeRes.rows[0];
+    if (!nodeRow) {
+      throw new AppError("not_found", "目标文档不存在或已被删除");
+    }
+
+    const beforeUndoDoc = nodeRow.doc;
+    const restoredDoc = inv.doc;
+    const plainText = treeText(restoredDoc);
+
+    if (await hasNodesPlainTextColumn(c, ctx.pool)) {
+      await c.query(
+        `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
+          where id = $1`,
+        [targetNodeId, JSON.stringify(restoredDoc), plainText, ctx.principal.id],
+      );
+    } else {
+      await c.query(
+        `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
+          where id = $1`,
+        [targetNodeId, JSON.stringify(restoredDoc), ctx.principal.id],
+      );
+    }
+
+    await syncNodeLinks(c, ctx.principal.workspace_id, targetNodeId, restoredDoc, ctx.principal.id);
+    await syncNodeMentions(c, ctx.principal.workspace_id, targetNodeId, restoredDoc, ctx.principal.id);
+
+    await captureNodeRevision(c, {
+      workspaceId: ctx.principal.workspace_id,
+      nodeId: targetNodeId,
+      title: nodeRow.title,
+      doc: restoredDoc,
+      props: nodeRow.props ?? {},
+      authorId: ctx.principal.id,
+      reason: "auto",
+      minIntervalMs: 0,
+    });
+
+    const undoChange = await recordChange(c, ctx, {
+      op: "change.undo",
+      riskClass: 2,
+      nodeId: targetNodeId,
+      payload: {
+        revertedChangeId: row.id,
+        targetOp: row.op,
+        nodeId: targetNodeId,
+      },
+      inverse: { kind: "node.restoreDoc", nodeId: targetNodeId, doc: beforeUndoDoc },
+    });
+
+    (ctx.externalDocUpdates ??= []).push({
+      workspaceId: ctx.principal.workspace_id,
+      nodeId: targetNodeId,
+      doc: restoredDoc,
+      editorId: ctx.principal.id,
+      editorKind: ctx.principal.kind,
+      editorName: ctx.principal.display_name,
+      changeId: undoChange.id,
+      sessionId: ctx.sessionId,
+      rationale: null,
+    });
+
+    return {
+      ok: true,
+      nodeId: targetNodeId,
+      revertedChangeId: row.id,
+      undoChangeId: undoChange.id,
     };
   },
 });

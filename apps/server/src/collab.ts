@@ -16,7 +16,12 @@ import type { Pool } from "pg";
 import { Hocuspocus, type onAuthenticatePayload, type onLoadDocumentPayload, type onStoreDocumentPayload } from "@hocuspocus/server";
 import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
-import { assertAccess, loadEffectiveBlockRestrictions, type OperationRegistry } from "@syno/operations";
+import {
+  assertAccess,
+  loadEffectiveBlockRestrictions,
+  type ExternalDocUpdateMeta,
+  type OperationRegistry,
+} from "@syno/operations";
 import { AppError } from "@syno/shared";
 import { tx } from "@syno/db";
 import {
@@ -305,6 +310,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     nodeId: string,
     rawDoc: unknown,
     editorId: string,
+    meta?: ExternalDocUpdateMeta,
   ): Promise<void> {
     const tree: BlockTree = isBlockTree(rawDoc) ? rawDoc : { version: 1, root: [], blocks: {} };
     const liveDoc = hocuspocus.documents.get(nodeId);
@@ -312,7 +318,17 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       patchYDocIncremental(tree, deps.schema, liveDoc);
       await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(liveDoc), editorId, null);
       liveDoc.broadcastStateless(
-        JSON.stringify({ type: "external-doc-updated", nodeId, editorId }),
+        JSON.stringify({
+          type: "external-doc-updated",
+          nodeId,
+          editorId,
+          ...(meta?.editorKind ? { editorKind: meta.editorKind } : {}),
+          ...(meta?.editorName ? { editorName: meta.editorName } : {}),
+          ...(meta?.changeId ? { changeId: meta.changeId } : {}),
+          ...(meta?.sessionId !== undefined ? { sessionId: meta.sessionId } : {}),
+          ...(typeof meta?.touchedBlocks === "number" ? { touchedBlocks: meta.touchedBlocks } : {}),
+          ...(meta?.rationale !== undefined ? { rationale: meta.rationale } : {}),
+        }),
       );
       return;
     }

@@ -39,7 +39,7 @@ import {
   recordUpdate,
 } from "./ops/collections.js";
 import { search } from "./ops/search.js";
-import { changeList, changeVerify } from "./ops/changes.js";
+import { changeList, changeUndo, changeVerify } from "./ops/changes.js";
 import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantExplain, grantList, grantMatrix, grantRevoke } from "./ops/grants.js";
 import {
@@ -151,6 +151,7 @@ export {
   narrowUpdateSchemaFields,
   type ProposalSelection,
 } from "./proposal-partial.js";
+export type { InlineBlockSuggestion, ChangeDescription, ChangeEffect, SelectableItem } from "./proposal-describe.js";
 export {
   requiresProposal,
   shouldPromote,
@@ -323,6 +324,7 @@ const ALL: AnyOp[] = [
   search,
   changeList,
   changeVerify,
+  changeUndo,
   grantList,
   grantMatrix,
   grantExplain,
@@ -454,6 +456,8 @@ export class OperationRegistry {
     }
 
     ctx.externalDocUpdates = [];
+    ctx.externalMetaUpdates = [];
+    ctx.externalProposalUpdates = [];
     let turnedIntoProposal = false;
     let result = await tx(ctx.pool, async (c) => {
       try {
@@ -503,6 +507,9 @@ export class OperationRegistry {
           );
 
           ctx.audit.audited = true;
+          if (targetNodeId) {
+            (ctx.externalProposalUpdates ??= []).push(targetNodeId);
+          }
 
           return {
             proposal: {
@@ -542,7 +549,14 @@ export class OperationRegistry {
     if (ctx.onExternalDocChange && pendingDocSync.length > 0) {
       for (const item of pendingDocSync) {
         try {
-          await ctx.onExternalDocChange(item.workspaceId, item.nodeId, item.doc, item.editorId);
+          await ctx.onExternalDocChange(item.workspaceId, item.nodeId, item.doc, item.editorId, {
+            editorKind: item.editorKind,
+            editorName: item.editorName,
+            changeId: item.changeId,
+            sessionId: item.sessionId,
+            touchedBlocks: item.touchedBlocks,
+            rationale: item.rationale,
+          });
         } catch (err) {
           console.error("[ops] onExternalDocChange failed:", err);
         }
@@ -557,6 +571,18 @@ export class OperationRegistry {
           await ctx.onExternalMetaChange(item.nodeId, item.editorId);
         } catch (err) {
           console.error("[ops] onExternalMetaChange failed:", err);
+        }
+      }
+    }
+
+    const pendingProposalSync = ctx.externalProposalUpdates ?? [];
+    ctx.externalProposalUpdates = undefined;
+    if (ctx.onExternalProposalChange && pendingProposalSync.length > 0) {
+      for (const nodeId of new Set(pendingProposalSync)) {
+        try {
+          await ctx.onExternalProposalChange(nodeId);
+        } catch (err) {
+          console.error("[ops] onExternalProposalChange failed:", err);
         }
       }
     }

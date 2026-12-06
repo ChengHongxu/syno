@@ -21,6 +21,7 @@ export interface McpDeps {
   resolve: (authHeader: string | undefined) => Promise<McpAuthInfo | null>;
   onExternalDocChange?: OpContext["onExternalDocChange"];
   onExternalMetaChange?: OpContext["onExternalMetaChange"];
+  onExternalProposalChange?: OpContext["onExternalProposalChange"];
   presence?: AgentActivityTracker;
 }
 
@@ -170,10 +171,17 @@ async function dispatch(
         audit: { audited: false },
         onExternalDocChange: deps.onExternalDocChange,
         onExternalMetaChange: deps.onExternalMetaChange,
+        onExternalProposalChange: deps.onExternalProposalChange,
       };
       try {
         const result = await deps.registry.execute(opName, args, ctx);
-        deps.presence?.record(auth.principal, opName, args);
+        deps.presence?.record(auth.principal, opName, args, { sessionId });
+        if (opName === "session.fail") {
+          const failed = result as { session?: { principalId?: string } };
+          if (failed.session?.principalId) {
+            deps.presence?.clear(auth.principal.workspace_id, failed.session.principalId);
+          }
+        }
         return ok(req.id ?? null, {
           content: [{ type: "text", text: JSON.stringify(result) }],
           structuredContent: result,

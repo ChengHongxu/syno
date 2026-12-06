@@ -115,12 +115,13 @@ export interface NodeView {
   reviewState: string;
   verifiedAt?: string | null;
   reviewDueAt?: string | null;
+  excerpt?: string;
   createdBy: string;
   updatedBy: string;
   updatedAt: string;
 }
 
-export function toNodeView(r: NodeMetaRow): NodeView {
+export function toNodeView(r: NodeMetaRow & { excerpt?: string | null }): NodeView {
   return {
     id: r.id,
     type: r.type,
@@ -131,6 +132,7 @@ export function toNodeView(r: NodeMetaRow): NodeView {
     reviewState: r.review_state,
     verifiedAt: r.verified_at ? r.verified_at.toISOString() : null,
     reviewDueAt: r.review_due_at ? r.review_due_at.toISOString() : null,
+    ...(typeof r.excerpt === "string" ? { excerpt: r.excerpt } : {}),
     createdBy: r.created_by,
     updatedBy: r.updated_by,
     updatedAt: r.updated_at.toISOString(),
@@ -490,6 +492,8 @@ export const nodeList = defineOp({
     parentId: z.string().optional(),
     /** 排除指定节点类型（例如侧栏导航不需要拉取海量 database record 行） */
     excludeTypes: z.array(z.string()).max(16).optional(),
+    /** 可选：从 plain_text 返回最多 160 字的纯文本摘要（受 block_acl deny_read 脱敏保护） */
+    includeExcerpt: z.boolean().optional(),
     limit: z.number().int().min(1).max(200).default(50),
     // 上一页最后一条的 sortKey。sort_key 只在同级内唯一，所以必须成对带上 id，
     // 否则跨父节点的全空间列表会漏掉同键的节点。
@@ -518,8 +522,12 @@ export const nodeList = defineOp({
       await sweepExpiredNodes(c, ctx.principal.workspace_id);
     }
     const excludeTypes = input.excludeTypes && input.excludeTypes.length > 0 ? input.excludeTypes : null;
-    const res = await c.query<NodeMetaRow>(
-      `select ${NODE_META_COLS} from nodes n
+    const wantExcerpt = input.includeExcerpt === true && (await hasNodesPlainTextColumn(c, ctx.pool));
+    const excerptSelect = wantExcerpt
+      ? `, left(regexp_replace(coalesce(n.plain_text, ''), E'[\\r\\n\\t]+', ' ', 'g'), 160) as excerpt`
+      : "";
+    const res = await c.query<NodeMetaRow & { excerpt?: string | null }>(
+      `select ${NODE_META_COLS}${excerptSelect} from nodes n
         where n.workspace_id = $1 and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)
           and ($3::text is null or n.parent_id = $3)
@@ -539,7 +547,20 @@ export const nodeList = defineOp({
         excludeTypes,
       ],
     );
-    const nodes = res.rows.map(toNodeView);
+    let denyMap: Map<string, Set<string>> | null = null;
+    if (wantExcerpt && res.rows.length > 0) {
+      denyMap = await loadBulkDenyReadByNode(
+        c,
+        ctx.principal,
+        res.rows.map((r) => r.id),
+      );
+    }
+    const nodes = res.rows.map((r) => {
+      if (!wantExcerpt) return toNodeView(r);
+      const hidden = (denyMap?.get(r.id)?.size ?? 0) > 0;
+      const excerpt = hidden ? "" : (r.excerpt ?? "").trim();
+      return toNodeView({ ...r, excerpt });
+    });
     const last = res.rows.at(-1);
     return {
       nodes,
@@ -631,14 +652,6 @@ export const nodeSetBlocks = defineOp({
     // 出链与提及索引跟着正文一起重建
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
     await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-    if (!ctx.fromCollab) {
-      (ctx.externalDocUpdates ??= []).push({
-        workspaceId: ctx.principal.workspace_id,
-        nodeId: input.nodeId,
-        doc: after,
-        editorId: ctx.principal.id,
-      });
-    }
 
     const change = await recordChange(c, ctx, {
       op: "node.setBlocks",
@@ -658,6 +671,21 @@ export const nodeSetBlocks = defineOp({
       // 逆操作存整棵树：撤销是一次新的写入，历史永不删
       inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
     });
+
+    if (!ctx.fromCollab) {
+      (ctx.externalDocUpdates ??= []).push({
+        workspaceId: ctx.principal.workspace_id,
+        nodeId: input.nodeId,
+        doc: after,
+        editorId: ctx.principal.id,
+        editorKind: ctx.principal.kind,
+        editorName: ctx.principal.display_name,
+        changeId: change.id,
+        sessionId: ctx.sessionId,
+        touchedBlocks: diff.added.length + diff.removed.length + diff.changed.length,
+        rationale: input.rationale ?? null,
+      });
+    }
 
     return {
       node: toNodeView(updated.rows[0]!),
@@ -752,14 +780,6 @@ export const nodePatchBlocks = defineOp({
 
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
     await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-    if (!ctx.fromCollab) {
-      (ctx.externalDocUpdates ??= []).push({
-        workspaceId: ctx.principal.workspace_id,
-        nodeId: input.nodeId,
-        doc: after,
-        editorId: ctx.principal.id,
-      });
-    }
 
     const change = await recordChange(c, ctx, {
       op: "node.patchBlocks",
@@ -779,6 +799,21 @@ export const nodePatchBlocks = defineOp({
       },
       inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
     });
+
+    if (!ctx.fromCollab) {
+      (ctx.externalDocUpdates ??= []).push({
+        workspaceId: ctx.principal.workspace_id,
+        nodeId: input.nodeId,
+        doc: after,
+        editorId: ctx.principal.id,
+        editorKind: ctx.principal.kind,
+        editorName: ctx.principal.display_name,
+        changeId: change.id,
+        sessionId: ctx.sessionId,
+        touchedBlocks: diff.added.length + diff.removed.length + diff.changed.length,
+        rationale: input.rationale ?? null,
+      });
+    }
 
     return {
       node: toNodeView(updated.rows[0]!),

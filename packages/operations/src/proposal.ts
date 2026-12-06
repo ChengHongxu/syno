@@ -292,7 +292,7 @@ export async function rejectProposal(
 }
 
 /**
- * 列出提案。authorId 非空时只返回该主体发起的（Agent 查看自己的审批结果用）。
+ * 列出提案。authorId 非空时只返回该主体发起的；nodeId 非空时仅返回涉及该节点的提案。
  */
 export async function listProposals(
   c: PoolClient,
@@ -300,6 +300,7 @@ export async function listProposals(
   status: string | null,
   limit: number,
   authorId: string | null = null,
+  nodeId: string | null = null,
 ): Promise<Array<ProposalRow & { author_name: string; reviewer_name: string | null }>> {
   const res = await c.query<ProposalRow & { author_name: string; reviewer_name: string | null }>(
     `select p.*, pr.display_name as author_name, rv.display_name as reviewer_name
@@ -309,9 +310,19 @@ export async function listProposals(
       where p.workspace_id = $1
         and ($2::text is null or p.status = $2)
         and ($3::text is null or p.author_id = $3)
+        and ($5::text is null or exists (
+          select 1 from changes c
+           where c.proposal_id = p.id
+             and (
+               c.node_id = $5
+               or c.payload->>'nodeId' = $5
+               or c.payload->>'recordId' = $5
+               or c.payload->>'collectionId' = $5
+             )
+        ))
       order by p.created_at desc
       limit $4`,
-    [workspaceId, status, authorId, limit],
+    [workspaceId, status, authorId, limit, nodeId],
   );
 
   return res.rows;

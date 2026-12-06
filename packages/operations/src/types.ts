@@ -50,6 +50,15 @@ export interface AuditTracker {
   audited: boolean;
 }
 
+export interface ExternalDocUpdateMeta {
+  editorKind?: "human" | "agent" | "service";
+  editorName?: string;
+  changeId?: string;
+  sessionId?: string | null;
+  touchedBlocks?: number;
+  rationale?: string | null;
+}
+
 export interface OpContext {
   principal: PrincipalRow;
   credentialId: string | null;
@@ -85,6 +94,12 @@ export interface OpContext {
     nodeId: string;
     doc: unknown;
     editorId: string;
+    editorKind?: "human" | "agent" | "service";
+    editorName?: string;
+    changeId?: string;
+    sessionId?: string | null;
+    touchedBlocks?: number;
+    rationale?: string | null;
   }>;
   /** 由服务端注入：在事务提交后将外部正文变更合并回在线协作房间与 node_collab */
   onExternalDocChange?: (
@@ -92,6 +107,7 @@ export interface OpContext {
     nodeId: string,
     doc: unknown,
     editorId: string,
+    meta?: ExternalDocUpdateMeta,
   ) => void | Promise<void>;
   /** 事务内收集的非协作渠道元信息变更（标题/属性），在事务提交后通知在线协作客户端刷新 */
   externalMetaUpdates?: Array<{
@@ -100,6 +116,10 @@ export interface OpContext {
   }>;
   /** 由服务端注入：在事务提交后向在线协作房间广播标题/属性更新通知 */
   onExternalMetaChange?: (nodeId: string, editorId: string) => void | Promise<void>;
+  /** 事务内收集的提案变更（新建/批准/驳回），提交后通知相关协作房间刷新行内建议 */
+  externalProposalUpdates?: string[];
+  /** 由服务端注入：在事务提交后向在线协作房间广播提案状态变化 */
+  onExternalProposalChange?: (nodeId: string) => void | Promise<void>;
 }
 
 /**

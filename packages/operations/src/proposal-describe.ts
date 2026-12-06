@@ -12,12 +12,14 @@ import type { PrincipalRow } from "@syno/db";
 import {
   diffTrees,
   isBlockTree,
+  normalizeBlockProvenance,
   normalizeTree,
   EMPTY_TREE,
+  type BlockProvenance,
   type BlockTree,
   type InputBlock,
 } from "@syno/blocks";
-import { loadEffectiveBlockRestrictions, redactBlockTree } from "./block-acl.js";
+import { expandWithDescendants, loadEffectiveBlockRestrictions, redactBlockTree } from "./block-acl.js";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
 import {
@@ -45,6 +47,18 @@ export interface SelectableItem {
   text: string;
 }
 
+/** 文档内行内建议态所需的结构化块级变更定位与文本预览 */
+export interface InlineBlockSuggestion {
+  itemKey?: string;
+  op: "insert" | "update" | "delete" | "move";
+  blockId?: string;
+  afterBlockId?: string | null;
+  beforeText?: string;
+  afterText?: string;
+  blockType?: string;
+  provenance?: { source?: string; tool?: string; rationale?: string };
+}
+
 export interface ChangeDescription {
   changeId: string;
   op: string;
@@ -55,6 +69,8 @@ export interface ChangeDescription {
   effects: ChangeEffect[];
   /** 当单条变更包含 >= 2 个可独立接受的子项时返回完整子项列表 */
   items?: SelectableItem[];
+  /** 可选：用于编辑页行内建议态渲染的结构化块级建议 */
+  blockSuggestions?: InlineBlockSuggestion[];
 }
 
 const SNIPPET = 60;
@@ -157,17 +173,31 @@ function capped(effects: ChangeEffect[], kind: EffectKind, label: string): Chang
   return [...effects.slice(0, MAX_LIST), { kind, text: `另有 ${effects.length - MAX_LIST} 处${label}` }];
 }
 
-async function loadDoc(x: Ctx, nodeId: string): Promise<BlockTree> {
+async function loadDocWithAcl(
+  x: Ctx,
+  nodeId: string,
+): Promise<{ tree: BlockTree; rawDenyRead: Set<string>; denyExpanded: Set<string> }> {
   const r = await x.c.query<{ doc: unknown }>("select doc from nodes where id = $1", [nodeId]);
   const doc = r.rows[0]?.doc;
-  if (!isBlockTree(doc)) return EMPTY_TREE;
-  if (x.viewerPrincipal) {
-    const { denyRead } = await loadEffectiveBlockRestrictions(x.c, x.viewerPrincipal, nodeId);
-    if (denyRead.size > 0) {
-      return redactBlockTree(doc, denyRead);
-    }
+  if (!isBlockTree(doc)) {
+    return { tree: EMPTY_TREE, rawDenyRead: new Set(), denyExpanded: new Set() };
   }
-  return doc;
+  if (!x.viewerPrincipal) {
+    return { tree: doc, rawDenyRead: new Set(), denyExpanded: new Set() };
+  }
+  const { denyRead } = await loadEffectiveBlockRestrictions(x.c, x.viewerPrincipal, nodeId);
+  if (denyRead.size === 0) {
+    return { tree: doc, rawDenyRead: new Set(), denyExpanded: new Set() };
+  }
+  return {
+    tree: redactBlockTree(doc, denyRead),
+    rawDenyRead: denyRead,
+    denyExpanded: expandWithDescendants(doc, denyRead),
+  };
+}
+
+async function loadDoc(x: Ctx, nodeId: string): Promise<BlockTree> {
+  return (await loadDocWithAcl(x, nodeId)).tree;
 }
 
 function subtreeSize(tree: BlockTree, id: string): number {
@@ -182,6 +212,188 @@ function subtreeText(tree: BlockTree, id: string): string {
   const own = ownText(b);
   if (own) return own;
   return b.children.map((cid) => subtreeText(tree, cid)).filter(Boolean).join(" ");
+}
+
+function rawBlockText(tree: BlockTree, id: string): string | undefined {
+  const b = tree.blocks[id];
+  if (!b) return undefined;
+  return subtreeText(tree, id).slice(0, 600);
+}
+
+function findAnchorBefore(tree: BlockTree, blockId: string): string | null {
+  const parentMap = new Map<string, string | null>();
+  for (const id of tree.root) parentMap.set(id, null);
+  for (const [pid, b] of Object.entries(tree.blocks)) {
+    for (const cid of b.children) parentMap.set(cid, pid);
+  }
+  const pid = parentMap.get(blockId);
+  const siblings = pid ? tree.blocks[pid]?.children ?? [] : tree.root;
+  const idx = siblings.indexOf(blockId);
+  if (idx > 0) return siblings[idx - 1] ?? null;
+  return pid ?? null;
+}
+
+const MAX_SET_BLOCKS_SUGGESTIONS = 25;
+
+async function describeSetBlocksSuggestions(x: Ctx, p: Payload): Promise<InlineBlockSuggestion[] | undefined> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId || !Array.isArray(p.blocks)) return undefined;
+  const { tree: before, rawDenyRead } = await loadDocWithAcl(x, nodeId);
+  let after: BlockTree;
+  try {
+    after = normalizeTree(p.blocks as InputBlock[], "proposal-preview");
+  } catch {
+    return undefined;
+  }
+  const safeAfter = rawDenyRead.size > 0 ? redactBlockTree(after, rawDenyRead) : after;
+  const d = diffTrees(before, safeAfter);
+  if (d.added.length + d.removed.length + d.changed.length === 0) return undefined;
+
+  const isLeafOrText = (tree: BlockTree, id: string): boolean => {
+    const b = tree.blocks[id];
+    return Boolean(b && (b.children.length === 0 || ownText(b) !== ""));
+  };
+  const out: InlineBlockSuggestion[] = [];
+  for (const id of d.changed) {
+    if (out.length >= MAX_SET_BLOCKS_SUGGESTIONS) break;
+    const a = before.blocks[id];
+    const b = safeAfter.blocks[id];
+    if (!a || !b) continue;
+    if (a.type === b.type && ownText(a) === ownText(b) && JSON.stringify(a.props) === JSON.stringify(b.props)) {
+      continue;
+    }
+    const prov = normalizeBlockProvenance(b.provenance);
+    out.push({
+      op: "update",
+      blockId: id,
+      beforeText: rawBlockText(before, id),
+      afterText: rawBlockText(safeAfter, id),
+      blockType: b.type,
+      ...(prov ? { provenance: prov } : {}),
+    });
+  }
+  for (const id of d.added) {
+    if (out.length >= MAX_SET_BLOCKS_SUGGESTIONS) break;
+    if (!isLeafOrText(safeAfter, id)) continue;
+    const b = safeAfter.blocks[id]!;
+    const prov = normalizeBlockProvenance(b.provenance);
+    out.push({
+      op: "insert",
+      blockId: id,
+      afterBlockId: findAnchorBefore(safeAfter, id),
+      afterText: rawBlockText(safeAfter, id) ?? "",
+      blockType: b.type,
+      ...(prov ? { provenance: prov } : {}),
+    });
+  }
+  for (const id of d.removed) {
+    if (out.length >= MAX_SET_BLOCKS_SUGGESTIONS) break;
+    if (!isLeafOrText(before, id)) continue;
+    const a = before.blocks[id]!;
+    out.push({
+      op: "delete",
+      blockId: id,
+      beforeText: rawBlockText(before, id),
+      blockType: a.type,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+async function describePatchBlocksSuggestions(x: Ctx, p: Payload): Promise<InlineBlockSuggestion[] | undefined> {
+  const nodeId = str(p.nodeId);
+  if (!nodeId || !Array.isArray(p.patches)) return undefined;
+  const { tree, rawDenyRead, denyExpanded } = await loadDocWithAcl(x, nodeId);
+  const isDenied = (id: string | null): boolean =>
+    Boolean(id && (rawDenyRead.has(id) || denyExpanded.has(id)));
+  const out: InlineBlockSuggestion[] = [];
+
+  for (const [idx, raw] of (p.patches as Payload[]).entries()) {
+    const itemKey = String(idx);
+    const rawOp = raw.op;
+    if (rawOp !== "insert" && rawOp !== "update" && rawOp !== "delete" && rawOp !== "move") {
+      continue;
+    }
+    const blockId = str(raw.blockId) ?? undefined;
+    const parentId = str(raw.parentId) ?? undefined;
+    const afterId = str(raw.afterId) ?? undefined;
+
+    if (isDenied(blockId ?? null) || isDenied(parentId ?? null) || isDenied(afterId ?? null)) {
+      out.push({
+        itemKey,
+        op: rawOp,
+        ...(blockId ? { blockId } : {}),
+        ...(rawOp === "insert" ? { afterText: "（受限块）" } : { beforeText: "（受限块）" }),
+      });
+      continue;
+    }
+
+    switch (rawOp) {
+      case "insert": {
+        const b = raw.block as InputBlock | undefined;
+        const bid = str(b?.id) ?? undefined;
+        const prov = normalizeBlockProvenance(b?.provenance as BlockProvenance | null | undefined);
+        out.push({
+          itemKey,
+          op: "insert",
+          ...(bid ? { blockId: bid } : {}),
+          afterBlockId: afterId ?? parentId ?? null,
+          afterText: b ? inputText(b).slice(0, 600) : "",
+          ...(b?.type ? { blockType: b.type } : {}),
+          ...(prov ? { provenance: prov } : {}),
+        });
+        break;
+      }
+      case "update": {
+        const beforeText = blockId ? rawBlockText(tree, blockId) : undefined;
+        const afterRaw = typeof raw.text === "string"
+          ? raw.text
+          : Array.isArray(raw.content)
+            ? (raw.content as { text?: string }[]).map((n) => n.text ?? "").join("")
+            : undefined;
+        const afterText = afterRaw !== undefined ? afterRaw.slice(0, 600) : undefined;
+        const prov = normalizeBlockProvenance(raw.provenance as BlockProvenance | null | undefined)
+          ?? (blockId ? normalizeBlockProvenance(tree.blocks[blockId]?.provenance) : undefined);
+        const bType = str(raw.type) ?? (blockId ? tree.blocks[blockId]?.type : undefined);
+        out.push({
+          itemKey,
+          op: "update",
+          ...(blockId ? { blockId } : {}),
+          ...(beforeText !== undefined ? { beforeText } : {}),
+          ...(afterText !== undefined ? { afterText } : {}),
+          ...(bType ? { blockType: bType } : {}),
+          ...(prov ? { provenance: prov } : {}),
+        });
+        break;
+      }
+      case "delete": {
+        const beforeText = blockId ? rawBlockText(tree, blockId) : undefined;
+        const bType = blockId ? tree.blocks[blockId]?.type : undefined;
+        out.push({
+          itemKey,
+          op: "delete",
+          ...(blockId ? { blockId } : {}),
+          ...(beforeText !== undefined ? { beforeText } : {}),
+          ...(bType ? { blockType: bType } : {}),
+        });
+        break;
+      }
+      case "move": {
+        const beforeText = blockId ? rawBlockText(tree, blockId) : undefined;
+        const bType = blockId ? tree.blocks[blockId]?.type : undefined;
+        out.push({
+          itemKey,
+          op: "move",
+          ...(blockId ? { blockId } : {}),
+          afterBlockId: afterId ?? parentId ?? null,
+          ...(beforeText !== undefined ? { beforeText } : {}),
+          ...(bType ? { blockType: bType } : {}),
+        });
+        break;
+      }
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function blockSnippet(tree: BlockTree, id: string): string | null {
@@ -605,6 +817,7 @@ export async function describeChange(
 ): Promise<ChangeDescription> {
   let effects: ChangeEffect[] = [];
   let items: SelectableItem[] | undefined;
+  let blockSuggestions: InlineBlockSuggestion[] | undefined;
   switch (op) {
     case "node.create":
       effects = await describeNodeCreate(x, payload);
@@ -617,11 +830,13 @@ export async function describeChange(
       break;
     case "node.setBlocks":
       effects = await describeSetBlocks(x, payload);
+      blockSuggestions = await describeSetBlocksSuggestions(x, payload);
       break;
     case "node.patchBlocks": {
       const patchItems = await describePatchBlocksItems(x, payload);
       effects = capped(toEffects(patchItems), "info", "修改");
       if (patchItems.length >= 2) items = patchItems;
+      blockSuggestions = await describePatchBlocksSuggestions(x, payload);
       break;
     }
     case "node.updateTitle":
@@ -663,6 +878,7 @@ export async function describeChange(
     ...(targetNodeId ? { targetNodeId } : {}),
     effects,
     ...(items ? { items } : {}),
+    ...(blockSuggestions ? { blockSuggestions } : {}),
   };
 }
 

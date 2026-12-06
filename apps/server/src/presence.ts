@@ -1,5 +1,11 @@
 import type { PrincipalRow } from "@syno/db";
 
+export interface AgentPresenceStep {
+  op: string;
+  summary: string;
+  at: string;
+}
+
 export interface AgentPresenceItem {
   principalId: string;
   kind: "agent";
@@ -7,6 +13,10 @@ export interface AgentPresenceItem {
   displayName: string;
   nodeId: string | null;
   activity: "viewing" | "editing";
+  op: string;
+  summary: string;
+  sessionId: string | null;
+  steps: AgentPresenceStep[];
   updatedAt: string;
   expiresAt: number;
 }
@@ -28,21 +38,78 @@ const WRITE_OPS = new Set([
 const VIEW_TTL_MS = 25_000;
 const EDIT_TTL_MS = 15_000;
 const EDIT_STICKY_MS = 6_000;
+const MAX_STEPS = 5;
+
+function clip(text: string, maxLen: number): string {
+  const s = text.replace(/\s+/g, " ").trim();
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+/** 将内部操作名与参数概括为人类一眼看懂的中文动作描述（用于可解释等待流） */
+export function describeAgentActivity(opName: string, rawInput: unknown): string {
+  const obj = (rawInput && typeof rawInput === "object" ? rawInput : {}) as Record<string, unknown>;
+  switch (opName) {
+    case "search":
+    case "block.search": {
+      const q = typeof obj.query === "string" ? clip(obj.query, 20) : "";
+      return q ? `正在检索「${q}」` : "正在检索工作空间";
+    }
+    case "space.list":
+    case "node.list":
+      return "正在浏览目录结构";
+    case "node.get":
+    case "node.backlinks":
+    case "node.edges":
+      return "正在读取文档内容";
+    case "node.patchBlocks": {
+      const count = Array.isArray(obj.patches) ? obj.patches.length : 0;
+      return count > 0 ? `正在修改 ${count} 个块` : "正在局部修改正文";
+    }
+    case "node.setBlocks": {
+      const count = Array.isArray(obj.blocks) ? obj.blocks.length : 0;
+      return count > 0 ? `正在更新正文（${count} 个块）` : "正在更新正文";
+    }
+    case "node.create": {
+      const title = typeof obj.title === "string" ? clip(obj.title, 20) : "";
+      return title ? `正在新建「${title}」` : "正在新建文档";
+    }
+    case "node.updateTitle":
+      return "正在重命名文档";
+    case "node.updateProps":
+      return "正在更新文档属性";
+    case "proposal.create":
+      return "正在提交变更提案";
+    case "collection.query":
+    case "record.create":
+    case "record.update":
+      return "正在处理数据库记录";
+    case "session.create":
+      return "正在开启工作会话";
+    case "session.close":
+      return "正在收尾工作会话";
+    default:
+      return `正在执行 ${opName}`;
+  }
+}
 
 export class AgentActivityTracker {
   private readonly byWorkspace = new Map<string, Map<string, AgentPresenceItem>>();
 
   constructor(
     private readonly onNodeBroadcast?: (nodeId: string, item: AgentPresenceItem) => void,
+    private readonly onNodeClear?: (nodeId: string, principalId: string) => void,
   ) {}
 
   record(
     principal: PrincipalRow,
     opName: string,
     rawInput: unknown,
-    now = Date.now(),
+    optsOrNow?: number | { sessionId?: string | null; now?: number },
   ): AgentPresenceItem | null {
     if (principal.kind !== "agent") return null;
+
+    const now = typeof optsOrNow === "number" ? optsOrNow : (optsOrNow?.now ?? Date.now());
+    const explicitSessionId = typeof optsOrNow === "object" ? optsOrNow?.sessionId : undefined;
 
     const obj = (rawInput && typeof rawInput === "object" ? rawInput : {}) as Record<string, unknown>;
     const nodeId =
@@ -59,7 +126,8 @@ export class AgentActivityTracker {
       this.byWorkspace.set(principal.workspace_id, wsMap);
     }
 
-    const prev = wsMap.get(principal.id);
+    const rawPrev = wsMap.get(principal.id);
+    const prev = rawPrev && rawPrev.expiresAt > now ? rawPrev : undefined;
     const keepEditing =
       !isWrite &&
       prev?.activity === "editing" &&
@@ -67,6 +135,12 @@ export class AgentActivityTracker {
 
     const activity: "viewing" | "editing" = isWrite || keepEditing ? "editing" : "viewing";
     const ttl = activity === "editing" ? EDIT_TTL_MS : VIEW_TTL_MS;
+    const nowIso = new Date(now).toISOString();
+    const summary = describeAgentActivity(opName, rawInput);
+    const nextSteps = [
+      ...(prev?.steps ?? []),
+      { op: opName, summary, at: nowIso },
+    ].slice(-MAX_STEPS);
 
     const item: AgentPresenceItem = {
       principalId: principal.id,
@@ -75,7 +149,11 @@ export class AgentActivityTracker {
       displayName: principal.display_name,
       nodeId: nodeId ?? prev?.nodeId ?? null,
       activity,
-      updatedAt: new Date(now).toISOString(),
+      op: opName,
+      summary,
+      sessionId: explicitSessionId !== undefined ? explicitSessionId : (prev?.sessionId ?? null),
+      steps: nextSteps,
+      updatedAt: nowIso,
       expiresAt: now + ttl,
     };
     wsMap.set(principal.id, item);
@@ -84,6 +162,18 @@ export class AgentActivityTracker {
       this.onNodeBroadcast(item.nodeId, item);
     }
     return item;
+  }
+
+  /** 人类中断会话或停用 Agent 时立即清除在线态，并向所在文档协作房间广播退出 */
+  clear(workspaceId: string, principalId: string): void {
+    const wsMap = this.byWorkspace.get(workspaceId);
+    if (!wsMap) return;
+    const prev = wsMap.get(principalId);
+    if (!prev) return;
+    wsMap.delete(principalId);
+    if (prev.nodeId && this.onNodeClear) {
+      this.onNodeClear(prev.nodeId, principalId);
+    }
   }
 
   listActive(workspaceId: string, nodeId?: string | null, now = Date.now()): AgentPresenceItem[] {

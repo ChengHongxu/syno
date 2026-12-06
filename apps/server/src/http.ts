@@ -46,9 +46,14 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
 
   // 协作层与 HTTP 共用同一个端口：Fastify 负责 http，Hocuspocus 挂 upgrade
   const collab = createCollab(cfg, { pool, registry, schema: getSchema() });
-  const presence = new AgentActivityTracker((nodeId, entry) => {
-    collab.broadcastNodeStateless(nodeId, { type: "agent-presence", entry });
-  });
+  const presence = new AgentActivityTracker(
+    (nodeId, entry) => {
+      collab.broadcastNodeStateless(nodeId, { type: "agent-presence", entry });
+    },
+    (nodeId, principalId) => {
+      collab.broadcastNodeStateless(nodeId, { type: "agent-presence-cleared", principalId });
+    },
+  );
   let outboxBusy = false;
   const triggerOutboxFlush = () => {
     if (outboxBusy) return;
@@ -234,10 +239,24 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       onExternalMetaChange: (nodeId, editorId) => {
         collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
       },
+      onExternalProposalChange: (nodeId) => {
+        collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
+      },
     };
     try {
       const result = await registry.execute(name, req.body, ctx);
-      presence.record(auth.principal, name, req.body);
+      presence.record(auth.principal, name, req.body, { sessionId });
+      if (name === "session.fail") {
+        const failed = result as { session?: { principalId?: string } };
+        if (failed.session?.principalId) {
+          presence.clear(auth.principal.workspace_id, failed.session.principalId);
+        }
+      } else if (name === "agent.update") {
+        const updated = result as { agent?: { id?: string; status?: string } };
+        if (updated.agent?.id && updated.agent.status === "suspended") {
+          presence.clear(auth.principal.workspace_id, updated.agent.id);
+        }
+      }
       if (!name.startsWith("webhook.")) {
         setImmediate(triggerOutboxFlush);
       }
@@ -506,6 +525,9 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       onExternalDocChange: collab.syncExternalDoc,
       onExternalMetaChange: (nodeId, editorId) => {
         collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
+      },
+      onExternalProposalChange: (nodeId) => {
+        collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
       },
       presence,
     });
