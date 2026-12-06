@@ -17,7 +17,6 @@ interface MemberPrincipal {
 export interface MembersPanelProps {
   token: string;
   onOpenPermissions: (principalId: string) => void;
-  onOpenOrgs: () => void;
 }
 
 function initialChar(name: string): string {
@@ -41,7 +40,6 @@ function formatRelative(iso: string | null): string {
 export default function MembersPanel({
   token,
   onOpenPermissions,
-  onOpenOrgs,
 }: MembersPanelProps) {
   const [members, setMembers] = useState<MemberPrincipal[]>([]);
   const [selfId, setSelfId] = useState<string | null>(null);
@@ -88,16 +86,9 @@ export default function MembersPanel({
           <div className={styles.pageIntro}>
             <h2 className={styles.pageTitle}>成员管理</h2>
             <p className={styles.pageDesc}>
-              查看当前工作区的人类成员，快速检查其权限边界或通过组织邀请新成员加入。
+              查看当前工作区的人类成员，并快速检查其空间与页面权限边界。
             </p>
           </div>
-          <button
-            type="button"
-            className={styles.primaryBtn}
-            onClick={onOpenOrgs}
-          >
-            邀请成员
-          </button>
         </header>
 
         <div className={styles.toolbar}>
@@ -153,7 +144,7 @@ export default function MembersPanel({
             <p className={styles.emptyDesc}>
               {query.trim()
                 ? "请尝试更换姓名、标识或邮箱关键词。"
-                : "前往「组织与 SSO」创建组织并邀请团队成员加入。"}
+                : "当前工作区尚未配置其他人类成员。"}
             </p>
           </EmptyState>
         )}
@@ -201,19 +192,6 @@ export default function MembersPanel({
             })}
           </ul>
         )}
-
-        <div className={styles.inviteFoot}>
-          <span className={styles.inviteHint}>
-            需要批量邀请成员、配置组织角色或接入企业 OIDC / SAML 单点登录？
-          </span>
-          <button
-            type="button"
-            className={styles.linkBtn}
-            onClick={onOpenOrgs}
-          >
-            前往组织与 SSO
-          </button>
-        </div>
       </div>
     </section>
   );

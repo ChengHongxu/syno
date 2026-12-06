@@ -2,17 +2,24 @@
  * Syno 离线缓存 Service Worker
  *
  * 策略：
- *  - 静态资源（JS/CSS/字体/图片）：Cache-first，版本由 CACHE_VERSION 控制
- *  - API 请求（/api/）：Network-first，网络失败时降级到缓存
- *  - 导航请求（HTML）：Network-first，离线时返回 /offline.html
- *  - 其他：直接网络
+ *  - 静态资源（/assets/ 带内容 hash 的 JS/CSS/字体/图片）：Cache-first
+ *  - 安全只读 API（/api/ GET，不含敏感 auth/credentials/audit）：Network-first，离线降级缓存
+ *  - 导航请求（HTML）：Network-first，离线返回 /offline.html
  */
 
-const CACHE_VERSION = "syno-v2";
+const CACHE_VERSION = "syno-v3";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const API_CACHE = `${CACHE_VERSION}-api`;
 
 const PRECACHE_URLS = ["/", "/offline.html"];
+
+const UNCACHEABLE_API_PREFIXES = [
+  "/api/auth/",
+  "/api/credentials",
+  "/api/audit/",
+  "/api/export/",
+  "/api/system/",
+];
 
 // ── Install ──────────────────────────────────────────────────────────────────
 self.addEventListener("install", (event) => {
@@ -24,12 +31,6 @@ self.addEventListener("install", (event) => {
     )
   );
   self.skipWaiting();
-});
-
-self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  }
 });
 
 // ── Activate ─────────────────────────────────────────────────────────────────
@@ -46,6 +47,26 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// ── Message ──────────────────────────────────────────────────────────────────
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "SKIP_WAITING") {
+    self.skipWaiting();
+    return;
+  }
+  if (event.data?.type === "CLEAR_API_CACHE") {
+    event.waitUntil(caches.delete(API_CACHE));
+    return;
+  }
+  if (event.data?.type === "GET_CACHE_STATUS") {
+    const replyPort = event.ports?.[0];
+    getCacheStatus().then((status) => {
+      const msg = { type: "CACHE_STATUS", status };
+      if (replyPort) replyPort.postMessage(msg);
+      else event.source?.postMessage(msg);
+    });
+  }
+});
+
 // ── Fetch ─────────────────────────────────────────────────────────────────────
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -54,9 +75,10 @@ self.addEventListener("fetch", (event) => {
   // 只处理同源请求
   if (url.origin !== self.location.origin) return;
 
-  // API 请求：network-first，失败时返回缓存
+  // API 请求：仅缓存非敏感 GET 请求
   if (url.pathname.startsWith("/api/")) {
-    if (request.method !== "GET") return; // 只缓存 GET
+    if (request.method !== "GET") return;
+    if (UNCACHEABLE_API_PREFIXES.some((p) => url.pathname.startsWith(p))) return;
     event.respondWith(networkFirstApi(request));
     return;
   }
@@ -135,95 +157,8 @@ function isStaticAsset(pathname) {
   );
 }
 
-// ── 离线提交队列（sync.checkpointUpsert / offline.submit）──────────────────
-const OFFLINE_QUEUE_KEY = "syno-offline-queue";
-
-self.addEventListener("message", (event) => {
-  if (event.data?.type === "QUEUE_OFFLINE_OP") {
-    queueOfflineOp(event.data.payload);
-  }
-  if (event.data?.type === "FLUSH_OFFLINE_QUEUE") {
-    flushOfflineQueue();
-  }
-  if (event.data?.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  }
-  if (event.data?.type === "GET_CACHE_STATUS") {
-    // Reply on the transferred MessageChannel port when available
-    const replyPort = event.ports?.[0];
-    getCacheStatus().then((status) => {
-      const msg = { type: "CACHE_STATUS", status };
-      if (replyPort) replyPort.postMessage(msg);
-      else event.source?.postMessage(msg);
-    });
-  }
-});
-
-async function queueOfflineOp(payload) {
-  const db = await openIdb();
-  const tx = db.transaction("queue", "readwrite");
-  tx.objectStore("queue").add({ ...payload, queuedAt: Date.now() });
-}
-
-async function flushOfflineQueue() {
-  const db = await openIdb();
-
-  // 只读事务读取队列（IDB 事务在无未完成请求时自动提交，不能跨 await fetch 复用）
-  const readTx = db.transaction("queue", "readonly");
-  const all = await idbGetAll(readTx.objectStore("queue"));
-  if (all.length === 0) return;
-
-  // 稳定幂等令牌：基于首、尾条目的自增 key，同批重试保持一致
-  const idempotencyToken = `flush-${all[0].id}-${all[all.length - 1].id}`;
-  const token = all[all.length - 1].token;
-  const ops = all.map((item) => ({ name: item.opName, input: item.body }));
-  const body = JSON.stringify({ idempotencyToken, ops });
-
-  try {
-    const res = await fetch("/api/ops/desktop.offlineSubmit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body,
-    });
-    if (res.ok) {
-      // 新的读写事务清空队列（原只读事务已自动提交）
-      const clearTx = db.transaction("queue", "readwrite");
-      clearTx.objectStore("queue").clear();
-      await new Promise((resolve, reject) => {
-        clearTx.oncomplete = resolve;
-        clearTx.onerror = () => reject(clearTx.error);
-      });
-    }
-  } catch {
-    // 仍然离线，留在队列
-  }
-}
-
 async function getCacheStatus() {
   const staticKeys = await caches.open(STATIC_CACHE).then((c) => c.keys());
   const apiKeys = await caches.open(API_CACHE).then((c) => c.keys());
   return { staticEntries: staticKeys.length, apiEntries: apiKeys.length, version: CACHE_VERSION };
-}
-
-// ── 极简 IndexedDB 包装 ───────────────────────────────────────────────────────
-function openIdb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open("syno-sw", 1);
-    req.onupgradeneeded = (e) => {
-      const db = e.target.result;
-      if (!db.objectStoreNames.contains("queue")) {
-        db.createObjectStore("queue", { keyPath: "id", autoIncrement: true });
-      }
-    };
-    req.onsuccess = (e) => resolve(e.target.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-function idbGetAll(store) {
-  return new Promise((resolve, reject) => {
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
 }

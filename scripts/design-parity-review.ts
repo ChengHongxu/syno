@@ -158,7 +158,7 @@ export async function navigateColumns(page: Page, scene: string) {
 
 export async function reviewStates(page: Page, scene: string) {
   const roots: Record<string,string> = {home:'home-pane',table:'table-view',board:'kanban-view',comments:'comments-drawer',history:'revision-history-drawer',search:'search-palette'};
-  const root = scene === 'document' ? page.locator('body') : roots[scene] ? page.getByTestId(roots[scene]!).first() : ['audit','permissions','billing'].includes(scene) ? page.getByTestId(`settings-panel-${scene}`) : page.getByRole('dialog').last();
+  const root = scene === 'document' ? page.locator('body') : roots[scene] ? page.getByTestId(roots[scene]!).first() : ['audit','permissions'].includes(scene) ? page.getByTestId(`settings-panel-${scene}`) : page.getByRole('dialog').last();
   const control = scene === 'document' ? page.getByTestId('topbar-comments-btn') : root.locator('button:enabled:visible').first();
   const style = () => control.evaluate(element => {
     const css = getComputedStyle(element);

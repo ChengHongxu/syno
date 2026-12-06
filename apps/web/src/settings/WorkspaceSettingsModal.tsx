@@ -10,9 +10,6 @@ const MembersPanel = lazy(() => import("./MembersPanel.tsx"));
 const AgentPage = lazy(() => import("../agents/AgentPage.tsx"));
 const PermissionsMatrix = lazy(() => import("../permissions/PermissionsMatrix.tsx"));
 const WebhookPanel = lazy(() => import("../webhooks/WebhookPanel.tsx"));
-const BillingPanel = lazy(() => import("../billing/BillingPanel.tsx"));
-const OrgPanel = lazy(() => import("../orgs/OrgPanel.tsx"));
-const PluginPanel = lazy(() => import("../plugins/PluginPanel.tsx"));
 const PortabilityModal = lazy(() =>
   import("../portability/PortabilityModal.tsx").then((m) => ({ default: m.PortabilityModal })),
 );
@@ -24,9 +21,6 @@ export type SettingsTab =
   | "agents"
   | "permissions"
   | "webhooks"
-  | "billing"
-  | "orgs"
-  | "plugins"
   | "import"
   | "export"
   | "ops"
@@ -98,21 +92,6 @@ const GROUPS: Array<{
         id: "webhooks",
         label: "事件订阅",
         keywords: "webhook 事件 订阅 回调 推送通知",
-      },
-      {
-        id: "plugins",
-        label: "插件管理",
-        keywords: "插件 扩展 plugins extensions",
-      },
-      {
-        id: "orgs",
-        label: "组织与 SSO",
-        keywords: "组织 单点登录 sso oidc saml 邀请 orgs",
-      },
-      {
-        id: "billing",
-        label: "计费与套餐",
-        keywords: "计费 套餐 订阅 用量 席位 升级 billing plan",
       },
     ],
   },
@@ -209,31 +188,6 @@ function NavIcon({ id }: { id: SettingsTab }) {
           <circle cx="12" cy="12" r="2" />
           <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.4" />
           <path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1" />
-        </svg>
-      );
-    case "plugins":
-      return (
-        <svg {...props}>
-          <rect x="3" y="3" width="7" height="7" rx="1.5" />
-          <rect x="14" y="3" width="7" height="7" rx="1.5" />
-          <rect x="14" y="14" width="7" height="7" rx="1.5" />
-          <rect x="3" y="14" width="7" height="7" rx="1.5" />
-        </svg>
-      );
-    case "orgs":
-      return (
-        <svg {...props}>
-          <rect x="4" y="3" width="16" height="18" rx="2" />
-          <path d="M9 7h1M14 7h1M9 11h1M14 11h1M9 15h1M14 15h1" />
-          <path d="M10 21v-3h4v3" />
-        </svg>
-      );
-    case "billing":
-      return (
-        <svg {...props}>
-          <rect x="2" y="5" width="20" height="14" rx="2" />
-          <line x1="2" y1="10" x2="22" y2="10" />
-          <line x1="6" y1="15" x2="10" y2="15" />
         </svg>
       );
     case "import":
@@ -460,7 +414,6 @@ export default function WorkspaceSettingsModal({
                     setPermPrincipalId(principalId);
                     setTab("permissions");
                   }}
-                  onOpenOrgs={() => setTab("orgs")}
                 />
               )}
 
@@ -493,18 +446,6 @@ export default function WorkspaceSettingsModal({
 
               {tab === "webhooks" && (
                 <WebhookPanel token={token} embedded onClose={onClose} />
-              )}
-
-              {tab === "billing" && (
-                <BillingPanel token={token} embedded onClose={onClose} />
-              )}
-
-              {tab === "orgs" && (
-                <OrgPanel token={token} embedded onClose={onClose} />
-              )}
-
-              {tab === "plugins" && (
-                <PluginPanel token={token} embedded onClose={onClose} />
               )}
 
               {tab === "import" && (

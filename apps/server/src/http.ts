@@ -10,8 +10,6 @@ import { registerPasswordAuthRoutes } from "./password-auth.js";
 import { registerPublicShareRoutes } from "./share.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { registerSystemOpsRoutes, registerStaticWebRoutes, registerAuditExportRoutes } from "./system-ops.js";
-import { registerSsoRoutes } from "./sso.js";
-import { registerDevOidcRoutes } from "./dev-oidc.js";
 import { registerBookmarkMetaRoutes } from "./bookmark-meta.js";
 import { getMigrationStatus } from "@syno/db";
 import { createCollab } from "./collab.js";
@@ -76,8 +74,6 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
 
   registerPasswordAuthRoutes(app, pool, resolveReq);
   registerOAuthRoutes(app, cfg, pool, registry, resolve);
-  registerSsoRoutes(app, pool);
-  registerDevOidcRoutes(app);
   registerPublicShareRoutes(app, cfg, pool);
   registerPortabilityRoutes(app, pool, registry, resolveReq, collab.syncExternalDoc);
   registerSystemOpsRoutes(app, pool, resolveReq);

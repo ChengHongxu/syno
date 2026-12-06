@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 
 const origin = 'http://localhost:5175';
-export const scenes = ['document', 'home', 'table', 'board', 'comments', 'history', 'share', 'search', 'inbox', 'permissions', 'billing', 'audit'] as const;
+export const scenes = ['document', 'home', 'table', 'board', 'comments', 'history', 'share', 'search', 'inbox', 'permissions', 'audit'] as const;
 type Scene = typeof scenes[number];
 
 export async function openScene(page: Page, scene: Scene) {
@@ -43,6 +43,5 @@ export async function openScene(page: Page, scene: Scene) {
     await panel.getByRole('tablist').getByRole('tab').first().waitFor();
     return panel.getByTestId('permissions-loaded').locator('select, button').first();
   }
-  if (scene === 'billing') return panel.locator('[class*="usageStat"]').first();
   return panel.locator('#audit-from-input');
 }

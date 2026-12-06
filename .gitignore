@@ -12,3 +12,6 @@ vault/
 misc/
 .data/
 .tmp/
+.local/
+.run/
+target/
