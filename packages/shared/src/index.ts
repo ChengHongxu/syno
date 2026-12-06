@@ -39,6 +39,7 @@ export type ErrorCode =
   | "not_found"
   | "conflict"
   | "rate_limited"
+  | "cancelled"
   | "internal";
 
 export class AppError extends Error {
@@ -63,6 +64,8 @@ export class AppError extends Error {
         return 409;
       case "rate_limited":
         return 429;
+      case "cancelled":
+        return 499;
       default:
         return 500;
     }

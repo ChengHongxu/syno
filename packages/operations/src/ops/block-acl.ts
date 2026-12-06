@@ -20,6 +20,7 @@ import {
   redactBlockTree,
   summarizeTreeBlocks,
 } from "../block-acl.js";
+import { hasNodeEmbeddingsTable } from "../embedding-indexer.js";
 
 const BlockAclSubjectSchema = z
   .string()
@@ -419,6 +420,10 @@ export const blockAclUpsert = defineOp({
       inverse: { kind: "blockAcl.remove", id: saved.id },
     });
 
+    if (saved.effect === "deny_read" && (await hasNodeEmbeddingsTable(c, ctx.pool))) {
+      await c.query("delete from node_embeddings where node_id = $1", [input.nodeId]);
+    }
+
     return {
       rule: {
         id: saved.id,
@@ -486,6 +491,10 @@ export const blockAclRemove = defineOp({
         note: row.note,
       },
     });
+
+    if (row.effect === "deny_read" && (await hasNodeEmbeddingsTable(c, ctx.pool))) {
+      await c.query("delete from node_embeddings where node_id = $1", [input.nodeId]);
+    }
 
     return { removed: true, ruleId: row.id };
   },

@@ -27,6 +27,7 @@
     "test:inbox": "tsx scripts/test-proposal-inbox.ts",
     "smoke": "bash scripts/smoke.sh",
     "db:up": "docker compose up -d postgres",
+    "db:up:paradedb": "docker compose -f docker-compose.yml -f docker-compose.paradedb.yml up -d postgres",
     "db:down": "docker compose down",
     "mirror": "tsx scripts/mirror.ts"
   },

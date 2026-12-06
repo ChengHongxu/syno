@@ -1,0 +1,11 @@
+# 可选 ParadeDB Profile：提供 pg_search (BM25) 与 pgvector 向量检索能力
+# 启动方式：pnpm db:up:paradedb
+services:
+  postgres:
+    image: paradedb/paradedb:0.26.6-pg17
+    volumes:
+      - syno_pg_paradedb:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d
+
+volumes:
+  syno_pg_paradedb:

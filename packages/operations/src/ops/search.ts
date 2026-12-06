@@ -1,32 +1,47 @@
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
+import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "../block-acl.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
+import { hasNodeEmbeddingsTable, hasPgVectorColumn } from "../embedding-indexer.js";
 
-/** 运行期探测 ParadeDB pg_search + BM25 索引可用性（进程级缓存），不可用时自动优雅降级为 pg_trgm + plain_text */
-let bm25AvailablePromise: Promise<boolean> | null = null;
+const MIN_SEMANTIC_SIMILARITY = 0.25;
 
-async function hasParadeDbBm25(c: PoolClient): Promise<boolean> {
-  if (!bm25AvailablePromise) {
-    bm25AvailablePromise = c
-      .query<{ ok: boolean }>(
-        `select (
-           exists (select 1 from pg_extension where extname = 'pg_search')
-           and exists (
-             select 1 from pg_indexes
-              where tablename = 'nodes'
-                and indexdef ilike '%using bm25%'
-           )
-         ) as ok`,
-      )
-      .then((r) => Boolean(r.rows[0]?.ok))
-      .catch(() => false);
+/** 运行期探测 ParadeDB pg_search + BM25 索引可用性（按 Pool 缓存），不可用时自动优雅降级为 pg_trgm + plain_text */
+const poolsWithBm25 = new WeakMap<Pool, boolean>();
+
+async function hasParadeDbBm25(c: PoolClient, pool?: Pool): Promise<boolean> {
+  if (pool && poolsWithBm25.has(pool)) {
+    return poolsWithBm25.get(pool) === true;
   }
-  return bm25AvailablePromise;
+  const ok = await c
+    .query<{ ok: boolean }>(
+      `select (
+         exists (select 1 from pg_extension where extname = 'pg_search')
+         and exists (
+           select 1 from pg_indexes
+            where tablename = 'nodes'
+              and indexdef ilike '%using bm25%'
+         )
+       ) as ok`,
+    )
+    .then((r) => Boolean(r.rows[0]?.ok))
+    .catch(() => false);
+  if (pool) poolsWithBm25.set(pool, ok);
+  return ok;
 }
+
+export type SearchMode = "hybrid" | "keyword" | "semantic";
+export type SearchEngine =
+  | "bm25+vector-rrf"
+  | "trgm+vector-rrf"
+  | "bm25"
+  | "trgm"
+  | "vector";
 
 interface SearchCandidateRow {
   id: string;
@@ -35,31 +50,31 @@ interface SearchCandidateRow {
   updated_at: Date;
   doc: unknown;
   rank_score: number;
+  lex_rank: number | null;
+  vec_rank: number | null;
+  sim_score: number;
+  rrf_score: number;
 }
 
 /**
- * 检索：标题 + 物化纯文本列（plain_text）匹配，**ACL 先行过滤**。
+ * 检索 v2：关键词（BM25 / pg_trgm）+ 语义向量（pgvector / syno_cosine_similarity）+ SQL RRF(k=60) 混合融合。
  *
- * 顺序不能反：先过滤再排序。反过来写就是数据泄漏。
- *
- * 检索引擎策略：
- * 1. 若部署实例启用了 ParadeDB `pg_search` 且对 `nodes` 建有 BM25 索引，优先走 BM25 相关性召回；
- * 2. 标准 PostgreSQL 18 实例自动降级为 `nodes.title` + `nodes.plain_text` 的 `pg_trgm` GIN 索引召回
- *    与相似度排序，避免全表扫描 TOAST `doc::text`；
- * 3. 所有候选在内存中做块级 ACL 脱敏 + 可见纯文本严格二次核验，彻底消除 JSON 结构键名（如 `paragraph` / `blockId`）
- *    误命中与 `deny_read` 布尔侧信道。
+ * 安全基线：
+ * 1. 先按工作空间与节点 viewer ACL 过滤，再排名与截断；
+ * 2. 向量索引构建阶段已剥离 `deny_read` 块；检索输出阶段对所有候选再执行一次 `redactBlockTree`，
+ *    并用脱敏后纯文本重新核验词元与清零未通过词元的 lexical RRF 加成，消除侧信道。
  */
 export const search = defineOp({
   name: "search",
   title: "检索知识",
   description:
-    "在当前身份可访问的范围内检索文档标题与正文，返回块级命中的片段。" +
-    "回答「某个主题在哪里被记录过」时首选此工具；它能绕过目录结构直接找到内容。" +
-    "只读操作。结果已按权限过滤，不会返回无权访问的内容。",
+    "在当前身份可访问的范围内检索文档标题与正文，支持关键词、纯语义向量及 RRF(k=60) 混合检索，返回块级命中片段。" +
+    "回答「某个主题在哪里被记录过」时首选此工具；结果已严格按权限过滤，不会返回无权访问的内容。",
   input: z.object({
     query: z.string().min(1).max(200),
     limit: z.number().int().min(1).max(50).default(10),
     spaceId: z.string().optional(),
+    mode: z.enum(["hybrid", "keyword", "semantic"]).default("hybrid"),
   }),
   output: z.object({
     hits: z.array(
@@ -69,10 +84,12 @@ export const search = defineOp({
         spaceId: z.string(),
         updatedAt: z.string(),
         snippet: z.string(),
-        blockId: z.string().nullable().describe("命中的块；命中标题时为 null"),
+        blockId: z.string().nullable().describe("命中的块；命中标题或全文语义时可为对应首块或 null"),
         matchIn: z.enum(["title", "body"]).describe("命中位置；标题命中优先展示"),
+        matchSource: z.enum(["keyword", "semantic", "hybrid"]).optional().describe("命中来源：关键词/语义/混合融合"),
       }),
     ),
+    engine: z.enum(["bm25+vector-rrf", "trgm+vector-rrf", "bm25", "trgm", "vector"]).optional(),
   }),
   relation: "viewer",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
@@ -80,131 +97,322 @@ export const search = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    // 空白切词 + 中文 ICU 分词（Intl.Segmenter）：搜「设计看板」会自动切分为「设计」「看板」做多词 AND，
-    // 同时对连续完整短语匹配赋予更高相关性权重。
-    const terms = tokenizeQuery(input.query);
-    if (terms.length === 0) return { hits: [] };
+    if (ctx.signal?.aborted) {
+      throw new AppError("cancelled", "检索已取消");
+    }
+    ctx.reportProgress?.(1, 3, "准备关键词与向量检索参数");
 
+    const terms = tokenizeQuery(input.query);
     const whole = input.query.trim().toLowerCase();
     const subject = subjectOf(ctx.principal.id);
-    // 候选多取一些再在内存里做精确块级定位与相关性排序，200 条足够覆盖常见查询
-    const pool = Math.min(input.limit * 10, 200);
+    const candidateLimit = Math.min(input.limit * 10, 200);
 
     const hasPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
-    let rows: SearchCandidateRow[] | null = null;
+    const bm25Ready = hasPlainText && (await hasParadeDbBm25(c, ctx.pool));
 
-    if (hasPlainText && (await hasParadeDbBm25(c))) {
+    let queryVec: number[] | null = null;
+    let pgVectorReady = false;
+    const provider = input.mode !== "keyword" ? (ctx.embeddingProvider ?? null) : null;
+
+    if (provider && (await hasNodeEmbeddingsTable(c, ctx.pool))) {
+      pgVectorReady = await hasPgVectorColumn(c, ctx.pool);
       try {
-        const bm25Query = terms.join(" AND ");
-        const bm25Res = await c.query<SearchCandidateRow>(
-          `select n.id, n.title, n.space_id, n.updated_at, n.doc,
-                  coalesce(paradedb.score(n.id), 0)::double precision as rank_score
-             from nodes n
-            where n.workspace_id = $1
-              and n.deleted_at is null
-              and ($2::text is null or n.space_id = $2)
-              and (n.title @@@ $3 or n.plain_text @@@ $3)
-              and ${nodeViewerAclExistsSql("$4", "n")}
-            order by rank_score desc, n.updated_at desc
-            limit ${pool}`,
-          [ctx.principal.workspace_id, input.spaceId ?? null, bm25Query, subject],
-        );
-        rows = bm25Res.rows;
-      } catch {
-        // ParadeDB 查询遇到特殊语法字符时静默回退至 pg_trgm + plain_text
-        rows = null;
+        const embedded = await provider.embed([input.query], {
+          signal: ctx.signal,
+          timeoutMs: 2500,
+        });
+        if (embedded[0] && embedded[0].length > 0) {
+          queryVec = embedded[0];
+        }
+      } catch (err) {
+        if (ctx.signal?.aborted || (err instanceof AppError && err.code === "cancelled")) {
+          throw new AppError("cancelled", "检索已取消");
+        }
+        // hybrid 模式下向量化异常时平滑降级为纯关键词检索
+        queryVec = null;
       }
     }
 
-    if (!rows) {
-      const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
-      const termSql = terms.map((t) => {
-        params.push(esc(t));
-        const i = params.length;
-        // 优先命中 title / plain_text（走 pg_trgm GIN 索引）；对未升级或未回填行平滑兜底
-        return hasPlainText
-          ? `(n.title ilike $${i} escape '\\' or n.plain_text ilike $${i} escape '\\' or (n.plain_text is null and n.doc is not null and n.doc::text ilike $${i} escape '\\'))`
-          : `(n.title ilike $${i} escape '\\' or (n.doc is not null and n.doc::text ilike $${i} escape '\\'))`;
-      });
-      params.push(subject);
-      const subjectIdx = params.length;
-      params.push(whole);
-      const wholeIdx = params.length;
-
-      const rankExpr = hasPlainText
-        ? `greatest(similarity(n.title, $${wholeIdx}), similarity(coalesce(n.plain_text, ''), $${wholeIdx}))::double precision`
-        : `similarity(n.title, $${wholeIdx})::double precision`;
-
-      const res = await c.query<SearchCandidateRow>(
-        `select n.id, n.title, n.space_id, n.updated_at, n.doc,
-                ${rankExpr} as rank_score
-           from nodes n
-          where n.workspace_id = $1
-            and n.deleted_at is null
-            and ($2::text is null or n.space_id = $2)
-            and ${termSql.join(" and ")}
-            and ${nodeViewerAclExistsSql(`$${subjectIdx}`, "n")}
-          order by rank_score desc, n.updated_at desc
-          limit ${pool}`,
-        params,
-      );
-      rows = res.rows;
+    if (ctx.signal?.aborted) {
+      throw new AppError("cancelled", "检索已取消");
     }
 
+    const useSemantic = input.mode !== "keyword" && queryVec !== null && provider !== null;
+    const useLexical = input.mode !== "semantic" && terms.length > 0;
+
+    if (!useLexical && !useSemantic) {
+      const fallbackEngine: SearchEngine =
+        input.mode === "semantic" ? "vector" : bm25Ready ? "bm25" : "trgm";
+      return {
+        hits: [],
+        engine: fallbackEngine,
+      };
+    }
+
+    const runCandidatesQuery = async (allowBm25: boolean): Promise<{
+      rows: SearchCandidateRow[];
+      engine: SearchEngine;
+    }> => {
+      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null, subject];
+      const aclSql = nodeViewerAclExistsSql("$3", "n");
+      const ctes: string[] = [];
+
+      if (useLexical) {
+        if (allowBm25) {
+          params.push(terms.join(" AND "));
+          const bm25Idx = params.length;
+          ctes.push(
+            `lex_raw as (
+              select n.id, n.title, n.space_id, n.updated_at, n.doc,
+                     coalesce(paradedb.score(n.id), 0)::double precision as rank_score
+                from nodes n
+               where n.workspace_id = $1
+                 and n.deleted_at is null
+                 and ($2::text is null or n.space_id = $2)
+                 and (n.title @@@ $${bm25Idx} or n.plain_text @@@ $${bm25Idx})
+                 and ${aclSql}
+               order by rank_score desc, n.updated_at desc
+               limit ${candidateLimit}
+            )`,
+            `lexical as (
+              select id, title, space_id, updated_at, doc, rank_score,
+                     row_number() over (order by rank_score desc, updated_at desc) as lex_rank
+                from lex_raw
+            )`,
+          );
+        } else {
+          const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+          const termPreds = terms.map((t) => {
+            params.push(esc(t));
+            const idx = params.length;
+            return hasPlainText
+              ? `(n.title ilike $${idx} escape '\\' or n.plain_text ilike $${idx} escape '\\' or (n.plain_text is null and n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`
+              : `(n.title ilike $${idx} escape '\\' or (n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`;
+          });
+          params.push(whole);
+          const wholeIdx = params.length;
+          const rankExpr = hasPlainText
+            ? `greatest(similarity(n.title, $${wholeIdx}), similarity(coalesce(n.plain_text, ''), $${wholeIdx}))::double precision`
+            : `similarity(n.title, $${wholeIdx})::double precision`;
+
+          ctes.push(
+            `lex_raw as (
+              select n.id, n.title, n.space_id, n.updated_at, n.doc,
+                     ${rankExpr} as rank_score
+                from nodes n
+               where n.workspace_id = $1
+                 and n.deleted_at is null
+                 and ($2::text is null or n.space_id = $2)
+                 and ${termPreds.join(" and ")}
+                 and ${aclSql}
+               order by rank_score desc, n.updated_at desc
+               limit ${candidateLimit}
+            )`,
+            `lexical as (
+              select id, title, space_id, updated_at, doc, rank_score,
+                     row_number() over (order by rank_score desc, updated_at desc) as lex_rank
+                from lex_raw
+            )`,
+          );
+        }
+      }
+
+      if (useSemantic) {
+        params.push(provider!.model);
+        const modelIdx = params.length;
+        let simExpr: string;
+        if (pgVectorReady) {
+          params.push(formatPgVectorLiteral(queryVec!));
+          const vecIdx = params.length;
+          simExpr = `coalesce(1.0 - (e.embedding_vec <=> $${vecIdx}::vector), 0.0)::double precision`;
+        } else {
+          params.push(queryVec);
+          const vecIdx = params.length;
+          simExpr = `syno_cosine_similarity(e.embedding, $${vecIdx}::double precision[])::double precision`;
+        }
+        const vecReadyCond = pgVectorReady ? "and e.embedding_vec is not null" : "";
+        ctes.push(
+          `sem_raw as (
+            select n.id, n.title, n.space_id, n.updated_at, n.doc,
+                   ${simExpr} as sim_score
+              from node_embeddings e
+              join nodes n on n.id = e.node_id
+             where n.workspace_id = $1
+               and n.deleted_at is null
+               and ($2::text is null or n.space_id = $2)
+               and e.model = $${modelIdx}
+               ${vecReadyCond}
+               and ${aclSql}
+               and ${simExpr} >= ${MIN_SEMANTIC_SIMILARITY}
+             order by sim_score desc, n.updated_at desc
+             limit ${candidateLimit}
+          )`,
+          `semantic as (
+            select id, title, space_id, updated_at, doc, sim_score,
+                   row_number() over (order by sim_score desc, updated_at desc) as vec_rank
+              from sem_raw
+          )`,
+        );
+      }
+
+      let finalSelect: string;
+      let engine: SearchEngine;
+      if (useLexical && useSemantic) {
+        engine = allowBm25 ? "bm25+vector-rrf" : "trgm+vector-rrf";
+        finalSelect = `
+          select coalesce(l.id, s.id) as id,
+                 coalesce(l.title, s.title) as title,
+                 coalesce(l.space_id, s.space_id) as space_id,
+                 coalesce(l.updated_at, s.updated_at) as updated_at,
+                 coalesce(l.doc, s.doc) as doc,
+                 coalesce(l.rank_score, 0)::double precision as rank_score,
+                 l.lex_rank::int as lex_rank,
+                 s.vec_rank::int as vec_rank,
+                 coalesce(s.sim_score, 0)::double precision as sim_score,
+                 (coalesce(1.0 / (60.0 + l.lex_rank), 0.0) + coalesce(1.0 / (60.0 + s.vec_rank), 0.0))::double precision as rrf_score
+            from lexical l
+            full outer join semantic s on s.id = l.id
+           order by rrf_score desc, coalesce(l.updated_at, s.updated_at) desc
+           limit ${candidateLimit}`;
+      } else if (useSemantic) {
+        engine = "vector";
+        finalSelect = `
+          select s.id, s.title, s.space_id, s.updated_at, s.doc,
+                 0.0::double precision as rank_score,
+                 null::int as lex_rank,
+                 s.vec_rank::int as vec_rank,
+                 s.sim_score::double precision as sim_score,
+                 (1.0 / (60.0 + s.vec_rank))::double precision as rrf_score
+            from semantic s
+           order by rrf_score desc, s.updated_at desc
+           limit ${candidateLimit}`;
+      } else {
+        engine = allowBm25 ? "bm25" : "trgm";
+        finalSelect = `
+          select l.id, l.title, l.space_id, l.updated_at, l.doc,
+                 l.rank_score::double precision as rank_score,
+                 l.lex_rank::int as lex_rank,
+                 null::int as vec_rank,
+                 0.0::double precision as sim_score,
+                 (1.0 / (60.0 + l.lex_rank))::double precision as rrf_score
+            from lexical l
+           order by l.lex_rank asc
+           limit ${candidateLimit}`;
+      }
+
+      const sql = `with ${ctes.join(",\n")} ${finalSelect}`;
+      const res = await c.query<SearchCandidateRow>(sql, params);
+      return { rows: res.rows, engine };
+    };
+
+    let rows: SearchCandidateRow[];
+    let engine: SearchEngine;
+    if (bm25Ready && useLexical) {
+      try {
+        ({ rows, engine } = await runCandidatesQuery(true));
+      } catch {
+        // ParadeDB 查询遇到特殊语法字符时静默回退至 pg_trgm + vector RRF
+        ({ rows, engine } = await runCandidatesQuery(false));
+      }
+    } else {
+      ({ rows, engine } = await runCandidatesQuery(false));
+    }
+
+    ctx.reportProgress?.(2, 3, "正在进行块级权限脱敏与 RRF 重排序");
     const denyReadMap = await loadBulkDenyReadByNode(
       c,
       ctx.principal,
       rows.map((r) => r.id),
     );
 
+    const isHybridOrVector =
+      engine === "bm25+vector-rrf" || engine === "trgm+vector-rrf" || engine === "vector";
+
     const scored = rows.flatMap((r) => {
       const title = r.title.toLowerCase();
       const rawTree = isBlockTree(r.doc) ? r.doc : null;
       const denySet = denyReadMap.get(r.id);
       const tree = rawTree && denySet ? redactBlockTree(rawTree, denySet) : rawTree;
-      // 始终基于「标题 + 脱敏后可见纯文本」核验全部词元：
-      // 既消除 deny_read 布尔侧信道，也保证 JSON 结构字段名永不产生误命中
       const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}`;
-      if (!terms.every((t) => visibleText.includes(t.toLowerCase()))) {
+      const lexicalVerified =
+        terms.length > 0 && terms.every((t) => visibleText.includes(t.toLowerCase()));
+      const hasSemantic = r.vec_rank !== null;
+      const hasLexicalHit = useLexical && r.lex_rank !== null && lexicalVerified;
+
+      if (!hasLexicalHit && !hasSemantic) {
         return [];
       }
-      const hit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
-      const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
-      // 标题相关性：完全匹配 > 前缀 > 整串包含 > 分词全部命中标题 > 正文整串命中 > 正文分词命中
-      let score = 0;
+
+      let hit: BlockHit | null = null;
       let matchIn: "title" | "body" = "body";
-      if (title === whole) { score = 100; matchIn = "title"; }
-      else if (title.startsWith(whole)) { score = 60; matchIn = "title"; }
-      else if (title.includes(whole)) { score = 45; matchIn = "title"; }
-      else if (allTermsInTitle) { score = 35; matchIn = "title"; }
-      else if (hit) {
-        score = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
+      let lexicalScore = 0;
+      let titleRrfBoost = 0;
+
+      if (hasLexicalHit) {
+        hit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
+        const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
+        if (title === whole) {
+          lexicalScore = 100;
+          titleRrfBoost = 0.05;
+          matchIn = "title";
+        } else if (title.startsWith(whole)) {
+          lexicalScore = 60;
+          titleRrfBoost = 0.015;
+          matchIn = "title";
+        } else if (title.includes(whole)) {
+          lexicalScore = 45;
+          titleRrfBoost = 0.008;
+          matchIn = "title";
+        } else if (allTermsInTitle) {
+          lexicalScore = 35;
+          titleRrfBoost = 0.004;
+          matchIn = "title";
+        } else if (hit) {
+          lexicalScore = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
+        }
+      } else {
+        // 纯语义召回：优先从脱敏后可见块树提取匹配词元的块片段，否则提取首个非标题正文块
+        hit =
+          (lexicalVerified ? (findBlock(tree, whole) ?? findBlockByTerms(tree, terms)) : null) ??
+          findFirstVisibleBlock(tree);
       }
-      // 叠加来自 BM25 / pg_trgm 的细粒度相关性作为同档位排序权重
-      const engineBoost = Number.isFinite(r.rank_score) ? Math.min(r.rank_score * 5, 5) : 0;
+
+      const matchSource: "keyword" | "semantic" | "hybrid" =
+        hasLexicalHit && hasSemantic
+          ? "hybrid"
+          : hasLexicalHit
+            ? "keyword"
+            : "semantic";
+
+      // 若原关键词仅命中了 deny_read 块（lexicalVerified 为 false），清空其词法 RRF 加成，消除侧信道
+      const score = isHybridOrVector
+        ? computeRrfScore(hasLexicalHit ? r.lex_rank : null, r.vec_rank) + titleRrfBoost
+        : lexicalScore + (Number.isFinite(r.rank_score) ? Math.min(r.rank_score * 5, 5) : 0);
+
       return [{
         r,
         hit,
-        score: score + engineBoost,
+        score,
         matchIn,
+        matchSource,
       }];
     });
 
     scored.sort((a, b) => b.score - a.score || b.r.updated_at.getTime() - a.r.updated_at.getTime());
+    ctx.reportProgress?.(3, 3, "检索完成");
 
     return {
-      hits: scored.slice(0, input.limit).map(({ r, hit, matchIn }) => ({
+      hits: scored.slice(0, input.limit).map(({ r, hit, matchIn, matchSource }) => ({
         nodeId: r.id,
         title: r.title,
         spaceId: r.space_id,
         updatedAt: r.updated_at.toISOString(),
-        // 正文里也有同一段文字时，片段会和标题一模一样，那是噪音；
-        // 块树解析不出来时也不再退回标题 —— 标题就在上一行
         snippet: hit && hit.snippet !== r.title ? hit.snippet : "",
         blockId: hit?.blockId ?? null,
         matchIn,
+        matchSource,
       })),
+      engine,
     };
   },
 });
@@ -263,6 +471,19 @@ function blockSearchText(block: Block): string {
     .trim();
   if (inline) return inline;
   return blockText(block).replace(/\s+/g, " ").trim();
+}
+
+function findFirstVisibleBlock(tree: BlockTree | null): BlockHit | null {
+  if (!tree) return null;
+  for (const id of flatten(tree)) {
+    const block = tree.blocks[id];
+    if (!block) continue;
+    const text = blockSearchText(block);
+    if (!text) continue;
+    const snippet = text.length > 110 ? `${text.slice(0, 110)}…` : text;
+    return { blockId: id, snippet };
+  }
+  return null;
 }
 
 function findBlockByTerms(tree: BlockTree | null, terms: string[]): BlockHit | null {
@@ -364,7 +585,7 @@ function flatten(tree: BlockTree): string[] {
       const b = tree.blocks[id];
       if (!b) continue;
       out.push(id);
-      visit(b.children);
+      if (b.children.length > 0) visit(b.children);
     }
   };
   visit(tree.root);

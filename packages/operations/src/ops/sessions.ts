@@ -167,8 +167,14 @@ export const sessionUndo = defineOp({
     let reverted = 0;
     let skipped = 0;
     const revertedChangeIds: string[] = [];
+    const totalChanges = changes.rows.length;
 
-    for (const ch of changes.rows) {
+    for (let idx = 0; idx < totalChanges; idx++) {
+      if (ctx.signal?.aborted) {
+        throw new AppError("cancelled", "会话回滚已取消");
+      }
+      ctx.reportProgress?.(idx + 1, Math.max(1, totalChanges), `正在回滚变更 (${idx + 1}/${totalChanges})`);
+      const ch = changes.rows[idx]!;
       if (!ch.inverse) { skipped++; continue; }
 
       const inv = ch.inverse as {

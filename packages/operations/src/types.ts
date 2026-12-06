@@ -59,6 +59,11 @@ export interface ExternalDocUpdateMeta {
   rationale?: string | null;
 }
 
+export interface EmbeddingProviderLike {
+  readonly model: string;
+  embed(texts: string[], opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<number[][]>;
+}
+
 export interface OpContext {
   principal: PrincipalRow;
   credentialId: string | null;
@@ -66,6 +71,12 @@ export interface OpContext {
   pool: Pool;
   traceId: string;
   audit: AuditTracker;
+  /** 可选向量生成提供器（Phase C 混合语义检索） */
+  embeddingProvider?: EmbeddingProviderLike | null;
+  /** 可选请求取消信号（用于 MCP notifications/cancelled 或客户端断连中断） */
+  signal?: AbortSignal;
+  /** 可选长任务进度回调（用于 MCP notifications/progress 与 Agent 在线步骤流） */
+  reportProgress?: (progress: number, total?: number, message?: string) => void;
   /**
    * 在已开启的事务 PoolClient 内直接执行一个 op（不再套 tx/needsApproval）。
    * 由 OperationRegistry.execute 在进入 tx 前注入，供 approveProposal 重放变更使用。

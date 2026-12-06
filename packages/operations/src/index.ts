@@ -203,7 +203,24 @@ export {
   validateWebhookTargetUrl,
 } from "./webhook-dispatch.js";
 
-export { tokenizeQuery } from "./ops/search.js";
+export { tokenizeQuery, type SearchMode, type SearchEngine } from "./ops/search.js";
+export {
+  RRF_K,
+  loadEmbeddingConfig,
+  createEmbeddingProvider,
+  computeRrfScore,
+  formatPgVectorLiteral,
+  type EmbeddingProviderKind,
+  type EmbeddingConfig,
+} from "./embeddings.js";
+export {
+  hasNodeEmbeddingsTable,
+  hasPgVectorColumn,
+  buildNodeEmbeddingText,
+  computeEmbeddingContentHash,
+  syncPendingNodeEmbeddings,
+  type SyncEmbeddingsResult,
+} from "./embedding-indexer.js";
 export {
   FIELD_TYPES,
   STATUS_GROUPS,
@@ -425,6 +442,9 @@ export class OperationRegistry {
    * Agent 的 L3 一律、L2 在 trust_level 未达阈值时：生成提案而不执行（见 trust.ts）
    */
   async execute(name: string, rawInput: unknown, ctx: OpContext): Promise<unknown> {
+    if (ctx.signal?.aborted) {
+      throw new AppError("cancelled", "操作已取消");
+    }
     const op = this.get(name);
     const parsed = op.input.safeParse(rawInput ?? {});
     if (!parsed.success) {
@@ -544,6 +564,9 @@ export class OperationRegistry {
 
         if (op.baseRisk >= 1 && !ctx.audit.audited) {
           throw new AppError("internal", `操作 ${name} 未写入审计记录`);
+        }
+        if (ctx.signal?.aborted) {
+          throw new AppError("cancelled", "操作已取消");
         }
         if (op.afterCommit) {
           return out;

@@ -755,6 +755,11 @@ export const nodePatchBlocks = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
+    if (ctx.signal?.aborted) {
+      throw new AppError("cancelled", "请求已取消");
+    }
+    ctx.reportProgress?.(1, 3, `校验 ${input.patches.length} 条块级补丁`);
+
     const row = await loadNode(c, input.nodeId);
     if (row.type !== "doc" && row.type !== "record") {
       throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
@@ -774,6 +779,10 @@ export const nodePatchBlocks = defineOp({
     if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
       throw new AppError("bad_request", "补丁没有产生任何改动");
     }
+    if (ctx.signal?.aborted) {
+      throw new AppError("cancelled", "请求已取消");
+    }
+    ctx.reportProgress?.(2, 3, "写入块树并更新链接索引");
     stampAgentProvenance(after, [...diff.added, ...diff.changed], ctx, "node.patchBlocks", input.rationale);
 
     await ensureBaselineRevisionBeforeEdit(c, row);
