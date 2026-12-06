@@ -164,6 +164,54 @@ export class AgentActivityTracker {
     return item;
   }
 
+  /** 将长任务进度通知同步写入当前 Agent 在线步骤流，便于人类在编辑器实时观察进展 */
+  recordProgress(
+    principal: PrincipalRow,
+    opName: string,
+    message: string,
+    opts?: { nodeId?: string | null; sessionId?: string | null; progress?: number; total?: number },
+  ): AgentPresenceItem | null {
+    if (principal.kind !== "agent") return null;
+    const now = Date.now();
+    let wsMap = this.byWorkspace.get(principal.workspace_id);
+    if (!wsMap) {
+      wsMap = new Map();
+      this.byWorkspace.set(principal.workspace_id, wsMap);
+    }
+    const rawPrev = wsMap.get(principal.id);
+    const prev = rawPrev && rawPrev.expiresAt > now ? rawPrev : undefined;
+    const pct =
+      opts?.progress !== undefined && opts.total !== undefined && opts.total > 0
+        ? ` (${Math.min(100, Math.round((opts.progress / opts.total) * 100))}%)`
+        : "";
+    const summary = clip(`${message || describeAgentActivity(opName, {})}${pct}`, 60);
+    const nowIso = new Date(now).toISOString();
+    const activity = prev?.activity ?? (WRITE_OPS.has(opName) ? "editing" : "viewing");
+    const ttl = activity === "editing" ? EDIT_TTL_MS : VIEW_TTL_MS;
+    const nextSteps = [...(prev?.steps ?? []), { op: opName, summary, at: nowIso }].slice(-MAX_STEPS);
+
+    const item: AgentPresenceItem = {
+      principalId: principal.id,
+      kind: "agent",
+      handle: principal.handle,
+      displayName: principal.display_name,
+      nodeId: opts?.nodeId ?? prev?.nodeId ?? null,
+      activity,
+      op: opName,
+      summary,
+      sessionId: opts?.sessionId ?? prev?.sessionId ?? null,
+      steps: nextSteps,
+      updatedAt: nowIso,
+      expiresAt: now + ttl,
+    };
+    wsMap.set(principal.id, item);
+
+    if (item.nodeId && this.onNodeBroadcast) {
+      this.onNodeBroadcast(item.nodeId, item);
+    }
+    return item;
+  }
+
   /** 人类中断会话或停用 Agent 时立即清除在线态，并向所在文档协作房间广播退出 */
   clear(workspaceId: string, principalId: string): void {
     const wsMap = this.byWorkspace.get(workspaceId);

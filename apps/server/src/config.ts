@@ -1,3 +1,5 @@
+import { loadEmbeddingConfig, type EmbeddingConfig } from "@syno/operations";
+
 export interface Config {
   port: number;
   databaseUrl: string;
@@ -6,6 +8,7 @@ export interface Config {
   collabPath: string;
   collabDebounceMs: number;
   collabVerbose: boolean;
+  embedding?: EmbeddingConfig;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -24,5 +27,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     collabPath: env.SYNO_COLLAB_PATH ?? "/collab",
     collabDebounceMs: Number(env.SYNO_COLLAB_DEBOUNCE_MS ?? 2000),
     collabVerbose: env.SYNO_COLLAB_VERBOSE === "1",
+    embedding: loadEmbeddingConfig(env),
   };
 }

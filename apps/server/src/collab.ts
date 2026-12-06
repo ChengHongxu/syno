@@ -51,6 +51,7 @@ export interface CollabDeps {
   pool: Pool;
   registry: OperationRegistry;
   schema: Schema;
+  onDocPersisted?: (workspaceId: string, nodeId: string) => void;
 }
 
 export function createCollab(cfg: Config, deps: CollabDeps) {
@@ -236,6 +237,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
             log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
             // 仅轻量推进 updated_at，避免重复编码并第二次写入整份 Y.Doc 二进制
             await store.touchUpdatedAt(principal.workspace_id, nodeId);
+            deps.onDocPersisted?.(principal.workspace_id, nodeId);
           }
           // 给这一篇文档的所有连接回一条回执。客户端只知道「WebSocket 连着」，
           // 不知道「刚才的输入已经进库了」——这两件事在状态栏里必须分开显示，

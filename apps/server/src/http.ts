@@ -1,18 +1,22 @@
 import Fastify from "fastify";
+import type { ServerResponse } from "node:http";
 import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
 import { tx } from "@syno/db";
-import type { OperationRegistry, OpContext } from "@syno/operations";
+import type { EmbeddingProviderLike, OperationRegistry, OpContext } from "@syno/operations";
 import { parseCookieValue, resolveBearer, SESSION_COOKIE_NAME } from "./auth.js";
 import {
+  createEmbeddingProvider,
   nodeViewerAclExistsSql,
   processOutboxBatch,
   readFileBytes,
   recordChange,
   subjectOf,
   sweepExpiredNodes,
+  syncPendingNodeEmbeddings,
 } from "@syno/operations";
 import { handleMcp } from "./mcp.js";
+import { McpSessionHub } from "./mcp-sessions.js";
 import { allowedMcpResources, effectiveBaseUrl, registerOAuthRoutes } from "./oauth.js";
 import { registerPasswordAuthRoutes } from "./password-auth.js";
 import { registerPublicShareRoutes } from "./share.js";
@@ -41,11 +45,139 @@ function isSafeInlineMime(mime: string): boolean {
   return base.startsWith("audio/") || base.startsWith("video/");
 }
 
-export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry) {
+const MUTATING_EMBED_OPS = new Set([
+  "node.create",
+  "node.duplicate",
+  "node.setBlocks",
+  "node.patchBlocks",
+  "node.updateTitle",
+  "node.updateProps",
+  "node.move",
+  "node.delete",
+  "node.restore",
+  "node.restoreRevision",
+  "record.create",
+  "record.update",
+  "record.delete",
+  "record.restore",
+  "proposal.approve",
+  "blockAcl.upsert",
+  "blockAcl.remove",
+  "change.undo",
+  "session.undo",
+]);
+
+export function buildServer(
+  cfg: Config,
+  pool: Pool,
+  registry: OperationRegistry,
+  opts?: { embeddingProvider?: EmbeddingProviderLike | null },
+) {
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
 
+  const embeddingProvider =
+    opts?.embeddingProvider !== undefined
+      ? opts.embeddingProvider
+      : cfg.embedding
+        ? createEmbeddingProvider(cfg.embedding)
+        : null;
+  const mcpHub = new McpSessionHub();
+
+  let embedSyncBusy = false;
+  const triggerEmbeddingSync = () => {
+    if (!embeddingProvider || embedSyncBusy) return;
+    embedSyncBusy = true;
+    void syncPendingNodeEmbeddings(pool, embeddingProvider, { limit: 24 })
+      .catch(() => {})
+      .finally(() => {
+        embedSyncBusy = false;
+      });
+  };
+  const embedIntervalMs = Math.max(1000, cfg.embedding?.syncIntervalMs ?? 5000);
+  const embedTimer = embeddingProvider ? setInterval(triggerEmbeddingSync, embedIntervalMs) : null;
+  embedTimer?.unref();
+
+  const notifyMcpMutation = (
+    workspaceId: string,
+    opName: string,
+    rawInput: unknown,
+    rawResult: unknown,
+  ) => {
+    if (MUTATING_EMBED_OPS.has(opName)) {
+      setImmediate(triggerEmbeddingSync);
+    }
+    const input =
+      rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+        ? (rawInput as Record<string, unknown>)
+        : {};
+    const result =
+      rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+        ? (rawResult as Record<string, unknown>)
+        : {};
+    const resultNode =
+      result.node && typeof result.node === "object" ? (result.node as Record<string, unknown>) : {};
+    const resultCollection =
+      result.collection && typeof result.collection === "object"
+        ? (result.collection as Record<string, unknown>)
+        : {};
+    const resultRecord =
+      result.record && typeof result.record === "object" ? (result.record as Record<string, unknown>) : {};
+
+    const nodeIds = new Set<string>();
+    for (const candidate of [
+      input.nodeId,
+      result.nodeId,
+      resultNode.id,
+      input.collectionId,
+      result.collectionId,
+      resultCollection.id,
+      resultRecord.collection_id,
+      resultRecord.node_id,
+    ]) {
+      if (typeof candidate === "string" && candidate) {
+        nodeIds.add(candidate);
+      }
+    }
+    if (Array.isArray(result.nodeIds)) {
+      for (const id of result.nodeIds) {
+        if (typeof id === "string" && id) nodeIds.add(id);
+      }
+    }
+    if (Array.isArray(result.revertedNodeIds)) {
+      for (const id of result.revertedNodeIds) {
+        if (typeof id === "string" && id) nodeIds.add(id);
+      }
+    }
+    if (nodeIds.size === 0) return;
+
+    const treeChanged =
+      opName === "node.create" ||
+      opName === "node.duplicate" ||
+      opName === "node.updateTitle" ||
+      opName === "node.move" ||
+      opName === "node.delete" ||
+      opName === "node.restore" ||
+      opName === "collection.create" ||
+      opName === "change.undo";
+    const schemaChanged = opName.startsWith("collection.");
+
+    for (const nodeId of nodeIds) {
+      void mcpHub
+        .notifyNodeUpdated(pool, workspaceId, nodeId, { treeChanged, schemaChanged })
+        .catch(() => {});
+    }
+  };
+
   // 协作层与 HTTP 共用同一个端口：Fastify 负责 http，Hocuspocus 挂 upgrade
-  const collab = createCollab(cfg, { pool, registry, schema: getSchema() });
+  const collab = createCollab(cfg, {
+    pool,
+    registry,
+    schema: getSchema(),
+    onDocPersisted: (workspaceId, nodeId) => {
+      setImmediate(triggerEmbeddingSync);
+      void mcpHub.notifyNodeUpdated(pool, workspaceId, nodeId).catch(() => {});
+    },
+  });
   const presence = new AgentActivityTracker(
     (nodeId, entry) => {
       collab.broadcastNodeStateless(nodeId, { type: "agent-presence", entry });
@@ -89,6 +221,8 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   app.addHook("onClose", async () => {
     clearInterval(outboxTimer);
     clearInterval(sweepTimer);
+    if (embedTimer) clearInterval(embedTimer);
+    mcpHub.closeAll();
     await collab.close();
   });
 
@@ -235,6 +369,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       pool,
       traceId: ulid(),
       audit: { audited: false },
+      embeddingProvider,
       onExternalDocChange: collab.syncExternalDoc,
       onExternalMetaChange: (nodeId, editorId) => {
         collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
@@ -246,6 +381,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     try {
       const result = await registry.execute(name, req.body, ctx);
       presence.record(auth.principal, name, req.body, { sessionId });
+      notifyMcpMutation(auth.principal.workspace_id, name, req.body, result);
       if (name === "session.fail") {
         const failed = result as { session?: { principalId?: string } };
         if (failed.session?.principalId) {
@@ -516,27 +652,118 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   app.post("/mcp", async (req, reply) => {
     const base = effectiveBaseUrl(req, cfg);
     const expectedResources = allowedMcpResources(req, cfg);
-    const out = await handleMcp(req.body, req.headers.authorization, {
-      registry,
-      pool,
-      mcpResource: cfg.mcpResource,
-      publicBaseUrl: base,
-      resolve: (h) => resolve(h, expectedResources),
-      onExternalDocChange: collab.syncExternalDoc,
-      onExternalMetaChange: (nodeId, editorId) => {
-        collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
-      },
-      onExternalProposalChange: (nodeId) => {
-        collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
-      },
-      presence,
-    });
-    setImmediate(triggerOutboxFlush);
-    if (out.wwwAuthenticate) {
-      reply.header("www-authenticate", out.wwwAuthenticate);
+    const rawSid = req.headers["mcp-session-id"];
+    const incomingSessionId = typeof rawSid === "string" && rawSid.trim() ? rawSid.trim() : null;
+    const acceptHeader = typeof req.headers.accept === "string" ? req.headers.accept : "";
+    const singleBody =
+      req.body && typeof req.body === "object" && !Array.isArray(req.body)
+        ? (req.body as { method?: unknown; params?: { _meta?: { progressToken?: unknown } } })
+        : null;
+    const hasProgressToken =
+      singleBody?.params?._meta?.progressToken !== undefined &&
+      singleBody?.params?._meta?.progressToken !== null;
+    const wantsInlineSse = Boolean(
+      acceptHeader.includes("text/event-stream") &&
+        singleBody?.method === "tools/call" &&
+        hasProgressToken,
+    );
+
+    const preAuth = wantsInlineSse ? await resolve(req.headers.authorization, expectedResources) : null;
+    const streamInlineSse = wantsInlineSse && preAuth !== null;
+
+    let finished = false;
+    const reqAc = new AbortController();
+    const onReplyClose = () => {
+      if (!finished) {
+        reqAc.abort(new AppError("cancelled", "客户端已断开连接"));
+      }
+    };
+    reply.raw.once("close", onReplyClose);
+
+    let sseRes: ServerResponse | null = null;
+    let nextInlineEventId = 1;
+    if (streamInlineSse) {
+      reply.hijack();
+      sseRes = reply.raw;
+      const headers: Record<string, string> = {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+      };
+      if (incomingSessionId) {
+        headers["mcp-session-id"] = incomingSessionId;
+      }
+      sseRes.writeHead(200, headers);
+      sseRes.flushHeaders?.();
     }
-    if (out.body === null) return reply.code(out.status).send();
-    return reply.code(out.status).header("content-type", "application/json").send(out.body);
+
+    try {
+      const out = await handleMcp(req.body, req.headers.authorization, {
+        registry,
+        pool,
+        mcpResource: cfg.mcpResource,
+        publicBaseUrl: base,
+        sessionId: incomingSessionId,
+        sessions: mcpHub,
+        embeddingProvider,
+        requestSignal: reqAc.signal,
+        resolve: (h) => (preAuth ? Promise.resolve(preAuth) : resolve(h, expectedResources)),
+        onExternalDocChange: collab.syncExternalDoc,
+        onExternalMetaChange: (nodeId, editorId) => {
+          collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
+        },
+        onExternalProposalChange: (nodeId) => {
+          collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
+        },
+        onToolSuccess: (workspaceId, opName, args, result) => {
+          notifyMcpMutation(workspaceId, opName, args, result);
+        },
+        onProgress: sseRes
+          ? (notification) => {
+              if (!sseRes || sseRes.writableEnded || sseRes.destroyed) return;
+              try {
+                sseRes.write(
+                  `id: ${nextInlineEventId++}\nevent: message\ndata: ${JSON.stringify(notification)}\n\n`,
+                );
+              } catch {
+                /* ignore */
+              }
+            }
+          : undefined,
+        presence,
+      });
+      setImmediate(triggerOutboxFlush);
+
+      if (sseRes) {
+        if (!sseRes.writableEnded && !sseRes.destroyed) {
+          if (out.body !== null) {
+            sseRes.write(
+              `id: ${nextInlineEventId++}\nevent: message\ndata: ${JSON.stringify(out.body)}\n\n`,
+            );
+          }
+          sseRes.end();
+        }
+        return;
+      }
+
+      if (out.sessionId) {
+        reply.header("mcp-session-id", out.sessionId);
+      }
+      if (out.wwwAuthenticate) {
+        reply.header("www-authenticate", out.wwwAuthenticate);
+      }
+      if (out.body === null) return reply.code(out.status).send();
+      return reply.code(out.status).header("content-type", "application/json").send(out.body);
+    } catch (err) {
+      if (sseRes && !sseRes.writableEnded && !sseRes.destroyed) {
+        sseRes.end();
+        return;
+      }
+      throw err;
+    } finally {
+      finished = true;
+      reply.raw.off("close", onReplyClose);
+    }
   });
 
   // 本地演练回环接收端：fail-closed，仅当显式设置 SYNO_ALLOW_LOCAL_WEBHOOKS=true 时开放
@@ -555,9 +782,66 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     });
   });
 
-  app.get("/mcp", async (_req, reply) =>
-    reply.code(405).send({ error: { code: "bad_request", message: "MCP 仅支持 POST" } }),
-  );
+  app.get("/mcp", async (req, reply) => {
+    const accept = typeof req.headers.accept === "string" ? req.headers.accept : "";
+    if (!accept.includes("text/event-stream")) {
+      return reply.code(405).send({
+        error: { code: "bad_request", message: "GET /mcp 仅支持 text/event-stream 事件流" },
+      });
+    }
+    const base = effectiveBaseUrl(req, cfg);
+    const expectedResources = allowedMcpResources(req, cfg);
+    const auth = await resolve(req.headers.authorization, expectedResources);
+    if (!auth) {
+      reply.header(
+        "www-authenticate",
+        `Bearer realm="syno", resource_metadata="${base.replace(/\/$/, "")}/.well-known/oauth-protected-resource"`,
+      );
+      return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+    }
+    if (auth.authKind === "oauth") {
+      const scopes = new Set((auth.scope ?? "").split(/\s+/).filter(Boolean));
+      if (!scopes.has("mcp:resources")) {
+        return reply.code(403).send({
+          error: { code: "forbidden", message: "OAuth 令牌缺少所需权限范围（scope）：mcp:resources" },
+        });
+      }
+    }
+    const rawSid = req.headers["mcp-session-id"];
+    const sessionId = typeof rawSid === "string" && rawSid.trim() ? rawSid.trim() : null;
+    if (!sessionId) {
+      return reply.code(400).send({ error: { code: "bad_request", message: "缺少 Mcp-Session-Id 请求头" } });
+    }
+    mcpHub.getSessionForOwner(sessionId, auth.principal.id);
+    const rawLastId = req.headers["last-event-id"];
+    const lastEventId = typeof rawLastId === "string" && rawLastId.trim() ? rawLastId.trim() : null;
+    reply.hijack();
+    mcpHub.attachStream(sessionId, auth.principal.id, reply.raw, lastEventId);
+    return;
+  });
+
+  app.delete("/mcp", async (req, reply) => {
+    const base = effectiveBaseUrl(req, cfg);
+    const expectedResources = allowedMcpResources(req, cfg);
+    const auth = await resolve(req.headers.authorization, expectedResources);
+    if (!auth) {
+      reply.header(
+        "www-authenticate",
+        `Bearer realm="syno", resource_metadata="${base.replace(/\/$/, "")}/.well-known/oauth-protected-resource"`,
+      );
+      return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+    }
+    const rawSid = req.headers["mcp-session-id"];
+    const sessionId = typeof rawSid === "string" && rawSid.trim() ? rawSid.trim() : null;
+    if (!sessionId) {
+      return reply.code(400).send({ error: { code: "bad_request", message: "缺少 Mcp-Session-Id 请求头" } });
+    }
+    const deleted = mcpHub.deleteSession(sessionId, auth.principal.id);
+    if (!deleted) {
+      return reply.code(404).send({ error: { code: "not_found", message: "MCP 会话不存在或已关闭" } });
+    }
+    return reply.code(204).send();
+  });
 
   registerStaticWebRoutes(app);
 

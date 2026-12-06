@@ -188,7 +188,7 @@ export function registerOAuthRoutes(
       resource: `${base}/mcp`,
       authorization_servers: [base],
       bearer_methods_supported: ["header"],
-      scopes_supported: ["mcp:tools", "mcp:resources"],
+      scopes_supported: ["mcp:tools", "mcp:resources", "mcp:prompts"],
       resource_documentation: `${base}/api/openapi.json`,
     };
   };
@@ -212,7 +212,7 @@ export function registerOAuthRoutes(
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       client_id_metadata_document_supported: true,
       authorization_response_iss_parameter_supported: true,
-      scopes_supported: ["mcp:tools", "mcp:resources"],
+      scopes_supported: ["mcp:tools", "mcp:resources", "mcp:prompts"],
     };
   });
 
@@ -347,7 +347,7 @@ export function registerOAuthRoutes(
     const codeChallenge = q.code_challenge ?? "";
     const codeChallengeMethod = q.code_challenge_method ?? "";
     const state = q.state ?? "";
-    const scope = q.scope ?? "mcp:tools mcp:resources";
+    const scope = q.scope ?? "mcp:tools mcp:resources mcp:prompts";
     const base = effectiveBaseUrl(req, cfg);
     const resource = q.resource ?? `${base}/mcp`;
 
@@ -616,7 +616,7 @@ export function registerOAuthRoutes(
           auth.principal.id,
           redirectUri,
           resource,
-          body.scope ?? "mcp:tools mcp:resources",
+          body.scope ?? "mcp:tools mcp:resources mcp:prompts",
           body.codeChallenge,
           String(AUTH_CODE_TTL_SEC),
         ],
