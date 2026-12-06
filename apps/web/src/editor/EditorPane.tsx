@@ -303,7 +303,12 @@ export default function EditorPane({
     },
     [nodeId, token, onUpdateProps],
   );
-  const isLocked = Boolean(effectiveStyle.locked || readOnly);
+  // 服务端按角色下发的只读权限（viewer/commenter 建立只读协作流时由 Hocuspocus 通知）
+  const [serverReadOnly, setServerReadOnly] = useState(false);
+  useEffect(() => {
+    setServerReadOnly(false);
+  }, [nodeId]);
+  const isLocked = Boolean(effectiveStyle.locked || readOnly || serverReadOnly);
   const readOnlyRef = useRef(isLocked);
   readOnlyRef.current = isLocked;
   const onWordCountChangeRef = useRef(onWordCountChange);
@@ -545,6 +550,9 @@ export default function EditorPane({
       name: nodeId,
       document: ydoc,
       token,
+      onAuthenticated({ scope }) {
+        setServerReadOnly(scope === "readonly");
+      },
       onConnect() {
         setStatus("connected");
         // 连上后把自己的信息写入 awareness，让同文档的其他连接看到
@@ -591,9 +599,9 @@ export default function EditorPane({
           setPersistedVersion((v) => v + 1);
         }
         window.clearTimeout(savedTimer.current);
-        // 失败留在状态条上更久：这是需要用户注意的信息
+        // 失败留在状态条上更久，随后回落到 idle（避免永久卡在“同步失败，重试中”）
         savedTimer.current = window.setTimeout(
-          () => setSaveState((cur) => (cur === "failed" ? "failed" : "idle")),
+          () => setSaveState((cur) => (cur === "saving" ? "saving" : "idle")),
           msg.type === "persisted" ? 2000 : 6000,
         );
       },
@@ -611,8 +619,9 @@ export default function EditorPane({
     });
     providerRef.current = provider;
 
-    // 把 awareness + MCP 实时广播合并成 PresenceEntry[]，回调给外层。外层据此更新侧栏的"Agent 在线"。
+    // 把 awareness + MCP 实时广播合并成 PresenceEntry[]，去重后再回调给外层避免无意义重渲染
     const awareness = provider.awareness;
+    let lastPresenceSig = "";
     const emitPresence = () => {
       if (!onPresenceChange || !awareness) return;
       const states = awareness.getStates();
@@ -647,7 +656,14 @@ export default function EditorPane({
           });
         }
       }
-      onPresenceChange([...byId.values()]);
+      const list = [...byId.values()];
+      const sig = list
+        .map((p) => `${p.principalId}:${p.kind}:${p.displayName}:${p.activity}`)
+        .sort()
+        .join("|");
+      if (sig === lastPresenceSig) return;
+      lastPresenceSig = sig;
+      onPresenceChange(list);
     };
     emitPresenceFn = emitPresence;
     if (awareness) awareness.on("change", emitPresence);
@@ -655,9 +671,10 @@ export default function EditorPane({
       if (mcpAgents.size > 0) emitPresence();
     }, 3000);
 
-    // 本地事务发生时把 activity 升级为 editing；静置一段时间后回落到 viewing
+    // 本地事务发生时把 activity 升级为 editing；只读模式下不上报 editing
     let editingTimer: number | null = null;
     const markEditing = () => {
+      if (readOnlyRef.current) return;
       provider.setAwarenessField("activity", "editing");
       if (editingTimer !== null) window.clearTimeout(editingTimer);
       editingTimer = window.setTimeout(() => {
@@ -676,13 +693,8 @@ export default function EditorPane({
     };
   }, [nodeId, token, ydoc, localReady, onPresenceChange]);
 
-  const editor = useEditor({
-    // 默认值会在渲染阶段就 new 出 editor 并挂一个游离 div，同时起一个 1ms 的
-    // 定时器：若此时组件还没提交完就销毁它。按需加载下 chunk 解析把这段时间
-    // 拉长，定时器先跑，view 被置空，随后挂载的 BlockHandle 读 editor.view
-    // 就抛错并卸载整棵树。改成挂载后再创建，实例从出生起就是活的
-    immediatelyRender: false,
-    extensions: [
+  const extensions = useMemo(
+    () => [
       ...synoExtensions({
         collaborative: true,
         clipboard: {
@@ -854,6 +866,16 @@ export default function EditorPane({
       BlockSelection,
       BlockShortcut,
     ],
+    [ydoc, mentionSuggestion],
+  );
+
+  const editor = useEditor({
+    // 默认值会在渲染阶段就 new 出 editor 并挂一个游离 div，同时起一个 1ms 的
+    // 定时器：若此时组件还没提交完就销毁它。按需加载下 chunk 解析把这段时间
+    // 拉长，定时器先跑，view 被置空，随后挂载的 BlockHandle 读 editor.view
+    // 就抛错并卸载整棵树。改成挂载后再创建，实例从出生起就是活的
+    immediatelyRender: false,
+    extensions,
     editorProps: {
       attributes: { class: "tiptap", spellcheck: "false" },
       handleClick(view, _pos, event) {
@@ -1197,15 +1219,33 @@ export default function EditorPane({
     };
   }, [nodeId, docVersion]);
 
-  // 正文变化后记一个版号，反链面板据此刷新。
-  // 编辑期间每次按键都算 update，所以这里只累加，真正的防抖在面板里做。
+  // 正文变化后防抖记一个版号（300ms），供大纲、评论锚点与反链面板刷新；
+  // 首次同步到非空文档时立即触发一次，避免目录与锚点初始渲染延迟。
   useEffect(() => {
     if (!editor) return;
+    let timer: number | null = null;
+    let flushedInitial = false;
     const sync = () => {
-      setDocVersion((v) => v + 1);
+      if (!flushedInitial && editor.state.doc.content.size > 2) {
+        flushedInitial = true;
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        setDocVersion((v) => v + 1);
+        return;
+      }
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        setDocVersion((v) => v + 1);
+      }, 300);
     };
     editor.on("update", sync);
-    return () => { editor.off("update", sync); };
+    return () => {
+      editor.off("update", sync);
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [editor]);
 
   // 锁定态 ↔ 编辑态。setEditable 只切 contenteditable，协作绑定不动
@@ -1216,14 +1256,25 @@ export default function EditorPane({
     if (isLocked) (document.activeElement as HTMLElement | null)?.blur?.();
   }, [editor, isLocked]);
 
-  // 实时字数统计：中文按字、西文按词，上报给顶栏 ⋯ 菜单底部展示
+  // 字数统计（350ms 防抖 + 值变化守卫）：避免每次按键扫全文档正则并驱动外层 Shell 重渲染
+  const lastWordCountRef = useRef<number | null>(null);
+  useEffect(() => {
+    lastWordCountRef.current = null;
+  }, [nodeId]);
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
-    const text = editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", " ");
-    const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
-    const words = (text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ").match(/[A-Za-z0-9][\w'-]*/g) ?? []).length;
-    onWordCountChangeRef.current?.(cjk + words);
-    // docVersion 驱动重算：正文每变一次跟着刷新
+    const timer = window.setTimeout(() => {
+      if (editor.isDestroyed) return;
+      const text = editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", " ");
+      const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
+      const words = (text.replace(/[\u3400-\u9fff\uf900-\ufaff]/g, " ").match(/[A-Za-z0-9][\w'-]*/g) ?? []).length;
+      const nextCount = cjk + words;
+      if (nextCount !== lastWordCountRef.current) {
+        lastWordCountRef.current = nextCount;
+        onWordCountChangeRef.current?.(nextCount);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [editor, docVersion]);
 
   const headings = useMemo(() => {
@@ -1442,7 +1493,7 @@ export default function EditorPane({
           )}
           {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} nodeId={nodeId} />}
           {editor && !isLocked && (
-            <TableControls editor={editor} containerRef={bodyRef} readOnly={readOnly} />
+            <TableControls editor={editor} containerRef={bodyRef} readOnly={isLocked} />
           )}
           {imagePicker && editor && !isLocked && (
             <Suspense fallback={null}>

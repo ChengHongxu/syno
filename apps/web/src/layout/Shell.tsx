@@ -488,6 +488,7 @@ export default function Shell({ token, onLogout }: Props) {
   useEffect(() => {
     let alive = true;
     let timer: number | null = null;
+    let lastHttpSig = "";
 
     const poll = () => {
       if (!alive || document.hidden) return;
@@ -495,6 +496,12 @@ export default function Shell({ token, onLogout }: Props) {
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { entries?: PresenceEntry[] } | null) => {
           if (alive && Array.isArray(d?.entries)) {
+            const sig = d.entries
+              .map((e) => `${e.principalId}:${e.kind}:${e.displayName}:${e.activity}`)
+              .sort()
+              .join("|");
+            if (sig === lastHttpSig) return;
+            lastHttpSig = sig;
             setHttpPresence(d.entries);
           }
         })
@@ -594,7 +601,7 @@ export default function Shell({ token, onLogout }: Props) {
     const page = (after?: { sortKey: string; id: string }): Promise<void> =>
       callOp<{ nodes: NavNode[]; nextCursor: { sortKey: string; id: string } | null }>(
         "node.list",
-        { limit: NODE_PAGE, after },
+        { limit: NODE_PAGE, after, excludeTypes: ["record"] },
         token,
       ).then((data) => {
         all.push(...data.nodes);

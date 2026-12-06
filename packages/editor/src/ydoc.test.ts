@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import * as Y from "yjs";
 import { normalizeTree } from "@syno/blocks";
 import { getSchema } from "./schema.js";
-import { migrateLegacyYDoc, replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "./ydoc.js";
+import {
+  migrateLegacyYDoc,
+  patchYDocIncremental,
+  replaceYDoc,
+  seedClientId,
+  treeToYDoc,
+  yDocToTree,
+} from "./ydoc.js";
 
 const schema = getSchema();
 
@@ -421,5 +428,87 @@ test("N6-A 块与评论标记：columnList/column/mathBlock/inlineMath/bookmark/
   assert.equal(back.blocks[fileId!]!.props["size"], 55555);
   assert.equal(back.blocks[subId!]!.props["nodeId"], "01JSUB00000000000000000077");
   assert.equal(back.blocks[subId!]!.props["icon"], "🗂️");
+});
+
+test("patchYDocIncremental：外部插入/修改其他块时，并发人类编辑未受影响的块不被覆盖且两端收敛", () => {
+  const initialTree = normalizeTree(
+    [
+      { id: "B_HEAD", type: "heading", props: { level: 2 }, text: "标题" },
+      { id: "B_P1", type: "paragraph", text: "第一段原文" },
+      { id: "B_P2", type: "paragraph", text: "第二段原文" },
+      { id: "B_P3", type: "paragraph", text: "第三段原文" },
+    ],
+    "human:cheng",
+  );
+  const serverDoc = treeToYDoc(initialTree, schema, { clientId: 101 });
+  const humanDoc = new Y.Doc();
+  humanDoc.clientID = 202;
+  Y.applyUpdate(humanDoc, Y.encodeStateAsUpdate(serverDoc));
+
+  // 人类在未同步前离线编辑了 B_P2（索引 2）
+  humanDoc.transact(() => {
+    const p2 = humanDoc.getXmlFragment("content").get(2) as Y.XmlElement;
+    assert.equal(p2.getAttribute("blockId"), "B_P2");
+    p2.delete(0, p2.length);
+    p2.insert(0, [new Y.XmlText("人类正在编辑的第二段")]);
+  });
+
+  // 同时 Agent 经 MCP 在顶部插入了 B_NEW0 并修改了 B_P3（此时服务端还不知道人类改了 B_P2）
+  const agentTree = normalizeTree(
+    [
+      { id: "B_NEW0", type: "paragraph", text: "Agent 顶部摘要", author: "agent:bot" },
+      { id: "B_HEAD", type: "heading", props: { level: 2 }, text: "标题" },
+      { id: "B_P1", type: "paragraph", text: "第一段原文" },
+      { id: "B_P2", type: "paragraph", text: "第二段原文" },
+      { id: "B_P3", type: "paragraph", text: "Agent 改写后的第三段", author: "agent:bot" },
+    ],
+    "human:cheng",
+  );
+  assert.equal(patchYDocIncremental(agentTree, schema, serverDoc), true);
+  // 无变更再次调用返回 false，不产生多余 Yjs 操作
+  assert.equal(patchYDocIncremental(agentTree, schema, serverDoc), false);
+
+  // 双向同步后：人类对 B_P2 的编辑必须完整保留，Agent 的新增与改写也完整存在
+  Y.applyUpdate(serverDoc, Y.encodeStateAsUpdate(humanDoc));
+  Y.applyUpdate(humanDoc, Y.encodeStateAsUpdate(serverDoc));
+
+  const mergedServer = yDocToTree(serverDoc, schema);
+  const mergedHuman = yDocToTree(humanDoc, schema);
+  assert.deepEqual(mergedServer.root, ["B_NEW0", "B_HEAD", "B_P1", "B_P2", "B_P3"]);
+  assert.deepEqual(mergedHuman.root, mergedServer.root);
+  assert.equal(mergedServer.blocks["B_NEW0"]!.content[0]!.text, "Agent 顶部摘要");
+  assert.equal(mergedServer.blocks["B_P2"]!.content[0]!.text, "人类正在编辑的第二段");
+  assert.equal(mergedServer.blocks["B_P3"]!.content[0]!.text, "Agent 改写后的第三段");
+  assert.equal(mergedHuman.blocks["B_P2"]!.content[0]!.text, "人类正在编辑的第二段");
+});
+
+test("patchYDocIncremental：支持重排、删块、同 ID 改块类型与清空", () => {
+  const initialTree = normalizeTree(
+    [
+      { id: "B1", type: "paragraph", text: "段落一" },
+      { id: "B2", type: "paragraph", text: "段落二" },
+      { id: "B3", type: "paragraph", text: "段落三" },
+    ],
+    "human:cheng",
+  );
+  const ydoc = treeToYDoc(initialTree, schema);
+
+  const nextTree = normalizeTree(
+    [
+      { id: "B3", type: "paragraph", text: "段落三" },
+      { id: "B1", type: "heading", props: { level: 3 }, text: "升级为标题一" },
+    ],
+    "human:cheng",
+  );
+  assert.equal(patchYDocIncremental(nextTree, schema, ydoc), true);
+  const back = yDocToTree(ydoc, schema);
+  assert.deepEqual(back.root, ["B3", "B1"]);
+  assert.equal(back.blocks["B1"]!.type, "heading");
+  assert.equal(back.blocks["B1"]!.props["level"], 3);
+  assert.equal(back.blocks["B1"]!.content[0]!.text, "升级为标题一");
+  assert.equal(back.blocks["B2"], undefined);
+
+  assert.equal(patchYDocIncremental({ version: 1, root: [], blocks: {} }, schema, ydoc), true);
+  assert.deepEqual(yDocToTree(ydoc, schema), { version: 1, root: [], blocks: {} });
 });
 

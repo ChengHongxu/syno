@@ -25,29 +25,64 @@ export function localMirrorKey(principalId: string, nodeId: string): string {
 }
 
 export interface LocalMirror {
-  persistence: IndexeddbPersistence;
+  persistence: IndexeddbPersistence | null;
   /** 本地副本已载入（不代表与服务端一致，只代表可以开始编辑） */
   whenSynced: Promise<void>;
   destroy(): void;
 }
 
+const LOCAL_MIRROR_SYNC_TIMEOUT_MS = 2500;
+
 /**
  * 打开一篇文档的本地镜像。
  * whenSynced 之后，Y.Doc 已经带上本地残留的增量，可以安全地
  * 让 Hocuspocus 的远端状态合并进来 —— 两边都是增量，不会互相覆盖。
+ *
+ * 若浏览器禁用 IndexedDB（隐私模式/配额满/异常损坏）或持久层长期卡死，
+ * 必须在超时后自动降级放行，绝不阻塞编辑器启动。
  */
 export function openLocalMirror(principalId: string, nodeId: string, ydoc: Y.Doc): LocalMirror {
-  const persistence = new IndexeddbPersistence(localMirrorKey(principalId, nodeId), ydoc);
+  let persistence: IndexeddbPersistence | null = null;
+  try {
+    persistence = new IndexeddbPersistence(localMirrorKey(principalId, nodeId), ydoc);
+  } catch {
+    return {
+      persistence: null,
+      whenSynced: Promise.resolve(),
+      destroy() {},
+    };
+  }
+
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   const whenSynced = new Promise<void>((resolve) => {
-    persistence.once("synced", () => resolve());
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve();
+    };
+    persistence!.once("synced", finish);
+    timer = setTimeout(finish, LOCAL_MIRROR_SYNC_TIMEOUT_MS);
   });
 
   return {
     persistence,
     whenSynced,
     destroy() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       // destroy 会断开 IndexedDB 连接并停止后续写入；已写入的增量保留
-      persistence.destroy();
+      try {
+        persistence?.destroy();
+      } catch {
+        // 忽略关闭期 IndexedDB 异常
+      }
     },
   };
 }

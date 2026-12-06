@@ -56,9 +56,11 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
     }
     const dom = editor.view.dom as HTMLElement;
     let raf = 0;
+    let debounceTimer: number | null = null;
 
     const measure = () => {
       raf = 0;
+      if (editor.isDestroyed) return;
       const base = container.getBoundingClientRect();
       const next: Run[] = [];
       let open: { author: string; pending: boolean; key: string; top: number; bottom: number } | null =
@@ -117,18 +119,32 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       raf = requestAnimationFrame(measure);
     };
 
+    const scheduleDebounced = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        schedule();
+      }, 120);
+    };
+
     measure();
-    // 字体加载、窗口缩放、侧栏开合都会改行高，块位置随之变化
+    // 字体加载、窗口缩放、侧栏开合都会改行高，块位置随之变化；
+    // ResizeObserver 与 editor update 监听只在 editor/container 切换时挂载一次，避免每次按键重建。
     const ro = new ResizeObserver(schedule);
     ro.observe(dom);
     ro.observe(container);
+    editor.on("update", scheduleDebounced);
     window.addEventListener("resize", schedule);
     return () => {
       ro.disconnect();
+      editor.off("update", scheduleDebounced);
       window.removeEventListener("resize", schedule);
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [editor, containerRef, version, selfId]);
+  }, [editor, containerRef, selfId]);
+
+  void version;
 
   if (runs.length === 0) return null;
 

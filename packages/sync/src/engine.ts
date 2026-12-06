@@ -65,6 +65,16 @@ export class CollabStore {
     }
   }
 
+  /**
+   * 仅推进 updated_at 时间戳，避免协作落库后再次编码并重写整份 Y.Doc 二进制。
+   */
+  async touchUpdatedAt(workspaceId: string, nodeId: string): Promise<void> {
+    await this.pool.query(
+      "update node_collab set updated_at = now() where node_id = $1 and workspace_id = $2",
+      [nodeId, workspaceId],
+    );
+  }
+
   /** 只读诊断：某个节点的协作态元信息 */
   async meta(workspaceId: string, nodeId: string): Promise<CollabRow | null> {
     const res = await this.pool.query<{

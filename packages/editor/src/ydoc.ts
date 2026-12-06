@@ -10,12 +10,16 @@
  * 客户端不要自定义，否则两端会在同一个文档里各写一半。
  */
 import * as Y from "yjs";
-import { prosemirrorJSONToYDoc, prosemirrorJSONToYXmlFragment, yDocToProsemirrorJSON } from "y-prosemirror";
-import type { Schema } from "@tiptap/pm/model";
+import {
+  prosemirrorJSONToYXmlFragment,
+  updateYFragment,
+  yDocToProsemirrorJSON,
+} from "y-prosemirror";
+import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import type { BlockTree } from "@syno/blocks";
 import { docToTree, treeToDoc } from "./codec.js";
 import { BLOCK_ID, FRAGMENT } from "./extensions.js";
-import { ulid } from "@syno/shared";
+import { canonicalJson, ulid } from "@syno/shared";
 
 export { FRAGMENT };
 
@@ -149,6 +153,173 @@ export function replaceYDoc(tree: BlockTree, schema: Schema, ydoc: Y.Doc): void 
     fragment.delete(0, fragment.length);
     prosemirrorJSONToYXmlFragment(schema, treeToDoc(tree, schema), fragment);
   });
+}
+
+/** 计算严格递增子序列（LIS），用于保序复用未变动的顶层 Y.XmlElement */
+function longestIncreasingSubsequence(values: number[]): Set<number> {
+  const n = values.length;
+  if (n === 0) return new Set();
+  const tails: number[] = [];
+  const tailIdx: number[] = [];
+  const prev = new Array<number>(n).fill(-1);
+
+  for (let i = 0; i < n; i++) {
+    const v = values[i]!;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid]! < v) lo = mid + 1;
+      else hi = mid;
+    }
+    tails[lo] = v;
+    tailIdx[lo] = i;
+    if (lo > 0) prev[i] = tailIdx[lo - 1]!;
+  }
+
+  const keepPositions = new Set<number>();
+  let k = tailIdx[tailIdx.length - 1] ?? -1;
+  while (k >= 0) {
+    keepPositions.add(k);
+    k = prev[k]!;
+  }
+  return keepPositions;
+}
+
+/** 判断两棵块树中以 rootId 为根的子树在内容、属性、归属与子块顺序上是否完全一致 */
+function subtreesEqual(a: BlockTree, b: BlockTree, rootId: string): boolean {
+  const ba = a.blocks[rootId];
+  const bb = b.blocks[rootId];
+  if (!ba || !bb) return false;
+  if (
+    ba.type !== bb.type ||
+    (ba.author ?? null) !== (bb.author ?? null) ||
+    (ba.lastEdit ?? null) !== (bb.lastEdit ?? null) ||
+    ba.children.length !== bb.children.length ||
+    canonicalJson(ba.content) !== canonicalJson(bb.content) ||
+    canonicalJson(ba.props) !== canonicalJson(bb.props)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < ba.children.length; i++) {
+    if (ba.children[i] !== bb.children[i]) return false;
+    if (!subtreesEqual(a, b, ba.children[i]!)) return false;
+  }
+  return true;
+}
+
+/**
+ * 按块 ID 将外部块树增量同步到既有 Y.Doc（用于 MCP / REST / 提案重放等协作外写入）。
+ *
+ * 与 replaceYDoc 不同：
+ * 1. 对仍存在于目标树、节点类型未变且保持相对顺序（LIS）的顶层块，
+ *    原位保留其 Y.XmlElement；子树内容完全一致的块直接跳过（0 Yjs 操作），
+ *    有变化的块通过 y-prosemirror 的 updateYFragment 做最小化差量更新，
+ *    确保并发在线人类编辑的其余块完整保留。
+ * 2. 仅删除已移除、换型或跨序移动的旧顶层块，并在准确位置插入新块。
+ *
+ * 返回值表示本次同步是否对 Y.Doc 产生了实际变更。
+ */
+export function patchYDocIncremental(tree: BlockTree, schema: Schema, ydoc: Y.Doc): boolean {
+  const fragment = ydoc.getXmlFragment(FRAGMENT);
+
+  let mutated = false;
+  const onUpdate = () => {
+    mutated = true;
+  };
+  ydoc.on("update", onUpdate);
+
+  try {
+    // 空块树不能经由 treeToDoc（后者会为满足 ProseMirror `block+` 补一个占位空段落）
+    if (tree.root.length === 0) {
+      if (fragment.length > 0) {
+        ydoc.transact(() => {
+          fragment.delete(0, fragment.length);
+        });
+      }
+      return mutated;
+    }
+
+    let currentTree: BlockTree | null = null;
+    if (fragment.length > 0) {
+      try {
+        currentTree = yDocToTree(ydoc, schema);
+      } catch {
+        currentTree = null;
+      }
+    }
+
+    const pmDoc = schema.nodeFromJSON(treeToDoc(tree, schema));
+    const targetChildren: PMNode[] = [];
+    for (let i = 0; i < pmDoc.childCount; i++) {
+      targetChildren.push(pmDoc.child(i));
+    }
+
+    const targetIndexById = new Map<string, number>();
+    for (let i = 0; i < targetChildren.length; i++) {
+      const id = targetChildren[i]!.attrs[BLOCK_ID];
+      if (typeof id === "string" && id.length > 0 && !targetIndexById.has(id)) {
+        targetIndexById.set(id, i);
+      }
+    }
+
+    const existing = fragment.toArray();
+    const candidates: Array<{ existingIdx: number; targetIdx: number; id: string }> = [];
+    const seenCandidateIds = new Set<string>();
+    for (let i = 0; i < existing.length; i++) {
+      const item = existing[i];
+      if (!(item instanceof Y.XmlElement)) continue;
+      const id = item.getAttribute(BLOCK_ID);
+      if (typeof id !== "string" || seenCandidateIds.has(id)) continue;
+      const targetIdx = targetIndexById.get(id);
+      if (targetIdx === undefined) continue;
+      if (item.nodeName !== targetChildren[targetIdx]!.type.name) continue;
+      seenCandidateIds.add(id);
+      candidates.push({ existingIdx: i, targetIdx, id });
+    }
+
+    const keepCandidatePos = longestIncreasingSubsequence(candidates.map((c) => c.targetIdx));
+    const keepExistingIdx = new Set<number>();
+    const keepIds = new Set<string>();
+    for (const pos of keepCandidatePos) {
+      const c = candidates[pos]!;
+      keepExistingIdx.add(c.existingIdx);
+      keepIds.add(c.id);
+    }
+
+    ydoc.transact(() => {
+      // 1) 从后往前删除不再保留的顶层节点，剩下的节点严格按目标相对顺序排列
+      for (let i = existing.length - 1; i >= 0; i--) {
+        if (!keepExistingIdx.has(i)) {
+          fragment.delete(i, 1);
+        }
+      }
+
+      // 2) 逐一就位：保留块子树一致则跳过（0 Yjs op），有变化则原位差量更新，其余块在目标位插入新元素
+      const meta = { mapping: new Map(), isOMark: new Map() };
+      for (let i = 0; i < targetChildren.length; i++) {
+        const targetNode = targetChildren[i]!;
+        const id = targetNode.attrs[BLOCK_ID];
+        if (typeof id === "string" && keepIds.has(id)) {
+          const currentEl = fragment.get(i);
+          if (currentEl instanceof Y.XmlElement) {
+            if (currentTree && subtreesEqual(currentTree, tree, id)) {
+              continue;
+            }
+            updateYFragment(ydoc, currentEl, targetNode, meta);
+            continue;
+          }
+        }
+        const el = new Y.XmlElement(targetNode.type.name);
+        fragment.insert(i, [el]);
+        updateYFragment(ydoc, el, targetNode, meta);
+      }
+    });
+
+    return mutated;
+  } finally {
+    ydoc.off("update", onUpdate);
+  }
 }
 
 /**

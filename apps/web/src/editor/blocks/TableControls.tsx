@@ -307,6 +307,8 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
     };
 
     const onSelectionUpdate = () => {
+      const active = editor.isActive("table") || activeTableElRef.current !== null;
+      if (!active) return;
       setTick((n) => n + 1);
       syncNow();
     };
@@ -316,10 +318,11 @@ export function TableControls({ editor, containerRef, readOnly = false }: TableC
     }: {
       transaction: { docChanged: boolean; selectionSet: boolean };
     }) => {
-      if (transaction.docChanged || transaction.selectionSet) {
-        setTick((n) => n + 1);
-        scheduleSync();
-      }
+      if (!(transaction.docChanged || transaction.selectionSet)) return;
+      const active = editor.isActive("table") || activeTableElRef.current !== null;
+      if (!active) return;
+      setTick((n) => n + 1);
+      scheduleSync();
     };
 
     syncNow();

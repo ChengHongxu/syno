@@ -69,10 +69,19 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
   const linkInputRef = useRef<HTMLInputElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
-  // 订阅选区与内容事务变化，保持激活态与当前块类型标签实时更新
+  // 订阅选区与内容事务变化，仅在工具条可见或从可见切回隐藏时刷新，避免正常打字时每次按键重渲染
   useEffect(() => {
+    let wasVisible = false;
+    const isCurrentlyVisible = () => {
+      const sel = editor.state.selection;
+      return !sel.empty || isCellSelection(sel) || panelRef.current !== null;
+    };
     const onSelection = () => {
-      setTick((n) => n + 1);
+      const visible = isCurrentlyVisible();
+      if (visible || wasVisible) {
+        wasVisible = visible;
+        setTick((n) => n + 1);
+      }
       const sel = editor.state.selection;
       if (isCellSelection(sel)) {
         if (panelRef.current === "convert" || panelRef.current === "link") {
@@ -94,7 +103,10 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
       }
     };
     const onTransaction = ({ transaction }: { transaction: { docChanged: boolean; selectionSet: boolean; storedMarksSet: boolean } }) => {
-      if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
+      if (!(transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet)) return;
+      const visible = isCurrentlyVisible();
+      if (visible || wasVisible) {
+        wasVisible = visible;
         setTick((n) => n + 1);
       }
     };

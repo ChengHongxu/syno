@@ -201,7 +201,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
         else moveActive(-1);
         return;
       }
-      if (e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'Enter' || (e.key === ' ' && e.target !== searchRef.current)) {
         e.preventDefault();
         if (!open) {
           setOpen(true);

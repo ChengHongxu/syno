@@ -128,37 +128,62 @@ function flattenHast(nodes: readonly HastNode[], className: string[] = []): Arra
   return out;
 }
 
-function buildCodeDecorations(doc: PMNode, name: string, defaultLanguage: string | null): DecorationSet {
-  if (lowlight.listLanguages().length === 0) return DecorationSet.empty;
-
+function highlightCodeBlockNode(
+  node: PMNode,
+  pos: number,
+  defaultLanguage: string | null,
+): Decoration[] {
   const decorations: Decoration[] = [];
-  for (const block of findChildren(doc, (node) => node.type.name === name)) {
-    let from = block.pos + 1;
-    const rawLang = (block.node.attrs["language"] as string | null) || defaultLanguage;
-    const language = typeof rawLang === "string" ? rawLang.trim().toLowerCase() : "";
-    const code = block.node.textContent;
-    if (!code) continue;
+  const rawLang = (node.attrs["language"] as string | null) || defaultLanguage;
+  const language = typeof rawLang === "string" ? rawLang.trim().toLowerCase() : "";
+  const text = node.textContent;
+  if (!text) return decorations;
 
-    let tree: { children?: HastNode[] };
-    try {
-      if (language && lowlight.registered(language)) {
-        tree = lowlight.highlight(language, code) as { children?: HastNode[] };
-      } else {
-        tree = lowlight.highlightAuto(code) as { children?: HastNode[] };
-      }
-    } catch {
-      continue;
+  let tree: { children?: HastNode[] } | null = null;
+  try {
+    if (language && lowlight.registered(language)) {
+      tree = lowlight.highlight(language, text) as { children?: HastNode[] };
+    } else if (lowlight.listLanguages().length > 0) {
+      tree = lowlight.highlightAuto(text) as { children?: HastNode[] };
     }
+  } catch {
+    return decorations;
+  }
+  if (!tree?.children) return decorations;
 
-    for (const leaf of flattenHast(tree.children ?? [])) {
-      const to = from + leaf.text.length;
-      if (leaf.classes.length > 0 && to > from) {
-        decorations.push(Decoration.inline(from, to, { class: leaf.classes.join(" ") }));
-      }
-      from = to;
+  let from = pos + 1;
+  for (const leaf of flattenHast(tree.children)) {
+    const to = from + leaf.text.length;
+    if (leaf.classes.length > 0 && to > from) {
+      decorations.push(Decoration.inline(from, to, { class: leaf.classes.join(" ") }));
     }
+    from = to;
+  }
+  return decorations;
+}
+
+function buildCodeDecorations(doc: PMNode, name: string, defaultLanguage: string | null): DecorationSet {
+  if (!loaded || lowlight.listLanguages().length === 0) {
+    return DecorationSet.empty;
+  }
+  const decorations: Decoration[] = [];
+  for (const { node, pos } of findChildren(doc, (n) => n.type.name === name)) {
+    decorations.push(...highlightCodeBlockNode(node, pos, defaultLanguage));
   }
   return DecorationSet.create(doc, decorations);
+}
+
+function docHasCodeBlock(doc: PMNode, name: string): boolean {
+  let found = false;
+  doc.descendants((node) => {
+    if (found) return false;
+    if (node.type.name === name) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
 }
 
 function lazyLowlightPlugin(name: string, defaultLanguage: string | null): Plugin<DecorationSet> {
@@ -166,31 +191,43 @@ function lazyLowlightPlugin(name: string, defaultLanguage: string | null): Plugi
     key: LOWLIGHT_PLUGIN_KEY,
     state: {
       init: (_, { doc }) => buildCodeDecorations(doc, name, defaultLanguage),
-      apply(tr, decorationSet, oldState, newState) {
+      apply(tr, decorationSet, _oldState, newState) {
         if (tr.getMeta(LOWLIGHT_REFRESH_META)) {
           return buildCodeDecorations(newState.doc, name, defaultLanguage);
         }
         if (!tr.docChanged) return decorationSet;
+        if (!loaded || lowlight.listLanguages().length === 0) return DecorationSet.empty;
 
-        const oldNodeName = oldState.selection.$head.parent.type.name;
-        const newNodeName = newState.selection.$head.parent.type.name;
-        const oldNodes = findChildren(oldState.doc, (node) => node.type.name === name);
-        const newNodes = findChildren(newState.doc, (node) => node.type.name === name);
-
-        const touched =
-          oldNodeName === name ||
-          newNodeName === name ||
-          newNodes.length !== oldNodes.length ||
-          tr.steps.some((step) => {
-            const s = step as { from?: number; to?: number };
-            if (s.from === undefined || s.to === undefined) return false;
-            return oldNodes.some((node) => node.pos >= s.from! && node.pos + node.node.nodeSize <= s.to!);
+        // 先按本次事务映射既有装饰，再仅重算与修改区间重叠的代码块，避免单次按键触发全文档所有代码块重算。
+        let mapped = decorationSet.map(tr.mapping, tr.doc);
+        const changedRanges: Array<{ from: number; to: number }> = [];
+        for (let i = 0; i < tr.mapping.maps.length; i++) {
+          const stepMap = tr.mapping.maps[i]!;
+          const rest = tr.mapping.slice(i + 1);
+          stepMap.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+            const from = rest.map(newStart, -1);
+            const to = rest.map(newEnd, 1);
+            changedRanges.push({ from: Math.min(from, to), to: Math.max(from, to) });
           });
-
-        if (touched) {
-          return buildCodeDecorations(tr.doc, name, defaultLanguage);
         }
-        return decorationSet.map(tr.mapping, tr.doc);
+        if (changedRanges.length === 0) return mapped;
+
+        const stale: Decoration[] = [];
+        const fresh: Decoration[] = [];
+        tr.doc.descendants((node, pos) => {
+          if (node.type.name !== name) return true;
+          const end = pos + node.nodeSize;
+          const overlaps = changedRanges.some((r) => r.from <= end && r.to >= pos);
+          if (overlaps) {
+            stale.push(...mapped.find(pos, end));
+            fresh.push(...highlightCodeBlockNode(node, pos, defaultLanguage));
+          }
+          return false;
+        });
+
+        if (stale.length > 0) mapped = mapped.remove(stale);
+        if (fresh.length > 0) mapped = mapped.add(tr.doc, fresh);
+        return mapped;
       },
     },
     props: {
@@ -202,8 +239,7 @@ function lazyLowlightPlugin(name: string, defaultLanguage: string | null): Plugi
       let triggered = false;
       const maybeLoad = (doc: PMNode) => {
         if (loaded || triggered) return;
-        const hasCodeBlock = findChildren(doc, (node) => node.type.name === name).length > 0;
-        if (!hasCodeBlock) return;
+        if (!docHasCodeBlock(doc, name)) return;
         triggered = true;
         void ensureLowlightLoaded().then(() => {
           if (!editorView.isDestroyed) {

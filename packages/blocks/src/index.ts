@@ -487,19 +487,39 @@ export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
   const afterIds = new Set(Object.keys(after.blocks));
   const added = [...afterIds].filter((id) => !beforeIds.has(id));
   const removed = [...beforeIds].filter((id) => !afterIds.has(id));
-  const changed = [...afterIds].filter((id) => {
-    if (!beforeIds.has(id)) return false;
+  const changedSet = new Set<string>();
+  for (const id of afterIds) {
+    if (!beforeIds.has(id)) continue;
     const a = before.blocks[id];
     const b = after.blocks[id];
-    if (!a || !b) return false;
-    return (
+    if (!a || !b) continue;
+    if (
       a.type !== b.type ||
       canonicalJson(a.content) !== canonicalJson(b.content) ||
       canonicalJson(a.props) !== canonicalJson(b.props) ||
       canonicalJson(a.children) !== canonicalJson(b.children)
-    );
-  });
-  return { added, removed, changed, before: beforeIds.size, after: afterIds.size };
+    ) {
+      changedSet.add(id);
+    }
+  }
+  // 顶层 root 顺序变更或块在顶层与嵌套层之间迁移时，也需要被 diffTrees 捕获，
+  // 否则仅拖拽重排顶层块时 persistDocument 会判定无变更而跳过落库。
+  const beforeRootCommon = before.root.filter((id) => afterIds.has(id));
+  const afterRootCommon = after.root.filter((id) => beforeIds.has(id));
+  if (canonicalJson(beforeRootCommon) !== canonicalJson(afterRootCommon)) {
+    const beforeRootSet = new Set(beforeRootCommon);
+    for (let i = 0; i < afterRootCommon.length; i++) {
+      const id = afterRootCommon[i]!;
+      if (!beforeRootSet.has(id) || beforeRootCommon[i] !== id) {
+        changedSet.add(id);
+      }
+    }
+    const afterRootSet = new Set(afterRootCommon);
+    for (const id of beforeRootCommon) {
+      if (!afterRootSet.has(id)) changedSet.add(id);
+    }
+  }
+  return { added, removed, changed: [...changedSet], before: beforeIds.size, after: afterIds.size };
 }
 
 /* ------------------------------ 内部链接 ------------------------------ */
@@ -962,10 +982,26 @@ export function patchTree(
     return newId;
   };
 
+  const assertMaxDepth = () => {
+    const walkDepth = (ids: string[], depth: number) => {
+      if (ids.length > 0 && depth > MAX_DEPTH) {
+        fail(`块嵌套超过 ${MAX_DEPTH} 层`);
+      }
+      for (const id of ids) {
+        const blk = tree.blocks[id];
+        if (blk && blk.children.length > 0) {
+          walkDepth(blk.children, depth + 1);
+        }
+      }
+    };
+    walkDepth(tree.root, 1);
+  };
+
   for (const p of patches) {
     switch (p.op) {
       case "insert": {
         insertInto(p.parentId, p.afterId, p.block);
+        assertMaxDepth();
         break;
       }
       case "update": {
@@ -1011,6 +1047,7 @@ export function patchTree(
         const at = p.afterId ? siblings.indexOf(p.afterId) : -1;
         if (p.afterId && at < 0) fail(`afterId 不在同一层级: ${p.afterId}`);
         siblings.splice(at < 0 ? siblings.length : at + 1, 0, p.blockId);
+        assertMaxDepth();
         b.lastEdit = editor;
         break;
       }

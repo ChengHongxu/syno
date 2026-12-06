@@ -276,6 +276,16 @@ export const Toggle = Node.create<ToggleOptions>({
               if (!target?.closest(".toggle-caret")) return false;
               const block = target.closest(".toggle-block") as HTMLElement | null;
               if (!block) return false;
+              // 只读 / 锁定态绝不派发 ProseMirror 文档事务，仅在本地 DOM 切换展开态以保持阅读可折叠。
+              if (!view.editable) {
+                const currentlyOpen = block.getAttribute("data-open") !== "false" && block.hasAttribute("open");
+                const nextOpen = !currentlyOpen;
+                block.setAttribute("data-open", nextOpen ? "true" : "false");
+                if (nextOpen) block.setAttribute("open", "");
+                else block.removeAttribute("open");
+                event.preventDefault();
+                return true;
+              }
               const contentEl = (block.querySelector(".toggle-content") ??
                 block.querySelector(".toggle-body")) as HTMLElement | null;
               if (!contentEl) return false;

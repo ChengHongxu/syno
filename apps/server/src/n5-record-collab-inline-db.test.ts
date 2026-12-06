@@ -289,7 +289,7 @@ test("1. record 节点 Yjs 协作编辑（NULL 播种 + H2/待办/强调块落�
     "record 协作编辑必须走 OperationRegistry 并记录审计",
   );
 
-  // viewer 仅有集合的 viewer 权限（无 editor）：读 node.get 成功，但协作连接与写操作必须被拒绝
+  // viewer 仅有集合的 viewer 权限（无 editor）：可建立只读协作订阅并接收正文，但一切写操作（Yjs 增量与 REST setBlocks）均被拒绝
   const viewerRead = await execAs<{ doc: BlockTree | null }>(viewerId, "node.get", {
     nodeId: recordId,
     includeDoc: true,
@@ -297,22 +297,48 @@ test("1. record 节点 Yjs 协作编辑（NULL 播种 + H2/待办/强调块落�
   assert.ok(viewerRead.doc, "继承集合 viewer 权限者应能只读查看 record 正文");
 
   const viewerConn = connectCollab(recordId, viewerToken);
-  const authError = await muteHookErrors(
-    () =>
-      new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("只读用户连接 record 协作应被拒绝")), 5000);
-        viewerConn.provider.on("authenticationFailed", (data: { reason: string }) => {
-          clearTimeout(timer);
-          resolve(data.reason);
-        });
-        viewerConn.provider.on("synced", () => {
-          clearTimeout(timer);
-          reject(new Error("只读用户不应通过 record 协作鉴权"));
-        });
-      }),
+  const viewerScope = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("viewer 只读协作握手超时")), 5000);
+    let authedScope = "";
+    viewerConn.provider.on("authenticated", (data: { scope: string }) => {
+      authedScope = data.scope;
+    });
+    viewerConn.provider.on("authenticationFailed", (data: { reason: string }) => {
+      clearTimeout(timer);
+      reject(new Error(`viewer 只读协作不应被拒绝: ${data.reason}`));
+    });
+    viewerConn.provider.on("synced", () => {
+      clearTimeout(timer);
+      resolve(authedScope);
+    });
+  });
+  assert.equal(viewerScope, "readonly", "viewer 连接协作通道必须被 Hocuspocus 标记为 readonly");
+  assert.ok(
+    viewerConn.doc.getXmlFragment("content").length >= 3,
+    "viewer 只读协作应能收到完整 record 正文块",
   );
-  assert.ok(authError.length > 0);
+
+  // viewer 试图通过 Yjs 写入新段落，服务端必须忽略且绝不落库
+  viewerConn.doc.transact(() => {
+    const frag = viewerConn.doc.getXmlFragment("content");
+    const p = new Y.XmlElement("paragraph");
+    p.setAttribute("blockId", ulid());
+    p.insert(0, [new Y.XmlText("未授权的只读篡改尝试")]);
+    frag.insert(frag.length, [p]);
+  });
+  await new Promise((r) => setTimeout(r, 200));
+  await flushCollab({ hocuspocus: collab.hocuspocus });
   viewerConn.provider.destroy();
+
+  const afterViewerAttempt = await execAs<{ doc: BlockTree | null; text: string }>(
+    ownerId,
+    "node.get",
+    { nodeId: recordId, includeDoc: true },
+  );
+  assert.ok(
+    !afterViewerAttempt.text.includes("未授权的只读篡改尝试"),
+    "只读连接的 Yjs 写入绝不能进入服务端或落库",
+  );
 
   await assert.rejects(
     () =>

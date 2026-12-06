@@ -17,8 +17,16 @@ import { Hocuspocus, type onAuthenticatePayload, type onLoadDocumentPayload, typ
 import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
 import { assertAccess, loadEffectiveBlockRestrictions, type OperationRegistry } from "@syno/operations";
+import { AppError } from "@syno/shared";
 import { tx } from "@syno/db";
-import { dedupeTopLevelBlocks, migrateLegacyYDoc, replaceYDoc, seedClientId, treeToYDoc, yDocToTree } from "@syno/editor";
+import {
+  dedupeTopLevelBlocks,
+  migrateLegacyYDoc,
+  patchYDocIncremental,
+  seedClientId,
+  treeToYDoc,
+  yDocToTree,
+} from "@syno/editor";
 import { diffTrees, isBlockTree, type BlockTree } from "@syno/blocks";
 import { CollabStore, persistDocument } from "@syno/sync";
 import type { Config } from "./config.js";
@@ -29,7 +37,10 @@ export interface CollabContext {
   credentialId: string;
   nodeId: string;
   workspaceId: string;
+  readOnly: boolean;
 }
+
+const pendingStoreWaiters = new WeakMap<Hocuspocus<CollabContext>, () => Promise<void>>();
 
 export interface CollabDeps {
   pool: Pool;
@@ -40,6 +51,7 @@ export interface CollabDeps {
 export function createCollab(cfg: Config, deps: CollabDeps) {
   const store = new CollabStore(deps.pool);
   const debounce = cfg.collabDebounceMs;
+  const activeStores = new Set<Promise<void>>();
   // 每次落库打一行，打字时每 2s 一条；默认静音，排查时再开
   const log = (...msg: unknown[]) => {
     if (cfg.collabVerbose) console.log("[collab]", ...msg);
@@ -54,7 +66,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     maxUnauthenticatedQueueSize: 1024 * 1024,
     maxUnauthenticatedQueueMessages: 200,
 
-    async onAuthenticate({ documentName, token, requestHeaders, requestParameters }: onAuthenticatePayload<CollabContext>) {
+    async onAuthenticate({ documentName, token, requestHeaders, requestParameters, connectionConfig }: onAuthenticatePayload<CollabContext>) {
       const header = requestHeaders.get("authorization") ?? undefined;
       const cookie = requestHeaders.get("cookie") ?? undefined;
       const bearer = token || requestParameters.get("token") || header?.replace(/^Bearer\s+/i, "");
@@ -67,17 +79,38 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       if (!auth) throw new Error("unauthorized");
 
       const nodeId = parseDocName(documentName);
+      let readOnly = false;
       await tx(deps.pool, async (c) => {
-        await assertAccess(c, auth.principal, "editor", { type: "node", id: nodeId });
+        // 只要具备 viewer 及以上权限即可建立协作订阅；若不具备 editor 权限则由 Hocuspocus 强制设为 readOnly。
+        await assertAccess(c, auth.principal, "viewer", { type: "node", id: nodeId });
         const { denyRead } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId);
         if (denyRead.size > 0) {
           throw Object.assign(new Error("block-read-restricted"), {
             reason: "当前页面包含对您隐藏的受限块，已停用全量协作流以保护块级隐私",
           });
         }
+        try {
+          await assertAccess(c, auth.principal, "editor", { type: "node", id: nodeId });
+        } catch (err) {
+          if (err instanceof AppError && err.code === "forbidden") {
+            readOnly = true;
+          } else {
+            throw err;
+          }
+        }
       });
 
-      return { principal: auth.principal, credentialId: auth.credentialId, nodeId, workspaceId: auth.principal.workspace_id } as Partial<CollabContext>;
+      if (readOnly) {
+        connectionConfig.readOnly = true;
+      }
+
+      return {
+        principal: auth.principal,
+        credentialId: auth.credentialId,
+        nodeId,
+        workspaceId: auth.principal.workspace_id,
+        readOnly,
+      } as Partial<CollabContext>;
     },
 
     async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload<CollabContext>) {
@@ -100,7 +133,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
           throw new Error("only documents and records can be edited collaboratively");
         }
         if (row.workspace_id !== principal.workspace_id) return null;
-        await assertAccess(c, principal, "editor", { type: "node", id: nodeId });
+        await assertAccess(c, principal, "viewer", { type: "node", id: nodeId });
         return row;
       });
       if (!meta) throw new Error("not found");
@@ -120,12 +153,12 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
             );
           }
           // 若 nodes.doc 在协作会话外（如 MCP / REST / 会话回滚）发生过更新，
-          // 在既有 Y.Doc 上调用 replaceYDoc 生成删除墓碑并灌入新块树，避免闪回旧版或重复块。
+          // 按块 ID 增量同步进既有 Y.Doc，避免覆盖未修改块的 Yjs 历史与并发增量。
           if (meta.updated_at.getTime() > collabMeta.updatedAt.getTime() + 50) {
             const currentTree = yDocToTree(document, deps.schema, { authorFallback: principal.id });
             const drift = diffTrees(currentTree, dbTree);
             if (drift.added.length > 0 || drift.removed.length > 0 || drift.changed.length > 0) {
-              replaceYDoc(dbTree, deps.schema, document);
+              patchYDocIncremental(dbTree, deps.schema, document);
               needStore = true;
             }
           }
@@ -169,59 +202,72 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     async onStoreDocument({ document, documentName, lastContext }: onStoreDocumentPayload<CollabContext>) {
       const nodeId = parseDocName(documentName);
       const principal = lastContext?.principal;
-      if (!principal) return;
+      if (!principal || lastContext?.readOnly) return;
 
-      // 0) 内存里的这份可能已经被客户端镜像的旧副本污染过
-      //    （见 dedupeTopLevelBlocks 的说明）。落库前先清掉，否则投影必抛
-      const dropped = dedupeTopLevelBlocks(document);
-      if (dropped.length > 0) {
-        log(`dropped ${dropped.length} duplicate blocks in ${nodeId}`);
-      }
+      const task = (async () => {
+        // 0) 内存里的这份可能已经被客户端镜像的旧副本污染过
+        //    （见 dedupeTopLevelBlocks 的说明）。落库前先清掉，否则投影必抛
+        const dropped = dedupeTopLevelBlocks(document);
+        if (dropped.length > 0) {
+          log(`dropped ${dropped.length} duplicate blocks in ${nodeId}`);
+        }
 
-      // 1) 二进制：只用于重连恢复
-      await store.store(
-        principal.workspace_id,
-        nodeId,
-        Y.encodeStateAsUpdate(document),
-        principal.id,
-        null,
-      );
-
-      // 2) 真相：投影回块树，走注册表写 nodes.doc + changes
-      try {
-        const r = await persistDocument(
-          { pool: deps.pool, registry: deps.registry, schema: deps.schema },
-          { nodeId, ydoc: document, principal, rationale: "协作编辑" },
+        // 1) 二进制：只用于重连恢复（整份状态只编码写入一次）
+        await store.store(
+          principal.workspace_id,
+          nodeId,
+          Y.encodeStateAsUpdate(document),
+          principal.id,
+          null,
         );
-        if (r) {
-          log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
-          // 刷新 node_collab.updated_at 使其不早于本次协作落库的 nodes.updated_at
-          await store.store(
-            principal.workspace_id,
-            nodeId,
-            Y.encodeStateAsUpdate(document),
-            principal.id,
-            null,
+
+        // 2) 真相：投影回块树，走注册表写 nodes.doc + changes
+        try {
+          const r = await persistDocument(
+            { pool: deps.pool, registry: deps.registry, schema: deps.schema },
+            { nodeId, ydoc: document, principal, rationale: "协作编辑" },
+          );
+          if (r) {
+            log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
+            // 仅轻量推进 updated_at，避免重复编码并第二次写入整份 Y.Doc 二进制
+            await store.touchUpdatedAt(principal.workspace_id, nodeId);
+          }
+          // 给这一篇文档的所有连接回一条回执。客户端只知道「WebSocket 连着」，
+          // 不知道「刚才的输入已经进库了」——这两件事在状态栏里必须分开显示，
+          // 否则用户看到「已同步」时其实还停在服务端内存里。
+          // r 为 null 表示投影结果与库里的块树逐块一致（常见的是一次没人编辑的
+          // 节流触发），那也算保存成功：不回执的话状态条会一直停在「保存中」
+          document.broadcastStateless(
+            JSON.stringify({ type: "persisted", nodeId, changeId: r?.changeId ?? null }),
+          );
+        } catch (e) {
+          // 落库失败不能丢二进制：下次 store 或重连还能再投影
+          log(`persist failed for ${nodeId}: ${(e as Error).message}`);
+          // 失败也要说：客户端据此把状态条恢复到「已同步」而不是一直停在「保存中」
+          document.broadcastStateless(
+            JSON.stringify({ type: "persist-failed", nodeId, message: (e as Error).message }),
           );
         }
-        // 给这一篇文档的所有连接回一条回执。客户端只知道「WebSocket 连着」，
-        // 不知道「刚才的输入已经进库了」——这两件事在状态栏里必须分开显示，
-        // 否则用户看到「已同步」时其实还停在服务端内存里。
-        // r 为 null 表示投影结果与库里的块树逐块一致（常见的是一次没人编辑的
-        // 节流触发），那也算保存成功：不回执的话状态条会一直停在「保存中」
-        document.broadcastStateless(
-          JSON.stringify({ type: "persisted", nodeId, changeId: r?.changeId ?? null }),
-        );
-      } catch (e) {
-        // 落库失败不能丢二进制：下次 store 或重连还能再投影
-        log(`persist failed for ${nodeId}: ${(e as Error).message}`);
-        // 失败也要说：客户端据此把状态条恢复到「已同步」而不是一直停在「保存中」
-        document.broadcastStateless(
-          JSON.stringify({ type: "persist-failed", nodeId, message: (e as Error).message }),
-        );
+      })();
+
+      activeStores.add(task);
+      try {
+        await task;
+      } finally {
+        activeStores.delete(task);
       }
     },
   });
+
+  async function waitForPendingStores(): Promise<void> {
+    hocuspocus.flushPendingStores();
+    // flushPendingStores 同步触发异步 onStoreDocument，让出一个宏任务确保所有任务进入 activeStores
+    await new Promise((r) => setTimeout(r, 20));
+    while (activeStores.size > 0) {
+      await Promise.allSettled([...activeStores]);
+    }
+  }
+  pendingStoreWaiters.set(hocuspocus, waitForPendingStores);
 
   const wss = new WebSocketServer({ noServer: true });
 
@@ -263,7 +309,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     const tree: BlockTree = isBlockTree(rawDoc) ? rawDoc : { version: 1, root: [], blocks: {} };
     const liveDoc = hocuspocus.documents.get(nodeId);
     if (liveDoc) {
-      replaceYDoc(tree, deps.schema, liveDoc);
+      patchYDocIncremental(tree, deps.schema, liveDoc);
       await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(liveDoc), editorId, null);
       liveDoc.broadcastStateless(
         JSON.stringify({ type: "external-doc-updated", nodeId, editorId }),
@@ -274,7 +320,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     if (existing) {
       const ydoc = new Y.Doc();
       Y.applyUpdate(ydoc, existing);
-      replaceYDoc(tree, deps.schema, ydoc);
+      patchYDocIncremental(tree, deps.schema, ydoc);
       await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(ydoc), editorId, null);
     }
   }
@@ -287,7 +333,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
   }
 
   async function close() {
-    hocuspocus.flushPendingStores();
+    await waitForPendingStores();
     for (const client of wss.clients) client.close(1001, "server shutting down");
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
@@ -325,9 +371,13 @@ function parseDocName(name: string): string {
   return name;
 }
 
-/** 供测试与运维：把待落库的协作态立刻写出，不等 debounce */
+/** 供测试与运维：把待落库的协作态立刻写出并等待所有落库任务完成 */
 export async function flushCollab(ctx: { hocuspocus: Hocuspocus<CollabContext> }) {
+  const waiter = pendingStoreWaiters.get(ctx.hocuspocus);
+  if (waiter) {
+    await waiter();
+    return;
+  }
   ctx.hocuspocus.flushPendingStores();
-  // flush 同步触发异步 hook，给它一点时间跑完
   await new Promise((r) => setTimeout(r, 300));
 }

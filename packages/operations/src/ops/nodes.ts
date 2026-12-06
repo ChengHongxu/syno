@@ -413,6 +413,8 @@ export const nodeList = defineOp({
   input: z.object({
     spaceId: z.string().optional(),
     parentId: z.string().optional(),
+    /** 排除指定节点类型（例如侧栏导航不需要拉取海量 database record 行） */
+    excludeTypes: z.array(z.string()).max(16).optional(),
     limit: z.number().int().min(1).max(200).default(50),
     // 上一页最后一条的 sortKey。sort_key 只在同级内唯一，所以必须成对带上 id，
     // 否则跨父节点的全空间列表会漏掉同键的节点。
@@ -440,12 +442,14 @@ export const nodeList = defineOp({
     if (!input.after) {
       await sweepExpiredNodes(c, ctx.principal.workspace_id);
     }
+    const excludeTypes = input.excludeTypes && input.excludeTypes.length > 0 ? input.excludeTypes : null;
     const res = await c.query<NodeRow>(
       `select n.* from nodes n
         where n.workspace_id = $1 and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)
           and ($3::text is null or n.parent_id = $3)
           and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
+          and ($8::text[] is null or not (n.type = any($8::text[])))
           and ${nodeViewerAclExistsSql("$7", "n")}
         order by n.sort_key collate "C", n.id
         limit $6`,
@@ -457,6 +461,7 @@ export const nodeList = defineOp({
         input.after?.id ?? null,
         input.limit,
         subjectOf(ctx.principal.id),
+        excludeTypes,
       ],
     );
     const nodes = res.rows.map(toNodeView);

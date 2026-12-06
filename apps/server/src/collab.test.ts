@@ -12,6 +12,7 @@ import * as Y from "yjs";
 import WebSocket from "ws";
 import { HocuspocusProvider, type HocuspocusProviderConfiguration } from "@hocuspocus/provider";
 import { migrate } from "@syno/db";
+import type { BlockTree } from "@syno/blocks";
 import { OperationRegistry } from "@syno/operations";
 import { ulid, sha256Hex } from "@syno/shared";
 import { buildServer } from "./http.js";
@@ -146,8 +147,8 @@ function waitSynced(provider: HocuspocusProvider, ms = 5000): Promise<void> {
   });
 }
 
-async function nodeDoc() {
-  const res = await pool.query<{ doc: { root: string[]; blocks: Record<string, { content: { text?: string }[] }> } }>(
+async function nodeDoc(): Promise<BlockTree> {
+  const res = await pool.query<{ doc: BlockTree }>(
     "select doc from nodes where id = $1",
     [nodeId],
   );
@@ -243,4 +244,58 @@ test("没有写权限的 token 连不上", async () => {
   }));
   assert.ok(failed.length > 0);
   provider.destroy();
+});
+
+test("syncExternalDoc 增量合并：不覆写未改动块且通知在线连接", async () => {
+  const client = connect();
+  await waitSynced(client.provider);
+
+  const before = await nodeDoc();
+  const [headId, p1Id, p2Id] = before.root;
+  assert.ok(headId && p1Id && p2Id);
+
+  // 外部（模拟 MCP/REST）仅改写 p2 并新增末尾块，同时保留 p1 原样
+  const externalTree: BlockTree = {
+    version: 1,
+    root: [headId, p1Id, p2Id, "01EXTBLK000000000000000001"],
+    blocks: {
+      ...before.blocks,
+      [p2Id]: {
+        ...before.blocks[p2Id]!,
+        content: [{ type: "text", text: "外部增量改写的第二段" }],
+      },
+      "01EXTBLK000000000000000001": {
+        id: "01EXTBLK000000000000000001",
+        type: "paragraph",
+        content: [{ type: "text", text: "外部追加块" }],
+        props: {},
+        author: principalId,
+        lastEdit: principalId,
+        children: [],
+      },
+    },
+  };
+
+  const notified = new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 3000);
+    client.provider.on("stateless", ({ payload }: { payload: string }) => {
+      try {
+        const msg = JSON.parse(payload) as { type?: string };
+        if (msg.type === "external-doc-updated") {
+          clearTimeout(timer);
+          resolve(true);
+        }
+      } catch {}
+    });
+  });
+
+  await collab.syncExternalDoc(workspaceId, nodeId, externalTree, principalId);
+  assert.equal(await notified, true, "在线连接应收到 external-doc-updated 通知");
+
+  await new Promise((r) => setTimeout(r, 150));
+  const clientFrag = client.doc.getXmlFragment("content");
+  assert.equal(clientFrag.length, 4);
+  assert.equal((clientFrag.get(1) as Y.XmlElement).getAttribute("blockId"), p1Id);
+  assert.equal((clientFrag.get(3) as Y.XmlElement).getAttribute("blockId"), "01EXTBLK000000000000000001");
+  client.provider.destroy();
 });

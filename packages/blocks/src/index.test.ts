@@ -350,3 +350,66 @@ test("mention 行内节点：校验、纯文本、edges 与 nodeRefs 提取", ()
   );
 });
 
+test("diffTrees：捕获顶层 root 重排变更，不因单纯插入/删除产生误报", () => {
+  const a = normalizeTree(
+    [
+      { id: "B1", type: "paragraph", text: "一" },
+      { id: "B2", type: "paragraph", text: "二" },
+      { id: "B3", type: "paragraph", text: "三" },
+    ],
+    "human:cheng",
+  );
+  // 交换顶层块顺序：B1 与 B2 互换
+  const reordered = patchTree(a, [{ op: "move", blockId: "B2", parentId: null, afterId: null }], "human:cheng");
+  // 注意 afterId: null 在 patchTree 里是追加到末尾，得到 [B1, B3, B2]
+  const dReorder = diffTrees(a, reordered);
+  assert.deepEqual(dReorder.added, []);
+  assert.deepEqual(dReorder.removed, []);
+  assert.ok(dReorder.changed.includes("B2"), "重排的顶层块必须进入 changed");
+  assert.ok(dReorder.changed.includes("B3"), "顺位受影响的顶层块应进入 changed");
+
+  // 单纯删除首块：不应产生多余 changed
+  const deleted = patchTree(a, [{ op: "delete", blockId: "B1" }], "human:cheng");
+  const dDel = diffTrees(a, deleted);
+  assert.deepEqual(dDel.removed, ["B1"]);
+  assert.deepEqual(dDel.changed, []);
+});
+
+test("patchTree：insert 与 move 严格校验 MAX_DEPTH（≤ 8 层）", () => {
+  // 构造 8 层合法嵌套树
+  type NestedBlock = { id: string; type: string; children?: NestedBlock[] };
+  const makeNested = (depth: number): NestedBlock =>
+    depth === 1
+      ? { id: "D8", type: "paragraph" }
+      : { id: `D${9 - depth}`, type: "blockquote", children: [makeNested(depth - 1)] };
+  const deepTree = normalizeTree([makeNested(8)], "human:cheng");
+
+  // 在第 8 层下继续 insert 应报错
+  assert.throws(
+    () =>
+      patchTree(
+        deepTree,
+        [{ op: "insert", parentId: "D8", block: { type: "paragraph", text: "越界" } }],
+        "human:cheng",
+      ),
+    /超过 8 层/,
+  );
+
+  // 把含子树的块 move 到第 7 层下（总深 9）也应报错
+  const withTwo = patchTree(
+    deepTree,
+    [
+      {
+        op: "insert",
+        parentId: null,
+        block: { id: "SUB1", type: "blockquote", children: [{ id: "SUB2", type: "paragraph", text: "子" }] },
+      },
+    ],
+    "human:cheng",
+  );
+  assert.throws(
+    () => patchTree(withTwo, [{ op: "move", blockId: "SUB1", parentId: "D7" }], "human:cheng"),
+    /超过 8 层/,
+  );
+});
+
