@@ -34,15 +34,63 @@ export function signWebhookPayload(secret: string, timestampSec: number, rawBody
   return `sha256=${digest}`;
 }
 
+/** 将合法 IPv6 字符串解析为 8 个 16-bit 分组（支持 :: 压缩与末尾嵌入式 IPv4） */
+function parseIpv6Groups(raw: string): number[] | null {
+  let addr = raw.trim().toLowerCase();
+  const zoneIdx = addr.indexOf("%");
+  if (zoneIdx >= 0) addr = addr.slice(0, zoneIdx);
+
+  // 处理末尾嵌入式 IPv4（如 ::ffff:127.0.0.1 或 0:0:0:0:0:ffff:127.0.0.1）
+  const lastColon = addr.lastIndexOf(":");
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes(".")) {
+    const v4Part = addr.slice(lastColon + 1);
+    const octets = v4Part.split(".").map((n) => Number(n));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = addr.split("::");
+  if (halves.length > 2) return null;
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const segs = part.split(":");
+    const nums: number[] = [];
+    for (const s of segs) {
+      if (!/^[0-9a-f]{1,4}$/.test(s)) return null;
+      nums.push(parseInt(s, 16));
+    }
+    return nums;
+  };
+
+  const left = parsePart(halves[0]!);
+  const right = halves.length === 2 ? parsePart(halves[1]!) : [];
+  if (!left || !right) return null;
+
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function groupsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 /** 判断 IPv4 / IPv6 是否属于回环、私网、链路本地或保留地址段。 */
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const normalized = ip.trim().toLowerCase();
-  if (normalized.startsWith("::ffff:")) {
-    return isPrivateOrReservedIp(normalized.slice("::ffff:".length));
-  }
-  const family = isIP(normalized);
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const zoneIdx = normalized.indexOf("%");
+  const clean = zoneIdx >= 0 ? normalized.slice(0, zoneIdx) : normalized;
+  const family = isIP(clean);
   if (family === 4) {
-    const parts = normalized.split(".").map((n) => Number(n));
+    const parts = clean.split(".").map((n) => Number(n));
     if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
     const [a, b] = [parts[0]!, parts[1]!];
     if (a === 0) return true; // 0.0.0.0/8
@@ -56,16 +104,44 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     return false;
   }
   if (family === 6) {
-    if (normalized === "::" || normalized === "::1") return true;
-    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // fc00::/7 ULA
-    if (
-      normalized.startsWith("fe8") ||
-      normalized.startsWith("fe9") ||
-      normalized.startsWith("fea") ||
-      normalized.startsWith("feb")
-    ) {
-      return true; // fe80::/10 link-local
+    const g = parseIpv6Groups(clean);
+    if (!g) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    // ::/128 (unspecified) & ::1/128 (loopback) & ::/96 (deprecated IPv4-compatible, e.g. ::127.0.0.1 / ::7f00:1)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return true;
+    // ::ffff:0:0/96 (IPv4-mapped IPv6, both dotted and hex forms like ::ffff:7f00:1)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+      return isPrivateOrReservedIp(groupsToIpv4(g6, g7));
     }
+    // ::ffff:0:0:0/96 (IPv4-translated)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true;
+    // 64:ff9b::/96 (NAT64 well-known prefix)
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      return isPrivateOrReservedIp(groupsToIpv4(g6, g7));
+    }
+    // 64:ff9b:1::/48 (NAT64 local-use)
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return true;
+    // 100::/64 (discard-only)
+    if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+    // 2001::/32 (Teredo) & 2001:db8::/32 (documentation)
+    if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true;
+    // 2002::/16 (6to4 embedded IPv4)
+    if (g0 === 0x2002) return isPrivateOrReservedIp(groupsToIpv4(g1, g2));
+    // fc00::/7 (ULA)
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    // fe80::/10 (link-local) & fec0::/10 (deprecated site-local)
+    if ((g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0) return true;
+    // ff00::/8 (multicast)
+    if ((g0 & 0xff00) === 0xff00) return true;
     return false;
   }
   return true;
@@ -90,7 +166,8 @@ export async function validateWebhookTargetUrl(
     throw new AppError("bad_request", "Webhook 目标 URL 不允许包含内嵌账号密码");
   }
 
-  const localPermitted = allowLocal && process.env.SYNO_ALLOW_LOCAL_WEBHOOKS !== "false";
+  // fail-closed：必须显式设置 SYNO_ALLOW_LOCAL_WEBHOOKS=true 才允许本地/私网目标
+  const localPermitted = allowLocal && process.env.SYNO_ALLOW_LOCAL_WEBHOOKS === "true";
   const host = parsed.hostname.replace(/^\[|\]$/g, "");
 
   if (!localPermitted) {

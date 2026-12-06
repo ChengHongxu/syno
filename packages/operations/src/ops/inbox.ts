@@ -1,9 +1,12 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AppError } from "@syno/shared";
+import { isBlockTree } from "@syno/blocks";
+import type { PrincipalRow } from "@syno/db";
 import { defineOp } from "../types.js";
 import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { recordChange } from "../audit.js";
+import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
 
 /**
  * 自动时效巡检（docs/01-product-thesis.md）：
@@ -95,11 +98,36 @@ const WORKSPACE_VIEWER_ACL_SQL = `
   )
 `;
 
+async function filterVisibleMentions<T extends { source_node_id: string; block_id: string; source_doc?: unknown }>(
+  c: PoolClient,
+  principal: PrincipalRow,
+  rows: T[],
+): Promise<T[]> {
+  if (rows.length === 0) return rows;
+  const nodeIds = [...new Set(rows.map((r) => r.source_node_id))];
+  const denyMap = await loadBulkDenyReadByNode(c, principal, nodeIds);
+  if (denyMap.size === 0) return rows;
+
+  const hiddenByNode = new Map<string, Set<string>>();
+  for (const [nid, denySet] of denyMap) {
+    const sample = rows.find((r) => r.source_node_id === nid);
+    const hidden = new Set(denySet);
+    if (sample && isBlockTree(sample.source_doc)) {
+      for (const id of expandWithDescendants(sample.source_doc, denySet)) {
+        hidden.add(id);
+      }
+    }
+    hiddenByNode.set(nid, hidden);
+  }
+  return rows.filter((r) => !hiddenByNode.get(r.source_node_id)?.has(r.block_id));
+}
+
 async function computeInboxCounts(
   c: PoolClient,
   workspaceId: string,
-  principalId: string,
+  principal: PrincipalRow,
 ): Promise<InboxCounts> {
+  const principalId = principal.id;
   const viewerSubject = subjectOf(principalId);
 
   const res = await c.query<{
@@ -156,7 +184,26 @@ async function computeInboxCounts(
 
   const row = res.rows[0];
   const proposals = Number(row?.proposals ?? 0);
-  const mentions = Number(row?.mentions ?? 0);
+  let mentions = Number(row?.mentions ?? 0);
+  if (mentions > 0) {
+    const unreadMentions = await c.query<{
+      source_node_id: string;
+      block_id: string;
+      source_doc: unknown;
+    }>(
+      `select m.source_node_id, m.block_id, n.doc as source_doc
+         from node_mentions m
+         join nodes n on n.id = m.source_node_id
+        where m.workspace_id = $1
+          and m.target_principal_id = $3
+          and m.read_at is null
+          and n.deleted_at is null
+          and ${NODE_VIEWER_ACL_SQL}`,
+      [workspaceId, viewerSubject, principalId],
+    );
+    const visibleUnread = await filterVisibleMentions(c, principal, unreadMentions.rows);
+    mentions = visibleUnread.length;
+  }
   const stale = Number(row?.stale ?? 0);
   const failedTasks = Number(row?.failed_tasks ?? 0);
 
@@ -244,7 +291,7 @@ export const inboxSummary = defineOp({
   mcp: true,
   async execute(_input, ctx, c) {
     await sweepExpiredNodes(c, ctx.principal.workspace_id);
-    const counts = await computeInboxCounts(c, ctx.principal.workspace_id, ctx.principal.id);
+    const counts = await computeInboxCounts(c, ctx.principal.workspace_id, ctx.principal);
     return { counts };
   },
 });
@@ -275,13 +322,14 @@ export const inboxList = defineOp({
     const viewerSubject = subjectOf(ctx.principal.id);
 
     await sweepExpiredNodes(c, wsId);
-    const counts = await computeInboxCounts(c, wsId, ctx.principal.id);
+    const counts = await computeInboxCounts(c, wsId, ctx.principal);
 
     const mentionRows = await c.query<{
       id: string;
       source_node_id: string;
       source_title: string;
       source_type: string;
+      source_doc: unknown;
       space_id: string;
       space_name: string;
       block_id: string;
@@ -297,6 +345,7 @@ export const inboxList = defineOp({
               m.source_node_id,
               n.title as source_title,
               n.type as source_type,
+              n.doc as source_doc,
               n.space_id as space_id,
               sp.name as space_name,
               m.block_id,
@@ -321,7 +370,8 @@ export const inboxList = defineOp({
       [wsId, viewerSubject, ctx.principal.id, input.includeReadMentions, input.limit],
     );
 
-    const mentions: MentionInboxItem[] = mentionRows.rows.map((r) => ({
+    const visibleMentionRows = await filterVisibleMentions(c, ctx.principal, mentionRows.rows);
+    const mentions: MentionInboxItem[] = visibleMentionRows.map((r) => ({
       id: r.id,
       sourceNodeId: r.source_node_id,
       sourceTitle: r.source_title || "无标题",

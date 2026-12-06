@@ -203,6 +203,9 @@ export async function resolveBearer(
         if (!allowed.includes(normalizeResourceUrl(row.oauth_resource))) {
           return null;
         }
+      } else if (normalizeResourceUrl(row.oauth_resource).endsWith("/mcp")) {
+        // 受众隔离：受限于 /mcp 资源的 OAuth 令牌禁止跨受众调用通用 REST /api/* 路由
+        return null;
       }
 
       void pool

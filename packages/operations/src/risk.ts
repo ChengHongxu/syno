@@ -63,6 +63,8 @@ export interface RiskSignals {
   isVerified?: boolean;
   /** 触及的敏感字段显示名列表 */
   touchedSensitiveFields?: string[];
+  /** 是否正在解锁已锁定页面 */
+  unlockingLockedPage?: boolean;
 
   /* ── 影响面 ── */
   removedBlocks?: number;
@@ -123,6 +125,11 @@ export function computeRisk(signals: RiskSignals): RiskAssessment {
   if (signals.isVerified) {
     risk = maxRisk(risk, 3);
     pushReason("目标已标记为「已验证」");
+  }
+
+  if (signals.unlockingLockedPage) {
+    risk = maxRisk(risk, 3);
+    pushReason("解锁已锁定页面");
   }
 
   const sensitiveFields = signals.touchedSensitiveFields ?? [];
@@ -210,8 +217,10 @@ async function countIncomingBacklinks(
 
 const NODE_MUTATION_OPS = new Set([
   "node.updateTitle",
+  "node.updateProps",
   "node.setBlocks",
   "node.patchBlocks",
+  "node.restoreRevision",
   "node.move",
   "node.delete",
 ]);
@@ -238,8 +247,12 @@ export async function assessOpRisk(
 
   if (NODE_MUTATION_OPS.has(op.name) && typeof input.nodeId === "string") {
     const nodeId = input.nodeId;
-    const nodeRes = await c.query<{ review_state: string; doc: unknown }>(
-      "select review_state, doc from nodes where id = $1 and deleted_at is null",
+    const nodeRes = await c.query<{
+      review_state: string;
+      doc: unknown;
+      props: Record<string, unknown> | null;
+    }>(
+      "select review_state, doc, props from nodes where id = $1 and deleted_at is null",
       [nodeId],
     );
     const node = nodeRes.rows[0];
@@ -249,6 +262,18 @@ export async function assessOpRisk(
 
       if (op.name === "node.move" || op.name === "node.delete") {
         signals.descendantCount = await descendantCount(c, nodeId);
+      }
+
+      if (op.name === "node.updateProps" && input.props && typeof input.props === "object") {
+        const curStyle = (node.props?.pageStyle ?? null) as Record<string, unknown> | null;
+        const wasLocked = Boolean(curStyle && curStyle.locked === true);
+        const patchProps = input.props as Record<string, unknown>;
+        if (wasLocked && "pageStyle" in patchProps) {
+          const nextStyle = patchProps.pageStyle as Record<string, unknown> | null;
+          if (nextStyle === null || (typeof nextStyle === "object" && nextStyle.locked !== true)) {
+            signals.unlockingLockedPage = true;
+          }
+        }
       }
 
       if (op.name === "node.setBlocks" && Array.isArray(input.blocks)) {
@@ -272,6 +297,20 @@ export async function assessOpRisk(
           signals.removedBlocks = patches.filter((p) => p.op === "delete").length;
           signals.changedBlocks = patches.filter((p) => p.op === "update" || p.op === "move").length;
           signals.addedBlocks = patches.filter((p) => p.op === "insert").length;
+        }
+      } else if (op.name === "node.restoreRevision" && typeof input.revisionId === "string") {
+        const revRes = await c.query<{ doc: unknown }>(
+          "select doc from node_revisions where id = $1 and workspace_id = $2 and node_id = $3",
+          [input.revisionId, ctx.principal.workspace_id, nodeId],
+        );
+        const revDoc = revRes.rows[0]?.doc;
+        if (revDoc !== undefined) {
+          const before: BlockTree = isBlockTree(node.doc) ? node.doc : EMPTY_TREE;
+          const after: BlockTree = isBlockTree(revDoc) ? revDoc : EMPTY_TREE;
+          const diff = diffTrees(before, after);
+          signals.removedBlocks = diff.removed.length;
+          signals.changedBlocks = diff.changed.length;
+          signals.addedBlocks = diff.added.length;
         }
       }
     }

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { tx, type PrincipalRow } from "@syno/db";
-import { AppError, keyBetween, ulid } from "@syno/shared";
+import { AppError, keyBetween, sha256Hex, ulid } from "@syno/shared";
 import { recordChange, type OpContext } from "@syno/operations";
 import {
   SESSION_COOKIE_NAME,
@@ -15,6 +15,48 @@ import {
 } from "./auth.js";
 
 const SESSION_TTL_SECONDS = 7 * 24 * 3600; // 7 天
+const LOGIN_RATE_WINDOW_MS = 5 * 60_000;
+const LOGIN_MAX_FAILURES = 10;
+
+interface RateEntry {
+  failures: number[];
+}
+
+function createFailureLimiter(windowMs: number, maxFailures: number) {
+  const buckets = new Map<string, RateEntry>();
+  const prune = (now: number) => {
+    if (buckets.size <= 2000) return;
+    for (const [k, v] of buckets) {
+      const kept = v.failures.filter((t) => now - t < windowMs);
+      if (kept.length === 0) buckets.delete(k);
+      else v.failures = kept;
+    }
+  };
+  return {
+    isLimited(key: string): boolean {
+      const now = Date.now();
+      const entry = buckets.get(key);
+      if (!entry) return false;
+      entry.failures = entry.failures.filter((t) => now - t < windowMs);
+      if (entry.failures.length === 0) {
+        buckets.delete(key);
+        return false;
+      }
+      return entry.failures.length >= maxFailures;
+    },
+    recordFailure(key: string): void {
+      const now = Date.now();
+      prune(now);
+      const entry = buckets.get(key) ?? { failures: [] };
+      entry.failures = entry.failures.filter((t) => now - t < windowMs);
+      entry.failures.push(now);
+      buckets.set(key, entry);
+    },
+    clear(key: string): void {
+      buckets.delete(key);
+    },
+  };
+}
 
 function isSecureReq(req: FastifyRequest): boolean {
   const proto = req.headers["x-forwarded-proto"];
@@ -27,6 +69,7 @@ export function registerPasswordAuthRoutes(
   pool: Pool,
   resolveReq: (req: FastifyRequest) => Promise<AuthResult | null>,
 ) {
+  const loginLimiter = createFailureLimiter(LOGIN_RATE_WINDOW_MS, LOGIN_MAX_FAILURES);
   app.get("/api/auth/status", async (req, reply) => {
     const wsRes = await pool.query<{ id: string; name: string }>(
       "select id, name from workspaces order by created_at asc limit 1",
@@ -212,6 +255,14 @@ export function registerPasswordAuthRoutes(
       return reply.code(400).send({ error: { code: "bad_request", message: "请填写邮箱与密码" } });
     }
 
+    const rateKey = `${req.ip ?? "unknown"}:${email}`;
+    if (loginLimiter.isLimited(rateKey)) {
+      return reply
+        .code(429)
+        .header("retry-after", String(Math.ceil(LOGIN_RATE_WINDOW_MS / 1000)))
+        .send({ error: { code: "rate_limited", message: "登录失败次数过多，请 5 分钟后再试" } });
+    }
+
     const res = await pool.query<PrincipalRow & { credential_id: string; pw_hash: string }>(
       `select p.*, cr.id as credential_id, cr.token_hash as pw_hash
          from principals p
@@ -227,13 +278,17 @@ export function registerPasswordAuthRoutes(
     );
     const row = res.rows[0];
     if (!row) {
+      loginLimiter.recordFailure(rateKey);
       return reply.code(401).send({ error: { code: "unauthorized", message: "邮箱或密码不正确" } });
     }
 
     const ok = await verifyPassword(password, row.pw_hash);
     if (!ok) {
+      loginLimiter.recordFailure(rateKey);
       return reply.code(401).send({ error: { code: "unauthorized", message: "邮箱或密码不正确" } });
     }
+
+    loginLimiter.clear(rateKey);
 
     const ses = mintToken(SESSION_PREFIX);
     await pool.query(
@@ -275,7 +330,7 @@ export function registerPasswordAuthRoutes(
     if (auth.principal.kind !== "human") {
       return reply.code(403).send({ error: { code: "forbidden", message: "仅人类成员可设置登录密码" } });
     }
-    const body = (req.body ?? {}) as { email?: string; password?: string };
+    const body = (req.body ?? {}) as { email?: string; password?: string; currentPassword?: string };
     const email = (body.email ?? auth.principal.email ?? "").trim().toLowerCase();
     const password = body.password ?? "";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -285,9 +340,33 @@ export function registerPasswordAuthRoutes(
       return reply.code(400).send({ error: { code: "bad_request", message: "密码长度至少需要 8 位" } });
     }
 
+    // 识别调用者当前会话（若存在），改密后保留当前会话并吊销其他全部会话
+    const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+    const bearer = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice("Bearer ".length).trim()
+      : null;
+    const rawSession =
+      (bearer && bearer.startsWith(SESSION_PREFIX) ? bearer : null) ??
+      (cookieToken && cookieToken.startsWith(SESSION_PREFIX) ? cookieToken : null);
+    const currentSessionHash = rawSession ? sha256Hex(rawSession) : null;
+
     const pwHash = await hashPassword(password);
     try {
       await tx(pool, async (c) => {
+        const existingPw = await c.query<{ id: string; token_hash: string }>(
+          `select id, token_hash from credentials
+            where principal_id = $1 and kind = 'password' and revoked_at is null
+            order by created_at desc
+            limit 1`,
+          [auth.principal.id],
+        );
+        if (existingPw.rows[0]) {
+          const curPw = typeof body.currentPassword === "string" ? body.currentPassword : "";
+          if (!curPw || !(await verifyPassword(curPw, existingPw.rows[0].token_hash))) {
+            throw new AppError("forbidden", "修改已有密码必须提供正确的当前密码");
+          }
+        }
+
         const conflict = await c.query<{ id: string }>(
           `select id from principals
             where workspace_id = $1 and lower(email) = $2 and id <> $3`,
@@ -298,15 +377,34 @@ export function registerPasswordAuthRoutes(
         }
 
         await c.query("update principals set email = $2 where id = $1", [auth.principal.id, email]);
-        await c.query(
-          "update credentials set revoked_at = now() where principal_id = $1 and kind = 'password' and revoked_at is null",
-          [auth.principal.id],
-        );
         const credId = ulid();
         await c.query(
           `insert into credentials (id, principal_id, kind, label, token_hash)
            values ($1, $2, 'password', '邮箱密码凭据 (Argon2id)', $3)`,
           [credId, auth.principal.id, pwHash],
+        );
+
+        if (currentSessionHash) {
+          await c.query(
+            `update human_sessions set credential_id = $1
+              where principal_id = $2 and session_token_hash = $3 and revoked_at is null`,
+            [credId, auth.principal.id, currentSessionHash],
+          );
+          await c.query(
+            `update human_sessions set revoked_at = now()
+              where principal_id = $1 and revoked_at is null and session_token_hash <> $2`,
+            [auth.principal.id, currentSessionHash],
+          );
+        } else {
+          await c.query(
+            "update human_sessions set revoked_at = now() where principal_id = $1 and revoked_at is null",
+            [auth.principal.id],
+          );
+        }
+
+        await c.query(
+          "update credentials set revoked_at = now() where principal_id = $1 and kind = 'password' and id <> $2 and revoked_at is null",
+          [auth.principal.id, credId],
         );
 
         const auditCtx: OpContext = {

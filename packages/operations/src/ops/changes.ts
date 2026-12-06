@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { isBlockTree } from "@syno/blocks";
 import { defineOp } from "../types.js";
+import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
 
 export interface ChangeView {
   seq: string;
@@ -20,6 +23,41 @@ export interface ChangeView {
  * 查看变更。把 payload 里的块树（doc）剥掉——审计视图给人看的是「改了什么」，
  * 不是「改完之后整篇长什么样」；要全文去 node.get。
  */
+function sanitizeChangePayload(
+  op: string,
+  payload: Record<string, unknown>,
+  hiddenBlocks: ReadonlySet<string>,
+): Record<string, unknown> {
+  if (hiddenBlocks.size === 0) return payload;
+  const next: Record<string, unknown> = { ...payload };
+  if (next.diff && typeof next.diff === "object" && !Array.isArray(next.diff)) {
+    const d = { ...(next.diff as Record<string, unknown>) };
+    for (const key of ["added", "removed", "changed"] as const) {
+      if (Array.isArray(d[key])) {
+        d[key] = (d[key] as unknown[]).filter((id) => typeof id !== "string" || !hiddenBlocks.has(id));
+      }
+    }
+    next.diff = d;
+  }
+  if (Array.isArray(next.patches)) {
+    next.patches = (next.patches as unknown[]).map((raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+      const p = raw as Record<string, unknown>;
+      const bid = typeof p.blockId === "string" ? p.blockId : null;
+      const pid = typeof p.parentId === "string" ? p.parentId : null;
+      if ((bid && hiddenBlocks.has(bid)) || (pid && hiddenBlocks.has(pid))) {
+        return { op: p.op ?? "redacted", redacted: true };
+      }
+      return raw;
+    });
+  }
+  if (op === "comment.create" && typeof next.blockId === "string" && hiddenBlocks.has(next.blockId)) {
+    next.body = "[受保护内容已隐藏]";
+    if (next.quote) next.quote = "[受保护内容已隐藏]";
+  }
+  return next;
+}
+
 export const changeList = defineOp({
   name: "change.list",
   title: "查看变更记录",
@@ -50,20 +88,23 @@ export const changeList = defineOp({
       principal_id: string;
       session_id: string | null;
       node_id: string | null;
+      node_doc: unknown;
       payload: Record<string, unknown>;
       hash: string;
       prev_hash: string | null;
       created_at: Date;
     }>(
-      `select seq, id, op, status, risk_class, principal_id, session_id, node_id,
-              payload, hash, prev_hash, created_at
-         from changes
-        where workspace_id = $1
-          and ($2::text is null or node_id = $2)
-          and ($3::text is null or session_id = $3)
-          and ($4::text is null or principal_id = $4)
-          and ($5::text is null or proposal_id = $5)
-        order by seq desc
+      `select ch.seq, ch.id, ch.op, ch.status, ch.risk_class, ch.principal_id, ch.session_id, ch.node_id,
+              n.doc as node_doc, ch.payload, ch.hash, ch.prev_hash, ch.created_at
+         from changes ch
+         left join nodes n on n.id = ch.node_id
+        where ch.workspace_id = $1
+          and ($2::text is null or ch.node_id = $2)
+          and ($3::text is null or ch.session_id = $3)
+          and ($4::text is null or ch.principal_id = $4)
+          and ($5::text is null or ch.proposal_id = $5)
+          and (ch.node_id is null or n.id is null or ${nodeViewerAclExistsSql("$7", "n")})
+        order by ch.seq desc
         limit $6`,
       [
         ctx.principal.workspace_id,
@@ -72,23 +113,46 @@ export const changeList = defineOp({
         input.principalId ?? null,
         input.proposalId ?? null,
         input.limit,
+        subjectOf(ctx.principal.id),
       ],
     );
+
+    const nodeIds = [...new Set(res.rows.map((r) => r.node_id).filter((x): x is string => Boolean(x)))];
+    const denyMap = await loadBulkDenyReadByNode(c, ctx.principal, nodeIds);
+    const hiddenByNode = new Map<string, Set<string>>();
+    if (denyMap.size > 0) {
+      const docByNode = new Map<string, unknown>();
+      for (const r of res.rows) {
+        if (r.node_id && !docByNode.has(r.node_id)) docByNode.set(r.node_id, r.node_doc);
+      }
+      for (const [nid, denySet] of denyMap) {
+        const hidden = new Set(denySet);
+        const doc = docByNode.get(nid);
+        if (isBlockTree(doc)) {
+          for (const id of expandWithDescendants(doc, denySet)) hidden.add(id);
+        }
+        hiddenByNode.set(nid, hidden);
+      }
+    }
+
     return {
-      changes: res.rows.map((r) => ({
-        seq: r.seq,
-        id: r.id,
-        op: r.op,
-        status: r.status,
-        riskClass: r.risk_class,
-        principalId: r.principal_id,
-        sessionId: r.session_id,
-        nodeId: r.node_id,
-        payload: r.payload,
-        hash: r.hash,
-        prevHash: r.prev_hash,
-        createdAt: r.created_at.toISOString(),
-      })),
+      changes: res.rows.map((r) => {
+        const hidden = r.node_id ? hiddenByNode.get(r.node_id) : undefined;
+        return {
+          seq: r.seq,
+          id: r.id,
+          op: r.op,
+          status: r.status,
+          riskClass: r.risk_class,
+          principalId: r.principal_id,
+          sessionId: r.session_id,
+          nodeId: r.node_id,
+          payload: hidden ? sanitizeChangePayload(r.op, r.payload, hidden) : r.payload,
+          hash: r.hash,
+          prevHash: r.prev_hash,
+          createdAt: r.created_at.toISOString(),
+        };
+      }),
     };
   },
 });

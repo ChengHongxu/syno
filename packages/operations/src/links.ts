@@ -8,6 +8,7 @@
  * - 所有读取查询严格经过 nodeViewerAclExistsSql 过滤，杜绝跨空间或无权限节点的反向信息泄漏。
  */
 import type { PoolClient } from "pg";
+import type { PrincipalRow } from "@syno/db";
 import {
   blockText,
   extractBlockEdges,
@@ -17,6 +18,11 @@ import {
   type BlockTree,
 } from "@syno/blocks";
 import { nodeViewerAclExistsSql } from "./policy.js";
+import {
+  expandWithDescendants,
+  loadBulkDenyReadByNode,
+  loadEffectiveBlockRestrictions,
+} from "./block-acl.js";
 
 export type MaterializedEdgeKind = BlockEdgeKind | "rel_field";
 
@@ -295,9 +301,20 @@ export interface BacklinkRow {
   spaceId: string;
 }
 
+function expandedHiddenSet(doc: unknown, denyRead: ReadonlySet<string> | undefined): Set<string> {
+  if (!denyRead || denyRead.size === 0) return new Set();
+  const hidden = new Set(denyRead);
+  if (isBlockTree(doc)) {
+    for (const id of expandWithDescendants(doc, denyRead)) {
+      hidden.add(id);
+    }
+  }
+  return hidden;
+}
+
 /**
  * 反链与入向关系查询：谁引用、块级引用、同步嵌入或通过集合字段关联了当前节点。
- * 严格按来源节点 ACL 过滤（nodeViewerAclExistsSql）。
+ * 严格按来源节点 ACL（nodeViewerAclExistsSql）与块级 deny_read 过滤。
  */
 export async function queryBacklinks(
   c: PoolClient,
@@ -305,6 +322,7 @@ export async function queryBacklinks(
   targetNodeId: string,
   subject: string,
   limit: number,
+  principal?: PrincipalRow,
 ): Promise<BacklinkRow[]> {
   const targetDocRes = await c.query<{ doc: unknown }>(
     "select doc from nodes where id = $1 and workspace_id = $2",
@@ -341,7 +359,30 @@ export async function queryBacklinks(
     [workspaceId, targetNodeId, subject, limit],
   );
 
-  return res.rows.map((r) => {
+  let hiddenTarget = new Set<string>();
+  const hiddenSrcByNode = new Map<string, Set<string>>();
+  if (principal) {
+    const targetAcl = await loadEffectiveBlockRestrictions(c, principal, targetNodeId);
+    hiddenTarget = expandedHiddenSet(targetDoc, targetAcl.denyRead);
+    const srcIds = [...new Set(res.rows.map((r) => r.src_node))];
+    const srcDenyMap = await loadBulkDenyReadByNode(c, principal, srcIds);
+    if (srcDenyMap.size > 0) {
+      const docBySrc = new Map<string, unknown>();
+      for (const r of res.rows) {
+        if (!docBySrc.has(r.src_node)) docBySrc.set(r.src_node, r.doc);
+      }
+      for (const [nid, denySet] of srcDenyMap) {
+        hiddenSrcByNode.set(nid, expandedHiddenSet(docBySrc.get(nid), denySet));
+      }
+    }
+  }
+
+  const out: BacklinkRow[] = [];
+  for (const r of res.rows) {
+    if (r.dst_block && hiddenTarget.has(r.dst_block)) continue;
+    const srcHidden = hiddenSrcByNode.get(r.src_node);
+    if (r.src_block && srcHidden?.has(r.src_block)) continue;
+
     const fieldName = typeof r.props?.["fieldName"] === "string" ? r.props["fieldName"] : null;
     let snippet = "";
     if (r.kind === "rel_field") {
@@ -355,7 +396,7 @@ export async function queryBacklinks(
         snippet = r.props["snippet"];
       }
     }
-    return {
+    out.push({
       sourceNodeId: r.src_node,
       title: r.title,
       blockId: r.src_block ?? "",
@@ -367,8 +408,9 @@ export async function queryBacklinks(
       snippet,
       updatedAt: r.updated_at,
       spaceId: r.space_id,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export interface MaterializedEdgeItem {
@@ -384,15 +426,16 @@ export interface MaterializedEdgeItem {
   snippet: string;
 }
 
-/** 查询指定节点的出向与入向物化边（含未创建页目标与集合关系边），对端节点严格过 ACL */
+/** 查询指定节点的出向与入向物化边（含未创建页目标与集合关系边），对端节点及块级 deny_read 严格过 ACL */
 export async function queryNodeEdges(
   c: PoolClient,
   workspaceId: string,
   nodeId: string,
   subject: string,
   limit: number,
+  principal?: PrincipalRow,
 ): Promise<MaterializedEdgeItem[]> {
-  const incoming = await queryBacklinks(c, workspaceId, nodeId, subject, limit);
+  const incoming = await queryBacklinks(c, workspaceId, nodeId, subject, limit, principal);
   const outRes = await c.query<{
     src_block: string | null;
     dst_node: string | null;
@@ -403,9 +446,10 @@ export async function queryNodeEdges(
     dst_title: string | null;
     dst_type: string | null;
     dst_parent_id: string | null;
+    dst_doc: unknown;
   }>(
     `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
-            d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id
+            d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id, d.doc as dst_doc
        from edges e
        left join nodes d on d.id = e.dst_node and d.deleted_at is null
       where e.workspace_id = $1
@@ -418,6 +462,30 @@ export async function queryNodeEdges(
       limit $4`,
     [workspaceId, nodeId, subject, limit],
   );
+
+  let hiddenSrc = new Set<string>();
+  const hiddenDstByNode = new Map<string, Set<string>>();
+  if (principal && outRes.rows.length > 0) {
+    const srcAcl = await loadEffectiveBlockRestrictions(c, principal, nodeId);
+    if (srcAcl.denyRead.size > 0) {
+      const srcDocRes = await c.query<{ doc: unknown }>(
+        "select doc from nodes where id = $1 and workspace_id = $2",
+        [nodeId, workspaceId],
+      );
+      hiddenSrc = expandedHiddenSet(srcDocRes.rows[0]?.doc ?? null, srcAcl.denyRead);
+    }
+    const dstIds = [...new Set(outRes.rows.map((r) => r.dst_node).filter((x): x is string => Boolean(x)))];
+    const dstDenyMap = await loadBulkDenyReadByNode(c, principal, dstIds);
+    if (dstDenyMap.size > 0) {
+      const docByDst = new Map<string, unknown>();
+      for (const r of outRes.rows) {
+        if (r.dst_node && !docByDst.has(r.dst_node)) docByDst.set(r.dst_node, r.dst_doc);
+      }
+      for (const [nid, denySet] of dstDenyMap) {
+        hiddenDstByNode.set(nid, expandedHiddenSet(docByDst.get(nid), denySet));
+      }
+    }
+  }
 
   const items: MaterializedEdgeItem[] = incoming.map((b) => ({
     direction: "incoming",
@@ -433,6 +501,8 @@ export async function queryNodeEdges(
   }));
 
   for (const r of outRes.rows) {
+    if (r.src_block && hiddenSrc.has(r.src_block)) continue;
+    if (r.dst_node && r.dst_block && hiddenDstByNode.get(r.dst_node)?.has(r.dst_block)) continue;
     const fieldName = typeof r.props?.["fieldName"] === "string" ? r.props["fieldName"] : null;
     const rawSnippet = typeof r.props?.["snippet"] === "string" ? r.props["snippet"] : "";
     items.push({

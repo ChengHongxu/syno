@@ -772,6 +772,7 @@ function _eval(expr: string, g: PropGetter): unknown {
  */
 export async function hydrateFileFields(
   c: import("pg").PoolClient,
+  workspaceId: string,
   fields: Field[],
   rows: RecordView[],
 ): Promise<RecordView[]> {
@@ -788,8 +789,8 @@ export async function hydrateFileFields(
   const meta = new Map<string, { id: string; name: string; mime: string; size: number; url: string }>();
   if (allIds.size > 0) {
     const fres = await c.query<{ id: string; name: string; mime: string; size: string }>(
-      "select id, name, mime, size from files where id = any($1::text[]) and deleted_at is null",
-      [[...allIds]],
+      "select id, name, mime, size from files where workspace_id = $1 and id = any($2::text[]) and deleted_at is null",
+      [workspaceId, [...allIds]],
     );
     for (const r of fres.rows) {
       meta.set(r.id, { id: r.id, name: r.name, mime: r.mime, size: Number(r.size), url: `/api/files/${r.id}` });
@@ -1045,7 +1046,7 @@ async function enrichRecordsWithDerived(
   }
 
   // 文件字段存的是 id 数组，输出前补全成元数据
-  rows = await hydrateFileFields(c, fields, rows);
+  rows = await hydrateFileFields(c, workspaceId, fields, rows);
   return { rows, relationTitles };
 }
 

@@ -502,29 +502,28 @@ export function registerPortabilityRoutes(
     }
 
     // 对非 owner 主体执行 block_acl deny_read 脱敏，确保全库导出不绕过块级权限
+    let isWsOwner = false;
     const client = await pool.connect();
     try {
-      const subjects = [
-        `principal:${auth.principal.id}`,
-        ...(auth.principal.kind === "agent" ? ["agent:*"] : []),
-      ];
-      const aclRes = await client.query<{ node_id: string; block_id: string }>(
-        `select node_id, block_id from block_acl
-          where workspace_id = $1 and subject = any($2::text[]) and effect = 'deny_read'`,
-        [ws.id, subjects],
-      );
-      if (aclRes.rows.length > 0) {
-        // 检查是否为工作空间人类 owner
-        let isWsOwner = false;
-        if (auth.principal.kind === "human") {
-          const own = await client.query<{ id: string }>(
-            `select id from grants where workspace_id = $1 and subject = $2 and object = $3 and relation = 'owner'
-               and (expires_at is null or expires_at > now())`,
-            [ws.id, `principal:${auth.principal.id}`, `workspace:${ws.id}`],
-          );
-          isWsOwner = own.rows.length > 0;
-        }
-        if (!isWsOwner) {
+      if (auth.principal.kind === "human") {
+        const own = await client.query<{ id: string }>(
+          `select id from grants where workspace_id = $1 and subject = $2 and object = $3 and relation = 'owner'
+             and (expires_at is null or expires_at > now())`,
+          [ws.id, `principal:${auth.principal.id}`, `workspace:${ws.id}`],
+        );
+        isWsOwner = own.rows.length > 0;
+      }
+      if (!isWsOwner) {
+        const subjects = [
+          `principal:${auth.principal.id}`,
+          ...(auth.principal.kind === "agent" ? ["agent:*"] : []),
+        ];
+        const aclRes = await client.query<{ node_id: string; block_id: string }>(
+          `select node_id, block_id from block_acl
+            where workspace_id = $1 and subject = any($2::text[]) and effect = 'deny_read'`,
+          [ws.id, subjects],
+        );
+        if (aclRes.rows.length > 0) {
           const denyMap = new Map<string, Set<string>>();
           for (const r of aclRes.rows) {
             let s = denyMap.get(r.node_id);
@@ -558,24 +557,25 @@ export function registerPortabilityRoutes(
           ).rows
         : [];
 
-    // 收集附件：若是全库导出且未指定单空间，包含所有活文件；单空间导出只包含被引用的文件
+    // 收集附件：仅工作空间人类 owner 执行全库导出时包含未引用活文件；其余情况严格按可见节点引用的文件导出
     const refFileIds = extractWorkspaceFileRefs(nodes);
-    const filesRes = q.spaceId
-      ? refFileIds.size > 0
+    const includeAllWorkspaceFiles = !q.spaceId && isWsOwner;
+    const filesRes = includeAllWorkspaceFiles
+      ? await pool.query<ExportFileRow>(
+          `select id, name, mime, size, sha256, created_at
+             from files
+            where workspace_id = $1 and deleted_at is null
+            order by created_at asc`,
+          [ws.id],
+        )
+      : refFileIds.size > 0
         ? await pool.query<ExportFileRow>(
             `select id, name, mime, size, sha256, created_at
                from files
               where workspace_id = $1 and id = any($2::text[]) and deleted_at is null`,
             [ws.id, Array.from(refFileIds)],
           )
-        : { rows: [] as ExportFileRow[] }
-      : await pool.query<ExportFileRow>(
-          `select id, name, mime, size, sha256, created_at
-             from files
-            where workspace_id = $1 and deleted_at is null
-            order by created_at asc`,
-          [ws.id],
-        );
+        : { rows: [] as ExportFileRow[] };
 
     const zipEntries: ZipInputEntry[] = [];
     const fileZipPathMap = new Map<string, string>();

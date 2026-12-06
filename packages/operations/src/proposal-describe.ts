@@ -8,6 +8,7 @@
  * 只对待审提案计算——描述基于「此刻」的数据，提案执行后再算会失真（子页面已删、原文已改）。
  */
 import type { PoolClient } from "pg";
+import type { PrincipalRow } from "@syno/db";
 import {
   diffTrees,
   isBlockTree,
@@ -16,6 +17,7 @@ import {
   type BlockTree,
   type InputBlock,
 } from "@syno/blocks";
+import { loadEffectiveBlockRestrictions, redactBlockTree } from "./block-acl.js";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
 import {
@@ -155,10 +157,17 @@ function capped(effects: ChangeEffect[], kind: EffectKind, label: string): Chang
   return [...effects.slice(0, MAX_LIST), { kind, text: `另有 ${effects.length - MAX_LIST} 处${label}` }];
 }
 
-async function loadDoc(c: PoolClient, nodeId: string): Promise<BlockTree> {
-  const r = await c.query<{ doc: unknown }>("select doc from nodes where id = $1", [nodeId]);
+async function loadDoc(x: Ctx, nodeId: string): Promise<BlockTree> {
+  const r = await x.c.query<{ doc: unknown }>("select doc from nodes where id = $1", [nodeId]);
   const doc = r.rows[0]?.doc;
-  return isBlockTree(doc) ? doc : EMPTY_TREE;
+  if (!isBlockTree(doc)) return EMPTY_TREE;
+  if (x.viewerPrincipal) {
+    const { denyRead } = await loadEffectiveBlockRestrictions(x.c, x.viewerPrincipal, nodeId);
+    if (denyRead.size > 0) {
+      return redactBlockTree(doc, denyRead);
+    }
+  }
+  return doc;
 }
 
 function subtreeSize(tree: BlockTree, id: string): number {
@@ -193,7 +202,7 @@ async function locationOf(c: PoolClient, nodeId: string): Promise<string | null>
   return sp ? `${sp}根目录` : null;
 }
 
-type Ctx = { c: PoolClient; workspaceId: string; viewerSubject: string };
+type Ctx = { c: PoolClient; workspaceId: string; viewerSubject: string; viewerPrincipal?: PrincipalRow };
 type Payload = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
@@ -219,8 +228,8 @@ async function describeDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
     });
   }
 
-  // 只列审阅人自己看得到的来源文档
-  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50);
+  // 只列审阅人自己看得到的来源文档与块
+  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50, x.viewerPrincipal);
   const sources = [...new Map(refs.map((r) => [r.sourceNodeId, r.title])).values()].filter(Boolean);
   if (sources.length > 0) {
     out.push({
@@ -252,7 +261,7 @@ async function describeMove(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
 async function describeSetBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   const nodeId = str(p.nodeId);
   if (!nodeId || !Array.isArray(p.blocks)) return [];
-  const before = await loadDoc(x.c, nodeId);
+  const before = await loadDoc(x, nodeId);
   let after: BlockTree;
   try {
     after = normalizeTree(p.blocks as InputBlock[], "proposal-preview");
@@ -320,7 +329,7 @@ async function describeSetBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
 async function describePatchBlocksItems(x: Ctx, p: Payload): Promise<SelectableItem[]> {
   const nodeId = str(p.nodeId);
   if (!nodeId || !Array.isArray(p.patches)) return [];
-  const tree = await loadDoc(x.c, nodeId);
+  const tree = await loadDoc(x, nodeId);
   const items: SelectableItem[] = [];
   for (const [idx, raw] of (p.patches as Payload[]).entries()) {
     const key = String(idx);
@@ -403,7 +412,7 @@ async function describeUpdateTitle(x: Ctx, p: Payload): Promise<ChangeEffect[]> 
   const oldName = (await nodeTitle(x.c, nodeId)) ?? "「无标题」";
   const nextName = quoteName(typeof p.title === "string" ? p.title : "");
   const out: ChangeEffect[] = [{ kind: "change", text: `标题：${oldName} → ${nextName}` }];
-  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50);
+  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50, x.viewerPrincipal);
   const sources = [...new Map(refs.map((r) => [r.sourceNodeId, r.title])).values()].filter(Boolean);
   if (sources.length > 0) {
     out.push({

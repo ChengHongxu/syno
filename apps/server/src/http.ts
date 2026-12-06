@@ -1,9 +1,17 @@
 import Fastify from "fastify";
 import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
+import { tx } from "@syno/db";
 import type { OperationRegistry, OpContext } from "@syno/operations";
-import { resolveBearer } from "./auth.js";
-import { processOutboxBatch, readFileBytes, sweepExpiredNodes } from "@syno/operations";
+import { parseCookieValue, resolveBearer, SESSION_COOKIE_NAME } from "./auth.js";
+import {
+  nodeViewerAclExistsSql,
+  processOutboxBatch,
+  readFileBytes,
+  recordChange,
+  subjectOf,
+  sweepExpiredNodes,
+} from "@syno/operations";
 import { handleMcp } from "./mcp.js";
 import { allowedMcpResources, effectiveBaseUrl, registerOAuthRoutes } from "./oauth.js";
 import { registerPasswordAuthRoutes } from "./password-auth.js";
@@ -16,6 +24,22 @@ import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
 import { getSchema } from "@syno/editor";
 import type { Config } from "./config.js";
+
+const SAFE_INLINE_MIME_EXACT = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "application/pdf",
+]);
+
+function isSafeInlineMime(mime: string): boolean {
+  const base = mime.split(";")[0]!.trim().toLowerCase();
+  if (SAFE_INLINE_MIME_EXACT.has(base)) return true;
+  return base.startsWith("audio/") || base.startsWith("video/");
+}
 
 export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry) {
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
@@ -72,6 +96,49 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
   const resolveReq = (req: { headers: { authorization?: string; cookie?: string } }) =>
     resolve(req.headers.authorization, undefined, req.headers.cookie);
 
+  // CSRF 防护：对仅凭 HttpOnly Cookie 认证的写请求校验 Origin / Referer 同源与 Sec-Fetch-Site
+  app.addHook("preHandler", async (req, reply) => {
+    const method = req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
+    const path = req.url.split("?")[0] ?? "";
+    if (!path.startsWith("/api/") && path !== "/oauth/authorize/decision") return;
+    if (req.headers.authorization) return;
+    if (!parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME)) return;
+
+    const secFetchSite = String(req.headers["sec-fetch-site"] ?? "").toLowerCase();
+    if (secFetchSite === "cross-site") {
+      return reply.code(403).send({ error: { code: "forbidden", message: "跨站请求来源校验失败（CSRF）" } });
+    }
+    const rawOrigin =
+      (typeof req.headers.origin === "string" && req.headers.origin) ||
+      (typeof req.headers.referer === "string" && req.headers.referer) ||
+      "";
+    if (rawOrigin) {
+      let originHost = "";
+      try {
+        originHost = new URL(rawOrigin).host.toLowerCase();
+      } catch {
+        return reply.code(403).send({ error: { code: "forbidden", message: "跨站请求来源校验失败（CSRF）" } });
+      }
+      const allowedHosts = new Set<string>();
+      const fwdHost = req.headers["x-forwarded-host"];
+      if (typeof fwdHost === "string" && fwdHost.trim()) {
+        allowedHosts.add(fwdHost.split(",")[0]!.trim().toLowerCase());
+      }
+      if (typeof req.headers.host === "string" && req.headers.host.trim()) {
+        allowedHosts.add(req.headers.host.trim().toLowerCase());
+      }
+      try {
+        allowedHosts.add(new URL(cfg.publicBaseUrl).host.toLowerCase());
+      } catch {
+        /* ignore */
+      }
+      if (!allowedHosts.has(originHost)) {
+        return reply.code(403).send({ error: { code: "forbidden", message: "跨站请求来源校验失败（CSRF）" } });
+      }
+    }
+  });
+
   registerPasswordAuthRoutes(app, pool, resolveReq);
   registerOAuthRoutes(app, cfg, pool, registry, resolve);
   registerPublicShareRoutes(app, cfg, pool);
@@ -112,8 +179,22 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
     const q = (req.query ?? {}) as { nodeId?: string };
+    const entries = presence.listActive(auth.principal.workspace_id, q.nodeId ?? null);
+    const nodeIds = [...new Set(entries.map((e) => e.nodeId).filter((x): x is string => Boolean(x)))];
+    if (nodeIds.length === 0) {
+      return reply.send({ entries });
+    }
+    const visRes = await pool.query<{ id: string }>(
+      `select n.id from nodes n
+        where n.workspace_id = $1
+          and n.id = any($2::text[])
+          and n.deleted_at is null
+          and ${nodeViewerAclExistsSql("$3", "n")}`,
+      [auth.principal.workspace_id, nodeIds, subjectOf(auth.principal.id)],
+    );
+    const visibleIds = new Set(visRes.rows.map((r) => r.id));
     return reply.send({
-      entries: presence.listActive(auth.principal.workspace_id, q.nodeId ?? null),
+      entries: entries.filter((e) => !e.nodeId || visibleIds.has(e.nodeId)),
     });
   });
 
@@ -121,11 +202,31 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
 
+    const rawSessionHeader = req.headers["x-syno-session"];
+    let sessionId: string | null = null;
+    if (typeof rawSessionHeader === "string" && rawSessionHeader.trim()) {
+      sessionId = rawSessionHeader.trim();
+      const sRes = await pool.query<{ principal_id: string; status: string }>(
+        "select principal_id, status from agent_sessions where id = $1 and workspace_id = $2",
+        [sessionId, auth.principal.workspace_id],
+      );
+      const sRow = sRes.rows[0];
+      if (!sRow) {
+        return reply.code(400).send({ error: { code: "bad_request", message: "无效的 x-syno-session：会话不存在" } });
+      }
+      if (sRow.principal_id !== auth.principal.id) {
+        return reply.code(403).send({ error: { code: "forbidden", message: "禁止将变更归属到他人的 Agent 会话" } });
+      }
+      if (sRow.status !== "open") {
+        return reply.code(400).send({ error: { code: "bad_request", message: "目标 Agent 会话已关闭或结束" } });
+      }
+    }
+
     const name = (req.params as { name: string }).name;
     const ctx: OpContext = {
       principal: auth.principal,
       credentialId: auth.credentialId,
-      sessionId: (req.headers["x-syno-session"] as string | undefined) ?? null,
+      sessionId,
       pool,
       traceId: ulid(),
       audit: { audited: false },
@@ -143,24 +244,67 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     }
   });
 
-  // 文件下载：<img>/<a> 带不了 Authorization 头，所以前端先用 fetch 取 blob 再展示。
-  // 这里支持 Bearer 与同站 HttpOnly Cookie —— 文件内容按工作空间隔离。
+  // 文件下载：支持 Bearer 与同站 HttpOnly Cookie，严格校验节点/工作空间 ACL 并强制安全响应头防存储型 XSS
   app.get("/api/files/:id", async (req, reply) => {
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
     const fileId = (req.params as { id: string }).id;
-    const file = await readFileBytes(fileId, auth.principal.workspace_id, (sql, params) =>
-      pool.query(sql, params),
+    const wsId = auth.principal.workspace_id;
+    const subject = subjectOf(auth.principal.id);
+
+    const metaRes = await pool.query<{ id: string; uploaded_by: string }>(
+      "select id, uploaded_by from files where id = $1 and workspace_id = $2 and deleted_at is null",
+      [fileId, wsId],
     );
+    const meta = metaRes.rows[0];
+    if (!meta) return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
+
+    let allowed = meta.uploaded_by === auth.principal.id;
+    if (!allowed) {
+      const wsGrant = await pool.query<{ relation: string }>(
+        `select relation from grants
+          where workspace_id = $1 and subject = $2 and object = $3
+            and (expires_at is null or expires_at > now())`,
+        [wsId, subject, `workspace:${wsId}`],
+      );
+      const isWsOwner = wsGrant.rows.some((r) => r.relation === "owner");
+      const isWsViewer = wsGrant.rows.some((r) =>
+        ["viewer", "commenter", "approver", "editor", "publisher", "owner"].includes(r.relation),
+      );
+      if (isWsOwner) {
+        allowed = true;
+      } else {
+        const refRes = await pool.query<{ total_refs: number; visible_refs: number }>(
+          `select count(*)::int as total_refs,
+                  count(*) filter (where ${nodeViewerAclExistsSql("$3", "n")})::int as visible_refs
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and (position($2 in coalesce(n.doc::text, '')) > 0 or position($2 in coalesce(n.props::text, '')) > 0)`,
+          [wsId, fileId, subject],
+        );
+        const totalRefs = refRes.rows[0]?.total_refs ?? 0;
+        const visibleRefs = refRes.rows[0]?.visible_refs ?? 0;
+        allowed = totalRefs > 0 ? visibleRefs > 0 : isWsViewer;
+      }
+    }
+    if (!allowed) {
+      return reply.code(403).send({ error: { code: "forbidden", message: "无权访问该文件" } });
+    }
+
+    const file = await readFileBytes(fileId, wsId, (sql, params) => pool.query(sql, params));
     if (!file) return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
+    const disposition = isSafeInlineMime(file.mime) ? "inline" : "attachment";
     return reply
       .header("content-type", file.mime)
-      .header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      .header("content-disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
       .header("cache-control", "private, max-age=31536000, immutable")
       .send(file.data);
   });
 
-  // credential.create：返回一次性明文 token，不经 OperationRegistry（op 层无法安全返回明文）
+  // credential.create：返回一次性明文 token，经事务落库并写入审计 hash 链
   app.post("/api/credentials", async (req, reply) => {
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
@@ -172,7 +316,6 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     if (!agentId) {
       return reply.code(400).send({ error: { code: "bad_request", message: "agentId 必填" } });
     }
-    // 确认 agent 存在且属于同一工作空间，且调用者是其 owner
     const agentRow = await pool.query<{ id: string; owner_id: string }>(
       "select id, owner_id from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
       [agentId, auth.principal.workspace_id],
@@ -181,9 +324,9 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       return reply.code(404).send({ error: { code: "not_found", message: "Agent 不存在" } });
     }
     if (agentRow.rows[0].owner_id !== auth.principal.id) {
-      // 检查是否是工作空间 owner
       const wsOwner = await pool.query<{ id: string }>(
-        `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3`,
+        `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
+            and (expires_at is null or expires_at > now())`,
         [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
       );
       if (!wsOwner.rows[0]) {
@@ -193,15 +336,37 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     const { mintToken } = await import("./auth.js");
     const { token, hash } = mintToken();
     const credId = ulid();
+    const label = body.label ?? "";
     const expiresAt = body.expiresInHours
       ? new Date(Date.now() + body.expiresInHours * 3600_000)
       : null;
-    await pool.query(
-      `insert into credentials (id, principal_id, kind, label, token_hash, expires_at)
-       values ($1, $2, 'pat', $3, $4, $5)`,
-      [credId, agentId, body.label ?? "", hash, expiresAt],
-    );
-    // 明文只返回一次，客户端必须立即保存
+    await tx(pool, async (c) => {
+      await c.query(
+        `insert into credentials (id, principal_id, kind, label, token_hash, expires_at)
+         values ($1, $2, 'pat', $3, $4, $5)`,
+        [credId, agentId, label, hash, expiresAt],
+      );
+      const auditCtx: OpContext = {
+        principal: auth.principal,
+        credentialId: auth.credentialId,
+        sessionId: null,
+        pool,
+        traceId: ulid(),
+        audit: { audited: false },
+      };
+      await recordChange(c, auditCtx, {
+        op: "credential.create",
+        riskClass: 2,
+        nodeId: null,
+        payload: {
+          credentialId: credId,
+          agentId,
+          label,
+          expiresAt: expiresAt?.toISOString() ?? null,
+        },
+        inverse: null,
+      });
+    });
     return reply.send({
       credentialId: credId,
       token,
@@ -210,12 +375,32 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     });
   });
 
-  // credential.list：列出某个 Agent 的凭据（脱敏，不含 token_hash）
+  // credential.list：列出某个 Agent 的凭据（脱敏，不含 token_hash），仅限人类 owner / 工作空间 owner
   app.get("/api/credentials", async (req, reply) => {
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+    if (auth.principal.kind !== "human") {
+      return reply.code(403).send({ error: { code: "forbidden", message: "只有人类可以查看 Agent 凭据列表" } });
+    }
     const agentId = (req.query as { agentId?: string }).agentId;
     if (!agentId) return reply.code(400).send({ error: { code: "bad_request", message: "agentId 必填" } });
+    const agentRow = await pool.query<{ id: string; owner_id: string }>(
+      "select id, owner_id from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
+      [agentId, auth.principal.workspace_id],
+    );
+    if (!agentRow.rows[0]) {
+      return reply.code(404).send({ error: { code: "not_found", message: "Agent 不存在" } });
+    }
+    if (agentRow.rows[0].owner_id !== auth.principal.id) {
+      const wsOwner = await pool.query<{ id: string }>(
+        `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
+            and (expires_at is null or expires_at > now())`,
+        [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
+      );
+      if (!wsOwner.rows[0]) {
+        return reply.code(403).send({ error: { code: "forbidden", message: "只有 Agent 的 owner 才能查看凭据列表" } });
+      }
+    }
     const rows = await pool.query<{
       id: string;
       kind: string;
@@ -255,7 +440,7 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     });
   });
 
-  // credential.revoke：吊销凭据（若为 OAuth 2.1 令牌则连带吊销 refresh_token）
+  // credential.revoke：吊销凭据（若为 OAuth 2.1 令牌则连带吊销 refresh_token），写入审计 hash 链
   app.delete("/api/credentials/:id", async (req, reply) => {
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
@@ -263,9 +448,8 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       return reply.code(403).send({ error: { code: "forbidden", message: "只有人类可以吊销凭据" } });
     }
     const credId = (req.params as { id: string }).id;
-    // 确认凭据归属工作空间内的 agent，且调用者是其 owner
-    const credRow = await pool.query<{ id: string; owner_id: string }>(
-      `select cr.id, p.owner_id
+    const credRow = await pool.query<{ id: string; agent_id: string; owner_id: string }>(
+      `select cr.id, p.id as agent_id, p.owner_id
          from credentials cr
          join principals p on p.id = cr.principal_id
         where cr.id = $1 and p.workspace_id = $2 and p.kind = 'agent'`,
@@ -276,15 +460,34 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     }
     if (credRow.rows[0].owner_id !== auth.principal.id) {
       const wsOwner = await pool.query<{ id: string }>(
-        `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3`,
+        `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
+            and (expires_at is null or expires_at > now())`,
         [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
       );
       if (!wsOwner.rows[0]) {
         return reply.code(403).send({ error: { code: "forbidden", message: "只有 Agent 的 owner 才能吊销凭据" } });
       }
     }
-    await pool.query("update credentials set revoked_at = now() where id = $1", [credId]);
-    await pool.query("update oauth_tokens set revoked_at = now() where credential_id = $1", [credId]);
+    const agentId = credRow.rows[0].agent_id;
+    await tx(pool, async (c) => {
+      await c.query("update credentials set revoked_at = now() where id = $1", [credId]);
+      await c.query("update oauth_tokens set revoked_at = now() where credential_id = $1", [credId]);
+      const auditCtx: OpContext = {
+        principal: auth.principal,
+        credentialId: auth.credentialId,
+        sessionId: null,
+        pool,
+        traceId: ulid(),
+        audit: { audited: false },
+      };
+      await recordChange(c, auditCtx, {
+        op: "credential.revoke",
+        riskClass: 2,
+        nodeId: null,
+        payload: { credentialId: credId, agentId },
+        inverse: null,
+      });
+    });
     return reply.send({ ok: true, credentialId: credId });
   });
 
@@ -308,9 +511,9 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
     return reply.code(out.status).header("content-type", "application/json").send(out.body);
   });
 
-  // 本地演练回环接收端：供开发与浏览器验收零外部依赖实测 Webhook 投递与签名头
+  // 本地演练回环接收端：fail-closed，仅当显式设置 SYNO_ALLOW_LOCAL_WEBHOOKS=true 时开放
   app.post("/api/webhooks/loopback/:channel", async (req, reply) => {
-    if (process.env.SYNO_ALLOW_LOCAL_WEBHOOKS === "false") {
+    if (process.env.SYNO_ALLOW_LOCAL_WEBHOOKS !== "true") {
       return reply.code(403).send({ error: { code: "forbidden", message: "已禁用本地演练回环端点" } });
     }
     const channel = (req.params as { channel: string }).channel;

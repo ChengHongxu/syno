@@ -10,9 +10,12 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
+import { isBlockTree } from "@syno/blocks";
+import type { PrincipalRow } from "@syno/db";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { assertAccess } from "../policy.js";
+import { expandWithDescendants, loadEffectiveBlockRestrictions } from "../block-acl.js";
 
 export interface CommentView {
   id: string;
@@ -67,14 +70,32 @@ function toCommentView(r: CommentQueryRow): CommentView {
   };
 }
 
-async function ensureNodeExists(c: PoolClient, workspaceId: string, nodeId: string): Promise<void> {
-  const res = await c.query<{ id: string }>(
-    "select id from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
+async function ensureNodeExists(c: PoolClient, workspaceId: string, nodeId: string): Promise<{ doc: unknown }> {
+  const res = await c.query<{ id: string; doc: unknown }>(
+    "select id, doc from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
     [nodeId, workspaceId],
   );
   if (!res.rows[0]) {
     throw new AppError("not_found", "节点不存在");
   }
+  return { doc: res.rows[0].doc };
+}
+
+async function loadHiddenBlockIds(
+  c: PoolClient,
+  principal: PrincipalRow,
+  nodeId: string,
+  doc: unknown,
+): Promise<Set<string>> {
+  const { denyRead } = await loadEffectiveBlockRestrictions(c, principal, nodeId);
+  if (denyRead.size === 0) return new Set();
+  const hidden = new Set(denyRead);
+  if (isBlockTree(doc)) {
+    for (const id of expandWithDescendants(doc, denyRead)) {
+      hidden.add(id);
+    }
+  }
+  return hidden;
 }
 
 async function loadCommentViewById(
@@ -125,7 +146,8 @@ export const commentList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
 
     const conditions = [
       "cm.workspace_id = $1",
@@ -162,11 +184,12 @@ export const commentList = defineOp({
       );
     }
 
-    const res = await c.query<CommentQueryRow>(
+    const res = await c.query<CommentQueryRow & { parent_block_id: string | null }>(
       `select cm.id,
               cm.node_id,
               cm.parent_id,
               cm.block_id,
+              parent_cm.block_id as parent_block_id,
               cm.quote,
               cm.author_id,
               ap.display_name as author_name,
@@ -178,6 +201,7 @@ export const commentList = defineOp({
               cm.created_at,
               cm.updated_at
          from node_comments cm
+         left join node_comments parent_cm on parent_cm.id = cm.parent_id
          left join principals ap on ap.id = cm.author_id
          left join principals rp on rp.id = cm.resolved_by
         where ${conditions.join(" and ")}
@@ -185,8 +209,17 @@ export const commentList = defineOp({
       params,
     );
 
+    const visibleRows =
+      hiddenBlocks.size === 0
+        ? res.rows
+        : res.rows.filter(
+            (r) =>
+              !(r.block_id && hiddenBlocks.has(r.block_id)) &&
+              !(r.parent_block_id && hiddenBlocks.has(r.parent_block_id)),
+          );
+
     return {
-      comments: res.rows.map(toCommentView),
+      comments: visibleRows.map(toCommentView),
     };
   },
 });
@@ -212,7 +245,7 @@ export const commentCreate = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     let parentId: string | null = input.parentId?.trim() || null;
     let blockId: string | null = input.blockId?.trim() || null;
@@ -242,6 +275,13 @@ export const commentCreate = defineOp({
       }
       if (!blockId && parent.block_id) {
         blockId = parent.block_id;
+      }
+    }
+
+    if (blockId) {
+      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+      if (hiddenBlocks.has(blockId)) {
+        throw new AppError("forbidden", "无法对受保护或无权查看的块发表评论");
       }
     }
 

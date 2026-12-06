@@ -10,17 +10,19 @@
  * - GET  /s/:token/sitemap.xml   允许收录且无密码保护时输出 XML Sitemap
  * - GET  /robots.txt             搜索引擎抓取策略
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { ulid } from "@syno/shared";
 import {
   blockText,
   formatDateFieldValue,
+  isBlockTree,
   isDateFieldValue,
   nodeRefTarget,
   normalizeOptionItem,
   readFileBytes,
+  redactBlockTree,
   signShareUnlockToken,
   verifySharePassword,
   verifyShareUnlockToken,
@@ -66,12 +68,71 @@ interface PublicComment {
 }
 
 const UNLOCK_TTL_SEC = 7 * 24 * 3600;
+const UNLOCK_RATE_WINDOW_MS = 5 * 60_000;
+const UNLOCK_MAX_FAILURES = 10;
 const COMMENT_RATE_WINDOW_MIN = 10;
 const COMMENT_RATE_LIMIT = 12;
 
-function shareHmacSecret(cfg: Config): string {
-  const seed = process.env.SYNO_SHARE_SECRET || cfg.databaseUrl || "syno-share-dev-secret";
-  return createHash("sha256").update(`syno-share-v1:${seed}`).digest("hex");
+const SAFE_INLINE_SHARE_MIME = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "application/pdf",
+]);
+
+function isSafeInlineShareMime(mime: string): boolean {
+  const base = mime.split(";")[0]!.trim().toLowerCase();
+  if (SAFE_INLINE_SHARE_MIME.has(base)) return true;
+  return base.startsWith("audio/") || base.startsWith("video/");
+}
+
+let ephemeralShareSecret: string | null = null;
+
+function shareHmacSecret(_cfg?: Config): string {
+  const configured = process.env.SYNO_SHARE_SECRET?.trim();
+  if (configured) {
+    return createHash("sha256").update(`syno-share-v1:${configured}`).digest("hex");
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("生产环境必须配置 SYNO_SHARE_SECRET 环境变量，禁止回退至数据库连接串");
+  }
+  if (!ephemeralShareSecret) {
+    ephemeralShareSecret = randomBytes(32).toString("hex");
+    console.warn("[share] 未设置 SYNO_SHARE_SECRET，已生成仅本次进程有效的临时签名密钥");
+  }
+  return createHash("sha256").update(`syno-share-v1:${ephemeralShareSecret}`).digest("hex");
+}
+
+const unlockFailureBuckets = new Map<string, number[]>();
+
+function isUnlockRateLimited(key: string): boolean {
+  const now = Date.now();
+  const list = unlockFailureBuckets.get(key);
+  if (!list) return false;
+  const kept = list.filter((t) => now - t < UNLOCK_RATE_WINDOW_MS);
+  if (kept.length === 0) {
+    unlockFailureBuckets.delete(key);
+    return false;
+  }
+  unlockFailureBuckets.set(key, kept);
+  return kept.length >= UNLOCK_MAX_FAILURES;
+}
+
+function recordUnlockFailure(key: string): void {
+  const now = Date.now();
+  if (unlockFailureBuckets.size > 2000) {
+    for (const [k, v] of unlockFailureBuckets) {
+      const kept = v.filter((t) => now - t < UNLOCK_RATE_WINDOW_MS);
+      if (kept.length === 0) unlockFailureBuckets.delete(k);
+      else unlockFailureBuckets.set(k, kept);
+    }
+  }
+  const kept = (unlockFailureBuckets.get(key) ?? []).filter((t) => now - t < UNLOCK_RATE_WINDOW_MS);
+  kept.push(now);
+  unlockFailureBuckets.set(key, kept);
 }
 
 function shareCookieName(token: string): string {
@@ -221,9 +282,11 @@ function collectCollectionRecordFileIds(
 ): Set<string> {
   const ids = new Set<string>();
   for (const col of collections) {
-    const schema = (col.props?.schema ?? {}) as { fields?: Array<{ id: string; type: string }> };
+    const schema = (col.props?.schema ?? {}) as {
+      fields?: Array<{ id: string; type: string; sensitive?: boolean; hidden?: boolean }>;
+    };
     const fileFieldIds = (schema.fields ?? [])
-      .filter((f) => f.type === "file")
+      .filter((f) => f.type === "file" && !f.sensitive && !f.hidden)
       .map((f) => f.id);
     if (fileFieldIds.length === 0) continue;
     const recs = recordsByCollection.get(col.id) ?? [];
@@ -304,6 +367,34 @@ async function loadSharedScope(
         [share.workspace_id, share.target_id],
       );
       navNodes = res.rows;
+    }
+  }
+
+  // 公开分享为匿名只读访问：任何存在 block_acl deny_read 例外的块（及其子块）一律脱敏剥离
+  if (navNodes.length > 0) {
+    const aclRes = await pool.query<{ node_id: string; block_id: string }>(
+      `select node_id, block_id
+         from block_acl
+        where workspace_id = $1
+          and node_id = any($2::text[])
+          and effect = 'deny_read'`,
+      [share.workspace_id, navNodes.map((n) => n.id)],
+    );
+    if (aclRes.rows.length > 0) {
+      const denyByNode = new Map<string, Set<string>>();
+      for (const r of aclRes.rows) {
+        let s = denyByNode.get(r.node_id);
+        if (!s) {
+          s = new Set();
+          denyByNode.set(r.node_id, s);
+        }
+        s.add(r.block_id);
+      }
+      navNodes = navNodes.map((n) => {
+        const deny = denyByNode.get(n.id);
+        if (!deny || !n.doc || !isBlockTree(n.doc)) return n;
+        return { ...n, doc: redactBlockTree(n.doc, deny) };
+      });
     }
   }
 
@@ -820,6 +911,8 @@ interface ShareCollectionFieldDef {
   id: string;
   name: string;
   type: string;
+  sensitive?: boolean;
+  hidden?: boolean;
   options?: Array<OptionItem | { value: string; label?: string; color?: string; group?: string }>;
 }
 
@@ -912,13 +1005,19 @@ async function renderRecordPropsHtml(
 ): Promise<{ html: string; summary: string }> {
   const props = recordNode.props ?? {};
   let fields: ShareCollectionFieldDef[] = [];
+  let hasParentSchema = false;
   if (recordNode.parent_id) {
     const colRes = await pool.query<{ props: Record<string, unknown> | null }>(
       "select props from nodes where id = $1 and workspace_id = $2 and type = 'collection' and deleted_at is null",
       [recordNode.parent_id, share.workspace_id],
     );
     const schema = (colRes.rows[0]?.props?.schema ?? {}) as { fields?: ShareCollectionFieldDef[] };
-    fields = (schema.fields ?? []).filter((f) => f.type !== "relation" && f.type !== "rollup");
+    if (Array.isArray(schema.fields) && schema.fields.length > 0) {
+      hasParentSchema = true;
+    }
+    fields = (schema.fields ?? []).filter(
+      (f) => f.type !== "relation" && f.type !== "rollup" && !f.sensitive && !f.hidden,
+    );
   }
 
   const fileIds = new Set<string>();
@@ -943,6 +1042,7 @@ async function renderRecordPropsHtml(
   }
 
   if (fields.length === 0) {
+    if (hasParentSchema) return { html: "", summary: "" };
     const ignored = new Set(["icon", "cover", "pageStyle", "font", "fullWidth", "smallText"]);
     const entries = Object.entries(props).filter(
       ([k, v]) => !ignored.has(k) && v !== null && v !== undefined && v !== "",
@@ -1026,7 +1126,9 @@ async function renderCollectionHtml(
   const schema = (collectionNode.props?.schema ?? {}) as {
     fields?: ShareCollectionFieldDef[];
   };
-  const fields = (schema.fields ?? []).filter((f) => f.type !== "relation" && f.type !== "rollup");
+  const fields = (schema.fields ?? []).filter(
+    (f) => f.type !== "relation" && f.type !== "rollup" && !f.sensitive && !f.hidden,
+  );
 
   const recRes = await pool.query<SharedNodeRow>(
     `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
@@ -2090,8 +2192,33 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       typeof body.next === "string" && body.next.startsWith(safePrefix) ? body.next : safePrefix;
 
     if (share.password_hash) {
+      const unlockRateKey = `${(req.ip ?? "unknown").toString()}:${share.id}`;
+      if (isUnlockRateLimited(unlockRateKey)) {
+        if (wantsJson(req)) {
+          return reply
+            .code(429)
+            .header("retry-after", String(Math.ceil(UNLOCK_RATE_WINDOW_MS / 1000)))
+            .send({ error: { code: "rate_limited", message: "密码尝试次数过多，请 5 分钟后再试" } });
+        }
+        const gateTitle = share.title || (share.target_type === "space" ? "受保护的空间分享" : "受保护的公开文档");
+        return reply
+          .code(429)
+          .header("retry-after", String(Math.ceil(UNLOCK_RATE_WINDOW_MS / 1000)))
+          .header("content-type", "text/html; charset=utf-8")
+          .header("cache-control", "no-store")
+          .send(
+            renderPasswordGatePage({
+              shareToken: share.token,
+              shareTitle: gateTitle,
+              nextPath,
+              errorMsg: "密码尝试次数过多，请 5 分钟后再试。",
+            }),
+          );
+      }
+
       const ok = await verifySharePassword(rawPassword, share.password_hash);
       if (!ok) {
+        recordUnlockFailure(unlockRateKey);
         if (wantsJson(req)) {
           return reply.code(403).send({ error: { code: "forbidden", message: "访问密码不正确" } });
         }
@@ -2109,6 +2236,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
             }),
           );
       }
+      unlockFailureBuckets.delete(unlockRateKey);
 
       const exp = Math.floor(Date.now() / 1000) + UNLOCK_TTL_SEC;
       const signed = signShareUnlockToken(shareHmacSecret(cfg), share.id, share.password_version, exp);
@@ -2306,9 +2434,12 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
     }
 
+    const disposition = isSafeInlineShareMime(file.mime) ? "inline" : "attachment";
     return reply
       .header("content-type", file.mime)
-      .header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      .header("content-disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
       .header(
         "cache-control",
         share.password_hash ? "private, no-store" : "public, max-age=3600",

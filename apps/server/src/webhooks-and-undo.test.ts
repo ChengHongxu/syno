@@ -65,6 +65,7 @@ async function runAs<T = unknown>(
 }
 
 before(async () => {
+  process.env.SYNO_ALLOW_LOCAL_WEBHOOKS = "true";
   await admin.connect();
   await admin.query(`create database ${TEST_DB}`);
   await migrate(dbUrl, () => {});

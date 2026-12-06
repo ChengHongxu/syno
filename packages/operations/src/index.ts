@@ -118,6 +118,7 @@ export {
   expandSatisfiedRelations,
   pickPrimaryRelation,
   resolveTargetChain,
+  nodeViewerAclExistsSql,
   ALL_RELATIONS,
   type ChainNodeMeta,
 } from "./policy.js";
@@ -548,9 +549,13 @@ export class OperationRegistry {
 
   /* ---------------- 契约导出：MCP 与 OpenAPI 共用 ---------------- */
 
-  /** MCP 工具名 → 操作名。由注册表生成，避免出现下划线/点号的歧义映射。 */
+  /** MCP 工具名 → 操作名。仅包含 mcp: true 的操作，避免 humanOnly 操作被经由 /mcp 绕过调用。 */
   mcpNameMap(): Map<string, string> {
-    return new Map(this.list().map((op) => [mcpToolName(op.name), op.name]));
+    return new Map(
+      this.list()
+        .filter((op) => (op as { mcp: boolean }).mcp)
+        .map((op) => [mcpToolName(op.name), op.name]),
+    );
   }
 
   toMcpTools(): unknown[] {

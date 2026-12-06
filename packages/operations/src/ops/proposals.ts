@@ -259,7 +259,12 @@ export const proposalList = defineOp({
       input.limit,
       input.mine ? ctx.principal.id : null,
     );
-    const x = { c, workspaceId: ctx.principal.workspace_id, viewerSubject: subjectOf(ctx.principal.id) };
+    const x = {
+      c,
+      workspaceId: ctx.principal.workspace_id,
+      viewerSubject: subjectOf(ctx.principal.id),
+      viewerPrincipal: ctx.principal,
+    };
     const allProposalIds = rows.map((r) => r.id);
     const resolvedTargetByProposal = new Map<string, string>();
     const nodeIdsByProposal = new Map<string, string[]>();

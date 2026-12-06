@@ -106,6 +106,23 @@ interface ClientRow {
   registration_kind: "dcr" | "cimd" | "static";
 }
 
+/** CIMD 客户端仅允许本地回环回调（桌面/IDE 客户端）或与 client_id 同源的 https 回调，阻断开放重定向 */
+function isValidCimdRedirectUri(clientId: string, redirectUri: string): boolean {
+  if (!isValidOAuthRedirectUri(redirectUri)) return false;
+  try {
+    const cidUrl = new URL(clientId);
+    const redirUrl = new URL(redirectUri);
+    if (cidUrl.protocol !== "https:" || cidUrl.hash) return false;
+    if (redirUrl.protocol === "http:") {
+      const h = redirUrl.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      return h === "localhost" || h === "127.0.0.1" || h === "::1";
+    }
+    return redirUrl.origin === cidUrl.origin;
+  } catch {
+    return false;
+  }
+}
+
 async function resolveOrRegisterCimdClient(
   pool: Pool,
   clientId: string,
@@ -120,7 +137,7 @@ async function resolveOrRegisterCimdClient(
   // CIMD（Client ID Metadata Document）：client_id 本身是 https:// 元数据文档 URL
   try {
     const parsed = new URL(clientId);
-    if (parsed.protocol === "https:" && !parsed.hash && isValidOAuthRedirectUri(redirectUri)) {
+    if (parsed.protocol === "https:" && !parsed.hash && isValidCimdRedirectUri(clientId, redirectUri)) {
       const name = parsed.hostname;
       const inserted = await pool.query<ClientRow>(
         `insert into oauth_clients
@@ -350,10 +367,14 @@ export function registerOAuthRoutes(
     }
 
     const allowedRedirects = Array.isArray(client.redirect_uris) ? client.redirect_uris : [];
-    if (
-      client.registration_kind !== "cimd" &&
-      !allowedRedirects.includes(redirectUri)
-    ) {
+    if (client.registration_kind === "cimd") {
+      if (!isValidCimdRedirectUri(client.client_id, redirectUri)) {
+        return reply
+          .code(400)
+          .type("text/html; charset=utf-8")
+          .send(renderOAuthErrorHtml("CIMD 客户端仅允许本地回环或与 client_id 同源的 redirect_uri"));
+      }
+    } else if (!allowedRedirects.includes(redirectUri)) {
       return reply
         .code(400)
         .type("text/html; charset=utf-8")
@@ -442,7 +463,11 @@ export function registerOAuthRoutes(
 
     const client = await resolveOrRegisterCimdClient(pool, clientId, redirectUri);
     if (!client) throw new AppError("bad_request", "无效的客户端标识");
-    if (client.registration_kind !== "cimd" && !client.redirect_uris.includes(redirectUri)) {
+    if (client.registration_kind === "cimd") {
+      if (!isValidCimdRedirectUri(client.client_id, redirectUri)) {
+        throw new AppError("bad_request", "CIMD redirect_uri 不符合同源或回环要求");
+      }
+    } else if (!client.redirect_uris.includes(redirectUri)) {
       throw new AppError("bad_request", "redirect_uri 不匹配");
     }
 
@@ -658,7 +683,16 @@ export function registerOAuthRoutes(
     }
 
     if (client.token_endpoint_auth_method === "client_secret_post") {
-      if (!clientSecret || !client.client_secret_hash || sha256Hex(clientSecret) !== client.client_secret_hash) {
+      const expectedBuf = client.client_secret_hash
+        ? Buffer.from(client.client_secret_hash, "utf8")
+        : null;
+      const actualBuf = clientSecret ? Buffer.from(sha256Hex(clientSecret), "utf8") : null;
+      if (
+        !expectedBuf ||
+        !actualBuf ||
+        expectedBuf.length !== actualBuf.length ||
+        !timingSafeEqual(actualBuf, expectedBuf)
+      ) {
         return reply.code(401).send({
           error: "invalid_client",
           error_description: "client_secret 校验失败",
@@ -1407,9 +1441,21 @@ function renderConsentHtml(params: {
       loginStep.style.display = 'none';
       consentForm.style.display = 'block';
 
-      document.getElementById('who-box').innerHTML =
-        '<div class="metaRow"><span>批准人</span><span>' + data.human.displayName + ' (@' + data.human.handle + ')</span></div>' +
-        '<div class="metaRow"><span>目标工作空间</span><span>' + data.workspace.name + '</span></div>';
+      const whoBox = document.getElementById('who-box');
+      whoBox.textContent = '';
+      const addMetaRow = (label, value) => {
+        const row = document.createElement('div');
+        row.className = 'metaRow';
+        const k = document.createElement('span');
+        k.textContent = label;
+        const v = document.createElement('span');
+        v.textContent = value;
+        row.appendChild(k);
+        row.appendChild(v);
+        whoBox.appendChild(row);
+      };
+      addMetaRow('批准人', String(data.human.displayName || '') + ' (@' + String(data.human.handle || '') + ')');
+      addMetaRow('目标工作空间', String(data.workspace.name || ''));
 
       const spaceList = document.getElementById('space-list');
       spaceList.innerHTML = '';
@@ -1598,15 +1644,23 @@ function renderDemoCallbackHtml(): string {
       const statusEl = document.getElementById('cb-status');
       const detailEl = document.getElementById('cb-detail');
 
+      function setAlert(el, cls, text) {
+        el.textContent = '';
+        const box = document.createElement('div');
+        box.className = cls;
+        box.textContent = text;
+        el.appendChild(box);
+      }
+
       if (err) {
         document.getElementById('cb-title').textContent = '接入授权已取消';
-        statusEl.innerHTML = '<div class="alertErr">' + (qs.get('error_description') || err) + '</div>';
+        setAlert(statusEl, 'alertErr', String(qs.get('error_description') || err));
         return;
       }
 
       const rawSession = sessionStorage.getItem('syno_oauth_demo');
       if (!code || !rawSession) {
-        statusEl.innerHTML = '<div class="alertErr">未找到授权码或本地 PKCE 会话上下文</div>';
+        setAlert(statusEl, 'alertErr', '未找到授权码或本地 PKCE 会话上下文');
         return;
       }
 
@@ -1626,7 +1680,7 @@ function renderDemoCallbackHtml(): string {
       const tokenJson = await tokenRes.json();
       if (!tokenRes.ok) {
         document.getElementById('cb-title').textContent = 'PKCE 令牌交换失败';
-        statusEl.innerHTML = '<div class="alertErr">' + (tokenJson.error_description || tokenJson.error) + '</div>';
+        setAlert(statusEl, 'alertErr', String(tokenJson.error_description || tokenJson.error || '未知错误'));
         return;
       }
 
@@ -1649,18 +1703,31 @@ function renderDemoCallbackHtml(): string {
 
       document.getElementById('cb-title').textContent = '安装即授权已完成';
       document.getElementById('cb-sub').textContent = '外部 Runtime 已通过 OAuth 2.1 + DCR + PKCE S256 接入并通过 MCP 鉴权验证。';
-      statusEl.innerHTML = '<div class="alertOk">MCP 实测连通：当前令牌绑定主体为 ' +
-        (who ? (who.displayName + ' (@' + who.handle + ')') : 'Agent') +
-        ' · 有效期 ' + tokenJson.expires_in + ' 秒 · 签发方 ' + (iss || '') + '</div>';
-      detailEl.innerHTML = '<div class="field"><label class="fieldLabel">签发凭据摘要（敏感字段脱敏）</label><pre>' +
-        JSON.stringify({
-          token_type: tokenJson.token_type,
-          expires_in: tokenJson.expires_in,
-          resource: tokenJson.resource,
-          scope: tokenJson.scope,
-          access_token_prefix: String(tokenJson.access_token).slice(0, 18) + '...',
-          mcp_whoami: who || mcpJson
-        }, null, 2) + '</pre></div>';
+      setAlert(
+        statusEl,
+        'alertOk',
+        'MCP 实测连通：当前令牌绑定主体为 ' +
+          (who ? (who.displayName + ' (@' + who.handle + ')') : 'Agent') +
+          ' · 有效期 ' + tokenJson.expires_in + ' 秒 · 签发方 ' + (iss || '')
+      );
+      detailEl.textContent = '';
+      const fieldDiv = document.createElement('div');
+      fieldDiv.className = 'field';
+      const fieldLabel = document.createElement('label');
+      fieldLabel.className = 'fieldLabel';
+      fieldLabel.textContent = '签发凭据摘要（敏感字段脱敏）';
+      const pre = document.createElement('pre');
+      pre.textContent = JSON.stringify({
+        token_type: tokenJson.token_type,
+        expires_in: tokenJson.expires_in,
+        resource: tokenJson.resource,
+        scope: tokenJson.scope,
+        access_token_prefix: String(tokenJson.access_token).slice(0, 18) + '...',
+        mcp_whoami: who || mcpJson
+      }, null, 2);
+      fieldDiv.appendChild(fieldLabel);
+      fieldDiv.appendChild(pre);
+      detailEl.appendChild(fieldDiv);
     })();
   </script>
 </body>

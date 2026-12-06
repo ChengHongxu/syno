@@ -6,14 +6,32 @@ import { treeToMarkdown } from "@syno/editor";
 import type { PrincipalRow } from "@syno/db";
 import type { AgentActivityTracker } from "./presence.js";
 
+export interface McpAuthInfo {
+  principal: PrincipalRow;
+  credentialId: string;
+  authKind?: "pat" | "oauth" | "session";
+  scope?: string;
+}
+
 export interface McpDeps {
   registry: OperationRegistry;
   pool: Pool;
   mcpResource: string;
   publicBaseUrl?: string;
-  resolve: (authHeader: string | undefined) => Promise<{ principal: PrincipalRow; credentialId: string } | null>;
+  resolve: (authHeader: string | undefined) => Promise<McpAuthInfo | null>;
   onExternalDocChange?: OpContext["onExternalDocChange"];
   presence?: AgentActivityTracker;
+}
+
+function assertMcpOAuthScope(
+  auth: McpAuthInfo,
+  required: "mcp:tools" | "mcp:resources",
+): void {
+  if (auth.authKind !== "oauth") return;
+  const scopes = new Set((auth.scope ?? "").split(/\s+/).filter(Boolean));
+  if (!scopes.has(required)) {
+    throw new AppError("forbidden", `OAuth 令牌缺少所需权限范围（scope）：${required}`);
+  }
 }
 
 interface RpcRequest {
@@ -87,7 +105,7 @@ export async function handleMcp(
 
 async function dispatch(
   req: RpcRequest,
-  auth: { principal: PrincipalRow; credentialId: string } | null,
+  auth: McpAuthInfo | null,
   deps: McpDeps,
 ): Promise<unknown> {
   switch (req.method) {
@@ -118,14 +136,34 @@ async function dispatch(
       return ok(req.id ?? null, { tools: deps.registry.toMcpTools() });
     case "tools/call": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
+      assertMcpOAuthScope(auth, "mcp:tools");
       const name = String(req.params?.name ?? "");
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
       const opName = deps.registry.mcpNameMap().get(name);
       if (!opName) throw new AppError("not_found", `未知工具: ${name}`);
+
+      const rawSessionId = (req.params?._meta as { sessionId?: unknown } | undefined)?.sessionId;
+      let sessionId: string | null = null;
+      if (typeof rawSessionId === "string" && rawSessionId.trim()) {
+        sessionId = rawSessionId.trim();
+        const sRes = await deps.pool.query<{ principal_id: string; status: string }>(
+          "select principal_id, status from agent_sessions where id = $1 and workspace_id = $2",
+          [sessionId, auth.principal.workspace_id],
+        );
+        const sRow = sRes.rows[0];
+        if (!sRow) throw new AppError("bad_request", "无效的 sessionId：会话不存在");
+        if (sRow.principal_id !== auth.principal.id) {
+          throw new AppError("forbidden", "禁止将变更归属到他人的 Agent 会话");
+        }
+        if (sRow.status !== "open") {
+          throw new AppError("bad_request", "目标 Agent 会话已关闭或结束，无法继续追加变更");
+        }
+      }
+
       const ctx: OpContext = {
         principal: auth.principal,
         credentialId: auth.credentialId,
-        sessionId: (req.params?._meta as { sessionId?: string } | undefined)?.sessionId ?? null,
+        sessionId,
         pool: deps.pool,
         traceId: ulid(),
         audit: { audited: false },
@@ -151,6 +189,7 @@ async function dispatch(
     }
     case "resources/list": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
+      assertMcpOAuthScope(auth, "mcp:resources");
       return ok(req.id ?? null, {
         resources: [
           {
@@ -181,6 +220,7 @@ async function dispatch(
     }
     case "resources/read": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
+      assertMcpOAuthScope(auth, "mcp:resources");
       const uri = String(req.params?.uri ?? "");
       const ctx: OpContext = {
         principal: auth.principal,

@@ -121,7 +121,13 @@ test("SSRF 防护：私网、回环、云元数据 IP 判定与默认拦截", as
   assert.equal(isPrivateOrReservedIp("169.254.169.254"), true);
   assert.equal(isPrivateOrReservedIp("::1"), true);
   assert.equal(isPrivateOrReservedIp("::ffff:127.0.0.1"), true);
+  assert.equal(isPrivateOrReservedIp("::ffff:7f00:1"), true);
+  assert.equal(isPrivateOrReservedIp("0:0:0:0:0:ffff:169.254.169.254"), true);
+  assert.equal(isPrivateOrReservedIp("::7f00:1"), true);
+  assert.equal(isPrivateOrReservedIp("ff02::1"), true);
+  assert.equal(isPrivateOrReservedIp("100::1"), true);
   assert.equal(isPrivateOrReservedIp("93.184.216.34"), false);
+  assert.equal(isPrivateOrReservedIp("2606:2800:220:1:248:1893:25c8:1946"), false);
 
   await assert.rejects(
     () => validateWebhookTargetUrl("http://127.0.0.1:9999/hook", false),
@@ -132,11 +138,28 @@ test("SSRF 防护：私网、回环、云元数据 IP 判定与默认拦截", as
     /SSRF/,
   );
   await assert.rejects(
+    () => validateWebhookTargetUrl("http://[::ffff:7f00:1]:8080/hook", false),
+    /SSRF/,
+  );
+  await assert.rejects(
     () => validateWebhookTargetUrl("ftp://example.com/hook", true),
     /http/,
   );
-  const allowed = await validateWebhookTargetUrl("http://127.0.0.1:9999/hook", true);
-  assert.equal(allowed.hostname, "127.0.0.1");
+  // 未显式开启 SYNO_ALLOW_LOCAL_WEBHOOKS=true 时，即使 allowLocal=true 也默认拒绝（fail-closed）
+  const prevEnv = process.env.SYNO_ALLOW_LOCAL_WEBHOOKS;
+  delete process.env.SYNO_ALLOW_LOCAL_WEBHOOKS;
+  try {
+    await assert.rejects(
+      () => validateWebhookTargetUrl("http://127.0.0.1:9999/hook", true),
+      /SSRF/,
+    );
+    process.env.SYNO_ALLOW_LOCAL_WEBHOOKS = "true";
+    const allowed = await validateWebhookTargetUrl("http://127.0.0.1:9999/hook", true);
+    assert.equal(allowed.hostname, "127.0.0.1");
+  } finally {
+    if (prevEnv === undefined) delete process.env.SYNO_ALLOW_LOCAL_WEBHOOKS;
+    else process.env.SYNO_ALLOW_LOCAL_WEBHOOKS = prevEnv;
+  }
 });
 
 test("HMAC-SHA256 签名格式稳定", () => {

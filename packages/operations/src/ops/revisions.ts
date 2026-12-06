@@ -24,7 +24,11 @@ import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
-import { assertSetBlocksAllowed } from "../block-acl.js";
+import {
+  assertSetBlocksAllowed,
+  loadEffectiveBlockRestrictions,
+  redactBlockTree,
+} from "../block-acl.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
 export type RevisionReason = "auto" | "manual" | "pre_restore" | "restore";
@@ -76,6 +80,11 @@ interface RevisionQueryRow {
   author_name: string | null;
   reason: string;
   created_at: Date;
+}
+
+function redactRevisionDoc(doc: unknown, denyRead: ReadonlySet<string>): unknown {
+  if (denyRead.size === 0 || !isBlockTree(doc)) return doc;
+  return redactBlockTree(doc, denyRead);
 }
 
 function summarizeDoc(doc: unknown): { blockCount: number; previewText: string } {
@@ -251,6 +260,7 @@ export const nodeListRevisions = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
+    const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
 
     const res = await c.query<RevisionQueryRow>(
       `select r.id,
@@ -271,7 +281,9 @@ export const nodeListRevisions = defineOp({
     );
 
     return {
-      revisions: res.rows.map(toSummaryView),
+      revisions: res.rows.map((r) =>
+        toSummaryView(denyRead.size > 0 ? { ...r, doc: redactRevisionDoc(r.doc, denyRead) } : r),
+      ),
     };
   },
 });
@@ -294,6 +306,7 @@ export const nodeGetRevision = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
+    const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
 
     const res = await c.query<RevisionQueryRow>(
       `select r.id,
@@ -316,7 +329,9 @@ export const nodeGetRevision = defineOp({
     }
 
     return {
-      revision: toDetailView(row),
+      revision: toDetailView(
+        denyRead.size > 0 ? { ...row, doc: redactRevisionDoc(row.doc, denyRead) } : row,
+      ),
     };
   },
 });
@@ -382,8 +397,12 @@ export const nodeCreateRevision = defineOp({
       [revId],
     );
 
+    const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
+    const loadedRow = loaded.rows[0]!;
     return {
-      revision: toSummaryView(loaded.rows[0]!),
+      revision: toSummaryView(
+        denyRead.size > 0 ? { ...loadedRow, doc: redactRevisionDoc(loadedRow.doc, denyRead) } : loadedRow,
+      ),
     };
   },
 });

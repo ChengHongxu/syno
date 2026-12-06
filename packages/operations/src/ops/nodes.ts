@@ -726,6 +726,9 @@ export const nodeMove = defineOp({
         [spaceId, ctx.principal.workspace_id],
       );
       if (!sp.rows[0]) throw new AppError("not_found", "目标空间不存在");
+    }
+
+    if (spaceChanged || parentId !== row.parent_id) {
       await assertAccess(
         c,
         ctx.principal,
@@ -861,6 +864,36 @@ export const nodeUpdateTitle = defineOp({
   },
 });
 
+const RECORD_ALLOWED_META_PROP_KEYS = new Set([
+  "pageStyle",
+  "favorite",
+  "icon",
+  "cover",
+  "coverPos",
+]);
+
+/** 复制块树时为每个块重分配全新 ULID，避免与原文档共享 blockId 破坏全局 ((blockId)) 索引 */
+function rekeyBlockTree(tree: BlockTree): BlockTree {
+  const idMap = new Map<string, string>();
+  for (const oldId of Object.keys(tree.blocks)) {
+    idMap.set(oldId, ulid());
+  }
+  const nextBlocks: BlockTree["blocks"] = {};
+  for (const [oldId, block] of Object.entries(tree.blocks)) {
+    const newId = idMap.get(oldId) ?? oldId;
+    nextBlocks[newId] = {
+      ...block,
+      id: newId,
+      children: block.children.map((cid) => idMap.get(cid) ?? cid),
+    };
+  }
+  return {
+    ...tree,
+    root: tree.root.map((id) => idMap.get(id) ?? id),
+    blocks: nextBlocks,
+  };
+}
+
 export const nodeUpdateProps = defineOp({
   name: "node.updateProps",
   title: "更新节点属性",
@@ -879,6 +912,20 @@ export const nodeUpdateProps = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
+    for (const key of Object.keys(input.props)) {
+      if (key === "schema") {
+        throw new AppError("bad_request", "请通过 collection.updateSchema 修改集合字段结构");
+      }
+      if (key === "templates") {
+        throw new AppError("bad_request", "请通过 collection.saveTemplate / collection.deleteTemplate 管理记录模板");
+      }
+      if (key === "_revisionLabel") {
+        throw new AppError("bad_request", "保留属性键不允许通过 node.updateProps 修改");
+      }
+      if (row.type === "record" && !RECORD_ALLOWED_META_PROP_KEYS.has(key)) {
+        throw new AppError("bad_request", "请通过 record.update 修改记录字段值");
+      }
+    }
     const beforeProps: Record<string, unknown> =
       row.props && typeof row.props === "object" && !Array.isArray(row.props)
         ? { ...row.props }
@@ -924,6 +971,13 @@ export const nodeDuplicate = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const src = await loadNode(c, input.nodeId);
+    // 目标父节点或空间同样必须具备编辑权限，避免仅对单节点有 editor 却能向父容器/空间写入新节点
+    await assertAccess(
+      c,
+      ctx.principal,
+      "editor",
+      src.parent_id ? { type: "node", id: src.parent_id } : { type: "space", id: src.space_id },
+    );
     const nextTitle = input.title ?? `${src.title || "无标题"}（副本）`;
     const baseProps: Record<string, unknown> =
       src.props && typeof src.props === "object" && !Array.isArray(src.props)
@@ -938,7 +992,7 @@ export const nodeDuplicate = defineOp({
     if ((src.type === "doc" || src.type === "record") && isBlockTree(src.doc)) {
       const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, src.id);
       const visible = denyRead.size > 0 ? redactBlockTree(src.doc, denyRead) : src.doc;
-      clonedDoc = structuredClone(visible);
+      clonedDoc = rekeyBlockTree(structuredClone(visible));
       assertOpenable(clonedDoc);
     } else if (src.type === "doc") {
       clonedDoc = normalizeTree([], ctx.principal.id);
@@ -1037,6 +1091,7 @@ export const nodeBacklinks = defineOp({
       input.nodeId,
       subjectOf(ctx.principal.id),
       input.limit,
+      ctx.principal,
     );
     return {
       nodeId: input.nodeId,
@@ -1558,6 +1613,7 @@ export const nodeEdges = defineOp({
       input.nodeId,
       subjectOf(ctx.principal.id),
       input.limit,
+      ctx.principal,
     );
     return { nodeId: input.nodeId, edges };
   },
