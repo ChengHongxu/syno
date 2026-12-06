@@ -124,6 +124,18 @@ function inlineToPM(content: InlineNode[], schema: Schema): PMJsonNode[] {
       });
       continue;
     }
+    if (n.type === "mention") {
+      const marks = encodeMarksToPM(n.marks, schema);
+      out.push({
+        type: "mention",
+        attrs: {
+          id: typeof n.id === "string" ? n.id : null,
+          label: typeof n.label === "string" ? n.label : null,
+        },
+        ...(marks.length ? { marks } : {}),
+      });
+      continue;
+    }
     if (n.type !== "text" || typeof n.text !== "string") {
       throw new AppError("bad_request", `不支持的块内联节点: ${JSON.stringify(n).slice(0, 80)}`);
     }
@@ -155,6 +167,22 @@ function inlineFromPM(
         latex: typeof n.attrs?.["latex"] === "string" ? n.attrs["latex"] : "",
         ...(marks.length ? { marks } : {}),
       });
+      continue;
+    }
+    if (n.type.name === "mention") {
+      const marks = decodeMarksFromPM(n.marks);
+      const id = typeof n.attrs?.["id"] === "string" ? n.attrs["id"].trim() : "";
+      const label = typeof n.attrs?.["label"] === "string" ? n.attrs["label"] : undefined;
+      if (id) {
+        out.push({
+          type: "mention",
+          id,
+          ...(label !== undefined ? { label } : {}),
+          ...(marks.length ? { marks } : {}),
+        });
+      } else if (label) {
+        out.push({ type: "text", text: `@${label}`, ...(marks.length ? { marks } : {}) });
+      }
       continue;
     }
     if (n.text === undefined) {
@@ -374,10 +402,18 @@ export function docToTree(
       if (node.type.name === "toggle" && child.type.name === "toggleTitle") {
         const titleInlines = inlineFromPM(child.content.content as never);
         block.props["summary"] = titleInlines
-          .map((n) => (n.type === "inlineMath" ? n.latex ?? "" : n.text ?? ""))
+          .map((n) => {
+            if (n.type === "inlineMath") return n.latex ?? "";
+            if (n.type === "mention") return n.label ? `@${n.label}` : "";
+            return n.text ?? "";
+          })
           .join("");
         const hasRichTitle = titleInlines.some(
-          (n) => n.type === "hardBreak" || n.type === "inlineMath" || (n.marks && n.marks.length > 0),
+          (n) =>
+            n.type === "hardBreak" ||
+            n.type === "inlineMath" ||
+            n.type === "mention" ||
+            (n.marks && n.marks.length > 0),
         );
         if (hasRichTitle) {
           block.props["summaryContent"] = titleInlines;

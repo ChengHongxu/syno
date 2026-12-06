@@ -283,16 +283,19 @@ export function normalizeBlockProps(
 }
 
 /**
- * 内联节点。三种形态：
+ * 内联节点。四种形态：
  * - text：带可选 marks（字符串或 {type, attrs}，如 link 需要 href，comment 需要 commentId）
  * - hardBreak：软换行，无内容
  * - inlineMath：行内 LaTeX 公式原子节点，带 latex 字段
+ * - mention：行内 `@页面` 提及原子节点，带 id 与可选 label 字段
  * 存储保持宽松（旧数据里的纯字符串 marks 仍然合法）。
  */
 export const InlineNodeSchema = z.object({
-  type: z.enum(["text", "hardBreak", "inlineMath"]),
+  type: z.enum(["text", "hardBreak", "inlineMath", "mention"]),
   text: z.string().optional(),
   latex: z.string().optional(),
+  id: z.string().optional(),
+  label: z.string().optional(),
   marks: z
     .array(z.union([z.string(), z.object({ type: z.string(), attrs: z.record(z.string(), z.unknown()) })]))
     .optional(),
@@ -302,6 +305,9 @@ export const InlineNodeSchema = z.object({
   }
   if (n.type === "inlineMath" && typeof n.latex !== "string") {
     ctx.addIssue({ code: "custom", message: "inlineMath 节点必须有 latex 字段" });
+  }
+  if (n.type === "mention" && (typeof n.id !== "string" || n.id.trim().length === 0)) {
+    ctx.addIssue({ code: "custom", message: "mention 节点必须有非空 id 字段" });
   }
 });
 
@@ -363,6 +369,24 @@ export const EMPTY_TREE: BlockTree = { version: 1, root: [], blocks: {} };
  * 嵌套输入 → 扁平存储。缺失的 id 当场生成，作者记为当前主体。
  * 重复 id 直接报错——宁可失败，也不要静默产生引用漂移。
  */
+/** 校验并归一化块内 inline 内容，防止绕过 Zod 直接写入非法 mention/inlineMath 节点 */
+function normalizeInlineContent(items: InlineNode[]): InlineNode[] {
+  return items.map((n) => {
+    if (n.type === "mention") {
+      const id = typeof n.id === "string" ? n.id.trim() : "";
+      if (!id || id.length > 64) {
+        throw new AppError("bad_request", "mention 节点必须有非空 id 字段（≤ 64 字符）");
+      }
+      const label = typeof n.label === "string" ? n.label.slice(0, 200) : undefined;
+      return { type: "mention", id, ...(label !== undefined ? { label } : {}) };
+    }
+    if (n.type === "inlineMath" && typeof n.latex !== "string") {
+      throw new AppError("bad_request", "inlineMath 节点必须有 latex 字段");
+    }
+    return n;
+  });
+}
+
 export function normalizeTree(
   input: InputBlock[],
   author: string,
@@ -379,8 +403,9 @@ export function normalizeTree(
       const id = b.id ?? ulid();
       if (seen.has(id)) throw new AppError("bad_request", `重复的块 ID: ${id}`);
       seen.add(id);
-      const content: InlineNode[] =
-        b.content ?? (b.text !== undefined ? [{ type: "text", text: b.text }] : []);
+      const content: InlineNode[] = normalizeInlineContent(
+        b.content ?? (b.text !== undefined ? [{ type: "text", text: b.text }] : []),
+      );
       const childIds = b.children ? walk(b.children, depth + 1) : [];
       const props = normalizeBlockProps(b.type, b.props);
       blocks[id] = {
@@ -403,7 +428,11 @@ export function normalizeTree(
 /** 提取纯文本，用于搜索与 diff 摘要 */
 export function blockText(b: Block): string {
   const inline = b.content
-    .map((n) => (n.type === "inlineMath" ? n.latex ?? "" : n.text ?? ""))
+    .map((n) => {
+      if (n.type === "inlineMath") return n.latex ?? "";
+      if (n.type === "mention") return n.label ? `@${n.label}` : "";
+      return n.text ?? "";
+    })
     .join("");
   if (inline) return inline;
   if (b.type === "mathBlock" && typeof b.props["latex"] === "string") {
@@ -592,6 +621,22 @@ export function extractBlockEdges(tree: BlockTree): ExtractedBlockEdge[] {
     const linkedBlockIds = new Set<string>();
 
     for (const n of b.content) {
+      if (n.type === "mention") {
+        const mentionId = typeof n.id === "string" ? n.id.trim() : "";
+        if (mentionId && mentionId.length <= 64) {
+          const key = `references:${mentionId}`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            out.push({
+              srcBlockId: b.id,
+              kind: "references",
+              dstNodeId: mentionId,
+              snippet,
+            });
+          }
+        }
+        continue;
+      }
       if (n.type !== "text") continue;
       for (const m of n.marks ?? []) {
         const href = markHref(m);
@@ -688,6 +733,13 @@ export function extractNodeRefs(tree: BlockTree): NodeRef[] {
     // 一块里可以引用多个页面（同一个块的不同片段），逐个记；同一目标只留第一次
     const texts = new Map<string, string>();
     for (const n of b.content) {
+      if (n.type === "mention") {
+        const mentionId = typeof n.id === "string" ? n.id.trim() : "";
+        if (mentionId && mentionId.length <= 64 && !texts.has(mentionId)) {
+          texts.set(mentionId, n.label ? `@${n.label}` : "页面提及");
+        }
+        continue;
+      }
       if (n.type !== "text") continue;
       for (const m of n.marks ?? []) {
         const href = markHref(m);
@@ -922,7 +974,7 @@ export function patchTree(
           fail(`块内容已变化，请重新读取后再改: ${p.blockId}`);
         }
         if (p.type !== undefined) b.type = p.type;
-        if (p.content !== undefined) b.content = p.content;
+        if (p.content !== undefined) b.content = normalizeInlineContent(p.content);
         else if (p.text !== undefined) b.content = [{ type: "text", text: p.text }];
         if (p.props !== undefined) {
           b.props = normalizeBlockProps(b.type, p.props);

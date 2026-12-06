@@ -14,6 +14,7 @@ export * from "./blocks/callout.js";
 export * from "./blocks/toggle.js";
 export * from "./blocks/columns.js";
 export * from "./blocks/math.js";
+export * from "./blocks/mention.js";
 export * from "./blocks/bookmark.js";
 export * from "./blocks/file-block.js";
 export * from "./blocks/subpage.js";

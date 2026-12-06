@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useRef } fro
 // 整个 vendor chunk 拖进登录页和首屏
 import "tippy.js/dist/tippy.css";
 import { useEditor, EditorContent, ReactNodeViewRenderer } from "@tiptap/react";
+import type { EditorView } from "@tiptap/pm/view";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import {
@@ -317,6 +318,15 @@ export default function EditorPane({
   onRequestInlineCommentRef.current = onRequestInlineComment;
   // 文档打不开的原因（服务端拒绝或读取失败）。为空时不显示错误面板
   const [loadError, setLoadError] = useState<string | null>(null);
+  // 文档内异步操作失败提示（建页、上传等），自动消失且不遮挡已打开的正文
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const actionNoticeTimerRef = useRef<number | undefined>(undefined);
+  const showActionNotice = useCallback((msg: string) => {
+    setActionNotice(msg);
+    window.clearTimeout(actionNoticeTimerRef.current);
+    actionNoticeTimerRef.current = window.setTimeout(() => setActionNotice(null), 4500);
+  }, []);
+  useEffect(() => () => { window.clearTimeout(actionNoticeTimerRef.current); }, []);
   // 作者痕迹要知道「谁是我、谁是 Agent」。取不到时 selfId 为空，插件不画任何标记。
   // 编辑器只建一次，插件经 ref 读取最新值；取到后发一个 meta 事务让它重算
   // token ref：让 mentionSuggestion 的 items() 始终读最新 token，
@@ -338,6 +348,76 @@ export default function EditorPane({
   useEffect(() => { onNodesChangedRef.current = onNodesChanged; }, [onNodesChanged]);
   const nodeMetaRef = useRef(nodeMeta);
   useEffect(() => { nodeMetaRef.current = nodeMeta; }, [nodeMeta]);
+  const inFlightUncreatedRef = useRef<Set<string>>(new Set());
+
+  const openInternalHref = useCallback((href: string, activeView?: EditorView | null): boolean => {
+    // 1. 点击虚线「未创建页面」链接：立即在当前空间创建该文档、把本文中的待建链接原地兑现为真实双链并打开
+    const uncreatedTitle = uncreatedRefTitle(href);
+    if (uncreatedTitle) {
+      const dedupeKey = uncreatedTitle.toLowerCase();
+      if (inFlightUncreatedRef.current.has(dedupeKey)) return true;
+      inFlightUncreatedRef.current.add(dedupeKey);
+      const curSpace = nodeMetaRef.current?.spaceId;
+      void callOp<{ node: { id: string; title: string } }>(
+        "node.create",
+        {
+          ...(curSpace ? { spaceId: curSpace } : {}),
+          type: "doc",
+          title: uncreatedTitle,
+        },
+        tokenRef.current,
+      )
+        .then((created) => {
+          const linkType = activeView?.state.schema.marks["link"];
+          if (activeView && linkType && !activeView.isDestroyed) {
+            const tr = activeView.state.tr;
+            let mutated = false;
+            const nextHref = nodeRefHref(created.node.id);
+            activeView.state.doc.descendants((n, pos) => {
+              if (!n.isText) return true;
+              for (const m of n.marks) {
+                if (m.type === linkType && m.attrs["href"] === href) {
+                  tr.removeMark(pos, pos + n.nodeSize, linkType);
+                  tr.addMark(pos, pos + n.nodeSize, linkType.create({ ...m.attrs, href: nextHref }));
+                  mutated = true;
+                }
+              }
+              return true;
+            });
+            if (mutated) activeView.dispatch(tr);
+          }
+          onNodesChangedRef.current?.();
+          // 留出 220ms 让协作增量发往服务端后再切换视图
+          window.setTimeout(() => {
+            onOpenNodeRef.current?.(created.node.id);
+          }, 220);
+        })
+        .catch((err) => {
+          showActionNotice(
+            `创建「${uncreatedTitle}」失败：${err instanceof Error ? err.message : "请稍后重试"}`,
+          );
+        })
+        .finally(() => {
+          inFlightUncreatedRef.current.delete(dedupeKey);
+        });
+      return true;
+    }
+
+    // 2. 点击页面引用或块级引用（/p/<nodeId> 或 /p/<nodeId>#<blockId>）
+    const parsed = nodeRefBlockTarget(href);
+    if (!parsed) return false;
+    if (parsed.nodeId === nodeIdRef.current) {
+      if (parsed.blockId) {
+        scrollToAndFlashBlock(bodyRef.current, parsed.blockId);
+      }
+      return true;
+    }
+    if (parsed.blockId) {
+      setPendingBlockFocus(parsed.nodeId, parsed.blockId);
+    }
+    onOpenNodeRef.current?.(parsed.nodeId);
+    return true;
+  }, []);
   const traceRef = useRef<AuthorTraceOptions>({ selfId: "", agentIds: new Set() });
   const [traceVersion, setTraceVersion] = useState(0);
   // 边注要显示「谁写的」，所以除 id 之外还要名字；先存下来，取不到名字时退回 id 尾号
@@ -742,22 +822,26 @@ export default function EditorPane({
             },
           });
         }
-        return ext;
-      }),
-      // @ 提及：输入 @ 触发页面搜索，选择后插入可点击的 @页面名 标记
-      Mention.configure({
-        suggestion: mentionSuggestion,
-        renderHTML({ node }) {
-          return [
-            "span",
-            {
-              class: "mention",
-              "data-id": node.attrs.id,
+        // @ 提及：复用统一 schema 里的 `mention` 节点契约，在前端挂载 suggestion 弹出搜索
+        if (ext.name === "mention") {
+          return Mention.configure({
+            suggestion: mentionSuggestion,
+            renderHTML({ node }) {
+              return [
+                "span",
+                {
+                  class: "mention",
+                  "data-type": "mention",
+                  "data-id": node.attrs.id,
+                  "data-label": node.attrs.label || "未命名页面",
+                },
+                // label 缺失（旧数据 / 无标题页）时不要拼出「@null」
+                "@" + (node.attrs.label || "未命名页面"),
+              ];
             },
-            // label 缺失（旧数据 / 无标题页）时不要拼出「@null」
-            "@" + (node.attrs.label || "未命名页面"),
-          ];
-        },
+          });
+        }
+        return ext;
       }),
       AuthorTrace.configure({ source: () => traceRef.current }),
       // 编辑戳：把「这块是谁最后改的」写进块属性，痕迹层与落库都依赖它
@@ -773,7 +857,7 @@ export default function EditorPane({
     editorProps: {
       attributes: { class: "tiptap", spellcheck: "false" },
       handleClick(view, _pos, event) {
-        // 0. 点击行内评论高亮锚点：聚焦并展开评论抽屉对应线程
+        // 0. 点击行内评论高亮锚点：聚焦并展开评论抽屉对应线程，同时阻止重叠链接把当前页跳走
         const commentEl = (event.target as HTMLElement | null)?.closest("[data-comment-id]") as HTMLElement | null;
         const commentId = commentEl?.getAttribute("data-comment-id")?.trim();
         if (commentId && onSelectCommentRef.current) {
@@ -781,76 +865,35 @@ export default function EditorPane({
           return false;
         }
 
+        // 拖选文字时不误触跳转，保留划选编辑与复制能力
+        const domSel = window.getSelection();
+        if (domSel && !domSel.isCollapsed) return false;
+
+        // 1. 点击 @页面提及：直接打开目标页面
+        const mentionEl = (event.target as HTMLElement | null)?.closest(".mention[data-id]") as HTMLElement | null;
+        const mentionId = mentionEl?.getAttribute("data-id")?.trim();
+        if (mentionId) {
+          event.preventDefault();
+          onOpenNodeRef.current?.(mentionId);
+          return true;
+        }
+
         const anchor = (event.target as HTMLElement | null)?.closest("a");
         const href = anchor?.getAttribute("href");
         if (!href) return false;
 
-        // 1. 点击虚线「未创建页面」链接：立即在当前空间创建该文档、把本文中的待建链接原地兑现为真实双链并打开
-        const uncreatedTitle = uncreatedRefTitle(href);
-        if (uncreatedTitle) {
+        if (openInternalHref(href, view)) {
           event.preventDefault();
-          const curSpace = nodeMetaRef.current?.spaceId;
-          void callOp<{ node: { id: string; title: string } }>(
-            "node.create",
-            {
-              ...(curSpace ? { spaceId: curSpace } : {}),
-              type: "doc",
-              title: uncreatedTitle,
-            },
-            tokenRef.current,
-          )
-            .then((created) => {
-              const linkType = view.state.schema.marks["link"];
-              if (linkType && !view.isDestroyed) {
-                const tr = view.state.tr;
-                let mutated = false;
-                const nextHref = nodeRefHref(created.node.id);
-                view.state.doc.descendants((n, pos) => {
-                  if (!n.isText) return true;
-                  for (const m of n.marks) {
-                    if (m.type === linkType && m.attrs["href"] === href) {
-                      tr.removeMark(pos, pos + n.nodeSize, linkType);
-                      tr.addMark(pos, pos + n.nodeSize, linkType.create({ ...m.attrs, href: nextHref }));
-                      mutated = true;
-                    }
-                  }
-                  return true;
-                });
-                if (mutated) view.dispatch(tr);
-              }
-              onNodesChangedRef.current?.();
-              // 留出 250ms 让协作增量发往服务端后再切换视图
-              window.setTimeout(() => {
-                onOpenNodeRef.current?.(created.node.id);
-              }, 220);
-            })
-            .catch(() => {});
           return true;
         }
 
-        // 2. 点击页面引用或块级引用（/p/<nodeId> 或 /p/<nodeId>#<blockId>）
-        const parsed = nodeRefBlockTarget(href);
-        if (!parsed) {
-          // 阅读态下外链直接在新标签打开，不把当前文档顶掉
-          if (readOnlyRef.current && /^https?:\/\//i.test(href)) {
-            event.preventDefault();
-            window.open(href, "_blank", "noopener,noreferrer");
-            return true;
-          }
-          return false;
-        }
-        event.preventDefault();
-        if (parsed.nodeId === nodeIdRef.current) {
-          if (parsed.blockId) {
-            scrollToAndFlashBlock(bodyRef.current, parsed.blockId);
-          }
+        // 阅读态或按住 ⌘/Ctrl 点击外链直接在新标签打开，不把当前文档顶掉
+        if ((readOnlyRef.current || event.metaKey || event.ctrlKey) && /^https?:\/\//i.test(href)) {
+          event.preventDefault();
+          window.open(href, "_blank", "noopener,noreferrer");
           return true;
         }
-        if (parsed.blockId) {
-          setPendingBlockFocus(parsed.nodeId, parsed.blockId);
-        }
-        onOpenNodeRef.current?.(parsed.nodeId);
-        return true;
+        return false;
       },
       handleKeyDown(_view, event) {
         // ⌘K 有文字选区时打开行内链接对话框，无选区时让 Shell 的全局 ⌘K 接管
@@ -1423,7 +1466,13 @@ export default function EditorPane({
             selfId={traceRef.current.selfId}
             authors={authors}
           />
-          <LinkHoverPreview containerRef={bodyRef} token={token} />
+          <LinkHoverPreview
+            containerRef={bodyRef}
+            token={token}
+            onOpenHref={(href) => {
+              openInternalHref(href, editor && !editor.isDestroyed ? editor.view : null);
+            }}
+          />
           {!embedded && (
             <BacklinksPanel
               nodeId={nodeId}
@@ -1524,16 +1573,16 @@ export default function EditorPane({
           <MiniToc editor={editor} bodyRef={bodyRef} headings={headings} />
         </Suspense>
       )}
-      {/* 仅在非静默同步态（连接中 / 同步中 / 已离线 / 异常）展示状态徽标 */}
-      {syncBadge && (
+      {/* 仅在非静默同步态（连接中 / 同步中 / 已离线 / 异常）或操作报错时展示状态徽标 */}
+      {(actionNotice || syncBadge) && (
         <div
           className={embedded ? styles.embeddedStatus : styles.statusBar}
           role="status"
           aria-live="polite"
           aria-label="协作连接状态"
-          data-tone={syncBadge.tone}
+          data-tone={actionNotice ? "error" : syncBadge?.tone}
         >
-          <span>{syncBadge.label}</span>
+          <span>{actionNotice ?? syncBadge?.label}</span>
         </div>
       )}
       {!embedded && (

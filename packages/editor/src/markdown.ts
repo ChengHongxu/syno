@@ -401,6 +401,12 @@ function inlineToMarkdown(nodes: InlineNode[]): string {
       out += `$${latex}$`;
       continue;
     }
+    if (node.type === "mention") {
+      const label = (node.label ?? "").trim() || "未命名页面";
+      const id = (node.id ?? "").trim();
+      out += id ? `[@${escapeInline(label)}](/p/${id})` : `@${escapeInline(label)}`;
+      continue;
+    }
     const text = node.text ?? "";
     const has = (name: string) => (node.marks ?? []).some((m) => markName(m) === name);
     const link = (node.marks ?? []).find((m) => markName(m) === "link");

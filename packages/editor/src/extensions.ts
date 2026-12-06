@@ -18,6 +18,7 @@ import { Callout } from "./blocks/callout.js";
 import { Toggle, ToggleTitle } from "./blocks/toggle.js";
 import { Column, ColumnList } from "./blocks/columns.js";
 import { MathBlock, InlineMath } from "./blocks/math.js";
+import { SynoMention } from "./blocks/mention.js";
 import { Bookmark } from "./blocks/bookmark.js";
 import { FileBlock } from "./blocks/file-block.js";
 import { Subpage } from "./blocks/subpage.js";
@@ -390,6 +391,7 @@ export function synoExtensions(options: SynoExtensionsOptions = {}): Extensions 
     ColumnList,
     MathBlock,
     InlineMath,
+    SynoMention,
     Bookmark,
     FileBlock,
     Subpage,

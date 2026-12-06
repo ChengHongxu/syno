@@ -353,6 +353,14 @@ function renderInlineNodes(
         const latex = n.latex ?? "";
         return `<span class="doc-inline-math" data-latex="${escapeHtml(latex)}">${escapeHtml(latex)}</span>`;
       }
+      if (n.type === "mention") {
+        const label = `@${n.label?.trim() || "未命名页面"}`;
+        const targetId = n.id?.trim() ?? "";
+        if (targetId && allowedNodeIds.has(targetId)) {
+          return `<a class="mention" href="/s/${encodeURIComponent(shareToken)}/n/${encodeURIComponent(targetId)}">${escapeHtml(label)}</a>`;
+        }
+        return `<span class="mention">${escapeHtml(label)}</span>`;
+      }
       let html = escapeHtml(n.text ?? "");
       for (const mark of n.marks ?? []) {
         const type = typeof mark === "string" ? mark : mark.type;

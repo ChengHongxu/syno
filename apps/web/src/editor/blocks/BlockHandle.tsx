@@ -34,10 +34,21 @@ interface RunState {
 
 interface HoverState {
   blockId: string;
+  /** 块的边框盒顶/底（相对容器），供拖拽初始落点参考 */
   top: number;
   height: number;
+  /** 把手（24px 高）与首行视觉中心对齐后的 top（相对容器） */
+  handleTop: number;
+  /** 把手视口中心 Y，用于水平移向把手时的防漂移锁定 */
+  handleCenterClientY: number;
+  /** 块左缘（相对容器与相对视口） */
   textLeft: number;
+  textLeftClient: number;
   textWidth: number;
+  /** 把手组左侧可用空间（px），不足时自动隐藏 "+" 仅保留 "⋮⋮" 防止裁切或覆盖邻列 */
+  showAdd: boolean;
+  /** ⋮⋮ 与正文之间的留白（同时作为无死区悬停桥） */
+  bridgeGap: number;
   nested: boolean;
 }
 
@@ -60,14 +71,17 @@ interface DropState {
   ghost: { x: number; y: number; height: number; html: string; count: number } | null;
 }
 
-/* 06 实测：⋮⋮ 18×24 位于正文栏左缘 −28px，+ 24×24 紧贴其左（间隙 0），
-   图标 20px。位置按栏左缘相对定位，不写死边注区宽度（GAP.md 第 3 节）。 */
+/* ⋮⋮ 18×24 位于块左缘外侧（留 6px 净空，不压引用竖线/列表符号/强调框），
+   + 20×24 紧贴其左；右侧 6px 隐形桥消除正文到把手的 pointerleave 死区。 */
 const HANDLE_W = 18;
 const HANDLE_H = 24;
-const ADD_W = 24;
+const ADD_W = 20;
 const ADD_H = 24;
-const HANDLE_INSET = 28;
-const NESTED_HANDLE_INSET = 22;
+const HANDLE_BRIDGE_GAP = 6;
+const NESTED_BRIDGE_GAP = 4;
+const FULL_GROUP_W = ADD_W + HANDLE_W + HANDLE_BRIDGE_GAP; // 44px
+const GUTTER_TRACK_LEFT = 64;
+const GUTTER_TRACK_RIGHT = 24;
 
 /**
  * editor 是否还挂着一个活着的 view。
@@ -112,12 +126,21 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
   const [menu, setMenu] = useState<{ blockId: string; anchor: DOMRect } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const hoverRef = useRef<HoverState | null>(null);
+  const menuRef = useRef<{ blockId: string; anchor: DOMRect } | null>(null);
+  hoverRef.current = hover;
+  menuRef.current = menu;
+  const handleGroupRef = useRef<HTMLDivElement>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2000);
   }, []);
-  useEffect(() => () => { window.clearTimeout(toastTimer.current); }, []);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    window.clearTimeout(toastTimer.current);
+    dragCleanupRef.current?.();
+  }, []);
   const draggingIds = useRef<string[]>([]);
   // 拖拽期间 onUp 里要读最新落点；state 是渲染快照，读不到本次移动的结果
   const dropRef = useRef<DropState | null>(null);
@@ -132,40 +155,144 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
   }, []);
 
   const measure = useCallback(
-    (el: HTMLElement, dom: HTMLElement, container: HTMLElement, blockId: string): HoverState => {
+    (el: HTMLElement, dom: HTMLElement, container: HTMLElement, scroller: HTMLElement, blockId: string): HoverState => {
       const r = el.getBoundingClientRect();
       const c = container.getBoundingClientRect();
+      const vis = measureBlockVisual(el);
+      const nested = enclosingBlockContainer(el, dom) !== dom;
+
+      // 计算块左侧真正可用的无障碍空间，避免把手在窄屏/分栏2+列/嵌入页中越界或压住邻列
+      const scrollerLeft = scroller.getBoundingClientRect().left;
+      const col = el.closest<HTMLElement>('[data-type="column"]');
+      const prevCol = col?.previousElementSibling instanceof HTMLElement ? col.previousElementSibling : null;
+      const clipLeft = prevCol ? prevCol.getBoundingClientRect().right : scrollerLeft;
+      const availableLeft = r.left - clipLeft;
+
+      // 分栏非首列（存在 prevCol）保持紧凑，只放 ⋮⋮ 停在列间分隔线右侧，绝不侵入左列文字
+      const showAdd = !prevCol && availableLeft >= FULL_GROUP_W + 2;
+      const baseGap = nested ? NESTED_BRIDGE_GAP : HANDLE_BRIDGE_GAP;
+      const bridgeGap = showAdd
+        ? baseGap
+        : Math.max(2, Math.min(baseGap, availableLeft - HANDLE_W));
+
       return {
         blockId,
         top: r.top - c.top,
         height: r.height,
+        handleTop: vis.handleClientTop - c.top,
+        handleCenterClientY: vis.handleClientTop + HANDLE_H / 2,
         textLeft: r.left - c.left,
+        textLeftClient: r.left,
         textWidth: r.width,
-        nested: el.parentElement !== dom,
+        showAdd,
+        bridgeGap,
+        nested,
       };
     },
     [],
   );
 
-  // 悬停：跟踪鼠标所在的块（支持根层块及分栏/折叠块/强调块内的嵌套块）。
-  // 监听挂在容器而非编辑区上：把手本身在编辑区外面，监听编辑区的话
-  // 鼠标一移向把手就会触发 pointerleave，把手还没点就消失了。
+  // 悬停：挂在滚动画布容器（覆盖正文左右留白与边注区），彻底消除从正文移向左侧把手时的
+  // pointerleave 死区；按块视觉内容区首行中心对齐，避免漂浮在标题上方或块间空隙。
   useEffect(() => {
     if (!live(editor)) return;
     const dom = editor.view.dom as HTMLElement;
     const container = containerRef.current;
     if (!container) return;
+    const hoverZone = scrollParent(container);
+
+    const applyHover = (next: HoverState | null) => {
+      setHover((prev) => {
+        if (!prev && !next) return prev;
+        if (
+          prev &&
+          next &&
+          prev.blockId === next.blockId &&
+          prev.showAdd === next.showAdd &&
+          Math.abs(prev.handleTop - next.handleTop) < 0.5 &&
+          Math.abs(prev.textLeft - next.textLeft) < 0.5
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    let lastPointer: { x: number; y: number } | null = null;
+    let moveRaf: number | null = null;
+    let pendingMove: { clientX: number; clientY: number; target: Node | null } | null = null;
+    let docUpdateRaf: number | null = null;
+
+    const processMove = () => {
+      moveRaf = null;
+      const ev = pendingMove;
+      pendingMove = null;
+      if (!ev || draggingIds.current.length > 0 || menuRef.current) return;
+
+      const { clientX, clientY, target } = ev;
+      const prevPtr = lastPointer;
+      lastPointer = { x: clientX, y: clientY };
+      const dx = prevPtr ? clientX - prevPtr.x : 0;
+      const dy = prevPtr ? clientY - prevPtr.y : 0;
+
+      // 指针停在把手组（+ / ⋮⋮ / 无死区悬停桥）上时牢牢锁定当前块
+      if (target && handleGroupRef.current?.contains(target)) return;
+
+      const targetEl = target instanceof HTMLElement ? target : target?.parentElement ?? null;
+      if (targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-testid="bubble-toolbar"]')) {
+        return;
+      }
+
+      const domRect = dom.getBoundingClientRect();
+      if (
+        clientX < domRect.left - GUTTER_TRACK_LEFT ||
+        clientX > domRect.right + GUTTER_TRACK_RIGHT ||
+        clientY < domRect.top - 8 ||
+        clientY > domRect.bottom + 8
+      ) {
+        applyHover(null);
+        return;
+      }
+
+      // 水平趋近粘滞：
+      // 1) 在把手自身垂直带（±14px）且处于把手到正文左缘之间时保持锁定；
+      // 2) 指针正以横向为主向左滑向当前把手（dx < -0.5 且 |dy| <= |dx| * 0.65），
+      //    在把手走廊内容忍轻微垂直手抖，避免刚伸手去抓就跳到相邻行；
+      //    垂直上下扫过各行时（|dy| > |dx|）立即切换，零粘滞感。
+      const cur = hoverRef.current;
+      if (cur) {
+        const groupW = (cur.showAdd ? ADD_W : 0) + HANDLE_W + cur.bridgeGap;
+        const groupLeftClient = cur.textLeftClient - groupW;
+        const dyToHandle = Math.abs(clientY - cur.handleCenterClientY);
+        const inHandleBand =
+          clientX >= groupLeftClient - 6 &&
+          clientX <= cur.textLeftClient + 4 &&
+          dyToHandle <= HANDLE_H / 2 + 2;
+        const movingLeftTowardHandle =
+          dx < -0.5 &&
+          Math.abs(dy) <= Math.abs(dx) * 0.65 &&
+          clientX >= groupLeftClient - 8 &&
+          clientX <= cur.textLeftClient + 120 &&
+          dyToHandle <= 20;
+        if (inHandleBand || movingLeftTowardHandle) {
+          return;
+        }
+      }
+
+      const el = findHandleableBlockAtPoint(dom, target, clientX, clientY);
+      const id = el?.getAttribute("data-block-id");
+      applyHover(el && id ? measure(el, dom, container, hoverZone, id) : null);
+    };
 
     const onMove = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
       if (draggingIds.current.length > 0) return;
-      const target = e.target as Node;
-      // 指针在把手上（或插入线上）时保持当前悬停块不变
-      if (!dom.contains(target)) return;
-
-      const el = handleableBlockAt(dom, target);
-      const id = el?.getAttribute("data-block-id");
-      // 没有 blockId 的块拖不动：事务只能按 ID 定位
-      setHover(el && id ? measure(el, dom, container, id) : null);
+      // 块操作菜单打开期间锁定当前把手位置，避免菜单打开后把手乱跳
+      if (menuRef.current) return;
+      pendingMove = { clientX: e.clientX, clientY: e.clientY, target: e.target as Node | null };
+      if (moveRaf === null) {
+        moveRaf = window.requestAnimationFrame(processMove);
+      }
     };
     // 触屏没有悬停：手指抬起时才把把手落到刚点的那一块上。
     // 不做这一步，手机上把手永远不出现，拖拽和块多选都无从进入
@@ -195,7 +322,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       if (!dom.contains(target)) return;
       const el = handleableBlockAt(dom, target);
       const id = el?.getAttribute("data-block-id");
-      setHover(el && id ? measure(el, dom, container, id) : null);
+      applyHover(el && id ? measure(el, dom, container, hoverZone, id) : null);
       // 已经在多选里：这一下算把「头」挪过来。触屏按不到 Shift，只能连点（仅根层）
       if (el && id && el.parentElement === dom && anchorRange) {
         pendingExtend = { anchor: anchorRange.anchor, head: id };
@@ -209,23 +336,52 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     };
     const onLeave = (e: PointerEvent) => {
       if (draggingIds.current.length > 0) return;
+      if (menuRef.current) return;
       // 触屏的 pointerleave 是抬手顺带发的，并不是「移开了」。清掉的话
       // 把手当场消失，而触屏不会再发 pointermove 把它找回来
       if (e.pointerType === "touch") return;
       const next = e.relatedTarget as Node | null;
-      if (next && container.contains(next)) return;
-      setHover(null);
+      if (next && (hoverZone.contains(next) || handleGroupRef.current?.contains(next))) return;
+      lastPointer = null;
+      applyHover(null);
+    };
+    const onScroll = () => {
+      if (draggingIds.current.length > 0 || menuRef.current) return;
+      if (hoverRef.current) applyHover(null);
+    };
+    const onDocUpdate = () => {
+      if (draggingIds.current.length > 0 || menuRef.current) return;
+      if (!hoverRef.current) return;
+      if (docUpdateRaf !== null) return;
+      docUpdateRaf = window.requestAnimationFrame(() => {
+        docUpdateRaf = null;
+        if (draggingIds.current.length > 0 || menuRef.current) return;
+        const cur = hoverRef.current;
+        if (!cur) return;
+        const el = dom.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(cur.blockId)}"]`);
+        if (!el || !isHandleableBlockEl(el, dom)) {
+          applyHover(null);
+          return;
+        }
+        applyHover(measure(el, dom, container, hoverZone, cur.blockId));
+      });
     };
 
+    hoverZone.addEventListener("pointermove", onMove);
+    hoverZone.addEventListener("pointerleave", onLeave);
+    hoverZone.addEventListener("scroll", onScroll, { passive: true });
+    editor.on("update", onDocUpdate);
     container.addEventListener("pointerdown", onDown, true);
-    container.addEventListener("pointermove", onMove);
-    container.addEventListener("pointerleave", onLeave);
     container.addEventListener("pointerup", onTouchUp);
     container.addEventListener("click", onClick);
     return () => {
+      if (moveRaf !== null) window.cancelAnimationFrame(moveRaf);
+      if (docUpdateRaf !== null) window.cancelAnimationFrame(docUpdateRaf);
+      hoverZone.removeEventListener("pointermove", onMove);
+      hoverZone.removeEventListener("pointerleave", onLeave);
+      hoverZone.removeEventListener("scroll", onScroll);
+      editor.off("update", onDocUpdate);
       container.removeEventListener("pointerdown", onDown, true);
-      container.removeEventListener("pointermove", onMove);
-      container.removeEventListener("pointerleave", onLeave);
       container.removeEventListener("pointerup", onTouchUp);
       container.removeEventListener("click", onClick);
     };
@@ -244,7 +400,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       const t = e.target as Node;
       if ((editor.view.dom as HTMLElement).contains(t)) return;
       if (barRef.current?.contains(t)) return;
-      if (handleRef.current?.contains(t)) return;
+      if (handleGroupRef.current?.contains(t) || handleRef.current?.contains(t)) return;
       editor.view.dispatch(setBlockSelection(editor.state, null));
     };
     document.addEventListener("pointerdown", onDown, true);
@@ -399,23 +555,28 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     document.head.appendChild(dimStyle);
 
     let moved = false;
-    const onMove = (ev: PointerEvent) => {
-      // 4px 阈值：手抖不算拖动，插入线也不会在原点闪一下
-      const far = Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4;
+    let dragMoveRaf: number | null = null;
+    let pendingDragPos: { x: number; y: number } | null = null;
+    const flushDragMove = () => {
+      dragMoveRaf = null;
+      const pos = pendingDragPos;
+      pendingDragPos = null;
+      if (!pos || draggingIds.current.length === 0) return;
+      const far = Math.hypot(pos.x - startX, pos.y - startY) > 4;
       if (far) moved = true;
       const target = computeDropTarget(
         dom,
         container,
-        ev.clientX,
-        ev.clientY,
+        pos.x,
+        pos.y,
         draggingIds.current,
       );
       const prev = dropRef.current;
       if (!prev) return;
       const ghost = far
         ? {
-            x: ev.clientX,
-            y: ev.clientY,
+            x: pos.x,
+            y: pos.y,
             height: ghostHeight,
             html: ghostHtml,
             count: draggingIds.current.length,
@@ -423,16 +584,40 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
         : null;
       setDropState({ ...prev, ...target, ghost });
     };
-    const onUp = () => {
+    const onMove = (ev: PointerEvent) => {
+      // 4px 阈值：手抖不算拖动，插入线也不会在原点闪一下
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) moved = true;
+      pendingDragPos = { x: ev.clientX, y: ev.clientY };
+      if (dragMoveRaf === null) {
+        dragMoveRaf = window.requestAnimationFrame(flushDragMove);
+      }
+    };
+    const cleanupDrag = () => {
+      if (dragMoveRaf !== null) {
+        window.cancelAnimationFrame(dragMoveRaf);
+        dragMoveRaf = null;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-
-      const wasMoved = moved;
-      const moving = draggingIds.current;
-      const target = dropRef.current;
+      window.removeEventListener("pointercancel", onCancel);
+      dragCleanupRef.current = null;
       draggingIds.current = [];
       setDropState(null);
       dimStyle.remove();
+    };
+    const onCancel = () => {
+      cleanupDrag();
+    };
+    const onUp = () => {
+      if (dragMoveRaf !== null) {
+        window.cancelAnimationFrame(dragMoveRaf);
+        dragMoveRaf = null;
+        flushDragMove();
+      }
+      const wasMoved = moved;
+      const moving = [...draggingIds.current];
+      const target = dropRef.current;
+      cleanupDrag();
 
       if (!wasMoved) {
         if (isTouch) {
@@ -490,8 +675,10 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       }
     };
 
+    dragCleanupRef.current = cleanupDrag;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   /**
@@ -554,7 +741,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
           )}
         </div>
       )}
-      {run && (
+      {run && !menu && (
         <div
           ref={barRef}
           className={styles.bar}
@@ -608,45 +795,54 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
         </div>
       )}
       {hover && (
-        <>
-          {/* "+" 插入按钮：悬停时出现在拖动把手左侧，点击在当前块之前插入空段落 */}
-          <button
-            type="button"
-            className={styles.addBtn}
-            style={{
-              // 06：顶部与块文字对齐，不按块高居中
-              top: hover.top,
-              left: hover.textLeft - (hover.nested ? NESTED_HANDLE_INSET : HANDLE_INSET) - ADD_W,
-              width: ADD_W,
-              height: ADD_H,
-            }}
-            onMouseDown={(e) => { e.preventDefault(); }}
-            onClick={() => {
-              if (!live(editor)) return;
-              const hit = findBlockById(editor.state.doc, hover.blockId);
-              if (!hit) return;
-              editor
-                .chain()
-                .insertContentAt(hit.pos, { type: "paragraph" })
-                .focus(hit.pos + 1)
-                .run();
-              setHover(null);
-            }}
-            aria-label="在此块前插入新段落"
-            title="插入块"
-          >
-            <PlusIcon />
-          </button>
+        <div
+          ref={handleGroupRef}
+          className={styles.handleGroup}
+          data-testid="block-handle-group"
+          data-target-block-id={hover.blockId}
+          style={{
+            top: hover.handleTop,
+            left: hover.textLeft - ((hover.showAdd ? ADD_W : 0) + HANDLE_W + hover.bridgeGap),
+            height: HANDLE_H,
+            paddingRight: hover.bridgeGap,
+          }}
+        >
+          {/* "+" 插入按钮：空间充足时出现在拖动把手左侧，点击在当前块之前插入空段落 */}
+          {hover.showAdd && (
+            <button
+              type="button"
+              className={styles.addBtn}
+              data-testid="block-add-btn"
+              style={{
+                width: ADD_W,
+                height: ADD_H,
+              }}
+              onMouseDown={(e) => { e.preventDefault(); }}
+              onClick={() => {
+                if (!live(editor)) return;
+                const hit = findBlockById(editor.state.doc, hover.blockId);
+                if (!hit) return;
+                editor
+                  .chain()
+                  .insertContentAt(hit.pos, { type: "paragraph" })
+                  .focus(hit.pos + 1)
+                  .run();
+                setHover(null);
+              }}
+              aria-label="在此块前插入新段落"
+              title="插入块"
+            >
+              <PlusIcon />
+            </button>
+          )}
           <button
             ref={handleRef}
+            type="button"
             className={styles.handle}
             data-testid="block-handle"
             data-nested={hover.nested ? "true" : undefined}
             data-target-block-id={hover.blockId}
             style={{
-              // 06：顶部与块文字对齐，不按块高居中
-              top: hover.top,
-              left: hover.textLeft - (hover.nested ? NESTED_HANDLE_INSET : HANDLE_INSET),
               width: HANDLE_W,
               height: HANDLE_H,
             }}
@@ -657,7 +853,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
           >
             <GripIcon />
           </button>
-        </>
+        </div>
       )}
       {menu && live(editor) && (
         <Suspense fallback={null}>
@@ -699,20 +895,332 @@ function scrollParent(el: HTMLElement): HTMLElement {
 
 const NON_HANDLEABLE_TAGS = new Set(["LI", "TR", "TD", "TH"]);
 
+/**
+ * 找到 `el` 所属的直接块级父容器：
+ * - `dom`（`.tiptap` 根文档）
+ * - `div[data-type="column"]`（多栏分栏列）
+ * - `div[data-type="toggle"]`（折叠块正文容器）
+ * - 若先遇到其它带 `data-block-id` 的封闭块（blockquote / callout / li / ul / ol / table 等），
+ *   返回该封闭块本身，据此排除其内部子段独立出把手（防止把手压到引用竖线/列表符号/强调框图标/表格边框）。
+ */
+function enclosingBlockContainer(el: HTMLElement, dom: HTMLElement): HTMLElement | null {
+  let p = el.parentElement;
+  while (p && p !== dom) {
+    if (p.getAttribute("data-type") === "column") return p;
+    if (p.getAttribute("data-type") === "toggle") return p;
+    if (p.hasAttribute("data-block-id")) return p;
+    p = p.parentElement;
+  }
+  return p === dom ? dom : null;
+}
+
 function isHandleableBlockEl(el: HTMLElement, dom: HTMLElement): boolean {
   if (!el.hasAttribute("data-block-id")) return false;
   if (el === dom) return false;
   if (NON_HANDLEABLE_TAGS.has(el.tagName)) return false;
   if (el.getAttribute("data-type") === "column") return false;
-  return true;
+  const parent = enclosingBlockContainer(el, dom);
+  if (!parent) return false;
+  return (
+    parent === dom ||
+    parent.getAttribute("data-type") === "column" ||
+    parent.getAttribute("data-type") === "toggle"
+  );
 }
 
-/** 从事件目标向上找最近的可操作块（含分栏、折叠块、强调块内的嵌套块） */
+/** 从事件目标向上找最近的可操作块（根块、分栏内子块、折叠块内正文块） */
 function handleableBlockAt(dom: HTMLElement, target: Node): HTMLElement | null {
   let el = target instanceof HTMLElement ? target : target.parentElement;
   while (el && el !== dom) {
     if (isHandleableBlockEl(el, dom)) return el;
     el = el.parentElement;
+  }
+  return null;
+}
+
+interface BlockVisualMetrics {
+  handleClientTop: number;
+  visualTop: number;
+  visualBottom: number;
+}
+
+function parseLineHeight(cs: CSSStyleDeclaration): number {
+  const lh = parseFloat(cs.lineHeight);
+  if (Number.isFinite(lh) && lh > 0) return lh;
+  const fs = parseFloat(cs.fontSize);
+  return (Number.isFinite(fs) && fs > 0 ? fs : 16) * 1.5;
+}
+
+function measureFirstLineCenter(target: HTMLElement): { centerY: number; top: number; bottom: number } {
+  const r = target.getBoundingClientRect();
+  const cs = getComputedStyle(target);
+  const padTop = parseFloat(cs.paddingTop) || 0;
+  const padBottom = parseFloat(cs.paddingBottom) || 0;
+  const borderTop = parseFloat(cs.borderTopWidth) || 0;
+  const borderBottom = parseFloat(cs.borderBottomWidth) || 0;
+  const contentTop = r.top + borderTop + padTop;
+  const contentBottom = Math.max(contentTop, r.bottom - borderBottom - padBottom);
+  const lineH = parseLineHeight(cs);
+  const clampedLineH = contentBottom > contentTop ? Math.min(lineH, contentBottom - contentTop) : lineH;
+  return {
+    centerY: contentTop + clampedLineH / 2,
+    top: contentTop,
+    bottom: contentBottom,
+  };
+}
+
+/**
+ * 测量块的视觉内容纵坐标与首行垂直中心：
+ * 让 24px 高的 `+ ⋮⋮` 精准居中在首行文字 / 卡片首栏旁，
+ * 跳过标题 24–32px 的 padding-top、段落 8px padding-top 与 NodeView 卡片外留白。
+ */
+function measureBlockVisual(el: HTMLElement): BlockVisualMetrics {
+  const r = el.getBoundingClientRect();
+
+  if (el.tagName === "HR") {
+    const mid = r.top + r.height / 2;
+    return {
+      handleClientTop: mid - HANDLE_H / 2,
+      visualTop: mid - 6,
+      visualBottom: mid + 6,
+    };
+  }
+
+  if (el.getAttribute("data-type") === "toggle") {
+    const titleEl = el.querySelector<HTMLElement>(".toggle-title");
+    if (titleEl) {
+      const m = measureFirstLineCenter(titleEl);
+      return {
+        handleClientTop: m.centerY - HANDLE_H / 2,
+        visualTop: m.top,
+        visualBottom: r.bottom,
+      };
+    }
+  }
+
+  if (el.classList.contains("react-renderer") || el.getAttribute("data-type") === "callout") {
+    const card = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : el;
+    const cr = card.getBoundingClientRect();
+    if (cr.height > 0) {
+      const ccs = getComputedStyle(card);
+      const padTop = parseFloat(ccs.paddingTop) || 0;
+      const borderTop = parseFloat(ccs.borderTopWidth) || 0;
+      if (el.classList.contains("node-callout") || el.getAttribute("data-type") === "callout") {
+        const firstP = card.querySelector<HTMLElement>("p, h1, h2, h3");
+        if (firstP) {
+          const m = measureFirstLineCenter(firstP);
+          return {
+            handleClientTop: m.centerY - HANDLE_H / 2,
+            visualTop: cr.top,
+            visualBottom: cr.bottom,
+          };
+        }
+        const iconBtn = card.querySelector<HTMLElement>("button");
+        if (iconBtn) {
+          const ir = iconBtn.getBoundingClientRect();
+          return {
+            handleClientTop: ir.top + ir.height / 2 - HANDLE_H / 2,
+            visualTop: cr.top,
+            visualBottom: cr.bottom,
+          };
+        }
+      }
+      const handleClientTop =
+        padTop >= 4
+          ? cr.top + borderTop + padTop
+          : cr.top + Math.min(4, Math.max(0, (cr.height - HANDLE_H) / 2));
+      return {
+        handleClientTop,
+        visualTop: cr.top,
+        visualBottom: cr.bottom,
+      };
+    }
+  }
+
+  if (el.tagName === "BLOCKQUOTE") {
+    const firstChild = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : null;
+    if (firstChild) {
+      const m = measureFirstLineCenter(firstChild);
+      return {
+        handleClientTop: m.centerY - HANDLE_H / 2,
+        visualTop: r.top,
+        visualBottom: r.bottom,
+      };
+    }
+  }
+
+  if (el.tagName === "UL" || el.tagName === "OL") {
+    const firstItem = el.querySelector<HTMLElement>(":scope > li");
+    const firstContent = firstItem?.querySelector<HTMLElement>("p") ?? firstItem;
+    if (firstContent) {
+      const m = measureFirstLineCenter(firstContent);
+      return {
+        handleClientTop: m.centerY - HANDLE_H / 2,
+        visualTop: firstItem ? firstItem.getBoundingClientRect().top : r.top,
+        visualBottom: r.bottom,
+      };
+    }
+  }
+
+  if (el.tagName === "TABLE") {
+    const firstRow = el.querySelector<HTMLElement>("tr");
+    if (firstRow) {
+      const tr = firstRow.getBoundingClientRect();
+      const rowMid = tr.top + Math.min(tr.height, 36) / 2;
+      return {
+        handleClientTop: rowMid - HANDLE_H / 2,
+        visualTop: r.top,
+        visualBottom: r.bottom,
+      };
+    }
+  }
+
+  const m = measureFirstLineCenter(el);
+  return {
+    handleClientTop: m.centerY - HANDLE_H / 2,
+    visualTop: m.top,
+    visualBottom: m.bottom,
+  };
+}
+
+/** 取出与 `el` 同级且可挂把手的相邻兄弟块（兼容 `.tableWrapper` 包裹的 `<table>`） */
+function unwrapHandleableSibling(node: Element | null, dom: HTMLElement): HTMLElement | null {
+  if (!(node instanceof HTMLElement)) return null;
+  if (isHandleableBlockEl(node, dom)) return node;
+  if (node.classList.contains("tableWrapper")) {
+    const tbl = node.querySelector<HTMLElement>(":scope > table[data-block-id]");
+    if (tbl && isHandleableBlockEl(tbl, dom)) return tbl;
+  }
+  return null;
+}
+
+/** 在给定容器（如 column / toggle-content）的直接子块中按纵坐标找视觉距离最近的块 */
+function findDirectChildBlockByY(
+  parentEl: HTMLElement,
+  dom: HTMLElement,
+  clientY: number,
+  maxDist = 24,
+): HTMLElement | null {
+  let best: HTMLElement | null = null;
+  let bestDist = Infinity;
+  for (const child of Array.from(parentEl.children)) {
+    const block = unwrapHandleableSibling(child, dom);
+    if (!block) continue;
+    const r = block.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const vis = measureBlockVisual(block);
+    const dist =
+      clientY < vis.visualTop
+        ? vis.visualTop - clientY
+        : clientY > vis.visualBottom
+          ? clientY - vis.visualBottom
+          : 0;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = block;
+      if (dist === 0) break;
+    }
+  }
+  return best && bestDist <= maxDist ? best : null;
+}
+
+/**
+ * 视觉中点修正：当指针落在带大块顶距（如 H1/H2/H3 顶部 24–32px padding）的空白区时，
+ * 按前一块视觉底缘与当前块视觉顶缘的真实中点判定归属，消除“指在上一行下方却冒出下一行把手”。
+ */
+function refineVisualBoundary(el: HTMLElement, dom: HTMLElement, clientY: number): HTMLElement {
+  const vis = measureBlockVisual(el);
+  if (clientY >= vis.visualTop - 4) return el;
+  const host = el.parentElement?.classList.contains("tableWrapper") ? el.parentElement : el;
+  const prev = unwrapHandleableSibling(host.previousElementSibling, dom);
+  if (!prev) return el;
+  const prevVis = measureBlockVisual(prev);
+  const distToPrev = Math.max(0, clientY - prevVis.visualBottom);
+  const distToCur = Math.max(0, vis.visualTop - clientY);
+  return distToPrev < distToCur ? prev : el;
+}
+
+/**
+ * 根据指针位置与目标节点，解析当前归属的可操作块：
+ * 1) 优先处理指针直接命中的块，并对多栏列间空隙、展开折叠块左侧缩进区做精准子块路由；
+ * 2) 指针落在左右留白边注区或块间空隙时，用 O(1) 的 `elementsFromPoint` 横向探测对应行，
+ *    既支持 10k+ 块长文档零卡顿，又能让鼠标在左侧边注自由上下扫动不丢焦。
+ */
+function findHandleableBlockAtPoint(
+  dom: HTMLElement,
+  target: Node | null,
+  clientX: number,
+  clientY: number,
+): HTMLElement | null {
+  const resolveBlock = (raw: HTMLElement | null): HTMLElement | null => {
+    if (!raw) return null;
+
+    // 多栏列间空隙 / 边距：优先匹配右侧邻近列或指针正所在列的子块，避免把手跳回整行 column-list
+    if (raw.getAttribute("data-type") === "column-list") {
+      const cols = Array.from(raw.children).filter(
+        (n): n is HTMLElement => n instanceof HTMLElement && n.getAttribute("data-type") === "column",
+      );
+      for (const col of cols) {
+        const cr = col.getBoundingClientRect();
+        if (clientX >= cr.left - (HANDLE_W + NESTED_BRIDGE_GAP + 10) && clientX <= cr.right + 8) {
+          const hit = findDirectChildBlockByY(col, dom, clientY);
+          if (hit) return refineVisualBoundary(hit, dom, clientY);
+        }
+      }
+      // 指针在多栏最左侧文档边注中时，路由至第 1 列对应行的子块
+      const firstCol = cols[0];
+      if (firstCol && clientX < firstCol.getBoundingClientRect().left) {
+        const hit = findDirectChildBlockByY(firstCol, dom, clientY);
+        if (hit) return refineVisualBoundary(hit, dom, clientY);
+      }
+      return raw;
+    }
+
+    // 展开的折叠块：指针落在正文行左侧的 30px 缩进空带时，直接命中对应正文子块
+    if (raw.getAttribute("data-type") === "toggle" && raw.getAttribute("data-open") === "true") {
+      const titleEl = raw.querySelector<HTMLElement>(".toggle-title");
+      const contentEl = raw.querySelector<HTMLElement>(".toggle-content");
+      if (titleEl && contentEl && clientY > titleEl.getBoundingClientRect().bottom + 2) {
+        const hit = findDirectChildBlockByY(contentEl, dom, clientY);
+        if (hit) return refineVisualBoundary(hit, dom, clientY);
+      }
+    }
+
+    return refineVisualBoundary(raw, dom, clientY);
+  };
+
+  if (target && dom.contains(target)) {
+    const direct = handleableBlockAt(dom, target);
+    if (direct) return resolveBlock(direct);
+  }
+
+  // 指针在左右边注区、分割线 margin 或块间缝隙中：横向投影到正文内探测命中块
+  const domRect = dom.getBoundingClientRect();
+  const probeX = Math.min(Math.max(clientX, domRect.left + 8), domRect.right - 8);
+  const probeAtY = (y: number): HTMLElement | null => {
+    const els = document.elementsFromPoint(probeX, y);
+    for (const candidate of els) {
+      if (!dom.contains(candidate) || candidate === dom) continue;
+      const found = handleableBlockAt(dom, candidate);
+      if (found) return resolveBlock(found);
+    }
+    return null;
+  };
+
+  const exact = probeAtY(clientY);
+  if (exact) return exact;
+
+  // 落在 <hr> 上下 6px margin 等极窄缝隙时，向微距上下探测取视觉距离更近者
+  const above = probeAtY(clientY - 8);
+  const below = probeAtY(clientY + 8);
+  if (above && !below) return above;
+  if (below && !above) return below;
+  if (above && below) {
+    const av = measureBlockVisual(above);
+    const bv = measureBlockVisual(below);
+    const da = Math.abs(clientY - Math.min(Math.max(clientY, av.visualTop), av.visualBottom));
+    const db = Math.abs(clientY - Math.min(Math.max(clientY, bv.visualTop), bv.visualBottom));
+    return da <= db ? above : below;
   }
   return null;
 }
@@ -868,7 +1376,7 @@ function computeDropTarget(
 
 function GripIcon() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
       <circle cx="9" cy="6" r="1.6" />
       <circle cx="15" cy="6" r="1.6" />
       <circle cx="9" cy="12" r="1.6" />
@@ -881,7 +1389,7 @@ function GripIcon() {
 
 function PlusIcon() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
       <line x1="12" y1="5" x2="12" y2="19" />
       <line x1="5" y1="12" x2="19" y2="12" />
     </svg>

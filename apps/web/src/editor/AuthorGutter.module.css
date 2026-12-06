@@ -11,13 +11,13 @@
   z-index: 5;
 }
 
-/* 一段连续同作者的块。left 落在边注中线上：.body 左边是 64px 边注，
-   把手占 -22 ~ -6，这里取 -52 ~ -32，两者不打架 */
+/* 一段连续同作者的块。left 落在边注最外侧（-60 ~ -44），
+   与块拖拽把手（-44 ~ -6）零重叠，同时在 64px 边注内保留 4px 左安全留白 */
 .mark {
   position: absolute;
-  left: -52px;
-  width: 20px;
-  min-height: 18px;
+  left: -60px;
+  width: 16px;
+  min-height: 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -29,8 +29,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   flex: none;
   border-radius: 50%;
   font-family: var(--font-ui);

@@ -24,6 +24,16 @@ export function createMentionSuggestion(
     char: "@",
     // 允许紧跟中文字符或全角标点（如「关联参考文档：@」）直接唤出提及菜单，无需先敲半角空格
     allowedPrefixes: null,
+    // 代码块内以及邮箱地址（如 alice@example.com）不弹 @ 菜单
+    allow: ({ state, range }) => {
+      const $from = state.doc.resolve(range.from);
+      if ($from.parent.type.spec.code) return false;
+      if ($from.parentOffset > 0) {
+        const before = state.doc.textBetween(Math.max(0, range.from - 1), range.from, "");
+        if (/[A-Za-z0-9._+-]/.test(before)) return false;
+      }
+      return true;
+    },
 
     async items({ query }: { query: string }): Promise<MentionItem[]> {
       const q = query.trim();

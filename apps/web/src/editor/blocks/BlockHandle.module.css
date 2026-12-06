@@ -1,21 +1,27 @@
-/* 块拖拽把手 —— 锚在正文块左侧。位置由 BlockHandle.tsx 按正文栏左缘相对定位
-   （栏边 −28px 放 ⋮⋮，+ 紧贴其左），不写死边注区宽度，见 GAP.md 第 3 节。 */
-
-.addBtn {
+/* 块拖拽把手组 —— 锚在块首行视觉中心左侧。
+   右侧 padding 作为无死区悬停桥（无缝衔接正文左缘），防止鼠标移向把手时提前触发离开。 */
+.handleGroup {
   position: absolute;
   z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  animation: handleIn var(--dur-slow) ease-out;
+}
+
+.addBtn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   padding: 0;
   border: none;
-  border-radius: var(--radius-sm);  /* 06 圆角 4 */
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-3);
   cursor: pointer;
-  /* 06：hover 底 20ms ease-in；容器淡入见 handleIn */
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
-  animation: handleIn var(--dur-slow) ease-out;
 }
 
 .addBtn:hover {
@@ -34,11 +40,11 @@
 }
 
 .handle {
-  position: absolute;
-  z-index: 20;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
@@ -46,9 +52,7 @@
   color: var(--ink-3);
   cursor: grab;
   touch-action: none;
-  /* 06：hover 底 20ms ease-in */
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
-  animation: handleIn var(--dur-slow) ease-out;
 }
 
 .handle:hover {
@@ -190,6 +194,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .handleGroup {
+    animation: none;
+  }
   .handle {
     animation: none;
     transition: none;

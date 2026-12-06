@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   diffTrees,
+  extractBlockEdges,
   extractNodeRefs,
   extractPrincipalMentions,
   nodeRefTarget,
@@ -317,6 +318,35 @@ test("N6-A 块与行内节点：columnList/column/mathBlock/inlineMath/bookmark/
   assert.throws(
     () => normalizeTree([{ type: "fileBlock", props: { fileId: "f1", name: "a", size: -1 } }], "human:cheng"),
     /size/,
+  );
+});
+
+test("mention 行内节点：校验、纯文本、edges 与 nodeRefs 提取", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "参考 " },
+          { type: "mention", id: "01JMNT00000000000000000001", label: "架构说明" },
+        ],
+      },
+    ],
+    "human:cheng",
+  );
+  assert.deepEqual(normalizeTree(treeToInput(tree), "other"), tree);
+  assert.ok(treeText(tree).includes("@架构说明"));
+
+  const refs = extractNodeRefs(tree);
+  assert.equal(refs.length, 1);
+  assert.equal(refs[0]!.targetNodeId, "01JMNT00000000000000000001");
+
+  const edges = extractBlockEdges(tree);
+  assert.ok(edges.some((e) => e.kind === "references" && e.dstNodeId === "01JMNT00000000000000000001"));
+
+  assert.throws(
+    () => normalizeTree([{ type: "paragraph", content: [{ type: "mention", id: "" }] }], "human:cheng"),
+    /mention/,
   );
 });
 

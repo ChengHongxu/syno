@@ -6,6 +6,8 @@ import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { CellSelection } from "@tiptap/pm/tables";
 import { normalizeTree, type BlockTree } from "@syno/blocks";
 import { docToTree, treeToDoc, validateTree } from "./codec.js";
+import { treeToMarkdown } from "./markdown.js";
+import { treeToYDoc, yDocToTree } from "./ydoc.js";
 import { getSchema } from "./schema.js";
 import { SynoTableCell, SynoTableHeader, isCellSelection } from "./index.js";
 import { CALLOUT_NOTION_TONES, CALLOUT_SEMANTIC_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
@@ -978,6 +980,32 @@ test("isCellSelection：准确区分 ProseMirror CellSelection 与 TextSelection
   assert.equal(isCellSelection(undefined), false);
   assert.equal(isCellSelection({}), false);
   assert.equal(isCellSelection("cell"), false);
+});
+
+test("SynoMention：BlockTree ⇄ PM ⇄ Y.Doc 无损往返且导出为标准页面链接", () => {
+  const tree = normalizeTree(
+    [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "查看 " },
+          { type: "mention", id: "01JMNT00000000000000000009", label: "设计规范" },
+          { type: "text", text: " 详情" },
+        ],
+      },
+    ],
+    "human:test",
+  );
+  validateTree(tree, schema);
+  const back = roundtrip(tree);
+  assert.deepEqual(back, tree);
+
+  const ydoc = treeToYDoc(tree, schema);
+  const fromY = yDocToTree(ydoc, schema, { authorFallback: "human:test" });
+  assert.deepEqual(fromY, tree);
+
+  const md = treeToMarkdown(tree);
+  assert.ok(md.includes("[@设计规范](/p/01JMNT00000000000000000009)"));
 });
 
 

@@ -465,22 +465,60 @@
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
-/* ── 未创建页链接、行内块引用胶囊与块定位闪烁高亮 ── */
-.wrap :global(.tiptap) a[href^="/p/_uncreated"] {
+/* ── 内部页面引用、未创建页链接、行内块引用胶囊与块定位闪烁高亮 ──
+   编辑态下浏览器会对 contenteditable 内的 <a> 强制 cursor: text，
+   这里为所有可直接点击跳转的 /p/* 引用显式声明 cursor: pointer 与 hover 反馈。 */
+.wrap :global(.tiptap) a[href^="/p/"]:not([data-type="inline-database"] *) {
+  color: inherit;
+  opacity: 0.85;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 12%;
+  text-decoration-color: var(--hairline-strong);
+  padding: 1px var(--space-2xs);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: opacity var(--dur-hover) ease, background var(--dur-hover) ease,
+    text-decoration-color var(--dur-hover) ease, color var(--dur-hover) ease;
+}
+
+.wrap :global(.tiptap) a[href^="/p/"]:not([data-type="inline-database"] *):hover {
+  opacity: 1;
+  background: var(--hover);
+  text-decoration-color: currentColor;
+}
+
+.wrap :global(.tiptap) a[href^="/p/_uncreated"]:not([data-type="inline-database"] *) {
   color: var(--ink-2);
+  opacity: 1;
   text-decoration: none;
   border-bottom: 1.5px dashed var(--agent);
-  padding-bottom: 1px;
+  padding: 1px var(--space-2xs);
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
-.wrap :global(.tiptap) a[href^="/p/"][href*="#"] {
+.wrap :global(.tiptap) a[href^="/p/_uncreated"]:not([data-type="inline-database"] *):hover {
+  color: var(--ink);
+  background: var(--agent-wash);
+}
+
+.wrap :global(.tiptap) a[href^="/p/"][href*="#"]:not([data-type="inline-database"] *) {
   background: color-mix(in srgb, var(--agent-wash) 70%, transparent);
   color: var(--agent-ink);
+  opacity: 1;
   padding: 1px var(--space-xs);
   border-radius: var(--radius-sm);
   text-decoration: none;
-  font-size: var(--text-lg);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.wrap :global(.tiptap) a[href^="/p/"][href*="#"]:not([data-type="inline-database"] *):hover {
+  background: var(--agent-wash);
+  opacity: 1;
 }
 
 .wrap :global(.tiptap) [data-block-flash="true"] {
@@ -646,7 +684,7 @@
 /* ── 多栏分栏布局（Columns，N6-B）── */
 .wrap :global(.tiptap) :global(.syno-column-list) {
   display: flex;
-  gap: 24px;
+  gap: 44px;
   align-items: flex-start;
   width: 100%;
   padding-top: 8px;
@@ -667,7 +705,7 @@
   position: absolute;
   top: 4px;
   bottom: 4px;
-  left: -12px;
+  left: -22px;
   width: 1px;
   background: transparent;
   pointer-events: none;

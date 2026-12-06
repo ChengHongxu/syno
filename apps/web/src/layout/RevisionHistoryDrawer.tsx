@@ -264,6 +264,14 @@ function renderInlineSpans(spans: InlineSpan[] | undefined): ReactNode {
           </code>
         );
       }
+      if (span?.type === "mention") {
+        const label = typeof span.label === "string" && span.label.trim() ? span.label.trim() : "未命名页面";
+        return (
+          <span key={idx} className="mention">
+            @{label}
+          </span>
+        );
+      }
       const rawText =
         typeof span?.text === "string"
           ? span.text
