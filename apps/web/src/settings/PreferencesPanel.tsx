@@ -3,29 +3,6 @@ import { applyThemePref, readThemePref, type ThemePref } from "../lib/theme.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import styles from "./PreferencesPanel.module.css";
 
-export type DefaultFontPref = "sans" | "serif" | "mono";
-
-const FONT_STORAGE_KEY = "syno-default-font";
-
-function readFontPref(): DefaultFontPref {
-  try {
-    const raw = localStorage.getItem(FONT_STORAGE_KEY);
-    if (raw === "sans" || raw === "serif" || raw === "mono") return raw;
-  } catch {
-    // 隐私模式或禁用存储时回退默认无衬线
-  }
-  return "sans";
-}
-
-function saveFontPref(font: DefaultFontPref): void {
-  document.documentElement.dataset.defaultFont = font;
-  try {
-    localStorage.setItem(FONT_STORAGE_KEY, font);
-  } catch {
-    // 忽略存储写入异常
-  }
-}
-
 export interface PreferencesPanelProps {
   themePref?: ThemePref;
   onChangeTheme?: (pref: ThemePref) => void;
@@ -35,12 +12,6 @@ const THEME_OPTIONS: Array<{ id: ThemePref; label: string }> = [
   { id: "system", label: "跟随系统" },
   { id: "light", label: "浅色" },
   { id: "dark", label: "深色" },
-];
-
-const FONT_OPTIONS: Array<{ id: DefaultFontPref; label: string; sampleClass: string | undefined }> = [
-  { id: "sans", label: "无衬线", sampleClass: styles.sampleSans },
-  { id: "serif", label: "衬线", sampleClass: styles.sampleSerif },
-  { id: "mono", label: "等宽", sampleClass: styles.sampleMono },
 ];
 
 const SHORTCUT_ITEMS: Array<{ label: string; spec: string }> = [
@@ -79,7 +50,6 @@ function ThemeIcon({ kind }: { kind: ThemePref }) {
 
 export default function PreferencesPanel({ themePref, onChangeTheme }: PreferencesPanelProps) {
   const [localTheme, setLocalTheme] = useState<ThemePref>(() => themePref ?? readThemePref());
-  const [fontPref, setFontPref] = useState<DefaultFontPref>(() => readFontPref());
 
   useEffect(() => {
     if (themePref) setLocalTheme(themePref);
@@ -96,21 +66,16 @@ export default function PreferencesPanel({ themePref, onChangeTheme }: Preferenc
     }
   }
 
-  function handleFontSelect(next: DefaultFontPref) {
-    setFontPref(next);
-    saveFontPref(next);
-  }
-
   return (
     <section className={styles.panel} role="region" aria-label="偏好设置">
       <div className={styles.body}>
         <header className={styles.pageIntro}>
           <h2 className={styles.pageTitle}>偏好设置</h2>
-          <p className={styles.pageDesc}>调整当前设备上的外观主题、默认排版字体与操作体验。</p>
+          <p className={styles.pageDesc}>调整当前设备上的外观主题与查看常用快捷键。</p>
         </header>
 
         <section className={styles.section} aria-labelledby="pref-appearance-heading">
-          <h3 id="pref-appearance-heading" className={styles.sectionTitle}>外观与排版</h3>
+          <h3 id="pref-appearance-heading" className={styles.sectionTitle}>外观</h3>
 
           <div className={styles.row}>
             <div className={styles.rowInfo}>
@@ -135,50 +100,6 @@ export default function PreferencesPanel({ themePref, onChangeTheme }: Preferenc
                   </button>
                 );
               })}
-            </div>
-          </div>
-
-          <div className={styles.row}>
-            <div className={styles.rowInfo}>
-              <div className={styles.labelLine}>
-                <span className={styles.rowLabel}>默认字体风格</span>
-                <span className={styles.localTag}>当前浏览器生效</span>
-              </div>
-              <span className={styles.rowHint}>设置正文阅读与新建页面偏好的默认字体族</span>
-            </div>
-            <div className={styles.segmented} role="radiogroup" aria-label="默认字体风格">
-              {FONT_OPTIONS.map((opt) => {
-                const selected = fontPref === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className={styles.segBtn}
-                    data-active={selected ? "true" : undefined}
-                    onClick={() => handleFontSelect(opt.id)}
-                  >
-                    <span className={opt.sampleClass} aria-hidden="true">Aa</span>
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        <section className={styles.section} aria-labelledby="pref-lang-heading">
-          <h3 id="pref-lang-heading" className={styles.sectionTitle}>语言与地区</h3>
-
-          <div className={styles.row}>
-            <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>界面语言</span>
-              <span className={styles.rowHint}>当前版本提供完整中文界面，多语言包将在后续版本开放切换</span>
-            </div>
-            <div className={styles.langValue}>
-              <span className={styles.langBadge}>简体中文</span>
-              <span className={styles.localTag}>扩展预留</span>
             </div>
           </div>
         </section>

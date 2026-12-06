@@ -168,6 +168,30 @@ test("镜像：集合空了以后目录被收掉，vault 根保留", async () =>
   }
 });
 
+test("镜像：嵌套子页面（doc → 子 doc → 孙 doc）按目录层级递归落盘并可随删除清理", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-nested-"));
+  try {
+    const all = [
+      node({ id: "p1", type: "doc", title: "产品文档", doc: tree([para("父页正文")]) }),
+      node({ id: "c1", type: "doc", title: "子模块", parentId: "p1", doc: tree([para("子页正文")]) }),
+      node({ id: "g1", type: "doc", title: "接口细则", parentId: "c1", doc: tree([para("孙页正文")]) }),
+    ];
+
+    const res1 = await mirrorSpace(fakePool(all) as never, "space1", dir);
+    assert.equal(res1.written, 3);
+    assert.match(await readFile(join(dir, "产品文档.md"), "utf8"), /父页正文/);
+    assert.match(await readFile(join(dir, "产品文档", "子模块.md"), "utf8"), /子页正文/);
+    assert.match(await readFile(join(dir, "产品文档", "子模块", "接口细则.md"), "utf8"), /孙页正文/);
+
+    const res2 = await mirrorSpace(fakePool([all[0]!]) as never, "space1", dir);
+    assert.equal(res2.removed, 2);
+    assert.equal(await exists(join(dir, "产品文档", "子模块", "接口细则.md")), false);
+    assert.equal(await exists(join(dir, "产品文档.md")), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 async function exists(p: string): Promise<boolean> {
   try {
     await stat(p);

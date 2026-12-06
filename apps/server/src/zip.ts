@@ -222,19 +222,39 @@ export function readZip(
       throw new Error(`ZIP 条目数据越界: ${name}`);
     }
 
-    totalUnpacked += uncompressedSize;
-    if (totalUnpacked > maxTotalBytes) {
+    if (uncompressedSize > maxTotalBytes || totalUnpacked + uncompressedSize > maxTotalBytes) {
       throw new Error(`ZIP 解压总大小超过 ${Math.round(maxTotalBytes / 1024 / 1024)}MB 安全上限`);
     }
 
+    const remainingBudget = maxTotalBytes - totalUnpacked;
     const compressed = buf.subarray(dataStart, dataEnd);
     let data: Buffer;
     if (method === 0) {
+      if (compressed.length > remainingBudget) {
+        throw new Error(`ZIP 解压总大小超过 ${Math.round(maxTotalBytes / 1024 / 1024)}MB 安全上限`);
+      }
       data = Buffer.from(compressed);
     } else if (method === 8) {
-      data = inflateRawSync(compressed, { maxOutputLength: maxTotalBytes });
+      try {
+        data = inflateRawSync(compressed, { maxOutputLength: remainingBudget });
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        if (code === "ERR_BUFFER_TOO_LARGE") {
+          throw new Error(`ZIP 解压总大小超过 ${Math.round(maxTotalBytes / 1024 / 1024)}MB 安全上限`);
+        }
+        throw err;
+      }
     } else {
       throw new Error(`不支持的 ZIP 压缩算法 (${method}): ${name}`);
+    }
+
+    // 真实累计解压字节数，防止伪造 header.uncompressedSize=0 绕过上限
+    totalUnpacked += data.length;
+    if (totalUnpacked > maxTotalBytes) {
+      throw new Error(`ZIP 解压总大小超过 ${Math.round(maxTotalBytes / 1024 / 1024)}MB 安全上限`);
+    }
+    if (uncompressedSize !== 0 && data.length !== uncompressedSize) {
+      throw new Error(`ZIP 条目解压长度与头部不符: ${name}`);
     }
 
     if (crc32(data) !== expectedCrc) {

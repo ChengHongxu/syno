@@ -108,8 +108,19 @@ function midpoint(a: string, b: string | null): string {
   }
   const digitA = a.length > 0 ? DIGITS.indexOf(a[0]!) : 0;
   const digitB = b !== null && b.length > 0 ? DIGITS.indexOf(b[0]!) : DIGITS.length;
+  if (digitA < 0 || (b !== null && b.length > 0 && digitB < 0)) {
+    throw new AppError("internal", `排序键包含非法字符: a=${JSON.stringify(a)}, b=${JSON.stringify(b)}`);
+  }
   if (digitB - digitA > 1) {
     return DIGITS[Math.round(0.5 * (digitA + digitB))]!;
+  }
+  // a 为空且 b 以最小字符 '0' 开头时（digitA === digitB === 0），不能直接返回 "0"——
+  // 否则下一次 keyBetween(null, "0") 无法产生更小的键，会导致序反转；需递归进入下一位
+  if (b !== null && digitB === digitA) {
+    if (b.length > 1) {
+      return DIGITS[digitA]! + midpoint("", b.slice(1));
+    }
+    throw new AppError("internal", `排序键区间非法: 不存在小于 "${b}" 的键`);
   }
   if (b !== null && b.length > 1) return b.slice(0, 1);
   return DIGITS[digitA]! + midpoint(a.length > 0 ? a.slice(1) : "", null);

@@ -10,6 +10,7 @@ import ProposalDiff, {
   type ProposalResolution,
 } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import {
   computeFilteredInboxCounts,
   formatProposalSpaceLabel,
@@ -455,8 +456,13 @@ export default function ProposalInbox({
     });
   }
 
-  async function approveFull(proposal: Proposal) {
-    if (!window.confirm("确认批准此提案？")) return;
+  const [dialogState, setDialogState] = useState<
+    | { kind: "approve"; proposal: Proposal }
+    | { kind: "reject"; proposalId: string }
+    | null
+  >(null);
+
+  async function executeApproveFull(proposal: Proposal) {
     setActionLoading(true);
     setActionError(null);
     try {
@@ -477,6 +483,10 @@ export default function ProposalInbox({
     } finally {
       setActionLoading(false);
     }
+  }
+
+  function approveFull(proposal: Proposal) {
+    setDialogState({ kind: "approve", proposal });
   }
 
   async function approvePartial(proposal: Proposal) {
@@ -512,13 +522,11 @@ export default function ProposalInbox({
     }
   }
 
-  async function rejectProposal(proposalId: string) {
-    const reason = window.prompt("驳回理由（可选，会回传给 Agent 供其修改后重提）：");
-    if (reason === null) return;
+  async function executeRejectProposal(proposalId: string, reason: string) {
     setActionLoading(true);
     setActionError(null);
     try {
-      await callOp("proposal.reject", { proposalId, reason: reason || undefined }, token);
+      await callOp("proposal.reject", { proposalId, reason: reason.trim() || undefined }, token);
       setNotice("已驳回该提案，理由已回传给提交者。");
       await loadAll();
     } catch (e) {
@@ -526,6 +534,10 @@ export default function ProposalInbox({
     } finally {
       setActionLoading(false);
     }
+  }
+
+  function rejectProposal(proposalId: string) {
+    setDialogState({ kind: "reject", proposalId });
   }
 
   /* ── 提及动作 ── */
@@ -1605,6 +1617,30 @@ export default function ProposalInbox({
         ))}
         </>
       )}
+      <ConfirmDialog
+        open={dialogState !== null}
+        title={dialogState?.kind === "reject" ? "驳回提案" : "批准提案"}
+        message={
+          dialogState?.kind === "reject"
+            ? "可填写驳回理由，系统会回传给提交者（Agent）供其修改后重新提交。"
+            : `确认批准提案「${dialogState?.kind === "approve" ? dialogState.proposal.title : ""}」？`
+        }
+        confirmLabel={dialogState?.kind === "reject" ? "确认驳回" : "确认批准"}
+        danger={dialogState?.kind === "reject"}
+        prompt={
+          dialogState?.kind === "reject"
+            ? { label: "驳回理由（可选）", placeholder: "说明需要修改的原因…" }
+            : undefined
+        }
+        onCancel={() => setDialogState(null)}
+        onConfirm={(val) => {
+          const cur = dialogState;
+          setDialogState(null);
+          if (!cur) return;
+          if (cur.kind === "approve") void executeApproveFull(cur.proposal);
+          else void executeRejectProposal(cur.proposalId, val);
+        }}
+      />
     </Drawer>
   );
 }

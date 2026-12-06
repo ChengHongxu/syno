@@ -214,6 +214,7 @@ export default function TitleEditor({
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
       // 跳到编辑器正文第一个可聚焦元素

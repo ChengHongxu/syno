@@ -1,5 +1,4 @@
 import { DatabaseToolbar, ToolButton } from "./DatabaseToolbar.tsx";
-import { Button } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./CollectionPane.module.css";
@@ -222,7 +221,6 @@ export default function CollectionPane({
   const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [pop, setPop] = useState<Pop>(null);
-  const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [settingsState, setSettingsState] = useState<{ open: boolean; focusFieldId?: string }>({ open: false });
@@ -838,36 +836,6 @@ export default function CollectionPane({
             >
               <FullscreenIcon />
             </ToolButton>
-            <div
-              className={styles.anchor}
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setMoreOpen(false);
-                  event.currentTarget.querySelector("button")?.focus();
-                }
-              }}
-            >
-              <ToolButton title="更多" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
-                <MoreDotsIcon />
-              </ToolButton>
-              {moreOpen && (
-                <div className={styles.groupPop}>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      openSettings();
-                    }}
-                  >
-                    属性与列显示设置
-                  </Button>
-                </div>
-              )}
-            </div>
             {/* 蓝色主按钮：新建 ▾（含模板管理） */}
             <TemplateSplitButton
               inline={inline}
@@ -998,16 +966,6 @@ function FullscreenIcon() {
   return (
     <svg {...ICON16}>
       <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
-    </svg>
-  );
-}
-
-function MoreDotsIcon() {
-  return (
-    <svg {...ICON16}>
-      <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
     </svg>
   );
 }

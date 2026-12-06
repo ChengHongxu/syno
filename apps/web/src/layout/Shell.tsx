@@ -862,7 +862,8 @@ export default function Shell({ token, onLogout }: Props) {
     const cancelled = e.type === "pointercancel";
     const delta = cancelled ? 0 : s.axis === "y" ? e.clientY - s.y : e.clientX - s.x;
     const size = s.axis === "y" ? s.el.offsetHeight || 400 : s.el.offsetWidth || 320;
-    const far = delta > Math.max(56, size * 0.3);
+    const closeDelta = s.axis === "y" ? delta : s.kind === "rail" ? -delta : delta;
+    const far = closeDelta > Math.max(56, size * 0.3);
 
     if (s.axis === "y") {
       if (far) { closeOverlays(); return; }
@@ -3193,6 +3194,7 @@ function TreeRow({
         onClick={() => onSelect(node)}
         tabIndex={0}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter") {
             onSelect(node);
           } else if (e.key === "ArrowRight" && hasChildren && folded) {
@@ -3293,6 +3295,7 @@ function TreeRow({
                     aria-label="新标题"
                     onKeyDown={(e) => {
                       e.stopPropagation();
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") {
                         onRename(node, e.currentTarget.value);
                         onRowMenu(null);

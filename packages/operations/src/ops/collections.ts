@@ -564,202 +564,356 @@ type PropGetter = (fieldId: string) => unknown;
  * 把 formula 字符串对一条记录求值。
  *
  * 支持的语法（大小写不限）：
- *   prop("fieldId")          读取字段值
+ *   prop("fieldId")          读取字段值（也兼容 prop(fieldId)）
  *   count(expr)              数组长度，或 boolean 1/0，否则非空为 1
  *   sum(expr)                对数字/数字数组求和
  *   concat(a, b, …)          字符串拼接
  *   if(cond, t, f)           三元判断
+ *   括号分组：(a + b) * c
+ *   一元运算：-x / +x / !x
+ *   比较运算：== != >= <= > <
  *   四则运算：+ - * /
  *
  * 任何运算出错一律静默返回 null。
  */
 export function evalFormula(formula: string, getProp: PropGetter): unknown {
   try {
-    const res = _eval(formula.trim(), getProp);
+    const trimmed = formula.trim();
+    if (!trimmed) return null;
+    const res = parseAndEvalFormula(trimmed, getProp);
     return isDateFieldValue(res) ? formatDateFieldValue(res) : res;
   } catch {
     return null;
   }
 }
 
-function splitArgs(s: string): string[] {
-  const out: string[] = [];
-  let depth = 0, start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '(') {
-      depth++;
-    } else if (c === '"') {
+type FormulaToken =
+  | { type: "number"; value: number }
+  | { type: "string"; value: string }
+  | { type: "ident"; value: string }
+  | { type: "op"; value: string }
+  | { type: "punct"; value: "(" | ")" | "," };
+
+function tokenizeFormula(input: string): FormulaToken[] {
+  const tokens: FormulaToken[] = [];
+  let i = 0;
+  const n = input.length;
+
+  while (i < n) {
+    const ch = input[i]!;
+    if (/\s/.test(ch)) {
       i++;
-      while (i < s.length && s[i] !== '"') i++;
-    } else if (c === ')') {
-      depth--;
-    } else if (c === ',' && depth === 0) {
-      out.push(s.slice(start, i).trim());
-      start = i + 1;
+      continue;
     }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i++;
+      let out = "";
+      let closed = false;
+      while (i < n) {
+        const c = input[i]!;
+        if (c === "\\" && i + 1 < n) {
+          out += input[i + 1]!;
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          closed = true;
+          i++;
+          break;
+        }
+        out += c;
+        i++;
+      }
+      if (!closed) throw new Error("unterminated string");
+      tokens.push({ type: "string", value: out });
+      continue;
+    }
+
+    if (/\d/.test(ch) || (ch === "." && i + 1 < n && /\d/.test(input[i + 1]!))) {
+      let start = i;
+      let hasDot = false;
+      while (i < n) {
+        const c = input[i]!;
+        if (/\d/.test(c)) {
+          i++;
+        } else if (c === "." && !hasDot) {
+          hasDot = true;
+          i++;
+        } else {
+          break;
+        }
+      }
+      const num = Number(input.slice(start, i));
+      if (!Number.isFinite(num)) throw new Error("invalid number");
+      tokens.push({ type: "number", value: num });
+      continue;
+    }
+
+    if (/[a-zA-Z_]/.test(ch)) {
+      const start = i;
+      while (i < n && /[\w-]/.test(input[i]!)) {
+        // 仅允许标识符内字母数字下划线（连字符留作减号运算符，除非紧跟在 prop(field-id) 中）
+        if (input[i] === "-") break;
+        i++;
+      }
+      tokens.push({ type: "ident", value: input.slice(start, i) });
+      continue;
+    }
+
+    const two = input.slice(i, i + 2);
+    if (two === "==" || two === "!=" || two === ">=" || two === "<=") {
+      tokens.push({ type: "op", value: two });
+      i += 2;
+      continue;
+    }
+
+    if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === ">" || ch === "<" || ch === "!") {
+      tokens.push({ type: "op", value: ch });
+      i++;
+      continue;
+    }
+
+    if (ch === "(" || ch === ")" || ch === ",") {
+      tokens.push({ type: "punct", value: ch });
+      i++;
+      continue;
+    }
+
+    throw new Error(`unexpected character: ${ch}`);
   }
-  out.push(s.slice(start).trim());
-  return out.filter((x) => x.length > 0);
+
+  return tokens;
 }
 
 function toNum(v: unknown): number {
-  if (typeof v === 'number') return v;
-  if (typeof v === 'boolean') return v ? 1 : 0;
-  if (typeof v === 'string') {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
+  if (typeof v === "number") return v;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed !== "") {
+      const n = Number(trimmed);
+      if (Number.isFinite(n)) return n;
+    }
   }
   if (Array.isArray(v)) {
     return v.reduce<number>((sum, x) => {
-      const n = typeof x === 'number' ? x : typeof x === 'string' ? Number(x) : NaN;
+      const n = typeof x === "number" ? x : typeof x === "string" ? Number(x) : NaN;
       return sum + (Number.isFinite(n) ? n : 0);
     }, 0);
   }
-  throw new Error('not a number');
+  throw new Error("not a number");
 }
 
 function isTruthy(v: unknown): boolean {
-  if (v === null || v === undefined || v === '' || v === false) return false;
+  if (v === null || v === undefined || v === "" || v === false || v === 0) return false;
   if (Array.isArray(v)) return v.length > 0;
   if (isDateFieldValue(v)) return Boolean(extractDateStart(v));
   return true;
 }
 
-function _eval(expr: string, g: PropGetter): unknown {
+function formulaValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (isDateFieldValue(a) || isDateFieldValue(b)) {
+    return dateValuesEqual(a, b);
+  }
+  if ((typeof a === "number" || typeof b === "number") && a !== null && b !== null && a !== undefined && b !== undefined) {
+    const na = Number(a);
+    const nb = Number(b);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na === nb;
+  }
+  return false;
+}
 
-  if (expr.startsWith('"') && expr.endsWith('"')) return expr.slice(1, -1);
+function parseAndEvalFormula(expr: string, g: PropGetter): unknown {
+  const tokens = tokenizeFormula(expr);
+  let pos = 0;
 
-  if (/^-?\d+(\.\d+)?$/.test(expr)) return Number(expr);
+  const peek = (): FormulaToken | undefined => tokens[pos];
+  const next = (): FormulaToken | undefined => tokens[pos++];
 
-  if (expr.toLowerCase() === 'true') return true;
-
-  if (expr.toLowerCase() === 'false') return false;
-
-  if (expr.toLowerCase() === 'null') return null;
-
-
-
-  // 二元运算符扫描必须在函数调用识别前：prop("a") * prop("b") 否则被贪婪匹配成单个函数调用
-
-  for (const ops of [['+', '-'], ['*', '/']]) {
-
-    for (let i = expr.length - 1; i >= 0; i--) {
-
-      const ch = expr[i];
-
-      if (!ops.includes(ch ?? '')) continue;
-
-      let depth = 0;
-
-      for (let j = i + 1; j < expr.length; j++) {
-
-        if (expr[j] === '(') depth++;
-
-        if (expr[j] === ')') depth--;
-
+  function parseComparison(): unknown {
+    let left = parseAdditive();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== "op") break;
+      if (
+        tok.value !== "==" &&
+        tok.value !== "!=" &&
+        tok.value !== ">" &&
+        tok.value !== "<" &&
+        tok.value !== ">=" &&
+        tok.value !== "<="
+      ) {
+        break;
       }
-
-      if (depth !== 0) continue;
-
-      const left = expr.slice(0, i).trim();
-
-      const right = expr.slice(i + 1).trim();
-
-      if (!left) continue;
-
-      const lv = toNum(_eval(left, g));
-
-      const rv = toNum(_eval(right, g));
-
-      if (ch === '+') return lv + rv;
-
-      if (ch === '-') return lv - rv;
-
-      if (ch === '*') return lv * rv;
-
-      if (ch === '/') { if (rv === 0) throw new Error('div by zero'); return lv / rv; }
-
+      next();
+      const right = parseAdditive();
+      if (tok.value === "==") left = formulaValuesEqual(left, right);
+      else if (tok.value === "!=") left = !formulaValuesEqual(left, right);
+      else {
+        const lv = asComparable(left);
+        const rv = asComparable(right);
+        if (!Number.isFinite(lv) || !Number.isFinite(rv)) {
+          left = false;
+        } else if (tok.value === ">") left = lv > rv;
+        else if (tok.value === "<") left = lv < rv;
+        else if (tok.value === ">=") left = lv >= rv;
+        else left = lv <= rv;
+      }
     }
-
+    return left;
   }
 
-
-
-  const fnMatch = /^([a-zA-Z_]\w*)\s*\((.*)\)$/.exec(expr);
-
-  if (fnMatch) {
-
-    const fn = fnMatch[1]!.toLowerCase();
-
-    const inner = (fnMatch[2] ?? '').trim();
-
-    switch (fn) {
-
-      case 'prop': {
-
-        const fieldId = inner.startsWith('"') && inner.endsWith('"') ? inner.slice(1, -1) : inner;
-
-        return g(fieldId);
-
-      }
-
-      case 'count': {
-
-        const v = _eval(inner, g);
-
-        if (Array.isArray(v)) return v.length;
-
-        if (typeof v === 'boolean') return v ? 1 : 0;
-
-        return isTruthy(v) ? 1 : 0;
-
-      }
-
-      case 'sum': {
-
-        const v = _eval(inner, g);
-
-        return toNum(v);
-
-      }
-
-      case 'concat':
-
-        return splitArgs(inner)
-
-          .map((a) => {
-            const v = _eval(a, g);
-            if (v === null || v === undefined) return '';
-            if (isDateFieldValue(v)) return formatDateFieldValue(v);
-            if (Array.isArray(v)) return v.map((x) => (isDateFieldValue(x) ? formatDateFieldValue(x) : String(x))).join(', ');
-            return String(v);
-          })
-
-          .join('');
-
-      case 'if': {
-
-        const args = splitArgs(inner);
-
-        if (args.length < 2) return null;
-
-        return isTruthy(_eval(args[0]!, g)) ? _eval(args[1]!, g) : (args[2] ? _eval(args[2], g) : null);
-
-      }
-
-      default:
-
-        throw new Error(`unknown function: ${fn}`);
-
+  function parseAdditive(): unknown {
+    let left = parseMultiplicative();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== "op" || (tok.value !== "+" && tok.value !== "-")) break;
+      next();
+      const right = parseMultiplicative();
+      const lv = toNum(left);
+      const rv = toNum(right);
+      left = tok.value === "+" ? lv + rv : lv - rv;
     }
-
+    return left;
   }
 
+  function parseMultiplicative(): unknown {
+    let left = parseUnary();
+    while (true) {
+      const tok = peek();
+      if (!tok || tok.type !== "op" || (tok.value !== "*" && tok.value !== "/")) break;
+      next();
+      const right = parseUnary();
+      const lv = toNum(left);
+      const rv = toNum(right);
+      if (tok.value === "*") {
+        left = lv * rv;
+      } else {
+        if (rv === 0) throw new Error("div by zero");
+        left = lv / rv;
+      }
+    }
+    return left;
+  }
 
+  function parseUnary(): unknown {
+    const tok = peek();
+    if (tok && tok.type === "op" && (tok.value === "-" || tok.value === "+" || tok.value === "!")) {
+      next();
+      const val = parseUnary();
+      if (tok.value === "!") return !isTruthy(val);
+      const num = toNum(val);
+      return tok.value === "-" ? -num : num;
+    }
+    return parsePrimary();
+  }
 
-  throw new Error(`cannot parse: ${expr}`);
+  function parseArgList(): unknown[] {
+    const args: unknown[] = [];
+    const close = peek();
+    if (close && close.type === "punct" && close.value === ")") {
+      next();
+      return args;
+    }
+    while (true) {
+      args.push(parseComparison());
+      const sep = peek();
+      if (sep && sep.type === "punct" && sep.value === ",") {
+        next();
+        continue;
+      }
+      if (sep && sep.type === "punct" && sep.value === ")") {
+        next();
+        return args;
+      }
+      throw new Error("expected ',' or ')'");
+    }
+  }
 
+  function parsePrimary(): unknown {
+    const tok = next();
+    if (!tok) throw new Error("unexpected end of expression");
+
+    if (tok.type === "number" || tok.type === "string") return tok.value;
+
+    if (tok.type === "punct" && tok.value === "(") {
+      const inner = parseComparison();
+      const close = next();
+      if (!close || close.type !== "punct" || close.value !== ")") {
+        throw new Error("missing closing ')'");
+      }
+      return inner;
+    }
+
+    if (tok.type === "ident") {
+      const lower = tok.value.toLowerCase();
+      const following = peek();
+      if (following && following.type === "punct" && following.value === "(") {
+        next(); // consume '('
+        if (lower === "prop") {
+          const argTok = next();
+          if (!argTok || (argTok.type !== "string" && argTok.type !== "ident")) {
+            throw new Error("prop expects field name");
+          }
+          const close = next();
+          if (!close || close.type !== "punct" || close.value !== ")") {
+            throw new Error("prop missing ')'");
+          }
+          return g(argTok.value);
+        }
+
+        const args = parseArgList();
+        switch (lower) {
+          case "count": {
+            if (args.length !== 1) throw new Error("count expects 1 arg");
+            const v = args[0];
+            if (Array.isArray(v)) return v.length;
+            if (typeof v === "boolean") return v ? 1 : 0;
+            return isTruthy(v) ? 1 : 0;
+          }
+          case "sum": {
+            if (args.length === 0) return 0;
+            return args.reduce<number>((acc, v) => acc + toNum(v), 0);
+          }
+          case "concat":
+            return args
+              .map((v) => {
+                if (v === null || v === undefined) return "";
+                if (isDateFieldValue(v)) return formatDateFieldValue(v);
+                if (Array.isArray(v)) {
+                  return v
+                    .map((x) => (isDateFieldValue(x) ? formatDateFieldValue(x) : String(x)))
+                    .join(", ");
+                }
+                return String(v);
+              })
+              .join("");
+          case "if": {
+            if (args.length < 2) return null;
+            return isTruthy(args[0]) ? args[1] : args.length >= 3 ? args[2] : null;
+          }
+          default:
+            throw new Error(`unknown function: ${lower}`);
+        }
+      }
+
+      if (lower === "true") return true;
+      if (lower === "false") return false;
+      if (lower === "null") return null;
+      throw new Error(`unexpected identifier: ${tok.value}`);
+    }
+
+    throw new Error(`unexpected token: ${JSON.stringify(tok)}`);
+  }
+
+  const out = parseComparison();
+  if (pos !== tokens.length) {
+    throw new Error(`trailing tokens at ${pos}`);
+  }
+  return out;
 }
 
 
@@ -992,6 +1146,7 @@ async function enrichRecordsWithDerived(
   principalId: string,
   fields: Field[],
   inputRows: RecordView[],
+  opts: { hydrateFiles?: boolean } = {},
 ): Promise<{ rows: RecordView[]; relationTitles: Record<string, string> }> {
   let rows = inputRows;
   const relationFields = fields.filter((f) => f.type === "relation");
@@ -1045,20 +1200,40 @@ async function enrichRecordsWithDerived(
     });
   }
 
-  // 文件字段存的是 id 数组，输出前补全成元数据
-  rows = await hydrateFileFields(c, workspaceId, fields, rows);
+  // 文件字段存的是 id 数组，输出前补全成元数据（按需推迟到分页切片之后执行）
+  if (opts.hydrateFiles !== false) {
+    rows = await hydrateFileFields(c, workspaceId, fields, rows);
+  }
   return { rows, relationTitles };
+}
+
+type RecordListRow = Pick<
+  NodeRow,
+  "id" | "parent_id" | "title" | "props" | "sort_key" | "created_by" | "updated_by" | "updated_at"
+>;
+
+const RECORD_SELECT_COLS =
+  "id, parent_id, title, props, sort_key, created_by, updated_by, updated_at";
+
+function parseOffsetCursor(cursor?: string): number {
+  if (!cursor) return 0;
+  if (cursor.startsWith("offset:")) {
+    const n = Number.parseInt(cursor.slice("offset:".length), 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+  return 0;
 }
 
 export const collectionQuery = defineOp({
   name: "collection.query",
   title: "查询集合记录",
   description:
-    "读取集合（collection）的字段定义与一页记录。可按字段筛选、排序。用于表格视图，" +
-    "也是 Agent 读取结构化数据的入口。分页按游标（nextCursor），不要把 limit 调大当全量用。" +
+    "读取集合（collection）的字段定义与一页记录。可按字段筛选、排序，也可指定 recordId 精确获取单条已派生记录。" +
+    "用于表格视图，也是 Agent 读取结构化数据的入口。分页按游标（nextCursor），不要把 limit 调大当全量用。" +
     "只读操作。",
   input: z.object({
     collectionId: z.string(),
+    recordId: z.string().optional().describe("可选：仅查询指定单条记录并附带字段 schema 与派生列"),
     filters: z.array(FilterSchema).max(20).optional(),
     sorts: z.array(SortSchema).max(10).optional(),
     limit: z.number().int().min(1).max(200).default(50),
@@ -1080,53 +1255,122 @@ export const collectionQuery = defineOp({
   async execute(input, ctx, c) {
     const { fields, templates } = await loadCollection(c, input.collectionId);
 
-    // 游标按 sort_key 取下一页；字段筛选与排序在内存里做，
-    // 因为字段值都在同一列 JSONB 里，前端一页 50 行足够快。
-    const res = await c.query<NodeRow>(
-      `select * from nodes
+    // 单记录精确查询（O(1)，不受 200 行分页上限限制，供记录全页视图使用）
+    if (input.recordId) {
+      const singleRes = await c.query<RecordListRow>(
+        `select ${RECORD_SELECT_COLS} from nodes
+          where id = $1 and parent_id = $2 and type = 'record' and deleted_at is null
+          limit 1`,
+        [input.recordId, input.collectionId],
+      );
+      const enriched = await enrichRecordsWithDerived(
+        c,
+        ctx.principal.workspace_id,
+        ctx.principal.id,
+        fields,
+        singleRes.rows.map((r) => toRecordView(r as NodeRow)),
+      );
+      return {
+        fields,
+        rows: enriched.rows,
+        nextCursor: null,
+        total: enriched.rows.length,
+        templates,
+        relationTitles: enriched.relationTitles,
+      };
+    }
+
+    const hasFilters = Boolean(input.filters?.length);
+    const hasSorts = Boolean(input.sorts?.length);
+
+    // 无筛选无排序：走原生 sort_key keyset 分页，只查当前页（且不拉取 doc 大字段）
+    if (!hasFilters && !hasSorts) {
+      const res = await c.query<RecordListRow>(
+        `select ${RECORD_SELECT_COLS} from nodes
+          where parent_id = $1 and type = 'record' and deleted_at is null
+            and ($2::text is null or sort_key collate "C" > $2)
+          order by sort_key collate "C"
+          limit $3`,
+        [input.collectionId, input.cursor ?? null, input.limit + 1],
+      );
+
+      const hasMore = res.rows.length > input.limit;
+      const page = hasMore ? res.rows.slice(0, input.limit) : res.rows;
+      const enriched = await enrichRecordsWithDerived(
+        c,
+        ctx.principal.workspace_id,
+        ctx.principal.id,
+        fields,
+        page.map((r) => toRecordView(r as NodeRow)),
+      );
+
+      const countRes = await c.query<{ n: string }>(
+        "select count(*)::text as n from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
+        [input.collectionId],
+      );
+
+      return {
+        fields,
+        rows: enriched.rows,
+        nextCursor: hasMore ? (page[page.length - 1]?.sort_key ?? null) : null,
+        total: Number(countRes.rows[0]?.n ?? 0),
+        templates,
+        relationTitles: enriched.relationTitles,
+      };
+    }
+
+    // 有筛选或排序：必须先在全量记录上完成派生列计算、筛选与全局排序，再分页切片，
+    // 否则会出现「每页各自局部排序」「筛选漏掉后续页记录」「total 仍是未筛选总数」等数据错误。
+    const allRes = await c.query<RecordListRow>(
+      `select ${RECORD_SELECT_COLS} from nodes
         where parent_id = $1 and type = 'record' and deleted_at is null
-          and ($2::text is null or sort_key collate "C" > $2)
-        order by sort_key collate "C"
-        limit $3`,
-      [input.collectionId, input.cursor ?? null, input.limit + 1],
+        order by sort_key collate "C"`,
+      [input.collectionId],
     );
 
-    const hasMore = res.rows.length > input.limit;
-    const page = hasMore ? res.rows.slice(0, input.limit) : res.rows;
-    const enriched = await enrichRecordsWithDerived(
+    const sortKeyById = new Map<string, string>();
+    for (const r of allRes.rows) sortKeyById.set(r.id, r.sort_key);
+
+    const enrichedAll = await enrichRecordsWithDerived(
       c,
       ctx.principal.workspace_id,
       ctx.principal.id,
       fields,
-      page.map(toRecordView),
+      allRes.rows.map((r) => toRecordView(r as NodeRow)),
+      { hydrateFiles: false },
     );
-    let rows = enriched.rows;
-    const relationTitles = enriched.relationTitles;
 
-    for (const f of input.filters ?? []) rows = rows.filter((r) => matchesFilter(r.props, f));
+    let matched = enrichedAll.rows;
+    for (const f of input.filters ?? []) {
+      matched = matched.filter((r) => matchesFilter(r.props, f));
+    }
 
-    if (input.sorts?.length) {
-      rows = [...rows].sort((a, b) => {
+    const total = matched.length;
+
+    if (hasSorts) {
+      matched = [...matched].sort((a, b) => {
         for (const s of input.sorts ?? []) {
           const r = compareValues(a.props[s.field], b.props[s.field]);
           if (r !== 0) return s.dir === "asc" ? r : -r;
         }
-        return 0;
+        const ka = sortKeyById.get(a.id) ?? a.id;
+        const kb = sortKeyById.get(b.id) ?? b.id;
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
       });
     }
 
-    const countRes = await c.query<{ n: string }>(
-      "select count(*)::text as n from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
-      [input.collectionId],
-    );
+    const offset = parseOffsetCursor(input.cursor);
+    const sliced = matched.slice(offset, offset + input.limit);
+    const hydratedRows = await hydrateFileFields(c, ctx.principal.workspace_id, fields, sliced);
+    const nextOffset = offset + sliced.length;
 
     return {
       fields,
-      rows,
-      nextCursor: hasMore ? (page[page.length - 1]?.sort_key ?? null) : null,
-      total: Number(countRes.rows[0]?.n ?? 0),
+      rows: hydratedRows,
+      nextCursor: nextOffset < total ? `offset:${nextOffset}` : null,
+      total,
       templates,
-      relationTitles,
+      relationTitles: enrichedAll.relationTitles,
     };
   },
 });

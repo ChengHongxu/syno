@@ -149,7 +149,7 @@ export default function RecordFullPage({
               relationTitles?: Record<string, string>;
             }>(
               "collection.query",
-              { collectionId, limit: 200 },
+              { collectionId, recordId },
               token,
             ).catch(() => null),
           ]);

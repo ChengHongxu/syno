@@ -124,6 +124,20 @@ test("ZIP 编解码：UTF-8 中文路径往返与 Zip Slip 防护", () => {
   assert.deepEqual(entries[1]!.data, Buffer.from([1, 2, 3, 4, 255]));
 
   assert.throws(() => createZip([{ name: "../../etc/passwd", data: "x" }]), /路径穿越/);
+
+  // 伪造头部 uncompressedSize = 0 的高压缩比 ZIP 炸弹必须被真实累计预算拦截
+  const bombZip = createZip([
+    { name: "a.txt", data: "A".repeat(40_000) },
+    { name: "b.txt", data: "B".repeat(40_000) },
+  ]);
+  const spoofed = Buffer.from(bombZip);
+  // 将 Central Directory 与 Local Header 中的 uncompressedSize 清零以模拟恶意头部伪造
+  let idx = 0;
+  while ((idx = spoofed.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), idx)) !== -1) {
+    spoofed.writeUInt32LE(0, idx + 24);
+    idx += 4;
+  }
+  assert.throws(() => readZip(spoofed, { maxTotalBytes: 50_000 }), /安全上限/);
 });
 
 test("Notion 嵌套 .zip 导入（层级文档 + 附件重写 + 双链重写 + CSV 集合与行正文回填）与全库导出闭环", async () => {

@@ -129,6 +129,15 @@ export interface OpDef<
     ctx: OpContext,
     c: PoolClient,
   ) => Promise<z.output<O>>;
+  /**
+   * 可选：事务提交后执行的非事务阶段（例如对外 HTTP 投递），
+   * 避免在持有数据库事务与审计 advisory lock 期间阻塞网络 I/O。
+   */
+  afterCommit?: (
+    input: z.output<I>,
+    txResult: z.output<O>,
+    ctx: OpContext,
+  ) => Promise<z.output<O>>;
 }
 
 export type AnyOp = OpDef<z.ZodType, z.ZodType>;

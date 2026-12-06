@@ -535,48 +535,73 @@ export const webhookTest = defineOp({
       inverse: null,
     });
 
-    // 注意：c 当前尚未 commit，因此在异步微任务或先提交不可行时直接用当前事务数据不可被外部 pool 看到。
-    // 这里我们在 execute 内直接完成签名投递并通过事务连接 c 写回结果！
+    // 事务仅记录 pending 投递与审计日志后立即提交，释放连接与工作空间级 advisory lock；
+    // 真正的对外 HTTP 投递放在 afterCommit 中执行，避免网络 I/O 阻塞同工作空间全部写操作。
+    return {
+      deliveryId,
+      status: "dead" as const,
+      httpStatus: null,
+      durationMs: 0,
+      responseExcerpt: null,
+      errorMessage: null,
+    };
+  },
+  async afterCommit(input, txResult, ctx) {
+    const { deliveryId } = txResult;
+    const subRes = await ctx.pool.query<SubscriptionRow>(
+      "select * from webhook_subscriptions where id = $1 and workspace_id = $2",
+      [input.subscriptionId, ctx.principal.workspace_id],
+    );
+    const sub = subRes.rows[0];
+    const delRes = await ctx.pool.query<{ request_body: Record<string, unknown> }>(
+      "select request_body from webhook_deliveries where id = $1",
+      [deliveryId],
+    );
+    const testBody = delRes.rows[0]?.request_body ?? {};
+
     const startedAt = Date.now();
     let httpStatus: number | null = null;
     let responseExcerpt: string | null = null;
     let errorMessage: string | null = null;
     let ok = false;
 
-    try {
-      await validateWebhookTargetUrl(sub.target_url, sub.allow_local, { resolveDns: true });
-      const rawBody = JSON.stringify(testBody);
-      const ts = Math.floor(Date.now() / 1000);
-      const { signWebhookPayload } = await import("../webhook-dispatch.js");
-      const sig = signWebhookPayload(sub.signing_secret, ts, rawBody);
+    if (!sub) {
+      errorMessage = "事件订阅已不存在";
+    } else {
+      try {
+        await validateWebhookTargetUrl(sub.target_url, sub.allow_local, { resolveDns: true });
+        const rawBody = JSON.stringify(testBody);
+        const ts = Math.floor(Date.now() / 1000);
+        const { readResponseExcerpt, signWebhookPayload } = await import("../webhook-dispatch.js");
+        const sig = signWebhookPayload(sub.signing_secret, ts, rawBody);
 
-      const response = await fetch(sub.target_url, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "user-agent": "Syno-Webhook/0.1",
-          "x-syno-event": "webhook.ping",
-          "x-syno-delivery": deliveryId,
-          "x-syno-timestamp": String(ts),
-          "x-syno-signature": sig,
-        },
-        body: rawBody,
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-      });
-      httpStatus = response.status;
-      const text = await response.text().catch(() => "");
-      responseExcerpt = text.slice(0, 500);
-      ok = response.status >= 200 && response.status < 300;
-      if (!ok) errorMessage = `远端返回 HTTP ${response.status}`;
-    } catch (err: unknown) {
-      errorMessage = err instanceof Error ? err.message : "网络投递异常";
+        const response = await fetch(sub.target_url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "user-agent": "Syno-Webhook/0.1",
+            "x-syno-event": "webhook.ping",
+            "x-syno-delivery": deliveryId,
+            "x-syno-timestamp": String(ts),
+            "x-syno-signature": sig,
+          },
+          body: rawBody,
+          redirect: "error",
+          signal: AbortSignal.timeout(5000),
+        });
+        httpStatus = response.status;
+        responseExcerpt = await readResponseExcerpt(response);
+        ok = response.status >= 200 && response.status < 300;
+        if (!ok) errorMessage = `远端返回 HTTP ${response.status}`;
+      } catch (err: unknown) {
+        errorMessage = err instanceof Error ? err.message : "网络投递异常";
+      }
     }
 
     const durationMs = Math.max(1, Date.now() - startedAt);
     const finalStatus: "success" | "dead" = ok ? "success" : "dead";
 
-    await c.query(
+    await ctx.pool.query(
       `update webhook_deliveries
           set status = $2,
               http_status = $3,
@@ -587,15 +612,17 @@ export const webhookTest = defineOp({
         where id = $1`,
       [deliveryId, finalStatus, httpStatus, durationMs, responseExcerpt, errorMessage],
     );
-    await c.query(
-      `update webhook_subscriptions
-          set last_triggered_at = now(),
-              last_status_code = $2,
-              failure_count = case when $3 then 0 else failure_count + 1 end,
-              updated_at = now()
-        where id = $1`,
-      [sub.id, httpStatus, ok],
-    );
+    if (sub) {
+      await ctx.pool.query(
+        `update webhook_subscriptions
+            set last_triggered_at = now(),
+                last_status_code = $2,
+                failure_count = case when $3 then 0 else failure_count + 1 end,
+                updated_at = now()
+          where id = $1`,
+        [sub.id, httpStatus, ok],
+      );
+    }
 
     return {
       deliveryId,

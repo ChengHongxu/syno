@@ -16,9 +16,11 @@ interface Props {
 type AuthMode = "pat" | "password" | "bootstrap";
 
 export default function LoginPage({ onLogin }: Props) {
-  const [mode, setMode] = useState<AuthMode>(() =>
-    window.location.search.includes("auth=password") ? "password" : "pat",
-  );
+  const [mode, setMode] = useState<AuthMode>(() => {
+    if (window.location.search.includes("auth=pat")) return "pat";
+    if (window.location.search.includes("auth=password")) return "password";
+    return "pat";
+  });
   const [initialized, setInitialized] = useState(true);
   const [token, setToken] = useState("");
   const [email, setEmail] = useState("");
@@ -30,9 +32,10 @@ export default function LoginPage({ onLogin }: Props) {
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
 
   useEffect(() => {
+    const explicitPat = window.location.search.includes("auth=pat");
     fetch("/api/auth/status", { credentials: "include" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { initialized?: boolean; session?: { id: string } | null } | null) => {
+      .then((d: { initialized?: boolean; hasPasswordLogin?: boolean; session?: { id: string } | null } | null) => {
         if (!d) return;
         if (d.session?.id) {
           onLogin("cookie");
@@ -41,6 +44,10 @@ export default function LoginPage({ onLogin }: Props) {
         if (d.initialized === false) {
           setInitialized(false);
           setMode("bootstrap");
+          return;
+        }
+        if (d.hasPasswordLogin && !explicitPat) {
+          setMode("password");
         }
       })
       .catch(() => {});
@@ -156,18 +163,6 @@ export default function LoginPage({ onLogin }: Props) {
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "pat"}
-              className={`${styles.tab} ${mode === "pat" ? styles.tabActive : ""}`}
-              onClick={() => {
-                setMode("pat");
-                setError(null);
-              }}
-            >
-              访问令牌
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={mode === "password"}
               className={`${styles.tab} ${mode === "password" ? styles.tabActive : ""}`}
               onClick={() => {
@@ -176,6 +171,18 @@ export default function LoginPage({ onLogin }: Props) {
               }}
             >
               邮箱密码
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "pat"}
+              className={`${styles.tab} ${mode === "pat" ? styles.tabActive : ""}`}
+              onClick={() => {
+                setMode("pat");
+                setError(null);
+              }}
+            >
+              访问令牌
             </button>
           </div>
         )}
@@ -272,7 +279,7 @@ export default function LoginPage({ onLogin }: Props) {
               className={styles.inputSans}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="如：陈红旭"
+              placeholder="例如：张明"
               required
             />
             <label className={styles.label} htmlFor="boot-email">
@@ -289,7 +296,7 @@ export default function LoginPage({ onLogin }: Props) {
               required
             />
             <label className={styles.label} htmlFor="boot-pw">
-              设置密码（Argon2id 加密存储）
+              设置密码
             </label>
             <input
               id="boot-pw"

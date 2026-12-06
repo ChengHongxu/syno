@@ -476,15 +476,20 @@ export function registerPortabilityRoutes(
           ).rows
         : [];
 
-    // 收集每个空间内当前用户有权查看的节点 ID
+    // 收集每个空间内当前用户有权查看的节点 ID（完整分页，避免 >200 节点被静默截断）
     const readableIds: string[] = [];
     for (const sp of spaceRows) {
-      const list = (await registry.execute(
-        "node.list",
-        { spaceId: sp.id, limit: 200 },
-        makeCtx(),
-      )) as { nodes: Array<{ id: string }> };
-      for (const n of list.nodes) readableIds.push(n.id);
+      let after: string | undefined;
+      for (;;) {
+        const list = (await registry.execute(
+          "node.list",
+          { spaceId: sp.id, limit: 200, ...(after ? { after } : {}) },
+          makeCtx(),
+        )) as { nodes: Array<{ id: string }>; nextCursor?: string | null };
+        for (const n of list.nodes) readableIds.push(n.id);
+        if (!list.nextCursor || list.nodes.length === 0) break;
+        after = list.nextCursor;
+      }
     }
 
     let nodes: ExportNodeRow[] = [];

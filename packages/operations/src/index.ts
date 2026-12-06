@@ -454,7 +454,8 @@ export class OperationRegistry {
     }
 
     ctx.externalDocUpdates = [];
-    const result = await tx(ctx.pool, async (c) => {
+    let turnedIntoProposal = false;
+    let result = await tx(ctx.pool, async (c) => {
       try {
         await assertAccess(c, ctx.principal, op.relation, target);
 
@@ -472,6 +473,7 @@ export class OperationRegistry {
         const needsApproval = requiresProposal(ctx.principal, assessment.risk);
 
         if (needsApproval) {
+          turnedIntoProposal = true;
           const { createProposal } = await import("./proposal.js");
           const { recordChange } = await import("./audit.js");
 
@@ -522,6 +524,9 @@ export class OperationRegistry {
         if (op.baseRisk >= 1 && !ctx.audit.audited) {
           throw new AppError("internal", `操作 ${name} 未写入审计记录`);
         }
+        if (op.afterCommit) {
+          return out;
+        }
         const verified = op.output.safeParse(out);
         if (!verified.success) {
           throw new AppError("internal", `操作 ${name} 输出不符合契约`, verified.error.issues);
@@ -542,6 +547,15 @@ export class OperationRegistry {
           console.error("[ops] onExternalDocChange failed:", err);
         }
       }
+    }
+
+    if (!turnedIntoProposal && op.afterCommit) {
+      const postOut = await op.afterCommit(input, result as never, ctx);
+      const verified = op.output.safeParse(postOut);
+      if (!verified.success) {
+        throw new AppError("internal", `操作 ${name} 事务后输出不符合契约`, verified.error.issues);
+      }
+      result = verified.data;
     }
 
     return result;

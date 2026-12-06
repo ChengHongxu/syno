@@ -332,3 +332,20 @@ test("N4: date 兼容纯日期、含时间字符串与区间对象，支持筛�
   assert.match(valuesOut as string, /2026-11-20 14:30 → 2026-11-22 18:00/);
 });
 
+test("evalFormula：括号分组、字符串内运算符、一元负号、比较运算与函数嵌套", () => {
+  const props: Record<string, unknown> = { a: 2, b: 3, c: 4, tag: "a+b", done: false };
+  const get = (id: string) => props[id];
+
+  assert.equal(evalFormula('(prop("a") + prop("b")) * prop("c")', get), 20);
+  assert.equal(evalFormula('prop("a") + prop("b") * prop("c")', get), 14);
+  assert.equal(evalFormula('((10 - 2) / (1 + 3)) * 5', get), 10);
+  assert.equal(evalFormula('-prop("a") + 5', get), 3);
+  assert.equal(evalFormula('1 + -2', get), -1);
+  assert.equal(evalFormula('concat("a+b=", (prop("a") + prop("b")))', get), "a+b=5");
+  assert.equal(evalFormula('"a+b-c*d/e"', get), "a+b-c*d/e");
+  assert.equal(evalFormula('if(prop("c") > prop("b"), "高", "低")', get), "高");
+  assert.equal(evalFormula('if(prop("tag") == "a+b", "命中", "未中")', get), "命中");
+  assert.equal(evalFormula('if(!prop("done"), "未完成", "已完成")', get), "未完成");
+  assert.equal(evalFormula('prop("a") / 0', get), null);
+});
+

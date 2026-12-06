@@ -127,7 +127,7 @@ export default function SearchPalette({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  // 打开时聚焦并重置状态；回填最近编辑文档
+  // 打开时聚焦并重置状态（仅在 open 切换时触发，避免后台 nodes 刷新打断用户输入）
   useEffect(() => {
     if (!open) return;
     setQuery("");
@@ -141,7 +141,11 @@ export default function SearchPalette({
       setPreviewEnabled(window.innerWidth >= 960);
     }
     window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [open]);
 
+  // 回填最近编辑文档（后台节点列表刷新时不清空当前查询词）
+  useEffect(() => {
+    if (!open) return;
     if (nodes.length > 0) {
       const sorted = [...nodes]
         .filter((n) => n.type !== "record")
@@ -373,6 +377,7 @@ export default function SearchPalette({
   );
 
   function onKeyDown(e: React.KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const target = e.target as HTMLElement | null;
     const isInput = target === inputRef.current;
     const isSelect = target?.tagName === "SELECT";

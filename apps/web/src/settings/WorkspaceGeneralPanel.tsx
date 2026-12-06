@@ -13,25 +13,6 @@ interface PrincipalSummary {
   kind: "human" | "agent" | "service";
 }
 
-const WORKSPACE_ALIAS_KEY = "syno-workspace-alias";
-const LANDING_KEY = "syno-workspace-landing";
-
-function readLocal(key: string, fallback: string): string {
-  try {
-    return localStorage.getItem(key) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocal(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // 忽略存储写入异常
-  }
-}
-
 export interface WorkspaceGeneralPanelProps {
   token: string;
   spaceId: string | null;
@@ -56,12 +37,6 @@ export default function WorkspaceGeneralPanel({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  const [workspaceAlias, setWorkspaceAlias] = useState(() => readLocal(WORKSPACE_ALIAS_KEY, ""));
-  const [landingMode, setLandingMode] = useState<"last" | "home">(() =>
-    readLocal(LANDING_KEY, "last") === "home" ? "home" : "last",
-  );
-  const [localSaved, setLocalSaved] = useState(false);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -105,18 +80,6 @@ export default function WorkspaceGeneralPanel({
     } finally {
       setCreating(false);
     }
-  }
-
-  function handleSaveAlias(val: string) {
-    setWorkspaceAlias(val);
-    writeLocal(WORKSPACE_ALIAS_KEY, val);
-    setLocalSaved(true);
-    window.setTimeout(() => setLocalSaved(false), 1600);
-  }
-
-  function handleLandingChange(mode: "last" | "home") {
-    setLandingMode(mode);
-    writeLocal(LANDING_KEY, mode);
   }
 
   return (
@@ -200,51 +163,6 @@ export default function WorkspaceGeneralPanel({
           ) : (
             <p className={styles.emptyText}>当前工作区暂无可展示的空间。</p>
           )}
-        </section>
-
-        {/* 工作区扩展配置（D-U6 清晰标示本地/后续版本同步） */}
-        <section className={styles.section} aria-labelledby="general-meta-heading">
-          <div className={styles.sectionHeadRow}>
-            <h3 id="general-meta-heading" className={styles.sectionTitleBare}>高级设置</h3>
-            <span className={styles.syncTag}>本地保存 · 后续版本同步</span>
-          </div>
-
-          <div className={styles.kvRow}>
-            <div className={styles.kvInfo}>
-              <span className={styles.kvLabel}>工作区显示别名</span>
-              <span className={styles.kvHint}>
-                自定义此设备上的工作区备注名称；服务端全局工作区改名将在后续版本同步。
-              </span>
-            </div>
-            <div className={styles.kvControlInline}>
-              <input
-                type="text"
-                className={styles.compactInput}
-                value={workspaceAlias}
-                onChange={(e) => handleSaveAlias(e.target.value)}
-                placeholder={spaceName || "同知工作区"}
-                aria-label="工作区显示别名"
-                maxLength={65}
-              />
-              {localSaved && <span className={styles.savedHint}>已保存</span>}
-            </div>
-          </div>
-
-          <div className={styles.kvRow}>
-            <div className={styles.kvInfo}>
-              <span className={styles.kvLabel}>默认进入页面</span>
-              <span className={styles.kvHint}>打开应用时优先定位的默认视角（本地偏好）</span>
-            </div>
-            <select
-              className={styles.compactSelect}
-              value={landingMode}
-              onChange={(e) => handleLandingChange(e.target.value as "last" | "home")}
-              aria-label="默认进入页面"
-            >
-              <option value="last">上次浏览的页面</option>
-              <option value="home">首页概览</option>
-            </select>
-          </div>
         </section>
 
         {/* 快捷迁移与导出入口 */}

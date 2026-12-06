@@ -10,6 +10,7 @@ import {
   type NodePermissionsData,
   type Relation,
 } from "../permissions/NodePermissionsModal.tsx";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import styles from "./ShareModal.module.css";
 
 interface ShareLinkView {
@@ -529,23 +530,35 @@ export function ShareModal({
     }
   }
 
-  async function handleRevokeShare(share: ShareLinkView) {
-    if (!window.confirm("取消发布后，外部访客将立即无法访问此链接，确认继续？")) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await callOp("share.revoke", { shareId: share.id }, token);
-      setNotice("已取消公开发布");
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "取消发布失败");
-    } finally {
-      setBusy(false);
-    }
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
+  function handleRevokeShare(share: ShareLinkView) {
+    setConfirmState({
+      title: "取消公开发布",
+      message: "取消发布后，外部访客将立即无法访问此链接，确认继续？",
+      confirmLabel: "取消发布",
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          await callOp("share.revoke", { shareId: share.id }, token);
+          setNotice("已取消公开发布");
+          await loadAll();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "取消发布失败");
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   }
 
-  async function handleModerateComment(commentId: string, action: "hide" | "show" | "delete") {
-    if (action === "delete" && !window.confirm("永久删除该条访客评论？")) return;
+  async function executeModerateComment(commentId: string, action: "hide" | "show" | "delete") {
     setBusy(true);
     setError(null);
     try {
@@ -556,6 +569,19 @@ export function ShareModal({
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleModerateComment(commentId: string, action: "hide" | "show" | "delete") {
+    if (action === "delete") {
+      setConfirmState({
+        title: "删除访客评论",
+        message: "永久删除该条访客评论？此操作不可撤销。",
+        confirmLabel: "删除",
+        onConfirm: () => executeModerateComment(commentId, "delete"),
+      });
+      return;
+    }
+    await executeModerateComment(commentId, action);
   }
 
   function copyShareLink(share: ShareLinkView) {
@@ -1391,6 +1417,19 @@ export function ShareModal({
           )}
         </footer>
       </section>
+      <ConfirmDialog
+        open={confirmState !== null}
+        title={confirmState?.title ?? ""}
+        message={confirmState?.message ?? ""}
+        confirmLabel={confirmState?.confirmLabel}
+        danger
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          const action = confirmState?.onConfirm;
+          setConfirmState(null);
+          if (action) void action();
+        }}
+      />
     </>
   );
 }

@@ -213,6 +213,46 @@ export interface DeliveryExecutionResult {
   errorMessage: string | null;
 }
 
+/**
+ * 有界读取 HTTP 响应体摘要：最多从响应流读取 maxBytes 字节后立即取消流，
+ * 防止恶意或故障远端返回超大响应体耗尽内存。
+ */
+export async function readResponseExcerpt(
+  response: Response,
+  maxBytes = 65_536,
+  maxChars = 500,
+): Promise<string> {
+  const body = response.body;
+  if (!body) {
+    const text = await response.text().catch(() => "");
+    return text.slice(0, maxChars);
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remain = maxBytes - total;
+      if (value.byteLength > remain) {
+        chunks.push(value.subarray(0, remain));
+        total += remain;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    // 忽略读取中途的流错误，保留已读取部分
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const buf = Buffer.concat(chunks, total);
+  return buf.toString("utf8").slice(0, maxChars);
+}
+
 /** 执行单条 webhook_deliveries 的 HTTP 投递并写回结果。 */
 export async function dispatchDelivery(
   pool: Pool,
@@ -267,8 +307,7 @@ export async function dispatchDelivery(
       signal: AbortSignal.timeout(5000),
     });
     httpStatus = response.status;
-    const text = await response.text().catch(() => "");
-    responseExcerpt = text.slice(0, 500);
+    responseExcerpt = await readResponseExcerpt(response);
     ok = response.status >= 200 && response.status < 300;
     if (!ok) {
       errorMessage = `远端返回 HTTP ${response.status}`;
@@ -441,8 +480,8 @@ export async function processOutboxBatch(
           };
           await client.query(
             `insert into webhook_deliveries
-              (id, workspace_id, subscription_id, outbox_id, event_op, is_test, status, attempt, max_attempts, request_body)
-             values ($1,$2,$3,$4,$5,false,'pending',1,3,$6::jsonb)`,
+              (id, workspace_id, subscription_id, outbox_id, event_op, is_test, status, attempt, max_attempts, request_body, next_retry_at)
+             values ($1,$2,$3,$4,$5,false,'pending',1,3,$6::jsonb, now() + interval '5 minutes')`,
             [deliveryId, ev.workspace_id, sub.id, ev.id, ev.op, JSON.stringify(body)],
           );
           createdDeliveryIds.push(deliveryId);
@@ -467,16 +506,30 @@ export async function processOutboxBatch(
     await dispatchDelivery(pool, dId).catch(() => {});
   }
 
-  // 处理到期的失败重试
+  // 将租约超时且已达最大尝试次数的陈旧 pending 投递标记为 dead，防止进程崩溃后永久卡死
+  await pool.query(
+    `update webhook_deliveries
+        set status = 'dead',
+            next_retry_at = null,
+            error_message = coalesce(error_message, '投递超时或进程重启中断')
+      where status = 'pending'
+        and is_test = false
+        and attempt >= max_attempts
+        and coalesce(next_retry_at, created_at + interval '5 minutes') <= now()`,
+  );
+
+  // 处理到期的失败重试与租约超时的陈旧 pending 投递
   const dueRetries = await pool.query<{ id: string }>(
     `update webhook_deliveries
         set attempt = attempt + 1,
             status = 'pending',
-            next_retry_at = null
+            next_retry_at = now() + interval '5 minutes'
       where id in (
         select id from webhook_deliveries
-         where status = 'failed' and next_retry_at is not null and next_retry_at <= now()
-         order by next_retry_at asc
+         where (status = 'failed' and next_retry_at is not null and next_retry_at <= now())
+            or (status = 'pending' and is_test = false and attempt < max_attempts
+                and coalesce(next_retry_at, created_at + interval '5 minutes') <= now())
+         order by coalesce(next_retry_at, created_at) asc
          limit 20
          for update skip locked
       )

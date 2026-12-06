@@ -2,6 +2,7 @@ import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { useState, useEffect, useCallback } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import styles from "./AgentPage.module.css";
 
 interface AgentQuota {
@@ -156,7 +157,6 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
       <div className={styles.body}>
         {view === "list" && (
           <AgentList
-            token={token}
             agents={agents}
             loading={loading}
             error={error}
@@ -194,18 +194,9 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
 
 /* ── List ─────────────────────────────────────────────────────── */
 
-function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 function AgentList({
-  token, agents, loading, error, onRetry, onSelect,
+  agents, loading, error, onRetry, onSelect,
 }: {
-  token: string;
   agents: AgentView[];
   loading: boolean;
   error: string | null;
@@ -213,8 +204,6 @@ function AgentList({
   onSelect: (a: AgentView) => void;
 }) {
   const [copiedMcp, setCopiedMcp] = useState(false);
-  const [launchingOAuth, setLaunchingOAuth] = useState(false);
-  const [oauthErr, setOauthErr] = useState<string | null>(null);
   const [mcpEndpoint, setMcpEndpoint] = useState(`${window.location.origin}/mcp`);
 
   useEffect(() => {
@@ -233,63 +222,6 @@ function AgentList({
       setTimeout(() => setCopiedMcp(false), 1800);
     } catch {
       /* ignore clipboard error */
-    }
-  }
-
-  async function launchOAuthInstallRehearsal() {
-    setLaunchingOAuth(true);
-    setOauthErr(null);
-    try {
-      const redirectUri = `${window.location.origin}/oauth/callback/demo`;
-      const regRes = await fetch("/oauth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_name: "Claude Code（远程 MCP 接入）",
-          redirect_uris: [redirectUri],
-          grant_types: ["authorization_code", "refresh_token"],
-          response_types: ["code"],
-          token_endpoint_auth_method: "none",
-        }),
-      });
-      const regJson = await regRes.json() as { client_id?: string; error_description?: string };
-      if (!regRes.ok || !regJson.client_id) {
-        throw new Error(regJson.error_description ?? "动态客户端注册失败");
-      }
-
-      const rawVerifier = new Uint8Array(48);
-      crypto.getRandomValues(rawVerifier);
-      const codeVerifier = base64UrlEncode(rawVerifier);
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier));
-      const codeChallenge = base64UrlEncode(new Uint8Array(digest));
-      const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
-
-      sessionStorage.setItem("syno_token", token);
-      sessionStorage.setItem(
-        "syno_oauth_demo",
-        JSON.stringify({
-          clientId: regJson.client_id,
-          redirectUri,
-          codeVerifier,
-          resource: mcpEndpoint,
-          state,
-        }),
-      );
-
-      const authUrl = new URL("/oauth/authorize", window.location.origin);
-      authUrl.searchParams.set("response_type", "code");
-      authUrl.searchParams.set("client_id", regJson.client_id);
-      authUrl.searchParams.set("redirect_uri", redirectUri);
-      authUrl.searchParams.set("code_challenge", codeChallenge);
-      authUrl.searchParams.set("code_challenge_method", "S256");
-      authUrl.searchParams.set("resource", mcpEndpoint);
-      authUrl.searchParams.set("scope", "mcp:tools mcp:resources");
-      authUrl.searchParams.set("state", state);
-
-      window.location.assign(authUrl.toString());
-    } catch (e) {
-      setOauthErr(e instanceof Error ? e.message : String(e));
-      setLaunchingOAuth(false);
     }
   }
 
@@ -332,7 +264,7 @@ function AgentList({
         </summary>
         <div className={styles.mcpDisclosureBody}>
           <p className={styles.oauthCardDesc}>
-            在支持远程 MCP 的外部客户端中填入下方服务地址，即可通过浏览器授权并自动签发短时效访问令牌。
+            在支持远程 MCP 的外部客户端（如 Claude Code / Cursor）中填入下方服务地址，即可通过浏览器授权并自动签发短时效访问令牌。
           </p>
           <div className={styles.oauthEndpointRow}>
             <code className={styles.oauthEndpointCode}>{mcpEndpoint}</code>
@@ -343,17 +275,6 @@ function AgentList({
           <p className={styles.mcpTechMeta}>
             协议支持：OAuth 2.1 · 动态客户端注册（DCR）· PKCE S256 · 15 分钟短时效令牌
           </p>
-          {oauthErr && <p className={styles.errorText}>{oauthErr}</p>}
-          <div className={styles.oauthActionsRow}>
-            <button
-              type="button"
-              className={styles.mcpActionBtn}
-              onClick={launchOAuthInstallRehearsal}
-              disabled={launchingOAuth}
-            >
-              {launchingOAuth ? "正在发起测试授权…" : "测试外部客户端授权流程"}
-            </button>
-          </div>
         </div>
       </details>
     </div>
@@ -378,6 +299,14 @@ function AgentDetail({
   const [credLabel, setCredLabel] = useState("");
   const [credExpiry, setCredExpiry] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [copiedNewToken, setCopiedNewToken] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
   const [updatingTrust, setUpdatingTrust] = useState(false);
   const [trustDraft, setTrustDraft] = useState(agent.trustLevel);
   const [quotaHourDraft, setQuotaHourDraft] = useState(
@@ -489,18 +418,25 @@ function AgentDetail({
     }
   }
 
-  async function revokeCredential(credId: string) {
-    if (!window.confirm("确认吊销此凭据？吊销后立即失效。")) return;
-    try {
-      await fetch(`/api/credentials/${credId}`, {
-        method: "DELETE",
-        credentials: "include",
-        headers: authHeaders(token),
-      });
-      await loadCredentials();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+  function revokeCredential(credId: string) {
+    setConfirmState({
+      title: "吊销凭据",
+      message: "确认吊销此凭据？吊销后立即失效。",
+      confirmLabel: "吊销",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await fetch(`/api/credentials/${credId}`, {
+            method: "DELETE",
+            credentials: "include",
+            headers: authHeaders(token),
+          });
+          await loadCredentials();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      },
+    });
   }
 
   async function saveTrustLevel() {
@@ -523,54 +459,74 @@ function AgentDetail({
     }
   }
 
-  async function demoteToZero() {
-    if (!window.confirm(
-      `确认把 @${agent.handle} 降级到 L0？\n此后所有 L2+ 操作都需人工审批，信任阶梯的批准计数从零开始。`,
-    )) return;
-    setUpdatingTrust(true);
-    setError(null);
-    try {
-      const data = await callOp<{ agent: AgentView }>("agent.update", {
-        agentId: agent.id,
-        trustLevel: 0,
-      }, token);
-      onUpdated(data.agent);
-      setTrustDraft(0);
-      await loadTrustStatus();
-      await loadChanges();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setUpdatingTrust(false);
-    }
+  function demoteToZero() {
+    setConfirmState({
+      title: "降级到 L0",
+      message: `确认把 @${agent.handle} 降级到 L0？\n此后所有 L2+ 操作都需人工审批，信任阶梯的批准计数从零开始。`,
+      confirmLabel: "降级到 L0",
+      danger: true,
+      onConfirm: async () => {
+        setUpdatingTrust(true);
+        setError(null);
+        try {
+          const data = await callOp<{ agent: AgentView }>("agent.update", {
+            agentId: agent.id,
+            trustLevel: 0,
+          }, token);
+          onUpdated(data.agent);
+          setTrustDraft(0);
+          await loadTrustStatus();
+          await loadChanges();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setUpdatingTrust(false);
+        }
+      },
+    });
   }
 
-  async function toggleStatus() {
+  function toggleStatus() {
     const next = agent.status === "active" ? "suspended" : "active";
-    if (!window.confirm(`确认${next === "suspended" ? "暂停" : "恢复"} Agent @${agent.handle}？`)) return;
-    try {
-      const data = await callOp<{ agent: AgentView }>("agent.update", {
-        agentId: agent.id,
-        status: next,
-      }, token);
-      onUpdated(data.agent);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    const actionLabel = next === "suspended" ? "暂停" : "恢复";
+    setConfirmState({
+      title: `${actionLabel} Agent`,
+      message: `确认${actionLabel} Agent @${agent.handle}？`,
+      confirmLabel: actionLabel,
+      danger: next === "suspended",
+      onConfirm: async () => {
+        try {
+          const data = await callOp<{ agent: AgentView }>("agent.update", {
+            agentId: agent.id,
+            status: next,
+          }, token);
+          onUpdated(data.agent);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      },
+    });
   }
 
-  async function undoSession(sessionId: string) {
-    if (!window.confirm("确认撤销整个会话？所有可逆变更将被回滚。")) return;
-    setUndoingSession(sessionId);
-    setError(null);
-    try {
-      await callOp("session.undo", { sessionId }, token);
-      await loadSessions();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setUndoingSession(null);
-    }
+  function undoSession(sessionId: string) {
+    setConfirmState({
+      title: "撤销整个会话",
+      message: "确认撤销整个会话？所有可逆变更将被回滚。",
+      confirmLabel: "撤销会话",
+      danger: true,
+      onConfirm: async () => {
+        setUndoingSession(sessionId);
+        setError(null);
+        try {
+          await callOp("session.undo", { sessionId }, token);
+          await loadSessions();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setUndoingSession(null);
+        }
+      },
+    });
   }
 
   return (
@@ -766,7 +722,33 @@ function AgentDetail({
           <div className={styles.tokenBox}>
             <p className={styles.tokenWarn}>⚠ 此 token 仅显示一次，请立即复制保存：</p>
             <code className={styles.tokenValue}>{newToken}</code>
-            <button className={styles.cancelBtn} onClick={() => setNewToken(null)}>已保存，关闭</button>
+            <div className={styles.trustActions}>
+              <button
+                type="button"
+                className={styles.mcpActionBtn}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(newToken);
+                    setCopiedNewToken(true);
+                    window.setTimeout(() => setCopiedNewToken(false), 1800);
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+              >
+                {copiedNewToken ? "已复制令牌" : "复制令牌"}
+              </button>
+              <button
+                type="button"
+                className={styles.cancelBtn}
+                onClick={() => {
+                  setNewToken(null);
+                  setCopiedNewToken(false);
+                }}
+              >
+                已保存，关闭
+              </button>
+            </div>
           </div>
         )}
         <ul className={styles.credList}>
@@ -911,6 +893,20 @@ function AgentDetail({
           </ul>
         )}
       </section>
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        title={confirmState?.title ?? ""}
+        message={confirmState?.message ?? ""}
+        confirmLabel={confirmState?.confirmLabel}
+        danger={confirmState?.danger}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          const action = confirmState?.onConfirm;
+          setConfirmState(null);
+          if (action) void action();
+        }}
+      />
     </div>
   );
 }

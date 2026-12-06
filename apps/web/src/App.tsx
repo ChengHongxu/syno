@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import Shell from "./layout/Shell.tsx";
 import LoginPage from "./pages/LoginPage.tsx";
 import { authHeaders, resetPrincipalCache } from "./lib/api.ts";
+import { clearDocMetaCache } from "./lib/doc-cache.ts";
 
 /** 运行时会话状态：支持 Bearer 访问令牌或 HttpOnly Cookie（token = "cookie"）。 */
 export interface Session {
@@ -70,15 +71,20 @@ export default function App() {
   return (
     <Shell
       token={session.token}
-      onLogout={() => {
+      onLogout={async () => {
         const cur = session.token;
-        void fetch("/api/auth/logout", {
-          method: "POST",
-          credentials: "include",
-          headers: authHeaders(cur),
-        }).catch(() => {});
+        try {
+          await fetch("/api/auth/logout", {
+            method: "POST",
+            credentials: "include",
+            headers: authHeaders(cur),
+          });
+        } catch {
+          // 网络异常时仍继续清理本地状态
+        }
         sessionStorage.removeItem("syno_token");
         resetPrincipalCache();
+        clearDocMetaCache();
         setSession(null);
       }}
     />

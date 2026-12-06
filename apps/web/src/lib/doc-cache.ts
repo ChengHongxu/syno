@@ -55,3 +55,8 @@ export function putCachedDocMeta(meta: DocMeta): void {
 export function forgetCachedDocMeta(id: string): void {
   cache.delete(id);
 }
+
+/** 退出登录时清空全部文档元信息缓存，避免跨账号残留 */
+export function clearDocMetaCache(): void {
+  cache.clear();
+}

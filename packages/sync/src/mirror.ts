@@ -124,9 +124,11 @@ export async function mirrorSpace(
         continue;
       }
 
-      const file = uniquePath(used, current, `${safeName(node.title || "无标题")}.md`);
+      const baseName = safeName(node.title || "无标题");
+      const file = uniquePath(used, current, `${baseName}.md`);
       const rel = toPosix(relative(dir, file));
       const bodyHash = sha256Hex(body);
+      const children = byParent.get(node.id);
 
       if (opts.preserveExternalEdits && prevEntries[rel]) {
         try {
@@ -137,6 +139,11 @@ export async function mirrorSpace(
             files.push(rel);
             entries[rel] = prevEntries[rel]!;
             skipped++;
+            if (children && children.length > 0) {
+              const sub = uniquePath(used, current, baseName);
+              await mkdir(sub, { recursive: true });
+              await walk(node.id, sub);
+            }
             continue;
           }
         } catch {
@@ -153,6 +160,13 @@ export async function mirrorSpace(
         title: node.title || "无标题",
         sha256: bodyHash,
       };
+
+      // 嵌套子页面/子集合递归写入同名子目录（Notion 风格页面层级）
+      if (children && children.length > 0) {
+        const sub = uniquePath(used, current, baseName);
+        await mkdir(sub, { recursive: true });
+        await walk(node.id, sub);
+      }
     }
   };
 
