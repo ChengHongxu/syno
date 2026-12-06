@@ -44,9 +44,12 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno
+      DATABASE_URL: postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno_core
       PORT: 8787
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8787}
+      SYNO_SHARE_SECRET: ${SYNO_SHARE_SECRET:?请在 .env 设置 SYNO_SHARE_SECRET（建议 openssl rand -hex 32）}
+      SYNO_ALLOW_LOCAL_WEBHOOKS: "false"
+      SYNO_AUTO_MIGRATE: ${SYNO_AUTO_MIGRATE:-true}
       SYNO_SERVE_WEB: "1"
       SYNO_FILES_DIR: /data/files
       SYNO_BACKUPS_DIR: /data/backups

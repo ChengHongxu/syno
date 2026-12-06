@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-build:
+    name: Typecheck, Lint, Unit Tests & Web Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck (all packages & apps)
+        run: pnpm typecheck
+
+      - name: Design token strict lint
+        run: pnpm lint:design --strict
+
+      - name: Migration expand-and-contract lint
+        run: pnpm migrate:lint
+
+      - name: Package unit tests
+        run: pnpm test
+
+      - name: Web production build & bundle budget
+        run: pnpm --filter @syno/web build
+
+  server-integration:
+    name: Server Integration Tests (PostgreSQL 18)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: syno
+          POSTGRES_PASSWORD: syno
+          POSTGRES_DB: syno_core
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U syno -d syno_core"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare test environment
+        run: |
+          cat <<'EOF' > .env
+          DATABASE_URL=postgres://syno:syno@127.0.0.1:55432/syno_core
+          SYNO_SHARE_SECRET=ci-test-share-secret-0123456789abcdef
+          SYNO_ALLOW_LOCAL_WEBHOOKS=false
+          PORT=8787
+          PUBLIC_BASE_URL=http://localhost:8787
+          EOF
+
+      - name: Run server integration tests
+        run: pnpm test:server

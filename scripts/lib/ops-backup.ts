@@ -214,7 +214,7 @@ async function runPgDump(env: PgToolEnv, destDumpPath: string): Promise<void> {
           "exec",
           "-i",
           "-e",
-          `PGPASSWORD=${env.password}`,
+          "PGPASSWORD",
           env.container!,
           "pg_dump",
           "-h",
@@ -226,7 +226,7 @@ async function runPgDump(env: PgToolEnv, destDumpPath: string): Promise<void> {
 
   await new Promise<void>((res, rej) => {
     const child = spawn(cmd, args, {
-      env: env.mode === "local" ? { ...process.env, PGPASSWORD: env.password } : process.env,
+      env: { ...process.env, PGPASSWORD: env.password },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const out = createWriteStream(destDumpPath);
@@ -264,7 +264,7 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
           "exec",
           "-i",
           "-e",
-          `PGPASSWORD=${env.password}`,
+          "PGPASSWORD",
           env.container!,
           "pg_restore",
           "-h",
@@ -276,7 +276,7 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
 
   await new Promise<void>((res, rej) => {
     const child = spawn(cmd, args, {
-      env: env.mode === "local" ? { ...process.env, PGPASSWORD: env.password } : process.env,
+      env: { ...process.env, PGPASSWORD: env.password },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const input = createReadStream(srcDumpPath);
@@ -414,13 +414,44 @@ export async function createBackup(opts: CreateBackupOptions): Promise<CreateBac
 }
 
 /**
+ * 校验 tar 归档条目安全性：拒绝绝对路径、父目录穿越（..）以及符号链接/硬链接/设备文件，防止 Tar Slip。
+ */
+async function assertSafeTarArchive(archivePath: string, gzip: boolean): Promise<void> {
+  const listFlag = gzip ? "-tzvf" : "-tvf";
+  const { stdout } = await execFileAsync("tar", [listFlag, archivePath], {
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const typeChar = line[0];
+    if (typeChar !== "-" && typeChar !== "d") {
+      throw new Error(`备份归档包含非法非普通文件条目（类型 '${typeChar}'）：${line}`);
+    }
+    // `tar -tvf` 的第 6 列之后为文件名（允许文件名包含空格）
+    const parts = line.split(/\s+/);
+    const entryName = parts.slice(5).join(" ");
+    if (!entryName) continue;
+    if (entryName.startsWith("/") || entryName.startsWith("\\")) {
+      throw new Error(`备份归档包含绝对路径条目：${entryName}`);
+    }
+    const segs = entryName.split(/[\\/]+/);
+    if (segs.includes("..")) {
+      throw new Error(`备份归档包含目录穿越条目：${entryName}`);
+    }
+  }
+}
+
+/**
  * 校验备份归档结构与 SHA-256 校验和，不改动数据库或磁盘。
  */
 export async function inspectBackup(archivePath: string): Promise<InspectBackupResult> {
   const stageDir = await mkdtemp(join(tmpdir(), "syno-inspect-"));
   const errors: string[] = [];
   try {
-    await execFileAsync("tar", ["-xzf", resolve(archivePath), "-C", stageDir]);
+    const resolvedArchive = resolve(archivePath);
+    await assertSafeTarArchive(resolvedArchive, true);
+    await execFileAsync("tar", ["--no-same-owner", "--no-same-permissions", "-xzf", resolvedArchive, "-C", stageDir]);
     const manifestPath = join(stageDir, "manifest.json");
     if (!existsSync(manifestPath)) {
       return { valid: false, manifest: null, errors: ["归档中缺少 manifest.json"] };
@@ -500,15 +531,18 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
   const pgEnv = await resolvePgToolEnv(opts.databaseUrl, opts.pgContainer);
   const stageDir = await mkdtemp(join(tmpdir(), "syno-restore-"));
   try {
-    await execFileAsync("tar", ["-xzf", archivePath, "-C", stageDir]);
+    await assertSafeTarArchive(archivePath, true);
+    await execFileAsync("tar", ["--no-same-owner", "--no-same-permissions", "-xzf", archivePath, "-C", stageDir]);
 
     log(`正在恢复 PostgreSQL 数据库（目标：${pgEnv.database}）...`);
     await runPgRestore(pgEnv, join(stageDir, "database.dump"));
 
     if (manifest.hasFiles) {
+      const filesTarPath = join(stageDir, "files.tar");
+      await assertSafeTarArchive(filesTarPath, false);
       await mkdir(filesDir, { recursive: true });
       log(`正在恢复附件文件到 ${filesDir} ...`);
-      await execFileAsync("tar", ["-xf", join(stageDir, "files.tar"), "-C", filesDir]);
+      await execFileAsync("tar", ["--no-same-owner", "--no-same-permissions", "-xf", filesTarPath, "-C", filesDir]);
     }
 
     let appliedMigrations: string[] = [];
@@ -526,7 +560,8 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
         restoredCounts.spaces === manifest.counts.spaces &&
         restoredCounts.nodes === manifest.counts.nodes &&
         restoredCounts.changes === manifest.counts.changes &&
-        restoredCounts.files === manifest.counts.files;
+        restoredCounts.files === manifest.counts.files &&
+        restoredCounts.shareLinks === manifest.counts.shareLinks;
 
       const workspaces = (
         await pool.query<{ id: string }>("select id from workspaces order by id asc")

@@ -13,22 +13,19 @@ if (flags.has("--help") || flags.has("-h")) {
   --dry-run        仅执行迁移兼容性检查与状态预检，不做任何写入
   --skip-backup    跳过升级前自动备份（不推荐）
   --skip-build     跳过前端与类型构建检查
-  --docker         以 docker compose -f docker-compose.prod.yml up -d --build 重建生产容器
+  --docker         在 docker-compose.prod.yml 编排网络内完成备份、重建、迁移与审计校验
   --pull           升级前先执行 git pull --ff-only`);
   process.exit(0);
 }
 
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) {
-  console.error("缺少 DATABASE_URL");
-  process.exit(1);
-}
+const isDocker = flags.has("--docker");
 
-async function runCmd(cmd: string, args: string[], label: string) {
+async function runCmd(cmd: string, args: string[], label: string): Promise<string> {
   console.log(`→ ${label} ...`);
   const { stdout, stderr } = await execFileAsync(cmd, args, { maxBuffer: 16 * 1024 * 1024 });
   if (stdout.trim()) console.log(stdout.trim());
   if (stderr.trim()) console.error(stderr.trim());
+  return stdout;
 }
 
 console.log("=== Syno 同知一键安全升级 ===");
@@ -50,6 +47,97 @@ if (fatalIssues.length > 0) {
   process.exit(1);
 }
 console.log("✓ 迁移脚本向后兼容检查通过");
+
+if (isDocker) {
+  const composeBase = ["compose", "-f", "docker-compose.prod.yml"];
+  const { stdout: runningId } = await execFileAsync("docker", [...composeBase, "ps", "-q", "syno"]).catch(
+    () => ({ stdout: "" }),
+  );
+  const hasRunningSyno = runningId.trim().length > 0;
+
+  if (hasRunningSyno) {
+    await runCmd(
+      "docker",
+      [...composeBase, "exec", "-T", "syno", "pnpm", "migrate:status"],
+      "检查生产容器内数据库迁移状态",
+    );
+  } else {
+    console.log("✓ 未检测到运行中的 syno 生产容器，将以首次编排模式启动");
+  }
+
+  if (flags.has("--dry-run")) {
+    console.log("✓ --dry-run 预检完成，未修改任何数据。");
+    process.exit(0);
+  }
+
+  let preBackupNote = false;
+  if (hasRunningSyno && !flags.has("--skip-backup")) {
+    await runCmd(
+      "docker",
+      [...composeBase, "exec", "-T", "syno", "pnpm", "backup", "--label", "pre-upgrade", "--retain", "10"],
+      "在生产容器内创建升级前自动备份（/data/backups）",
+    );
+    preBackupNote = true;
+  }
+
+  try {
+    await runCmd(
+      "docker",
+      [...composeBase, "up", "-d", "--build", "--wait"],
+      "重建并平滑拉起 2C4G 生产栈",
+    );
+
+    await runCmd(
+      "docker",
+      [...composeBase, "exec", "-T", "syno", "pnpm", "migrate"],
+      "确认容器内增量迁移已全部应用",
+    );
+
+    await runCmd(
+      "docker",
+      [
+        ...composeBase,
+        "exec",
+        "-T",
+        "syno",
+        "node",
+        "--import",
+        "tsx",
+        "-e",
+        `import { createPool } from "@syno/db";
+         import { verifyAuditChain } from "@syno/operations";
+         const pool = createPool(process.env.DATABASE_URL);
+         try {
+           const ws = (await pool.query("select id from workspaces")).rows;
+           for (const w of ws) {
+             const r = await verifyAuditChain(pool, w.id);
+             if (!r.ok) throw new Error("audit chain broken: " + w.id + " at seq=" + r.brokenAt);
+           }
+           console.log("✓ 升级后审计哈希链完整（已校验 " + ws.length + " 个工作空间）");
+         } finally { await pool.end(); }`,
+      ],
+      "在生产容器内校验全部工作空间审计哈希链",
+    );
+
+    console.log("=== ✅ Syno Docker 生产栈升级完成 ===");
+  } catch (err) {
+    console.error("✗ 升级过程发生错误：", err instanceof Error ? err.message : String(err));
+    if (preBackupNote) {
+      console.error(
+        "\n回滚提示：最新升级前备份已保存在生产卷 /data/backups，可通过以下方式恢复：\n" +
+          "  docker compose -f docker-compose.prod.yml exec -T syno pnpm restore /data/backups/<文件名>.tar.gz --yes\n",
+      );
+    }
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  console.error("缺少 DATABASE_URL（本机升级模式需要 DATABASE_URL；Docker 生产部署请使用 --docker）");
+  process.exit(1);
+}
 
 // 3. 预检数据库状态
 const beforeStatus = await getMigrationStatus(databaseUrl);
@@ -82,14 +170,8 @@ try {
   const applied = await migrate(databaseUrl);
   console.log(applied.length ? `✓ 已应用 ${applied.length} 个迁移：${applied.join(", ")}` : "✓ 数据库结构已是最新");
 
-  // 6. 构建或重建 Docker 生产栈
-  if (flags.has("--docker")) {
-    await runCmd(
-      "docker",
-      ["compose", "-f", "docker-compose.prod.yml", "up", "-d", "--build"],
-      "重建并平滑拉起 2C4G 生产栈",
-    );
-  } else if (!flags.has("--skip-build")) {
+  // 6. 构建与类型检查
+  if (!flags.has("--skip-build")) {
     await runCmd("pnpm", ["typecheck"], "执行全仓库 TypeScript 类型检查");
     await runCmd("pnpm", ["--filter", "@syno/web", "build"], "构建前端生产资源");
   }
