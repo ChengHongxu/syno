@@ -64,7 +64,7 @@ import {
   type ImagePickerRequest,
 } from "./blocks/imageUpload.ts";
 import { PageCoverBanner, PageIdentityControls } from "./identity/PageIdentityHeader.tsx";
-import { extractEditorHeadings } from "./headings.ts";
+import type { EditorHeadingItem } from "./headings.ts";
 import { readPageCover, readPageIcon, serializePageCover } from "../lib/page-identity.ts";
 import { AuthorGutter, type GutterAuthor } from "./AuthorGutter.tsx";
 import { BlockShortcut } from "./blocks/BlockShortcut.ts";
@@ -92,8 +92,6 @@ import {
   invalidateNodePreviewCache,
   updateEmbedRuntimeContext,
 } from "./nodelink/EmbedBlockView.tsx";
-import { LinkHoverPreview } from "./nodelink/LinkHoverPreview.tsx";
-import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
 import { authHeaders, callOp, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
 import type { AgentUndoBanner } from "./AgentUndoToast.tsx";
@@ -134,6 +132,12 @@ const AgentUndoToast = lazy(() =>
 );
 const InlineSuggestionsLayer = lazy(() =>
   import("./InlineSuggestionsLayer.tsx").then((m) => ({ default: m.InlineSuggestionsLayer })),
+);
+const LinkHoverPreview = lazy(() =>
+  import("./nodelink/LinkHoverPreview.tsx").then((m) => ({ default: m.LinkHoverPreview })),
+);
+const BacklinksPanel = lazy(() =>
+  import("./nodelink/BacklinksPanel.tsx").then((m) => ({ default: m.BacklinksPanel })),
 );
 
 type ConnStatus = "connecting" | "connected" | "error";
@@ -1443,24 +1447,77 @@ export default function EditorPane({
     return () => window.clearTimeout(timer);
   }, [editor, docVersion]);
 
-  const headings = useMemo(() => {
+  const docDerived = useMemo(() => {
     void docVersion;
-    return extractEditorHeadings(editor);
-  }, [editor, docVersion]);
+    void traceVersion;
+    if (!editor || editor.isDestroyed) {
+      return {
+        headings: [] as EditorHeadingItem[],
+        hasTableInDoc: false,
+        blockTrustStats: { totalBlocks: 0, pendingAgentBlocks: 0, evidenceBlockCount: 0 },
+      };
+    }
+    const headings: EditorHeadingItem[] = [];
+    let headingIdx = 0;
+    let hasTableInDoc = false;
+    let totalBlocks = 0;
+    let pendingAgentBlocks = 0;
+    let evidenceBlockCount = 0;
+    const { agentIds } = traceRef.current;
+    const doc = editor.state.doc;
 
-  const hasTableInDoc = useMemo(() => {
-    void docVersion;
-    if (!editor || editor.isDestroyed) return false;
-    let found = false;
-    editor.state.doc.descendants((node) => {
-      if (node.type.name === "table") {
-        found = true;
+    doc.descendants((node, pos, parent) => {
+      if (parent === doc && BLOCK_NODE_TYPES.has(node.type.name)) {
+        totalBlocks += 1;
+        const owner = inkOwner(node);
+        if (owner && agentIds.has(owner) && (node.attrs[BLOCK_LAST_EDIT] as string | null) === owner) {
+          pendingAgentBlocks += 1;
+        }
+        const prov = node.attrs[BLOCK_PROVENANCE] as ProvenanceInfo | null | undefined;
+        if (prov && typeof prov === "object" && (prov.source || prov.tool || prov.rationale)) {
+          evidenceBlockCount += 1;
+        }
+      }
+
+      if (node.type.name === "heading") {
+        const text = node.textContent.trim();
+        const rawLevel = Number(node.attrs["level"] ?? 2);
+        const level: 1 | 2 | 3 = rawLevel === 1 ? 1 : rawLevel === 3 ? 3 : 2;
+        const blockId =
+          typeof node.attrs["blockId"] === "string" && node.attrs["blockId"].trim()
+            ? (node.attrs["blockId"] as string).trim()
+            : null;
+        if (text) {
+          headings.push({
+            key: blockId ?? `h-${headingIdx}-${pos}`,
+            blockId,
+            level,
+            text,
+            pos,
+          });
+        }
+        headingIdx += 1;
         return false;
       }
-      return !found;
+
+      if (node.type.name === "table") {
+        hasTableInDoc = true;
+      }
+
+      if (node.isText || node.type.name === "codeBlock") {
+        return false;
+      }
+      return true;
     });
-    return found;
-  }, [editor, docVersion]);
+
+    return {
+      headings,
+      hasTableInDoc,
+      blockTrustStats: { totalBlocks, pendingAgentBlocks, evidenceBlockCount },
+    };
+  }, [editor, docVersion, traceVersion]);
+
+  const { headings, hasTableInDoc, blockTrustStats } = docDerived;
 
   // 拉取当前文档的待审提案，供文档内行内建议态渲染
   useEffect(() => {
@@ -1504,31 +1561,6 @@ export default function EditorPane({
       ),
     [openProposals, nodeId],
   );
-
-  const blockTrustStats = useMemo(() => {
-    void docVersion;
-    void traceVersion;
-    if (!editor || editor.isDestroyed) {
-      return { totalBlocks: 0, pendingAgentBlocks: 0, evidenceBlockCount: 0 };
-    }
-    let totalBlocks = 0;
-    let pendingAgentBlocks = 0;
-    let evidenceBlockCount = 0;
-    const { agentIds } = traceRef.current;
-    editor.state.doc.forEach((node) => {
-      if (!BLOCK_NODE_TYPES.has(node.type.name)) return;
-      totalBlocks += 1;
-      const owner = inkOwner(node);
-      if (owner && agentIds.has(owner) && (node.attrs[BLOCK_LAST_EDIT] as string | null) === owner) {
-        pendingAgentBlocks += 1;
-      }
-      const prov = node.attrs[BLOCK_PROVENANCE] as ProvenanceInfo | null | undefined;
-      if (prov && typeof prov === "object" && (prov.source || prov.tool || prov.rationale)) {
-        evidenceBlockCount += 1;
-      }
-    });
-    return { totalBlocks, pendingAgentBlocks, evidenceBlockCount };
-  }, [editor, docVersion, traceVersion]);
 
   const handleMarkBlocksReviewed = useCallback(
     (blockIds?: string[]) => {
@@ -1896,20 +1928,24 @@ export default function EditorPane({
               />
             </Suspense>
           )}
-          <LinkHoverPreview
-            containerRef={bodyRef}
-            token={token}
-            onOpenHref={(href) => {
-              openInternalHref(href, editor && !editor.isDestroyed ? editor.view : null);
-            }}
-          />
-          {!embedded && (
-            <BacklinksPanel
-              nodeId={nodeId}
+          <Suspense fallback={null}>
+            <LinkHoverPreview
+              containerRef={bodyRef}
               token={token}
-              version={persistedVersion}
-              onOpenNode={(id) => onOpenNodeRef.current?.(id)}
+              onOpenHref={(href) => {
+                openInternalHref(href, editor && !editor.isDestroyed ? editor.view : null);
+              }}
             />
+          </Suspense>
+          {!embedded && (
+            <Suspense fallback={null}>
+              <BacklinksPanel
+                nodeId={nodeId}
+                token={token}
+                version={persistedVersion}
+                onOpenNode={(id) => onOpenNodeRef.current?.(id)}
+              />
+            </Suspense>
           )}
         </div>
         {linkedDbPicker && editor && !isLocked && (

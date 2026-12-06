@@ -133,6 +133,8 @@ export default function CollectionPane({
   linked = false,
   initialView,
   onViewChange,
+  viewConfigOverride,
+  onViewConfigChange,
   onOpenFullCollection,
   onOpenRecordFullPage,
 }: {
@@ -149,10 +151,21 @@ export default function CollectionPane({
   linked?: boolean;
   initialView?: CollectionView;
   onViewChange?: (next: CollectionView) => void;
+  viewConfigOverride?: CollectionViewsProps | null;
+  onViewConfigChange?: (next: CollectionViewsProps) => void;
   onOpenFullCollection?: (collectionId: string) => void;
   onOpenRecordFullPage?: (recordId: string) => void;
 }) {
-  const initialViews = useMemo(() => readCollectionViewsProps(nodeProps), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const useLocalViewConfig = Boolean(onViewConfigChange);
+  const initialViews = useMemo(
+    () =>
+      useLocalViewConfig
+        ? viewConfigOverride
+          ? readCollectionViewsProps({ views: viewConfigOverride })
+          : readCollectionViewsProps(nodeProps)
+        : readCollectionViewsProps(nodeProps),
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   // 内联可编辑数据库标题
   const [titleDraft, setTitleDraft] = useState(title);
@@ -195,6 +208,7 @@ export default function CollectionPane({
     if (initialViews.filter && initialViews.filter.every(isRule)) {
       return initialViews.filter as FilterRule[];
     }
+    if (useLocalViewConfig) return [];
     return loadJson(filtersKey, [], (v) => Array.isArray(v) && v.every(isRule));
   });
 
@@ -202,6 +216,7 @@ export default function CollectionPane({
     if (initialViews.sort && initialViews.sort.every(isSort)) {
       return initialViews.sort;
     }
+    if (useLocalViewConfig) return [];
     return loadJson(sortsKey, [], (v) => Array.isArray(v) && v.every(isSort));
   });
 
@@ -237,9 +252,13 @@ export default function CollectionPane({
   const dirtyKeysRef = useRef<Set<string>>(new Set());
   const saveTimerRef = useRef<number | undefined>(undefined);
 
-  // 如果 nodeProps 在首帧之后才由 Shell 拉回（如刷新直达 URL），同步未脏改的持久化配置
+  // 如果 nodeProps（或关联数据库块的 viewConfigOverride）在首帧之后才拉回，同步未脏改的持久化配置
   useEffect(() => {
-    const incoming = readCollectionViewsProps(nodeProps);
+    const incoming = useLocalViewConfig
+      ? viewConfigOverride
+        ? readCollectionViewsProps({ views: viewConfigOverride })
+        : {}
+      : readCollectionViewsProps(nodeProps);
     if (Object.keys(incoming).length === 0) return;
     if (!dirtyKeysRef.current.has("groupBy") && incoming.groupBy !== undefined) {
       viewsRef.current.groupBy = incoming.groupBy;
@@ -265,17 +284,19 @@ export default function CollectionPane({
       viewsRef.current.sort = incoming.sort;
       setSortsState(incoming.sort);
     }
-  }, [nodeProps]);
+  }, [nodeProps, viewConfigOverride, useLocalViewConfig]);
 
   const flushViewsPersist = useCallback(() => {
     window.clearTimeout(saveTimerRef.current);
     const payload: CollectionViewsProps = { ...viewsRef.current };
-    if (onUpdateProps) {
+    if (onViewConfigChange) {
+      onViewConfigChange(payload);
+    } else if (onUpdateProps) {
       void onUpdateProps({ views: payload });
     } else {
       void callOp("node.updateProps", { nodeId: collectionId, props: { views: payload } }, token).catch(() => {});
     }
-  }, [collectionId, onUpdateProps, token]);
+  }, [collectionId, onUpdateProps, onViewConfigChange, token]);
 
   const persistViews = useCallback(
     (patch: Partial<CollectionViewsProps>, immediate = false) => {
@@ -339,24 +360,24 @@ export default function CollectionPane({
     (next: FilterRule[] | ((prev: FilterRule[]) => FilterRule[])) => {
       setFiltersState((prev) => {
         const resolved = typeof next === "function" ? next(prev) : next;
-        saveJson(filtersKey, resolved);
+        if (!useLocalViewConfig) saveJson(filtersKey, resolved);
         persistViews({ filter: resolved.map((r) => ({ id: r.id, field: r.field, op: r.op as FilterOp, value: r.value })) });
         return resolved;
       });
     },
-    [filtersKey, persistViews],
+    [filtersKey, persistViews, useLocalViewConfig],
   );
 
   const setSorts = useCallback(
     (next: SortRule[] | ((prev: SortRule[]) => SortRule[])) => {
       setSortsState((prev) => {
         const resolved = typeof next === "function" ? next(prev) : next;
-        saveJson(sortsKey, resolved);
+        if (!useLocalViewConfig) saveJson(sortsKey, resolved);
         persistViews({ sort: resolved });
         return resolved;
       });
     },
-    [sortsKey, persistViews],
+    [sortsKey, persistViews, useLocalViewConfig],
   );
 
   const handleGroupBy = useCallback(

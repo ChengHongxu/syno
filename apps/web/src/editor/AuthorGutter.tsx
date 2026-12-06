@@ -41,6 +41,35 @@ function provSig(p: ProvenanceInfo | null): string {
   return `${p.source ?? ""}/${p.tool ?? ""}/${p.rationale ?? ""}`;
 }
 
+function findScrollParent(el: HTMLElement): HTMLElement | null {
+  let cur = el.parentElement;
+  while (cur) {
+    const oy = window.getComputedStyle(cur).overflowY;
+    if (oy === "auto" || oy === "scroll" || oy === "overlay") return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+const LARGE_DOC_BLOCK_THRESHOLD = 80;
+const VIEWPORT_OVERSCAN_PX = 600;
+const VIEWPORT_POS_MARGIN = 256;
+
+interface LogicalBlock {
+  offset: number;
+  end: number;
+}
+
+interface LogicalRun {
+  key: string;
+  author: string;
+  pending: boolean;
+  provenance: ProvenanceInfo | null;
+  provKey: string;
+  blockIds: string[];
+  blocks: LogicalBlock[];
+}
+
 interface Props {
   editor: Editor | null;
   containerRef: RefObject<HTMLDivElement | null>;
@@ -75,6 +104,7 @@ export function AuthorGutter({
   const [activePopover, setActivePopover] = useState<ActivePopover | null>(null);
   // 每次按键都会走到这里，位置没实质变化就不 setState
   const lastSig = useRef("");
+  const hasCandidatesRef = useRef(false);
   const runsRef = useRef(runs);
   runsRef.current = runs;
 
@@ -86,39 +116,26 @@ export function AuthorGutter({
     const container = containerRef.current;
     if (!editor || editor.isDestroyed || !container || !selfId) {
       lastSig.current = "";
+      hasCandidatesRef.current = false;
       setRuns([]);
       return;
     }
     const dom = editor.view.dom as HTMLElement;
+    const scrollParent = findScrollParent(container);
+    const scrollTarget: HTMLElement | Window = scrollParent ?? window;
     let raf = 0;
     let debounceTimer: number | null = null;
 
     const measure = () => {
       raf = 0;
       if (editor.isDestroyed) return;
-      const base = container.getBoundingClientRect();
-      const next: AuthorGutterRun[] = [];
-      let open: {
-        author: string;
-        pending: boolean;
-        provenance: ProvenanceInfo | null;
-        provKey: string;
-        key: string;
-        blockIds: string[];
-        top: number;
-        bottom: number;
-      } | null = null;
-      const flush = () => {
+
+      // 第一遍纯遍历 ProseMirror AST：完全不触碰 DOM 几何，零强制布局
+      const logicalRuns: LogicalRun[] = [];
+      let open: LogicalRun | null = null;
+      const flushLogical = () => {
         if (!open) return;
-        next.push({
-          key: open.key,
-          author: open.author,
-          pending: open.pending,
-          provenance: open.provenance,
-          blockIds: open.blockIds,
-          top: open.top - base.top,
-          height: Math.max(0, open.bottom - open.top),
-        });
+        logicalRuns.push(open);
         open = null;
       };
 
@@ -128,37 +145,107 @@ export function AuthorGutter({
         const hasExternalAuthor = Boolean(author && author !== selfId);
         // 空作者且无外部引用，或本人无外部引用的块不占边注；自带来源依据时仍标出以支持溯源查看与编辑
         if (!hasExternalAuthor && !provenance) {
-          flush();
-          return;
-        }
-        const el = editor.view.nodeDOM(offset);
-        if (!(el instanceof HTMLElement)) {
-          flush();
+          flushLogical();
           return;
         }
         const runAuthor = author || selfId;
-        const rect = el.getBoundingClientRect();
         const pending = hasExternalAuthor && (node.attrs[BLOCK_LAST_EDIT] as string | null) === runAuthor;
         const pKey = provSig(provenance);
         const id = (node.attrs.blockId as string | null) ?? null;
+        const blockSpan: LogicalBlock = { offset, end: offset + node.nodeSize };
         if (open && open.author === runAuthor && open.pending === pending && open.provKey === pKey) {
-          open.bottom = rect.bottom;
+          open.blocks.push(blockSpan);
           if (id) open.blockIds.push(id);
           return;
         }
-        flush();
+        flushLogical();
         open = {
+          key: id ?? `${runAuthor}-${logicalRuns.length}`,
           author: runAuthor,
           pending,
           provenance,
           provKey: pKey,
-          key: id ?? `${runAuthor}-${next.length}`,
           blockIds: id ? [id] : [],
-          top: rect.top,
-          bottom: rect.bottom,
+          blocks: [blockSpan],
         };
       });
-      flush();
+      flushLogical();
+
+      hasCandidatesRef.current = logicalRuns.length > 0;
+      if (logicalRuns.length === 0) {
+        if (lastSig.current !== "") {
+          lastSig.current = "";
+          setRuns([]);
+        }
+        return;
+      }
+
+      const base = container.getBoundingClientRect();
+      let minPos = 0;
+      let maxPos = editor.state.doc.content.size;
+      let windowActive = false;
+
+      // 千块长文档只测量可视窗口 ±600px 范围内的块，避免对屏幕外块调用 getBoundingClientRect() 破坏 content-visibility: auto
+      if (editor.state.doc.childCount > LARGE_DOC_BLOCK_THRESHOLD && base.height > 0 && base.width > 0) {
+        const spRect = scrollParent ? scrollParent.getBoundingClientRect() : null;
+        const viewTop = spRect ? spRect.top : 0;
+        const viewBottom = spRect ? spRect.bottom : window.innerHeight;
+        const bandTop = viewTop - VIEWPORT_OVERSCAN_PX;
+        const bandBottom = viewBottom + VIEWPORT_OVERSCAN_PX;
+
+        if (base.bottom < bandTop || base.top > bandBottom) {
+          if (lastSig.current !== "") {
+            lastSig.current = "";
+            setRuns([]);
+          }
+          return;
+        }
+
+        const sampleX = base.left + Math.min(80, Math.max(16, base.width / 3));
+        const yTop = Math.max(base.top + 4, Math.min(base.bottom - 4, bandTop));
+        const yBottom = Math.max(base.top + 4, Math.min(base.bottom - 4, bandBottom));
+        const startCoords = editor.view.posAtCoords({ left: sampleX, top: yTop });
+        const endCoords = editor.view.posAtCoords({ left: sampleX, top: yBottom });
+        if (startCoords || endCoords) {
+          windowActive = true;
+          minPos = Math.max(0, (startCoords?.pos ?? 0) - VIEWPORT_POS_MARGIN);
+          maxPos = Math.min(
+            editor.state.doc.content.size,
+            (endCoords?.pos ?? editor.state.doc.content.size) + VIEWPORT_POS_MARGIN,
+          );
+        }
+      }
+
+      const next: AuthorGutterRun[] = [];
+      for (const run of logicalRuns) {
+        let firstBlock = run.blocks[0]!;
+        let lastBlock = run.blocks[run.blocks.length - 1]!;
+        if (windowActive) {
+          const visible = run.blocks.filter((b) => b.end >= minPos && b.offset <= maxPos);
+          if (visible.length === 0) continue;
+          firstBlock = visible[0]!;
+          lastBlock = visible[visible.length - 1]!;
+        }
+        const firstEl = editor.view.nodeDOM(firstBlock.offset);
+        if (!(firstEl instanceof HTMLElement)) continue;
+        const lastEl =
+          lastBlock.offset === firstBlock.offset ? firstEl : editor.view.nodeDOM(lastBlock.offset);
+        if (!(lastEl instanceof HTMLElement)) continue;
+
+        const firstRect = firstEl.getBoundingClientRect();
+        const lastRect = lastEl === firstEl ? firstRect : lastEl.getBoundingClientRect();
+        if (firstRect.height === 0 && lastRect.height === 0) continue;
+
+        next.push({
+          key: run.key,
+          author: run.author,
+          pending: run.pending,
+          provenance: run.provenance,
+          blockIds: run.blockIds,
+          top: firstRect.top - base.top,
+          height: Math.max(0, lastRect.bottom - firstRect.top),
+        });
+      }
 
       const sig = next
         .map(
@@ -174,6 +261,12 @@ export function AuthorGutter({
     const schedule = () => {
       if (raf) return;
       raf = requestAnimationFrame(measure);
+    };
+
+    const onScroll = () => {
+      if (editor.state.doc.childCount > LARGE_DOC_BLOCK_THRESHOLD && hasCandidatesRef.current) {
+        schedule();
+      }
     };
 
     const scheduleDebounced = () => {
@@ -238,11 +331,13 @@ export function AuthorGutter({
     ro.observe(dom);
     ro.observe(container);
     editor.on("update", scheduleDebounced);
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     container.addEventListener("syno:edit-block-provenance", onEditBlockProvenance);
     window.addEventListener("resize", schedule);
     return () => {
       ro.disconnect();
       editor.off("update", scheduleDebounced);
+      scrollTarget.removeEventListener("scroll", onScroll);
       container.removeEventListener("syno:edit-block-provenance", onEditBlockProvenance);
       window.removeEventListener("resize", schedule);
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);

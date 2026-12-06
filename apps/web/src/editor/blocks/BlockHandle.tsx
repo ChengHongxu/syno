@@ -1,7 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
-import { deleteBlocks, findBlockById, moveBlocks, moveBlocksBy, rangeIds, type BlockRange } from "@syno/editor";
+import { TextSelection } from "@tiptap/pm/state";
+import {
+  BLOCK_ID,
+  deleteBlocks,
+  duplicateBlocks,
+  findBlockById,
+  moveBlocks,
+  moveBlocksBy,
+  rangeIds,
+  type BlockRange,
+} from "@syno/editor";
 import { BlockSelectionKey, setBlockSelection } from "./BlockSelection.ts";
+import { BLOCK_TRANSFORM_OPTIONS, transformBlocksByIds } from "./blockTransform.ts";
 import {
   dropBlockToRightColumn,
   MAX_DRAG_COLUMNS,
@@ -124,6 +135,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
   const [drop, setDrop] = useState<DropState | null>(null);
   const [run, setRun] = useState<RunState | null>(null);
   const [menu, setMenu] = useState<{ blockId: string; anchor: DOMRect } | null>(null);
+  const [transformMenuOpen, setTransformMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const hoverRef = useRef<HoverState | null>(null);
@@ -141,6 +153,26 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     window.clearTimeout(toastTimer.current);
     dragCleanupRef.current?.();
   }, []);
+  useEffect(() => {
+    if (!run || menu) setTransformMenuOpen(false);
+  }, [run, menu]);
+  useEffect(() => {
+    if (!transformMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && barRef.current?.contains(target)) return;
+      setTransformMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTransformMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [transformMenuOpen]);
   const draggingIds = useRef<string[]>([]);
   // 拖拽期间 onUp 里要读最新落点；state 是渲染快照，读不到本次移动的结果
   const dropRef = useRef<DropState | null>(null);
@@ -694,10 +726,34 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     if (!range) return;
     const tr = build(range);
     if (!tr || !tr.docChanged) return;
-    // 选区覆盖的块已经没了（删除）：退出选区模式，否则操作条会指向空位置
+    // 选区覆盖的块已经没了（删除）：退出选区模式；否则显式保留块选区，避免批量转换的 tr.setSelection 触发自动退出
     if (rangeIds(tr.doc, range).length === 0) {
       tr.setMeta(BlockSelectionKey, { range: null });
+    } else {
+      tr.setMeta(BlockSelectionKey, { range });
     }
+    editor.view.dispatch(tr);
+    editor.view.focus();
+  }
+
+  function handleDuplicateSelection() {
+    if (!live(editor)) return;
+    const range = BlockSelectionKey.getState(editor.state)?.range ?? null;
+    if (!range) return;
+    const ids = rangeIds(editor.state.doc, range);
+    const res = duplicateBlocks(editor.state, ids);
+    if (!res || !res.tr.docChanged) return;
+    let tr = res.tr.setMeta(BlockSelectionKey, { range: res.newRange });
+    if (res.newRange) {
+      let anchorPos = -1;
+      tr.doc.forEach((node, offset) => {
+        if (anchorPos < 0 && node.attrs[BLOCK_ID] === res.newRange!.anchor) anchorPos = offset;
+      });
+      if (anchorPos >= 0) {
+        tr = tr.setSelection(TextSelection.near(tr.doc.resolve(anchorPos + 1)));
+      }
+    }
+    setTransformMenuOpen(false);
     editor.view.dispatch(tr);
     editor.view.focus();
   }
@@ -769,6 +825,52 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
             aria-label="整段下移"
           >
             <ArrowDownIcon />
+          </button>
+          <span className={styles.barSep} aria-hidden />
+          <div className={styles.barMenuWrap}>
+            <button
+              type="button"
+              className={styles.barBtn}
+              data-testid="multi-block-transform-btn"
+              aria-expanded={transformMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setTransformMenuOpen((v) => !v)}
+              title="批量转换为…"
+              aria-label="批量转换块类型"
+            >
+              <span>转换为 ▾</span>
+            </button>
+            {transformMenuOpen && (
+              <div className={styles.barSubmenu} role="menu" aria-label="选择目标块类型">
+                {BLOCK_TRANSFORM_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="menuitem"
+                    className={styles.barSubItem}
+                    data-testid={`multi-transform-${opt.id}`}
+                    onClick={() => {
+                      act((sel) =>
+                        transformBlocksByIds(editor.state, rangeIds(editor.state.doc, sel), opt.id),
+                      );
+                      setTransformMenuOpen(false);
+                    }}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className={styles.barBtn}
+            data-testid="multi-block-duplicate-btn"
+            onClick={handleDuplicateSelection}
+            title="创建副本 (⌘D)"
+            aria-label="创建选中块的副本"
+          >
+            <DuplicateIcon />
           </button>
           <span className={styles.barSep} aria-hidden />
           <button
@@ -1416,6 +1518,15 @@ function TrashIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M6 6l1 14h10l1-14" />
+    </svg>
+  );
+}
+
+function DuplicateIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
     </svg>
   );
 }

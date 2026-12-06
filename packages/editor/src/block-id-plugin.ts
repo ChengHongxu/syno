@@ -17,7 +17,7 @@ import { isRemoteChange } from "./remote-change.js";
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /** 与 @syno/shared 的 ulid() 同构：独立内置避免 Rollup 将 @syno/shared 与 @syno/blocks/zod 合并进编辑器首包 */
-function generateBlockUlid(now = Date.now()): string {
+export function generateBlockUlid(now = Date.now()): string {
   let ts = "";
   let t = now;
   for (let i = 0; i < 10; i++) {

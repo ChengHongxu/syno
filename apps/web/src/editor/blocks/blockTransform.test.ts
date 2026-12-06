@@ -9,6 +9,7 @@ import {
   getBlockTargetType,
   transformBlockAtPos,
   transformBlockById,
+  transformBlocksByIds,
   transformSelectionBlock,
   type BlockTransformTarget,
 } from "./blockTransform.ts";
@@ -197,4 +198,42 @@ test("applyBlockColor 为整块文字设置与清除文字色和背景高亮", (
   assert.ok(trClearBg);
   const s4 = s3.apply(trClearBg);
   assert.equal(s4.doc.firstChild!.firstChild!.marks.length, 0);
+});
+
+test("transformBlocksByIds 在单事务内批量转换多个异构块并保留所有 blockId", () => {
+  const state = stateWithDoc({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        attrs: { blockId: "blk-m-1" },
+        content: [{ type: "text", text: "第一段" }],
+      },
+      {
+        type: "blockquote",
+        attrs: { blockId: "blk-m-2" },
+        content: [{ type: "paragraph", content: [{ type: "text", text: "引用段落" }] }],
+      },
+      {
+        type: "paragraph",
+        attrs: { blockId: "blk-m-3" },
+        content: [{ type: "text", text: "未选中尾部" }],
+      },
+    ],
+  });
+
+  const tr = transformBlocksByIds(state, ["blk-m-1", "blk-m-2"], "heading2");
+  assert.ok(tr);
+  assert.equal(tr.docChanged, true);
+  assert.equal(tr.steps.length, 2, "批量转换必须在单个事务内完成，支持一步撤销");
+  const next = state.apply(tr);
+  assert.equal(next.doc.child(0).type.name, "heading");
+  assert.equal(next.doc.child(0).attrs["level"], 2);
+  assert.equal(next.doc.child(0).attrs["blockId"], "blk-m-1");
+  assert.equal(next.doc.child(0).textContent, "第一段");
+  assert.equal(next.doc.child(1).type.name, "heading");
+  assert.equal(next.doc.child(1).attrs["blockId"], "blk-m-2");
+  assert.equal(next.doc.child(1).textContent, "引用段落");
+  assert.equal(next.doc.child(2).type.name, "paragraph");
+  assert.equal(next.doc.child(2).attrs["blockId"], "blk-m-3");
 });

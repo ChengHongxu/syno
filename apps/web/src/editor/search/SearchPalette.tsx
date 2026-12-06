@@ -44,7 +44,7 @@ export interface PaletteSpaceInfo {
   name: string;
 }
 
-type FilterMode = "all" | "title" | "commands";
+export type FilterMode = "all" | "title" | "commands";
 
 const FILTER_MODES: readonly FilterMode[] = ["all", "title", "commands"];
 
@@ -61,6 +61,8 @@ interface PreviewCacheEntry {
 
 interface Props {
   open: boolean;
+  initialFilterMode?: FilterMode;
+  openSeq?: number;
   token: string;
   spaceName: string;
   spaces?: Array<PaletteSpaceInfo>;
@@ -71,7 +73,7 @@ interface Props {
 }
 
 /**
- * ⌘K 命令与全局检索面板（对齐 Notion 双栏预览体验）。
+ * ⌘K 命令与全局检索面板（对齐 Notion 双栏预览体验，兼作 ⌘P 快速切页）。
  *
  * - 支持页面全文/标题检索与按空间过滤（ACL 在服务端过滤），结果展示线性图标/Emoji、上级路径与相对时间
  * - 桌面宽屏默认开启右侧 300px 文档预览栏（120ms 防抖懒加载 + Map 缓存）
@@ -79,6 +81,8 @@ interface Props {
  */
 export default function SearchPalette({
   open,
+  initialFilterMode = "all",
+  openSeq = 0,
   token,
   spaceName,
   spaces,
@@ -88,7 +92,7 @@ export default function SearchPalette({
   onPick,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [filterMode, setFilterMode] = useState<FilterMode>("all");
+  const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
   const [selectedSpaceId, setSelectedSpaceId] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [allRecents, setAllRecents] = useState<Hit[]>([]);
@@ -127,11 +131,11 @@ export default function SearchPalette({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  // 打开时聚焦并重置状态（仅在 open 切换时触发，避免后台 nodes 刷新打断用户输入）
+  // 打开时聚焦并重置状态（仅在 open 或 openSeq 切换时触发，避免后台 nodes 刷新打断用户输入）
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setFilterMode("all");
+    setFilterMode(initialFilterMode);
     setSelectedSpaceId("");
     setHits([]);
     setActive(0);
@@ -141,7 +145,7 @@ export default function SearchPalette({
       setPreviewEnabled(window.innerWidth >= 960);
     }
     window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [open]);
+  }, [open, openSeq, initialFilterMode]);
 
   // 回填最近编辑文档（后台节点列表刷新时不清空当前查询词）
   useEffect(() => {
@@ -466,11 +470,13 @@ export default function SearchPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              selectedSpaceId
-                ? `在「${spaces?.find((s) => s.id === selectedSpaceId)?.name ?? spaceName ?? "空间"}」中搜索页面、正文，或输入 > 运行命令…`
-                : spaces && spaces.length > 1
-                  ? "在全部空间中搜索页面、正文，或输入 > 运行命令…"
-                  : `在 ${spaceName || "工作空间"} 中搜索页面、正文，或输入 > 运行命令…`
+              filterMode === "title"
+                ? "快速切换页面（输入页面标题）…"
+                : selectedSpaceId
+                  ? `在「${spaces?.find((s) => s.id === selectedSpaceId)?.name ?? spaceName ?? "空间"}」中搜索页面、正文，或输入 > 运行命令…`
+                  : spaces && spaces.length > 1
+                    ? "在全部空间中搜索页面、正文，或输入 > 运行命令…"
+                    : `在 ${spaceName || "工作空间"} 中搜索页面、正文，或输入 > 运行命令…`
             }
             aria-label="搜索或输入命令"
             data-testid="search-palette-input"

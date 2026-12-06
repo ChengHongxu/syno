@@ -347,6 +347,52 @@
   margin: 0 var(--space-xs);
 }
 
+.barMenuWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.barSubmenu {
+  position: absolute;
+  top: calc(100% + var(--space-xs));
+  left: 0;
+  z-index: var(--z-popover);
+  min-width: 120px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-xs);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.barSubItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--control-md);
+  padding: var(--space-xs) var(--space-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.barSubItem:hover,
+.barSubItem:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+
 .toast {
   position: fixed;
   left: 50%;

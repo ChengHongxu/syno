@@ -5,7 +5,8 @@ import { EditorState } from "@tiptap/pm/state";
 import { getSchema } from "./schema.js";
 import { treeToDoc } from "./codec.js";
 import { rootBlockIds } from "./block-move.js";
-import { deleteBlocks, moveBlocks, moveBlocksBy, rangeIds, isSelected } from "./block-select.js";
+import { deleteBlocks, duplicateBlocks, moveBlocks, moveBlocksBy, rangeIds, isSelected } from "./block-select.js";
+import { BLOCK_AUTHOR, BLOCK_LAST_EDIT, BLOCK_PROVENANCE } from "./extensions.js";
 
 const schema = getSchema();
 
@@ -123,4 +124,32 @@ test("批量操作是一个事务：一次撤销回到原样", () => {
   // tr 上只有一组 step，undo 一次即整体回滚
   assert.equal(tr.steps.length, 2, "两块各一步删除，但在同一个事务里");
   assert.ok(tr.docChanged);
+});
+
+test("duplicateBlocks：单事务紧邻尾块复制选中区间，分配全新 blockId 并清除旧溯源标记", () => {
+  const { state, ids } = makeDoc(["甲", "乙", "丙"]);
+  const p1 = state.doc.child(1);
+  const trStamp = state.tr.setNodeMarkup(state.doc.child(0).nodeSize, undefined, {
+    ...p1.attrs,
+    [BLOCK_AUTHOR]: "agent:demo",
+    [BLOCK_LAST_EDIT]: "agent:demo",
+    [BLOCK_PROVENANCE]: { source: "RFC-1" },
+  });
+  const stampedState = state.apply(trStamp);
+
+  const res = duplicateBlocks(stampedState, [ids[0]!, ids[1]!]);
+  assert.ok(res);
+  assert.ok(res.newRange);
+  assert.equal(res.tr.steps.length, 1, "批量复制必须落在单事务一步插入中");
+  assert.deepEqual(textsOf(res.tr.doc), ["甲", "乙", "甲", "乙", "丙"]);
+
+  const newIds = rootBlockIds(res.tr.doc);
+  assert.equal(newIds.length, 5);
+  assert.notEqual(newIds[2], ids[0]);
+  assert.notEqual(newIds[3], ids[1]);
+  assert.equal(res.newRange!.anchor, newIds[2]);
+  assert.equal(res.newRange!.head, newIds[3]);
+  assert.equal(res.tr.doc.child(3).attrs[BLOCK_AUTHOR], null);
+  assert.equal(res.tr.doc.child(3).attrs[BLOCK_LAST_EDIT], null);
+  assert.equal(res.tr.doc.child(3).attrs[BLOCK_PROVENANCE], null);
 });

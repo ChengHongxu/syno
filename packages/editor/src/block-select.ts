@@ -13,8 +13,9 @@
  */
 import type { EditorState } from "@tiptap/pm/state";
 import type { Transaction } from "@tiptap/pm/state";
-import type { Node as PMNode } from "@tiptap/pm/model";
-import { BLOCK_ID } from "./extensions.js";
+import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
+import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_LAST_EDIT, BLOCK_NODE_TYPES, BLOCK_PROVENANCE } from "./extensions.js";
+import { generateBlockUlid } from "./block-id-plugin.js";
 import { rootBlockIds, type MoveResult, type MoveTarget } from "./block-move.js";
 
 /** 选区：anchor 是不动的起点，head 随扩展移动。两者都在根层。 */
@@ -167,4 +168,67 @@ export function moveBlocksBy(
   }
   if (hi === roots.length - 1) return null;
   return moveBlocks(state, ids, { afterId: roots[hi + 1]! });
+}
+
+function cloneNodeWithFreshIds(node: PMNode): PMNode {
+  if (node.isText) return node;
+
+  const hasBlockIdAttr =
+    BLOCK_NODE_TYPES.has(node.type.name) ||
+    Object.prototype.hasOwnProperty.call(node.attrs, BLOCK_ID);
+  const nextAttrs: Record<string, unknown> = { ...node.attrs };
+  if (hasBlockIdAttr) {
+    nextAttrs[BLOCK_ID] = generateBlockUlid();
+  }
+  if (Object.prototype.hasOwnProperty.call(node.attrs, BLOCK_AUTHOR)) nextAttrs[BLOCK_AUTHOR] = null;
+  if (Object.prototype.hasOwnProperty.call(node.attrs, BLOCK_LAST_EDIT)) nextAttrs[BLOCK_LAST_EDIT] = null;
+  if (Object.prototype.hasOwnProperty.call(node.attrs, BLOCK_PROVENANCE)) nextAttrs[BLOCK_PROVENANCE] = null;
+
+  if (node.isLeaf) {
+    return node.type.create(nextAttrs, undefined, node.marks);
+  }
+
+  const children: PMNode[] = [];
+  node.forEach((child) => {
+    children.push(cloneNodeWithFreshIds(child));
+  });
+  return node.type.create(nextAttrs, Fragment.fromArray(children), node.marks);
+}
+
+/**
+ * 复制一段连续的根层块并插在选区末尾之后，为新副本及嵌套子块重新签发唯一 blockId
+ * 并清空旧作者/复核/溯源印记。单事务完成，可一步撤销。
+ */
+export function duplicateBlocks(
+  state: EditorState,
+  ids: string[],
+): { tr: Transaction; newRange: BlockRange | null } | null {
+  if (ids.length === 0) return null;
+  const set = new Set(ids);
+  const entries = rootEntries(state.doc);
+
+  const firstIdx = entries.findIndex((e) => set.has(e.id));
+  if (firstIdx < 0) return null;
+  let lastIdx = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (set.has(entries[i]!.id)) {
+      lastIdx = i;
+      break;
+    }
+  }
+
+  const run = entries.slice(firstIdx, lastIdx + 1);
+  if (run.length !== set.size) return null;
+
+  const cloned = run.map((e) => cloneNodeWithFreshIds(e.node));
+  const lastEntry = run[run.length - 1]!;
+  const insertPos = lastEntry.pos + lastEntry.node.nodeSize;
+  const tr = state.tr.insert(insertPos, Fragment.fromArray(cloned));
+
+  const firstNewId = (cloned[0]?.attrs[BLOCK_ID] as string | null) ?? null;
+  const lastNewId = (cloned[cloned.length - 1]?.attrs[BLOCK_ID] as string | null) ?? null;
+  const newRange =
+    firstNewId && lastNewId ? { anchor: firstNewId, head: lastNewId } : null;
+
+  return { tr, newRange };
 }

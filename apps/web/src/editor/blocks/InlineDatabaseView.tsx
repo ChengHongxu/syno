@@ -17,6 +17,7 @@ export function InlineDatabaseView({
       ? rawViewType
       : "table";
   const linked = node.attrs["linked"] === true;
+  const rawViewConfig = node.attrs["viewConfig"];
 
   return (
     <NodeViewWrapper
@@ -34,6 +35,7 @@ export function InlineDatabaseView({
         <LazyInlineDatabaseCard
           collectionId={collectionId}
           rawViewType={rawViewType}
+          rawViewConfig={rawViewConfig}
           linked={linked}
           editable={editor.isEditable}
           editor={editor}

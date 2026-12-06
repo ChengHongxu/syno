@@ -4,6 +4,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import {
   BLOCK_ID,
   deleteBlocks,
+  duplicateBlocks,
   isRemoteChange,
   moveBlocksBy,
   rangeIds,
@@ -102,6 +103,26 @@ export const BlockSelection = Extension.create({
       ArrowDown: guard((range) => extendHead(editor, range, 1)),
       "Shift-ArrowUp": guard((range) => (moveRun(editor, range, -1), true)),
       "Shift-ArrowDown": guard((range) => (moveRun(editor, range, 1), true)),
+
+      // 复制整段选中块并落在副本上
+      "Mod-d": guard((range) => {
+        const ids = rangeIds(editor.state.doc, range);
+        const res = duplicateBlocks(editor.state, ids);
+        if (!res || !res.tr.docChanged) return false;
+        let tr = res.tr.setMeta(BlockSelectionKey, { range: res.newRange });
+        if (res.newRange) {
+          let anchorPos = -1;
+          tr.doc.forEach((node, offset) => {
+            if (anchorPos < 0 && node.attrs[BLOCK_ID] === res.newRange!.anchor) anchorPos = offset;
+          });
+          if (anchorPos >= 0) {
+            tr = tr.setSelection(TextSelection.near(tr.doc.resolve(anchorPos + 1)));
+          }
+        }
+        editor.view.dispatch(tr);
+        editor.view.focus();
+        return true;
+      }),
     };
   },
 });

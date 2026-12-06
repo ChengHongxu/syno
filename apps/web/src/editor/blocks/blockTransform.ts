@@ -323,6 +323,40 @@ export function transformBlockById(
 }
 
 /**
+ * 批量将选中的多个顶级块安全转换为目标类型（单事务，逆序替换保留所有 blockId 与一步撤销）。
+ */
+export function transformBlocksByIds(
+  state: EditorState,
+  blockIds: string[],
+  target: BlockTransformTarget,
+): Transaction | null {
+  if (blockIds.length === 0) return null;
+  const set = new Set(blockIds);
+  const targets: Array<{ pos: number; node: PMNode }> = [];
+  state.doc.forEach((node, offset) => {
+    const id = node.attrs[BLOCK_ID] as string | null;
+    if (id && set.has(id)) targets.push({ pos: offset, node });
+  });
+  if (targets.length === 0) return null;
+
+  let tr = state.tr;
+  let firstPos = -1;
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const { pos, node } = targets[i]!;
+    const replacement = buildTransformedNode(node, target, state.schema);
+    if (!replacement || replacement === node) continue;
+    tr = tr.replaceWith(pos, pos + node.nodeSize, replacement);
+    firstPos = pos;
+  }
+  if (!tr.docChanged) return null;
+  if (firstPos >= 0) {
+    const focusPos = Math.min(firstPos + 1, tr.doc.content.size);
+    tr = tr.setSelection(TextSelection.near(tr.doc.resolve(focusPos)));
+  }
+  return tr;
+}
+
+/**
  * 将当前选区所在的顶级块转换为目标类型（供 BubbleToolbar 复用）。
  */
 export function transformSelectionBlock(

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import type { Editor } from "@tiptap/core";
+import type { CollectionViewsProps } from "../collection/optionUtils.ts";
 import { callOp } from "../../lib/api.ts";
 import {
   getInlineDbContext,
@@ -26,6 +27,7 @@ interface CollectionNodeMeta {
 export default function InlineDatabaseCard({
   collectionId,
   rawViewType,
+  rawViewConfig,
   linked,
   editable,
   editor,
@@ -34,6 +36,7 @@ export default function InlineDatabaseCard({
 }: {
   collectionId: string;
   rawViewType: unknown;
+  rawViewConfig: unknown;
   linked: boolean;
   editable: boolean;
   editor: Editor;
@@ -105,6 +108,14 @@ export default function InlineDatabaseCard({
     [editable, viewType, updateAttributes],
   );
 
+  const handleViewConfigChange = useCallback(
+    (next: CollectionViewsProps) => {
+      if (!editable) return;
+      updateAttributes({ viewConfig: next });
+    },
+    [editable, updateAttributes],
+  );
+
   const handleTitleChange = useCallback(
     (nextTitle: string) => {
       setMeta((cur) => (cur ? { ...cur, title: nextTitle } : cur));
@@ -170,6 +181,12 @@ export default function InlineDatabaseCard({
             linked={linked}
             initialView={viewType}
             onViewChange={handleViewChange}
+            viewConfigOverride={
+              linked && rawViewConfig && typeof rawViewConfig === "object"
+                ? (rawViewConfig as CollectionViewsProps)
+                : null
+            }
+            onViewConfigChange={linked ? handleViewConfigChange : undefined}
             onOpenFullCollection={handleNavigate}
             onOpenRecordFullPage={handleNavigate}
             onRecordsChanged={handleRecordsChanged}

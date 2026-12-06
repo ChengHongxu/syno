@@ -279,6 +279,13 @@
   display: none;
 }
 
+.mermaidLoading {
+  padding: var(--space-md);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
 @media (max-width: 720px) {
   .body[data-mermaid-mode="split"] {
     grid-template-columns: 1fr;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import {
@@ -6,8 +6,12 @@ import {
   LOWLIGHT_REFRESH_META,
   ensureLowlightLoaded,
 } from "@syno/editor";
-import { MermaidPreview, type MermaidTheme } from "./MermaidPreview.tsx";
+import type { MermaidTheme } from "./MermaidPreview.tsx";
 import styles from "./CodeBlockView.module.css";
+
+const LazyMermaidPreview = lazy(() =>
+  import("./MermaidPreview.tsx").then((m) => ({ default: m.MermaidPreview })),
+);
 
 type MermaidViewMode = "preview" | "split" | "code";
 
@@ -342,12 +346,14 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
             contentEditable={false}
             data-hidden={effectiveMermaidMode === "code" ? "true" : undefined}
           >
-            <MermaidPreview
-              source={node.textContent}
-              theme={mermaidTheme}
-              editable={editable}
-              onRequestEdit={() => setMermaidMode("split")}
-            />
+            <Suspense fallback={<div className={styles.mermaidLoading}>加载图表预览…</div>}>
+              <LazyMermaidPreview
+                source={node.textContent}
+                theme={mermaidTheme}
+                editable={editable}
+                onRequestEdit={() => setMermaidMode("split")}
+              />
+            </Suspense>
           </div>
         )}
       </div>
