@@ -1,5 +1,5 @@
 import { EmptyState, Button, Drawer, IconButton, Tag } from "@syno/ui";
-import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
 import { callOp } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff, {
@@ -216,8 +216,34 @@ export default function ProposalInbox({
   useEffect(() => {
     if (initialTab) {
       setCategory(initialTab);
+      setMobilePane("list");
     }
   }, [initialTab, initialTabVersion]);
+
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 768px)").matches
+      : false,
+  );
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
+  const [swipeState, setSwipeState] = useState<{ id: string; dx: number } | null>(null);
+  const swipeTrackRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    locked: "h" | "v" | null;
+    lastDx: number;
+  } | null>(null);
+  const ignoreNextClickRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    const sync = () => setIsMobile(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   useLayoutEffect(() => {
     const dialog = headerRef.current?.closest<HTMLElement>('[role="dialog"]');
@@ -540,6 +566,59 @@ export default function ProposalInbox({
     setDialogState({ kind: "reject", proposalId });
   }
 
+  function handleSwipeStart(p: Proposal, e: TouchEvent<HTMLElement>) {
+    if (!isMobile || p.status !== "open" || actionLoading) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    swipeTrackRef.current = {
+      id: p.id,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      locked: null,
+      lastDx: 0,
+    };
+  }
+
+  function handleSwipeMove(p: Proposal, e: TouchEvent<HTMLElement>) {
+    const track = swipeTrackRef.current;
+    if (!track || track.id !== p.id) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - track.startX;
+    const dy = touch.clientY - track.startY;
+    if (!track.locked) {
+      if (Math.hypot(dx, dy) < 10) return;
+      track.locked = Math.abs(dx) > Math.abs(dy) * 1.4 ? "h" : "v";
+    }
+    if (track.locked !== "h") return;
+    const clamped = Math.max(-132, Math.min(132, dx));
+    track.lastDx = clamped;
+    setSwipeState({ id: p.id, dx: clamped });
+  }
+
+  function handleSwipeEnd(p: Proposal) {
+    const track = swipeTrackRef.current;
+    swipeTrackRef.current = null;
+    if (!track || track.id !== p.id) {
+      setSwipeState(null);
+      return;
+    }
+    const { locked, lastDx } = track;
+    setSwipeState(null);
+    if (locked !== "h") return;
+    ignoreNextClickRef.current = true;
+    window.setTimeout(() => {
+      ignoreNextClickRef.current = false;
+    }, 250);
+    if (lastDx >= 84) {
+      approveFull(p);
+    } else if (lastDx <= -84) {
+      setSelectedProposalId(p.id);
+      setMobilePane("detail");
+      rejectProposal(p.id);
+    }
+  }
+
   /* ── 提及动作 ── */
   async function markMentionRead(mentionIds?: string[], unread = false) {
     setActionLoading(true);
@@ -703,6 +782,7 @@ export default function ProposalInbox({
                 setSelectedMentionId(null);
                 setSelectedStaleNodeId(null);
                 setSelectedSessionId(null);
+                setMobilePane("list");
               }}
             >
               <option value="all">全部空间（{counts.total}）</option>
@@ -751,6 +831,7 @@ export default function ProposalInbox({
             onClick={() => {
               setCategory(tab.id);
               setActionError(null);
+              setMobilePane("list");
             }}
           >
             <span>{tab.label}</span>
@@ -777,6 +858,7 @@ export default function ProposalInbox({
               onClick={() => {
                 setProposalFilter("open");
                 setSelectedProposalId(null);
+                setMobilePane("list");
               }}
             >
               待处理
@@ -790,6 +872,7 @@ export default function ProposalInbox({
               onClick={() => {
                 setProposalFilter("resolved");
                 setSelectedProposalId(null);
+                setMobilePane("list");
               }}
             >
               已处理
@@ -999,16 +1082,30 @@ export default function ProposalInbox({
             </div>
           </EmptyState>
         ) : (
-          <div className={styles.layout}>
+          <div className={styles.layout} data-mobile-pane={isMobile ? mobilePane : undefined}>
             <ul className={styles.list}>
               {activeProposals.map((p) => {
                 const spaceLabel = formatProposalSpaceLabel(p);
-                return (
-                  <li
-                    key={p.id}
-                    className={styles.item}
-                    data-selected={selectedProposal?.id === p.id || undefined}
-                    onClick={() => setSelectedProposalId(p.id)}
+                const swiping = swipeState?.id === p.id ? swipeState.dx : 0;
+                const swipeDir = swiping > 0 ? "approve" : swiping < 0 ? "reject" : undefined;
+                const swipeReady = Math.abs(swiping) >= 84;
+                const card = (
+                  <div
+                    className={styles.itemCard}
+                    style={swiping !== 0 ? { transform: `translateX(${swiping}px)` } : undefined}
+                    data-swiping={swiping !== 0 ? "true" : undefined}
+                    onClick={() => {
+                      if (ignoreNextClickRef.current) return;
+                      setSelectedProposalId(p.id);
+                      if (isMobile) setMobilePane("detail");
+                    }}
+                    onTouchStart={(e) => handleSwipeStart(p, e)}
+                    onTouchMove={(e) => handleSwipeMove(p, e)}
+                    onTouchEnd={() => handleSwipeEnd(p)}
+                    onTouchCancel={() => {
+                      swipeTrackRef.current = null;
+                      setSwipeState(null);
+                    }}
                   >
                     <div className={styles.itemHeader}>
                       <h3 className={styles.itemTitle}>
@@ -1043,6 +1140,26 @@ export default function ProposalInbox({
                         {p.authorName} · {relativeTime(p.reviewedAt ?? p.createdAt)}
                       </span>
                     </p>
+                  </div>
+                );
+                return (
+                  <li
+                    key={p.id}
+                    className={p.status === "open" && isMobile ? `${styles.item} ${styles.swipeRow}` : styles.item}
+                    data-selected={selectedProposal?.id === p.id || undefined}
+                  >
+                    {p.status === "open" && isMobile && (
+                      <div
+                        className={styles.swipeBackdrop}
+                        data-dir={swipeDir}
+                        data-ready={swipeReady ? "true" : undefined}
+                        aria-hidden="true"
+                      >
+                        <span className={styles.swipeCueApprove}>松开批准</span>
+                        <span className={styles.swipeCueReject}>松开驳回</span>
+                      </div>
+                    )}
+                    {card}
                   </li>
                 );
               })}
@@ -1050,6 +1167,16 @@ export default function ProposalInbox({
 
             {selectedProposal && (
               <div className={styles.detail}>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className={styles.mobileBackBtn}
+                    data-testid="inbox-mobile-back"
+                    onClick={() => setMobilePane("list")}
+                  >
+                    ← 返回提案列表
+                  </button>
+                )}
                 <div className={styles.detailHeader}>
                   <h3>{selectedProposal.title}</h3>
                   {selectedProposalTargetNodeId && onNavigateNode && (
@@ -1230,14 +1357,17 @@ export default function ProposalInbox({
             </div>
           </EmptyState>
         ) : (
-          <div className={styles.layout}>
+          <div className={styles.layout} data-mobile-pane={isMobile ? mobilePane : undefined}>
             <ul className={styles.list}>
               {visibleMentions.map((m) => (
                 <li
                   key={m.id}
                   className={styles.item}
                   data-selected={selectedMention?.id === m.id || undefined}
-                  onClick={() => setSelectedMentionId(m.id)}
+                  onClick={() => {
+                    setSelectedMentionId(m.id);
+                    if (isMobile) setMobilePane("detail");
+                  }}
                 >
                   <div className={styles.itemHeader}>
                     {!m.readAt && <span className={styles.unreadDot} aria-label="未读" />}
@@ -1264,6 +1394,16 @@ export default function ProposalInbox({
 
             {selectedMention && (
               <div className={styles.detail}>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className={styles.mobileBackBtn}
+                    data-testid="inbox-mobile-back"
+                    onClick={() => setMobilePane("list")}
+                  >
+                    ← 返回列表
+                  </button>
+                )}
                 <h3>{selectedMention.sourceTitle}</h3>
                 <dl className={styles.meta}>
                   <dt>状态</dt>
@@ -1343,14 +1483,17 @@ export default function ProposalInbox({
             </div>
           </EmptyState>
         ) : (
-          <div className={styles.layout}>
+          <div className={styles.layout} data-mobile-pane={isMobile ? mobilePane : undefined}>
             <ul className={styles.list}>
               {filteredStaleNodes.map((s) => (
                 <li
                   key={s.nodeId}
                   className={styles.item}
                   data-selected={selectedStale?.nodeId === s.nodeId || undefined}
-                  onClick={() => setSelectedStaleNodeId(s.nodeId)}
+                  onClick={() => {
+                    setSelectedStaleNodeId(s.nodeId);
+                    if (isMobile) setMobilePane("detail");
+                  }}
                 >
                   <div className={styles.itemHeader}>
                     <input
@@ -1384,6 +1527,16 @@ export default function ProposalInbox({
 
             {selectedStale && (
               <div className={styles.detail}>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className={styles.mobileBackBtn}
+                    data-testid="inbox-mobile-back"
+                    onClick={() => setMobilePane("list")}
+                  >
+                    ← 返回列表
+                  </button>
+                )}
                 <h3>{selectedStale.title}</h3>
                 <div className={styles.warnCard}>
                   <div className={styles.cardLabel}>过期提醒原因</div>
@@ -1475,14 +1628,17 @@ export default function ProposalInbox({
             </div>
           </EmptyState>
         ) : (
-          <div className={styles.layout}>
+          <div className={styles.layout} data-mobile-pane={isMobile ? mobilePane : undefined}>
             <ul className={styles.list}>
               {visibleFailedTasks.map((t) => (
                 <li
                   key={t.sessionId}
                   className={styles.item}
                   data-selected={selectedTask?.sessionId === t.sessionId || undefined}
-                  onClick={() => setSelectedSessionId(t.sessionId)}
+                  onClick={() => {
+                    setSelectedSessionId(t.sessionId);
+                    if (isMobile) setMobilePane("detail");
+                  }}
                 >
                   <div className={styles.itemHeader}>
                     <h3 className={styles.itemTitle}>
@@ -1513,6 +1669,16 @@ export default function ProposalInbox({
 
             {selectedTask && (
               <div className={styles.detail}>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className={styles.mobileBackBtn}
+                    data-testid="inbox-mobile-back"
+                    onClick={() => setMobilePane("list")}
+                  >
+                    ← 返回列表
+                  </button>
+                )}
                 <h3>{selectedTask.title}</h3>
                 <div className={styles.errorCard}>
                   <div className={styles.cardLabel}>任务异常中止原因</div>

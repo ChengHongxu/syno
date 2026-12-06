@@ -4,9 +4,21 @@ import type { ComponentType } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Button, IconButton, Menu, MenuItem, Tag } from "@syno/ui";
 import styles from "./Shell.module.css";
-import { authHeaders, callOp } from "../lib/api.ts";
+import { authHeaders, callOp, getPrincipalId } from "../lib/api.ts";
 import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type PageStyle } from "../lib/doc-cache.ts";
 import { onNetworkChange } from "../lib/offline.ts";
+import {
+  enqueueOfflineItem,
+  flushOfflineQueue,
+  getRememberedPrincipalId,
+  isLikelyNetworkError,
+  listOfflineQueue,
+  rememberPrincipalId,
+  removeOfflineItem,
+  retryConflictItems,
+  subscribeOfflineQueue,
+  type OfflineQueueItem,
+} from "../lib/offline-queue.ts";
 import {
   XIcon,
   SunIcon,
@@ -42,7 +54,10 @@ import {
   shouldClearActiveNodeOnSpaceSwitch,
   writeStoredSpaceId,
 } from "./space-scope.ts";
-import type { PaletteCommand } from "../editor/search/SearchPalette.tsx";
+import type {
+  FilterMode as SearchFilterMode,
+  PaletteCommand,
+} from "../editor/search/SearchPalette.tsx";
 import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
 import { downloadMarkdown, exportMarkdown, importMarkdown, importVault } from "../lib/doc-io.ts";
 import type { BlockIdExport, MarkdownWarning } from "@syno/editor";
@@ -91,6 +106,7 @@ const PageOverflowMenu = lazyPanel(() => import("./PageOverflowMenu.tsx"), (m) =
 const SinglePageExportModal = lazyPanel(() => import("./SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
 const WorkspaceAccountMenu = lazyPanel(() => import("./WorkspaceAccountMenu.tsx"), (m) => m.default);
 const AgentQuickStartModal = lazyPanel(() => import("../agents/AgentQuickStartModal.tsx"), (m) => m.default);
+const AgentTaskDispatchModal = lazyPanel(() => import("../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
 
 /** 预取顺序 = 被点开的概率：首页、检索、集合、捕获最常用，工作区设置与回收站按需最后预取 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
@@ -438,6 +454,23 @@ export default function Shell({ token, onLogout }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const vaultInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchInitialMode, setSearchInitialMode] = useState<SearchFilterMode>("all");
+  const [searchOpenSeq, setSearchOpenSeq] = useState(0);
+  const openSearchPalette = useCallback((mode: SearchFilterMode = "all") => {
+    setSearchInitialMode(mode);
+    setSearchOpenSeq((n) => n + 1);
+    setSearchOpen(true);
+  }, []);
+  const toggleSearchPalette = useCallback(
+    (mode: SearchFilterMode) => {
+      if (searchOpen && searchInitialMode === mode) {
+        setSearchOpen(false);
+        return;
+      }
+      openSearchPalette(mode);
+    },
+    [searchOpen, searchInitialMode, openSearchPalette],
+  );
   // 检索面板第一次打开后才挂载，之后常驻（保留它自己的状态与关闭动画）
   const [searchMounted, setSearchMounted] = useState(false);
   useEffect(() => { if (searchOpen) setSearchMounted(true); }, [searchOpen]);
@@ -480,8 +513,33 @@ export default function Shell({ token, onLogout }: Props) {
     anchorRect?: ShareAnchorRect | null;
   } | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
+  const [agentDispatchOpen, setAgentDispatchOpen] = useState(false);
+  const [principalId, setPrincipalId] = useState<string>(() => getRememberedPrincipalId());
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() =>
+    listOfflineQueue(getRememberedPrincipalId()),
+  );
+  const [syncingQueue, setSyncingQueue] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   useEffect(() => onNetworkChange((online) => setIsOffline(!online)), []);
+  useEffect(() => {
+    let alive = true;
+    getPrincipalId(token)
+      .then((id) => {
+        if (!alive) return;
+        rememberPrincipalId(id);
+        setPrincipalId(id);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+  useEffect(() => {
+    setOfflineQueue(listOfflineQueue(principalId));
+    return subscribeOfflineQueue(() => {
+      setOfflineQueue(listOfflineQueue(principalId));
+    });
+  }, [principalId]);
   const [collabPresence, setCollabPresence] = useState<PresenceEntry[]>([]);
   const [httpPresence, setHttpPresence] = useState<PresenceEntry[]>([]);
 
@@ -623,6 +681,39 @@ export default function Shell({ token, onLogout }: Props) {
       })
       .catch(() => {});
   }, [token]);
+
+  const offlinePendingItems = useMemo(
+    () => offlineQueue.filter((item) => item.status === "pending"),
+    [offlineQueue],
+  );
+  const offlineConflictItems = useMemo(
+    () => offlineQueue.filter((item) => item.status === "conflict"),
+    [offlineQueue],
+  );
+
+  const runOfflineFlush = useCallback(async () => {
+    if (isOffline || syncingQueue) return;
+    if (listOfflineQueue(principalId).every((item) => item.status !== "pending")) return;
+    setSyncingQueue(true);
+    try {
+      const res = await flushOfflineQueue({ principalId, token, callOpFn: callOp });
+      if (res.syncedCount > 0) {
+        refreshNodes();
+        setNotice({
+          title: `已自动同步 ${res.syncedCount} 条离线记录`,
+          hint: res.conflictCount > 0 ? `另有 ${res.conflictCount} 条需手动处理` : undefined,
+        });
+      }
+    } finally {
+      setSyncingQueue(false);
+    }
+  }, [isOffline, syncingQueue, principalId, token, refreshNodes]);
+
+  useEffect(() => {
+    if (!isOffline && offlinePendingItems.length > 0) {
+      void runOfflineFlush();
+    }
+  }, [isOffline, offlinePendingItems.length, runOfflineFlush]);
 
   useEffect(() => {
     refreshNodes();
@@ -970,9 +1061,13 @@ export default function Shell({ token, onLogout }: Props) {
         e.preventDefault();
         toggleRail();
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSearchOpen((v) => !v);
+        toggleSearchPalette("all");
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        toggleSearchPalette("title");
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "i") {
         e.preventDefault();
@@ -981,7 +1076,7 @@ export default function Shell({ token, onLogout }: Props) {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [overlayOpen, closeOverlays, toggleRail, togglePanel]);
+  }, [overlayOpen, closeOverlays, toggleRail, togglePanel, toggleSearchPalette]);
 
   const syncNodeTitle = useCallback(
     (
@@ -1087,6 +1182,22 @@ export default function Shell({ token, onLogout }: Props) {
 
   async function createDoc() {
     if (!defaultSpaceId || creating) return;
+    const queueOfflineDoc = () => {
+      enqueueOfflineItem(principalId, {
+        kind: "create_doc",
+        spaceId: defaultSpaceId,
+        parentId: null,
+        title: "离线新建草稿",
+      });
+      setNotice({
+        title: "当前处于离线状态，已加入新建文档队列",
+        hint: "恢复网络连接后将自动创建空白页面",
+      });
+    };
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      queueOfflineDoc();
+      return;
+    }
     setCreating(true);
     try {
       const data = await callOp<{ node: NavNode }>("node.create", {
@@ -1112,7 +1223,11 @@ export default function Shell({ token, onLogout }: Props) {
       selectNode(createdNode, "push");
       refreshNodes();
     } catch (e) {
-      setNotice({ title: `新建文档失败：${errText(e)}` });
+      if (isLikelyNetworkError(e)) {
+        queueOfflineDoc();
+      } else {
+        setNotice({ title: `新建文档失败：${errText(e)}` });
+      }
     } finally {
       setCreating(false);
     }
@@ -1748,6 +1863,16 @@ export default function Shell({ token, onLogout }: Props) {
         },
       },
       {
+        id: "dispatch-agent-task",
+        label: "向 Agent 派发任务…",
+        hint: activeNode ? `针对「${activeNode.title || "当前页"}」发起协作` : "向已启用 Agent 发送可审计任务指令",
+        icon: <AgentIcon size={16} />,
+        keywords: "agent task dispatch mention paifa 派发 任务 委托 助手 智能体",
+        run: () => {
+          setAgentDispatchOpen(true);
+        },
+      },
+      {
         id: "open-trash",
         label: "打开回收站",
         hint: "还原或彻底删除已删除页面",
@@ -1927,7 +2052,7 @@ export default function Shell({ token, onLogout }: Props) {
         {!collapsed && (
           <button
             className={styles.searchBox}
-            onClick={() => setSearchOpen(true)}
+            onClick={() => openSearchPalette("all")}
             title={`检索 (${formatShortcut("Mod+K")})`}
           >
             <SearchIcon />
@@ -1946,7 +2071,7 @@ export default function Shell({ token, onLogout }: Props) {
                   data-testid="sidebar-collapsed-search"
                   aria-label="搜索文档、块、命令"
                   title={`搜索 (${formatShortcut("Mod+K")})`}
-                  onClick={() => setSearchOpen(true)}
+                  onClick={() => openSearchPalette("all")}
                 >
                   <SearchIcon />
                 </button>
@@ -2446,10 +2571,80 @@ export default function Shell({ token, onLogout }: Props) {
               <span>{progress}</span>
             </div>
           )}
-          {isOffline && (
-            <div className={styles.offlineBanner} role="status" aria-live="assertive">
-              <WifiOffIcon />
-              <span>离线中 — 已缓存的内容可正常阅读，新内容将在网络恢复后同步</span>
+          {(isOffline || offlinePendingItems.length > 0 || offlineConflictItems.length > 0) && (
+            <div
+              className={styles.offlineBanner}
+              data-mode={
+                isOffline
+                  ? "offline"
+                  : offlineConflictItems.length > 0
+                    ? "conflict"
+                    : "pending"
+              }
+              data-testid="offline-queue-banner"
+              role="status"
+              aria-live="assertive"
+            >
+              <div className={styles.offlineBannerRow}>
+                <WifiOffIcon />
+                <span className={styles.offlineBannerText}>
+                  {isOffline
+                    ? offlinePendingItems.length > 0
+                      ? `离线中 — 已缓存内容可正常阅读 · 待同步 ${offlinePendingItems.length} 条本地队列`
+                      : "离线中 — 已缓存的内容可正常阅读，新建/快速捕获将写入本地队列"
+                    : offlineConflictItems.length > 0
+                      ? `有 ${offlineConflictItems.length} 条离线队列同步失败，请重试或丢弃`
+                      : syncingQueue
+                        ? `正在同步 ${offlinePendingItems.length} 条离线队列…`
+                        : `发现 ${offlinePendingItems.length} 条待同步离线记录`}
+                </span>
+                {!isOffline && offlinePendingItems.length > 0 && (
+                  <button
+                    type="button"
+                    className={styles.offlineActionBtn}
+                    disabled={syncingQueue}
+                    data-testid="offline-queue-sync-btn"
+                    onClick={() => void runOfflineFlush()}
+                  >
+                    {syncingQueue ? "同步中…" : "立即同步"}
+                  </button>
+                )}
+                {!isOffline && offlineConflictItems.length > 0 && (
+                  <button
+                    type="button"
+                    className={styles.offlineActionBtn}
+                    disabled={syncingQueue}
+                    data-testid="offline-queue-retry-btn"
+                    onClick={() => {
+                      retryConflictItems(principalId);
+                      void runOfflineFlush();
+                    }}
+                  >
+                    全部重试
+                  </button>
+                )}
+              </div>
+              {offlineConflictItems.length > 0 && (
+                <ul className={styles.offlineConflictList}>
+                  {offlineConflictItems.map((item) => (
+                    <li key={item.id} className={styles.offlineConflictRow}>
+                      <span className={styles.offlineConflictText}>
+                        {item.kind === "capture"
+                          ? `速记「${item.text.slice(0, 24)}」`
+                          : `新建文档「${item.title || "未命名"}」`}
+                        {item.lastError ? `：${item.lastError}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.offlineDiscardBtn}
+                        onClick={() => removeOfflineItem(principalId, item.id)}
+                      >
+                        丢弃
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
           {notice && (
@@ -2594,7 +2789,7 @@ export default function Shell({ token, onLogout }: Props) {
                   onCreateDoc={() => void createDoc()}
                   onCreateCollection={() => void createCollection()}
                   onOpenCapture={() => setCapture({})}
-                  onOpenSearch={() => setSearchOpen(true)}
+                  onOpenSearch={() => openSearchPalette("all")}
                   onOpenInbox={openInbox}
                   onImportMarkdown={() => fileInputRef.current?.click()}
                   onConnectAgent={() => setAgentQuickStartOpen(true)}
@@ -2697,6 +2892,61 @@ export default function Shell({ token, onLogout }: Props) {
 
       {overlayOpen && <div className={styles.scrim} onClick={closeOverlays} aria-hidden />}
 
+      {narrow &&
+        !drawerOpen &&
+        !rightPanel &&
+        !inboxOpen &&
+        !trashOpen &&
+        !settingsState.open && (
+          <nav
+            className={styles.mobileBottomBar}
+            aria-label="移动端快捷导航"
+            data-testid="mobile-bottom-bar"
+          >
+            <button
+              type="button"
+              className={styles.mobileBottomBtn}
+              data-active={!activeNode ? "true" : undefined}
+              onClick={() => clearActiveNode("push")}
+            >
+              <HomeIcon />
+              <span>首页</span>
+            </button>
+            <button
+              type="button"
+              className={styles.mobileBottomBtn}
+              onClick={() => openSearchPalette("all")}
+            >
+              <SearchIcon />
+              <span>搜索</span>
+            </button>
+            <button
+              type="button"
+              className={styles.mobileBottomCaptureBtn}
+              data-testid="mobile-bottom-capture"
+              onClick={() => setCapture({})}
+            >
+              <BoltIcon size={16} />
+              <span>速记</span>
+              {offlinePendingItems.length > 0 && (
+                <span className={styles.mobileBottomBadge}>{offlinePendingItems.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={styles.mobileBottomBtn}
+              data-testid="mobile-bottom-inbox"
+              onClick={() => openInbox("proposals")}
+            >
+              <InboxIcon />
+              <span>收件箱</span>
+              {inboxTotal > 0 && (
+                <span className={styles.mobileBottomBadge}>{inboxTotal}</span>
+              )}
+            </button>
+          </nav>
+        )}
+
       {createOpen && !collapsed && createMenuPos && createPortal(
         <div
           ref={createMenuRef}
@@ -2785,6 +3035,8 @@ export default function Shell({ token, onLogout }: Props) {
       {searchMounted && (
       <SearchPalette
         open={searchOpen}
+        initialFilterMode={searchInitialMode}
+        openSeq={searchOpenSeq}
         token={token}
         spaceName={spaceName}
         spaces={spaces}
@@ -2843,11 +3095,13 @@ export default function Shell({ token, onLogout }: Props) {
       {capture && (
         <QuickCapture
           token={token}
+          principalId={principalId}
           spaceId={defaultSpaceId}
           nodes={nodes}
           initial={capture}
           onClose={() => setCapture(null)}
           onSaved={() => refreshNodes()}
+          onQueued={() => setOfflineQueue(listOfflineQueue(principalId))}
           onOpenInbox={(id) => {
             setCapture(null);
             openById(id);
@@ -2939,6 +3193,30 @@ export default function Shell({ token, onLogout }: Props) {
             open={agentQuickStartOpen}
             token={token}
             onClose={() => setAgentQuickStartOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {agentDispatchOpen && (
+        <Suspense fallback={null}>
+          <AgentTaskDispatchModal
+            open={agentDispatchOpen}
+            token={token}
+            nodeId={activeNode?.id ?? null}
+            nodeTitle={activeNode ? (docTitle || activeNode.title || "无标题") : null}
+            spaceId={activeNode?.spaceId ?? defaultSpaceId}
+            spaceName={spaceName}
+            onClose={() => setAgentDispatchOpen(false)}
+            onConnectAgent={() => setAgentQuickStartOpen(true)}
+            onDispatched={(res) => {
+              setNotice({
+                title: `已向 ${res.agentName} 派发任务`,
+                hint:
+                  res.matchedWebhooks > 0
+                    ? `已写入审计链并触发 ${res.matchedWebhooks} 个 Webhook`
+                    : "已写入审计链与 Agent 待办提及",
+              });
+            }}
           />
         </Suspense>
       )}

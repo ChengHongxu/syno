@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { callOp } from "../lib/api.ts";
+import { enqueueOfflineItem, isLikelyNetworkError } from "../lib/offline-queue.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import { BoltIcon, XIcon } from "../components/icons.tsx";
 import {
@@ -23,6 +24,7 @@ interface InboxCandidate {
 
 interface Props {
   token: string;
+  principalId?: string;
   spaceId: string | null;
   /** 侧栏已载入的节点；用来找已有的速记本，省一次往返 */
   nodes: InboxCandidate[];
@@ -30,6 +32,7 @@ interface Props {
   onClose: () => void;
   /** 速记本新建或追加成功后：刷新侧栏 */
   onSaved: (inboxId: string, created: boolean) => void;
+  onQueued?: () => void;
   onOpenInbox: (inboxId: string) => void;
 }
 
@@ -51,19 +54,30 @@ function errText(e: unknown): string {
  * 写入走 node.create / node.patchBlocks，和其他编辑一样进审计哈希链、
  * 可撤销；速记本正被别人打开时，服务端会把追加推进协作文档，不会冲掉对方的编辑。
  */
-export default function QuickCapture({ token, spaceId, nodes, initial, onClose, onSaved, onOpenInbox }: Props) {
+export default function QuickCapture({
+  token,
+  principalId = "anon",
+  spaceId,
+  nodes,
+  initial,
+  onClose,
+  onSaved,
+  onQueued,
+  onOpenInbox,
+}: Props) {
   const [kind, setKind] = useState<CaptureKind>(initial?.kind ?? "note");
   const [text, setText] = useState(initial?.text ?? "");
   const [sourceUrl, setSourceUrl] = useState(initial?.sourceUrl ?? "");
   const [sourceTitle, setSourceTitle] = useState(initial?.sourceTitle ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [queuedCount, setQueuedCount] = useState(0);
   const [saved, setSaved] = useState<{ inboxId: string; inboxTitle: string; count: number } | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     textRef.current?.focus();
-  }, [kind, saved]);
+  }, [kind, saved, queuedCount]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -110,6 +124,36 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
       setError("工作空间还没加载好，请稍后再试。");
       return;
     }
+
+    const localInbox = nodes.find(
+      (n) =>
+        n.type === "doc" &&
+        n.props?.[CAPTURE_INBOX_PROP] === true &&
+        (!spaceId || !n.spaceId || n.spaceId === spaceId),
+    );
+    const saveOfflineDraft = () => {
+      enqueueOfflineItem(principalId, {
+        kind: "capture",
+        spaceId,
+        preferredInboxId: localInbox?.id ?? null,
+        captureKind: kind,
+        text,
+        sourceUrl: sourceUrl || undefined,
+        sourceTitle: sourceTitle || undefined,
+      });
+      setQueuedCount((n) => n + 1);
+      setError(null);
+      setText("");
+      setSourceUrl("");
+      setSourceTitle("");
+      onQueued?.();
+    };
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      saveOfflineDraft();
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
@@ -156,7 +200,11 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
       setSourceUrl("");
       setSourceTitle("");
     } catch (err) {
-      setError(`没有存进速记本：${errText(err)}`);
+      if (isLikelyNetworkError(err)) {
+        saveOfflineDraft();
+      } else {
+        setError(`没有存进速记本：${errText(err)}`);
+      }
     } finally {
       setSaving(false);
     }
@@ -241,6 +289,13 @@ export default function QuickCapture({ token, spaceId, nodes, initial, onClose, 
           )}
 
           {error && <div className={styles.error} role="alert">{error}</div>}
+          {queuedCount > 0 && !error && (
+            <div className={styles.success} role="status" data-testid="quick-capture-queued">
+              <span>
+                当前离线，已存入本地离线队列（{queuedCount} 条），恢复联网后将自动同步至「{CAPTURE_INBOX_TITLE}」
+              </span>
+            </div>
+          )}
           {saved && !error && (
             <div className={styles.success} role="status" data-testid="quick-capture-success">
               <span>
