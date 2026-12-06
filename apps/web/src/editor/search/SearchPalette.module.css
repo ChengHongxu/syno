@@ -356,6 +356,17 @@
   line-height: 16px;
 }
 
+.semanticBadge {
+  flex-shrink: 0;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 16px;
+}
+
 .hitTime,
 .cmdHint {
   flex-shrink: 0;
@@ -576,6 +587,13 @@
   line-height: 18px;
 }
 
+.footerEngine {
+  margin-left: auto;
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
 @keyframes liftIn {
   from {
     opacity: 0;
@@ -617,6 +635,10 @@
   .footerBar {
     gap: var(--space-sm);
     padding: 0 var(--space-md);
+  }
+
+  .footerEngine {
+    display: none;
   }
 }
 

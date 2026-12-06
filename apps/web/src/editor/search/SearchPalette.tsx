@@ -18,6 +18,8 @@ interface Hit {
   blockId?: string | null;
   /** 服务端给出的命中位置：标题优先展示，正文命中打标 */
   matchIn?: "title" | "body";
+  /** 混合检索命中来源 */
+  matchSource?: "keyword" | "semantic" | "hybrid";
 }
 
 export interface PaletteNodeInfo {
@@ -95,6 +97,7 @@ export default function SearchPalette({
   const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
   const [selectedSpaceId, setSelectedSpaceId] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
+  const [searchEngine, setSearchEngine] = useState<string | null>(null);
   const [allRecents, setAllRecents] = useState<Hit[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -138,6 +141,7 @@ export default function SearchPalette({
     setFilterMode(initialFilterMode);
     setSelectedSpaceId("");
     setHits([]);
+    setSearchEngine(null);
     setActive(0);
     setError(null);
     if (typeof window !== "undefined") {
@@ -207,6 +211,7 @@ export default function SearchPalette({
     if (!open) return;
     if (effectiveMode === "commands" || effectiveQuery === "") {
       setHits([]);
+      setSearchEngine(null);
       setLoading(false);
       return;
     }
@@ -214,11 +219,12 @@ export default function SearchPalette({
     setLoading(true);
     const timer = window.setTimeout(() => {
       const mine = ++seq.current;
-      callOp<{ hits: Hit[] }>(
+      callOp<{ hits: Hit[]; engine?: string }>(
         "search",
         {
           query: effectiveQuery,
           limit: 14,
+          mode: effectiveMode === "title" ? "keyword" : "hybrid",
           ...(selectedSpaceId ? { spaceId: selectedSpaceId } : {}),
         },
         token,
@@ -226,12 +232,14 @@ export default function SearchPalette({
         .then((data) => {
           if (mine !== seq.current) return;
           setHits(data.hits);
+          setSearchEngine(typeof data.engine === "string" ? data.engine : null);
           setActive(0);
           setError(null);
         })
         .catch((e: unknown) => {
           if (mine !== seq.current) return;
           setHits([]);
+          setSearchEngine(null);
           setError(e instanceof Error ? e.message : "检索失败");
         })
         .finally(() => {
@@ -763,6 +771,17 @@ export default function SearchPalette({
             <kbd className={styles.footerKbd}>{formatShortcut("Esc")}</kbd>
             <span>关闭</span>
           </span>
+          {searchEngine && (
+            <span className={styles.footerEngine} data-testid="search-engine-indicator">
+              {searchEngine === "bm25+vector-rrf" || searchEngine === "trgm+vector-rrf"
+                ? "混合语义检索 (RRF)"
+                : searchEngine === "bm25"
+                  ? "BM25 检索"
+                  : searchEngine === "vector"
+                    ? "语义检索"
+                    : "关键词检索"}
+            </span>
+          )}
         </footer>
       </div>
     </ModalShell>
@@ -1070,6 +1089,16 @@ function ResultRow({
           <span className={styles.hitTitleText}>{highlight(hit.title || "无标题", terms)}</span>
           {breadcrumb && <span className={styles.hitBreadcrumb}>— {breadcrumb}</span>}
         </span>
+        {hit.matchSource === "semantic" && (
+          <span className={styles.semanticBadge} data-testid="search-semantic-badge">
+            语义
+          </span>
+        )}
+        {hit.matchSource === "hybrid" && (
+          <span className={styles.semanticBadge} data-testid="search-hybrid-badge">
+            混合
+          </span>
+        )}
         {hit.matchIn === "body" && <span className={styles.badge}>正文</span>}
         {relTime && <span className={styles.hitTime}>{relTime}</span>}
       </span>
