@@ -1476,7 +1476,14 @@ export default function EditorPane({
     )
       .then((res) => {
         if (cancelled) return;
-        setOpenProposals(Array.isArray(res.proposals) ? res.proposals : []);
+        const list = Array.isArray(res.proposals)
+          ? res.proposals.filter(
+              (p) =>
+                p.targetNodeId === nodeId ||
+                p.changes.some((ch) => ch.targetNodeId === nodeId),
+            )
+          : [];
+        setOpenProposals(list);
       })
       .catch(() => {
         if (!cancelled) setOpenProposals([]);
@@ -1769,6 +1776,7 @@ export default function EditorPane({
                   evidenceBlockCount={blockTrustStats.evidenceBlockCount}
                   totalBlocks={blockTrustStats.totalBlocks}
                   openProposalCount={openProposals.length}
+                  inlineProposalCount={inlineProposals.length}
                   showInlineSuggestions={showInlineSuggestions}
                   onToggleInlineSuggestions={() => setShowInlineSuggestions((v) => !v)}
                   onOpenInbox={onOpenInbox}

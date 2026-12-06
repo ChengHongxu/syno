@@ -14,6 +14,7 @@ interface Props {
   evidenceBlockCount: number;
   totalBlocks: number;
   openProposalCount: number;
+  inlineProposalCount: number;
   showInlineSuggestions: boolean;
   onToggleInlineSuggestions: () => void;
   onOpenInbox?: () => void;
@@ -47,6 +48,7 @@ export function DocTrustBar({
   evidenceBlockCount,
   totalBlocks,
   openProposalCount,
+  inlineProposalCount,
   showInlineSuggestions,
   onToggleInlineSuggestions,
   onOpenInbox,
@@ -274,21 +276,32 @@ export function DocTrustBar({
 
       {openProposalCount > 0 && (
         <span className={styles.proposalPill} data-testid="doc-trust-proposals">
-          <span>{openProposalCount} 条行内建议</span>
-          <button
-            type="button"
-            className={styles.inlineBtn}
-            onClick={onToggleInlineSuggestions}
-          >
-            {showInlineSuggestions ? "隐藏" : "显示"}
-          </button>
+          {inlineProposalCount > 0 ? (
+            <>
+              <span>
+                {inlineProposalCount} 条行内建议
+                {openProposalCount > inlineProposalCount
+                  ? `（共 ${openProposalCount} 条待审）`
+                  : ""}
+              </span>
+              <button
+                type="button"
+                className={styles.inlineBtn}
+                onClick={onToggleInlineSuggestions}
+              >
+                {showInlineSuggestions ? "隐藏" : "显示"}
+              </button>
+            </>
+          ) : (
+            <span>{openProposalCount} 条待审提案</span>
+          )}
           {onOpenInbox && (
             <button
               type="button"
               className={styles.inlineBtn}
               onClick={onOpenInbox}
             >
-              收件箱
+              {inlineProposalCount > 0 ? "收件箱" : "去收件箱审阅"}
             </button>
           )}
         </span>

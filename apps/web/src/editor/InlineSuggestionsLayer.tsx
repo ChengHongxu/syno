@@ -28,6 +28,7 @@ export interface DocProposalChangeItem {
 
 export interface DocProposalItem {
   id: string;
+  targetNodeId?: string;
   authorId: string;
   authorName: string;
   title: string;
@@ -93,6 +94,7 @@ export function InlineSuggestionsLayer({
 }: Props) {
   const [placed, setPlaced] = useState<PlacedSuggestion[]>([]);
   const [activeProposalId, setActiveProposalId] = useState<string | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedByProposal, setSelectedByProposal] = useState<Record<string, Set<string>>>({});
@@ -144,8 +146,12 @@ export function InlineSuggestionsLayer({
       if (editor.isDestroyed) return;
       const base = container.getBoundingClientRect();
       const domRect = dom.getBoundingClientRect();
+      const lastContentEl = dom.lastElementChild as HTMLElement | null;
+      const contentBottom = lastContentEl
+        ? lastContentEl.getBoundingClientRect().bottom - base.top
+        : domRect.top - base.top + 32;
       const list: PlacedSuggestion[] = [];
-      let ghostCursorTop = Math.max(0, domRect.bottom - base.top + 8);
+      let ghostCursorTop = Math.max(0, contentBottom + 12);
 
       for (const proposal of proposals) {
         let firstAssigned = false;
@@ -313,6 +319,11 @@ export function InlineSuggestionsLayer({
     });
   };
 
+  const overlayCount = useMemo(
+    () => placed.filter((p) => p.mode === "overlay").length,
+    [placed],
+  );
+
   if (placed.length === 0) return null;
 
   return (
@@ -326,6 +337,12 @@ export function InlineSuggestionsLayer({
         const busy = busyProposalId === proposal.id;
         const provSource = suggestion.provenance?.source;
         const rationale = suggestion.provenance?.rationale ?? proposal.rationale;
+        const hasOverlayDetails = Boolean(
+          suggestion.op === "update" || suggestion.op === "delete" || rationale || provSource,
+        );
+        const hasOverlayError = Boolean(isFirstOfProposal && errorMsg && activeProposalId === proposal.id);
+        const isOverlayExpanded =
+          hasOverlayError || (hasOverlayDetails && (overlayCount === 1 || expandedKey === item.key));
 
         const renderControls = () => (
           <div className={styles.actionRow}>
@@ -411,6 +428,7 @@ export function InlineSuggestionsLayer({
           <div
             key={item.key}
             className={styles.overlayCard}
+            data-expanded={isOverlayExpanded ? "true" : undefined}
             style={{ top: item.top, left: item.left, width: item.width, height: item.height }}
             data-testid="inline-suggestion-overlay"
             onMouseEnter={() => setActiveProposalId(proposal.id)}
@@ -427,9 +445,18 @@ export function InlineSuggestionsLayer({
               )}
               <span className={styles.opTag}>{OP_TEXT[suggestion.op]}</span>
               <span>{proposal.authorName}</span>
+              {hasOverlayDetails && overlayCount > 1 && (
+                <button
+                  type="button"
+                  className={styles.ghostBtn}
+                  onClick={() => setExpandedKey((cur) => (cur === item.key ? null : item.key))}
+                >
+                  {isOverlayExpanded ? "收起" : "预览"}
+                </button>
+              )}
               {isFirstOfProposal && !readOnly && renderControls()}
             </div>
-            {(suggestion.op === "update" || suggestion.op === "delete" || rationale || provSource) && (
+            {isOverlayExpanded && (
               <div className={styles.diffPanel}>
                 {suggestion.op === "delete" && (
                   <p className={`${styles.previewText} ${styles.previewDelete}`}>
