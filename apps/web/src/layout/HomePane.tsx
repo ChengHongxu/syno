@@ -28,6 +28,7 @@ export interface HomeNodeItem {
   type?: string;
   parentId?: string | null;
   reviewState?: string;
+  excerpt?: string;
   props?: Record<string, unknown>;
   updatedAt?: string;
 }
@@ -277,6 +278,13 @@ export default function HomePane({
       if (readPageCover(node.props)) continue;
       if (extractStaticExcerpt(node) !== null) continue;
       const stamp = node.updatedAt ?? "";
+      if (typeof node.excerpt === "string") {
+        const text = normalizeExcerpt(node.excerpt);
+        excerptCache.set(node.id, { updatedAt: stamp, text });
+        cachedSync[node.id] = text;
+        hasCachedSync = true;
+        continue;
+      }
       const cached = excerptCache.get(node.id);
       if (cached && cached.updatedAt === stamp) {
         cachedSync[node.id] = cached.text;

@@ -459,7 +459,11 @@
 }
 
 /* Agent 写入且未被人类复核：未干的墨。竖线仍是实线（虚线留给「Agent 建议」），
-   只在竖线外侧加一层 wash；人类下次编辑该块时 lastEdit 换成自己，wash 褪去 */
+   只在竖线外侧加一层 wash；人类下次编辑或复核该块时 lastEdit 换成自己，wash 240ms 平滑退去 */
+.wrap :global(.tiptap) > [data-block-id] {
+  transition: background 240ms ease;
+}
+
 .wrap :global(.tiptap) :global(.is-agent-pending) {
   background: color-mix(in srgb, var(--agent-wash) 60%, transparent);
   border-radius: 0 var(--radius) var(--radius) 0;

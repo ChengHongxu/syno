@@ -36,6 +36,9 @@ export interface DocMeta {
   title: string;
   spaceId: string;
   props?: Record<string, unknown>;
+  reviewState?: string;
+  reviewDueAt?: string | null;
+  verifiedAt?: string | null;
   updatedAt?: string;
 }
 

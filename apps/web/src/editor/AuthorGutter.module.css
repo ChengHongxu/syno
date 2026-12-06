@@ -32,6 +32,9 @@
   width: 16px;
   height: 16px;
   flex: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
   border-radius: 50%;
   font-family: var(--font-ui);
   font-size: var(--text-2xs);
@@ -74,6 +77,17 @@
 
 .mark[data-agent="false"] .rail {
   background: var(--hairline);
+}
+
+/* 本人手工附带来源依据的块：克制蓝色圆牌与竖标，保留可交互入口 */
+.mark[data-self-evidence="true"] .chip {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.mark[data-self-evidence="true"] .rail {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 /* 边注收到 30px 时（手机、窄画布）圆牌会压到把手，整层撤掉，
@@ -139,6 +153,11 @@
   opacity: 1;
   visibility: visible;
   transform: none;
+}
+
+.gutter[data-popover-open="true"] .card {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .cardName {

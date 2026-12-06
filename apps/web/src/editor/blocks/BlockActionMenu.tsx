@@ -240,6 +240,20 @@ export default function BlockActionMenu({
         action: runCopyLink,
       },
       {
+        id: "edit-provenance",
+        group: "操作",
+        label: "来源与依据",
+        keywords: "provenance source citation evidence 来源 依据 引用 溯源",
+        icon: <ProvenanceIcon />,
+        action: () => {
+          onClose();
+          if (editor.isDestroyed) return;
+          editor.view.dom.dispatchEvent(
+            new CustomEvent("syno:edit-block-provenance", { detail: { blockId }, bubbles: true }),
+          );
+        },
+      },
+      {
         id: "move-up",
         group: "移动到",
         label: "上移一层",
@@ -473,6 +487,24 @@ export default function BlockActionMenu({
               >
                 <span className={styles.iconSlot}><LinkIcon /></span>
                 <span className={styles.itemLabel}>复制块链接</span>
+              </button>
+
+              <button
+                type="button"
+                className={styles.item}
+                role="menuitem"
+                onPointerEnter={() => setOpenSub(null)}
+                onClick={() => {
+                  onClose();
+                  if (editor.isDestroyed) return;
+                  editor.view.dom.dispatchEvent(
+                    new CustomEvent("syno:edit-block-provenance", { detail: { blockId }, bubbles: true }),
+                  );
+                }}
+                data-testid="block-menu-provenance"
+              >
+                <span className={styles.iconSlot}><ProvenanceIcon /></span>
+                <span className={styles.itemLabel}>来源与依据</span>
               </button>
 
               <button
@@ -736,6 +768,15 @@ function LinkIcon() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+function ProvenanceIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="9" />
+      <line x1="12" y1="11" x2="12" y2="16" />
+      <circle cx="12" cy="8" r="1" fill="currentColor" stroke="none" />
     </svg>
   );
 }

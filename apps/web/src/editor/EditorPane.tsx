@@ -9,6 +9,10 @@ import * as Y from "yjs";
 import {
   AuthorTrace,
   AuthorTraceKey,
+  BLOCK_ID,
+  BLOCK_LAST_EDIT,
+  BLOCK_NODE_TYPES,
+  BLOCK_PROVENANCE,
   Bookmark,
   Callout,
   CodeBlock,
@@ -44,7 +48,6 @@ import { InlineDatabaseView } from "./blocks/InlineDatabaseView.tsx";
 import { InlineMathView, MathBlockView } from "./blocks/MathBlockView.tsx";
 import { BookmarkBlockView } from "./blocks/BookmarkBlockView.tsx";
 import { FileBlockView } from "./blocks/FileBlockView.tsx";
-import { TableControls } from "./blocks/TableControls.tsx";
 import { SubpageBlockView } from "./blocks/SubpageBlockView.tsx";
 import {
   INLINE_DB_CREATE_EVENT,
@@ -84,8 +87,6 @@ import {
   type BlockPickerRequest,
   type PagePickerRequest,
 } from "./nodelink/NodeLink.tsx";
-import { PagePicker } from "./nodelink/PagePicker.tsx";
-import { BlockPicker } from "./nodelink/BlockPicker.tsx";
 import {
   EmbedBlockView,
   invalidateNodePreviewCache,
@@ -94,7 +95,10 @@ import {
 import { LinkHoverPreview } from "./nodelink/LinkHoverPreview.tsx";
 import { BacklinksPanel } from "./nodelink/BacklinksPanel.tsx";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
-import { callOp, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
+import { authHeaders, callOp, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
+import type { AgentUndoBanner } from "./AgentUndoToast.tsx";
+import type { DocProposalItem } from "./InlineSuggestionsLayer.tsx";
+import type { ProvenanceInfo } from "./provenanceTypes.ts";
 import {
   forgetCachedDocMeta,
   getCachedDocMeta,
@@ -113,6 +117,24 @@ const LinkDialog = lazy(() =>
   import("./LinkDialog.tsx").then((m) => ({ default: m.LinkDialog })),
 );
 const LinkedDatabaseModal = lazy(() => import("./blocks/LinkedDatabaseModal.tsx"));
+const TableControls = lazy(() =>
+  import("./blocks/TableControls.tsx").then((m) => ({ default: m.TableControls })),
+);
+const PagePicker = lazy(() =>
+  import("./nodelink/PagePicker.tsx").then((m) => ({ default: m.PagePicker })),
+);
+const BlockPicker = lazy(() =>
+  import("./nodelink/BlockPicker.tsx").then((m) => ({ default: m.BlockPicker })),
+);
+const DocTrustBar = lazy(() =>
+  import("./DocTrustBar.tsx").then((m) => ({ default: m.DocTrustBar })),
+);
+const AgentUndoToast = lazy(() =>
+  import("./AgentUndoToast.tsx").then((m) => ({ default: m.AgentUndoToast })),
+);
+const InlineSuggestionsLayer = lazy(() =>
+  import("./InlineSuggestionsLayer.tsx").then((m) => ({ default: m.InlineSuggestionsLayer })),
+);
 
 type ConnStatus = "connecting" | "connected" | "error";
 
@@ -121,6 +143,9 @@ export interface NodeMeta {
   title: string;
   spaceId: string;
   props?: Record<string, unknown>;
+  reviewState?: string;
+  reviewDueAt?: string | null;
+  verifiedAt?: string | null;
   updatedAt?: string;
 }
 
@@ -173,6 +198,10 @@ interface Props {
   removeCommentSignal?: { commentId: string; seq: number } | null;
   /** 外层点击评论线程卡片时滚动并聚焦到正文对应评论或块 */
   focusCommentSignal?: { commentId: string; blockId: string | null; seq: number } | null;
+  /** 收件箱/提案状态发生变更时通知外层刷新未读角标 */
+  onInboxChanged?: () => void;
+  /** 从文档内引导打开提案收件箱 */
+  onOpenInbox?: () => void;
 }
 
 /** awareness 上对外可见的在线主体条目。 */
@@ -182,6 +211,11 @@ export interface PresenceEntry {
   displayName: string;
   /** 当前活动：编辑 = 正在写入，只在线 = 正在查看。 */
   activity: "viewing" | "editing";
+  nodeId?: string | null;
+  op?: string;
+  summary?: string;
+  sessionId?: string | null;
+  steps?: Array<{ op: string; summary: string; at: string }>;
 }
 
 /**
@@ -246,6 +280,8 @@ export default function EditorPane({
   onSelectComment,
   removeCommentSignal = null,
   focusCommentSignal = null,
+  onInboxChanged,
+  onOpenInbox,
 }: Props) {
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -427,6 +463,23 @@ export default function EditorPane({
   const [traceVersion, setTraceVersion] = useState(0);
   // 边注要显示「谁写的」，所以除 id 之外还要名字；先存下来，取不到名字时退回 id 尾号
   const [authors, setAuthors] = useState<ReadonlyMap<string, GutterAuthor>>(new Map());
+  const authorsRef = useRef(authors);
+  authorsRef.current = authors;
+  const embeddedRef = useRef(embedded);
+  embeddedRef.current = embedded;
+  // 文档内实时 Agent 活动流、待审行内提案、5 秒一键撤销条
+  const [docAgents, setDocAgents] = useState<PresenceEntry[]>([]);
+  const [openProposals, setOpenProposals] = useState<DocProposalItem[]>([]);
+  const [proposalVersion, setProposalVersion] = useState(0);
+  const [showInlineSuggestions, setShowInlineSuggestions] = useState(true);
+  const [agentUndoBanner, setAgentUndoBanner] = useState<AgentUndoBanner | null>(null);
+  const clearMcpAgentRef = useRef<((principalId: string) => void) | null>(null);
+  useEffect(() => {
+    setDocAgents([]);
+    setOpenProposals([]);
+    setAgentUndoBanner(null);
+    setShowInlineSuggestions(true);
+  }, [nodeId]);
   // 页面选择器、块选择器、图片插入浮层与链接数据库选择器；null 表示关闭
   const [picker, setPicker] = useState<{ from: number; to: number } | null>(null);
   const [blockPicker, setBlockPicker] = useState<BlockPickerRequest | null>(null);
@@ -586,16 +639,56 @@ export default function EditorPane({
             provider.setAwarenessField("activity", "viewing");
           })
           .catch(() => {});
+        // 首次连接时同步一次当前文档的活跃 Agent 状态，避免打开文档前刚启动的任务错过首条广播
+        fetch(`/api/presence?nodeId=${encodeURIComponent(nodeId)}`, {
+          credentials: "include",
+          headers: authHeaders(token),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d: { entries?: Array<PresenceEntry & { expiresAt?: number }> } | null) => {
+            if (disposed || !Array.isArray(d?.entries)) return;
+            let touched = false;
+            for (const entry of d.entries) {
+              if (entry.kind !== "agent" || !entry.principalId) continue;
+              mcpAgents.set(entry.principalId, {
+                principalId: entry.principalId,
+                kind: "agent",
+                displayName: entry.displayName,
+                activity: entry.activity === "editing" ? "editing" : "viewing",
+                nodeId: entry.nodeId ?? nodeId,
+                op: entry.op,
+                summary: entry.summary,
+                sessionId: entry.sessionId ?? null,
+                steps: Array.isArray(entry.steps) ? entry.steps : undefined,
+                expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : Date.now() + 15_000,
+              });
+              touched = true;
+            }
+            if (touched) emitPresenceFn?.();
+          })
+          .catch(() => {});
       },
       // 服务端投影进库或 MCP Agent 读写时回一条 stateless 消息
       onStateless({ payload }: { payload: string }) {
         let msg: {
           type?: string;
+          principalId?: string;
           editorId?: string;
+          editorKind?: "human" | "agent" | "service";
+          editorName?: string;
+          changeId?: string;
+          sessionId?: string | null;
+          touchedBlocks?: number;
+          rationale?: string | null;
           entry?: {
             principalId?: string;
             displayName?: string;
             activity?: string;
+            nodeId?: string | null;
+            op?: string;
+            summary?: string;
+            sessionId?: string | null;
+            steps?: Array<{ op: string; summary: string; at: string }>;
             expiresAt?: number;
           };
         };
@@ -606,15 +699,47 @@ export default function EditorPane({
             kind: "agent",
             displayName: msg.entry.displayName,
             activity: msg.entry.activity === "editing" ? "editing" : "viewing",
+            nodeId: msg.entry.nodeId ?? nodeId,
+            op: msg.entry.op,
+            summary: msg.entry.summary,
+            sessionId: msg.entry.sessionId ?? null,
+            steps: Array.isArray(msg.entry.steps) ? msg.entry.steps : undefined,
             expiresAt: typeof msg.entry.expiresAt === "number" ? msg.entry.expiresAt : Date.now() + 15_000,
           });
           emitPresenceFn?.();
+          return;
+        }
+        if (msg.type === "agent-presence-cleared" && msg.principalId) {
+          mcpAgents.delete(msg.principalId);
+          emitPresenceFn?.();
+          return;
+        }
+        if (msg.type === "proposal-updated") {
+          setProposalVersion((v) => v + 1);
           return;
         }
         if (msg.type === "external-doc-updated") {
           setTraceVersion((v) => v + 1);
           setPersistedVersion((v) => v + 1);
           refreshExternalMeta(msg.editorId);
+          if (
+            !embeddedRef.current &&
+            msg.editorKind === "agent" &&
+            msg.editorId &&
+            msg.editorId !== traceRef.current.selfId &&
+            (msg.changeId || msg.sessionId)
+          ) {
+            const fallbackName = authorsRef.current.get(msg.editorId)?.name || "Agent";
+            setAgentUndoBanner({
+              editorName: msg.editorName || fallbackName,
+              editorId: msg.editorId,
+              changeId: msg.changeId ?? null,
+              sessionId: msg.sessionId ?? null,
+              touchedBlocks: typeof msg.touchedBlocks === "number" ? msg.touchedBlocks : 0,
+              rationale: msg.rationale ?? null,
+              seq: Date.now(),
+            });
+          }
           return;
         }
         if (msg.type === "external-meta-updated") {
@@ -651,21 +776,22 @@ export default function EditorPane({
     const awareness = provider.awareness;
     let lastPresenceSig = "";
     const emitPresence = () => {
-      if (!onPresenceChange || !awareness) return;
-      const states = awareness.getStates();
       const byId = new Map<string, PresenceEntry>();
-      for (const state of states.values()) {
-        const principalId = state["principalId"];
-        const kind = state["kind"];
-        const displayName = state["displayName"];
-        const activity = state["activity"];
-        if (typeof principalId === "string" && typeof displayName === "string") {
-          byId.set(principalId, {
-            principalId,
-            kind: kind === "agent" || kind === "service" || kind === "human" ? kind : "human",
-            displayName,
-            activity: activity === "editing" ? "editing" : "viewing",
-          });
+      if (awareness) {
+        const states = awareness.getStates();
+        for (const state of states.values()) {
+          const principalId = state["principalId"];
+          const kind = state["kind"];
+          const displayName = state["displayName"];
+          const activity = state["activity"];
+          if (typeof principalId === "string" && typeof displayName === "string") {
+            byId.set(principalId, {
+              principalId,
+              kind: kind === "agent" || kind === "service" || kind === "human" ? kind : "human",
+              displayName,
+              activity: activity === "editing" ? "editing" : "viewing",
+            });
+          }
         }
       }
       const now = Date.now();
@@ -675,25 +801,35 @@ export default function EditorPane({
           continue;
         }
         const prev = byId.get(id);
-        if (!prev || entry.activity === "editing") {
+        if (!prev || entry.activity === "editing" || entry.summary) {
           byId.set(id, {
             principalId: entry.principalId,
             kind: "agent",
             displayName: entry.displayName,
             activity: entry.activity,
+            nodeId: entry.nodeId,
+            op: entry.op,
+            summary: entry.summary,
+            sessionId: entry.sessionId,
+            steps: entry.steps,
           });
         }
       }
       const list = [...byId.values()];
       const sig = list
-        .map((p) => `${p.principalId}:${p.kind}:${p.displayName}:${p.activity}`)
+        .map((p) => `${p.principalId}:${p.kind}:${p.displayName}:${p.activity}:${p.op ?? ""}:${p.summary ?? ""}:${p.steps?.length ?? 0}`)
         .sort()
         .join("|");
       if (sig === lastPresenceSig) return;
       lastPresenceSig = sig;
-      onPresenceChange(list);
+      setDocAgents(list.filter((p) => p.kind === "agent"));
+      onPresenceChange?.(list);
     };
     emitPresenceFn = emitPresence;
+    clearMcpAgentRef.current = (principalId: string) => {
+      mcpAgents.delete(principalId);
+      emitPresence();
+    };
     if (awareness) awareness.on("change", emitPresence);
     const sweepTimer = window.setInterval(() => {
       if (mcpAgents.size > 0) emitPresence();
@@ -714,6 +850,7 @@ export default function EditorPane({
 
     return () => {
       disposed = true;
+      clearMcpAgentRef.current = null;
       window.clearInterval(sweepTimer);
       if (awareness) awareness.off("change", emitPresence);
       ydoc.off("update", markEditing);
@@ -1311,6 +1448,159 @@ export default function EditorPane({
     return extractEditorHeadings(editor);
   }, [editor, docVersion]);
 
+  const hasTableInDoc = useMemo(() => {
+    void docVersion;
+    if (!editor || editor.isDestroyed) return false;
+    let found = false;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "table") {
+        found = true;
+        return false;
+      }
+      return !found;
+    });
+    return found;
+  }, [editor, docVersion]);
+
+  // 拉取当前文档的待审提案，供文档内行内建议态渲染
+  useEffect(() => {
+    if (embedded || !nodeId) {
+      setOpenProposals([]);
+      return;
+    }
+    let cancelled = false;
+    callOp<{ proposals: DocProposalItem[] }>(
+      "proposal.list",
+      { status: "open", nodeId, limit: 20 },
+      token,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setOpenProposals(Array.isArray(res.proposals) ? res.proposals : []);
+      })
+      .catch(() => {
+        if (!cancelled) setOpenProposals([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [embedded, nodeId, token, proposalVersion]);
+
+  const inlineProposals = useMemo(
+    () =>
+      openProposals.filter((p) =>
+        p.changes.some(
+          (ch) =>
+            (!ch.targetNodeId || ch.targetNodeId === nodeId) &&
+            (ch.blockSuggestions?.length ?? 0) > 0,
+        ),
+      ),
+    [openProposals, nodeId],
+  );
+
+  const blockTrustStats = useMemo(() => {
+    void docVersion;
+    void traceVersion;
+    if (!editor || editor.isDestroyed) {
+      return { totalBlocks: 0, pendingAgentBlocks: 0, evidenceBlockCount: 0 };
+    }
+    let totalBlocks = 0;
+    let pendingAgentBlocks = 0;
+    let evidenceBlockCount = 0;
+    const { agentIds } = traceRef.current;
+    editor.state.doc.forEach((node) => {
+      if (!BLOCK_NODE_TYPES.has(node.type.name)) return;
+      totalBlocks += 1;
+      const owner = inkOwner(node);
+      if (owner && agentIds.has(owner) && (node.attrs[BLOCK_LAST_EDIT] as string | null) === owner) {
+        pendingAgentBlocks += 1;
+      }
+      const prov = node.attrs[BLOCK_PROVENANCE] as ProvenanceInfo | null | undefined;
+      if (prov && typeof prov === "object" && (prov.source || prov.tool || prov.rationale)) {
+        evidenceBlockCount += 1;
+      }
+    });
+    return { totalBlocks, pendingAgentBlocks, evidenceBlockCount };
+  }, [editor, docVersion, traceVersion]);
+
+  const handleMarkBlocksReviewed = useCallback(
+    (blockIds?: string[]) => {
+      if (!editor || editor.isDestroyed || readOnlyRef.current) return;
+      const selfId = traceRef.current.selfId;
+      if (!selfId) return;
+      const targetSet = blockIds && blockIds.length > 0 ? new Set(blockIds) : null;
+      const { agentIds } = traceRef.current;
+      const tr = editor.state.tr;
+      let changed = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (!BLOCK_NODE_TYPES.has(node.type.name)) return true;
+        const id = (node.attrs[BLOCK_ID] as string | null) ?? null;
+        if (targetSet && (!id || !targetSet.has(id))) return false;
+        const owner = inkOwner(node);
+        const isPendingAgent = Boolean(
+          owner && agentIds.has(owner) && (node.attrs[BLOCK_LAST_EDIT] as string | null) === owner,
+        );
+        const needsSelfStamp = targetSet ? (node.attrs[BLOCK_LAST_EDIT] as string | null) !== selfId : isPendingAgent;
+        if (needsSelfStamp) {
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_LAST_EDIT]: selfId });
+          changed = true;
+        }
+        return false;
+      });
+      if (changed) {
+        editor.view.dispatch(tr);
+        setTraceVersion((v) => v + 1);
+      }
+    },
+    [editor],
+  );
+
+  const handleUpdateBlocksProvenance = useCallback(
+    (blockIds: string[], next: ProvenanceInfo | null) => {
+      if (!editor || editor.isDestroyed || readOnlyRef.current || blockIds.length === 0) return;
+      const targetSet = new Set(blockIds);
+      const tr = editor.state.tr;
+      let changed = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (!BLOCK_NODE_TYPES.has(node.type.name)) return true;
+        const id = (node.attrs[BLOCK_ID] as string | null) ?? null;
+        if (!id || !targetSet.has(id)) return false;
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_PROVENANCE]: next });
+        changed = true;
+        return false;
+      });
+      if (changed) {
+        editor.view.dispatch(tr);
+        setTraceVersion((v) => v + 1);
+      }
+    },
+    [editor],
+  );
+
+  const handleJumpToAgentChange = useCallback(() => {
+    const root = bodyRef.current;
+    if (!root) return;
+    const el =
+      root.querySelector<HTMLElement>(".is-agent-pending[data-block-id]") ??
+      root.querySelector<HTMLElement>(".is-agent[data-block-id]");
+    const bid = el?.getAttribute("data-block-id");
+    if (bid) {
+      scrollToAndFlashBlock(root, bid);
+      return;
+    }
+    root.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
+  const hasTrustSignals = Boolean(
+    !embedded &&
+      nodeMeta &&
+      (docAgents.length > 0 ||
+        openProposals.length > 0 ||
+        blockTrustStats.pendingAgentBlocks > 0 ||
+        blockTrustStats.evidenceBlockCount > 0 ||
+        (nodeMeta.reviewState && nodeMeta.reviewState !== "draft")),
+  );
+
   // 本地改动 → 「保存中」。监听 ydoc 而不是 editor：编辑器只反映本文档，
   // 而 origin 能区分「我改的」和「远端合进来的」——远端改动不该反复闪「保存中」。
   // Hocuspocus 把远端更新按 provider 作为 origin 应用，比一比即可
@@ -1466,6 +1756,34 @@ export default function EditorPane({
                 onTitleChange?.(t);
               }}
             />
+            {hasTrustSignals && (
+              <Suspense fallback={null}>
+                <DocTrustBar
+                  nodeId={nodeId}
+                  token={token}
+                  readOnly={isLocked}
+                  reviewState={nodeMeta.reviewState}
+                  reviewDueAt={nodeMeta.reviewDueAt}
+                  docAgents={docAgents}
+                  pendingAgentBlocks={blockTrustStats.pendingAgentBlocks}
+                  evidenceBlockCount={blockTrustStats.evidenceBlockCount}
+                  totalBlocks={blockTrustStats.totalBlocks}
+                  openProposalCount={openProposals.length}
+                  showInlineSuggestions={showInlineSuggestions}
+                  onToggleInlineSuggestions={() => setShowInlineSuggestions((v) => !v)}
+                  onOpenInbox={onOpenInbox}
+                  onMarkAllBlocksReviewed={() => handleMarkBlocksReviewed()}
+                  onReviewStateUpdated={(next) => {
+                    setNodeMeta((cur) => (cur ? { ...cur, ...next } : cur));
+                    const curMeta = nodeMetaRef.current ?? getCachedDocMeta(nodeId);
+                    if (curMeta) putCachedDocMeta({ ...curMeta, ...next });
+                    onNodesChangedRef.current?.();
+                  }}
+                  onAgentInterrupted={(principalId) => clearMcpAgentRef.current?.(principalId)}
+                  onInboxChanged={onInboxChanged}
+                />
+              </Suspense>
+            )}
           </div>
         )}
         {loadError && (
@@ -1521,8 +1839,10 @@ export default function EditorPane({
             </Suspense>
           )}
           {!isLocked && <BlockHandle editor={editor} containerRef={bodyRef} nodeId={nodeId} />}
-          {editor && !isLocked && (
-            <TableControls editor={editor} containerRef={bodyRef} readOnly={isLocked} />
+          {editor && !isLocked && hasTableInDoc && (
+            <Suspense fallback={null}>
+              <TableControls editor={editor} containerRef={bodyRef} readOnly={isLocked} />
+            </Suspense>
           )}
           {imagePicker && editor && !isLocked && (
             <Suspense fallback={null}>
@@ -1545,7 +1865,29 @@ export default function EditorPane({
             version={docVersion}
             selfId={traceRef.current.selfId}
             authors={authors}
+            readOnly={isLocked}
+            onMarkReviewed={(ids) => handleMarkBlocksReviewed(ids)}
+            onUpdateProvenance={(ids, next) => handleUpdateBlocksProvenance(ids, next)}
           />
+          {!embedded && editor && showInlineSuggestions && inlineProposals.length > 0 && (
+            <Suspense fallback={null}>
+              <InlineSuggestionsLayer
+                editor={editor}
+                containerRef={bodyRef}
+                docVersion={docVersion}
+                nodeId={nodeId}
+                token={token}
+                readOnly={isLocked}
+                proposals={inlineProposals}
+                onResolved={(proposalId) => {
+                  setOpenProposals((prev) => prev.filter((p) => p.id !== proposalId));
+                  setProposalVersion((v) => v + 1);
+                }}
+                onOpenInbox={onOpenInbox}
+                onInboxChanged={onInboxChanged}
+              />
+            </Suspense>
+          )}
           <LinkHoverPreview
             containerRef={bodyRef}
             token={token}
@@ -1593,59 +1935,63 @@ export default function EditorPane({
           </Suspense>
         )}
         {picker && editor && (
-          <PagePicker
-            token={token}
-            spaceId={nodeMeta?.spaceId ?? null}
-            range={picker}
-            onCreatedNode={() => onNodesChangedRef.current?.()}
-            onPick={(node) => {
-              const targetRange = picker;
-              setPicker(null);
-              insertNodeLink(editor, targetRange, node);
-              window.requestAnimationFrame(() => {
-                if (!editor.isDestroyed) editor.commands.focus();
-              });
-            }}
-            onPickUncreated={(title) => {
-              const targetRange = picker;
-              setPicker(null);
-              insertUncreatedNodeLink(editor, targetRange, title);
-              window.requestAnimationFrame(() => {
-                if (!editor.isDestroyed) editor.commands.focus();
-              });
-            }}
-            onClose={() => {
-              setPicker(null);
-              window.requestAnimationFrame(() => {
-                if (!editor.isDestroyed) editor.commands.focus();
-              });
-            }}
-          />
+          <Suspense fallback={null}>
+            <PagePicker
+              token={token}
+              spaceId={nodeMeta?.spaceId ?? null}
+              range={picker}
+              onCreatedNode={() => onNodesChangedRef.current?.()}
+              onPick={(node) => {
+                const targetRange = picker;
+                setPicker(null);
+                insertNodeLink(editor, targetRange, node);
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+              onPickUncreated={(title) => {
+                const targetRange = picker;
+                setPicker(null);
+                insertUncreatedNodeLink(editor, targetRange, title);
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+              onClose={() => {
+                setPicker(null);
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+            />
+          </Suspense>
         )}
         {blockPicker && editor && (
-          <BlockPicker
-            token={token}
-            spaceId={nodeMeta?.spaceId ?? null}
-            defaultMode={blockPicker.mode}
-            onPick={(hit, mode) => {
-              const targetRange = blockPicker;
-              setBlockPicker(null);
-              if (mode === "embed") {
-                insertEmbedBlock(editor, targetRange, { nodeId: hit.nodeId, blockId: hit.blockId });
-              } else {
-                insertBlockRefLink(editor, targetRange, hit);
-              }
-              window.requestAnimationFrame(() => {
-                if (!editor.isDestroyed) editor.commands.focus();
-              });
-            }}
-            onClose={() => {
-              setBlockPicker(null);
-              window.requestAnimationFrame(() => {
-                if (!editor.isDestroyed) editor.commands.focus();
-              });
-            }}
-          />
+          <Suspense fallback={null}>
+            <BlockPicker
+              token={token}
+              spaceId={nodeMeta?.spaceId ?? null}
+              defaultMode={blockPicker.mode}
+              onPick={(hit, mode) => {
+                const targetRange = blockPicker;
+                setBlockPicker(null);
+                if (mode === "embed") {
+                  insertEmbedBlock(editor, targetRange, { nodeId: hit.nodeId, blockId: hit.blockId });
+                } else {
+                  insertBlockRefLink(editor, targetRange, hit);
+                }
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+              onClose={() => {
+                setBlockPicker(null);
+                window.requestAnimationFrame(() => {
+                  if (!editor.isDestroyed) editor.commands.focus();
+                });
+              }}
+            />
+          </Suspense>
         )}
       </div>
       {!embedded && editor && headings.length >= 2 && (
@@ -1670,6 +2016,17 @@ export default function EditorPane({
           event={markdownPasteEvent}
           onDismiss={() => setMarkdownPasteEvent(null)}
         />
+      )}
+      {!embedded && agentUndoBanner && (
+        <Suspense fallback={null}>
+          <AgentUndoToast
+            banner={agentUndoBanner}
+            token={token}
+            readOnly={isLocked}
+            onJumpToChange={handleJumpToAgentChange}
+            onDismiss={() => setAgentUndoBanner(null)}
+          />
+        </Suspense>
       )}
     </>
   );

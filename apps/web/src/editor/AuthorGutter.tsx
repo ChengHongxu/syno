@@ -4,40 +4,26 @@
  * 正文左侧本来留了 64px，但 AuthorTrace 插件只给块加了一条内嵌边线 ——
  * 那条线挤在文字里，段落一长就看见半截，也说不清「这是谁写的」。
  * 这里把「谁写的」搬到边注：同一作者连续的块合成一段竖标，段首一枚缩写圆牌，
- * 悬停给出名字与身份。
+ * 悬停给出名字与身份；点击圆牌可在弹层内查看/编辑来源依据，并一键「标记已复核」。
  *
- * 只标别人的块。本人写的整篇都是自己，标了等于没标。
+ * 只标别人的块（以及显式带有来源依据的本人块）。
  *
  * 定位以 `.body` 为基准（`position: relative`）。滚动发生在更外层，
  * 竖标跟着 .body 一起走，不需要监听 scroll；只有换行/改宽度时才重测。
  */
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
 import { BLOCK_LAST_EDIT, BLOCK_PROVENANCE, inkOwner } from "@syno/editor";
+import type { AuthorGutterRun, ProvenanceInfo } from "./provenanceTypes.ts";
 import styles from "./AuthorGutter.module.css";
+
+const BlockProvenancePopover = lazy(() =>
+  import("./BlockProvenancePopover.tsx").then((m) => ({ default: m.BlockProvenancePopover })),
+);
 
 export interface GutterAuthor {
   name: string;
   agent: boolean;
-}
-
-interface ProvenanceInfo {
-  source?: string;
-  tool?: string;
-  rationale?: string;
-}
-
-interface Run {
-  /** 段首块的 blockId：位置变了但块没变时，React 不会重建节点 */
-  key: string;
-  /** 当前墨迹的主人：lastEdit 优先，旧数据退回 author */
-  author: string;
-  /** Agent 改过、人类还没再碰過：竖线外侧加 wash（未干的墨） */
-  pending: boolean;
-  /** 可选块级来源/工具/依据（Agent 写入时自动记录） */
-  provenance: ProvenanceInfo | null;
-  top: number;
-  height: number;
 }
 
 function extractProvenance(raw: unknown): ProvenanceInfo | null {
@@ -63,12 +49,38 @@ interface Props {
   /** 当前主体。为空时不画任何东西 */
   selfId: string;
   authors: ReadonlyMap<string, GutterAuthor>;
+  readOnly?: boolean;
+  onMarkReviewed?: (blockIds: string[]) => void;
+  onUpdateProvenance?: (blockIds: string[], next: ProvenanceInfo | null) => void;
 }
 
-export function AuthorGutter({ editor, containerRef, version, selfId, authors }: Props) {
-  const [runs, setRuns] = useState<Run[]>([]);
+interface ActivePopover {
+  runKey: string;
+  fallbackRun: AuthorGutterRun;
+  anchorRect: { top: number; left: number; bottom: number; right: number };
+  initialEditMode: boolean;
+}
+
+export function AuthorGutter({
+  editor,
+  containerRef,
+  version,
+  selfId,
+  authors,
+  readOnly = false,
+  onMarkReviewed,
+  onUpdateProvenance,
+}: Props) {
+  const [runs, setRuns] = useState<AuthorGutterRun[]>([]);
+  const [activePopover, setActivePopover] = useState<ActivePopover | null>(null);
   // 每次按键都会走到这里，位置没实质变化就不 setState
   const lastSig = useRef("");
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+
+  useEffect(() => {
+    setActivePopover(null);
+  }, [editor]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -85,13 +97,14 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       raf = 0;
       if (editor.isDestroyed) return;
       const base = container.getBoundingClientRect();
-      const next: Run[] = [];
+      const next: AuthorGutterRun[] = [];
       let open: {
         author: string;
         pending: boolean;
         provenance: ProvenanceInfo | null;
         provKey: string;
         key: string;
+        blockIds: string[];
         top: number;
         bottom: number;
       } | null = null;
@@ -102,6 +115,7 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
           author: open.author,
           pending: open.pending,
           provenance: open.provenance,
+          blockIds: open.blockIds,
           top: open.top - base.top,
           height: Math.max(0, open.bottom - open.top),
         });
@@ -110,9 +124,10 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
 
       editor.state.doc.forEach((node, offset) => {
         const author = inkOwner(node);
-        // 空作者表示沿用上一块，自成一类：既不画，也把前后两段同作者的块断开，
-        // 否则一段竖标会跨过一整个来路不明的段落
-        if (!author || author === selfId) {
+        const provenance = extractProvenance(node.attrs[BLOCK_PROVENANCE]);
+        const hasExternalAuthor = Boolean(author && author !== selfId);
+        // 空作者且无外部引用，或本人无外部引用的块不占边注；自带来源依据时仍标出以支持溯源查看与编辑
+        if (!hasExternalAuthor && !provenance) {
           flush();
           return;
         }
@@ -121,22 +136,24 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
           flush();
           return;
         }
+        const runAuthor = author || selfId;
         const rect = el.getBoundingClientRect();
-        const pending = (node.attrs[BLOCK_LAST_EDIT] as string | null) === author;
-        const provenance = extractProvenance(node.attrs[BLOCK_PROVENANCE]);
+        const pending = hasExternalAuthor && (node.attrs[BLOCK_LAST_EDIT] as string | null) === runAuthor;
         const pKey = provSig(provenance);
-        if (open && open.author === author && open.pending === pending && open.provKey === pKey) {
+        const id = (node.attrs.blockId as string | null) ?? null;
+        if (open && open.author === runAuthor && open.pending === pending && open.provKey === pKey) {
           open.bottom = rect.bottom;
+          if (id) open.blockIds.push(id);
           return;
         }
         flush();
-        const id = (node.attrs.blockId as string | null) ?? null;
         open = {
-          author,
+          author: runAuthor,
           pending,
           provenance,
           provKey: pKey,
-          key: id ?? `${author}-${next.length}`,
+          key: id ?? `${runAuthor}-${next.length}`,
+          blockIds: id ? [id] : [],
           top: rect.top,
           bottom: rect.bottom,
         };
@@ -144,7 +161,10 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       flush();
 
       const sig = next
-        .map((r) => `${r.key}:${Math.round(r.top)}:${Math.round(r.height)}:${r.pending ? 1 : 0}:${provSig(r.provenance)}`)
+        .map(
+          (r) =>
+            `${r.key}:${Math.round(r.top)}:${Math.round(r.height)}:${r.pending ? 1 : 0}:${provSig(r.provenance)}:${r.blockIds.join(",")}`,
+        )
         .join("|");
       if (sig === lastSig.current) return;
       lastSig.current = sig;
@@ -164,6 +184,53 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       }, 120);
     };
 
+    const onEditBlockProvenance = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ blockId?: string }>).detail;
+      const blockId = detail?.blockId;
+      if (!blockId || editor.isDestroyed) return;
+      const existing = runsRef.current.find((r) => r.blockIds.includes(blockId));
+      if (existing) {
+        const el = container.querySelector<HTMLElement>(`[data-mark-key="${CSS.escape(existing.key)}"] button`);
+        const rect = (el ?? container).getBoundingClientRect();
+        setActivePopover({
+          runKey: existing.key,
+          fallbackRun: existing,
+          anchorRect: { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right },
+          initialEditMode: true,
+        });
+        return;
+      }
+      let matchedRun: AuthorGutterRun | null = null;
+      editor.state.doc.forEach((node, offset) => {
+        if (matchedRun) return;
+        if ((node.attrs.blockId as string | null) !== blockId) return;
+        const domNode = editor.view.nodeDOM(offset);
+        const rect = domNode instanceof HTMLElement ? domNode.getBoundingClientRect() : container.getBoundingClientRect();
+        const author = inkOwner(node) || selfId;
+        const provenance = extractProvenance(node.attrs[BLOCK_PROVENANCE]);
+        matchedRun = {
+          key: blockId,
+          author,
+          pending: author !== selfId && (node.attrs[BLOCK_LAST_EDIT] as string | null) === author,
+          provenance,
+          blockIds: [blockId],
+          top: rect.top - container.getBoundingClientRect().top,
+          height: rect.height,
+        };
+        setActivePopover({
+          runKey: blockId,
+          fallbackRun: matchedRun,
+          anchorRect: {
+            top: rect.top,
+            left: rect.left,
+            bottom: rect.top + 20,
+            right: Math.min(rect.left + 20, container.getBoundingClientRect().left + 12),
+          },
+          initialEditMode: true,
+        });
+      });
+    };
+
     measure();
     // 字体加载、窗口缩放、侧栏开合都会改行高，块位置随之变化；
     // ResizeObserver 与 editor update 监听只在 editor/container 切换时挂载一次，避免每次按键重建。
@@ -171,10 +238,12 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
     ro.observe(dom);
     ro.observe(container);
     editor.on("update", scheduleDebounced);
+    container.addEventListener("syno:edit-block-provenance", onEditBlockProvenance);
     window.addEventListener("resize", schedule);
     return () => {
       ro.disconnect();
       editor.off("update", scheduleDebounced);
+      container.removeEventListener("syno:edit-block-provenance", onEditBlockProvenance);
       window.removeEventListener("resize", schedule);
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       if (raf) cancelAnimationFrame(raf);
@@ -183,24 +252,62 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
 
   void version;
 
-  if (runs.length === 0) return null;
+  const popoverRun = activePopover
+    ? runs.find((r) => r.key === activePopover.runKey) ?? activePopover.fallbackRun
+    : null;
+  const popoverWho = popoverRun ? authors.get(popoverRun.author) : undefined;
+  const popoverAgent = popoverWho?.agent ?? false;
+  const popoverName = popoverRun
+    ? popoverWho?.name || (popoverRun.author === selfId ? "我" : popoverRun.author.slice(-6))
+    : "";
+
+  if (runs.length === 0 && !popoverRun) return null;
 
   return (
-    <div className={styles.gutter}>
+    <div
+      className={styles.gutter}
+      data-popover-open={popoverRun ? "true" : undefined}
+    >
       {runs.map((run) => {
         const who = authors.get(run.author);
         const agent = who?.agent ?? false;
-        const name = who?.name || run.author.slice(-6);
-        const label = agent ? `${name}（Agent 编辑）` : `${name}（编辑）`;
+        const isSelfEvidence = run.author === selfId;
+        const name = who?.name || (isSelfEvidence ? "我" : run.author.slice(-6));
+        const label = agent
+          ? `${name}（Agent 编辑，点击查看溯源与复核）`
+          : isSelfEvidence
+            ? `${name}（附带来源依据，点击编辑）`
+            : `${name}（编辑，点击查看）`;
         return (
           <div
             key={run.key}
             className={styles.mark}
+            data-mark-key={run.key}
             data-agent={agent ? "true" : "false"}
             data-pending={run.pending ? "true" : "false"}
+            data-self-evidence={isSelfEvidence ? "true" : undefined}
             style={{ top: run.top, height: run.height }}
           >
-            <span className={styles.chip} role="img" aria-label={label} tabIndex={0}>
+            <button
+              type="button"
+              className={styles.chip}
+              aria-label={label}
+              aria-expanded={activePopover?.runKey === run.key}
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setActivePopover((cur) =>
+                  cur?.runKey === run.key
+                    ? null
+                    : {
+                        runKey: run.key,
+                        fallbackRun: run,
+                        anchorRect: { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right },
+                        initialEditMode: false,
+                      },
+                );
+              }}
+            >
               {agent ? <AgentGlyph /> : initial(name)}
               {/* 悬浮卡：谁、是 Agent 还是人、这块是否还没被人类确认 */}
               <span className={styles.card} role="tooltip">
@@ -227,11 +334,26 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
                   </span>
                 )}
               </span>
-            </span>
+            </button>
             <span className={styles.rail} />
           </div>
         );
       })}
+      {activePopover && popoverRun && (
+        <Suspense fallback={null}>
+          <BlockProvenancePopover
+            run={popoverRun}
+            authorName={popoverName}
+            isAgent={popoverAgent}
+            readOnly={readOnly}
+            anchorRect={activePopover.anchorRect}
+            initialEditMode={activePopover.initialEditMode}
+            onMarkReviewed={(ids) => onMarkReviewed?.(ids)}
+            onUpdateProvenance={(ids, next) => onUpdateProvenance?.(ids, next)}
+            onClose={() => setActivePopover(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

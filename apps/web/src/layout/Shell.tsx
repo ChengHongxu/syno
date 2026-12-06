@@ -194,6 +194,7 @@ interface NavNode {
   type?: string;
   parentId?: string | null;
   reviewState?: string;
+  excerpt?: string;
   props?: Record<string, unknown>;
   updatedAt?: string;
 }
@@ -500,7 +501,7 @@ export default function Shell({ token, onLogout }: Props) {
         .then((d: { entries?: PresenceEntry[] } | null) => {
           if (alive && Array.isArray(d?.entries)) {
             const sig = d.entries
-              .map((e) => `${e.principalId}:${e.kind}:${e.displayName}:${e.activity}`)
+              .map((e) => `${e.principalId}:${e.kind}:${e.displayName}:${e.activity}:${e.op ?? ""}:${e.summary ?? ""}`)
               .sort()
               .join("|");
             if (sig === lastHttpSig) return;
@@ -604,7 +605,7 @@ export default function Shell({ token, onLogout }: Props) {
     const page = (after?: { sortKey: string; id: string }): Promise<void> =>
       callOp<{ nodes: NavNode[]; nextCursor: { sortKey: string; id: string } | null }>(
         "node.list",
-        { limit: NODE_PAGE, after, excludeTypes: ["record"] },
+        { limit: NODE_PAGE, after, excludeTypes: ["record"], includeExcerpt: true },
         token,
       ).then((data) => {
         all.push(...data.nodes);
@@ -2190,14 +2191,18 @@ export default function Shell({ token, onLogout }: Props) {
           const agents = presence.filter((p) => p.kind === "agent");
           const editing = agents.filter((p) => p.activity === "editing");
           if (agents.length === 0) return null;
-          const label = editing.length > 0
-            ? `${editing[0]!.displayName}…`
-            : agents.length === 1
-            ? agents[0]!.displayName
-            : `${agents.length} 个 Agent`;
-          const title = agents.map((a) =>
-            `${a.displayName}（${a.activity === "editing" ? "正在写入" : "正在查看"}）`
-          ).join("、");
+          const primary = editing[0] ?? agents[0]!;
+          const label =
+            agents.length === 1 || editing.length > 0
+              ? primary.summary
+                ? `${primary.displayName} · ${primary.summary}`
+                : editing.length > 0
+                  ? `${primary.displayName}…`
+                  : primary.displayName
+              : `${agents.length} 个 Agent`;
+          const title = agents
+            .map((a) => `${a.displayName}（${a.summary || (a.activity === "editing" ? "正在写入" : "正在查看")}）`)
+            .join("、");
           return (
             <div className={styles.agentStatus} title={title}>
               <span className={styles.agentDot} aria-hidden />
@@ -2550,6 +2555,8 @@ export default function Shell({ token, onLogout }: Props) {
                       }}
                       removeCommentSignal={removeCommentSignal}
                       focusCommentSignal={focusCommentSignal}
+                      onInboxChanged={refreshInboxCount}
+                      onOpenInbox={() => openInbox("proposals")}
                     />
                   ) : (
                     <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
