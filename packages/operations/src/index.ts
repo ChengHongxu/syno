@@ -53,7 +53,15 @@ import {
 } from "./ops/block-acl.js";
 import { proposalCreate, proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
 import { fileDelete, fileGet, fileUpload } from "./ops/files.js";
-import { agentCreate, agentTrustStatus, agentUpdate, enforceAgentQuota, type AgentQuota } from "./ops/agents.js";
+import {
+  agentCreate,
+  agentDispatchTask,
+  agentTrustStatus,
+  agentUpdate,
+  enforceAgentQuota,
+  type AgentQuota,
+  type DispatchTaskResult,
+} from "./ops/agents.js";
 import { sessionCreate, sessionClose, sessionFail, sessionUndo, sessionList } from "./ops/sessions.js";
 import {
   inboxSummary,
@@ -232,7 +240,12 @@ export {
   type RollupFn,
   type RecordView,
 } from "./ops/collections.js";
-export { normalizeAgentQuota, enforceAgentQuota, type AgentQuota } from "./ops/agents.js";
+export {
+  normalizeAgentQuota,
+  enforceAgentQuota,
+  type AgentQuota,
+  type DispatchTaskResult,
+} from "./ops/agents.js";
 export {
   loadEffectiveBlockRestrictions,
   redactBlockTree,
@@ -344,6 +357,7 @@ const ALL: AnyOp[] = [
   agentCreate,
   agentUpdate,
   agentTrustStatus,
+  agentDispatchTask,
   sessionCreate,
   sessionClose,
   sessionFail,

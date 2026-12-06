@@ -5,6 +5,11 @@ import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import type { PrincipalRow } from "@syno/db";
 import {
+  matchesWebhookFilter,
+  parseWebhookFilterDsl,
+  type WebhookFilterAst,
+} from "../webhook-filter.js";
+import {
   AUTO_EXECUTE_THRESHOLD,
   PROMOTE_MAX_REJECTIONS,
   PROMOTE_MIN_APPROVALS,
@@ -347,6 +352,142 @@ export const agentTrustStatus = defineOp({
         maxRejections: PROMOTE_MAX_REJECTIONS,
         resetAt: stats.resetAt?.toISOString() ?? null,
       },
+    };
+  },
+});
+
+export interface DispatchTaskResult {
+  changeId: string;
+  agentId: string;
+  agentName: string;
+  agentHandle: string;
+  nodeId: string | null;
+  matchedWebhooks: number;
+}
+
+/** 人类主动向指定 Agent 派发一条可审计任务（同步写 outbox 唤醒 Webhook 与收件箱提及）。 */
+export const agentDispatchTask = defineOp({
+  name: "agent.dispatchTask",
+  title: "向 Agent 派发任务",
+  description:
+    "向工作空间内已启用的 Agent 发送一条带作用域（可选当前页面）的任务指令。" +
+    "会记录可审计变更并触发 agent.dispatchTask Outbox 事件以唤醒匹配 Webhook，同时写入 Agent 收件箱提及。",
+  input: z.object({
+    agentId: z.string().min(1),
+    instruction: z.string().trim().min(1).max(2000),
+    nodeId: z.string().min(1).optional(),
+    spaceId: z.string().min(1).optional(),
+  }),
+  output: z.custom<DispatchTaskResult>(),
+  relation: "viewer",
+  target: (input, ctx) =>
+    input.nodeId
+      ? { type: "node", id: input.nodeId }
+      : input.spaceId
+        ? { type: "space", id: input.spaceId }
+        : { type: "workspace", id: ctx.principal.workspace_id, anyScope: true },
+  baseRisk: 1,
+  reversible: false,
+  mcp: false,
+  humanOnly: true,
+  async execute(input, ctx, c) {
+    const agentRes = await c.query<PrincipalRow>(
+      "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
+      [input.agentId, ctx.principal.workspace_id],
+    );
+    const agent = agentRes.rows[0];
+    if (!agent) {
+      throw new AppError("not_found", "目标 Agent 不存在");
+    }
+    if (agent.status !== "active") {
+      throw new AppError("bad_request", "只能向已启用的 Agent 派发任务");
+    }
+
+    let node: { id: string; space_id: string; type: string; title: string } | null = null;
+    if (input.nodeId) {
+      const nodeRes = await c.query<{ id: string; space_id: string; type: string; title: string }>(
+        `select id, space_id, type, title
+           from nodes
+          where id = $1 and workspace_id = $2 and deleted_at is null`,
+        [input.nodeId, ctx.principal.workspace_id],
+      );
+      node = nodeRes.rows[0] ?? null;
+      if (!node) {
+        throw new AppError("not_found", "目标页面不存在或已删除");
+      }
+    }
+
+    const resolvedSpaceId = node?.space_id ?? input.spaceId ?? null;
+    const change = await recordChange(c, ctx, {
+      op: "agent.dispatchTask",
+      riskClass: 1,
+      nodeId: node?.id ?? null,
+      payload: {
+        agentId: agent.id,
+        agentHandle: agent.handle,
+        agentName: agent.display_name,
+        instruction: input.instruction,
+        nodeId: node?.id ?? null,
+        nodeTitle: node?.title ?? null,
+        spaceId: resolvedSpaceId,
+      },
+      inverse: null,
+    });
+
+    if (node) {
+      await c.query(
+        `insert into node_mentions
+           (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict (source_node_id, block_id, target_principal_id) do update
+           set snippet = excluded.snippet,
+               updated_at = now()`,
+        [
+          ulid(),
+          ctx.principal.workspace_id,
+          node.id,
+          `task:${change.id}`,
+          agent.id,
+          ctx.principal.id,
+          input.instruction.slice(0, 240),
+        ],
+      );
+    }
+
+    const subs = await c.query<{ filter_dsl: string; filter_ast: WebhookFilterAst | null }>(
+      `select filter_dsl, filter_ast
+         from webhook_subscriptions
+        where workspace_id = $1 and enabled = true`,
+      [ctx.principal.workspace_id],
+    );
+    const candidate = {
+      op: "agent.dispatchTask",
+      changeStatus: "applied",
+      riskClass: 1,
+      actorId: ctx.principal.id,
+      actorKind: ctx.principal.kind,
+      spaceId: resolvedSpaceId,
+      nodeId: node?.id ?? null,
+      nodeType: node?.type ?? null,
+    };
+    let matchedWebhooks = 0;
+    for (const sub of subs.rows) {
+      const ast =
+        sub.filter_ast && Object.keys(sub.filter_ast).length > 0
+          ? sub.filter_ast
+          : parseWebhookFilterDsl(sub.filter_dsl || "");
+      if (matchesWebhookFilter(ast, candidate)) {
+        matchedWebhooks += 1;
+      }
+    }
+
+    return {
+      changeId: change.id,
+      agentId: agent.id,
+      agentName: agent.display_name,
+      agentHandle: agent.handle,
+      nodeId: node?.id ?? null,
+      matchedWebhooks,
     };
   },
 });

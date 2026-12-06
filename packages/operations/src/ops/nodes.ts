@@ -10,7 +10,7 @@ import {
   queryNodeEdges,
   syncNodeLinks,
 } from "../links.js";
-import { syncNodeMentions } from "../mentions.js";
+import { emitAgentMentionOutboxEvents, syncNodeMentions, type NewlyMentionedAgent } from "../mentions.js";
 import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
@@ -419,15 +419,17 @@ export const nodeCreate = defineOp({
           ],
         );
 
+    let newlyMentionedAgents: NewlyMentionedAgent[] = [];
     if (tree) {
       await syncNodeLinks(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
-      await syncNodeMentions(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
+      const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
+      newlyMentionedAgents = mentionRes.newlyMentionedAgents;
     }
     if (input.type === "doc" && input.title.trim()) {
       await bindUncreatedEdges(c, ctx.principal.workspace_id, id, input.title);
     }
 
-    await recordChange(c, ctx, {
+    const change = await recordChange(c, ctx, {
       op: "node.create",
       riskClass: 1,
       nodeId: id,
@@ -441,6 +443,17 @@ export const nodeCreate = defineOp({
       },
       inverse: { kind: "node.delete", nodeId: id },
     });
+
+    if (newlyMentionedAgents.length > 0) {
+      await emitAgentMentionOutboxEvents(c, {
+        workspaceId: ctx.principal.workspace_id,
+        changeId: change.id,
+        nodeId: id,
+        actorId: ctx.principal.id,
+        actorKind: ctx.principal.kind,
+        mentions: newlyMentionedAgents,
+      });
+    }
 
     return { node: toNodeView(res.rows[0]!) };
   },
@@ -651,7 +664,7 @@ export const nodeSetBlocks = defineOp({
 
     // 出链与提及索引跟着正文一起重建
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-    await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
+    const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
 
     const change = await recordChange(c, ctx, {
       op: "node.setBlocks",
@@ -671,6 +684,17 @@ export const nodeSetBlocks = defineOp({
       // 逆操作存整棵树：撤销是一次新的写入，历史永不删
       inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
     });
+
+    if (mentionRes.newlyMentionedAgents.length > 0) {
+      await emitAgentMentionOutboxEvents(c, {
+        workspaceId: ctx.principal.workspace_id,
+        changeId: change.id,
+        nodeId: input.nodeId,
+        actorId: ctx.principal.id,
+        actorKind: ctx.principal.kind,
+        mentions: mentionRes.newlyMentionedAgents,
+      });
+    }
 
     if (!ctx.fromCollab) {
       (ctx.externalDocUpdates ??= []).push({
@@ -779,7 +803,7 @@ export const nodePatchBlocks = defineOp({
     });
 
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-    await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
+    const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
 
     const change = await recordChange(c, ctx, {
       op: "node.patchBlocks",
@@ -799,6 +823,17 @@ export const nodePatchBlocks = defineOp({
       },
       inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
     });
+
+    if (mentionRes.newlyMentionedAgents.length > 0) {
+      await emitAgentMentionOutboxEvents(c, {
+        workspaceId: ctx.principal.workspace_id,
+        changeId: change.id,
+        nodeId: input.nodeId,
+        actorId: ctx.principal.id,
+        actorKind: ctx.principal.kind,
+        mentions: mentionRes.newlyMentionedAgents,
+      });
+    }
 
     if (!ctx.fromCollab) {
       (ctx.externalDocUpdates ??= []).push({
