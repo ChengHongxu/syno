@@ -13,12 +13,18 @@
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
-import { BLOCK_LAST_EDIT, inkOwner } from "@syno/editor";
+import { BLOCK_LAST_EDIT, BLOCK_PROVENANCE, inkOwner } from "@syno/editor";
 import styles from "./AuthorGutter.module.css";
 
 export interface GutterAuthor {
   name: string;
   agent: boolean;
+}
+
+interface ProvenanceInfo {
+  source?: string;
+  tool?: string;
+  rationale?: string;
 }
 
 interface Run {
@@ -28,8 +34,25 @@ interface Run {
   author: string;
   /** Agent 改过、人类还没再碰過：竖线外侧加 wash（未干的墨） */
   pending: boolean;
+  /** 可选块级来源/工具/依据（Agent 写入时自动记录） */
+  provenance: ProvenanceInfo | null;
   top: number;
   height: number;
+}
+
+function extractProvenance(raw: unknown): ProvenanceInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const source = typeof obj.source === "string" && obj.source.trim() ? obj.source.trim() : undefined;
+  const tool = typeof obj.tool === "string" && obj.tool.trim() ? obj.tool.trim() : undefined;
+  const rationale = typeof obj.rationale === "string" && obj.rationale.trim() ? obj.rationale.trim() : undefined;
+  if (!source && !tool && !rationale) return null;
+  return { source, tool, rationale };
+}
+
+function provSig(p: ProvenanceInfo | null): string {
+  if (!p) return "";
+  return `${p.source ?? ""}/${p.tool ?? ""}/${p.rationale ?? ""}`;
 }
 
 interface Props {
@@ -63,14 +86,22 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       if (editor.isDestroyed) return;
       const base = container.getBoundingClientRect();
       const next: Run[] = [];
-      let open: { author: string; pending: boolean; key: string; top: number; bottom: number } | null =
-        null;
+      let open: {
+        author: string;
+        pending: boolean;
+        provenance: ProvenanceInfo | null;
+        provKey: string;
+        key: string;
+        top: number;
+        bottom: number;
+      } | null = null;
       const flush = () => {
         if (!open) return;
         next.push({
           key: open.key,
           author: open.author,
           pending: open.pending,
+          provenance: open.provenance,
           top: open.top - base.top,
           height: Math.max(0, open.bottom - open.top),
         });
@@ -92,7 +123,9 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
         }
         const rect = el.getBoundingClientRect();
         const pending = (node.attrs[BLOCK_LAST_EDIT] as string | null) === author;
-        if (open && open.author === author && open.pending === pending) {
+        const provenance = extractProvenance(node.attrs[BLOCK_PROVENANCE]);
+        const pKey = provSig(provenance);
+        if (open && open.author === author && open.pending === pending && open.provKey === pKey) {
           open.bottom = rect.bottom;
           return;
         }
@@ -101,6 +134,8 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
         open = {
           author,
           pending,
+          provenance,
+          provKey: pKey,
           key: id ?? `${author}-${next.length}`,
           top: rect.top,
           bottom: rect.bottom,
@@ -108,7 +143,9 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
       });
       flush();
 
-      const sig = next.map((r) => `${r.key}:${Math.round(r.top)}:${Math.round(r.height)}`).join("|");
+      const sig = next
+        .map((r) => `${r.key}:${Math.round(r.top)}:${Math.round(r.height)}:${r.pending ? 1 : 0}:${provSig(r.provenance)}`)
+        .join("|");
       if (sig === lastSig.current) return;
       lastSig.current = sig;
       setRuns(next);
@@ -175,6 +212,20 @@ export function AuthorGutter({ editor, containerRef, version, selfId, authors }:
                   {agent ? "Agent" : "成员"} ·{" "}
                   {run.pending ? "尚未被人类复核" : "已复核"}
                 </span>
+                {run.provenance && (
+                  <span className={styles.cardProv}>
+                    {(run.provenance.source || run.provenance.tool) && (
+                      <span className={styles.cardProvLine}>
+                        {run.provenance.source ? `来源：${run.provenance.source}` : ""}
+                        {run.provenance.source && run.provenance.tool ? " · " : ""}
+                        {run.provenance.tool ? `工具：${run.provenance.tool}` : ""}
+                      </span>
+                    )}
+                    {run.provenance.rationale && (
+                      <span className={styles.cardRationale}>{run.provenance.rationale}</span>
+                    )}
+                  </span>
+                )}
               </span>
             </span>
             <span className={styles.rail} />

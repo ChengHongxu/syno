@@ -231,6 +231,9 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       traceId: ulid(),
       audit: { audited: false },
       onExternalDocChange: collab.syncExternalDoc,
+      onExternalMetaChange: (nodeId, editorId) => {
+        collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
+      },
     };
     try {
       const result = await registry.execute(name, req.body, ctx);
@@ -501,6 +504,9 @@ export function buildServer(cfg: Config, pool: Pool, registry: OperationRegistry
       publicBaseUrl: base,
       resolve: (h) => resolve(h, expectedResources),
       onExternalDocChange: collab.syncExternalDoc,
+      onExternalMetaChange: (nodeId, editorId) => {
+        collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
+      },
       presence,
     });
     setImmediate(triggerOutboxFlush);

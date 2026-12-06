@@ -529,3 +529,13 @@ export function FileDocIcon(props: IconProps) {
     </Svg>
   );
 }
+
+/** Agent 标识图标（六边形 + 中心核，与作者边注字形语义一致） */
+export function AgentIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 2.5 20.5 7.5v9L12 21.5 3.5 16.5v-9L12 2.5Z" />
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}

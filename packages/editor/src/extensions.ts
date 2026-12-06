@@ -40,6 +40,7 @@ export const BLOCK_ID = "blockId";
 export const BLOCK_AUTHOR = "author";
 export const BLOCK_LAST_EDIT = "lastEdit";
 export const BLOCK_PROPS = "props";
+export const BLOCK_PROVENANCE = "provenance";
 
 /** 图片对齐方式枚举（供 N2-B 图片块 NodeView 复用） */
 export const IMAGE_ALIGNS = ["left", "center", "right"] as const;
@@ -324,6 +325,12 @@ export const BlockIdentity = Extension.create({
             keepOnSplit: false,
           },
           [BLOCK_PROPS]: {
+            default: null,
+            parseHTML: () => null,
+            renderHTML: () => ({}),
+            keepOnSplit: false,
+          },
+          [BLOCK_PROVENANCE]: {
             default: null,
             parseHTML: () => null,
             renderHTML: () => ({}),

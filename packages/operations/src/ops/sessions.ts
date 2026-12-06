@@ -1,9 +1,11 @@
 import { AppError, ulid } from "@syno/shared";
+import { isBlockTree, treeText } from "@syno/blocks";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { clearOutgoingLinks, syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
+import { hasNodesPlainTextColumn } from "../plain-text.js";
 
 export interface SessionView {
   id: string;
@@ -189,11 +191,20 @@ export const sessionUndo = defineOp({
         fileId?: string;
       };
       if (inv.kind === "node.restoreDoc" && inv.nodeId && inv.doc) {
-        await c.query(
-          `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
-            where id = $1`,
-          [inv.nodeId, JSON.stringify(inv.doc), ctx.principal.id],
-        );
+        const plainText = isBlockTree(inv.doc) ? treeText(inv.doc) : null;
+        if (await hasNodesPlainTextColumn(c, ctx.pool)) {
+          await c.query(
+            `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
+              where id = $1`,
+            [inv.nodeId, JSON.stringify(inv.doc), plainText, ctx.principal.id],
+          );
+        } else {
+          await c.query(
+            `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
+              where id = $1`,
+            [inv.nodeId, JSON.stringify(inv.doc), ctx.principal.id],
+          );
+        }
         await syncNodeLinks(c, ctx.principal.workspace_id, inv.nodeId, inv.doc);
         await syncNodeMentions(c, ctx.principal.workspace_id, inv.nodeId, inv.doc, ctx.principal.id);
         (ctx.externalDocUpdates ??= []).push({

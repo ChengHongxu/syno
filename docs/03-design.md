@@ -3,6 +3,8 @@
 > 目标读者：我自己（实现时对照）与后续接手的 UI 同学。这份文档是「截图验收标准」，不是灵感板。
 > 先用 `ui-ux-pro-max` 拉了一遍知识库类产品的通用方案：结论是 Minimalism & Swiss Style + 密排（density 8）+ 弱动效（motion 3），
 > 但它的默认字体 Atkinson Hyperlegible 没有中文字形、默认灰蓝调性也不承载产品语义，所以字体与色彩我重做，结构规范沿用。
+>
+> **当前体验基线**：涉及人类写作、导航、数据库与弹层交互的部分以替代 Notion 为基线（统一使用非阻塞 `ConfirmDialog`、`ModalShell` 与设计令牌，零原生 `confirm/prompt/alert`）；同时突出 Syno 差异化体验——首页 / `⌘K` / Agent 页内置「3 分钟接入 Agent」向导，编辑器左侧 `AuthorGutter` 悬浮卡原生展示 Agent 身份、复核状态与块级 `provenance`（来源 / 工具 / 依据）。
 
 ---
 

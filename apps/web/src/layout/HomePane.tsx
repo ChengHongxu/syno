@@ -13,6 +13,7 @@ import {
   isProtectedFileUrl,
 } from "../editor/blocks/imageUpload.ts";
 import {
+  AgentIcon,
   BoltIcon,
   FileDocIcon,
   StarIcon,
@@ -51,6 +52,7 @@ interface Props {
   onOpenSearch: () => void;
   onOpenInbox: (tab?: HomeInboxTab) => void;
   onImportMarkdown: () => void;
+  onConnectAgent?: () => void;
 }
 
 const MAX_EXCERPT_LEN = 120;
@@ -230,6 +232,7 @@ export default function HomePane({
   onOpenSearch,
   onOpenInbox,
   onImportMarkdown,
+  onConnectAgent,
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
 
@@ -405,6 +408,17 @@ export default function HomePane({
           <span>命令面板</span>
           <kbd className={styles.kbd}>{formatShortcut("Mod+K")}</kbd>
         </button>
+        {onConnectAgent && (
+          <button
+            type="button"
+            className={styles.quickBtn}
+            onClick={onConnectAgent}
+            data-testid="home-connect-agent"
+          >
+            <AgentIcon size={16} className={styles.quickIcon} />
+            <span>接入 Agent</span>
+          </button>
+        )}
       </section>
 
       {/* 最近访问 / 近期修改 */}
@@ -438,6 +452,15 @@ export default function HomePane({
               >
                 导入 Markdown
               </button>
+              {onConnectAgent && (
+                <button
+                  type="button"
+                  className={styles.quickBtn}
+                  onClick={onConnectAgent}
+                >
+                  接入第一个 Agent
+                </button>
+              )}
             </div>
           </EmptyState>
         ) : (

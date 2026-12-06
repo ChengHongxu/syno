@@ -413,3 +413,59 @@ test("patchTree：insert 与 move 严格校验 MAX_DEPTH（≤ 8 层）", () => 
   );
 });
 
+test("BlockProvenance：normalizeTree / treeToInput / patchTree 完整往返与更新", () => {
+  const tree = normalizeTree(
+    [
+      {
+        id: "BP1",
+        type: "paragraph",
+        text: "由 Agent 整理的性能摘要",
+        provenance: {
+          source: "mcp:claude-code",
+          tool: "node_setBlocks",
+          rationale: "根据评审报告整理核心指标",
+        },
+      },
+      {
+        id: "BP2",
+        type: "paragraph",
+        text: "空白 provenance 会被折叠为 undefined",
+        provenance: { source: "   " },
+      },
+    ],
+    "agent:bot",
+  );
+
+  assert.deepEqual(tree.blocks["BP1"]!.provenance, {
+    source: "mcp:claude-code",
+    tool: "node_setBlocks",
+    rationale: "根据评审报告整理核心指标",
+  });
+  assert.equal(tree.blocks["BP2"]!.provenance, undefined);
+
+  // treeToInput -> normalizeTree 保持 provenance 不丢失
+  const back = normalizeTree(treeToInput(tree), "other");
+  assert.deepEqual(back, tree);
+
+  // patchTree update 支持单独更新或清除 provenance
+  const updated = patchTree(
+    tree,
+    [
+      {
+        op: "update",
+        blockId: "BP1",
+        provenance: { source: "session:S1", tool: "node_patchBlocks", rationale: "补充数据引用" },
+      },
+    ],
+    "agent:bot",
+  );
+  assert.deepEqual(updated.blocks["BP1"]!.provenance, {
+    source: "session:S1",
+    tool: "node_patchBlocks",
+    rationale: "补充数据引用",
+  });
+
+  const cleared = patchTree(updated, [{ op: "update", blockId: "BP1", provenance: null }], "human:cheng");
+  assert.equal(cleared.blocks["BP1"]!.provenance, undefined);
+});
+

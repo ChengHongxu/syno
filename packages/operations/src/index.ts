@@ -549,6 +549,18 @@ export class OperationRegistry {
       }
     }
 
+    const pendingMetaSync = ctx.externalMetaUpdates ?? [];
+    ctx.externalMetaUpdates = undefined;
+    if (ctx.onExternalMetaChange && pendingMetaSync.length > 0) {
+      for (const item of pendingMetaSync) {
+        try {
+          await ctx.onExternalMetaChange(item.nodeId, item.editorId);
+        } catch (err) {
+          console.error("[ops] onExternalMetaChange failed:", err);
+        }
+      }
+    }
+
     if (!turnedIntoProposal && op.afterCommit) {
       const postOut = await op.afterCommit(input, result as never, ctx);
       const verified = op.output.safeParse(postOut);

@@ -1008,5 +1008,32 @@ test("SynoMention：BlockTree ⇄ PM ⇄ Y.Doc 无损往返且导出为标准页
   assert.ok(md.includes("[@设计规范](/p/01JMNT00000000000000000009)"));
 });
 
+test("BlockProvenance：BlockTree ⇄ PM ⇄ Y.Doc 往返不丢来源且不污染 props", () => {
+  const tree = normalizeTree(
+    [
+      {
+        id: "PROV_P1",
+        type: "paragraph",
+        text: "Agent 补充的结论段落",
+        author: "agent:bot",
+        provenance: {
+          source: "mcp:claude-code",
+          tool: "node_patchBlocks",
+          rationale: "汇总架构审计结果",
+        },
+      },
+    ],
+    "agent:bot",
+  );
+  validateTree(tree, schema);
+  const back = roundtrip(tree);
+  assert.deepEqual(back, tree);
+  assert.equal(back.blocks["PROV_P1"]!.props["provenance"], undefined);
+
+  const ydoc = treeToYDoc(tree, schema);
+  const fromY = yDocToTree(ydoc, schema, { authorFallback: "agent:bot" });
+  assert.deepEqual(fromY, tree);
+});
+
 
 

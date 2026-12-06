@@ -18,6 +18,7 @@ import {
   CommentIcon,
   TableIcon,
   BoltIcon,
+  AgentIcon,
   TrashIcon as LucideTrashIcon,
 } from "../components/icons.tsx";
 import { formatShortcut } from "../lib/shortcuts.ts";
@@ -89,6 +90,7 @@ const MoveNodeModal = lazyPanel(() => import("./MoveNodeModal.tsx"), (m) => m.de
 const PageOverflowMenu = lazyPanel(() => import("./PageOverflowMenu.tsx"), (m) => m.PageOverflowMenu);
 const SinglePageExportModal = lazyPanel(() => import("./SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
 const WorkspaceAccountMenu = lazyPanel(() => import("./WorkspaceAccountMenu.tsx"), (m) => m.default);
+const AgentQuickStartModal = lazyPanel(() => import("../agents/AgentQuickStartModal.tsx"), (m) => m.default);
 
 /** 预取顺序 = 被点开的概率：首页、检索、集合、捕获最常用，工作区设置与回收站按需最后预取 */
 const PANEL_PRELOADS: Array<() => Promise<unknown>> = [
@@ -476,6 +478,7 @@ export default function Shell({ token, onLogout }: Props) {
     tab?: ShareModalInitialTab;
     anchorRect?: ShareAnchorRect | null;
   } | null>(null);
+  const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   useEffect(() => onNetworkChange((online) => setIsOffline(!online)), []);
   const [collabPresence, setCollabPresence] = useState<PresenceEntry[]>([]);
@@ -1734,6 +1737,16 @@ export default function Shell({ token, onLogout }: Props) {
         },
       },
       {
+        id: "connect-agent",
+        label: "3 分钟接入 Agent",
+        hint: "创建 Agent、签发 PAT 并复制 MCP 配置",
+        icon: <AgentIcon size={16} />,
+        keywords: "agent mcp connect claude cursor onboarding jieru 接入 智能体 助手",
+        run: () => {
+          setAgentQuickStartOpen(true);
+        },
+      },
+      {
         id: "open-trash",
         label: "打开回收站",
         hint: "还原或彻底删除已删除页面",
@@ -2577,6 +2590,7 @@ export default function Shell({ token, onLogout }: Props) {
                   onOpenSearch={() => setSearchOpen(true)}
                   onOpenInbox={openInbox}
                   onImportMarkdown={() => fileInputRef.current?.click()}
+                  onConnectAgent={() => setAgentQuickStartOpen(true)}
                 />
               </Suspense>
             )}
@@ -2802,10 +2816,18 @@ export default function Shell({ token, onLogout }: Props) {
             refreshNodes();
             refreshInboxCount();
           }}
-          onNavigateNode={(nodeId) => {
+          onNavigateNode={(nodeId, blockId) => {
             setInboxOpen(false);
             setInboxTabRequest(null);
             openById(nodeId);
+            if (blockId) {
+              const nextHash = `#block-${blockId}`;
+              if (window.location.hash === nextHash) {
+                window.dispatchEvent(new HashChangeEvent("hashchange"));
+              } else {
+                window.location.hash = nextHash;
+              }
+            }
           }}
           onCountsChange={setInboxTotal}
         />
@@ -2902,6 +2924,16 @@ export default function Shell({ token, onLogout }: Props) {
             openById(nodeId);
           }}
         />
+      )}
+
+      {agentQuickStartOpen && (
+        <Suspense fallback={null}>
+          <AgentQuickStartModal
+            open={agentQuickStartOpen}
+            token={token}
+            onClose={() => setAgentQuickStartOpen(false)}
+          />
+        </Suspense>
       )}
 
       {moveTargetNode && (

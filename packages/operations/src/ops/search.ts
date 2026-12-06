@@ -1,22 +1,53 @@
+import type { PoolClient } from "pg";
 import { z } from "zod";
-import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
+import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { defineOp } from "../types.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "../block-acl.js";
+import { hasNodesPlainTextColumn } from "../plain-text.js";
+
+/** 运行期探测 ParadeDB pg_search + BM25 索引可用性（进程级缓存），不可用时自动优雅降级为 pg_trgm + plain_text */
+let bm25AvailablePromise: Promise<boolean> | null = null;
+
+async function hasParadeDbBm25(c: PoolClient): Promise<boolean> {
+  if (!bm25AvailablePromise) {
+    bm25AvailablePromise = c
+      .query<{ ok: boolean }>(
+        `select (
+           exists (select 1 from pg_extension where extname = 'pg_search')
+           and exists (
+             select 1 from pg_indexes
+              where tablename = 'nodes'
+                and indexdef ilike '%using bm25%'
+           )
+         ) as ok`,
+      )
+      .then((r) => Boolean(r.rows[0]?.ok))
+      .catch(() => false);
+  }
+  return bm25AvailablePromise;
+}
+
+interface SearchCandidateRow {
+  id: string;
+  title: string;
+  space_id: string;
+  updated_at: Date;
+  doc: unknown;
+  rank_score: number;
+}
 
 /**
- * 检索：标题 + 块文本的匹配，**ACL 先行过滤**。
+ * 检索：标题 + 物化纯文本列（plain_text）匹配，**ACL 先行过滤**。
  *
  * 顺序不能反：先过滤再排序。反过来写就是数据泄漏。
  *
- * 分词仍是待办：本地容器只有 pg_trgm，而它对中文无效（trigram 按字节切，
- * 中文词之间没有可比的三元组，similarity 恒为 0），pg_search 装不进这个
- * 库。所以这里仍是 ILIKE 子串匹配 —— 中文用子串本来就不算差，缺的是词形
- * 归并与相关性排序。换 pg_search 时这条顺序不变。
- *
- * 但「块级命中」是真做了：片段取自命中的那个块，而不是把整篇 JSON
- * 序列化后从中间硬切。后者会把 `{"type":"paragraph","content":[...`
- * 这类结构噪音混进片段里，读起来像乱码。
+ * 检索引擎策略：
+ * 1. 若部署实例启用了 ParadeDB `pg_search` 且对 `nodes` 建有 BM25 索引，优先走 BM25 相关性召回；
+ * 2. 标准 PostgreSQL 18 实例自动降级为 `nodes.title` + `nodes.plain_text` 的 `pg_trgm` GIN 索引召回
+ *    与相似度排序，避免全表扫描 TOAST `doc::text`；
+ * 3. 所有候选在内存中做块级 ACL 脱敏 + 可见纯文本严格二次核验，彻底消除 JSON 结构键名（如 `paragraph` / `blockId`）
+ *    误命中与 `deny_read` 布尔侧信道。
  */
 export const search = defineOp({
   name: "search",
@@ -54,58 +85,89 @@ export const search = defineOp({
     const terms = tokenizeQuery(input.query);
     if (terms.length === 0) return { hits: [] };
 
-    const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-    // 每个词一组条件，参数位置在下面按序号拼
-    const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
-    const termSql = terms.map((t) => {
-      params.push(esc(t));
-      const i = params.length;
-      return `(n.title ilike $${i} or n.doc::text ilike $${i})`;
-    });
-    params.push(subjectOf(ctx.principal.id));
-    const subjectIdx = params.length;
-
-    // 候选多取一些再在内存里排序：SQL 里算不出「标题完全匹配」这种相关性，
-    // 全量拿又不现实，200 条足够覆盖一个词的常见结果
+    const whole = input.query.trim().toLowerCase();
+    const subject = subjectOf(ctx.principal.id);
+    // 候选多取一些再在内存里做精确块级定位与相关性排序，200 条足够覆盖常见查询
     const pool = Math.min(input.limit * 10, 200);
 
-    const res = await c.query<{
-      id: string;
-      title: string;
-      space_id: string;
-      updated_at: Date;
-      doc: unknown;
-    }>(
-      `select n.id, n.title, n.space_id, n.updated_at, n.doc
-         from nodes n
-        where n.workspace_id = $1
-          and n.deleted_at is null
-          and ($2::text is null or n.space_id = $2)
-          and ${termSql.join(" and ")}
-          and ${nodeViewerAclExistsSql(`$${subjectIdx}`, "n")}
-        order by n.updated_at desc
-        limit ${pool}`,
-      params,
-    );
+    const hasPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
+    let rows: SearchCandidateRow[] | null = null;
+
+    if (hasPlainText && (await hasParadeDbBm25(c))) {
+      try {
+        const bm25Query = terms.join(" AND ");
+        const bm25Res = await c.query<SearchCandidateRow>(
+          `select n.id, n.title, n.space_id, n.updated_at, n.doc,
+                  coalesce(paradedb.score(n.id), 0)::double precision as rank_score
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and ($2::text is null or n.space_id = $2)
+              and (n.title @@@ $3 or n.plain_text @@@ $3)
+              and ${nodeViewerAclExistsSql("$4", "n")}
+            order by rank_score desc, n.updated_at desc
+            limit ${pool}`,
+          [ctx.principal.workspace_id, input.spaceId ?? null, bm25Query, subject],
+        );
+        rows = bm25Res.rows;
+      } catch {
+        // ParadeDB 查询遇到特殊语法字符时静默回退至 pg_trgm + plain_text
+        rows = null;
+      }
+    }
+
+    if (!rows) {
+      const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
+      const termSql = terms.map((t) => {
+        params.push(esc(t));
+        const i = params.length;
+        // 优先命中 title / plain_text（走 pg_trgm GIN 索引）；对未升级或未回填行平滑兜底
+        return hasPlainText
+          ? `(n.title ilike $${i} escape '\\' or n.plain_text ilike $${i} escape '\\' or (n.plain_text is null and n.doc is not null and n.doc::text ilike $${i} escape '\\'))`
+          : `(n.title ilike $${i} escape '\\' or (n.doc is not null and n.doc::text ilike $${i} escape '\\'))`;
+      });
+      params.push(subject);
+      const subjectIdx = params.length;
+      params.push(whole);
+      const wholeIdx = params.length;
+
+      const rankExpr = hasPlainText
+        ? `greatest(similarity(n.title, $${wholeIdx}), similarity(coalesce(n.plain_text, ''), $${wholeIdx}))::double precision`
+        : `similarity(n.title, $${wholeIdx})::double precision`;
+
+      const res = await c.query<SearchCandidateRow>(
+        `select n.id, n.title, n.space_id, n.updated_at, n.doc,
+                ${rankExpr} as rank_score
+           from nodes n
+          where n.workspace_id = $1
+            and n.deleted_at is null
+            and ($2::text is null or n.space_id = $2)
+            and ${termSql.join(" and ")}
+            and ${nodeViewerAclExistsSql(`$${subjectIdx}`, "n")}
+          order by rank_score desc, n.updated_at desc
+          limit ${pool}`,
+        params,
+      );
+      rows = res.rows;
+    }
 
     const denyReadMap = await loadBulkDenyReadByNode(
       c,
       ctx.principal,
-      res.rows.map((r) => r.id),
+      rows.map((r) => r.id),
     );
-    const whole = input.query.trim().toLowerCase();
 
-    const scored = res.rows.flatMap((r) => {
+    const scored = rows.flatMap((r) => {
       const title = r.title.toLowerCase();
       const rawTree = isBlockTree(r.doc) ? r.doc : null;
       const denySet = denyReadMap.get(r.id);
       const tree = rawTree && denySet ? redactBlockTree(rawTree, denySet) : rawTree;
-      // 若该文档存在 deny_read 脱敏，再次校验可见标题 + 可见正文是否仍满足全部检索词元，消除布尔侧信道
-      if (denySet && denySet.size > 0) {
-        const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}`;
-        if (!terms.every((t) => visibleText.includes(t.toLowerCase()))) {
-          return [];
-        }
+      // 始终基于「标题 + 脱敏后可见纯文本」核验全部词元：
+      // 既消除 deny_read 布尔侧信道，也保证 JSON 结构字段名永不产生误命中
+      const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}`;
+      if (!terms.every((t) => visibleText.includes(t.toLowerCase()))) {
+        return [];
       }
       const hit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
       const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
@@ -119,10 +181,12 @@ export const search = defineOp({
       else if (hit) {
         score = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
       }
+      // 叠加来自 BM25 / pg_trgm 的细粒度相关性作为同档位排序权重
+      const engineBoost = Number.isFinite(r.rank_score) ? Math.min(r.rank_score * 5, 5) : 0;
       return [{
         r,
         hit,
-        score,
+        score: score + engineBoost,
         matchIn,
       }];
     });
@@ -186,6 +250,21 @@ export function tokenizeQuery(query: string): string[] {
   return out.slice(0, 6);
 }
 
+function blockSearchText(block: Block): string {
+  const inline = block.content
+    .map((n) => {
+      if (n.type === "hardBreak") return " ";
+      if (n.type === "inlineMath") return n.latex ?? "";
+      if (n.type === "mention") return n.label ? `@${n.label}` : "";
+      return n.text ?? " ";
+    })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (inline) return inline;
+  return blockText(block).replace(/\s+/g, " ").trim();
+}
+
 function findBlockByTerms(tree: BlockTree | null, terms: string[]): BlockHit | null {
   if (!tree || terms.length === 0) return null;
   const lowered = terms.map((t) => t.toLowerCase());
@@ -195,7 +274,7 @@ function findBlockByTerms(tree: BlockTree | null, terms: string[]): BlockHit | n
   for (const id of order) {
     const block = tree.blocks[id];
     if (!block) continue;
-    const text = block.content.map((n) => n.text ?? " ").join("").replace(/\s+/g, " ").trim();
+    const text = blockSearchText(block);
     if (!text) continue;
     const low = text.toLowerCase();
     candidates.push({ id, text, low });
@@ -263,7 +342,7 @@ export function findBlock(tree: BlockTree | null, needle: string): BlockHit | nu
   for (const id of order) {
     const block = tree.blocks[id];
     if (!block) continue;
-    const text = block.content.map((n) => n.text ?? " ").join("").replace(/\s+/g, " ").trim();
+    const text = blockSearchText(block);
     if (!text) continue;
     const idx = text.toLowerCase().indexOf(needle);
     if (idx < 0) continue;

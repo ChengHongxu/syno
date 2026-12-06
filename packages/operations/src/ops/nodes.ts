@@ -1,7 +1,7 @@
 import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
-import type { NodeRow } from "@syno/db";
-import { defineOp } from "../types.js";
+import type { NodeMetaRow, NodeRow } from "@syno/db";
+import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import {
   bindUncreatedEdges,
@@ -33,14 +33,64 @@ import {
   blockText,
   diffTrees,
   isBlockTree,
+  normalizeBlockProvenance,
   normalizeTree,
   patchTree,
   treeText,
   type BlockTree,
 } from "@syno/blocks";
 import { getSchema, validateTree } from "@syno/editor";
+import { hasNodesPlainTextColumn } from "../plain-text.js";
 
 const NodeTypeSchema = z.enum(["doc", "collection", "record", "view", "canvas", "file", "link"]);
+
+/** 节点列表/回收站查询专用轻量列集合（显式跳过大字段 doc 与 plain_text，避免拉取 TOAST 数据） */
+const NODE_META_COLS = `
+  n.id, n.workspace_id, n.space_id, n.parent_id, n.type, n.title, n.props,
+  n.sort_key, n.created_by, n.updated_by, n.review_state, n.verified_by,
+  n.verified_at, n.review_due_at, n.deleted_at, n.created_at, n.updated_at
+`;
+
+/**
+ * 为 Agent 新增或改动的块自动补齐块级来源元数据（source / tool / rationale），
+ * 显式传入的字段优先保留；人类写入保持干净不注入。
+ */
+function stampAgentProvenance(
+  tree: BlockTree,
+  blockIds: Iterable<string>,
+  ctx: OpContext,
+  tool: string,
+  rationale?: string,
+): void {
+  if (ctx.principal.kind !== "agent") return;
+  const defaultSource = ctx.sessionId
+    ? `session:${ctx.sessionId}`
+    : `agent:${ctx.principal.handle}`;
+  const defaultRationale = rationale?.trim() ? rationale.trim().slice(0, 1000) : undefined;
+  for (const id of blockIds) {
+    const block = tree.blocks[id];
+    if (!block) continue;
+    const prov = normalizeBlockProvenance({
+      source: block.provenance?.source ?? defaultSource,
+      tool: block.provenance?.tool ?? tool,
+      rationale: block.provenance?.rationale ?? defaultRationale,
+    });
+    if (prov) block.provenance = prov;
+  }
+}
+
+/** 对整树替换场景（node.setBlocks），未改动且调用方未覆写的块沿用原 provenance，避免历史溯源丢失 */
+function preserveUnchangedProvenance(
+  before: BlockTree,
+  after: BlockTree,
+  changedIds: ReadonlySet<string>,
+): void {
+  for (const [id, block] of Object.entries(after.blocks)) {
+    if (changedIds.has(id) || block.provenance) continue;
+    const prev = before.blocks[id]?.provenance;
+    if (prev) block.provenance = { ...prev };
+  }
+}
 
 /**
  * 写入前的最后一道校验：块树必须在编辑器里打得开。
@@ -70,7 +120,7 @@ export interface NodeView {
   updatedAt: string;
 }
 
-export function toNodeView(r: NodeRow): NodeView {
+export function toNodeView(r: NodeMetaRow): NodeView {
   return {
     id: r.id,
     type: r.type,
@@ -99,7 +149,7 @@ export interface TrashNodeView {
   updatedAt: string;
 }
 
-export function toTrashNodeView(r: NodeRow): TrashNodeView {
+export function toTrashNodeView(r: NodeMetaRow): TrashNodeView {
   return {
     id: r.id,
     type: r.type,
@@ -319,28 +369,53 @@ export const nodeCreate = defineOp({
 
     const tree: BlockTree | null =
       input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
-    if (tree) assertOpenable(tree);
+    if (tree) {
+      stampAgentProvenance(tree, Object.keys(tree.blocks), ctx, "node.create");
+      assertOpenable(tree);
+    }
     const id = ulid();
     const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
+    const plainText = tree ? treeText(tree) : null;
+    const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
 
-    const res = await c.query<NodeRow>(
-      `insert into nodes
-        (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
-       values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
-       returning *`,
-      [
-        id,
-        ctx.principal.workspace_id,
-        spaceId,
-        input.parentId ?? null,
-        input.type,
-        input.title,
-        JSON.stringify(input.props ?? {}),
-        tree ? JSON.stringify(tree) : null,
-        sortKey,
-        ctx.principal.id,
-      ],
-    );
+    const res = withPlainText
+      ? await c.query<NodeRow>(
+          `insert into nodes
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11)
+           returning *`,
+          [
+            id,
+            ctx.principal.workspace_id,
+            spaceId,
+            input.parentId ?? null,
+            input.type,
+            input.title,
+            JSON.stringify(input.props ?? {}),
+            tree ? JSON.stringify(tree) : null,
+            plainText,
+            sortKey,
+            ctx.principal.id,
+          ],
+        )
+      : await c.query<NodeRow>(
+          `insert into nodes
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
+           returning *`,
+          [
+            id,
+            ctx.principal.workspace_id,
+            spaceId,
+            input.parentId ?? null,
+            input.type,
+            input.title,
+            JSON.stringify(input.props ?? {}),
+            tree ? JSON.stringify(tree) : null,
+            sortKey,
+            ctx.principal.id,
+          ],
+        );
 
     if (tree) {
       await syncNodeLinks(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
@@ -443,8 +518,8 @@ export const nodeList = defineOp({
       await sweepExpiredNodes(c, ctx.principal.workspace_id);
     }
     const excludeTypes = input.excludeTypes && input.excludeTypes.length > 0 ? input.excludeTypes : null;
-    const res = await c.query<NodeRow>(
-      `select n.* from nodes n
+    const res = await c.query<NodeMetaRow>(
+      `select ${NODE_META_COLS} from nodes n
         where n.workspace_id = $1 and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)
           and ($3::text is null or n.parent_id = $3)
@@ -523,14 +598,24 @@ export const nodeSetBlocks = defineOp({
     assertOpenable(after);
     const diff = diffTrees(before, after);
     await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff);
+    const touchedIds = new Set([...diff.added, ...diff.changed]);
+    preserveUnchangedProvenance(before, after, touchedIds);
+    stampAgentProvenance(after, touchedIds, ctx, "node.setBlocks", input.rationale);
 
     await ensureBaselineRevisionBeforeEdit(c, row);
 
-    const updated = await c.query<NodeRow>(
-      `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
-        where id = $1 returning *`,
-      [input.nodeId, JSON.stringify(after), ctx.principal.id],
-    );
+    const plainText = treeText(after);
+    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
+      ? await c.query<NodeRow>(
+          `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, JSON.stringify(after), plainText, ctx.principal.id],
+        )
+      : await c.query<NodeRow>(
+          `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, JSON.stringify(after), ctx.principal.id],
+        );
 
     await captureNodeRevision(c, {
       workspaceId: ctx.principal.workspace_id,
@@ -637,14 +722,22 @@ export const nodePatchBlocks = defineOp({
     if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
       throw new AppError("bad_request", "补丁没有产生任何改动");
     }
+    stampAgentProvenance(after, [...diff.added, ...diff.changed], ctx, "node.patchBlocks", input.rationale);
 
     await ensureBaselineRevisionBeforeEdit(c, row);
 
-    const updated = await c.query<NodeRow>(
-      `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
-        where id = $1 returning *`,
-      [input.nodeId, JSON.stringify(after), ctx.principal.id],
-    );
+    const plainText = treeText(after);
+    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
+      ? await c.query<NodeRow>(
+          `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, JSON.stringify(after), plainText, ctx.principal.id],
+        )
+      : await c.query<NodeRow>(
+          `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, JSON.stringify(after), ctx.principal.id],
+        );
 
     await captureNodeRevision(c, {
       workspaceId: ctx.principal.workspace_id,
@@ -858,6 +951,12 @@ export const nodeUpdateTitle = defineOp({
     if (row.type === "doc" && input.title.trim()) {
       await bindUncreatedEdges(c, ctx.principal.workspace_id, input.nodeId, input.title);
     }
+    if (!ctx.fromCollab) {
+      (ctx.externalMetaUpdates ??= []).push({
+        nodeId: input.nodeId,
+        editorId: ctx.principal.id,
+      });
+    }
     await recordChange(c, ctx, {
       op: "node.updateTitle",
       riskClass: 1,
@@ -948,6 +1047,12 @@ export const nodeUpdateProps = defineOp({
         where id = $1 returning *`,
       [input.nodeId, JSON.stringify(nextProps), ctx.principal.id],
     );
+    if (!ctx.fromCollab) {
+      (ctx.externalMetaUpdates ??= []).push({
+        nodeId: input.nodeId,
+        editorId: ctx.principal.id,
+      });
+    }
     await recordChange(c, ctx, {
       op: "node.updateProps",
       riskClass: 1,
@@ -1005,24 +1110,46 @@ export const nodeDuplicate = defineOp({
 
     const id = ulid();
     const sortKey = await nextSortKey(c, src.space_id, src.parent_id);
-    const res = await c.query<NodeRow>(
-      `insert into nodes
-        (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
-       values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
-       returning *`,
-      [
-        id,
-        ctx.principal.workspace_id,
-        src.space_id,
-        src.parent_id,
-        src.type,
-        nextTitle,
-        JSON.stringify(baseProps),
-        clonedDoc ? JSON.stringify(clonedDoc) : null,
-        sortKey,
-        ctx.principal.id,
-      ],
-    );
+    const plainText = clonedDoc ? treeText(clonedDoc) : null;
+    const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
+    const res = withPlainText
+      ? await c.query<NodeRow>(
+          `insert into nodes
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11)
+           returning *`,
+          [
+            id,
+            ctx.principal.workspace_id,
+            src.space_id,
+            src.parent_id,
+            src.type,
+            nextTitle,
+            JSON.stringify(baseProps),
+            clonedDoc ? JSON.stringify(clonedDoc) : null,
+            plainText,
+            sortKey,
+            ctx.principal.id,
+          ],
+        )
+      : await c.query<NodeRow>(
+          `insert into nodes
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
+           returning *`,
+          [
+            id,
+            ctx.principal.workspace_id,
+            src.space_id,
+            src.parent_id,
+            src.type,
+            nextTitle,
+            JSON.stringify(baseProps),
+            clonedDoc ? JSON.stringify(clonedDoc) : null,
+            sortKey,
+            ctx.principal.id,
+          ],
+        );
 
     if (clonedDoc) {
       await syncNodeLinks(c, ctx.principal.workspace_id, id, clonedDoc, ctx.principal.id);
@@ -1210,8 +1337,8 @@ export const nodeListTrash = defineOp({
       filterParams,
     );
     const total = countRes.rows[0]?.total ?? 0;
-    const res = await c.query<NodeRow>(
-      `select n.* from nodes n
+    const res = await c.query<NodeMetaRow>(
+      `select ${NODE_META_COLS} from nodes n
        ${whereSql}
         order by n.deleted_at desc, n.id desc
         limit $5 offset $6`,

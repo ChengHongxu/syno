@@ -197,7 +197,8 @@ function subtreesEqual(a: BlockTree, b: BlockTree, rootId: string): boolean {
     (ba.lastEdit ?? null) !== (bb.lastEdit ?? null) ||
     ba.children.length !== bb.children.length ||
     canonicalJson(ba.content) !== canonicalJson(bb.content) ||
-    canonicalJson(ba.props) !== canonicalJson(bb.props)
+    canonicalJson(ba.props) !== canonicalJson(bb.props) ||
+    canonicalJson(ba.provenance ?? null) !== canonicalJson(bb.provenance ?? null)
   ) {
     return false;
   }

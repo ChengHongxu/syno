@@ -93,6 +93,13 @@ export interface OpContext {
     doc: unknown,
     editorId: string,
   ) => void | Promise<void>;
+  /** 事务内收集的非协作渠道元信息变更（标题/属性），在事务提交后通知在线协作客户端刷新 */
+  externalMetaUpdates?: Array<{
+    nodeId: string;
+    editorId: string;
+  }>;
+  /** 由服务端注入：在事务提交后向在线协作房间广播标题/属性更新通知 */
+  onExternalMetaChange?: (nodeId: string, editorId: string) => void | Promise<void>;
 }
 
 /**

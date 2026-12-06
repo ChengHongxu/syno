@@ -541,9 +541,31 @@ export default function EditorPane({
 
   useEffect(() => {
     if (!localReady) return;
+    let disposed = false;
     const wsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/collab`;
     const mcpAgents = new Map<string, PresenceEntry & { expiresAt: number }>();
     let emitPresenceFn: (() => void) | null = null;
+
+    const refreshExternalMeta = (editorId?: string) => {
+      const fromSelf = Boolean(editorId && editorId === traceRef.current.selfId);
+      callOp<{ node: NodeMeta }>("node.get", { nodeId, includeDoc: false }, token)
+        .then((data) => {
+          if (disposed) return;
+          const keepLocalTitle = fromSelf && localTitleEditedRef.current === nodeId;
+          const merged = keepLocalTitle
+            ? { ...data.node, title: titleLiveRef.current }
+            : data.node;
+          if (!keepLocalTitle && data.node.title !== titleLiveRef.current) {
+            localTitleEditedRef.current = null;
+            setTitleLive(data.node.title);
+            setExternalTitleVersion((v) => v + 1);
+          }
+          setNodeMeta(merged);
+          putCachedDocMeta(merged);
+          onMetaLoadedRef.current?.(merged);
+        })
+        .catch(() => {});
+    };
 
     const provider = new HocuspocusProvider({
       url: wsUrl,
@@ -569,6 +591,7 @@ export default function EditorPane({
       onStateless({ payload }: { payload: string }) {
         let msg: {
           type?: string;
+          editorId?: string;
           entry?: {
             principalId?: string;
             displayName?: string;
@@ -591,6 +614,11 @@ export default function EditorPane({
         if (msg.type === "external-doc-updated") {
           setTraceVersion((v) => v + 1);
           setPersistedVersion((v) => v + 1);
+          refreshExternalMeta(msg.editorId);
+          return;
+        }
+        if (msg.type === "external-meta-updated") {
+          refreshExternalMeta(msg.editorId);
           return;
         }
         if (msg.type !== "persisted" && msg.type !== "persist-failed") return;
@@ -685,6 +713,7 @@ export default function EditorPane({
     ydoc.on("update", markEditing);
 
     return () => {
+      disposed = true;
       window.clearInterval(sweepTimer);
       if (awareness) awareness.off("change", emitPresence);
       ydoc.off("update", markEditing);

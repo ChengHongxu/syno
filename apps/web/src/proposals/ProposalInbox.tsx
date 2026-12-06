@@ -138,7 +138,7 @@ export interface ProposalInboxProps {
   initialTabVersion?: number;
   onClose: () => void;
   onApplied?: () => void;
-  onNavigateNode?: (nodeId: string) => void;
+  onNavigateNode?: (nodeId: string, blockId?: string | null) => void;
   onCountsChange?: (total: number) => void;
 }
 
@@ -562,7 +562,7 @@ export default function ProposalInbox({
     if (!m.readAt) {
       await callOp("inbox.markMentionRead", { mentionIds: [m.id] }, token).catch(() => {});
     }
-    onNavigateNode?.(m.sourceNodeId);
+    onNavigateNode?.(m.sourceNodeId, m.blockId || null);
   }
 
   /* ── 过期知识动作 ── */

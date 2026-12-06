@@ -512,3 +512,33 @@ test("patchYDocIncremental：支持重排、删块、同 ID 改块类型与清�
   assert.deepEqual(yDocToTree(ydoc, schema), { version: 1, root: [], blocks: {} });
 });
 
+test("patchYDocIncremental：仅变更 block provenance 时也能正确同步", () => {
+  const base = normalizeTree(
+    [{ id: "P1", type: "paragraph", text: "正文不变", author: "agent:bot" }],
+    "agent:bot",
+  );
+  const ydoc = treeToYDoc(base, schema);
+
+  const withProv = normalizeTree(
+    [
+      {
+        id: "P1",
+        type: "paragraph",
+        text: "正文不变",
+        author: "agent:bot",
+        provenance: { source: "mcp:codex", tool: "node_patchBlocks", rationale: "自动标注来源" },
+      },
+    ],
+    "agent:bot",
+  );
+  assert.equal(patchYDocIncremental(withProv, schema, ydoc), true);
+  assert.equal(patchYDocIncremental(withProv, schema, ydoc), false);
+
+  const back = yDocToTree(ydoc, schema, { authorFallback: "agent:bot" });
+  assert.deepEqual(back.blocks["P1"]!.provenance, {
+    source: "mcp:codex",
+    tool: "node_patchBlocks",
+    rationale: "自动标注来源",
+  });
+});
+

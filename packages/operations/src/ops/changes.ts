@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isBlockTree } from "@syno/blocks";
 import { defineOp } from "../types.js";
+import { verifyAuditChain } from "../audit.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
 
@@ -180,61 +181,12 @@ export const changeVerify = defineOp({
   reversible: false,
   mcp: true,
   async execute(_input, ctx, c) {
-    const { canonicalJson, sha256Hex } = await import("@syno/shared");
-    const res = await c.query<{
-      seq: string;
-      id: string;
-      workspace_id: string;
-      principal_id: string;
-      credential_id: string | null;
-      session_id: string | null;
-      node_id: string | null;
-      op: string;
-      risk_class: number;
-      payload: Record<string, unknown>;
-      inverse: Record<string, unknown> | null;
-      status: string;
-      prev_hash: string | null;
-      hash: string;
-    }>(
-      `select seq, id, workspace_id, principal_id, credential_id, session_id, node_id,
-              op, risk_class, payload, inverse, status, prev_hash, hash
-         from changes where workspace_id = $1 order by seq`,
-      [ctx.principal.workspace_id],
-    );
-
-    let prevHash: string | null = null;
-    let checked = 0;
-    for (const row of res.rows) {
-      const meta = {
-        workspaceId: row.workspace_id,
-        principalId: row.principal_id,
-        credentialId: row.credential_id,
-        sessionId: row.session_id,
-        nodeId: row.node_id,
-        op: row.op,
-        riskClass: row.risk_class,
-        status: row.status,
-      };
-      const expected = sha256Hex(
-        canonicalJson({ prevHash, meta, payload: row.payload, inverse: row.inverse }),
-      );
-      if (row.prev_hash !== prevHash || row.hash !== expected) {
-        return {
-          ok: false,
-          checked,
-          brokenAtSeq: row.seq,
-          headHash: res.rows.at(-1)?.hash ?? null,
-        };
-      }
-      prevHash = row.hash;
-      checked++;
-    }
+    const res = await verifyAuditChain(c, ctx.principal.workspace_id);
     return {
-      ok: true,
-      checked,
-      brokenAtSeq: null,
-      headHash: prevHash,
+      ok: res.ok,
+      checked: res.checked,
+      brokenAtSeq: res.brokenAt,
+      headHash: res.headHash,
     };
   },
 });

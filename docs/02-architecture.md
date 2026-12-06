@@ -2,6 +2,12 @@
 
 > 配套文档：`01-product-thesis.md`（为什么）、`05-decisions.md`（待你拍板的选型）。
 > 本文的每条选型都尽量给出「为什么不是另一个」和「什么情况下要换」。
+>
+> **实现现状对齐说明（2026）**：
+> - **数据与存储**：PostgreSQL 18 + 原生 `pg` 连接池 + 显式编号 SQL 迁移（`packages/db/migrations/0001`–`0027`），未引入 ORM 抽象层；附件默认本地/S3 兼容存储。
+> - **接口层**：单仓 Fastify 服务统一暴露 `/api/ops/:name`（Operation Registry）、MCP Streamable HTTP（`/mcp` + OAuth 2.1/PAT + `/.well-known/oauth-protected-resource`）、Hocuspocus WebSocket（`/collab`，支持只读协作流与 `patchYDocIncremental` 块级增量同步）以及公开分享 SSR（`/s/:token`）。
+> - **搜索实现**：`nodes.plain_text` 物化纯文本列 + `pg_trgm` GIN 索引，并在运行时自动检测 ParadeDB `pg_search` BM25 索引（存在时优先启用，原版 PG 18 自动平滑降级），同时在内存层对可见文本做 `block_acl` (`deny_read`) 脱敏后二次校验，避免 JSON 键名误命中与权限泄露。
+> - **人机协同与治理**：块模型原生携带 `author` / `lastEdit` / `provenance`（`source` / `tool` / `rationale`），审计链支持分页哈希校验（`verifyAuditChain`）；原 M6 商业化空壳模块（billing / org-sso / plugins / desktop）已清理移除，聚焦核心协作与治理能力。
 
 ---
 

@@ -20,6 +20,7 @@ export interface McpDeps {
   publicBaseUrl?: string;
   resolve: (authHeader: string | undefined) => Promise<McpAuthInfo | null>;
   onExternalDocChange?: OpContext["onExternalDocChange"];
+  onExternalMetaChange?: OpContext["onExternalMetaChange"];
   presence?: AgentActivityTracker;
 }
 
@@ -168,6 +169,7 @@ async function dispatch(
         traceId: ulid(),
         audit: { audited: false },
         onExternalDocChange: deps.onExternalDocChange,
+        onExternalMetaChange: deps.onExternalMetaChange,
       };
       try {
         const result = await deps.registry.execute(opName, args, ctx);

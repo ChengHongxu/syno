@@ -15,7 +15,7 @@
  *    够用；全量读回客户端是另一种形式的故障。
  */
 import { AppError, keyBetween, ulid } from "@syno/shared";
-import { normalizeTree } from "@syno/blocks";
+import { normalizeTree, treeText } from "@syno/blocks";
 import { markdownToInput } from "@syno/editor";
 import { z } from "zod";
 import type { NodeRow } from "@syno/db";
@@ -23,6 +23,7 @@ import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
 export const FIELD_TYPES = [
@@ -1445,24 +1446,45 @@ export const recordCreate = defineOp({
       ? normalizeTree(markdownToInput(bodyMd), ctx.principal.id)
       : null;
     const docJson = parsedTree ? JSON.stringify(parsedTree) : null;
+    const plainText = parsedTree ? treeText(parsedTree) : null;
+    const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
 
-    const res = await c.query<NodeRow>(
-      `insert into nodes
-        (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
-       values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$9)
-       returning *`,
-      [
-        ulid(),
-        ctx.principal.workspace_id,
-        collection.space_id,
-        input.collectionId,
-        title,
-        JSON.stringify(props),
-        docJson,
-        sortKey,
-        ctx.principal.id,
-      ],
-    );
+    const res = withPlainText
+      ? await c.query<NodeRow>(
+          `insert into nodes
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
+           values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$10,$10)
+           returning *`,
+          [
+            ulid(),
+            ctx.principal.workspace_id,
+            collection.space_id,
+            input.collectionId,
+            title,
+            JSON.stringify(props),
+            docJson,
+            plainText,
+            sortKey,
+            ctx.principal.id,
+          ],
+        )
+      : await c.query<NodeRow>(
+          `insert into nodes
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+           values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$9)
+           returning *`,
+          [
+            ulid(),
+            ctx.principal.workspace_id,
+            collection.space_id,
+            input.collectionId,
+            title,
+            JSON.stringify(props),
+            docJson,
+            sortKey,
+            ctx.principal.id,
+          ],
+        );
     const created = res.rows[0]!;
     await syncRecordRelationEdges(c, ctx.principal.workspace_id, created.id, fields, props, ctx.principal.id);
     if (parsedTree) {

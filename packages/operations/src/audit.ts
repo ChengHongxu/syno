@@ -143,61 +143,82 @@ export interface AuditChainVerification {
   headHash: string | null;
 }
 
+const AUDIT_VERIFY_BATCH_SIZE = 1000;
+
 /**
  * 校验指定工作空间的审计哈希链完整性（与 change.verify 同源算法）。
+ * 按 seq 游标分批拉取（每批 1000 条），避免工作空间审计记录增长后一次性加载全表引发 OOM。
  */
 export async function verifyAuditChain(
   db: Pool | PoolClient,
   workspaceId: string,
 ): Promise<AuditChainVerification> {
-  const res = await db.query<{
-    seq: string;
-    workspace_id: string;
-    principal_id: string;
-    credential_id: string | null;
-    session_id: string | null;
-    node_id: string | null;
-    op: string;
-    risk_class: number;
-    payload: Record<string, unknown>;
-    inverse: Record<string, unknown> | null;
-    status: string;
-    prev_hash: string | null;
-    hash: string;
-  }>(
-    `select seq, workspace_id, principal_id, credential_id, session_id, node_id,
-            op, risk_class, payload, inverse, status, prev_hash, hash
-       from changes where workspace_id = $1 order by seq asc`,
-    [workspaceId],
-  );
-
   let prevHash: string | null = null;
   let checked = 0;
-  for (const row of res.rows) {
-    const meta = {
-      workspaceId: row.workspace_id,
-      principalId: row.principal_id,
-      credentialId: row.credential_id,
-      sessionId: row.session_id,
-      nodeId: row.node_id,
-      op: row.op,
-      riskClass: row.risk_class,
-      status: row.status,
-    };
-    const expected = sha256Hex(
-      canonicalJson({ prevHash, meta, payload: row.payload, inverse: row.inverse }),
+  let lastSeq = "0";
+
+  while (true) {
+    const res = await db.query<{
+      seq: string;
+      workspace_id: string;
+      principal_id: string;
+      credential_id: string | null;
+      session_id: string | null;
+      node_id: string | null;
+      op: string;
+      risk_class: number;
+      payload: Record<string, unknown>;
+      inverse: Record<string, unknown> | null;
+      status: string;
+      prev_hash: string | null;
+      hash: string;
+    }>(
+      `select seq, workspace_id, principal_id, credential_id, session_id, node_id,
+              op, risk_class, payload, inverse, status, prev_hash, hash
+         from changes
+        where workspace_id = $1
+          and seq > $2::bigint
+        order by seq asc
+        limit $3`,
+      [workspaceId, lastSeq, AUDIT_VERIFY_BATCH_SIZE],
     );
-    if (row.prev_hash !== prevHash || row.hash !== expected) {
-      return {
-        ok: false,
-        checked,
-        brokenAt: row.seq,
-        headHash: res.rows.at(-1)?.hash ?? null,
+
+    if (res.rows.length === 0) break;
+
+    for (const row of res.rows) {
+      const meta = {
+        workspaceId: row.workspace_id,
+        principalId: row.principal_id,
+        credentialId: row.credential_id,
+        sessionId: row.session_id,
+        nodeId: row.node_id,
+        op: row.op,
+        riskClass: row.risk_class,
+        status: row.status,
       };
+      const expected = sha256Hex(
+        canonicalJson({ prevHash, meta, payload: row.payload, inverse: row.inverse }),
+      );
+      if (row.prev_hash !== prevHash || row.hash !== expected) {
+        const headRes = await db.query<{ hash: string }>(
+          "select hash from changes where workspace_id = $1 order by seq desc limit 1",
+          [workspaceId],
+        );
+        return {
+          ok: false,
+          checked,
+          brokenAt: row.seq,
+          headHash: headRes.rows[0]?.hash ?? null,
+        };
+      }
+      prevHash = row.hash;
+      checked++;
+      lastSeq = row.seq;
     }
-    prevHash = row.hash;
-    checked++;
+
+    if (res.rows.length < AUDIT_VERIFY_BATCH_SIZE) break;
   }
+
   return {
     ok: true,
     checked,

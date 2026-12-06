@@ -13,9 +13,23 @@
  */
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { Transform } from "@tiptap/pm/transform";
-import { normalizeBlockProps, type Block, type BlockTree, type InlineNode } from "@syno/blocks";
+import {
+  normalizeBlockProps,
+  normalizeBlockProvenance,
+  type Block,
+  type BlockProvenance,
+  type BlockTree,
+  type InlineNode,
+} from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
-import { BLOCK_AUTHOR, BLOCK_ID, BLOCK_LAST_EDIT, BLOCK_NODE_TYPES, BLOCK_PROPS } from "./extensions.js";
+import {
+  BLOCK_AUTHOR,
+  BLOCK_ID,
+  BLOCK_LAST_EDIT,
+  BLOCK_NODE_TYPES,
+  BLOCK_PROPS,
+  BLOCK_PROVENANCE,
+} from "./extensions.js";
 
 /**
  * 容器节点：内容只能是子块。
@@ -216,7 +230,15 @@ function propsOf(block: Block, schema: Schema): Record<string, unknown> {
   const props: Record<string, unknown> = { ...block.props };
   // 原生属性以 PM 节点属性为准，但存储里也保留一份，便于查询与 diff
   for (const key of Object.keys(spec?.spec.attrs ?? {})) {
-    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_LAST_EDIT || key === BLOCK_PROPS) continue;
+    if (
+      key === BLOCK_ID ||
+      key === BLOCK_AUTHOR ||
+      key === BLOCK_LAST_EDIT ||
+      key === BLOCK_PROPS ||
+      key === BLOCK_PROVENANCE
+    ) {
+      continue;
+    }
     if (props[key] === undefined && block.props[key] === undefined) props[key] = undefined;
   }
   for (const [key, value] of Object.entries(props)) if (value === undefined) delete props[key];
@@ -274,6 +296,8 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   attrs[BLOCK_ID] = block.id;
   if (block.author) attrs[BLOCK_AUTHOR] = block.author;
   if (block.lastEdit) attrs[BLOCK_LAST_EDIT] = block.lastEdit;
+  const prov = normalizeBlockProvenance(block.provenance);
+  if (prov) attrs[BLOCK_PROVENANCE] = prov;
   if (Object.keys(effectiveProps).length > 0) {
     const preserved = { ...effectiveProps };
     if (block.type === "toggle") {
@@ -349,7 +373,15 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
   const props: Record<string, unknown> = { ...((node.attrs[BLOCK_PROPS] as Record<string, unknown> | null) ?? {}) };
   // 原生属性回写到 props，保证存储里可查询；清空为 null/undefined 时同步移除旧值
   for (const [key] of Object.entries(node.type.spec.attrs ?? {})) {
-    if (key === BLOCK_ID || key === BLOCK_AUTHOR || key === BLOCK_LAST_EDIT || key === BLOCK_PROPS) continue;
+    if (
+      key === BLOCK_ID ||
+      key === BLOCK_AUTHOR ||
+      key === BLOCK_LAST_EDIT ||
+      key === BLOCK_PROPS ||
+      key === BLOCK_PROVENANCE
+    ) {
+      continue;
+    }
     const value = node.attrs[key];
     if (value === undefined || value === null) {
       delete props[key];
@@ -364,6 +396,9 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
 
   const children: string[] = [];
   const content: InlineNode[] = node.isTextblock ? inlineFromPM(node.content.content as never) : [];
+  const provenance = normalizeBlockProvenance(
+    node.attrs[BLOCK_PROVENANCE] as BlockProvenance | null | undefined,
+  );
 
   return {
     id: (node.attrs[BLOCK_ID] as string | null) ?? "",
@@ -372,6 +407,7 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
     props,
     author: (node.attrs[BLOCK_AUTHOR] as string | null) ?? authorFallback ?? "",
     lastEdit: (node.attrs[BLOCK_LAST_EDIT] as string | null) ?? authorFallback ?? "",
+    ...(provenance ? { provenance } : {}),
     children,
   };
 }

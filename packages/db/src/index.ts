@@ -51,6 +51,7 @@ export type NodeRow = {
   title: string;
   props: Record<string, unknown>;
   doc: unknown;
+  plain_text?: string | null;
   sort_key: string;
   created_by: string;
   updated_by: string;
@@ -62,6 +63,9 @@ export type NodeRow = {
   created_at: Date;
   updated_at: Date;
 };
+
+/** 不含大字段 doc / plain_text 的轻量节点元信息行（供 node.list / node.listTrash 等列表查询复用） */
+export type NodeMetaRow = Omit<NodeRow, "doc" | "plain_text">;
 
 export type ChangeRow = {
   seq: string;

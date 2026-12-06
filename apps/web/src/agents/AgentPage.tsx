@@ -1,9 +1,11 @@
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
-import { useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import styles from "./AgentPage.module.css";
+
+const AgentQuickStartModal = lazy(() => import("./AgentQuickStartModal.tsx"));
 
 interface AgentQuota {
   maxWritesPerHour: number | null;
@@ -103,6 +105,7 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
   const [selected, setSelected] = useState<AgentView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quickStartOpen, setQuickStartOpen] = useState(false);
 
   const loadAgents = useCallback(async () => {
     setLoading(true);
@@ -139,9 +142,22 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
         </h2>
         <div className={styles.headerActions}>
           {view === "list" && (
-            <button className={styles.createBtn} onClick={() => setView("create")}>
-              + 新建 Agent
-            </button>
+            <>
+              <button
+                type="button"
+                className={styles.createBtn}
+                onClick={() => setQuickStartOpen(true)}
+              >
+                快速接入向导
+              </button>
+              <button
+                type="button"
+                className={styles.createBtn}
+                onClick={() => setView("create")}
+              >
+                + 新建 Agent
+              </button>
+            </>
           )}
           {view !== "list" && (
             <button className={styles.backBtn} onClick={() => { setView("list"); setSelected(null); }}>
@@ -187,6 +203,16 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
           />
         )}
       </div>
+      {quickStartOpen && (
+        <Suspense fallback={null}>
+          <AgentQuickStartModal
+            open={quickStartOpen}
+            token={token}
+            onClose={() => setQuickStartOpen(false)}
+            onAgentCreated={() => { void loadAgents(); }}
+          />
+        </Suspense>
+      )}
     </SettingsPanelShell>
   );
 

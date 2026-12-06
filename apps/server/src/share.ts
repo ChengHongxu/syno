@@ -307,10 +307,60 @@ function collectCollectionRecordFileIds(
   return ids;
 }
 
-/** 解析分享范围内允许公开访问的全部页面/集合节点 */
+/** 为指定节点集合按需加载 doc 并按匿名只读策略剥离 block_acl deny_read 块 */
+async function loadRedactedDocsByIds(
+  pool: Pool,
+  workspaceId: string,
+  nodeIds: string[],
+): Promise<Map<string, BlockTree | null>> {
+  const uniqueIds = [...new Set(nodeIds.filter(Boolean))];
+  const out = new Map<string, BlockTree | null>();
+  if (uniqueIds.length === 0) return out;
+
+  const docRes = await pool.query<{ id: string; doc: BlockTree | null }>(
+    `select id, doc
+       from nodes
+      where workspace_id = $1
+        and id = any($2::text[])
+        and deleted_at is null`,
+    [workspaceId, uniqueIds],
+  );
+
+  const aclRes = await pool.query<{ node_id: string; block_id: string }>(
+    `select node_id, block_id
+       from block_acl
+      where workspace_id = $1
+        and node_id = any($2::text[])
+        and effect = 'deny_read'`,
+    [workspaceId, uniqueIds],
+  );
+
+  const denyByNode = new Map<string, Set<string>>();
+  for (const r of aclRes.rows) {
+    let s = denyByNode.get(r.node_id);
+    if (!s) {
+      s = new Set();
+      denyByNode.set(r.node_id, s);
+    }
+    s.add(r.block_id);
+  }
+
+  for (const r of docRes.rows) {
+    const deny = denyByNode.get(r.id);
+    if (deny && r.doc && isBlockTree(r.doc)) {
+      out.set(r.id, redactBlockTree(r.doc, deny));
+    } else {
+      out.set(r.id, r.doc);
+    }
+  }
+  return out;
+}
+
+/** 解析分享范围内允许公开访问的全部页面/集合节点（默认不加载 doc JSONB，避免大空间侧栏/评论/sitemap 拉取 TOAST 全量正文） */
 async function loadSharedScope(
   pool: Pool,
   share: ShareLinkRow,
+  opts?: { includeDoc?: boolean },
 ): Promise<{
   spaceName: string;
   navNodes: SharedNodeRow[];
@@ -318,6 +368,10 @@ async function loadSharedScope(
   rootTree: TreeItem[];
   defaultNodeId: string | null;
 }> {
+  const includeDoc = opts?.includeDoc ?? false;
+  const docCol = includeDoc ? "doc" : "null::jsonb as doc";
+  const nDocCol = includeDoc ? "n.doc" : "null::jsonb as doc";
+
   const spaceRes = await pool.query<{ name: string }>(
     "select name from spaces where id = $1 and workspace_id = $2",
     [share.space_id, share.workspace_id],
@@ -328,7 +382,7 @@ async function loadSharedScope(
 
   if (share.target_type === "space") {
     const res = await pool.query<SharedNodeRow>(
-      `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+      `select id, parent_id, type, title, ${docCol}, props, sort_key, updated_at, created_at
          from nodes
         where workspace_id = $1
           and space_id = $2
@@ -341,7 +395,7 @@ async function loadSharedScope(
   } else {
     if (!share.include_children) {
       const res = await pool.query<SharedNodeRow>(
-        `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+        `select id, parent_id, type, title, ${docCol}, props, sort_key, updated_at, created_at
            from nodes
           where workspace_id = $1
             and id = $2
@@ -352,11 +406,11 @@ async function loadSharedScope(
     } else {
       const res = await pool.query<SharedNodeRow>(
         `with recursive sub as (
-           select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+           select id, parent_id, type, title, ${docCol}, props, sort_key, updated_at, created_at
              from nodes
             where workspace_id = $1 and id = $2 and deleted_at is null
            union all
-           select n.id, n.parent_id, n.type, n.title, n.doc, n.props, n.sort_key, n.updated_at, n.created_at
+           select n.id, n.parent_id, n.type, n.title, ${nDocCol}, n.props, n.sort_key, n.updated_at, n.created_at
              from nodes n
              join sub s on n.parent_id = s.id
             where n.workspace_id = $1
@@ -370,8 +424,8 @@ async function loadSharedScope(
     }
   }
 
-  // 公开分享为匿名只读访问：任何存在 block_acl deny_read 例外的块（及其子块）一律脱敏剥离
-  if (navNodes.length > 0) {
+  // 公开分享为匿名只读访问：加载正文时，任何存在 block_acl deny_read 例外的块（及其子块）一律脱敏剥离
+  if (includeDoc && navNodes.length > 0) {
     const aclRes = await pool.query<{ node_id: string; block_id: string }>(
       `select node_id, block_id
          from block_acl
@@ -2025,7 +2079,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
         );
     }
 
-    const scope = await loadSharedScope(pool, share);
+    const scope = await loadSharedScope(pool, share, { includeDoc: false });
     const activeNodeId = requestedNodeId ?? scope.defaultNodeId;
     const activeNode = activeNodeId ? scope.byId.get(activeNodeId) : undefined;
 
@@ -2041,6 +2095,30 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
             message: "该页面可能已被删除，或未被包含在此分享链接中。",
           }),
         );
+    }
+
+    // 仅为当前渲染页（及其内联 embedBlock 引用到的分享内目标页）按需加载脱敏后的 doc
+    if (activeNode.type !== "collection") {
+      const loadedActive = await loadRedactedDocsByIds(pool, share.workspace_id, [activeNode.id]);
+      activeNode.doc = loadedActive.get(activeNode.id) ?? null;
+      if (activeNode.doc && isBlockTree(activeNode.doc)) {
+        const embedTargetIds: string[] = [];
+        for (const blk of Object.values(activeNode.doc.blocks ?? {})) {
+          if (blk.type === "embedBlock") {
+            const tid = typeof blk.props?.targetNodeId === "string" ? blk.props.targetNodeId.trim() : "";
+            if (tid && tid !== activeNode.id && scope.byId.has(tid)) {
+              embedTargetIds.push(tid);
+            }
+          }
+        }
+        if (embedTargetIds.length > 0) {
+          const embedDocs = await loadRedactedDocsByIds(pool, share.workspace_id, embedTargetIds);
+          for (const [tid, doc] of embedDocs) {
+            const target = scope.byId.get(tid);
+            if (target) target.doc = doc;
+          }
+        }
+      }
     }
 
     const siteTitle = share.title || (share.target_type === "space" ? scope.spaceName : activeNode.title || "同知分享");
@@ -2282,7 +2360,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       website?: string;
     };
 
-    const scope = await loadSharedScope(pool, share);
+    const scope = await loadSharedScope(pool, share, { includeDoc: false });
     const targetNodeId = (body.nodeId ?? "").trim() || scope.defaultNodeId || "";
     const targetNode = scope.byId.get(targetNodeId);
     if (!targetNode) {
@@ -2381,14 +2459,45 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       return reply.code(401).send({ error: { code: "unauthorized", message: "需要访问密码" } });
     }
 
-    const scope = await loadSharedScope(pool, share);
+    const scope = await loadSharedScope(pool, share, { includeDoc: false });
+    // 先仅扫描节点 props（封面/图标等）；未命中时再按 fileId 精准定位含该引用的 0-N 个候选节点正文并应用 block_acl 脱敏
     const allowedFiles = collectReferencedFileIds(scope.navNodes);
+    if (!allowedFiles.has(fileId) && scope.navNodes.length > 0) {
+      const likePattern = `%${fileId.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+      const candRes = await pool.query<{ id: string }>(
+        `select id
+           from nodes
+          where workspace_id = $1
+            and id = any($2::text[])
+            and deleted_at is null
+            and doc is not null
+            and doc::text like $3 escape '\\'`,
+        [share.workspace_id, scope.navNodes.map((n) => n.id), likePattern],
+      );
+      if (candRes.rows.length > 0) {
+        const redactedDocs = await loadRedactedDocsByIds(
+          pool,
+          share.workspace_id,
+          candRes.rows.map((r) => r.id),
+        );
+        const hydratedNodes: SharedNodeRow[] = [];
+        for (const r of candRes.rows) {
+          const baseNode = scope.byId.get(r.id);
+          if (baseNode) {
+            hydratedNodes.push({ ...baseNode, doc: redactedDocs.get(r.id) ?? null });
+          }
+        }
+        for (const fid of collectReferencedFileIds(hydratedNodes)) {
+          allowedFiles.add(fid);
+        }
+      }
+    }
     const collections = scope.navNodes.filter((n) => n.type === "collection");
     const directRecords = scope.navNodes.filter((n) => n.type === "record" && n.parent_id);
     if (directRecords.length > 0 && !allowedFiles.has(fileId)) {
       const parentColIds = [...new Set(directRecords.map((r) => r.parent_id!))];
       const colRes = await pool.query<SharedNodeRow>(
-        `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+        `select id, parent_id, type, title, null::jsonb as doc, props, sort_key, updated_at, created_at
            from nodes
           where workspace_id = $1 and id = any($2::text[]) and type = 'collection' and deleted_at is null`,
         [share.workspace_id, parentColIds],
@@ -2405,7 +2514,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
     }
     if (collections.length > 0 && !allowedFiles.has(fileId)) {
       const recRes = await pool.query<SharedNodeRow>(
-        `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
+        `select id, parent_id, type, title, null::jsonb as doc, props, sort_key, updated_at, created_at
            from nodes
           where workspace_id = $1 and parent_id = any($2::text[]) and type = 'record' and deleted_at is null`,
         [share.workspace_id, collections.map((c) => c.id)],
@@ -2455,7 +2564,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       return reply.code(404).header("content-type", "text/plain; charset=utf-8").send("Not Found");
     }
     const share = avail.share;
-    const scope = await loadSharedScope(pool, share);
+    const scope = await loadSharedScope(pool, share, { includeDoc: false });
     const base = effectiveBaseUrl(req, cfg);
 
     const urls = scope.navNodes.map((n) => {

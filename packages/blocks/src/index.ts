@@ -313,6 +313,31 @@ export const InlineNodeSchema = z.object({
 
 export type InlineNode = z.output<typeof InlineNodeSchema>;
 
+/** 块级来源元数据：记录 Agent 写入时的来源会话、调用工具与修改依据 */
+export const BlockProvenanceSchema = z.object({
+  source: z.string().max(500).optional(),
+  tool: z.string().max(120).optional(),
+  rationale: z.string().max(1000).optional(),
+});
+
+export type BlockProvenance = z.output<typeof BlockProvenanceSchema>;
+
+/** 归一化块级来源元数据：剔除空白项，全空时返回 undefined 以免污染人类块 */
+export function normalizeBlockProvenance(
+  raw: BlockProvenance | null | undefined,
+): BlockProvenance | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const source = typeof raw.source === "string" ? raw.source.trim().slice(0, 500) : "";
+  const tool = typeof raw.tool === "string" ? raw.tool.trim().slice(0, 120) : "";
+  const rationale = typeof raw.rationale === "string" ? raw.rationale.trim().slice(0, 1000) : "";
+  if (!source && !tool && !rationale) return undefined;
+  return {
+    ...(source ? { source } : {}),
+    ...(tool ? { tool } : {}),
+    ...(rationale ? { rationale } : {}),
+  };
+}
+
 /** 存储态块 */
 export interface Block {
   id: string;
@@ -327,6 +352,8 @@ export interface Block {
    * 旧数据没有这个字段，读取时按 author 兜底。
    */
   lastEdit?: string;
+  /** 可选块级来源元数据（Agent 写入时记录 source / tool / rationale） */
+  provenance?: BlockProvenance;
   children: string[];
 }
 
@@ -348,6 +375,8 @@ export const InputBlockSchema: z.ZodType<InputBlock> = z.lazy(() =>
     author: z.string().max(128).optional(),
     /** 最后编辑者；缺省时与 author 相同。 */
     lastEdit: z.string().max(128).optional(),
+    /** 块级来源元数据（可选，主要用于 Agent 写入溯源） */
+    provenance: BlockProvenanceSchema.optional(),
     children: z.array(InputBlockSchema).optional(),
   }),
 );
@@ -360,6 +389,7 @@ export interface InputBlock {
   props?: Record<string, unknown>;
   author?: string;
   lastEdit?: string;
+  provenance?: BlockProvenance;
   children?: InputBlock[];
 }
 
@@ -408,6 +438,7 @@ export function normalizeTree(
       );
       const childIds = b.children ? walk(b.children, depth + 1) : [];
       const props = normalizeBlockProps(b.type, b.props);
+      const provenance = normalizeBlockProvenance(b.provenance);
       blocks[id] = {
         id,
         type: b.type,
@@ -415,6 +446,7 @@ export function normalizeTree(
         props,
         author: b.author ?? author,
         lastEdit: b.lastEdit ?? b.author ?? author,
+        ...(provenance ? { provenance } : {}),
         children: childIds,
       };
       return id;
@@ -873,6 +905,7 @@ export function treeToInput(tree: BlockTree): InputBlock[] {
       props: b.props,
       author: b.author || undefined,
       lastEdit: b.lastEdit || undefined,
+      ...(b.provenance ? { provenance: b.provenance } : {}),
       children: b.children.map(inputOf),
     };
   };
@@ -904,6 +937,8 @@ export const BlockPatchSchema = z.discriminatedUnion("op", [
     text: z.string().optional(),
     content: z.array(InlineNodeSchema).optional(),
     props: z.record(z.string(), z.unknown()).optional(),
+    /** 可选更新或清除块级来源元数据（传 null 清除） */
+    provenance: BlockProvenanceSchema.nullable().optional(),
     /** 乐观并发：块当前文本必须匹配，否则拒绝（防覆盖他人刚做的编辑）。 */
     expectedText: z.string().optional(),
   }),
@@ -928,6 +963,7 @@ function cloneTree(tree: BlockTree): BlockTree {
       ...b,
       content: [...b.content],
       props: structuredClone(b.props),
+      ...(b.provenance ? { provenance: { ...b.provenance } } : {}),
       children: [...b.children],
     };
   }
@@ -1016,6 +1052,11 @@ export function patchTree(
           b.props = normalizeBlockProps(b.type, p.props);
         } else {
           b.props = normalizeBlockProps(b.type, b.props);
+        }
+        if (p.provenance !== undefined) {
+          const prov = normalizeBlockProvenance(p.provenance);
+          if (prov) b.provenance = prov;
+          else delete b.provenance;
         }
         b.lastEdit = editor;
         break;

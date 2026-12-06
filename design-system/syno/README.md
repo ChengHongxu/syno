@@ -1,96 +1,36 @@
 # Syno Design System
 
-> **版本**: v1.0  
-> **状态**: Active  
-> **最后更新**: 2024-11-14
+> **版本**: v1.1  
+> **状态**: Active（与 `apps/web/src/styles/tokens.css` 实时对齐）
 
 ## 文档导航
 
-- **[MASTER.md](./MASTER.md)** - 完整设计系统规范（必读）
-- **[prototype-notion.html](./prototype-notion.html)** - 交互式设计原型
+- **[docs/03-design.md](../../docs/03-design.md)** — 视觉与交互设计方向（唯一权威规范入口）
+- **[MASTER.md](./MASTER.md)** — 完整设计系统参考手册
+- **[apps/web/src/styles/tokens.css](../../apps/web/src/styles/tokens.css)** — 浅色与字号/间距/布局令牌真值源
+- **[apps/web/src/styles/tokens.dark.css](../../apps/web/src/styles/tokens.dark.css)** — 深色主题覆盖令牌
+- **[prototype-notion.html](./prototype-notion.html)** — 交互式设计原型
 
-## 快速开始
+## 令牌校验门禁
 
-1. **阅读 MASTER.md** - 了解色彩、字体、间距、组件规范
-2. **查看原型** - 在浏览器中打开 `prototype-notion.html`
-3. **复制代码** - 从原型或 MASTER.md 复制 CSS tokens 到项目
+所有前端样式模块（`apps/web/src/**/*.module.css`）均由脚本强制检查令牌一致性（零内联十六进制色值、零裸字号、零未定义变量、间距对齐 8px 阶梯）：
 
-## 核心设计 Token
-
-```css
-/* 快速复制到你的项目 */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
-:root {
-  /* 纸墨色系 */
-  --paper: #FBFAF7;
-  --surface: #FFFFFF;
-  --surface-sunk: #F3F1EC;
-  --hairline: #E4E1DA;
-  --ink: #191A17;
-  --ink-2: #4A4D47;
-  --ink-3: #7C8079;
-  
-  /* Agent 色 */
-  --agent: #0F7A6C;
-  --agent-wash: #E8F2EF;
-  --agent-ink: #0B5A50;
-  
-  /* 间距 */
-  --space-xs: 4px;
-  --space-sm: 8px;
-  --space-md: 12px;
-  --space-lg: 16px;
-  --space-xl: 24px;
-  --space-2xl: 32px;
-  
-  /* 圆角 */
-  --radius-sm: 3px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
-  
-  /* 字体 */
-  --font-ui: "Inter", "PingFang SC", system-ui, sans-serif;
-  --font-body: "Source Serif 4", "Noto Serif SC", serif;
-  --font-mono: "JetBrains Mono", monospace;
-}
+```bash
+pnpm lint:design --strict
 ```
 
-## 实施计划
+## 核心设计 Token 速览
 
-按优先级从高到低：
+完整定义请直接引用 `apps/web/src/styles/tokens.css` 中的语义变量，切勿硬编码色值或字号：
 
-### 第一阶段：M1 收尾 + UI 基础（1-2 周）
-- [ ] 建立设计系统组件库
-- [ ] 编辑器体验打磨
-- [ ] 表格视图补完
+- **纸与墨**：`--paper` / `--surface` / `--surface-sunk` / `--hover` / `--hairline` / `--ink` / `--ink-2` / `--ink-3`
+- **Agent 专属语义色**：`--agent` / `--agent-wash` / `--agent-ink`（仅用于 Agent 身份、左侧边注与未复核态）
+- **交互与语义色**：`--accent` / `--btn-primary-bg` / `--btn-primary-ink` / `--danger` / `--danger-wash` / `--warn` / `--ok`
+- **字号与间距阶梯**：`--text-2xs`（11px）至 `--text-4xl`（40px）；`--space-2xs`（2px）至 `--space-3xl`（48px）；控件高度 `--control-sm/md/lg`（24/28/32px）
 
-### 第二阶段：数据库多视图（3 周）
-- [ ] 看板视图
-- [ ] 列表视图
-- [ ] 日历视图（可选）
-- [ ] 字段类型扩展
+## 体验基线与设计原则
 
-### 第三阶段：链接与搜索（2 周）
-- [ ] [[双链]]系统
-- [ ] 搜索体验优化
-
-### 第四阶段：UI 精致化（2 周）
-- [ ] 视觉细节打磨
-- [ ] 响应式布局
-- [ ] 性能优化
-
-详见 [实施计划文档](./implementation-plan.md)
-
-## 设计原则
-
-1. **纸与墨** - 中性偏暖的底色 + 近黑文字 + 一种克制的青绿色
-2. **键盘优先** - 所有操作都有键盘路径
-3. **内容让路** - 最大化内容空间
-4. **作者可见** - 人类与 Agent 的笔迹可区分
-
-## 联系方式
-
-- 负责人: @chenghongxu
-- 文档问题: 提交 Issue
-- 设计建议: 提 PR 到 MASTER.md
+1. **纸与墨** — 中性偏暖的底色 + 近黑文字 + 克制的青绿色（Agent 唯一彩色）
+2. **Notion 级人类 UI/UX 基线** — 高密度排版、键盘优先、无原生弹窗（统一 `ConfirmDialog` / `ModalShell`）
+3. **内容让路** — 顶栏极简、抽屉互斥，最大化写作与阅读画布空间
+4. **人机笔迹可分、出处可溯** — 通过 `AuthorGutter` 左竖线、未复核 wash 与块级 `provenance` 悬浮卡清晰呈现 Agent 改动来源与依据
