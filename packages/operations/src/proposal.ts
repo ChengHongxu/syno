@@ -15,8 +15,13 @@ import type { PoolClient } from "pg";
 import type { ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
 import type { OpContext } from "./types.js";
 import { recordChange } from "./audit.js";
-import { subjectOf } from "./policy.js";
+import { assertAccess, subjectOf } from "./policy.js";
 import { planProposalExecution, type ProposalSelection } from "./proposal-partial.js";
+import {
+  captureProposalBaseSnapshots,
+  evaluateProposalChangesStaleness,
+  resolveSnapshotNodeId,
+} from "./proposal-stale.js";
 import { AUTO_EXECUTE_THRESHOLD, loadTrustStats, shouldPromote } from "./trust.js";
 
 /** 批准后若触发信任阶梯升级，返回升级详情 */
@@ -33,6 +38,10 @@ export interface ApproveProposalOptions {
   selections?: ProposalSelection[];
   /** 部分接受时回传给 Agent 的说明（解释为何跳过其余条目） */
   reason?: string | null;
+  /** 显式忽略基线冲突强制覆写（默认 false） */
+  force?: boolean;
+  /** force 的语义别名：允许忽略过期基线冲突强制执行 */
+  allowStale?: boolean;
 }
 
 export interface ApproveProposalResult {
@@ -62,11 +71,12 @@ export async function createProposal(
   riskReasons: string[] = [],
 ): Promise<string> {
   const proposalId = ulid();
+  const baseSnapshots = await captureProposalBaseSnapshots(c, ctx.principal.workspace_id, changes);
 
   await c.query(
     `insert into proposals
-       (id, workspace_id, session_id, author_id, title, rationale, risk_class, base_risk, risk_reasons, status)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 'open')`,
+       (id, workspace_id, session_id, author_id, title, rationale, risk_class, base_risk, risk_reasons, base_snapshots, status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, 'open')`,
     [
       proposalId,
       ctx.principal.workspace_id,
@@ -77,6 +87,7 @@ export async function createProposal(
       riskClass,
       baseRisk,
       JSON.stringify(riskReasons),
+      baseSnapshots ? JSON.stringify(baseSnapshots) : null,
     ],
   );
 
@@ -89,6 +100,74 @@ export async function createProposal(
   }
 
   return proposalId;
+}
+
+/**
+ * 校验审批人是否对提案涉及的全部目标节点/空间均持有 approver 权限；
+ * 若提案包含工作空间级变更（如 space.create / file.delete）或无具体节点/空间目标，
+ * 则回退要求工作空间级 approver。
+ */
+async function assertCanApproveProposal(
+  c: PoolClient,
+  ctx: OpContext,
+  pendingChanges: Array<Pick<ChangeRow, "op" | "node_id" | "payload">>,
+): Promise<void> {
+  const wsTarget = { type: "workspace" as const, id: ctx.principal.workspace_id };
+  if (pendingChanges.length === 0) {
+    await assertAccess(c, ctx.principal, "approver", wsTarget);
+    return;
+  }
+
+  let checkedAny = false;
+  const checkedNodes = new Set<string>();
+  const checkedSpaces = new Set<string>();
+  let needsWorkspace = false;
+
+  for (const ch of pendingChanges) {
+    const payload = (ch.payload ?? {}) as Record<string, unknown>;
+    const targetNodeId = resolveSnapshotNodeId(ch.node_id, payload);
+
+    if (targetNodeId) {
+      checkedAny = true;
+      checkedNodes.add(targetNodeId);
+      if (ch.op === "node.move") {
+        if (typeof payload.parentId === "string" && payload.parentId) {
+          checkedNodes.add(payload.parentId);
+        } else if (typeof payload.spaceId === "string" && payload.spaceId) {
+          checkedSpaces.add(payload.spaceId);
+        }
+      }
+      continue;
+    }
+
+    if (typeof payload.parentId === "string" && payload.parentId) {
+      checkedAny = true;
+      checkedNodes.add(payload.parentId);
+      continue;
+    }
+
+    if (typeof payload.spaceId === "string" && payload.spaceId) {
+      checkedAny = true;
+      checkedSpaces.add(payload.spaceId);
+      continue;
+    }
+
+    needsWorkspace = true;
+  }
+
+  if (!checkedAny || needsWorkspace) {
+    await assertAccess(c, ctx.principal, "approver", wsTarget);
+  }
+  for (const nodeId of checkedNodes) {
+    await assertAccess(c, ctx.principal, "approver", {
+      type: "node",
+      id: nodeId,
+      includeDeleted: true,
+    });
+  }
+  for (const spaceId of checkedSpaces) {
+    await assertAccess(c, ctx.principal, "approver", { type: "space", id: spaceId });
+  }
 }
 
 /**
@@ -129,6 +208,9 @@ export async function approveProposal(
     [proposalId],
   );
 
+  // 细粒度校验：审批人必须对提案涉及的所有空间/节点持有 approver 权限
+  await assertCanApproveProposal(c, ctx, pendingRes.rows);
+
   if (!ctx.runOp) {
     throw new AppError("internal", "approveProposal 需要 ctx.runOp，请通过 OperationRegistry 执行");
   }
@@ -153,6 +235,50 @@ export async function approveProposal(
     options?.selections,
   );
 
+  const ignoreStale = options?.force === true || options?.allowStale === true;
+  let replayItems = plan.executions;
+
+  if (ignoreStale) {
+    replayItems = plan.executions.map((item) => {
+      if (
+        (item.change.op === "node.setBlocks" || item.change.op === "node.patchBlocks") &&
+        "expectedUpdatedAt" in item.payload
+      ) {
+        const nextPayload = { ...item.payload };
+        delete nextPayload.expectedUpdatedAt;
+        return { change: item.change, payload: nextPayload };
+      }
+      return item;
+    });
+  } else if (proposal.base_snapshots) {
+    const staleness = await evaluateProposalChangesStaleness(
+      c,
+      ctx.principal.workspace_id,
+      proposal.base_snapshots,
+      plan.executions,
+      author.id,
+    );
+    if (staleness.stale) {
+      const conflictedBlockIds = [
+        ...new Set(staleness.staleConflicts.flatMap((item) => item.blockIds)),
+      ];
+      const suffix =
+        conflictedBlockIds.length > 0
+          ? `冲突块: ${conflictedBlockIds.join(", ")}`
+          : `冲突节点: ${staleness.staleConflicts.map((item) => item.nodeId).join(", ")}`;
+      throw new AppError(
+        "conflict",
+        `PROPOSAL_STALE_CONFLICT: 提案基线已过期，目标内容存在并发修改冲突（${suffix}）`,
+        {
+          reason: "PROPOSAL_STALE_CONFLICT",
+          conflicts: staleness.staleConflicts,
+          blockIds: conflictedBlockIds,
+        },
+      );
+    }
+    replayItems = staleness.executions.map((it) => ({ change: it.change, payload: it.payload }));
+  }
+
   const replayCtx: OpContext = {
     ...ctx,
     principal: author,
@@ -163,11 +289,11 @@ export async function approveProposal(
   };
 
   // 重放每个被选中的变更（runOp 内部会按作者身份重新做权限与风险判定）
-  for (const item of plan.executions) {
+  for (const item of replayItems) {
     await ctx.runOp(item.change.op, item.payload, replayCtx, c);
   }
 
-  const appliedCount = plan.executions.length;
+  const appliedCount = replayItems.length;
   const finalStatus = plan.isPartial ? "partial" : "approved";
   const note = options?.reason?.trim() || null;
 
@@ -269,6 +395,14 @@ export async function rejectProposal(
   if (proposal.status !== "open") {
     throw new AppError("bad_request", `提案已处理（状态: ${proposal.status}）`);
   }
+
+  const pendingRes = await c.query<Pick<ChangeRow, "op" | "node_id" | "payload">>(
+    `select op, node_id, payload from changes
+      where proposal_id = $1 and status = 'pending_approval'
+      order by seq`,
+    [proposalId],
+  );
+  await assertCanApproveProposal(c, ctx, pendingRes.rows);
 
   // 注意：changes.hash 包含了 status 字段，不能在原地更新 status，否则 chain.verify 断链。
   // 拒绝只更新提案本身；pending_approval 变更记录保持原状作为提案提交的证据。

@@ -3,6 +3,8 @@ import { AppError } from "@syno/shared";
 import { defineOp, type RiskClass } from "../types.js";
 import { createProposal, listProposals, approveProposal, rejectProposal } from "../proposal.js";
 import { describeProposal, resolveTargetNodeId } from "../proposal-describe.js";
+import { evaluateProposalChangesStaleness, type ProposalStaleConflict } from "../proposal-stale.js";
+import type { ChangeRow } from "@syno/db";
 import { assertAccess, subjectOf } from "../policy.js";
 import { assessOpRisk } from "../risk.js";
 import { proposalTitle } from "../proposal-title.js";
@@ -235,6 +237,16 @@ export const proposalList = defineOp({
         spaceName: z.string().nullable().optional().describe("提案涉及的主要所属空间名称"),
         spaceIds: z.array(z.string()).optional().describe("提案涉及的全部去重空间 ID 列表（支持跨空间提案）"),
         spaceNames: z.array(z.string()).optional().describe("提案涉及的全部去重空间名称列表"),
+        stale: z.boolean().optional().describe("待审提案是否存在并发编辑基线冲突"),
+        staleConflicts: z
+          .array(
+            z.object({
+              nodeId: z.string(),
+              blockIds: z.array(z.string()),
+            }),
+          )
+          .optional()
+          .describe("存在并发修改冲突的节点与块 ID 列表"),
         changes: z
           .array(
             z.object({
@@ -258,6 +270,8 @@ export const proposalList = defineOp({
                 )
                 .optional(),
               blockSuggestions: z.array(InlineBlockSuggestionSchema).optional(),
+              stale: z.boolean().optional(),
+              staleBlockIds: z.array(z.string()).optional(),
             }),
           )
           .describe("待审提案的逐条影响说明与可勾选子项（按当前数据计算）；已处理的提案为空数组"),
@@ -298,28 +312,31 @@ export const proposalList = defineOp({
     const allNodeIds = new Set<string>();
     const allDirectSpaceIds = new Set<string>();
 
+    const pendingChangesByProposal = new Map<string, ChangeRow[]>();
     if (allProposalIds.length > 0) {
-      const changeRows = await c.query<{
-        proposal_id: string;
-        node_id: string | null;
-        payload: Record<string, unknown> | null;
-      }>(
-        `select proposal_id, node_id, payload
+      const changeRows = await c.query<ChangeRow>(
+        `select *
            from changes
           where proposal_id = any($1::text[])
           order by proposal_id, seq, id`,
         [allProposalIds],
       );
       for (const row of changeRows.rows) {
+        const pid = row.proposal_id!;
+        if (row.status === "pending_approval") {
+          const plist = pendingChangesByProposal.get(pid) ?? [];
+          plist.push(row);
+          pendingChangesByProposal.set(pid, plist);
+        }
         const payload = row.payload ?? {};
         const nid = row.node_id ?? resolveTargetNodeId(payload);
         if (nid) {
-          if (!resolvedTargetByProposal.has(row.proposal_id)) {
-            resolvedTargetByProposal.set(row.proposal_id, nid);
+          if (!resolvedTargetByProposal.has(pid)) {
+            resolvedTargetByProposal.set(pid, nid);
           }
-          const list = nodeIdsByProposal.get(row.proposal_id) ?? [];
+          const list = nodeIdsByProposal.get(pid) ?? [];
           list.push(nid);
-          nodeIdsByProposal.set(row.proposal_id, list);
+          nodeIdsByProposal.set(pid, list);
           allNodeIds.add(nid);
         }
         const directSpaceId =
@@ -327,15 +344,16 @@ export const proposalList = defineOp({
             ? payload.spaceId.trim()
             : null;
         if (directSpaceId) {
-          const list = directSpaceIdsByProposal.get(row.proposal_id) ?? [];
+          const list = directSpaceIdsByProposal.get(pid) ?? [];
           list.push(directSpaceId);
-          directSpaceIdsByProposal.set(row.proposal_id, list);
+          directSpaceIdsByProposal.set(pid, list);
           allDirectSpaceIds.add(directSpaceId);
         }
       }
     }
 
     const describedByProposal = new Map<string, Awaited<ReturnType<typeof describeProposal>>>();
+    const stalenessByProposal = new Map<string, { stale: boolean; staleConflicts: ProposalStaleConflict[] }>();
     for (const r of rows) {
       // 只给待审提案算：执行后再按当前数据描述会失真；指定 nodeId 时只描述目标节点所属变更避免越权泄露多节点内容
       const rawChanges = r.status === "open" ? await describeProposal(x, r.id) : [];
@@ -350,6 +368,30 @@ export const proposalList = defineOp({
           nodeIdsByProposal.set(r.id, list);
           allNodeIds.add(ch.targetNodeId);
         }
+      }
+
+      if (r.status === "open" && r.base_snapshots) {
+        const rawPending = pendingChangesByProposal.get(r.id) ?? [];
+        const scopedPending = input.nodeId
+          ? rawPending.filter((ch) => (ch.node_id ?? resolveTargetNodeId(ch.payload ?? {})) === input.nodeId)
+          : rawPending;
+        if (scopedPending.length > 0) {
+          const evalRes = await evaluateProposalChangesStaleness(
+            c,
+            ctx.principal.workspace_id,
+            r.base_snapshots,
+            scopedPending.map((ch) => ({ change: ch, payload: ch.payload ?? {} })),
+            r.author_id,
+          );
+          stalenessByProposal.set(r.id, {
+            stale: evalRes.stale,
+            staleConflicts: evalRes.staleConflicts,
+          });
+        } else {
+          stalenessByProposal.set(r.id, { stale: false, staleConflicts: [] });
+        }
+      } else {
+        stalenessByProposal.set(r.id, { stale: false, staleConflicts: [] });
       }
     }
 
@@ -404,6 +446,7 @@ export const proposalList = defineOp({
         }
       }
 
+      const staleness = stalenessByProposal.get(r.id) ?? { stale: false, staleConflicts: [] };
       proposals.push({
         id: r.id,
         sessionId: r.session_id,
@@ -426,6 +469,8 @@ export const proposalList = defineOp({
         spaceName: spaceNames[0] ?? null,
         spaceIds,
         spaceNames,
+        stale: staleness.stale,
+        staleConflicts: staleness.staleConflicts,
         changes,
       });
     }
@@ -478,6 +523,14 @@ export const proposalApprove = defineOp({
       .max(500)
       .optional()
       .describe("部分接受时附带给 Agent 的说明（例如为什么跳过其余条目）"),
+    force: z
+      .boolean()
+      .optional()
+      .describe("可选：显式忽略并发修改冲突强制执行提案（默认 false）"),
+    allowStale: z
+      .boolean()
+      .optional()
+      .describe("可选：与 force 等价，允许在目标文档已过期时强制执行提案"),
   }),
   output: z.object({
     ok: z.boolean(),
@@ -489,10 +542,10 @@ export const proposalApprove = defineOp({
       .nullable(),
   }),
   relation: "approver",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 2,
   reversible: false,
-  mcp: true,
+  mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
     const targetNodeIds = await collectProposalTargetNodeIds(c, input.proposalId);
@@ -503,6 +556,8 @@ export const proposalApprove = defineOp({
       {
         selections: input.selections,
         reason: input.reason,
+        force: input.force,
+        allowStale: input.allowStale,
       },
     );
     if (targetNodeIds.length > 0) {
@@ -527,10 +582,10 @@ export const proposalReject = defineOp({
     ok: z.boolean(),
   }),
   relation: "approver",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 2,
   reversible: false,
-  mcp: true,
+  mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
     const targetNodeIds = await collectProposalTargetNodeIds(c, input.proposalId);

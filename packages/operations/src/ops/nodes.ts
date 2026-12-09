@@ -36,6 +36,7 @@ import {
   normalizeBlockProvenance,
   normalizeTree,
   patchTree,
+  preserveUnchangedBlockMetadata,
   treeText,
   type BlockTree,
 } from "@syno/blocks";
@@ -628,12 +629,19 @@ export const nodeSetBlocks = defineOp({
     }
 
     const before: BlockTree = isBlockTree(row.doc) ? row.doc : EMPTY_TREE;
-    const after = normalizeTree(input.blocks, ctx.principal.id);
+    const after = preserveUnchangedBlockMetadata(
+      before,
+      input.blocks,
+      normalizeTree(input.blocks, ctx.principal.id),
+      { preserveProvenance: !ctx.fromCollab },
+    );
     assertOpenable(after);
     const diff = diffTrees(before, after);
     await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff);
     const touchedIds = new Set([...diff.added, ...diff.changed]);
-    preserveUnchangedProvenance(before, after, touchedIds);
+    if (!ctx.fromCollab) {
+      preserveUnchangedProvenance(before, after, touchedIds);
+    }
     stampAgentProvenance(after, touchedIds, ctx, "node.setBlocks", input.rationale);
 
     await ensureBaselineRevisionBeforeEdit(c, row);

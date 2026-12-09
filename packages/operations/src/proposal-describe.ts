@@ -14,12 +14,15 @@ import {
   isBlockTree,
   normalizeBlockProvenance,
   normalizeTree,
+  preserveUnchangedBlockMetadata,
   EMPTY_TREE,
   type BlockProvenance,
   type BlockTree,
   type InputBlock,
 } from "@syno/blocks";
+import type { ChangeRow } from "@syno/db";
 import { expandWithDescendants, loadEffectiveBlockRestrictions, redactBlockTree } from "./block-acl.js";
+import { evaluateProposalChangesStaleness } from "./proposal-stale.js";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
 import {
@@ -71,6 +74,10 @@ export interface ChangeDescription {
   items?: SelectableItem[];
   /** 可选：用于编辑页行内建议态渲染的结构化块级建议 */
   blockSuggestions?: InlineBlockSuggestion[];
+  /** 该条变更是否与目标节点当前版本存在并发冲突 */
+  stale?: boolean;
+  /** 存在并发冲突的块 ID 列表 */
+  staleBlockIds?: string[];
 }
 
 const SNIPPET = 60;
@@ -241,7 +248,13 @@ async function describeSetBlocksSuggestions(x: Ctx, p: Payload): Promise<InlineB
   const { tree: before, rawDenyRead } = await loadDocWithAcl(x, nodeId);
   let after: BlockTree;
   try {
-    after = normalizeTree(p.blocks as InputBlock[], "proposal-preview");
+    const inputBlocks = p.blocks as InputBlock[];
+    after = preserveUnchangedBlockMetadata(
+      before,
+      inputBlocks,
+      normalizeTree(inputBlocks, "proposal-preview"),
+      { preserveProvenance: true },
+    );
   } catch {
     return undefined;
   }
@@ -476,7 +489,13 @@ async function describeSetBlocks(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   const before = await loadDoc(x, nodeId);
   let after: BlockTree;
   try {
-    after = normalizeTree(p.blocks as InputBlock[], "proposal-preview");
+    const inputBlocks = p.blocks as InputBlock[];
+    after = preserveUnchangedBlockMetadata(
+      before,
+      inputBlocks,
+      normalizeTree(inputBlocks, "proposal-preview"),
+      { preserveProvenance: true },
+    );
   } catch {
     return [{ kind: "warn", text: "新正文结构无效（如块 id 重复），批准时会失败" }];
   }
@@ -862,7 +881,7 @@ export async function describeChange(
       break;
     case "space.create": {
       const name = str(payload.name);
-      effects = name ? [{ kind: "add", text: `新建空间${quoteName(name)}，发起人自动成为该空间所有者` }] : [];
+      effects = name ? [{ kind: "add", text: `新建空间${quoteName(name)}（Agent 获得编辑权限，由负责人担任所有者）` }] : [];
       break;
     }
     case "grant.create":
@@ -882,17 +901,46 @@ export async function describeChange(
   };
 }
 
-/** 一条提案下所有变更的说明（按记录顺序） */
+/** 一条提案下所有变更的说明（按记录顺序），若提案携带基线快照则同时标注单条冲突状态 */
 export async function describeProposal(x: Ctx, proposalId: string): Promise<ChangeDescription[]> {
-  const r = await x.c.query<{ id: string; op: string; node_id: string | null; payload: Payload | null }>(
-    "select id, op, node_id, payload from changes where proposal_id = $1 and status = 'pending_approval' order by seq, id",
-    [proposalId],
-  );
+  const [propRes, r] = await Promise.all([
+    x.c.query<{ author_id: string; base_snapshots: unknown }>(
+      "select author_id, base_snapshots from proposals where id = $1",
+      [proposalId],
+    ),
+    x.c.query<ChangeRow>(
+      "select * from changes where proposal_id = $1 and status = 'pending_approval' order by seq, id",
+      [proposalId],
+    ),
+  ]);
+
+  const propMeta = propRes.rows[0];
+  const staleByChangeId = new Map<string, { stale: boolean; staleBlockIds: string[] }>();
+  if (propMeta?.base_snapshots && r.rows.length > 0) {
+    const evalRes = await evaluateProposalChangesStaleness(
+      x.c,
+      x.workspaceId,
+      propMeta.base_snapshots,
+      r.rows.map((row) => ({ change: row, payload: row.payload ?? {} })),
+      propMeta.author_id,
+    );
+    for (const ex of evalRes.executions) {
+      if (ex.stale) {
+        staleByChangeId.set(ex.change.id, { stale: true, staleBlockIds: ex.staleBlockIds });
+      }
+    }
+  }
+
   const out: ChangeDescription[] = [];
   for (const row of r.rows) {
     const desc = await describeChange(x, row.op, row.payload ?? {}, row.id);
     if (!desc.targetNodeId && row.node_id) {
       desc.targetNodeId = row.node_id;
+    }
+    const staleInfo = staleByChangeId.get(row.id);
+    if (staleInfo?.stale) {
+      desc.stale = true;
+      desc.staleBlockIds = staleInfo.staleBlockIds;
     }
     out.push(desc);
   }

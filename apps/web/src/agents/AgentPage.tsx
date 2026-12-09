@@ -1013,6 +1013,7 @@ function CreateAgentForm({
   const [handle, setHandle] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [agentKind, setAgentKind] = useState("");
+  const [initialRelation, setInitialRelation] = useState<"viewer" | "commenter" | "editor">("viewer");
   const [trustLevel, setTrustLevel] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1026,6 +1027,7 @@ function CreateAgentForm({
         handle,
         displayName,
         agentKind: agentKind || undefined,
+        initialRelation,
         trustLevel,
       }, token);
       onCreated(data.agent);
@@ -1076,6 +1078,21 @@ function CreateAgentForm({
           onChange={(e) => setAgentKind(e.target.value)}
           placeholder="claude-code / codex / custom"
         />
+      </div>
+
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="ag-relation">初始权限</label>
+        <select
+          id="ag-relation"
+          className={styles.input}
+          value={initialRelation}
+          onChange={(e) => setInitialRelation(e.target.value as "viewer" | "commenter" | "editor")}
+        >
+          <option value="viewer">只读（推荐：仅浏览与检索，最小权限）</option>
+          <option value="commenter">可评论（浏览 + 发表评论）</option>
+          <option value="editor">可编辑（可读写并按信任等级走提案）</option>
+        </select>
+        <span className={styles.hint}>遵循最小权限原则默认只读；创建后可随时按空间或文档精细调整授权。</span>
       </div>
 
       <div className={styles.field}>

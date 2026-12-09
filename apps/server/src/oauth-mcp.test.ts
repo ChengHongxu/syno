@@ -13,6 +13,7 @@ import { OperationRegistry, type OpContext } from "@syno/operations";
 import { ulid } from "@syno/shared";
 import { mintToken, resolveBearer } from "./auth.js";
 import { buildServer } from "./http.js";
+import { setCimdFetchDepsForTest } from "./oauth.js";
 import type { Config } from "./config.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -482,66 +483,92 @@ test("3. CIMD 客户端自动识别 + 授权码二次重放自动吊销已签发
   const verifier = "c".repeat(55);
   const challenge = pkceChallenge(verifier);
 
-  const dec = await app.inject({
-    method: "POST",
-    url: "/oauth/authorize/decision",
-    headers: {
-      host: "localhost:8787",
-      authorization: `Bearer ${humanPat}`,
-    },
-    payload: {
-      decision: "approve",
-      clientId: cimdClientId,
-      redirectUri,
-      resource: MCP_RESOURCE,
-      codeChallenge: challenge,
-      codeChallengeMethod: "S256",
-      installMode: "create",
-      agentHandle: "cursor-cimd",
-      agentDisplayName: "Cursor CIMD 助手",
-      presetRelation: "viewer",
-      scopeMode: "spaces",
-      spaceIds: [allowedSpaceId],
-    },
-  });
-  assert.equal(dec.statusCode, 200);
-  const code = new URL((dec.json() as { redirectTo: string }).redirectTo).searchParams.get("code")!;
-
-  const firstExchange = await app.inject({
-    method: "POST",
-    url: "/oauth/token",
-    payload: {
-      grant_type: "authorization_code",
-      client_id: cimdClientId,
-      code,
-      redirect_uri: redirectUri,
-      code_verifier: verifier,
-      resource: MCP_RESOURCE,
+  setCimdFetchDepsForTest({
+    lookupHost: async (host) =>
+      host === "cursor.example.com" ? [{ address: "93.184.216.34" }] : [],
+    fetchFn: async (url) => {
+      if (url === cimdClientId) {
+        return new Response(
+          JSON.stringify({
+            client_id: cimdClientId,
+            client_name: "Cursor IDE",
+            client_uri: "https://cursor.example.com",
+            redirect_uris: [redirectUri],
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            token_endpoint_auth_method: "none",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
     },
   });
-  assert.equal(firstExchange.statusCode, 200);
-  const issuedAccess = (firstExchange.json() as { access_token: string }).access_token;
 
-  // 二次重放同一授权码：返回 400 且立即吊销第一次签发的 access_token！
-  const replayExchange = await app.inject({
-    method: "POST",
-    url: "/oauth/token",
-    payload: {
-      grant_type: "authorization_code",
-      client_id: cimdClientId,
-      code,
-      redirect_uri: redirectUri,
-      code_verifier: verifier,
-      resource: MCP_RESOURCE,
-    },
-  });
-  assert.equal(replayExchange.statusCode, 400);
+  try {
+    const dec = await app.inject({
+      method: "POST",
+      url: "/oauth/authorize/decision",
+      headers: {
+        host: "localhost:8787",
+        authorization: `Bearer ${humanPat}`,
+      },
+      payload: {
+        decision: "approve",
+        clientId: cimdClientId,
+        redirectUri,
+        resource: MCP_RESOURCE,
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        installMode: "create",
+        agentHandle: "cursor-cimd",
+        agentDisplayName: "Cursor CIMD 助手",
+        presetRelation: "viewer",
+        scopeMode: "spaces",
+        spaceIds: [allowedSpaceId],
+      },
+    });
+    assert.equal(dec.statusCode, 200);
+    const code = new URL((dec.json() as { redirectTo: string }).redirectTo).searchParams.get("code")!;
 
-  const afterReplayAuth = await resolveBearer(pool, `Bearer ${issuedAccess}`, MCP_RESOURCE);
-  assert.equal(afterReplayAuth, null);
+    const firstExchange = await app.inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "authorization_code",
+        client_id: cimdClientId,
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        resource: MCP_RESOURCE,
+      },
+    });
+    assert.equal(firstExchange.statusCode, 200);
+    const issuedAccess = (firstExchange.json() as { access_token: string }).access_token;
 
-  // 验证整个工作空间哈希链未受破坏
-  const verified = await runAsHuman<{ ok: boolean; checked: number }>("change.verify", {});
-  assert.equal(verified.ok, true);
-  assert.ok(verified.checked >= 3);
+    // 二次重放同一授权码：返回 400 且立即吊销第一次签发的 access_token！
+    const replayExchange = await app.inject({
+      method: "POST",
+      url: "/oauth/token",
+      payload: {
+        grant_type: "authorization_code",
+        client_id: cimdClientId,
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        resource: MCP_RESOURCE,
+      },
+    });
+    assert.equal(replayExchange.statusCode, 400);
+
+    const afterReplayAuth = await resolveBearer(pool, `Bearer ${issuedAccess}`, MCP_RESOURCE);
+    assert.equal(afterReplayAuth, null);
+
+    // 验证整个工作空间哈希链未受破坏
+    const verified = await runAsHuman<{ ok: boolean; checked: number }>("change.verify", {});
+    assert.equal(verified.ok, true);
+    assert.ok(verified.checked >= 3);
+  } finally {
+    setCimdFetchDepsForTest(null);
+  }
 });

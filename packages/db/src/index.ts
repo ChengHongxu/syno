@@ -93,6 +93,15 @@ export type ProposalResolution = {
   skippedItems: string[];
 };
 
+export type ProposalBaseSnapshot = {
+  nodeId: string;
+  updatedAt: string;
+  title?: string;
+  propsHash?: string;
+  root?: string[];
+  blockHashes: Record<string, string>;
+};
+
 export type ProposalRow = {
   id: string;
   workspace_id: string;
@@ -112,6 +121,8 @@ export type ProposalRow = {
   reject_reason: string | null;
   /** 部分接受时的条目执行明细（migration 0013） */
   resolution: ProposalResolution | null;
+  /** 提案创建时的目标节点基线快照（migration 0029），用于审批时冲突检测与 3-way merge */
+  base_snapshots?: Record<string, ProposalBaseSnapshot> | ProposalBaseSnapshot[] | null;
   created_at: Date;
 };
 

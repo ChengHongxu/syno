@@ -21,6 +21,7 @@ import {
   isBlockTree,
   normalizeTree,
   patchTree,
+  preserveUnchangedBlockMetadata,
   type BlockPatch,
   type BlockTree,
   type InputBlock,
@@ -278,7 +279,13 @@ export async function assessOpRisk(
 
       if (op.name === "node.setBlocks" && Array.isArray(input.blocks)) {
         const before: BlockTree = isBlockTree(node.doc) ? node.doc : EMPTY_TREE;
-        const after = normalizeTree(input.blocks as InputBlock[], ctx.principal.id);
+        const inputBlocks = input.blocks as InputBlock[];
+        const after = preserveUnchangedBlockMetadata(
+          before,
+          inputBlocks,
+          normalizeTree(inputBlocks, ctx.principal.id),
+          { preserveProvenance: !ctx.fromCollab },
+        );
         const diff = diffTrees(before, after);
         signals.removedBlocks = diff.removed.length;
         signals.changedBlocks = diff.changed.length;

@@ -104,6 +104,7 @@ before(async () => {
   const createdAgent = (await asHuman("agent.create", {
     handle: "ops-bot",
     displayName: "运维巡检 Agent",
+    initialRelation: "editor",
   })) as { agent: { id: string } };
   agentId = createdAgent.agent.id;
   await asHuman("agent.update", { agentId, trustLevel: 3 });

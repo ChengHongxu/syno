@@ -87,9 +87,9 @@ before(async () => {
     "M5 分享验收空间",
   ]);
   await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, status)
-     values ($1, $2, 'human', 'owner', '产品负责人', 'active'),
-            ($3, $2, 'agent', 'helper', '协作助手', 'active')`,
+    `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status)
+     values ($1, $2, 'human', 'owner', '产品负责人', null, 'active'),
+            ($3, $2, 'agent', 'helper', '协作助手', $1, 'active')`,
     [ownerId, workspaceId, agentId],
   );
   await pool.query(

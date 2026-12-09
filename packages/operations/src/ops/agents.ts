@@ -127,6 +127,7 @@ export const agentCreate = defineOp({
   title: "创建 Agent 主体",
   description:
     "在工作空间内注册一个新的 Agent 主体。创建者自动成为 owner。" +
+    "遵循最小权限原则：默认仅授予 viewer（只读）权限，可显式指定 initialRelation 与 spaceIds 收敛作用域；" +
     "新建的 Agent 信任等级默认为 0，所有 L2+ 操作会进入提案流程。" +
     "只有人类可以创建 Agent。",
   input: z.object({
@@ -135,6 +136,15 @@ export const agentCreate = defineOp({
     agentKind: z.string().max(40).optional().describe("如 'claude-code', 'codex', 'custom'"),
     trustLevel: z.number().int().min(0).max(4).default(0),
     quota: AgentQuotaSchema.optional(),
+    initialRelation: z
+      .enum(["viewer", "commenter", "editor"])
+      .optional()
+      .describe("初始授权关系，默认 viewer（最小权限原则）"),
+    spaceIds: z
+      .array(z.string().min(1))
+      .max(50)
+      .optional()
+      .describe("可选：限定初始权限到指定空间 ID 列表；省略时作用于当前工作空间"),
   }),
   output: z.object({ agent: z.custom<AgentView>() }),
   relation: "owner",
@@ -174,19 +184,53 @@ export const agentCreate = defineOp({
       ],
     );
 
-    // 自动授予新 Agent workspace-level editor 权限，使其 PAT 能通过 auth 解析并调用 session.create 等 op
-    await c.query(
-      `insert into grants (id, workspace_id, subject, relation, object, granted_by)
-       values ($1, $2, $3, 'editor', $4, $5)
-       on conflict (subject, relation, object) do nothing`,
-      [
-        ulid(),
-        ctx.principal.workspace_id,
-        `principal:${id}`,
-        `workspace:${ctx.principal.workspace_id}`,
-        ctx.principal.id,
-      ],
-    );
+    const initialRelation = input.initialRelation ?? "viewer";
+    const targetSpaceIds = input.spaceIds
+      ? [...new Set(input.spaceIds.map((s) => s.trim()).filter(Boolean))]
+      : [];
+
+    if (targetSpaceIds.length > 0) {
+      const validSpaces = await c.query<{ id: string }>(
+        "select id from spaces where workspace_id = $1 and id = any($2::text[])",
+        [ctx.principal.workspace_id, targetSpaceIds],
+      );
+      const validSet = new Set(validSpaces.rows.map((r) => r.id));
+      for (const sid of targetSpaceIds) {
+        if (!validSet.has(sid)) {
+          throw new AppError("not_found", `空间不存在或不属于当前工作空间: ${sid}`);
+        }
+      }
+      for (const sid of targetSpaceIds) {
+        await c.query(
+          `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+           values ($1, $2, $3, $4, $5, $6)
+           on conflict (subject, relation, object) do nothing`,
+          [
+            ulid(),
+            ctx.principal.workspace_id,
+            `principal:${id}`,
+            initialRelation,
+            `space:${sid}`,
+            ctx.principal.id,
+          ],
+        );
+      }
+    } else {
+      // 遵循最小权限原则（D10 / 原则 #3），默认授予 viewer，由人类按需显式放权
+      await c.query(
+        `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+         values ($1, $2, $3, $4, $5, $6)
+         on conflict (subject, relation, object) do nothing`,
+        [
+          ulid(),
+          ctx.principal.workspace_id,
+          `principal:${id}`,
+          initialRelation,
+          `workspace:${ctx.principal.workspace_id}`,
+          ctx.principal.id,
+        ],
+      );
+    }
 
     await recordChange(c, ctx, {
       op: "agent.create",
@@ -198,6 +242,8 @@ export const agentCreate = defineOp({
         displayName: input.displayName,
         agentKind: input.agentKind ?? null,
         trustLevel: input.trustLevel,
+        initialRelation,
+        spaceIds: targetSpaceIds,
         ownerId: ctx.principal.id,
       },
       inverse: { kind: "agent.delete", agentId: id },
@@ -327,7 +373,7 @@ export const agentTrustStatus = defineOp({
   input: z.object({ agentId: z.string().optional() }),
   output: z.object({ status: z.custom<TrustStatusView>() }),
   relation: "viewer",
-  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,

@@ -10,10 +10,19 @@
  * 6. 短时效 Access Token（15 分钟，`syno_oat_`）+ Refresh Token 轮换（`syno_ort_`）+ RFC 7009 令牌吊销，绝不 passthrough 外部令牌
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { tx, type PrincipalRow } from "@syno/db";
-import { assertAccess, recordChange, type OpContext, type OperationRegistry, type Relation } from "@syno/operations";
+import {
+  assertAccess,
+  isPrivateOrReservedIp,
+  recordChange,
+  type OpContext,
+  type OperationRegistry,
+  type Relation,
+} from "@syno/operations";
 import { AppError, sha256Hex, ulid } from "@syno/shared";
 import { mintToken, OAUTH_ACCESS_PREFIX, OAUTH_REFRESH_PREFIX, type AuthResult } from "./auth.js";
 import type { Config } from "./config.js";
@@ -21,6 +30,13 @@ import type { Config } from "./config.js";
 const ACCESS_TOKEN_TTL_SEC = 900; // 15 分钟（见架构 §6.1）
 const AUTH_CODE_TTL_SEC = 300; // 5 分钟单次有效
 const DEFAULT_REFRESH_DAYS = 30;
+const CIMD_FETCH_TIMEOUT_MS = 5_000;
+const CIMD_MAX_BODY_BYTES = 64 * 1024; // 64 KiB
+const CIMD_CACHE_TTL_MS = 5 * 60_000; // 5 分钟内存验证缓存
+const CIMD_MAX_CLIENT_NAME_LEN = 100;
+const CIMD_MAX_REDIRECT_URIS = 32;
+const DEFAULT_DCR_RATE_LIMIT_MAX = 20;
+const DEFAULT_DCR_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
 
 export function effectiveBaseUrl(req: FastifyRequest, cfg: Config): string {
   if (process.env.PUBLIC_BASE_URL) {
@@ -106,53 +122,415 @@ interface ClientRow {
   registration_kind: "dcr" | "cimd" | "static";
 }
 
-/** CIMD 客户端仅允许本地回环回调（桌面/IDE 客户端）或与 client_id 同源的 https 回调，阻断开放重定向 */
-function isValidCimdRedirectUri(clientId: string, redirectUri: string): boolean {
-  if (!isValidOAuthRedirectUri(redirectUri)) return false;
-  try {
-    const cidUrl = new URL(clientId);
-    const redirUrl = new URL(redirectUri);
-    if (cidUrl.protocol !== "https:" || cidUrl.hash) return false;
-    if (redirUrl.protocol === "http:") {
-      const h = redirUrl.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-      return h === "localhost" || h === "127.0.0.1" || h === "::1";
+export interface CimdFetchDeps {
+  /** 自定义 DNS 解析器（供测试注入，默认使用 node:dns/promises lookup） */
+  lookupHost?: (hostname: string) => Promise<Array<{ address: string }>>;
+  /** 自定义 HTTP 抓取器（供测试注入，默认使用全局 fetch） */
+  fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+export interface VerifiedCimdMetadata {
+  clientId: string;
+  clientName: string;
+  clientUri: string | null;
+  redirectUris: string[];
+  grantTypes: string[];
+  responseTypes: string[];
+  tokenEndpointAuthMethod: "none";
+}
+
+export interface OAuthRouteOptions {
+  cimdDeps?: CimdFetchDeps;
+  dcrRateLimit?: {
+    max?: number;
+    windowMs?: number;
+  };
+}
+
+let cimdTestDepsOverride: CimdFetchDeps | null = null;
+const cimdVerifiedAt = new Map<string, number>();
+
+/** 仅供测试注入确定性的 CIMD DNS/HTTP 桩，避免依赖公网；传 null 恢复默认真实网络 */
+export function setCimdFetchDepsForTest(deps: CimdFetchDeps | null): void {
+  cimdTestDepsOverride = deps;
+  cimdVerifiedAt.clear();
+}
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+/** 内存级按 IP 固定窗口限流器：防止未认证 DCR 端点被恶意刷库 */
+class FixedWindowIpRateLimiter {
+  private readonly hits = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(
+    private readonly max: number,
+    private readonly windowMs: number,
+  ) {}
+
+  check(ip: string, now = Date.now()): { allowed: boolean; retryAfterSec: number } {
+    if (this.hits.size > 2_000) {
+      for (const [k, v] of this.hits) {
+        if (v.resetAt <= now) this.hits.delete(k);
+      }
+      if (this.hits.size > 10_000) {
+        const firstKey = this.hits.keys().next().value;
+        if (firstKey !== undefined) this.hits.delete(firstKey);
+      }
     }
-    return redirUrl.origin === cidUrl.origin;
-  } catch {
-    return false;
+
+    const cur = this.hits.get(ip);
+    if (!cur || cur.resetAt <= now) {
+      this.hits.set(ip, { count: 1, resetAt: now + this.windowMs });
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (cur.count >= this.max) {
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((cur.resetAt - now) / 1000)),
+      };
+    }
+    cur.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
   }
 }
 
-async function resolveOrRegisterCimdClient(
+function isSafeHttpUrl(raw: string): boolean {
+  if (raw.length === 0 || raw.length > 2048) return false;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+  if (u.username || u.password) return false;
+  return true;
+}
+
+/** 校验 CIMD client_id URL 格式与 SSRF 边界（仅允许公网 HTTPS、无 fragment、无 userinfo、带路径） */
+async function validateCimdUrlWithSsrf(
+  clientId: string,
+  deps?: CimdFetchDeps,
+): Promise<URL | null> {
+  if (!clientId || clientId.length > 2048) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(clientId);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.hash) return null;
+  if (parsed.username || parsed.password) return null;
+  if (!parsed.pathname || parsed.pathname === "/") return null;
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return null;
+  }
+
+  if (isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) return null;
+    return parsed;
+  }
+
+  const lookupHost = deps?.lookupHost ?? ((h: string) => lookup(h, { all: true }));
+  let records: Array<{ address: string }>;
+  try {
+    records = await lookupHost(host);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(records) || records.length === 0) return null;
+  for (const rec of records) {
+    if (!rec?.address || isPrivateOrReservedIp(rec.address)) {
+      return null;
+    }
+  }
+  return parsed;
+}
+
+async function readBoundedBody(response: Response, maxBytes: number): Promise<string | null> {
+  const cl = response.headers.get("content-length");
+  if (cl !== null && cl !== "") {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+
+  const body = response.body;
+  if (!body) {
+    try {
+      const text = await response.text();
+      return Buffer.byteLength(text, "utf8") > maxBytes ? null : text;
+    } catch {
+      return null;
+    }
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+/**
+ * 真实抓取并按 MCP CIMD 规范严格校验客户端元数据文档（fail-closed）：
+ * - 强制 HTTPS、无 fragment、无 userinfo、禁止重定向（防 SSRF 跳转）、SSRF IP/DNS 拦截
+ * - 5s 超时、64 KiB 响应体硬上限、HTTP 200 + JSON
+ * - 严格校验 doc.client_id === clientId、redirect_uris 精确匹配且全部合法、client_name 有界非空、可选 client_uri 合法
+ */
+export async function fetchAndVerifyCimdMetadata(
+  clientId: string,
+  redirectUri: string,
+  deps?: CimdFetchDeps,
+): Promise<VerifiedCimdMetadata | null> {
+  if (!isValidOAuthRedirectUri(redirectUri)) return null;
+  const effectiveDeps = deps ?? cimdTestDepsOverride ?? undefined;
+  const parsed = await validateCimdUrlWithSsrf(clientId, effectiveDeps);
+  if (!parsed) return null;
+
+  const fetchFn = effectiveDeps?.fetchFn ?? fetch;
+  let response: Response;
+  try {
+    response = await fetchFn(parsed.toString(), {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "user-agent": "Syno-OAuth-CIMD/0.1",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(CIMD_FETCH_TIMEOUT_MS),
+    });
+  } catch {
+    return null;
+  }
+
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+
+  const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+  if (contentType && !contentType.includes("json")) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+
+  const rawText = await readBoundedBody(response, CIMD_MAX_BODY_BYTES);
+  if (rawText === null) return null;
+
+  let doc: Record<string, unknown>;
+  try {
+    const parsedJson: unknown = JSON.parse(rawText);
+    if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+      return null;
+    }
+    doc = parsedJson as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  if (typeof doc.client_id !== "string" || doc.client_id !== clientId) {
+    return null;
+  }
+
+  if (
+    !Array.isArray(doc.redirect_uris) ||
+    doc.redirect_uris.length === 0 ||
+    doc.redirect_uris.length > CIMD_MAX_REDIRECT_URIS
+  ) {
+    return null;
+  }
+  const redirectUris: string[] = [];
+  for (const item of doc.redirect_uris) {
+    if (typeof item !== "string" || !isValidOAuthRedirectUri(item)) {
+      return null;
+    }
+    if (!redirectUris.includes(item)) {
+      redirectUris.push(item);
+    }
+  }
+  if (!redirectUris.includes(redirectUri)) {
+    return null;
+  }
+
+  if (typeof doc.client_name !== "string") return null;
+  const clientName = doc.client_name.trim();
+  if (clientName.length === 0 || clientName.length > CIMD_MAX_CLIENT_NAME_LEN) {
+    return null;
+  }
+
+  let clientUri: string | null = parsed.origin;
+  if (doc.client_uri !== undefined && doc.client_uri !== null) {
+    if (typeof doc.client_uri !== "string" || !isSafeHttpUrl(doc.client_uri)) {
+      return null;
+    }
+    clientUri = doc.client_uri;
+  }
+
+  if (
+    doc.token_endpoint_auth_method !== undefined &&
+    doc.token_endpoint_auth_method !== "none"
+  ) {
+    return null;
+  }
+
+  let grantTypes = ["authorization_code", "refresh_token"];
+  if (doc.grant_types !== undefined) {
+    if (
+      !Array.isArray(doc.grant_types) ||
+      doc.grant_types.length === 0 ||
+      !doc.grant_types.every((g): g is string => typeof g === "string") ||
+      !doc.grant_types.includes("authorization_code")
+    ) {
+      return null;
+    }
+    grantTypes = doc.grant_types.filter(
+      (g) => g === "authorization_code" || g === "refresh_token",
+    );
+  }
+
+  let responseTypes = ["code"];
+  if (doc.response_types !== undefined) {
+    if (
+      !Array.isArray(doc.response_types) ||
+      !doc.response_types.every((r): r is string => typeof r === "string") ||
+      !doc.response_types.includes("code")
+    ) {
+      return null;
+    }
+    responseTypes = ["code"];
+  }
+
+  return {
+    clientId,
+    clientName,
+    clientUri,
+    redirectUris,
+    grantTypes,
+    responseTypes,
+    tokenEndpointAuthMethod: "none",
+  };
+}
+
+export async function resolveOrRegisterCimdClient(
   pool: Pool,
   clientId: string,
   redirectUri: string,
+  deps?: CimdFetchDeps,
 ): Promise<ClientRow | null> {
   const existing = await pool.query<ClientRow>(
     "select * from oauth_clients where client_id = $1",
     [clientId],
   );
-  if (existing.rows[0]) return existing.rows[0];
-
-  // CIMD（Client ID Metadata Document）：client_id 本身是 https:// 元数据文档 URL
-  try {
-    const parsed = new URL(clientId);
-    if (parsed.protocol === "https:" && !parsed.hash && isValidCimdRedirectUri(clientId, redirectUri)) {
-      const name = parsed.hostname;
-      const inserted = await pool.query<ClientRow>(
-        `insert into oauth_clients
-          (client_id, client_name, client_uri, redirect_uris, registration_kind, token_endpoint_auth_method)
-         values ($1, $2, $3, $4::jsonb, 'cimd', 'none')
-         on conflict (client_id) do update set redirect_uris = oauth_clients.redirect_uris
-         returning *`,
-        [clientId, `CIMD · ${name}`, parsed.origin, JSON.stringify([redirectUri])],
-      );
-      return inserted.rows[0] ?? null;
+  const existingRow = existing.rows[0];
+  if (existingRow) {
+    if (existingRow.registration_kind !== "cimd") {
+      return existingRow;
     }
-  } catch {
-    // 非 URL client_id 不走 CIMD
+    const verifiedAt = cimdVerifiedAt.get(clientId);
+    const allowedRedirects = Array.isArray(existingRow.redirect_uris) ? existingRow.redirect_uris : [];
+    if (
+      verifiedAt !== undefined &&
+      Date.now() - verifiedAt < CIMD_CACHE_TTL_MS &&
+      allowedRedirects.includes(redirectUri)
+    ) {
+      return existingRow;
+    }
   }
-  return null;
+
+  // 非 HTTPS URL client_id 不走 CIMD
+  if (!clientId.startsWith("https://")) return null;
+
+  const verified = await fetchAndVerifyCimdMetadata(clientId, redirectUri, deps);
+  if (!verified) return null;
+
+  const upserted = await pool.query<ClientRow>(
+    `insert into oauth_clients
+      (client_id, client_name, client_uri, redirect_uris, grant_types, response_types, registration_kind, token_endpoint_auth_method)
+     values ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, 'cimd', 'none')
+     on conflict (client_id) do update set
+       client_name = excluded.client_name,
+       client_uri = excluded.client_uri,
+       redirect_uris = excluded.redirect_uris,
+       grant_types = excluded.grant_types,
+       response_types = excluded.response_types
+     returning *`,
+    [
+      verified.clientId,
+      verified.clientName,
+      verified.clientUri,
+      JSON.stringify(verified.redirectUris),
+      JSON.stringify(verified.grantTypes),
+      JSON.stringify(verified.responseTypes),
+    ],
+  );
+  cimdVerifiedAt.set(verified.clientId, Date.now());
+  return upserted.rows[0] ?? null;
+}
+
+async function recordOAuthAuditForPrincipal(
+  c: PoolClient,
+  pool: Pool,
+  principalId: string,
+  credentialId: string | null,
+  entry: {
+    op: string;
+    riskClass: 0 | 1 | 2 | 3;
+    payload: Record<string, unknown>;
+  },
+): Promise<void> {
+  const pRes = await c.query<PrincipalRow>(
+    "select * from principals where id = $1",
+    [principalId],
+  );
+  const principal = pRes.rows[0];
+  if (!principal) return;
+  const ctx: OpContext = {
+    principal,
+    credentialId,
+    sessionId: null,
+    pool,
+    traceId: ulid(),
+    audit: { audited: false },
+  };
+  await recordChange(c, ctx, {
+    op: entry.op,
+    riskClass: entry.riskClass,
+    nodeId: null,
+    payload: entry.payload,
+    inverse: null,
+  });
 }
 
 export function registerOAuthRoutes(
@@ -165,7 +543,13 @@ export function registerOAuthRoutes(
     expectedResource?: string | string[],
     cookie?: string | undefined,
   ) => Promise<AuthResult | null>,
+  opts?: OAuthRouteOptions,
 ) {
+  const dcrLimiter = new FixedWindowIpRateLimiter(
+    opts?.dcrRateLimit?.max ?? positiveIntEnv("SYNO_OAUTH_DCR_RATE_LIMIT_MAX", DEFAULT_DCR_RATE_LIMIT_MAX),
+    opts?.dcrRateLimit?.windowMs ??
+      positiveIntEnv("SYNO_OAUTH_DCR_RATE_LIMIT_WINDOW_MS", DEFAULT_DCR_RATE_LIMIT_WINDOW_MS),
+  );
   // 支持标准 OAuth 2.1 的 application/x-www-form-urlencoded 请求体
   if (!app.hasContentTypeParser("application/x-www-form-urlencoded")) {
     app.addContentTypeParser(
@@ -218,6 +602,16 @@ export function registerOAuthRoutes(
 
   // RFC 7591 Dynamic Client Registration (DCR)
   app.post("/oauth/register", async (req, reply) => {
+    const clientIp = req.ip || req.socket?.remoteAddress || "unknown";
+    const rate = dcrLimiter.check(clientIp);
+    if (!rate.allowed) {
+      reply.header("retry-after", String(rate.retryAfterSec));
+      return reply.code(429).send({
+        error: "too_many_requests",
+        error_description: "客户端动态注册请求过于频繁，请稍后再试",
+      });
+    }
+
     const body = (req.body ?? {}) as {
       client_name?: string;
       client_uri?: string;
@@ -231,11 +625,24 @@ export function registerOAuthRoutes(
     const redirectUris = Array.isArray(body.redirect_uris)
       ? body.redirect_uris.filter((u): u is string => typeof u === "string")
       : [];
-    if (redirectUris.length === 0 || !redirectUris.every(isValidOAuthRedirectUri)) {
+    if (
+      redirectUris.length === 0 ||
+      redirectUris.length > CIMD_MAX_REDIRECT_URIS ||
+      !redirectUris.every(isValidOAuthRedirectUri)
+    ) {
       return reply.code(400).send({
         error: "invalid_redirect_uri",
         error_description: "redirect_uris 必须非空，且仅允许 https:// 或本地回环 http://localhost / 127.0.0.1（禁含 # 片段）",
       });
+    }
+
+    if (body.client_uri !== undefined && body.client_uri !== null && body.client_uri !== "") {
+      if (typeof body.client_uri !== "string" || !isSafeHttpUrl(body.client_uri)) {
+        return reply.code(400).send({
+          error: "invalid_client_metadata",
+          error_description: "client_uri 必须是合法的 https:// 或 http:// URL（不含内嵌凭据）",
+        });
+      }
     }
 
     const authMethod = body.token_endpoint_auth_method ?? "none";
@@ -252,9 +659,16 @@ export function registerOAuthRoutes(
         ? `syno_csec_${randomBytes(24).toString("base64url")}`
         : null;
     const secretHash = rawSecret ? sha256Hex(rawSecret) : null;
-    const clientName = (body.client_name ?? "外部 MCP 客户端").trim().slice(0, 100) || "外部 MCP 客户端";
-    const grantTypes = Array.isArray(body.grant_types) && body.grant_types.length > 0
-      ? body.grant_types.map(String)
+    const clientName = (typeof body.client_name === "string" ? body.client_name : "外部 MCP 客户端")
+      .trim()
+      .slice(0, CIMD_MAX_CLIENT_NAME_LEN) || "外部 MCP 客户端";
+    const allowedGrantSet = new Set(["authorization_code", "refresh_token"]);
+    const rawGrants =
+      Array.isArray(body.grant_types) && body.grant_types.length > 0
+        ? body.grant_types.map(String).filter((g) => allowedGrantSet.has(g))
+        : ["authorization_code", "refresh_token"];
+    const grantTypes = rawGrants.includes("authorization_code")
+      ? Array.from(new Set(rawGrants))
       : ["authorization_code", "refresh_token"];
     const responseTypes = ["code"];
 
@@ -358,27 +772,20 @@ export function registerOAuthRoutes(
         .send(renderOAuthErrorHtml("授权请求缺少 client_id 或 redirect_uri 参数"));
     }
 
-    const client = await resolveOrRegisterCimdClient(pool, clientId, redirectUri);
+    const client = await resolveOrRegisterCimdClient(pool, clientId, redirectUri, opts?.cimdDeps);
     if (!client) {
       return reply
         .code(400)
         .type("text/html; charset=utf-8")
-        .send(renderOAuthErrorHtml(`未注册的 OAuth 客户端：${clientId}`));
+        .send(renderOAuthErrorHtml(`未注册或元数据校验未通过的 OAuth 客户端：${clientId}`));
     }
 
     const allowedRedirects = Array.isArray(client.redirect_uris) ? client.redirect_uris : [];
-    if (client.registration_kind === "cimd") {
-      if (!isValidCimdRedirectUri(client.client_id, redirectUri)) {
-        return reply
-          .code(400)
-          .type("text/html; charset=utf-8")
-          .send(renderOAuthErrorHtml("CIMD 客户端仅允许本地回环或与 client_id 同源的 redirect_uri"));
-      }
-    } else if (!allowedRedirects.includes(redirectUri)) {
+    if (!allowedRedirects.includes(redirectUri)) {
       return reply
         .code(400)
         .type("text/html; charset=utf-8")
-        .send(renderOAuthErrorHtml("redirect_uri 与客户端注册白名单不匹配"));
+        .send(renderOAuthErrorHtml("redirect_uri 与客户端已校验白名单不匹配"));
     }
     if (!isValidOAuthRedirectUri(redirectUri)) {
       return reply
@@ -461,17 +868,36 @@ export function registerOAuthRoutes(
     const redirectUri = body.redirectUri ?? "";
     const resource = normalizeUrl(body.resource ?? `${base}/mcp`);
 
-    const client = await resolveOrRegisterCimdClient(pool, clientId, redirectUri);
-    if (!client) throw new AppError("bad_request", "无效的客户端标识");
-    if (client.registration_kind === "cimd") {
-      if (!isValidCimdRedirectUri(client.client_id, redirectUri)) {
-        throw new AppError("bad_request", "CIMD redirect_uri 不符合同源或回环要求");
-      }
-    } else if (!client.redirect_uris.includes(redirectUri)) {
-      throw new AppError("bad_request", "redirect_uri 不匹配");
+    const client = await resolveOrRegisterCimdClient(pool, clientId, redirectUri, opts?.cimdDeps);
+    if (!client) throw new AppError("bad_request", "无效的客户端标识或 CIMD 元数据校验未通过");
+    const allowedRedirects = Array.isArray(client.redirect_uris) ? client.redirect_uris : [];
+    if (!allowedRedirects.includes(redirectUri) || !isValidOAuthRedirectUri(redirectUri)) {
+      throw new AppError("bad_request", "redirect_uri 与客户端已校验白名单不匹配");
     }
 
     if (body.decision === "deny") {
+      await tx(pool, async (c) => {
+        const auditCtx: OpContext = {
+          principal: auth.principal,
+          credentialId: auth.credentialId,
+          sessionId: null,
+          pool,
+          traceId: ulid(),
+          audit: { audited: false },
+        };
+        await recordChange(c, auditCtx, {
+          op: "oauth.authorize.deny",
+          riskClass: 1,
+          nodeId: null,
+          payload: {
+            clientId: client.client_id,
+            clientName: client.client_name,
+            redirectUri,
+            resource,
+          },
+          inverse: null,
+        });
+      });
       const target = new URL(redirectUri);
       target.searchParams.set("error", "access_denied");
       target.searchParams.set("error_description", "用户拒绝了本次接入授权");
@@ -739,15 +1165,32 @@ export function registerOAuthRoutes(
         });
       }
 
-      // OAuth 2.1：单次授权码被二次重放时，立即吊销先前签发的关联令牌！
+      // OAuth 2.1：单次授权码被二次重放时，立即吊销先前签发的关联令牌并写入审计链！
       if (authCode.consumed_at) {
         if (authCode.issued_credential_id) {
-          await pool.query("update credentials set revoked_at = now() where id = $1", [
-            authCode.issued_credential_id,
-          ]);
-          await pool.query("update oauth_tokens set revoked_at = now() where credential_id = $1", [
-            authCode.issued_credential_id,
-          ]);
+          await tx(pool, async (c) => {
+            await c.query("update credentials set revoked_at = now() where id = $1", [
+              authCode.issued_credential_id,
+            ]);
+            await c.query("update oauth_tokens set revoked_at = now() where credential_id = $1", [
+              authCode.issued_credential_id,
+            ]);
+            await recordOAuthAuditForPrincipal(
+              c,
+              pool,
+              authCode.principal_id,
+              authCode.issued_credential_id,
+              {
+                op: "oauth.token.replay_revoked",
+                riskClass: 3,
+                payload: {
+                  clientId: client.client_id,
+                  credentialId: authCode.issued_credential_id,
+                  resource: authCode.resource,
+                },
+              },
+            );
+          });
         }
         return reply.code(400).send({
           error: "invalid_grant",
@@ -832,6 +1275,18 @@ export function registerOAuthRoutes(
           "update oauth_authorization_codes set issued_credential_id = $2 where code_hash = $1",
           [codeHash, credId],
         );
+
+        await recordOAuthAuditForPrincipal(c, pool, authCode.principal_id, credId, {
+          op: "oauth.token.issue",
+          riskClass: 1,
+          payload: {
+            clientId: client.client_id,
+            credentialId: credId,
+            authorizedBy: authCode.authorized_by,
+            resource: authCode.resource,
+            scope: authCode.scope,
+          },
+        });
         return true;
       });
 
@@ -929,6 +1384,18 @@ export function registerOAuthRoutes(
           ],
         );
 
+        await recordOAuthAuditForPrincipal(c, pool, cur.principal_id, nextCredId, {
+          op: "oauth.token.refresh",
+          riskClass: 1,
+          payload: {
+            clientId: cur.client_id,
+            previousCredentialId: cur.credential_id,
+            credentialId: nextCredId,
+            resource: cur.resource,
+            scope: cur.scope,
+          },
+        });
+
         return {
           ok: true,
           accessToken: nextAccess.token,
@@ -961,33 +1428,110 @@ export function registerOAuthRoutes(
     });
   });
 
-  // RFC 7009 令牌吊销端点
+  // RFC 7009 令牌吊销端点（事务性吊销并写入工作空间审计哈希链）
   app.post("/oauth/revoke", async (req, reply) => {
     const body = (req.body ?? {}) as { token?: string };
     const token = (body.token ?? "").trim();
     if (token) {
+      const callerAuth = await resolve(req.headers.authorization, undefined, req.headers.cookie);
       const hash = sha256Hex(token);
-      if (token.startsWith(OAUTH_ACCESS_PREFIX)) {
-        const cred = await pool.query<{ id: string }>(
-          "update credentials set revoked_at = now() where token_hash = $1 returning id",
-          [hash],
-        );
-        if (cred.rows[0]) {
-          await pool.query("update oauth_tokens set revoked_at = now() where credential_id = $1", [
-            cred.rows[0].id,
-          ]);
+      await tx(pool, async (c) => {
+        let revoked: {
+          credentialId: string;
+          principalId: string;
+          workspaceId: string | null;
+          clientId: string | null;
+          resource: string | null;
+          tokenType: "access_token" | "refresh_token";
+        } | null = null;
+
+        if (token.startsWith(OAUTH_ACCESS_PREFIX)) {
+          const cred = await c.query<{ id: string; principal_id: string }>(
+            "update credentials set revoked_at = now() where token_hash = $1 and revoked_at is null returning id, principal_id",
+            [hash],
+          );
+          if (cred.rows[0]) {
+            const ot = await c.query<{
+              client_id: string;
+              workspace_id: string;
+              resource: string;
+            }>(
+              "update oauth_tokens set revoked_at = now() where credential_id = $1 returning client_id, workspace_id, resource",
+              [cred.rows[0].id],
+            );
+            revoked = {
+              credentialId: cred.rows[0].id,
+              principalId: cred.rows[0].principal_id,
+              workspaceId: ot.rows[0]?.workspace_id ?? null,
+              clientId: ot.rows[0]?.client_id ?? null,
+              resource: ot.rows[0]?.resource ?? null,
+              tokenType: "access_token",
+            };
+          }
+        } else if (token.startsWith(OAUTH_REFRESH_PREFIX)) {
+          const ot = await c.query<{
+            credential_id: string;
+            client_id: string;
+            workspace_id: string;
+            principal_id: string;
+            resource: string;
+          }>(
+            `update oauth_tokens set revoked_at = now()
+              where refresh_token_hash = $1 and revoked_at is null
+              returning credential_id, client_id, workspace_id, principal_id, resource`,
+            [hash],
+          );
+          if (ot.rows[0]) {
+            await c.query("update credentials set revoked_at = now() where id = $1", [
+              ot.rows[0].credential_id,
+            ]);
+            revoked = {
+              credentialId: ot.rows[0].credential_id,
+              principalId: ot.rows[0].principal_id,
+              workspaceId: ot.rows[0].workspace_id,
+              clientId: ot.rows[0].client_id,
+              resource: ot.rows[0].resource,
+              tokenType: "refresh_token",
+            };
+          }
         }
-      } else if (token.startsWith(OAUTH_REFRESH_PREFIX)) {
-        const ot = await pool.query<{ credential_id: string }>(
-          "update oauth_tokens set revoked_at = now() where refresh_token_hash = $1 returning credential_id",
-          [hash],
-        );
-        if (ot.rows[0]) {
-          await pool.query("update credentials set revoked_at = now() where id = $1", [
-            ot.rows[0].credential_id,
-          ]);
+
+        if (revoked) {
+          const pRes = await c.query<PrincipalRow>(
+            "select * from principals where id = $1",
+            [revoked.principalId],
+          );
+          const targetPrincipal = pRes.rows[0];
+          if (targetPrincipal) {
+            const wsId = revoked.workspaceId ?? targetPrincipal.workspace_id;
+            const sameWorkspaceCaller =
+              callerAuth && callerAuth.principal.workspace_id === wsId ? callerAuth : null;
+            const auditCtx: OpContext = {
+              principal: sameWorkspaceCaller ? sameWorkspaceCaller.principal : targetPrincipal,
+              credentialId: sameWorkspaceCaller
+                ? sameWorkspaceCaller.credentialId
+                : revoked.credentialId,
+              sessionId: null,
+              pool,
+              traceId: ulid(),
+              audit: { audited: false },
+            };
+            await recordChange(c, auditCtx, {
+              op: "oauth.revoke",
+              riskClass: 2,
+              nodeId: null,
+              payload: {
+                credentialId: revoked.credentialId,
+                clientId: revoked.clientId,
+                targetPrincipalId: revoked.principalId,
+                tokenType: revoked.tokenType,
+                resource: revoked.resource,
+              },
+              inverse: null,
+            });
+          }
         }
-      }
+      });
     }
     return reply.code(200).send({ ok: true });
   });

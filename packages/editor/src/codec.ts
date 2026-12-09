@@ -400,13 +400,14 @@ function pmToBlock(node: PMNode, authorFallback: string | null): Block {
     node.attrs[BLOCK_PROVENANCE] as BlockProvenance | null | undefined,
   );
 
+  const author = (node.attrs[BLOCK_AUTHOR] as string | null) ?? authorFallback ?? "";
   return {
     id: (node.attrs[BLOCK_ID] as string | null) ?? "",
     type,
     content,
     props,
-    author: (node.attrs[BLOCK_AUTHOR] as string | null) ?? authorFallback ?? "",
-    lastEdit: (node.attrs[BLOCK_LAST_EDIT] as string | null) ?? authorFallback ?? "",
+    author,
+    lastEdit: (node.attrs[BLOCK_LAST_EDIT] as string | null) ?? author,
     ...(provenance ? { provenance } : {}),
     children,
   };

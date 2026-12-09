@@ -80,6 +80,7 @@ export default function AgentQuickStartModal({
   const [agentKind, setAgentKind] = useState<string>("claude-code");
   const [handle, setHandle] = useState("claude-assistant");
   const [displayName, setDisplayName] = useState("Claude 协作助手");
+  const [initialRelation, setInitialRelation] = useState<"viewer" | "commenter" | "editor">("viewer");
   const [trustLevel, setTrustLevel] = useState(1);
 
   // 凭据签发状态
@@ -202,6 +203,7 @@ export default function AgentQuickStartModal({
             handle: cleanHandle,
             displayName: cleanName,
             agentKind: agentKind || undefined,
+            initialRelation,
             trustLevel,
           },
           token,
@@ -486,6 +488,18 @@ export default function AgentQuickStartModal({
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="Claude Code 助手"
                   />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.fieldLabel}>初始权限</span>
+                  <select
+                    className={styles.select}
+                    value={initialRelation}
+                    onChange={(e) => setInitialRelation(e.target.value as "viewer" | "commenter" | "editor")}
+                  >
+                    <option value="viewer">只读（推荐：最小权限）</option>
+                    <option value="commenter">可评论（浏览 + 评论）</option>
+                    <option value="editor">可编辑（可读写并走提案）</option>
+                  </select>
                 </label>
                 <label className={styles.field}>
                   <span className={styles.fieldLabel}>初始信任等级</span>

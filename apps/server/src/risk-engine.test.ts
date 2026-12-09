@@ -102,6 +102,7 @@ before(async () => {
     handle: "junior-agent",
     displayName: "实习助手",
     agentKind: "custom",
+    initialRelation: "editor",
   })) as { agent: { id: string } };
   l0AgentId = a0.agent.id;
 
@@ -109,6 +110,7 @@ before(async () => {
     handle: "trusted-agent",
     displayName: "资深助手",
     agentKind: "custom",
+    initialRelation: "editor",
   })) as { agent: { id: string } };
   l3AgentId = a3.agent.id;
   await asHuman("agent.update", { agentId: l3AgentId, trustLevel: 3 });

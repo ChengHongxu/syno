@@ -13,7 +13,13 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import type { Server } from "node:http";
 import type { Pool } from "pg";
-import { Hocuspocus, type onAuthenticatePayload, type onLoadDocumentPayload, type onStoreDocumentPayload } from "@hocuspocus/server";
+import {
+  Hocuspocus,
+  type connectedPayload,
+  type onAuthenticatePayload,
+  type onLoadDocumentPayload,
+  type onStoreDocumentPayload,
+} from "@hocuspocus/server";
 import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
 import {
@@ -37,12 +43,29 @@ import { CollabStore, persistDocument } from "@syno/sync";
 import type { Config } from "./config.js";
 import { resolveBearer } from "./auth.js";
 
+export type CollabReadOnlyReason =
+  | "viewer-only"
+  | "agent-read-only"
+  | "block-write-restricted";
+
 export interface CollabContext {
   principal: import("@syno/db").PrincipalRow;
   credentialId: string;
   nodeId: string;
   workspaceId: string;
   readOnly: boolean;
+  readOnlyReason: CollabReadOnlyReason | null;
+}
+
+function readOnlyReasonMessage(reason: CollabReadOnlyReason): string {
+  switch (reason) {
+    case "agent-read-only":
+      return "Agent 仅支持只读订阅协作流；所有内容修改必须通过 OperationRegistry / patch_blocks 通道执行";
+    case "block-write-restricted":
+      return "当前页面包含对您设限的受保护块，实时协作已切换为只读模式；请通过受控块级更新通道修改未锁定块";
+    case "viewer-only":
+      return "当前账号仅具备查看权限，协作连接为只读模式";
+  }
 }
 
 const pendingStoreWaiters = new WeakMap<Hocuspocus<CollabContext>, () => Promise<void>>();
@@ -62,6 +85,38 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
   const log = (...msg: unknown[]) => {
     if (cfg.collabVerbose) console.log("[collab]", ...msg);
   };
+
+  async function canWriteCollabBinary(
+    principal: CollabContext["principal"],
+    nodeId: string,
+  ): Promise<boolean> {
+    if (principal.kind === "agent") return false;
+    try {
+      return await tx(deps.pool, async (c) => {
+        await assertAccess(c, principal, "editor", { type: "node", id: nodeId });
+        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, principal, nodeId);
+        return denyRead.size === 0 && denyWrite.size === 0;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async function resyncLiveDocFromDb(
+    workspaceId: string,
+    nodeId: string,
+    liveDoc: Y.Doc,
+  ): Promise<void> {
+    const res = await deps.pool.query<{ doc: unknown; deleted_at: Date | null }>(
+      "select doc, deleted_at from nodes where id = $1 and workspace_id = $2",
+      [nodeId, workspaceId],
+    );
+    const row = res.rows[0];
+    if (!row || row.deleted_at) return;
+    const dbTree: BlockTree = isBlockTree(row.doc) ? row.doc : { version: 1, root: [], blocks: {} };
+    if (dbTree.root.length === 0) return;
+    patchYDocIncremental(dbTree, deps.schema, liveDoc);
+  }
 
   const hocuspocus = new Hocuspocus<CollabContext>({
     name: "syno",
@@ -86,23 +141,36 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
 
       const nodeId = parseDocName(documentName);
       let readOnly = false;
+      let readOnlyReason: CollabReadOnlyReason | null = null;
       await tx(deps.pool, async (c) => {
-        // 只要具备 viewer 及以上权限即可建立协作订阅；若不具备 editor 权限则由 Hocuspocus 强制设为 readOnly。
+        // 只要具备 viewer 及以上权限即可建立协作订阅；不满足可写边界时由 Hocuspocus 强制设为 readOnly。
         await assertAccess(c, auth.principal, "viewer", { type: "node", id: nodeId });
-        const { denyRead } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId);
+        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId);
         if (denyRead.size > 0) {
           throw Object.assign(new Error("block-read-restricted"), {
             reason: "当前页面包含对您隐藏的受限块，已停用全量协作流以保护块级隐私",
           });
+        }
+        // P0-3：Agent 绝不允许经由 Yjs 通道直接写正文，防止绕过风险引擎、信任阶梯、提案审批与溯源标记。
+        if (auth.principal.kind === "agent") {
+          readOnly = true;
+          readOnlyReason = "agent-read-only";
+          return;
         }
         try {
           await assertAccess(c, auth.principal, "editor", { type: "node", id: nodeId });
         } catch (err) {
           if (err instanceof AppError && err.code === "forbidden") {
             readOnly = true;
-          } else {
-            throw err;
+            readOnlyReason = "viewer-only";
+            return;
           }
+          throw err;
+        }
+        // P0-3：存在块级 deny_write 约束时，强制 Yjs 连接只读，避免受限编辑者在 Y.Doc 侧投毒锁定块。
+        if (denyWrite.size > 0) {
+          readOnly = true;
+          readOnlyReason = "block-write-restricted";
         }
       });
 
@@ -116,7 +184,21 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         nodeId,
         workspaceId: auth.principal.workspace_id,
         readOnly,
+        readOnlyReason,
       } as Partial<CollabContext>;
+    },
+
+    async connected({ connection, context }: connectedPayload<CollabContext>) {
+      if (context?.readOnly && context.readOnlyReason) {
+        connection.sendStateless(
+          JSON.stringify({
+            type: "collab-readonly",
+            nodeId: context.nodeId,
+            reason: context.readOnlyReason,
+            message: readOnlyReasonMessage(context.readOnlyReason),
+          }),
+        );
+      }
     },
 
     async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload<CollabContext>) {
@@ -168,7 +250,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
               needStore = true;
             }
           }
-          if (needStore) {
+          if (needStore && !context?.readOnly) {
             await store.store(
               principal.workspace_id,
               nodeId,
@@ -183,16 +265,16 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         // clientID 由 nodeId 决定，二进制丢失后重播不会叠出第二份内容
         const seed = treeToYDoc(dbTree, deps.schema, { clientId: seedClientId(nodeId) });
         Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
-        // 立刻落一次二进制：否则播种只活在内存里，第二个连上来的请求
-        // 读不到这一行，会再播一次。固定 clientID 让重复播种无害，
-        // 但没必要把这份临时的内容一直留到会话结束
-        await store.store(
-          principal.workspace_id,
-          nodeId,
-          Y.encodeStateAsUpdate(document),
-          principal.id,
-          null,
-        );
+        // 仅可写连接落首次播种快照；只读连接（Agent / viewer / deny_write 受限者）不对 node_collab 产生写副作用
+        if (!context?.readOnly) {
+          await store.store(
+            principal.workspace_id,
+            nodeId,
+            Y.encodeStateAsUpdate(document),
+            principal.id,
+            null,
+          );
+        }
         return document;
       } catch (e) {
         // 只在服务端日志里出现的错误，用户看到的就是一篇空白文档。
@@ -208,7 +290,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     async onStoreDocument({ document, documentName, lastContext }: onStoreDocumentPayload<CollabContext>) {
       const nodeId = parseDocName(documentName);
       const principal = lastContext?.principal;
-      if (!principal || lastContext?.readOnly) return;
+      if (!principal || lastContext?.readOnly || principal.kind === "agent") return;
 
       const task = (async () => {
         // 0) 内存里的这份可能已经被客户端镜像的旧副本污染过
@@ -218,41 +300,82 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
           log(`dropped ${dropped.length} duplicate blocks in ${nodeId}`);
         }
 
-        // 1) 二进制：只用于重连恢复（整份状态只编码写入一次）
-        await store.store(
-          principal.workspace_id,
-          nodeId,
-          Y.encodeStateAsUpdate(document),
-          principal.id,
-          null,
-        );
-
-        // 2) 真相：投影回块树，走注册表写 nodes.doc + changes
+        // 1) 真相先行：先投影回块树并经由 OperationRegistry（ACL / deny_write / 风险引擎）校验落库，
+        //    严禁在 persistDocument 成功前把未经校验的 Y.Doc 写入 node_collab。
         try {
           const r = await persistDocument(
             { pool: deps.pool, registry: deps.registry, schema: deps.schema },
-            { nodeId, ydoc: document, principal, rationale: "协作编辑" },
+            {
+              nodeId,
+              ydoc: document,
+              principal,
+              credentialId: lastContext?.credentialId ?? null,
+              rationale: "协作编辑",
+            },
           );
-          if (r) {
-            log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
-            // 仅轻量推进 updated_at，避免重复编码并第二次写入整份 Y.Doc 二进制
-            await store.touchUpdatedAt(principal.workspace_id, nodeId);
-            deps.onDocPersisted?.(principal.workspace_id, nodeId);
+
+          if (r && !r.persisted) {
+            // 写入被风险引擎分流为待审批提案：绝不写入 node_collab，并将活体 Y.Doc 回滚到库内真相
+            log(`persist diverted to proposal ${r.proposal.id} for ${nodeId}`);
+            await resyncLiveDocFromDb(principal.workspace_id, nodeId, document).catch((err) => {
+              log(`resync after proposal diversion failed for ${nodeId}: ${(err as Error).message}`);
+            });
+            document.broadcastStateless(
+              JSON.stringify({
+                type: "persist-failed",
+                nodeId,
+                reason: "proposal_required",
+                proposalId: r.proposal.id,
+                message: r.proposal.message ?? "当前修改需要人工审批，已生成待审提案，画布已恢复至已保存版本",
+              }),
+            );
+            return;
           }
-          // 给这一篇文档的所有连接回一条回执。客户端只知道「WebSocket 连着」，
-          // 不知道「刚才的输入已经进库了」——这两件事在状态栏里必须分开显示，
-          // 否则用户看到「已同步」时其实还停在服务端内存里。
-          // r 为 null 表示投影结果与库里的块树逐块一致（常见的是一次没人编辑的
-          // 节流触发），那也算保存成功：不回执的话状态条会一直停在「保存中」
+
+          if (r && r.persisted) {
+            log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
+            // 2) 二进制后落：仅在真相已成功落库后更新 node_collab，保证 updated_at 自然晚于 nodes.updated_at
+            await store.store(
+              principal.workspace_id,
+              nodeId,
+              Y.encodeStateAsUpdate(document),
+              principal.id,
+              null,
+            );
+            deps.onDocPersisted?.(principal.workspace_id, nodeId);
+            document.broadcastStateless(
+              JSON.stringify({ type: "persisted", nodeId, changeId: r.changeId }),
+            );
+            return;
+          }
+
+          // r === null 表示投影结果与库里的块树逐块一致（无内容/元数据变更）：
+          // 仅在写者仍具备有效可写权限且无 deny_write 约束时维护 node_collab 并回执 persisted。
+          const authorized = await canWriteCollabBinary(principal, nodeId);
+          if (!authorized) {
+            log(`writer ${principal.id} not authorized to persist collab binary for ${nodeId}`);
+            return;
+          }
+          await store.store(
+            principal.workspace_id,
+            nodeId,
+            Y.encodeStateAsUpdate(document),
+            principal.id,
+            null,
+          );
           document.broadcastStateless(
-            JSON.stringify({ type: "persisted", nodeId, changeId: r?.changeId ?? null }),
+            JSON.stringify({ type: "persisted", nodeId, changeId: null }),
           );
         } catch (e) {
-          // 落库失败不能丢二进制：下次 store 或重连还能再投影
-          log(`persist failed for ${nodeId}: ${(e as Error).message}`);
-          // 失败也要说：客户端据此把状态条恢复到「已同步」而不是一直停在「保存中」
+          // 落库失败（ACL 拒绝 / deny_write 拦截 / 空文档 / 结构非法等）：
+          // 严禁覆盖 node_collab，将活体 Y.Doc 回滚至数据库真相，并通知客户端 persist-failed。
+          const message = e instanceof Error ? e.message : String(e);
+          log(`persist failed for ${nodeId}: ${message}`);
+          await resyncLiveDocFromDb(principal.workspace_id, nodeId, document).catch((err) => {
+            log(`resync after persist failure failed for ${nodeId}: ${(err as Error).message}`);
+          });
           document.broadcastStateless(
-            JSON.stringify({ type: "persist-failed", nodeId, message: (e as Error).message }),
+            JSON.stringify({ type: "persist-failed", nodeId, message }),
           );
         }
       })();

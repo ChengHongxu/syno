@@ -98,12 +98,14 @@ before(async () => {
   const createdL0 = (await asHuman("agent.create", {
     handle: "partial-l0",
     displayName: "整理助手 L0",
+    initialRelation: "editor",
   })) as { agent: { id: string } };
   l0AgentId = createdL0.agent.id;
 
   const createdL3 = (await asHuman("agent.create", {
     handle: "partial-l3",
     displayName: "巡检助手 L3",
+    initialRelation: "editor",
   })) as { agent: { id: string } };
   l3AgentId = createdL3.agent.id;
   await asHuman("agent.update", { agentId: l3AgentId, trustLevel: 3 });

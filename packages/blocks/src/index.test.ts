@@ -469,3 +469,94 @@ test("BlockProvenance：normalizeTree / treeToInput / patchTree 完整往返与�
   assert.equal(cleared.blocks["BP1"]!.provenance, undefined);
 });
 
+test("diffTrees：捕获仅 lastEdit 变更与仅 provenance 变更，不因 undefined/省略产生误报", () => {
+  const base = normalizeTree(
+    [
+      { id: "B1", type: "paragraph", text: "Agent 起草的段落", author: "agent:bot", lastEdit: "agent:bot" },
+      { id: "B2", type: "paragraph", text: "人类段落", author: "human:cheng" },
+    ],
+    "human:cheng",
+  );
+
+  // 1. 人类点「标记已复核」：只更新 B1 的 lastEdit，正文/属性/子块均不变
+  const reviewed = normalizeTree(
+    [
+      { id: "B1", type: "paragraph", text: "Agent 起草的段落", author: "agent:bot", lastEdit: "human:cheng" },
+      { id: "B2", type: "paragraph", text: "人类段落", author: "human:cheng", lastEdit: "human:cheng" },
+    ],
+    "human:cheng",
+  );
+  const dReview = diffTrees(base, reviewed);
+  assert.deepEqual(dReview.added, []);
+  assert.deepEqual(dReview.removed, []);
+  assert.deepEqual(dReview.changed, ["B1"]);
+
+  // 2. 仅更新 provenance（新增、修改与清除均应捕获）
+  const withProv = patchTree(
+    base,
+    [
+      {
+        op: "update",
+        blockId: "B1",
+        provenance: { source: "mcp:claude-code", tool: "node_patchBlocks", rationale: "补充出处" },
+      },
+    ],
+    "agent:bot",
+  );
+  const dProvAdd = diffTrees(base, withProv);
+  assert.deepEqual(dProvAdd.changed, ["B1"]);
+
+  const withProvModified = patchTree(
+    withProv,
+    [
+      {
+        op: "update",
+        blockId: "B1",
+        provenance: { source: "mcp:claude-code", tool: "node_patchBlocks", rationale: "更新出处" },
+      },
+    ],
+    "agent:bot",
+  );
+  assert.deepEqual(diffTrees(withProv, withProvModified).changed, ["B1"]);
+
+  const withProvCleared = patchTree(withProvModified, [{ op: "update", blockId: "B1", provenance: null }], "agent:bot");
+  assert.deepEqual(diffTrees(withProvModified, withProvCleared).changed, ["B1"]);
+
+  // 3. 键序不同、空白 provenance 与旧数据缺省 lastEdit（等于 author）不产生误报
+  const legacyBefore: typeof base = {
+    version: 1,
+    root: [...base.root],
+    blocks: {
+      B1: {
+        ...base.blocks["B1"]!,
+        provenance: { tool: "t1", source: "s1" },
+      },
+      B2: {
+        id: "B2",
+        type: "paragraph",
+        content: base.blocks["B2"]!.content,
+        props: {},
+        author: "human:cheng",
+        children: [],
+      },
+    },
+  };
+  const equivalentAfter: typeof base = {
+    version: 1,
+    root: [...base.root],
+    blocks: {
+      B1: {
+        ...base.blocks["B1"]!,
+        provenance: { source: "s1", tool: "t1" },
+      },
+      B2: {
+        ...base.blocks["B2"]!,
+        lastEdit: "human:cheng",
+        provenance: undefined,
+      },
+    },
+  };
+  const dEq = diffTrees(legacyBefore, equivalentAfter);
+  assert.deepEqual([dEq.added, dEq.removed, dEq.changed], [[], [], []]);
+});
+

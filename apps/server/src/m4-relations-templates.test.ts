@@ -324,7 +324,7 @@ test("记录模板（save/delete/undo）与套用模板初始化正文块树", a
     displayName: "模板维护助手",
     agentKind: "claude-code",
     trustLevel: 3,
-    preset: "edit",
+    initialRelation: "editor",
   });
   const sess = await runAs<{ session: { id: string } }>(agentRes.agent.id, "session.create", {
     title: "清理旧模板测试",

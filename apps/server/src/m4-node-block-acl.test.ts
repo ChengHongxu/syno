@@ -71,10 +71,10 @@ before(async () => {
     "M4 块级权限测试工作空间",
   ]);
   await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, trust_level, status)
-     values ($1, $4, 'human', 'owner', '负责人', 3, 'active'),
-            ($2, $4, 'human', 'partner', '协作成员', 3, 'active'),
-            ($3, $4, 'agent', 'summary-bot', '纪要整理助手', 3, 'active')`,
+    `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, trust_level, status)
+     values ($1, $4, 'human', 'owner', '负责人', null, 3, 'active'),
+            ($2, $4, 'human', 'partner', '协作成员', null, 3, 'active'),
+            ($3, $4, 'agent', 'summary-bot', '纪要整理助手', $1, 3, 'active')`,
     [ownerId, collabHumanId, agentId, workspaceId],
   );
   await pool.query(

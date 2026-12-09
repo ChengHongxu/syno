@@ -525,11 +525,17 @@ export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
     const a = before.blocks[id];
     const b = after.blocks[id];
     if (!a || !b) continue;
+    const aLastEdit = a.lastEdit || a.author || null;
+    const bLastEdit = b.lastEdit || b.author || null;
+    const aProvenance = normalizeBlockProvenance(a.provenance) ?? null;
+    const bProvenance = normalizeBlockProvenance(b.provenance) ?? null;
     if (
       a.type !== b.type ||
       canonicalJson(a.content) !== canonicalJson(b.content) ||
       canonicalJson(a.props) !== canonicalJson(b.props) ||
-      canonicalJson(a.children) !== canonicalJson(b.children)
+      canonicalJson(a.children) !== canonicalJson(b.children) ||
+      aLastEdit !== bLastEdit ||
+      canonicalJson(aProvenance) !== canonicalJson(bProvenance)
     ) {
       changedSet.add(id);
     }
@@ -552,6 +558,59 @@ export function diffTrees(before: BlockTree, after: BlockTree): TreeDiff {
     }
   }
   return { added, removed, changed: [...changedSet], before: beforeIds.size, after: afterIds.size };
+}
+
+/**
+ * 针对整树替换（node.setBlocks）场景：当输入块未显式指定 author / lastEdit / provenance
+ * 且块的类型、内容、属性、子块均未变化时，沿用 before 中的原元数据，
+ * 避免 normalizeTree 默认写入当前主体导致未改动块产生虚假 diff；
+ * 对有实际改动的已有块则保留首次作者 author。
+ */
+export function preserveUnchangedBlockMetadata(
+  before: BlockTree,
+  input: InputBlock[],
+  after: BlockTree,
+  opts: { preserveProvenance?: boolean } = {},
+): BlockTree {
+  const explicitAuthor = new Set<string>();
+  const explicitLastEdit = new Set<string>();
+  const explicitProvenance = new Set<string>();
+
+  const collectExplicit = (list: InputBlock[]) => {
+    for (const b of list) {
+      if (b.id) {
+        if (b.author !== undefined) explicitAuthor.add(b.id);
+        if (b.lastEdit !== undefined) explicitLastEdit.add(b.id);
+        if (b.provenance !== undefined) explicitProvenance.add(b.id);
+      }
+      if (b.children) collectExplicit(b.children);
+    }
+  };
+  collectExplicit(input);
+
+  const preserveProv = opts.preserveProvenance ?? true;
+  for (const [id, cur] of Object.entries(after.blocks)) {
+    const prev = before.blocks[id];
+    if (!prev) continue;
+    if (!explicitAuthor.has(id) && prev.author) {
+      cur.author = prev.author;
+    }
+    const structuralSame =
+      prev.type === cur.type &&
+      canonicalJson(prev.content) === canonicalJson(cur.content) &&
+      canonicalJson(prev.props) === canonicalJson(cur.props) &&
+      canonicalJson(prev.children) === canonicalJson(cur.children);
+    if (structuralSame) {
+      if (!explicitLastEdit.has(id)) {
+        const prevLast = prev.lastEdit || prev.author;
+        if (prevLast) cur.lastEdit = prevLast;
+      }
+      if (preserveProv && !explicitProvenance.has(id) && prev.provenance) {
+        cur.provenance = { ...prev.provenance };
+      }
+    }
+  }
+  return after;
 }
 
 /* ------------------------------ 内部链接 ------------------------------ */

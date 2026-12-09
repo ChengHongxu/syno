@@ -100,11 +100,12 @@ before(async () => {
     [docId, workspaceId, spaceId, humanId],
   );
 
-  // 通过真实 op 创建 Agent（会自动授予 workspace editor）
+  // 通过真实 op 创建 Agent（显式授予 workspace editor 以测试提案与信任阶梯）
   const created = (await asHuman("agent.create", {
     handle: "test-agent",
     displayName: "测试 Agent",
     agentKind: "custom",
+    initialRelation: "editor",
   })) as { agent: { id: string; trustLevel: number } };
   agentId = created.agent.id;
   assert.equal(created.agent.trustLevel, 0);

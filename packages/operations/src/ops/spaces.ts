@@ -65,7 +65,9 @@ export const spaceList = defineOp({
 export const spaceCreate = defineOp({
   name: "space.create",
   title: "创建空间",
-  description: "创建一个新空间（例如项目、领域、归档），创建者自动成为 owner。中风险操作。",
+  description:
+    "创建一个新空间（例如项目、领域、归档）。人类创建者自动成为 owner；" +
+    "Agent 创建时仅获得 editor 权限，其人类责任人（owner）自动成为该空间 owner。中风险操作。",
   input: z.object({ name: z.string().min(1).max(200) }),
   output: z.object({ space: z.custom<SpaceView>() }),
   relation: "editor",
@@ -86,11 +88,30 @@ export const spaceCreate = defineOp({
        values ($1,$2,$3,$4,$5)`,
       [id, ctx.principal.workspace_id, input.name, sortKey, ctx.principal.id],
     );
-    await c.query(
-      `insert into grants (id, workspace_id, subject, relation, object, granted_by)
-       values ($1,$2,$3,'owner',$4,$5)`,
-      [ulid(), ctx.principal.workspace_id, `principal:${ctx.principal.id}`, `space:${id}`, ctx.principal.id],
-    );
+    if (ctx.principal.kind === "agent") {
+      // 红线约束：Agent 绝不可获得 owner 权限；仅授予 editor，并由其人类 owner 接管空间 owner
+      await c.query(
+        `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+         values ($1,$2,$3,'editor',$4,$5)
+         on conflict (subject, relation, object) do nothing`,
+        [ulid(), ctx.principal.workspace_id, `principal:${ctx.principal.id}`, `space:${id}`, ctx.principal.id],
+      );
+      if (ctx.principal.owner_id) {
+        await c.query(
+          `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+           values ($1,$2,$3,'owner',$4,$5)
+           on conflict (subject, relation, object) do nothing`,
+          [ulid(), ctx.principal.workspace_id, `principal:${ctx.principal.owner_id}`, `space:${id}`, ctx.principal.id],
+        );
+      }
+    } else {
+      await c.query(
+        `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+         values ($1,$2,$3,'owner',$4,$5)
+         on conflict (subject, relation, object) do nothing`,
+        [ulid(), ctx.principal.workspace_id, `principal:${ctx.principal.id}`, `space:${id}`, ctx.principal.id],
+      );
+    }
 
     const change = await recordChange(c, ctx, {
       op: "space.create",

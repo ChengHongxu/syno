@@ -105,6 +105,7 @@ test("最小权限收敛 + 父目录递归继承链：仅目录级授权的 Agen
     displayName: "目录受限助手",
     agentKind: "claude-code",
     trustLevel: 3,
+    initialRelation: "editor",
   })) as { agent: { id: string } };
   const agentId = createdAgent.agent.id;
 

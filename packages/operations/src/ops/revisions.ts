@@ -351,7 +351,7 @@ export const nodeCreateRevision = defineOp({
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
   baseRisk: 1,
-  reversible: false,
+  reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);

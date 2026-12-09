@@ -538,9 +538,9 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
   // 4. Agent 调用 node.emptyTrash 必须走 L3 审批提案，不可直接清空
   const agentId = ulid();
   await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, status, trust_level)
-     values ($1,$2,'agent','trash-bot','回收站助手','active',4)`,
-    [agentId, workspaceId],
+    `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status, trust_level)
+     values ($1,$2,'agent','trash-bot','回收站助手',$3,'active',4)`,
+    [agentId, workspaceId, editorId],
   );
   await pool.query(
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'editor',$4,$5)",

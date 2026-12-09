@@ -160,6 +160,7 @@ test("2. M2 Agent 配额限流 + MCP 在线状态 + 外部修改同步 node_coll
       displayName: "配额巡检助手",
       agentKind: "claude-code",
       trustLevel: 3,
+      initialRelation: "editor",
       quota: { maxWritesPerHour: 4, maxWritesPerDay: 20 },
     },
   });

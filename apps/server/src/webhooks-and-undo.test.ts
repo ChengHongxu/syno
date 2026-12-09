@@ -132,7 +132,7 @@ before(async () => {
     displayName: "Webhook 测试助手",
     agentKind: "claude-code",
     trustLevel: 3,
-    preset: "edit",
+    initialRelation: "editor",
   });
   agentId = createdAgent.agent.id;
 });

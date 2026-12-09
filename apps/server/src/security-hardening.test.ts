@@ -95,16 +95,12 @@ before(async () => {
     "安全加固测试空间",
   ]);
   await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, email, status)
-     values ($1, $2, 'human', 'owner', '管理员', 'owner@sec.test', 'active'),
-            ($3, $2, 'human', 'member', '普通成员', 'member@sec.test', 'active'),
-            ($4, $2, 'agent', 'sec-agent', '测试助手', null, 'active')`,
+    `insert into principals (id, workspace_id, kind, handle, display_name, email, owner_id, trust_level, status)
+     values ($1, $2, 'human', 'owner', '管理员', 'owner@sec.test', null, 0, 'active'),
+            ($3, $2, 'human', 'member', '普通成员', 'member@sec.test', null, 0, 'active'),
+            ($4, $2, 'agent', 'sec-agent', '测试助手', null, $1, 2, 'active')`,
     [ownerId, workspaceId, memberId, agentId],
   );
-  await pool.query("update principals set owner_id = $1, trust_level = 2 where id = $2", [
-    ownerId,
-    agentId,
-  ]);
   await pool.query(
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '公开研发空间', 'a0', $3),
@@ -165,6 +161,8 @@ test("1. MCP mcpNameMap 严格过滤 mcp: false 操作，且 humanOnly 操作禁
   assert.equal(map.has("node_setReviewState"), false);
   assert.equal(map.has("share_create"), false);
   assert.equal(map.has("webhook_create"), false);
+  assert.equal(map.has("proposal_approve"), false);
+  assert.equal(map.has("proposal_reject"), false);
   assert.equal(map.has("node_get"), true);
 
   const res = await app.inject({
@@ -183,8 +181,8 @@ test("1. MCP mcpNameMap 严格过滤 mcp: false 操作，且 humanOnly 操作禁
   assert.ok(body.error, "调用 mcp: false 操作必须被拒绝");
   assert.match(body.error.message, /未知工具/);
 
-  // proposal_approve 允许人类调用，但 Agent 经 /mcp 调用必须被 humanOnly 拒绝
-  const approveRes = await app.inject({
+  // proposal_approve / proposal_reject 已从 MCP 暴露移除；Agent 经 /mcp 应报未知工具，经 REST 应被 humanOnly 拒绝
+  const approveMcpRes = await app.inject({
     method: "POST",
     url: "/mcp",
     headers: { authorization: `Bearer ${agentPat}` },
@@ -195,10 +193,19 @@ test("1. MCP mcpNameMap 严格过滤 mcp: false 操作，且 humanOnly 操作禁
       params: { name: "proposal_approve", arguments: { proposalId: "nonexistent" } },
     },
   });
-  assert.equal(approveRes.statusCode, 200);
-  const approveBody = approveRes.json();
-  assert.equal(approveBody.result?.isError, true);
-  assert.match(String(approveBody.result?.content?.[0]?.text ?? ""), /只能由人类操作/);
+  assert.equal(approveMcpRes.statusCode, 200);
+  const approveMcpBody = approveMcpRes.json();
+  assert.ok(approveMcpBody.error, "proposal_approve 不应暴露在 MCP 工具中");
+  assert.match(approveMcpBody.error.message, /未知工具/);
+
+  const approveRestRes = await app.inject({
+    method: "POST",
+    url: "/api/ops/proposal.approve",
+    headers: { authorization: `Bearer ${agentPat}` },
+    payload: { proposalId: "nonexistent" },
+  });
+  assert.equal(approveRestRes.statusCode, 403);
+  assert.match(String(approveRestRes.json().error?.message ?? ""), /只能由人类操作/);
 });
 
 test("2. OAuth 受众隔离（MCP 令牌禁止调 REST）与 Scope 强制校验", async () => {

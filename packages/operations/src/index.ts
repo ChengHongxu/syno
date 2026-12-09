@@ -159,6 +159,17 @@ export {
   narrowUpdateSchemaFields,
   type ProposalSelection,
 } from "./proposal-partial.js";
+export {
+  captureProposalBaseSnapshots,
+  computeBlockHashes,
+  detectPatchBlocksConflicts,
+  evaluateProposalChangesStaleness,
+  hashCanonicalBlock,
+  mergeSetBlocksThreeWay,
+  normalizeBaseSnapshots,
+  type ProposalStaleConflict,
+  type SetBlocksThreeWayResult,
+} from "./proposal-stale.js";
 export type { InlineBlockSuggestion, ChangeDescription, ChangeEffect, SelectableItem } from "./proposal-describe.js";
 export {
   requiresProposal,
