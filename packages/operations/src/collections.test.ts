@@ -12,18 +12,26 @@ import {
   convertFieldValue,
   DEFAULT_STATUS_OPTIONS,
   evalFormula,
+  evalFormulaWithDiagnostics,
+  evaluateFormulaFields,
   extractDateStart,
   extractRelationIds,
   formatDateFieldValue,
   getOptionLabel,
   getOptionLabels,
   hasOptionStyleDiff,
+  isReadOnlyFieldType,
+  isSystemFieldType,
   matchesFilter,
+  matchesFilterGroup,
   normalizeFieldValue,
   normalizeOptionItem,
   normalizeRecordProps,
   OptionItemSchema,
+  populateSystemFields,
   sameFieldValueShape,
+  type CollectionField,
+  type RecordView,
 } from "./ops/collections.js";
 
 const F = {
@@ -347,5 +355,159 @@ test("evalFormula：括号分组、字符串内运算符、一元负号、比较
   assert.equal(evalFormula('if(prop("tag") == "a+b", "命中", "未中")', get), "命中");
   assert.equal(evalFormula('if(!prop("done"), "未完成", "已完成")', get), "未完成");
   assert.equal(evalFormula('prop("a") / 0', get), null);
+});
+
+test("Phase 1 Formula：逻辑运算、取模、字符串拼接 +、日期/文本/数学内置函数与短路求值", () => {
+  const fixedNow = new Date("2026-06-15T10:30:00.000Z");
+  const props: Record<string, unknown> = {
+    a: 10,
+    b: 3,
+    zero: 0,
+    flag: true,
+    name: "Syno Workspace",
+    start: "2026-06-01",
+    end: "2026-06-15",
+    tags: ["前端", "数据库"],
+  };
+  const get = (id: string) => props[id];
+
+  // && / || / % / string +
+  assert.equal(evalFormula('prop("a") % prop("b")', get, fixedNow), 1);
+  assert.equal(evalFormula('prop("a") > 5 && prop("b") < 5', get, fixedNow), true);
+  assert.equal(evalFormula('prop("a") < 5 || prop("flag")', get, fixedNow), true);
+  assert.equal(evalFormula('false && (1 / 0)', get, fixedNow), false);
+  assert.equal(evalFormula('true || (1 / 0)', get, fixedNow), true);
+  assert.equal(evalFormula('if(prop("zero") == 0, 0, prop("a") / prop("zero"))', get, fixedNow), 0);
+  assert.equal(evalFormula('"总计：" + prop("a") + "分"', get, fixedNow), "总计：10分");
+
+  // and / or / not
+  assert.equal(evalFormula('and(prop("flag"), prop("a") == 10, prop("b") == 3)', get, fixedNow), true);
+  assert.equal(evalFormula('and(prop("flag"), prop("a") == 99)', get, fixedNow), false);
+  assert.equal(evalFormula('or(prop("zero"), prop("b") == 3)', get, fixedNow), true);
+  assert.equal(evalFormula('not(prop("zero"))', get, fixedNow), true);
+
+  // now / today / dateBetween / dateAdd / formatDate
+  assert.equal(evalFormula("now()", get, fixedNow), "2026-06-15T10:30:00.000Z");
+  assert.equal(evalFormula("today()", get, fixedNow), "2026-06-15");
+  assert.equal(evalFormula('dateBetween(prop("end"), prop("start"), "days")', get, fixedNow), 14);
+  assert.equal(evalFormula('dateBetween(today(), prop("start"), "weeks")', get, fixedNow), 2);
+  assert.equal(evalFormula('dateAdd(prop("start"), 7, "days")', get, fixedNow), "2026-06-08");
+  assert.equal(evalFormula('dateAdd("2026-06-15T10:00:00Z", 2, "hours")', get, fixedNow), "2026-06-15T12:00:00.000Z");
+  assert.equal(evalFormula('formatDate(now(), "YYYY/MM/DD HH:mm")', get, fixedNow), "2026/06/15 10:30");
+
+  // length / lower / upper / contains / replace
+  assert.equal(evalFormula('length(prop("name"))', get, fixedNow), 14);
+  assert.equal(evalFormula('length(prop("tags"))', get, fixedNow), 2);
+  assert.equal(evalFormula('lower(prop("name"))', get, fixedNow), "syno workspace");
+  assert.equal(evalFormula('upper(prop("name"))', get, fixedNow), "SYNO WORKSPACE");
+  assert.equal(evalFormula('contains(prop("name"), "Work")', get, fixedNow), true);
+  assert.equal(evalFormula('contains(prop("tags"), "数据库")', get, fixedNow), true);
+  assert.equal(evalFormula('replace(prop("name"), "Workspace", "DB")', get, fixedNow), "Syno DB");
+
+  // round / floor / ceil / abs / min / max
+  assert.equal(evalFormula("round(3.14159, 2)", get, fixedNow), 3.14);
+  assert.equal(evalFormula("round(3.6)", get, fixedNow), 4);
+  assert.equal(evalFormula("floor(3.9)", get, fixedNow), 3);
+  assert.equal(evalFormula("ceil(3.1)", get, fixedNow), 4);
+  assert.equal(evalFormula("abs(-42)", get, fixedNow), 42);
+  assert.equal(evalFormula('min(prop("a"), prop("b"), 7)', get, fixedNow), 3);
+  assert.equal(evalFormula('max(prop("a"), prop("b"), 25)', get, fixedNow), 25);
+});
+
+test("Phase 1 Formula：显示名查找、4 轮链式公式、循环引用保护与错误诊断", () => {
+  const fields: CollectionField[] = [
+    { id: "price", name: "单价", type: "number" },
+    { id: "qty", name: "数量", type: "number" },
+    // 故意把外层公式排在前面，验证多轮链式求值不依赖字段顺序
+    { id: "final_label", name: "最终标签", type: "formula", formula: '"¥" + round(prop("含税价"), 2)' },
+    { id: "taxed", name: "含税价", type: "formula", formula: 'prop("小计") * 1.1' },
+    { id: "subtotal", name: "小计", type: "formula", formula: 'prop("单价") * prop("数量")' },
+    { id: "bad_syntax", name: "坏公式", type: "formula", formula: 'unknownFn(1)' },
+    { id: "cyc_a", name: "环A", type: "formula", formula: 'prop("环B") + 1' },
+    { id: "cyc_b", name: "环B", type: "formula", formula: 'prop("环A") + 1' },
+  ];
+
+  const out = evaluateFormulaFields(fields, { price: 50, qty: 4 });
+  assert.equal(out.props["subtotal"], 200);
+  assert.equal(Math.round((out.props["taxed"] as number) * 100) / 100, 220);
+  assert.equal(out.props["final_label"], "¥220");
+  assert.equal(out.props["bad_syntax"], null);
+  assert.equal(out.props["cyc_a"], null);
+  assert.equal(out.props["cyc_b"], null);
+  assert.ok(out.formulaErrors?.["bad_syntax"]?.includes("unknown function"));
+  assert.equal(out.formulaErrors?.["cyc_a"], "公式存在循环引用");
+  assert.equal(out.formulaErrors?.["cyc_b"], "公式存在循环引用");
+  assert.equal(out.formulaErrors?.["final_label"], undefined);
+
+  const diag = evalFormulaWithDiagnostics("10 / 0", () => undefined);
+  assert.equal(diag.value, null);
+  assert.ok(diag.error && diag.error.includes("div by zero"));
+});
+
+test("Phase 1 Filter：嵌套 AND/OR filterGroup 与相对日期（$today / $past_7_days / $next_7_days / $this_month）", () => {
+  const fixedNow = new Date("2026-06-15T12:00:00.000Z");
+
+  // 相对日期
+  assert.equal(matchesFilter({ due: "2026-06-15" }, { field: "due", op: "eq", value: "$today" }, fixedNow), true);
+  assert.equal(matchesFilter({ due: "2026-06-14" }, { field: "due", op: "eq", value: "$today" }, fixedNow), false);
+  assert.equal(matchesFilter({ due: "2026-06-14" }, { field: "due", op: "lt", value: "$today" }, fixedNow), true);
+  assert.equal(matchesFilter({ due: "2026-06-15" }, { field: "due", op: "gte", value: "$today" }, fixedNow), true);
+  assert.equal(matchesFilter({ due: "2026-06-10" }, { field: "due", op: "eq", value: "$past_7_days" }, fixedNow), true);
+  assert.equal(matchesFilter({ due: "2026-06-01" }, { field: "due", op: "eq", value: "$past_7_days" }, fixedNow), false);
+  assert.equal(matchesFilter({ due: "2026-06-20" }, { field: "due", op: "eq", value: "$next_7_days" }, fixedNow), true);
+  assert.equal(matchesFilter({ due: "2026-06-30" }, { field: "due", op: "eq", value: "$this_month" }, fixedNow), true);
+  assert.equal(matchesFilter({ due: "2026-07-01" }, { field: "due", op: "eq", value: "$this_month" }, fixedNow), false);
+
+  // 嵌套 OR + AND 筛选组
+  const group = {
+    combinator: "or" as const,
+    rules: [
+      { field: "priority", op: "eq" as const, value: "P0" },
+      {
+        combinator: "and" as const,
+        rules: [
+          { field: "status", op: "eq" as const, value: "进行中" },
+          { field: "due", op: "eq" as const, value: "$this_month" },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(matchesFilterGroup({ priority: "P0", status: "未开始", due: "2026-08-01" }, group, fixedNow), true);
+  assert.equal(matchesFilterGroup({ priority: "P2", status: "进行中", due: "2026-06-20" }, group, fixedNow), true);
+  assert.equal(matchesFilterGroup({ priority: "P2", status: "进行中", due: "2026-08-01" }, group, fixedNow), false);
+});
+
+test("Phase 1 系统元数据字段：只读校验与自动填充", () => {
+  const sysFields: CollectionField[] = [
+    { id: "title", name: "标题", type: "text" },
+    { id: "ct", name: "创建时间", type: "createdTime" },
+    { id: "cb", name: "创建人", type: "createdBy" },
+    { id: "ut", name: "最后编辑时间", type: "lastEditedTime" },
+    { id: "ub", name: "最后编辑人", type: "lastEditedBy" },
+    { id: "uid", name: "编号", type: "uniqueId", uniqueIdPrefix: "TASK-" },
+  ];
+
+  assert.equal(isSystemFieldType("uniqueId"), true);
+  assert.equal(isReadOnlyFieldType("createdTime"), true);
+  assert.throws(() => normalizeRecordProps(sysFields, { uid: "TASK-99" }), /只读派生字段/);
+  assert.throws(() => normalizeRecordProps(sysFields, { ct: "2026-01-01" }), /只读派生字段/);
+
+  const row: RecordView = {
+    id: "rec_1",
+    collectionId: "col_1",
+    title: "测试记录",
+    props: { title: "测试记录" },
+    createdBy: "user_a",
+    updatedBy: "user_b",
+    createdAt: "2026-06-01T08:00:00.000Z",
+    updatedAt: "2026-06-10T09:00:00.000Z",
+  };
+  const filled = populateSystemFields(sysFields, row, 7);
+  assert.equal(filled["ct"], "2026-06-01T08:00:00.000Z");
+  assert.equal(filled["cb"], "user_a");
+  assert.equal(filled["ut"], "2026-06-10T09:00:00.000Z");
+  assert.equal(filled["ub"], "user_b");
+  assert.equal(filled["uid"], "TASK-7");
 });
 

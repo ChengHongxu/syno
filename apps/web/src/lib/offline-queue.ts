@@ -34,11 +34,55 @@ export interface OfflineCreateDocItem {
   lastError?: string;
 }
 
-export type OfflineQueueItem = OfflineCaptureItem | OfflineCreateDocItem;
+export interface OfflineUpdateTitleItem {
+  id: string;
+  kind: "update_title";
+  spaceId?: string;
+  nodeId: string;
+  title: string;
+  createdAt: string;
+  status: OfflineQueueStatus;
+  lastError?: string;
+}
+
+export interface OfflineUpdateRecordItem {
+  id: string;
+  kind: "update_record";
+  spaceId?: string;
+  recordId: string;
+  values: Record<string, unknown>;
+  createdAt: string;
+  status: OfflineQueueStatus;
+  lastError?: string;
+}
+
+export interface OfflineCreateCommentItem {
+  id: string;
+  kind: "create_comment";
+  spaceId?: string;
+  nodeId: string;
+  body: string;
+  parentId?: string | null;
+  blockId?: string | null;
+  quote?: string | null;
+  createdAt: string;
+  status: OfflineQueueStatus;
+  lastError?: string;
+}
+
+export type OfflineQueueItem =
+  | OfflineCaptureItem
+  | OfflineCreateDocItem
+  | OfflineUpdateTitleItem
+  | OfflineUpdateRecordItem
+  | OfflineCreateCommentItem;
 
 export type EnqueueOfflineInput =
   | Omit<OfflineCaptureItem, "id" | "createdAt" | "status" | "lastError">
-  | Omit<OfflineCreateDocItem, "id" | "createdAt" | "status" | "lastError">;
+  | Omit<OfflineCreateDocItem, "id" | "createdAt" | "status" | "lastError">
+  | Omit<OfflineUpdateTitleItem, "id" | "createdAt" | "status" | "lastError">
+  | Omit<OfflineUpdateRecordItem, "id" | "createdAt" | "status" | "lastError">
+  | Omit<OfflineCreateCommentItem, "id" | "createdAt" | "status" | "lastError">;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -125,6 +169,21 @@ function saveQueue(principalId: string, items: OfflineQueueItem[], storage?: Sto
   notify();
 }
 
+export function formatOfflineQueueItemLabel(item: OfflineQueueItem): string {
+  switch (item.kind) {
+    case "capture":
+      return `速记「${item.text.slice(0, 24)}」`;
+    case "create_doc":
+      return `新建文档「${item.title || "未命名"}」`;
+    case "update_title":
+      return `修改标题「${item.title || "未命名"}」`;
+    case "update_record":
+      return `更新记录（${Object.keys(item.values).length} 项）`;
+    case "create_comment":
+      return `发表评论「${item.body.slice(0, 24)}」`;
+  }
+}
+
 export function listOfflineQueue(principalId: string, storage?: StorageLike): OfflineQueueItem[] {
   const s = resolveStorage(storage);
   if (!s) return [];
@@ -137,12 +196,15 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
     for (const item of parsed) {
       if (!item || typeof item !== "object") continue;
       const obj = item as Record<string, unknown>;
-      if (typeof obj.id !== "string" || typeof obj.spaceId !== "string" || typeof obj.createdAt !== "string") {
+      if (typeof obj.id !== "string" || typeof obj.createdAt !== "string") {
         continue;
       }
       const status: OfflineQueueStatus =
         obj.status === "conflict" ? "conflict" : "pending";
-      if (obj.kind === "capture" && typeof obj.text === "string") {
+      const lastError = typeof obj.lastError === "string" ? obj.lastError : undefined;
+      const optSpaceId = typeof obj.spaceId === "string" ? obj.spaceId : undefined;
+
+      if (obj.kind === "capture" && typeof obj.spaceId === "string" && typeof obj.text === "string") {
         valid.push({
           id: obj.id,
           kind: "capture",
@@ -154,9 +216,9 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
           sourceTitle: typeof obj.sourceTitle === "string" ? obj.sourceTitle : undefined,
           createdAt: obj.createdAt,
           status,
-          lastError: typeof obj.lastError === "string" ? obj.lastError : undefined,
+          lastError,
         });
-      } else if (obj.kind === "create_doc") {
+      } else if (obj.kind === "create_doc" && typeof obj.spaceId === "string") {
         valid.push({
           id: obj.id,
           kind: "create_doc",
@@ -165,7 +227,53 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
           title: typeof obj.title === "string" ? obj.title : "",
           createdAt: obj.createdAt,
           status,
-          lastError: typeof obj.lastError === "string" ? obj.lastError : undefined,
+          lastError,
+        });
+      } else if (obj.kind === "update_title" && typeof obj.nodeId === "string" && typeof obj.title === "string") {
+        valid.push({
+          id: obj.id,
+          kind: "update_title",
+          spaceId: optSpaceId,
+          nodeId: obj.nodeId,
+          title: obj.title,
+          createdAt: obj.createdAt,
+          status,
+          lastError,
+        });
+      } else if (
+        obj.kind === "update_record" &&
+        typeof obj.recordId === "string" &&
+        obj.values &&
+        typeof obj.values === "object" &&
+        !Array.isArray(obj.values)
+      ) {
+        valid.push({
+          id: obj.id,
+          kind: "update_record",
+          spaceId: optSpaceId,
+          recordId: obj.recordId,
+          values: obj.values as Record<string, unknown>,
+          createdAt: obj.createdAt,
+          status,
+          lastError,
+        });
+      } else if (
+        obj.kind === "create_comment" &&
+        typeof obj.nodeId === "string" &&
+        typeof obj.body === "string"
+      ) {
+        valid.push({
+          id: obj.id,
+          kind: "create_comment",
+          spaceId: optSpaceId,
+          nodeId: obj.nodeId,
+          body: obj.body,
+          parentId: typeof obj.parentId === "string" ? obj.parentId : obj.parentId === null ? null : undefined,
+          blockId: typeof obj.blockId === "string" ? obj.blockId : obj.blockId === null ? null : undefined,
+          quote: typeof obj.quote === "string" ? obj.quote : obj.quote === null ? null : undefined,
+          createdAt: obj.createdAt,
+          status,
+          lastError,
         });
       }
     }
@@ -181,10 +289,27 @@ export function enqueueOfflineItem(
   storage?: StorageLike,
 ): OfflineQueueItem {
   const existing = listOfflineQueue(principalId, storage);
+  const nowIso = new Date().toISOString();
+
+  // 合并同一节点的连续 pending 标题修改，避免离线期间多次键入产生冗余重放
+  if (input.kind === "update_title" && existing.length > 0) {
+    const last = existing[existing.length - 1]!;
+    if (last.kind === "update_title" && last.status === "pending" && last.nodeId === input.nodeId) {
+      const merged: OfflineUpdateTitleItem = {
+        ...last,
+        title: input.title,
+        spaceId: input.spaceId ?? last.spaceId,
+        createdAt: nowIso,
+      };
+      saveQueue(principalId, [...existing.slice(0, -1), merged], storage);
+      return merged;
+    }
+  }
+
   const item: OfflineQueueItem = {
     ...input,
     id: makeQueueId(),
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
     status: "pending",
   } as OfflineQueueItem;
   saveQueue(principalId, [...existing, item], storage);
@@ -286,6 +411,10 @@ function isNotFoundApiError(err: unknown): boolean {
   return false;
 }
 
+function pushUnique(arr: string[], id: string | null | undefined): void {
+  if (id && !arr.includes(id)) arr.push(id);
+}
+
 export async function flushOfflineQueue(opts: {
   principalId: string;
   token: string;
@@ -303,11 +432,26 @@ export async function flushOfflineQueue(opts: {
     let conflictCount = 0;
     let stoppedOffline = false;
 
-    for (const item of snapshot) {
+    for (let idx = 0; idx < snapshot.length; idx++) {
+      const item = snapshot[idx]!;
       if (item.status !== "pending") continue;
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         stoppedOffline = true;
         break;
+      }
+
+      // 防御性去重：若存储中存在同一节点的连续 pending 标题修改（例如多标签写入），跳过旧项直接发最新值
+      if (item.kind === "update_title") {
+        const nextItem = snapshot[idx + 1];
+        if (
+          nextItem &&
+          nextItem.status === "pending" &&
+          nextItem.kind === "update_title" &&
+          nextItem.nodeId === item.nodeId
+        ) {
+          removeOfflineItem(key, item.id, opts.storage);
+          continue;
+        }
       }
 
       try {
@@ -355,8 +499,8 @@ export async function flushOfflineQueue(opts: {
               targetId = created.node.id;
             }
           }
-          if (targetId && !syncedNodeIds.includes(targetId)) syncedNodeIds.push(targetId);
-        } else {
+          pushUnique(syncedNodeIds, targetId);
+        } else if (item.kind === "create_doc") {
           const created = await opts.callOpFn<{ node: { id: string } }>(
             "node.create",
             {
@@ -367,7 +511,31 @@ export async function flushOfflineQueue(opts: {
             },
             opts.token,
           );
-          syncedNodeIds.push(created.node.id);
+          pushUnique(syncedNodeIds, created.node.id);
+        } else if (item.kind === "update_title") {
+          await opts.callOpFn(
+            "node.updateTitle",
+            { nodeId: item.nodeId, title: item.title },
+            opts.token,
+          );
+          pushUnique(syncedNodeIds, item.nodeId);
+        } else if (item.kind === "update_record") {
+          await opts.callOpFn(
+            "record.update",
+            { recordId: item.recordId, values: item.values },
+            opts.token,
+          );
+          pushUnique(syncedNodeIds, item.recordId);
+        } else if (item.kind === "create_comment") {
+          const bodyPayload: Record<string, unknown> = {
+            nodeId: item.nodeId,
+            body: item.body,
+          };
+          if (item.parentId) bodyPayload.parentId = item.parentId;
+          if (item.blockId) bodyPayload.blockId = item.blockId;
+          if (item.quote) bodyPayload.quote = item.quote;
+          await opts.callOpFn("comment.create", bodyPayload, opts.token);
+          pushUnique(syncedNodeIds, item.nodeId);
         }
 
         removeOfflineItem(key, item.id, opts.storage);

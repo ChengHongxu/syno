@@ -25,6 +25,11 @@ const ORDERED_TYPES: FieldType[] = [
   "relation",
   "rollup",
   "formula",
+  "uniqueId",
+  "createdTime",
+  "createdBy",
+  "lastEditedTime",
+  "lastEditedBy",
 ];
 
 const ROLLUP_FN_LABELS: Record<RollupFn, string> = {
@@ -77,6 +82,7 @@ export function AddFieldPopover({
   const [colName, setColName] = useState("");
   const [formula, setFormula] = useState("");
   const [relationTarget, setRelationTarget] = useState("");
+  const [bidirectional, setBidirectional] = useState(false);
   const [rollupRelation, setRollupRelation] = useState("");
   const [rollupTargetField, setRollupTargetField] = useState("title");
   const [rollupFn, setRollupFn] = useState<RollupFn>("sum");
@@ -227,7 +233,13 @@ export function AddFieldPopover({
         configType === "formula"
           ? { id, name, type: "formula", formula: formula.trim() }
           : configType === "relation"
-            ? { id, name, type: "relation", relationTarget: relationTarget.trim() }
+            ? {
+                id,
+                name,
+                type: "relation",
+                relationTarget: relationTarget.trim(),
+                ...(bidirectional ? { bidirectional: true } : {}),
+              }
             : {
                 id,
                 name,
@@ -330,21 +342,31 @@ export function AddFieldPopover({
             </label>
           )}
           {configType === "relation" && (
-            <label className={styles.fieldLabel}>
-              目标数据库
-              <select
-                className={styles.select}
-                value={relationTarget}
-                onChange={(e) => setRelationTarget(e.target.value)}
-              >
-                <option value="">请选择目标数据库…</option>
-                {collections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label className={styles.fieldLabel}>
+                目标数据库
+                <select
+                  className={styles.select}
+                  value={relationTarget}
+                  onChange={(e) => setRelationTarget(e.target.value)}
+                >
+                  <option value="">请选择目标数据库…</option>
+                  {collections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.fieldLabel}>
+                <input
+                  type="checkbox"
+                  checked={bidirectional}
+                  onChange={(e) => setBidirectional(e.target.checked)}
+                />{" "}
+                开启双向关联（在目标数据库自动同步反向关系列）
+              </label>
+            </>
           )}
           {configType === "rollup" && (
             <>

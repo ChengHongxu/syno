@@ -2,12 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./ListView.module.css";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { useQueryFilters } from "./FilterPanel.tsx";
+import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
-import { normalizeOptions, type NormalizedOption } from "./optionUtils.ts";
+import { PaginationFooter } from "./PaginationFooter.tsx";
+import {
+  COLLECTION_PAGE_SIZE,
+  normalizeOptions,
+  type NormalizedOption,
+  type SavedViewSpec,
+} from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
   collectionId: string;
@@ -23,8 +29,10 @@ interface Props extends ViewQueryProps {
 interface QueryResult {
   fields: Field[];
   rows: RecordRow[];
+  nextCursor: string | null;
   total: number;
   templates?: RecordTemplateItem[];
+  savedViews?: SavedViewSpec[];
   relationTitles?: Record<string, string>;
 }
 
@@ -42,7 +50,9 @@ export default function ListView({
   peekCloseSignal,
   onPeekChange,
   filters,
+  filterCombinator = "and",
   sorts,
+  visibleFields,
   onFilters,
   onFields,
   searchQuery,
@@ -51,10 +61,19 @@ export default function ListView({
   onOpenRecordFullPage,
 }: Props) {
   const [allFields, setAllFields] = useState<Field[]>([]);
-  const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
+  const fields = useMemo(() => {
+    if (visibleFields && visibleFields.length > 0) {
+      const set = new Set(visibleFields);
+      const picked = allFields.filter((f) => set.has(f.id));
+      if (picked.length > 0) return picked;
+    }
+    return allFields.filter((f) => !f.hidden);
+  }, [allFields, visibleFields]);
   const [records, setRecords] = useState<RecordRow[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [total, setTotal] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -74,13 +93,14 @@ export default function ListView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
       const data = await withDefaultSchema(collectionId, token, () =>
         callOp<QueryResult>(
           "collection.query",
           {
             collectionId,
-            limit: 200,
-            ...(queryFilters.length ? { filters: queryFilters } : {}),
+            limit: COLLECTION_PAGE_SIZE,
+            ...filterParams,
             ...(sorts.length ? { sorts } : {}),
           },
           token,
@@ -89,9 +109,11 @@ export default function ListView({
       setAllFields(data.fields);
       onFields(data.fields, {
         templates: data.templates ?? [],
+        savedViews: data.savedViews,
         relationTitles: data.relationTitles,
       });
       setRecords(data.rows);
+      setNextCursor(data.nextCursor ?? null);
       setRelationTitles(data.relationTitles ?? {});
       setTotal(data.total);
       setError(null);
@@ -102,7 +124,40 @@ export default function ListView({
     } finally {
       setLoading(false);
     }
-  }, [collectionId, token, queryFilters, sorts, onFields]);
+  }, [collectionId, token, queryFilters, filterCombinator, sorts, onFields]);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
+      const data = await callOp<QueryResult>(
+        "collection.query",
+        {
+          collectionId,
+          limit: COLLECTION_PAGE_SIZE,
+          cursor: nextCursor,
+          ...filterParams,
+          ...(sorts.length ? { sorts } : {}),
+        },
+        token,
+      );
+      setRecords((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...data.rows.filter((r) => !seen.has(r.id))];
+      });
+      setNextCursor(data.nextCursor ?? null);
+      if (typeof data.total === "number") setTotal(data.total);
+      if (data.relationTitles) {
+        setRelationTitles((prev) => ({ ...prev, ...data.relationTitles }));
+      }
+      setNotice(null);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "加载更多失败");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts]);
 
   useEffect(() => {
     void load();
@@ -335,6 +390,14 @@ export default function ListView({
           ))}
         </div>
       )}
+
+      <PaginationFooter
+        loaded={records.length}
+        total={total}
+        hasMore={nextCursor !== null}
+        loadingMore={loadingMore}
+        onLoadMore={() => void loadMore()}
+      />
 
       <RecordPeek
         record={records.find((r) => r.id === peekId) ?? null}

@@ -5,7 +5,47 @@ import { getOptionLabels, type OptionItem } from "./optionUtils.ts";
 
 /* ============================== 规则模型与查询 ============================== */
 
-export type FilterOp = "eq" | "neq" | "contains" | "notContains" | "empty" | "notEmpty" | "gt" | "lt";
+export type FilterOp =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "notContains"
+  | "empty"
+  | "notEmpty"
+  | "gt"
+  | "lt"
+  | "gte"
+  | "lte"
+  | "in"
+  | "not_in";
+
+export type FilterCombinator = "and" | "or";
+
+export const VALID_FILTER_OPS = new Set<string>([
+  "eq",
+  "neq",
+  "contains",
+  "notContains",
+  "empty",
+  "notEmpty",
+  "gt",
+  "lt",
+  "gte",
+  "lte",
+  "in",
+  "not_in",
+]);
+
+export const RELATIVE_DATE_PRESETS = [
+  { value: "$today", label: "今天" },
+  { value: "$past_7_days", label: "过去 7 天" },
+  { value: "$next_7_days", label: "未来 7 天" },
+  { value: "$this_month", label: "本月" },
+] as const;
+
+export function relativeDateLabel(value: string): string | null {
+  return RELATIVE_DATE_PRESETS.find((p) => p.value === value)?.label ?? null;
+}
 
 export interface FilterRule {
   /** 本地 id，用作 React key 和「当前打开的 chip」 */
@@ -35,37 +75,52 @@ export const OP_LABEL: Record<FilterOp, string> = {
   neq: "不是",
   gt: "晚于",
   lt: "早于",
+  gte: "不早于",
+  lte: "不晚于",
+  in: "属于",
+  not_in: "不属于",
   empty: "为空",
   notEmpty: "不为空",
 };
 
-/** 数字字段的大于 / 小于和日期的晚于 / 早于是同一个 op，只是文案不同 */
+/** 数字/公式字段的比较运算符和日期的晚于/早于是同一个 op，只是文案不同 */
 function opLabel(op: FilterOp, type: string): string {
-  if (type === "number") {
+  if (type === "number" || type === "formula" || type === "rollup") {
     if (op === "gt") return "大于";
     if (op === "lt") return "小于";
+    if (op === "gte") return "大于等于";
+    if (op === "lte") return "小于等于";
     if (op === "eq") return "等于";
     if (op === "neq") return "不等于";
   }
   return OP_LABEL[op];
 }
 
+function isDateLikeType(type: string): boolean {
+  return type === "date" || type === "createdTime" || type === "lastEditedTime";
+}
+
 /** 每种字段类型能用的条件。和服务端 matchesFilter 的语义对齐 */
 export function opsFor(type: string): FilterOp[] {
   switch (type) {
     case "number":
-      return ["eq", "neq", "gt", "lt", "empty", "notEmpty"];
+      return ["eq", "neq", "gt", "gte", "lt", "lte", "empty", "notEmpty"];
     case "date":
-      return ["gt", "lt", "empty", "notEmpty"];
+    case "createdTime":
+    case "lastEditedTime":
+      return ["eq", "neq", "gt", "gte", "lt", "lte", "empty", "notEmpty"];
     case "select":
     case "status":
-      return ["eq", "neq", "empty", "notEmpty"];
+      return ["eq", "neq", "in", "not_in", "empty", "notEmpty"];
     case "multiSelect":
-      return ["contains", "notContains", "empty", "notEmpty"];
+      return ["contains", "notContains", "in", "not_in", "empty", "notEmpty"];
     case "checkbox":
       return ["eq"];
+    case "formula":
+    case "rollup":
+      return ["contains", "notContains", "eq", "neq", "gt", "gte", "lt", "lte", "empty", "notEmpty"];
     default:
-      return ["contains", "notContains", "eq", "empty", "notEmpty"];
+      return ["contains", "notContains", "eq", "neq", "empty", "notEmpty"];
   }
 }
 
@@ -74,15 +129,15 @@ export function needsValue(op: FilterOp): boolean {
   return op !== "empty" && op !== "notEmpty";
 }
 
-/** 能拿来筛选 / 排序的字段：附件和公式没有可比较的值 */
+/** 能拿来筛选 / 排序的字段：支持公式、汇总与系统元数据列，仅排除无标量值的附件列 */
 export function usableFields<T extends FieldLike>(fields: T[]): T[] {
-  return fields.filter((f) => f.type !== "file" && f.type !== "formula");
+  return fields.filter((f) => f.type !== "file");
 }
 
 /**
  * 发给服务端的筛选条件。值没填的条件不发 —— 用户刚加一条还没选值时，
  * 「包含空串」会命中所有记录，看起来像筛选失效（11：无值 chip 不过滤）。
- * 数字字段把值转成 number，勾选字段转成布尔，其余原样给字符串。
+ * 数字字段把值转成 number，勾选字段转成布尔，in / not_in 拆分为字符串数组，其余原样给字符串。
  */
 export function toQueryFilters(rules: FilterRule[], fields: FieldLike[]) {
   const out: { field: string; op: FilterOp; value?: unknown }[] = [];
@@ -94,7 +149,11 @@ export function toQueryFilters(rules: FilterRule[], fields: FieldLike[]) {
       continue;
     }
     if (r.value === "") continue;
-    if (f.type === "number") {
+    if (r.op === "in" || r.op === "not_in") {
+      const items = r.value.split(",").map((s) => s.trim()).filter(Boolean);
+      if (items.length === 0) continue;
+      out.push({ field: r.field, op: r.op, value: items });
+    } else if (f.type === "number") {
       const n = Number(r.value);
       if (!Number.isFinite(n)) continue;
       out.push({ field: r.field, op: r.op, value: n });
@@ -108,6 +167,18 @@ export function toQueryFilters(rules: FilterRule[], fields: FieldLike[]) {
 }
 
 export type QueryFilters = ReturnType<typeof toQueryFilters>;
+
+/** 构造发往 collection.query 的筛选参数：AND 走扁平 filters（向后兼容），OR 走嵌套 filterGroup */
+export function buildFilterQueryParams(
+  queryFilters: QueryFilters,
+  combinator: FilterCombinator = "and",
+): { filters?: QueryFilters; filterGroup?: { combinator: FilterCombinator; rules: QueryFilters } } {
+  if (queryFilters.length === 0) return {};
+  if (combinator === "or" && queryFilters.length > 1) {
+    return { filterGroup: { combinator: "or", rules: queryFilters } };
+  }
+  return { filters: queryFilters };
+}
 
 /** 规则是否真的在过滤（有值，或者是「为空 / 不为空」） */
 export function isActive(rule: FilterRule, fields: FieldLike[]): boolean {
@@ -276,11 +347,23 @@ export type BarPop =
  * 排序 chip 在前，竖线分隔，再是每条筛选一个 chip，最后灰色「+ 筛选」。
  * 有值的 chip 是蓝色胶囊；还没填值的筛选是灰色，只显示属性名，也不过滤。
  */
-export function ConditionBar({ fields, filters, sorts, onFilters, onSorts, pop, setPop }: {
+export function ConditionBar({
+  fields,
+  filters,
+  filterCombinator = "and",
+  sorts,
+  onFilters,
+  onFilterCombinator,
+  onSorts,
+  pop,
+  setPop,
+}: {
   fields: FieldLike[];
   filters: FilterRule[];
+  filterCombinator?: FilterCombinator;
   sorts: SortRule[];
   onFilters: (next: FilterRule[]) => void;
+  onFilterCombinator?: (next: FilterCombinator) => void;
   onSorts: (next: SortRule[]) => void;
   pop: BarPop;
   setPop: (p: BarPop) => void;
@@ -288,6 +371,7 @@ export function ConditionBar({ fields, filters, sorts, onFilters, onSorts, pop, 
   const close = () => setPop(null);
   const usable = usableFields(fields);
   const sortField = sorts.length === 1 ? fields.find((f) => f.id === sorts[0]!.field) : undefined;
+  const showCombinator = Boolean(onFilterCombinator) && (filters.length >= 2 || filterCombinator === "or");
 
   return (
     <div className={styles.bar} role="toolbar" aria-label="筛选与排序条件">
@@ -313,6 +397,19 @@ export function ConditionBar({ fields, filters, sorts, onFilters, onSorts, pop, 
         </span>
       )}
       {sorts.length > 0 && <span className={styles.divider} aria-hidden />}
+      {showCombinator && onFilterCombinator && (
+        <button
+          type="button"
+          className={styles.combinatorBtn}
+          data-combinator={filterCombinator}
+          data-testid="filter-combinator-toggle"
+          title="点击切换多条件组合关系（且 / 或）"
+          aria-label={`筛选组合逻辑：${filterCombinator === "or" ? "满足任一条件（或）" : "满足全部条件（且）"}`}
+          onClick={() => onFilterCombinator(filterCombinator === "and" ? "or" : "and")}
+        >
+          {filterCombinator === "or" ? "或 (OR)" : "且 (AND)"}
+        </button>
+      )}
       {filters.map((r) => {
         const f = fields.find((x) => x.id === r.field);
         if (!f) return null;
@@ -386,17 +483,17 @@ export function ConditionBar({ fields, filters, sorts, onFilters, onSorts, pop, 
 function describe(r: FilterRule, f: FieldLike): string {
   if (!needsValue(r.op)) return opLabel(r.op, f.type);
   if (f.type === "checkbox") return r.value === "true" ? "已勾选" : "未勾选";
-  const v = f.type === "date" ? formatDate(r.value) || r.value : r.value;
+  if (r.op === "in" || r.op === "not_in") {
+    const items = r.value.split(",").map((s) => s.trim()).filter(Boolean);
+    return `${opLabel(r.op, f.type)} ${items.join("、")}`;
+  }
+  const relLabel = isDateLikeType(f.type) ? relativeDateLabel(r.value) : null;
+  const v = relLabel ?? (isDateLikeType(f.type) ? formatDate(r.value) || r.value : r.value);
   return r.op === opsFor(f.type)[0] ? v : `${opLabel(r.op, f.type)} ${v}`;
 }
 
 /* ------------------------------ 筛选 chip 弹层 ------------------------------ */
 
-/**
- * 11：260 宽，头部「属性 条件⌄」+ 右侧「…」（删除筛选），下面是值输入。
- * 选项类字段列出全部选项，左侧 16px 复选框 + 标签；服务端一条规则只比一个值，
- * 所以这里是单选语义：点已选的那项就是取消。
- */
 function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose }: {
   anchorKey: string;
   field: FieldLike;
@@ -413,6 +510,19 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
     field.type === "multiSelect" ||
     field.type === "status" ||
     field.type === "checkbox";
+  const isMultiOp = rule.op === "in" || rule.op === "not_in";
+  const selectedSet = useMemo(
+    () =>
+      new Set(
+        isMultiOp
+          ? rule.value.split(",").map((s) => s.trim()).filter(Boolean)
+          : rule.value
+            ? [rule.value]
+            : [],
+      ),
+    [isMultiOp, rule.value],
+  );
+  const showDateQuickPicks = isDateLikeType(field.type);
 
   return (
     <Popover anchorKey={anchorKey} className={styles.chipPop} label={`筛选：${field.name}`} onClose={onClose}>
@@ -454,10 +564,10 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
         </span>
       </div>
       {needsValue(rule.op) && (isOptionList ? (
-        <div className={styles.valueList} role="listbox" aria-label="值">
+        <div className={styles.valueList} role="listbox" aria-multiselectable={isMultiOp || undefined} aria-label="值">
           {options.length === 0 && <p className={styles.noMatch}>这个字段还没有选项</p>}
           {options.map((o) => {
-            const checked = rule.value === o;
+            const checked = selectedSet.has(o);
             return (
               <button
                 key={o}
@@ -465,7 +575,16 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
                 role="option"
                 aria-selected={checked}
                 className={styles.valueOption}
-                onClick={() => onChange({ value: checked ? "" : o })}
+                onClick={() => {
+                  if (isMultiOp) {
+                    const next = new Set(selectedSet);
+                    if (checked) next.delete(o);
+                    else next.add(o);
+                    onChange({ value: [...next].join(",") });
+                  } else {
+                    onChange({ value: checked ? "" : o });
+                  }
+                }}
               >
                 <span className={styles.check} data-checked={checked || undefined} aria-hidden>
                   {checked && <CheckIcon />}
@@ -483,13 +602,31 @@ function FilterChipPopover({ anchorKey, field, rule, onChange, onRemove, onClose
         </div>
       ) : (
         <div className={styles.valueRow}>
+          {showDateQuickPicks && (
+            <div className={styles.quickPickRow} role="group" aria-label="相对日期快捷选项">
+              {RELATIVE_DATE_PRESETS.map((preset) => {
+                const active = rule.value === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    className={styles.quickPickBtn}
+                    data-active={active || undefined}
+                    onClick={() => onChange({ value: active ? "" : preset.value })}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <input
             className={styles.search}
             type={field.type === "number" ? "number" : "text"}
             value={rule.value}
             onChange={(e) => onChange({ value: e.target.value })}
             onKeyDown={(e) => { if (e.key === "Enter") onClose(); }}
-            placeholder={field.type === "date" ? "YYYY-MM-DD…" : "输入值…"}
+            placeholder={showDateQuickPicks ? "YYYY-MM-DD 或点上方快捷日期…" : "输入值…"}
             aria-label="值"
             autoFocus
           />

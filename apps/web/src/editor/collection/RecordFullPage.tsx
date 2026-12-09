@@ -397,6 +397,7 @@ export default function RecordFullPage({
                       key={`${record.id}-${field.id}`}
                       field={field}
                       value={record.props[field.id]}
+                      formulaError={record._formulaErrors?.[field.id]}
                       relationTitles={relationTitles}
                       onUpdateOptions={isLocked ? undefined : (next) => updateFieldOptions(field.id, next)}
                       token={token}

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { RelationPicker } from "./RelationPicker.tsx";
-import { extractDateStart, getOptionLabels } from "./optionUtils.ts";
+import { extractDateStart, getOptionLabels, isReadOnlyField } from "./optionUtils.ts";
 import styles from "./TemplateManagerModal.module.css";
 
 export interface RecordTemplateItem {
@@ -209,7 +209,7 @@ export function TemplateManagerModal({
   const [error, setError] = useState<string | null>(null);
 
   const editableFields = fields.filter(
-    (f) => !f.hidden && f.type !== "formula" && f.type !== "rollup" && f.type !== "file",
+    (f) => !f.hidden && !isReadOnlyField(f.type) && f.type !== "file",
   );
 
   function selectTemplate(id: string | null, pool: RecordTemplateItem[] = templates) {

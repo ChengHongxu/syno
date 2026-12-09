@@ -1,13 +1,23 @@
 /**
- * 文档元信息的进程内缓存。
+ * 文档元信息两级缓存（L1 内存 Map + L2 IndexedDB）。
  *
  * 打开文档时编辑器要发一次 node.get 才能画出标题 —— 而侧栏本来就已经
  * 知道这篇文档叫什么。多等一次往返换来的是「点开之后标题先空一下」，
  * 这正是操作看起来慢的主要原因，而不是正文（正文本来就要等协作同步）。
  *
- * 这里存下已经拿到的元信息，打开时先按缓存渲染，取回新值再覆盖。
- * 预取相邻文档也写进同一张表：翻到下一篇时也能立刻有标题。
+ * L1 同步 Map 保证零延迟读取；每次写入异步透写到 idb-cache，启动时按需水合，
+ * 离线冷刷新后仍可秒出标题、空间与页面样式。
  */
+import {
+  deleteCachedOp,
+  getCachedOp,
+  invalidateOps,
+  listCachedOps,
+  putCachedOp,
+} from "./idb-cache.ts";
+
+const DOC_META_OP = "doc.meta";
+
 export interface PageStyle {
   font?: "sans" | "serif" | "mono";
   smallText?: boolean;
@@ -43,23 +53,56 @@ export interface DocMeta {
 }
 
 const cache = new Map<string, DocMeta>();
+let hydrated = false;
 
 export function getCachedDocMeta(id: string): DocMeta | null {
   return cache.get(id) ?? null;
+}
+
+/** 异步查 L1 + L2（冷启动未水合完时可直接命中 IndexedDB 并回填 L1） */
+export async function loadCachedDocMeta(id: string): Promise<DocMeta | null> {
+  const hit = cache.get(id);
+  if (hit) return hit;
+  if (!id) return null;
+  const persisted = await getCachedOp<DocMeta>(DOC_META_OP, id);
+  if (persisted?.id && !cache.has(persisted.id)) {
+    cache.set(persisted.id, persisted);
+  }
+  return cache.get(id) ?? persisted ?? null;
+}
+
+/** 从 IndexedDB 水合文档元信息到 L1 Map（不覆盖本会话内已写入的新值） */
+export async function hydrateDocMetaCache(): Promise<number> {
+  if (hydrated) return 0;
+  hydrated = true;
+  const rows = await listCachedOps<DocMeta>(DOC_META_OP);
+  let loaded = 0;
+  for (const row of rows) {
+    const meta = row.data;
+    if (meta && typeof meta.id === "string" && meta.id && !cache.has(meta.id)) {
+      cache.set(meta.id, meta);
+      loaded += 1;
+    }
+  }
+  return loaded;
 }
 
 export function putCachedDocMeta(meta: DocMeta): void {
   // 只缓存有 id 的；空标题也缓存，占位符本来就由界面决定怎么显示
   if (!meta.id) return;
   cache.set(meta.id, meta);
+  void putCachedOp(DOC_META_OP, meta.id, meta);
 }
 
 /** 文档被删除或改名后，旧标题不该继续出现 */
 export function forgetCachedDocMeta(id: string): void {
   cache.delete(id);
+  if (id) void deleteCachedOp(DOC_META_OP, id);
 }
 
 /** 退出登录时清空全部文档元信息缓存，避免跨账号残留 */
 export function clearDocMetaCache(): void {
   cache.clear();
+  hydrated = false;
+  void invalidateOps([DOC_META_OP]);
 }

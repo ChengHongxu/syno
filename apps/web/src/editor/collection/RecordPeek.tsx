@@ -8,10 +8,19 @@ import EditorBoundary from "../EditorBoundary.tsx";
 import { LazyEditorPane } from "../lazyEditorPane.ts";
 import styles from "./RecordPeek.module.css";
 import { ExternalLinkIcon } from "../../components/icons.tsx";
-import { DateValue, OptionValue, StatusPill, TypeIcon, formatDate, tagColor } from "./PropertyCells.tsx";
+import {
+  DateValue,
+  FormulaCellValue,
+  OptionValue,
+  StatusPill,
+  TypeIcon,
+  formatDate,
+  tagColor,
+} from "./PropertyCells.tsx";
 import {
   getOptionColor,
   getPrimaryFieldId,
+  isSystemField,
   type FieldType,
   type NormalizedOption,
   type OptionItem,
@@ -46,6 +55,10 @@ export interface Field {
   options?: OptionItem[];
   formula?: string;
   relationTarget?: string;
+  bidirectional?: boolean;
+  syncedPropertyId?: string;
+  inverseFieldName?: string;
+  uniqueIdPrefix?: string;
   rollupRelation?: string;
   rollupTargetField?: string;
   rollupFn?: RollupFn;
@@ -61,7 +74,9 @@ export interface RecordRow {
   props: Record<string, unknown>;
   createdBy: string;
   updatedBy: string;
+  createdAt?: string;
   updatedAt: string;
+  _formulaErrors?: Record<string, string>;
 }
 
 /** 卡片上的字段摘要：单选/多选渲染成标签，日期渲染成文字，关联渲染标题 */
@@ -75,7 +90,7 @@ export function CardBadge({
   relationTitles?: Record<string, string>;
 }) {
   if (value === undefined || value === null || value === "") return null;
-  if (field.type === "date") {
+  if (field.type === "date" || field.type === "createdTime" || field.type === "lastEditedTime") {
     const text = formatDate(value);
     return text ? <span className={styles.cardDate}>{text}</span> : null;
   }
@@ -395,6 +410,7 @@ export function RecordPeek({
                   key={record.id}
                   field={field}
                   value={record.props[field.id]}
+                  formulaError={record._formulaErrors?.[field.id]}
                   relationTitles={relationTitles}
                   onUpdateOptions={onUpdateFieldOptions ? (next) => onUpdateFieldOptions(field.id, next) : undefined}
                   token={token}
@@ -487,6 +503,7 @@ export function RecordPeek({
 export function PeekControl({
   field,
   value,
+  formulaError,
   relationTitles,
   onUpdateOptions,
   token,
@@ -495,6 +512,7 @@ export function PeekControl({
 }: {
   field: Field;
   value: unknown;
+  formulaError?: string;
   relationTitles?: Record<string, string>;
   onUpdateOptions?: (next: NormalizedOption[]) => Promise<void> | void;
   token: string;
@@ -575,10 +593,27 @@ export function PeekControl({
   }
 
   if (field.type === "formula" || field.type === "rollup") {
-    const empty = value === null || value === undefined || value === "";
     return (
-      <span className={styles.peekFormula} data-empty={empty || undefined} aria-label={field.name}>
-        {empty ? "空白" : String(value)}
+      <FormulaCellValue
+        value={value}
+        error={formulaError}
+        label={field.name}
+        emptyText="空白"
+        className={styles.peekFormula}
+      />
+    );
+  }
+
+  if (isSystemField(field.type)) {
+    const formatted =
+      field.type === "createdTime" || field.type === "lastEditedTime"
+        ? formatDate(value)
+        : value === null || value === undefined
+          ? ""
+          : String(value);
+    return (
+      <span className={styles.peekFormula} data-empty={!formatted || undefined} aria-label={field.name}>
+        {formatted || "空白"}
       </span>
     );
   }

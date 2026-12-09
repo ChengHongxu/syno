@@ -4,12 +4,14 @@ import { EmptyState } from '@syno/ui';
 import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { StatusPill, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
-import { useQueryFilters } from "./FilterPanel.tsx";
+import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { withDefaultSchema } from "./defaultSchema.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
+import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
+  COLLECTION_PAGE_SIZE,
   STATUS_GROUPS,
   appendOption,
   formatDateValue,
@@ -18,6 +20,7 @@ import {
   isDateObject,
   normalizeOptions,
   type NormalizedOption,
+  type SavedViewSpec,
 } from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
@@ -124,7 +127,9 @@ export default function KanbanView({
   peekCloseSignal,
   onPeekChange,
   filters,
+  filterCombinator = "and",
   sorts,
+  visibleFields,
   onFilters,
   onFields,
   searchQuery,
@@ -135,8 +140,18 @@ export default function KanbanView({
   hideEmpty = false,
 }: Props) {
   const [allFields, setAllFields] = useState<Field[]>([]);
-  const fields = useMemo(() => allFields.filter((f) => !f.hidden), [allFields]);
+  const fields = useMemo(() => {
+    if (visibleFields && visibleFields.length > 0) {
+      const set = new Set(visibleFields);
+      const picked = allFields.filter((f) => set.has(f.id));
+      if (picked.length > 0) return picked;
+    }
+    return allFields.filter((f) => !f.hidden);
+  }, [allFields, visibleFields]);
   const [records, setRecords] = useState<RecordRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draggedCard, setDraggedCard] = useState<string | null>(null);
@@ -195,18 +210,22 @@ export default function KanbanView({
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
       const data = await withDefaultSchema(collectionId, token, () =>
         callOp<{
           fields: Field[];
           rows: RecordRow[];
+          nextCursor: string | null;
+          total: number;
           templates?: RecordTemplateItem[];
+          savedViews?: SavedViewSpec[];
           relationTitles?: Record<string, string>;
         }>(
           "collection.query",
           {
             collectionId,
-            limit: 200,
-            ...(queryFilters.length ? { filters: queryFilters } : {}),
+            limit: COLLECTION_PAGE_SIZE,
+            ...filterParams,
             ...(sorts.length ? { sorts } : {}),
           },
           token,
@@ -215,9 +234,12 @@ export default function KanbanView({
       setAllFields(data.fields);
       onFields(data.fields, {
         templates: data.templates ?? [],
+        savedViews: data.savedViews,
         relationTitles: data.relationTitles,
       });
       setRecords(data.rows);
+      setNextCursor(data.nextCursor ?? null);
+      setTotal(typeof data.total === "number" ? data.total : data.rows.length);
       setRelationTitles(data.relationTitles ?? {});
       setError(null);
     } catch (err) {
@@ -225,7 +247,45 @@ export default function KanbanView({
     } finally {
       setLoading(false);
     }
-  }, [collectionId, token, queryFilters, sorts, onFields]);
+  }, [collectionId, token, queryFilters, filterCombinator, sorts, onFields]);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
+      const data = await callOp<{
+        rows: RecordRow[];
+        nextCursor: string | null;
+        total: number;
+        relationTitles?: Record<string, string>;
+      }>(
+        "collection.query",
+        {
+          collectionId,
+          limit: COLLECTION_PAGE_SIZE,
+          cursor: nextCursor,
+          ...filterParams,
+          ...(sorts.length ? { sorts } : {}),
+        },
+        token,
+      );
+      setRecords((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...data.rows.filter((r) => !seen.has(r.id))];
+      });
+      setNextCursor(data.nextCursor ?? null);
+      if (typeof data.total === "number") setTotal(data.total);
+      if (data.relationTitles) {
+        setRelationTitles((prev) => ({ ...prev, ...data.relationTitles }));
+      }
+      setNotice(null);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "加载更多失败");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts]);
 
   useEffect(() => {
     void load();
@@ -509,6 +569,7 @@ export default function KanbanView({
         token,
       );
       setRecords((prev) => [...prev, data.record]);
+      setTotal((t) => t + 1);
       setCollapsedColumns((prev) => {
         if (!prev.has(colId)) return prev;
         const next = new Set(prev);
@@ -551,6 +612,7 @@ export default function KanbanView({
     try {
       await callOp("node.delete", { nodeId: recordId }, token);
       setRecords((prev) => prev.filter((r) => r.id !== recordId));
+      setTotal((t) => Math.max(0, t - 1));
       setPeekId((cur) => (cur === recordId ? null : cur));
       setNotice(null);
       onRecordsChanged?.();
@@ -712,6 +774,14 @@ export default function KanbanView({
           </div>
         </div>
       )}
+
+      <PaginationFooter
+        loaded={records.length}
+        total={total}
+        hasMore={nextCursor !== null}
+        loadingMore={loadingMore}
+        onLoadMore={() => void loadMore()}
+      />
 
       {peekId && (
         <RecordPeek

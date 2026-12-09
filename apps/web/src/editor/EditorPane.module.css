@@ -935,6 +935,141 @@
   background: var(--hover);
 }
 
+/* ── 主体提及（/u/<principalId>：Agent 青绿徽章 + 成员纸墨胶囊）── */
+.wrap :global(.tiptap) a[href^="/u/"]:not([data-type="inline-database"] *) {
+  display: inline;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+  opacity: 1;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease;
+}
+
+.wrap :global(.tiptap) a[href^="/u/"]:not([data-type="inline-database"] *):hover {
+  background: var(--hairline);
+  opacity: 1;
+}
+
+.wrap :global(.tiptap) a[href^="/u/"][title^="Agent"]:not([data-type="inline-database"] *) {
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+}
+
+.wrap :global(.tiptap) a[href^="/u/"][title^="Agent"]:not([data-type="inline-database"] *):hover {
+  background: color-mix(in srgb, var(--agent-wash) 78%, var(--agent) 22%);
+}
+
+/* ── 文档内查找与替换高亮装饰 ── */
+.wrap :global(.tiptap) :global(.syno-find-match) {
+  background: color-mix(in srgb, var(--star) 28%, transparent);
+  border-radius: var(--radius-xs);
+}
+
+.wrap :global(.tiptap) :global(.syno-find-match-active) {
+  background: color-mix(in srgb, var(--star) 58%, transparent);
+  box-shadow: 0 0 0 1px var(--warn);
+  border-radius: var(--radius-xs);
+}
+
+/* ── 实时多人 / Agent 协同光标与远程选区 ── */
+.wrap :global(.tiptap) :global(.syno-collab-cursor) {
+  --cursor-color: var(--pele-series-1);
+  position: relative;
+  display: inline;
+  border-left: 2px solid var(--cursor-color);
+  margin-left: -1px;
+  margin-right: -1px;
+  pointer-events: none;
+  user-select: none;
+  word-break: normal;
+}
+
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="agent"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="agent"] {
+  --cursor-color: var(--agent);
+}
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="0"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="0"] {
+  --cursor-color: var(--pele-series-1);
+}
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="1"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="1"] {
+  --cursor-color: var(--pele-series-6);
+}
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="2"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="2"] {
+  --cursor-color: var(--pele-series-5);
+}
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="3"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="3"] {
+  --cursor-color: var(--pele-series-3);
+}
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="4"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="4"] {
+  --cursor-color: var(--pele-series-7);
+}
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-tone="5"],
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-tone="5"] {
+  --cursor-color: var(--pele-series-4);
+}
+
+.wrap :global(.tiptap) :global(.syno-collab-cursor-flag) {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  transform: translateY(-2px);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-2xs) var(--space-6);
+  border-radius: var(--radius-sm) var(--radius-sm) var(--radius-sm) 0;
+  border: 1px solid color-mix(in srgb, var(--cursor-color) 48%, var(--surface));
+  background: color-mix(in srgb, var(--cursor-color) 16%, var(--surface));
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  user-select: none;
+}
+
+.wrap :global(.tiptap) :global(.syno-collab-cursor)[data-cursor-kind="agent"] :global(.syno-collab-cursor-flag) {
+  background: var(--agent-wash);
+  border-color: var(--agent);
+  color: var(--agent-ink);
+}
+
+.wrap :global(.tiptap) :global(.syno-collab-cursor-badge) {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-xs);
+  background: var(--agent);
+  color: var(--paper);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.wrap :global(.tiptap) :global(.syno-collab-selection) {
+  --cursor-color: var(--pele-series-1);
+  background: color-mix(in srgb, var(--cursor-color) 20%, transparent);
+  border-radius: var(--radius-xs);
+}
+
+.wrap :global(.tiptap) :global(.syno-collab-selection)[data-cursor-kind="agent"] {
+  background: color-mix(in srgb, var(--agent) 22%, transparent);
+}
+
 /* 文档打不开时的说明：替代一片空白 */
 .loadError {
   display: flex;

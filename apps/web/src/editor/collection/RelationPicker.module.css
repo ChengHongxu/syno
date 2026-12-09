@@ -172,5 +172,31 @@
 
 .countHint {
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: var(--text-2xs);
+}
+
+.footerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.loadMoreBtn {
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  padding: var(--space-2xs) var(--space-6);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.loadMoreBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }

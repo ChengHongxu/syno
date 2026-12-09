@@ -1,0 +1,598 @@
+import { Suspense, useMemo } from "react";
+import type { RefObject } from "react";
+import type { BlockIdExport } from "@syno/editor";
+import type { CaptureDraft } from "../../capture/capture-blocks.ts";
+import {
+  AgentIcon,
+  MoonIcon,
+  SettingsIcon,
+  SunIcon,
+  TableIcon,
+  TrashIcon as LucideTrashIcon,
+} from "../../components/icons.tsx";
+import type {
+  FilterMode as SearchFilterMode,
+  PaletteCommand,
+} from "../../editor/search/SearchPalette.tsx";
+import type { PageStyle } from "../../lib/doc-cache.ts";
+import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
+import type { CategoryTab as InboxCategoryTab } from "../../proposals/ProposalInbox.tsx";
+import { filterNodesBySpace } from "../space-scope.ts";
+import { lazyPanel } from "./lazyPanels.ts";
+import type {
+  NavNode,
+  NodePermTarget,
+  Notice,
+  SettingsState,
+  ShareTarget,
+  SpaceRow,
+} from "./types.ts";
+
+const QuickCapture = lazyPanel(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
+const SearchPalette = lazyPanel(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
+const ProposalInbox = lazyPanel(() => import("../../proposals/ProposalInbox.tsx"), (m) => m.default);
+const NodePermissionsModal = lazyPanel(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
+const ShareModal = lazyPanel(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
+const WorkspaceSettingsModal = lazyPanel(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
+const TrashModal = lazyPanel(() => import("../TrashModal.tsx"), (m) => m.default);
+const MoveNodeModal = lazyPanel(() => import("../MoveNodeModal.tsx"), (m) => m.default);
+const SinglePageExportModal = lazyPanel(() => import("../SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
+const WorkspaceAccountMenu = lazyPanel(() => import("../WorkspaceAccountMenu.tsx"), (m) => m.default);
+const AgentQuickStartModal = lazyPanel(() => import("../../agents/AgentQuickStartModal.tsx"), (m) => m.default);
+const AgentTaskDispatchModal = lazyPanel(() => import("../../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
+
+export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
+  SearchPalette.preload,
+  QuickCapture.preload,
+  ProposalInbox.preload,
+  ShareModal.preload,
+  NodePermissionsModal.preload,
+  WorkspaceSettingsModal.preload,
+  TrashModal.preload,
+  MoveNodeModal.preload,
+  SinglePageExportModal.preload,
+  WorkspaceAccountMenu.preload,
+];
+
+function PalettePlusIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M8 3.25v9.5M3.25 8h9.5" />
+    </svg>
+  );
+}
+
+function FullWidthIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M5 5 2 8l3 3" />
+      <path d="M11 5l3 3-3 3" />
+      <path d="M2 8h12" />
+    </svg>
+  );
+}
+
+function PaletteHomeIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M2.5 7.5 8 2.75l5.5 4.75" />
+      <path d="M4 6.5V13a.75.75 0 0 0 .75.75h6.5A.75.75 0 0 0 12 13V6.5" />
+    </svg>
+  );
+}
+
+export interface ShellModalsProps {
+  token: string;
+  principalId: string;
+  narrow: boolean;
+  collapsed: boolean;
+  railWidth: number;
+  spaces: SpaceRow[];
+  spaceName: string;
+  spaceNameById: Record<string, string>;
+  nodeTitleById: Record<string, string>;
+  defaultSpaceId: string | null;
+  nodes: NavNode[];
+  activeNode: NavNode | null;
+  docTitle: string;
+  activePageStyle: PageStyle;
+  activeHasChildren: boolean;
+  themePref: ThemePref;
+  busy: "export" | "import" | null;
+  singleExporting: boolean;
+  workspaceBtnRef: RefObject<HTMLButtonElement | null>;
+
+  accountMenuOpen: boolean;
+  onCloseAccountMenu: () => void;
+  onSelectSpace: (spaceId: string) => void;
+  onCreateSpace: (name: string) => Promise<void>;
+  onChangeTheme: (pref: ThemePref) => void;
+  onLogout: () => void;
+
+  searchMounted: boolean;
+  searchOpen: boolean;
+  searchInitialMode: SearchFilterMode;
+  searchOpenSeq: number;
+  onCloseSearch: () => void;
+  onCreateDoc: () => void;
+  onCreateCollection: () => void;
+  onToggleFullWidth: () => void;
+  onGoHome: () => void;
+
+  inboxOpen: boolean;
+  inboxTabRequest: { tab: InboxCategoryTab; version: number } | null;
+  onCloseInbox: () => void;
+  onInboxCountsChange: (total: number) => void;
+
+  capture: Partial<CaptureDraft> | null;
+  onCloseCapture: () => void;
+  onCaptureQueued: () => void;
+
+  shareTarget: ShareTarget | null;
+  onCloseShare: () => void;
+
+  nodePermTarget: NodePermTarget | null;
+  onCloseNodePerm: () => void;
+
+  settingsState: SettingsState;
+  onSetSettingsState: (next: SettingsState | ((prev: SettingsState) => SettingsState)) => void;
+  onCloseDrawer: () => void;
+  onCloseInboxState: () => void;
+  onRefreshSpaces: () => Promise<void>;
+  onPickVault: () => void;
+
+  trashOpen: boolean;
+  onOpenTrash: () => void;
+  onCloseTrash: () => void;
+
+  agentQuickStartOpen: boolean;
+  onOpenAgentQuickStart: () => void;
+  onCloseAgentQuickStart: () => void;
+
+  agentDispatchOpen: boolean;
+  onOpenAgentDispatch: () => void;
+  onCloseAgentDispatch: () => void;
+
+  moveTargetNode: NavNode | null;
+  onMoveNode: (
+    nodeId: string,
+    opts: { parentId?: string | null; spaceId?: string },
+  ) => Promise<void>;
+  onCloseMoveTarget: () => void;
+
+  singleExportOpen: boolean;
+  onExportDoc: (blockIds: BlockIdExport, includeSubpages: boolean) => void;
+  onCloseSingleExport: () => void;
+
+  onOpenById: (nodeId: string) => void;
+  onRefreshNodes: () => void;
+  onRefreshInboxCount: () => void;
+  onNotice: (notice: Notice) => void;
+}
+
+export default function ShellModals(props: ShellModalsProps) {
+  const {
+    token,
+    principalId,
+    narrow,
+    collapsed,
+    railWidth,
+    spaces,
+    spaceName,
+    spaceNameById,
+    nodeTitleById,
+    defaultSpaceId,
+    nodes,
+    activeNode,
+    docTitle,
+    activePageStyle,
+    activeHasChildren,
+    themePref,
+    busy,
+    singleExporting,
+    workspaceBtnRef,
+    accountMenuOpen,
+    onCloseAccountMenu,
+    onSelectSpace,
+    onCreateSpace,
+    onChangeTheme,
+    onLogout,
+    searchMounted,
+    searchOpen,
+    searchInitialMode,
+    searchOpenSeq,
+    onCloseSearch,
+    onCreateDoc,
+    onCreateCollection,
+    onToggleFullWidth,
+    onGoHome,
+    inboxOpen,
+    inboxTabRequest,
+    onCloseInbox,
+    onInboxCountsChange,
+    capture,
+    onCloseCapture,
+    onCaptureQueued,
+    shareTarget,
+    onCloseShare,
+    nodePermTarget,
+    onCloseNodePerm,
+    settingsState,
+    onSetSettingsState,
+    onCloseDrawer,
+    onCloseInboxState,
+    onRefreshSpaces,
+    onPickVault,
+    trashOpen,
+    onOpenTrash,
+    onCloseTrash,
+    agentQuickStartOpen,
+    onOpenAgentQuickStart,
+    onCloseAgentQuickStart,
+    agentDispatchOpen,
+    onOpenAgentDispatch,
+    onCloseAgentDispatch,
+    moveTargetNode,
+    onMoveNode,
+    onCloseMoveTarget,
+    singleExportOpen,
+    onExportDoc,
+    onCloseSingleExport,
+    onOpenById,
+    onRefreshNodes,
+    onRefreshInboxCount,
+    onNotice,
+  } = props;
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const effectiveTheme = resolveEffectiveTheme(themePref);
+    const list: PaletteCommand[] = [
+      {
+        id: "new-doc",
+        label: "新建文档",
+        hint: "在当前空间创建空白页",
+        icon: <PalettePlusIcon />,
+        keywords: "new doc page xinjian 新建 文档 页面",
+        run: onCreateDoc,
+      },
+      {
+        id: "new-collection",
+        label: "新建数据库",
+        hint: "创建多视图数据库",
+        icon: <TableIcon size={16} />,
+        keywords: "new database collection table shujuku 新建 数据库 集合",
+        run: onCreateCollection,
+      },
+      {
+        id: "toggle-theme",
+        label: "切换深色 / 浅色主题",
+        hint: effectiveTheme === "dark" ? "当前：深色 → 切换浅色" : "当前：浅色 → 切换深色",
+        icon: effectiveTheme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />,
+        keywords: "theme dark light zhuti 主题 深色 浅色 暗色 亮色",
+        run: () => {
+          onChangeTheme(effectiveTheme === "dark" ? "light" : "dark");
+        },
+      },
+      {
+        id: "open-settings",
+        label: "打开工作区设置",
+        hint: "成员、Agent、权限与导入导出",
+        icon: <SettingsIcon size={16} />,
+        keywords: "settings workspace shezhi 设置 工作区",
+        run: () => {
+          onCloseInboxState();
+          onCloseTrash();
+          onSetSettingsState({
+            open: true,
+            tab: "general",
+            object: activeNode ? `node:${activeNode.id}` : null,
+            principalId: null,
+          });
+        },
+      },
+      {
+        id: "connect-agent",
+        label: "3 分钟接入 Agent",
+        hint: "创建 Agent、签发 PAT 并复制 MCP 配置",
+        icon: <AgentIcon size={16} />,
+        keywords: "agent mcp connect claude cursor onboarding jieru 接入 智能体 助手",
+        run: onOpenAgentQuickStart,
+      },
+      {
+        id: "dispatch-agent-task",
+        label: "向 Agent 派发任务…",
+        hint: activeNode ? `针对「${activeNode.title || "当前页"}」发起协作` : "向已启用 Agent 发送可审计任务指令",
+        icon: <AgentIcon size={16} />,
+        keywords: "agent task dispatch mention paifa 派发 任务 委托 助手 智能体",
+        run: onOpenAgentDispatch,
+      },
+      {
+        id: "open-trash",
+        label: "打开回收站",
+        hint: "还原或彻底删除已删除页面",
+        icon: <LucideTrashIcon size={16} />,
+        keywords: "trash bin huishouzhan 回收站 删除 还原",
+        run: onOpenTrash,
+      },
+    ];
+
+    if (activeNode && activeNode.type !== "collection") {
+      list.push({
+        id: "toggle-full-width",
+        label: "切换全宽页面",
+        hint: activePageStyle.fullWidth ? "恢复标准阅读宽度" : "展开为全宽画布",
+        icon: <FullWidthIcon />,
+        keywords: "fullwidth width quankuan 全宽 宽屏 排版",
+        run: onToggleFullWidth,
+      });
+    }
+
+    list.push({
+      id: "go-home",
+      label: "返回首页",
+      hint: "打开工作台首页概览",
+      icon: <PaletteHomeIcon />,
+      keywords: "home dashboard shouye 首页 工作台",
+      run: onGoHome,
+    });
+
+    return list;
+  }, [
+    themePref,
+    activeNode,
+    activePageStyle.fullWidth,
+    onCreateDoc,
+    onCreateCollection,
+    onChangeTheme,
+    onCloseInboxState,
+    onCloseTrash,
+    onSetSettingsState,
+    onOpenAgentQuickStart,
+    onOpenAgentDispatch,
+    onOpenTrash,
+    onToggleFullWidth,
+    onGoHome,
+  ]);
+
+  const navigateWithOptionalBlock = (nodeId: string, blockId?: string | null) => {
+    onOpenById(nodeId);
+    if (blockId) {
+      const nextHash = `#block-${blockId}`;
+      if (window.location.hash === nextHash) {
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      } else {
+        window.location.hash = nextHash;
+      }
+    }
+  };
+
+  return (
+    <Suspense fallback={null}>
+      {accountMenuOpen && !collapsed && (
+        <WorkspaceAccountMenu
+          token={token}
+          spaces={spaces}
+          activeSpaceId={defaultSpaceId}
+          themePref={themePref}
+          triggerRef={workspaceBtnRef}
+          onSelectSpace={onSelectSpace}
+          onCreateSpace={onCreateSpace}
+          onChangeTheme={onChangeTheme}
+          onOpenSettings={() => {
+            onCloseInboxState();
+            onSetSettingsState({
+              open: true,
+              tab: "general",
+              object: activeNode ? `node:${activeNode.id}` : null,
+              principalId: null,
+            });
+            onCloseDrawer();
+          }}
+          onLogout={onLogout}
+          onClose={onCloseAccountMenu}
+        />
+      )}
+
+      {searchMounted && (
+        <SearchPalette
+          open={searchOpen}
+          initialFilterMode={searchInitialMode}
+          openSeq={searchOpenSeq}
+          token={token}
+          spaceName={spaceName}
+          spaces={spaces}
+          nodes={nodes}
+          commands={paletteCommands}
+          onClose={onCloseSearch}
+          onPick={(id, blockId) => {
+            onCloseSearch();
+            navigateWithOptionalBlock(id, blockId);
+          }}
+        />
+      )}
+
+      {inboxOpen && (
+        <ProposalInbox
+          token={token}
+          leftOffset={narrow ? 0 : collapsed ? 48 : railWidth}
+          spaces={spaces}
+          activeSpaceId={defaultSpaceId}
+          initialTab={inboxTabRequest?.tab}
+          initialTabVersion={inboxTabRequest?.version}
+          onClose={onCloseInbox}
+          onApplied={() => {
+            onRefreshNodes();
+            onRefreshInboxCount();
+          }}
+          onNavigateNode={(nodeId, blockId) => {
+            onCloseInboxState();
+            navigateWithOptionalBlock(nodeId, blockId);
+          }}
+          onCountsChange={onInboxCountsChange}
+        />
+      )}
+
+      {capture && (
+        <QuickCapture
+          token={token}
+          principalId={principalId}
+          spaceId={defaultSpaceId}
+          nodes={nodes}
+          initial={capture}
+          onClose={onCloseCapture}
+          onSaved={onRefreshNodes}
+          onQueued={onCaptureQueued}
+          onOpenInbox={(id) => {
+            onCloseCapture();
+            onOpenById(id);
+          }}
+        />
+      )}
+
+      {shareTarget && (
+        <ShareModal
+          token={token}
+          nodeId={shareTarget.nodeId}
+          spaceId={shareTarget.spaceId}
+          initialTab={shareTarget.tab}
+          spaceName={spaceNameById[shareTarget.spaceId] ?? spaceName}
+          nodeTitle={activeNode?.title}
+          anchorRect={shareTarget.anchorRect ?? null}
+          onOpenFullMatrix={(object) =>
+            onSetSettingsState({ open: true, tab: "permissions", object, principalId: null })
+          }
+          onClose={onCloseShare}
+        />
+      )}
+
+      {nodePermTarget && (
+        <NodePermissionsModal
+          token={token}
+          nodeId={nodePermTarget.nodeId}
+          initialTab={nodePermTarget.tab}
+          onClose={onCloseNodePerm}
+          onOpenFullMatrix={(obj) => {
+            onSetSettingsState({
+              open: true,
+              tab: "permissions",
+              object: obj,
+              principalId: null,
+            });
+          }}
+        />
+      )}
+
+      {settingsState.open && (
+        <WorkspaceSettingsModal
+          token={token}
+          spaceId={activeNode?.spaceId ?? defaultSpaceId}
+          spaceName={spaceName}
+          spaces={spaces}
+          themePref={themePref}
+          onChangeTheme={onChangeTheme}
+          onRefreshSpaces={onRefreshSpaces}
+          initialTab={settingsState.tab}
+          initialObject={settingsState.object}
+          initialPrincipalId={settingsState.principalId}
+          busyImport={busy !== null}
+          onClose={() => onSetSettingsState((prev) => ({ ...prev, open: false }))}
+          onPickVault={onPickVault}
+          onNavigateNode={onOpenById}
+          onDataChanged={() => {
+            onRefreshNodes();
+            onRefreshInboxCount();
+          }}
+          onImported={(rootId) => {
+            onRefreshNodes();
+            if (rootId) onOpenById(rootId);
+          }}
+        />
+      )}
+
+      {trashOpen && (
+        <TrashModal
+          token={token}
+          spaces={spaceNameById}
+          nodeTitleById={nodeTitleById}
+          onClose={onCloseTrash}
+          onRestored={(restored) => {
+            onRefreshNodes();
+            onNotice({ title: `已从回收站恢复「${restored.title || "无标题"}」` });
+          }}
+          onOpenNode={(nodeId) => {
+            onCloseTrash();
+            onOpenById(nodeId);
+          }}
+        />
+      )}
+
+      {agentQuickStartOpen && (
+        <Suspense fallback={null}>
+          <AgentQuickStartModal
+            open={agentQuickStartOpen}
+            token={token}
+            onClose={onCloseAgentQuickStart}
+          />
+        </Suspense>
+      )}
+
+      {agentDispatchOpen && (
+        <Suspense fallback={null}>
+          <AgentTaskDispatchModal
+            open={agentDispatchOpen}
+            token={token}
+            nodeId={activeNode?.id ?? null}
+            nodeTitle={activeNode ? (docTitle || activeNode.title || "无标题") : null}
+            spaceId={activeNode?.spaceId ?? defaultSpaceId}
+            spaceName={spaceName}
+            onClose={onCloseAgentDispatch}
+            onConnectAgent={onOpenAgentQuickStart}
+            onDispatched={(res) => {
+              onNotice({
+                title: `已向 ${res.agentName} 派发任务`,
+                hint:
+                  res.matchedWebhooks > 0
+                    ? `已写入审计链并触发 ${res.matchedWebhooks} 个 Webhook`
+                    : "已写入审计链与 Agent 待办提及",
+              });
+            }}
+          />
+        </Suspense>
+      )}
+
+      {moveTargetNode && (
+        <MoveNodeModal
+          node={moveTargetNode}
+          nodes={filterNodesBySpace(nodes, moveTargetNode.spaceId ?? defaultSpaceId)}
+          spaceName={
+            moveTargetNode.spaceId
+              ? (spaceNameById[moveTargetNode.spaceId] ?? spaceName)
+              : spaceName
+          }
+          onMove={async (targetParentId) => {
+            await onMoveNode(moveTargetNode.id, {
+              parentId: targetParentId,
+              spaceId: moveTargetNode.spaceId,
+            });
+          }}
+          onClose={onCloseMoveTarget}
+        />
+      )}
+
+      {singleExportOpen && activeNode && (
+        <SinglePageExportModal
+          open={singleExportOpen}
+          nodeTitle={docTitle || "无标题"}
+          hasChildren={activeHasChildren}
+          exporting={singleExporting}
+          onExport={({ blockIds, includeSubpages }) => {
+            onExportDoc(blockIds, includeSubpages);
+          }}
+          onClose={() => {
+            if (!singleExporting) onCloseSingleExport();
+          }}
+        />
+      )}
+    </Suspense>
+  );
+}

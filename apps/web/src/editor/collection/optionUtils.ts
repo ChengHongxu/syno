@@ -16,9 +16,40 @@ export const ALL_FIELD_TYPES = [
   "relation",
   "rollup",
   "file",
+  "createdTime",
+  "createdBy",
+  "lastEditedTime",
+  "lastEditedBy",
+  "uniqueId",
 ] as const;
 
 export type FieldType = (typeof ALL_FIELD_TYPES)[number];
+
+export const SYSTEM_FIELD_TYPES = new Set<FieldType>([
+  "createdTime",
+  "createdBy",
+  "lastEditedTime",
+  "lastEditedBy",
+  "uniqueId",
+]);
+
+export const READONLY_FIELD_TYPES = new Set<FieldType>([
+  "formula",
+  "rollup",
+  "createdTime",
+  "createdBy",
+  "lastEditedTime",
+  "lastEditedBy",
+  "uniqueId",
+]);
+
+export function isSystemField(type: string): boolean {
+  return SYSTEM_FIELD_TYPES.has(type as FieldType);
+}
+
+export function isReadOnlyField(type: string): boolean {
+  return READONLY_FIELD_TYPES.has(type as FieldType);
+}
 
 export const FIELD_TYPE_LABEL: Record<FieldType, string> = {
   text: "文本",
@@ -34,6 +65,11 @@ export const FIELD_TYPE_LABEL: Record<FieldType, string> = {
   relation: "关系",
   rollup: "Rollup",
   formula: "公式",
+  createdTime: "创建时间",
+  createdBy: "创建人",
+  lastEditedTime: "最后编辑时间",
+  lastEditedBy: "最后编辑人",
+  uniqueId: "唯一编号",
 };
 
 /** 鲜明顺序的 Notion 10 色板：蓝/紫/绿/橙放最前，避免前几项永远灰/棕 */
@@ -523,4 +559,166 @@ export function readCollectionViewsProps(nodeProps?: Record<string, unknown>): C
     out.visibleFields = obj.visibleFields.filter((x): x is string => typeof x === "string");
   }
   return out;
+}
+
+/* ------------------------------ 持久化多视图（Saved Views） ------------------------------ */
+
+export const COLLECTION_PAGE_SIZE = 100;
+
+export const SAVED_VIEW_LAYOUTS = [
+  "table",
+  "kanban",
+  "calendar",
+  "list",
+  "gallery",
+  "timeline",
+] as const;
+export type SavedViewLayout = (typeof SAVED_VIEW_LAYOUTS)[number];
+
+export const VIEW_LAYOUT_LABELS: Record<SavedViewLayout, string> = {
+  table: "表格",
+  kanban: "看板",
+  calendar: "日历",
+  list: "列表",
+  gallery: "画廊",
+  timeline: "时间线",
+};
+
+export interface SavedViewFilterRule {
+  id?: string;
+  field: string;
+  op: string;
+  value?: unknown;
+}
+
+export interface SavedViewFilterGroup {
+  combinator: "and" | "or";
+  rules: Array<SavedViewFilterRule | SavedViewFilterGroup>;
+}
+
+export interface SavedViewSpec {
+  id: string;
+  name: string;
+  layout: SavedViewLayout;
+  filters?: SavedViewFilterRule[];
+  filterGroup?: SavedViewFilterGroup;
+  sorts?: Array<{ field: string; dir: "asc" | "desc" }>;
+  groupBy?: string | null;
+  visibleFields?: string[];
+  cardCoverField?: string | null;
+  dateField?: string | null;
+  endDateField?: string | null;
+  calculations?: Record<string, CalcType>;
+  columnWidths?: Record<string, number>;
+  hideEmpty?: boolean;
+}
+
+export function createDefaultSavedViews(legacy?: CollectionViewsProps): SavedViewSpec[] {
+  const legacyFilters = legacy?.filter?.map((r) => ({
+    id: r.id,
+    field: r.field,
+    op: r.op,
+    value: r.value,
+  }));
+  return [
+    {
+      id: "table",
+      name: "表格",
+      layout: "table",
+      ...(legacyFilters?.length ? { filters: legacyFilters } : {}),
+      ...(legacy?.sort?.length ? { sorts: legacy.sort } : {}),
+      ...(legacy?.groupBy !== undefined ? { groupBy: legacy.groupBy } : {}),
+      ...(legacy?.visibleFields?.length ? { visibleFields: legacy.visibleFields } : {}),
+      ...(legacy?.calculations && Object.keys(legacy.calculations).length > 0
+        ? { calculations: legacy.calculations }
+        : {}),
+      ...(legacy?.columnWidths && Object.keys(legacy.columnWidths).length > 0
+        ? { columnWidths: legacy.columnWidths }
+        : {}),
+    },
+    {
+      id: "kanban",
+      name: "看板",
+      layout: "kanban",
+      ...(legacy?.kanbanGroupBy !== undefined ? { groupBy: legacy.kanbanGroupBy } : {}),
+    },
+    { id: "calendar", name: "日历", layout: "calendar" },
+    { id: "list", name: "列表", layout: "list" },
+  ];
+}
+
+export function isSavedViewLayout(val: unknown): val is SavedViewLayout {
+  return typeof val === "string" && (SAVED_VIEW_LAYOUTS as readonly string[]).includes(val);
+}
+
+export function readSavedViews(nodeProps?: Record<string, unknown>): SavedViewSpec[] | null {
+  const raw = nodeProps?.savedViews;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: SavedViewSpec[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== "string" || !obj.id.trim() || seen.has(obj.id)) continue;
+    if (typeof obj.name !== "string" || !obj.name.trim()) continue;
+    if (!isSavedViewLayout(obj.layout)) continue;
+    seen.add(obj.id);
+    const spec: SavedViewSpec = {
+      id: obj.id,
+      name: obj.name.trim(),
+      layout: obj.layout,
+    };
+    if (Array.isArray(obj.filters)) {
+      spec.filters = obj.filters.filter(
+        (r): r is SavedViewFilterRule =>
+          Boolean(r) &&
+          typeof r === "object" &&
+          typeof (r as Record<string, unknown>).field === "string" &&
+          typeof (r as Record<string, unknown>).op === "string",
+      );
+    }
+    if (obj.filterGroup && typeof obj.filterGroup === "object" && !Array.isArray(obj.filterGroup)) {
+      const fg = obj.filterGroup as Record<string, unknown>;
+      if ((fg.combinator === "and" || fg.combinator === "or") && Array.isArray(fg.rules)) {
+        spec.filterGroup = fg as unknown as SavedViewFilterGroup;
+      }
+    }
+    if (Array.isArray(obj.sorts)) {
+      spec.sorts = obj.sorts.filter(
+        (s): s is { field: string; dir: "asc" | "desc" } =>
+          Boolean(s) &&
+          typeof s === "object" &&
+          typeof (s as Record<string, unknown>).field === "string" &&
+          ((s as Record<string, unknown>).dir === "asc" || (s as Record<string, unknown>).dir === "desc"),
+      );
+    }
+    if (typeof obj.groupBy === "string" || obj.groupBy === null) spec.groupBy = obj.groupBy;
+    if (Array.isArray(obj.visibleFields)) {
+      spec.visibleFields = obj.visibleFields.filter((x): x is string => typeof x === "string");
+    }
+    if (typeof obj.cardCoverField === "string" || obj.cardCoverField === null) {
+      spec.cardCoverField = obj.cardCoverField;
+    }
+    if (typeof obj.dateField === "string" || obj.dateField === null) spec.dateField = obj.dateField;
+    if (typeof obj.endDateField === "string" || obj.endDateField === null) {
+      spec.endDateField = obj.endDateField;
+    }
+    if (obj.calculations && typeof obj.calculations === "object" && !Array.isArray(obj.calculations)) {
+      const calcs: Record<string, CalcType> = {};
+      for (const [k, v] of Object.entries(obj.calculations as Record<string, unknown>)) {
+        if (typeof v === "string" && v in CALC_LABELS) calcs[k] = v as CalcType;
+      }
+      spec.calculations = calcs;
+    }
+    if (obj.columnWidths && typeof obj.columnWidths === "object" && !Array.isArray(obj.columnWidths)) {
+      const widths: Record<string, number> = {};
+      for (const [k, v] of Object.entries(obj.columnWidths as Record<string, unknown>)) {
+        if (typeof v === "number" && Number.isFinite(v)) widths[k] = v;
+      }
+      spec.columnWidths = widths;
+    }
+    if (typeof obj.hideEmpty === "boolean") spec.hideEmpty = obj.hideEmpty;
+    out.push(spec);
+  }
+  return out.length > 0 ? out : null;
 }

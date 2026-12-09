@@ -12,7 +12,14 @@ import { Collaboration } from "@tiptap/extension-collaboration";
 import { Plugin, PluginKey, type EditorState, type PluginView, type Transaction } from "@tiptap/pm/state";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { FRAGMENT, synoExtensions } from "@syno/editor";
-import { collaborationField } from "./collab-field.ts";
+import {
+  collaborationField,
+  createCollabCursorPlugin,
+  resolveCursorIdentity,
+  resolveCursorTone,
+  yCursorPluginKey,
+  type CollabAwareness,
+} from "./collab-field.ts";
 
 type UndoManagerInspect = Y.UndoManager & {
   _observers: Map<string, Set<unknown>>;
@@ -248,5 +255,45 @@ test("fresh mount 与多次 registerPlugin/unregisterPlugin 视图重建下 undo
   );
   assert.equal(um._observers.size, 0, "真实卸载后 UndoManager._observers 应清空");
 
+  ydoc.destroy();
+});
+
+test("协同光标色板与身份解析：Agent 独占 agent 令牌，人类协作者稳定映射到 0..5", () => {
+  assert.equal(resolveCursorTone("agent-123", "agent"), "agent");
+  const t1 = resolveCursorTone("human-alice", "human");
+  const t2 = resolveCursorTone("human-alice", "human");
+  assert.equal(t1, t2);
+  assert.ok(["0", "1", "2", "3", "4", "5"].includes(t1));
+
+  const states = new Map<number, Record<string, unknown>>([
+    [10, { principalId: "p-ag", kind: "agent", displayName: "架构助手" }],
+    [11, { principalId: "p-hu", kind: "human", displayName: "李明" }],
+  ]);
+  const fakeAwareness = {
+    clientID: 1,
+    getStates: () => states,
+    getLocalState: () => null,
+    setLocalState: () => {},
+    setLocalStateField: () => {},
+    on: () => {},
+    off: () => {},
+  } as unknown as CollabAwareness;
+
+  const agentId = resolveCursorIdentity(fakeAwareness, { name: "fallback", color: "#000000" }, 10);
+  assert.deepEqual(agentId, { displayName: "架构助手", kind: "agent", tone: "agent" });
+
+  const humanId = resolveCursorIdentity(fakeAwareness, { name: "fallback", color: "#000000" }, 11);
+  assert.equal(humanId.displayName, "李明");
+  assert.equal(humanId.kind, "human");
+  assert.ok(["0", "1", "2", "3", "4", "5"].includes(humanId.tone));
+
+  // 可正常注册与注销协同光标插件且不影响协作文档实例
+  const ydoc = new Y.Doc();
+  const harness = createCollabHarness(ydoc, collaborationField(ydoc));
+  const cursorPlugin = createCollabCursorPlugin(fakeAwareness);
+  harness.editor.registerPlugin(cursorPlugin);
+  assert.ok(yCursorPluginKey.getState(harness.editor.state));
+  harness.editor.unregisterPlugin(yCursorPluginKey);
+  harness.editor.destroy();
   ydoc.destroy();
 });

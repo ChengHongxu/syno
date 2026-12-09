@@ -1,24 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, IconButton, Tooltip, type ButtonProps } from "@syno/ui";
 import type { CollectionView } from "./CollectionPane.tsx";
+import { SAVED_VIEW_LAYOUTS, VIEW_LAYOUT_LABELS, type SavedViewSpec } from "./optionUtils.ts";
 import styles from "./CollectionPane.module.css";
-
-const layouts: Record<CollectionView, string> = {
-  table: "表格",
-  kanban: "看板",
-  calendar: "日历",
-  list: "列表",
-};
-
-type LocalView = { id: string; layout: CollectionView; name: string };
-
-const defaults: LocalView[] = (Object.keys(layouts) as CollectionView[]).map((layout) => ({
-  id: layout,
-  layout,
-  name: layouts[layout],
-}));
-
-const defaultIds = new Set(defaults.map((item) => item.id));
 
 export function ToolButton({ title, children, ...props }: ButtonProps & { title: string }) {
   return (
@@ -31,49 +15,35 @@ export function ToolButton({ title, children, ...props }: ButtonProps & { title:
 }
 
 interface DatabaseToolbarProps {
-  collectionId: string;
-  view: CollectionView;
-  choose: (view: CollectionView) => void;
+  views: SavedViewSpec[];
+  activeViewId: string;
+  onSelectView: (viewId: string) => void;
+  onCreateView: (name: string, layout: CollectionView) => void;
+  onRenameView: (viewId: string, name: string) => void;
+  onDeleteView: (viewId: string) => void;
   children: ReactNode;
 }
 
-export function DatabaseToolbar({ collectionId, view, choose, children }: DatabaseToolbarProps) {
-  const key = `syno:local-views:${collectionId}`;
-  const [saved, setSaved] = useState<{ items: LocalView[]; selected?: string }>(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem(key) ?? "null");
-      if (
-        Array.isArray(value?.items) &&
-        value.items.every(
-          (item: LocalView) =>
-            item &&
-            Object.hasOwn(layouts, item.layout) &&
-            typeof item.name === "string" &&
-            typeof item.id === "string",
-        )
-      ) {
-        return value;
-      }
-    } catch {
-      /* storage unavailable */
-    }
-    return { items: [] };
-  });
+export function DatabaseToolbar({
+  views,
+  activeViewId,
+  onSelectView,
+  onCreateView,
+  onRenameView,
+  onDeleteView,
+  children,
+}: DatabaseToolbarProps) {
+  const activeView = views.find((item) => item.id === activeViewId) ?? views[0];
 
   const [menu, setMenu] = useState<"create" | "manage" | null>(null);
   const [name, setName] = useState("");
-  const [layout, setLayout] = useState<CollectionView>(view);
-  const [manageTarget, setManageTarget] = useState<LocalView | null>(null);
+  const [layout, setLayout] = useState<CollectionView>(activeView?.layout ?? "table");
+  const [manageTarget, setManageTarget] = useState<SavedViewSpec | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
   const addTriggerRef = useRef<HTMLButtonElement>(null);
   const popoverAnchorRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  const entries = [...defaults, ...saved.items];
-  const selected =
-    entries.find((item) => item.id === saved.selected && item.layout === view) ??
-    defaults.find((item) => item.layout === view)!;
 
   useEffect(() => {
     if (!menu) return;
@@ -97,22 +67,7 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
     };
   }, [menu]);
 
-  function persist(next: { items: LocalView[]; selected?: string }) {
-    setSaved(next);
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-    } catch {
-      /* storage unavailable */
-    }
-  }
-
-  function select(item: LocalView, items = saved.items) {
-    persist({ items, selected: item.id });
-    choose(item.layout);
-    setMenu(null);
-  }
-
-  function openManage(item: LocalView) {
+  function openManage(item: SavedViewSpec) {
     setManageTarget(item);
     setRenameDraft(item.name);
     setMenu("manage");
@@ -122,38 +77,30 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
     if (!manageTarget) return;
     const trimmed = renameDraft.trim();
     if (!trimmed) return;
-    const nextItems = saved.items.map((item) =>
-      item.id === manageTarget.id ? { ...item, name: trimmed } : item,
-    );
-    persist({ items: nextItems, selected: saved.selected });
+    onRenameView(manageTarget.id, trimmed);
     setMenu(null);
     setManageTarget(null);
   }
 
-  function deleteCustomView() {
-    if (!manageTarget) return;
-    const nextItems = saved.items.filter((item) => item.id !== manageTarget.id);
-    const fallback = defaults[0]!;
-    if (selected.id === manageTarget.id) {
-      select(fallback, nextItems);
-    } else {
-      persist({ items: nextItems, selected: saved.selected });
-      setMenu(null);
-    }
+  function deleteTargetView() {
+    if (!manageTarget || views.length <= 1) return;
+    onDeleteView(manageTarget.id);
+    setMenu(null);
     setManageTarget(null);
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex = -1;
-    if (event.key === "ArrowRight") nextIndex = (index + 1) % entries.length;
-    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + entries.length) % entries.length;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % views.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + views.length) % views.length;
     else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = entries.length - 1;
+    else if (event.key === "End") nextIndex = views.length - 1;
     if (nextIndex < 0) return;
     event.preventDefault();
-    const target = entries[nextIndex];
+    const target = views[nextIndex];
     if (!target) return;
-    select(target);
+    onSelectView(target.id);
+    setMenu(null);
     tabRefs.current[nextIndex]?.focus();
   }
 
@@ -166,9 +113,8 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
           aria-label="数据库视图"
           data-scroll-x="true"
         >
-          {entries.map((item, idx) => {
-            const active = item.id === selected.id;
-            const isCustom = !defaultIds.has(item.id);
+          {views.map((item, idx) => {
+            const active = item.id === activeView?.id;
             return (
               <button
                 key={item.id}
@@ -183,16 +129,16 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
                 data-active={active ? "true" : undefined}
                 data-view-id={item.id}
                 data-view-layout={item.layout}
-                title={isCustom ? `${item.name}（再次点击或右键管理）` : `${item.name}视图`}
+                title={`${item.name}（${VIEW_LAYOUT_LABELS[item.layout]}视图，再次点击或右键管理）`}
                 onClick={() => {
-                  if (active && isCustom) {
+                  if (active) {
                     openManage(item);
                   } else {
-                    select(item);
+                    onSelectView(item.id);
+                    setMenu(null);
                   }
                 }}
                 onContextMenu={(event) => {
-                  if (!isCustom) return;
                   event.preventDefault();
                   openManage(item);
                 }}
@@ -217,7 +163,7 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
             data-testid="add-view-btn"
             onClick={() => {
               setName("");
-              setLayout(view);
+              setLayout(activeView?.layout ?? "table");
               setManageTarget(null);
               setMenu(menu === "create" ? null : "create");
             }}
@@ -234,12 +180,8 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
                 event.preventDefault();
                 const trimmed = name.trim();
                 if (!trimmed) return;
-                const item: LocalView = {
-                  id: crypto.randomUUID(),
-                  layout,
-                  name: trimmed,
-                };
-                select(item, [...saved.items, item]);
+                onCreateView(trimmed, layout);
+                setMenu(null);
               }}
             >
               <div className={styles.viewMenuTitle}>新建视图</div>
@@ -258,19 +200,14 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
                 value={layout}
                 onChange={(event) => setLayout(event.target.value as CollectionView)}
               >
-                {defaults.map((item) => (
-                  <option key={item.id} value={item.layout}>
-                    {item.name}
+                {SAVED_VIEW_LAYOUTS.map((l) => (
+                  <option key={l} value={l}>
+                    {VIEW_LAYOUT_LABELS[l]}
                   </option>
                 ))}
               </select>
               <div className={styles.viewFormActions}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setMenu(null)}
-                >
+                <Button type="button" variant="ghost" size="sm" onClick={() => setMenu(null)}>
                   取消
                 </Button>
                 <Button type="submit" variant="secondary" size="sm" disabled={!name.trim()}>
@@ -290,7 +227,7 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
                 saveRename();
               }}
             >
-              <div className={styles.viewMenuTitle}>管理自定义视图</div>
+              <div className={styles.viewMenuTitle}>管理视图</div>
               <input
                 autoFocus
                 required
@@ -301,14 +238,11 @@ export function DatabaseToolbar({ collectionId, view, choose, children }: Databa
                 onChange={(event) => setRenameDraft(event.target.value)}
               />
               <div className={styles.viewFormActions}>
-                <Button
-                  type="button"
-                  variant="danger"
-                  size="sm"
-                  onClick={deleteCustomView}
-                >
-                  删除视图
-                </Button>
+                {views.length > 1 && (
+                  <Button type="button" variant="danger" size="sm" onClick={deleteTargetView}>
+                    删除视图
+                  </Button>
+                )}
                 <Button type="submit" variant="secondary" size="sm" disabled={!renameDraft.trim()}>
                   保存
                 </Button>
@@ -362,6 +296,26 @@ function ViewTypeIcon({ layout }: { layout: CollectionView }) {
         <line x1="16" y1="2" x2="16" y2="6" />
         <line x1="8" y1="2" x2="8" y2="6" />
         <line x1="3" y1="10" x2="21" y2="10" />
+      </svg>
+    );
+  }
+  if (layout === "gallery") {
+    return (
+      <svg {...TAB_ICON} className={styles.viewTabIcon}>
+        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      </svg>
+    );
+  }
+  if (layout === "timeline") {
+    return (
+      <svg {...TAB_ICON} className={styles.viewTabIcon}>
+        <line x1="3" y1="6" x2="14" y2="6" />
+        <line x1="8" y1="12" x2="21" y2="12" />
+        <line x1="5" y1="18" x2="17" y2="18" />
+        <line x1="12" y1="3" x2="12" y2="21" strokeDasharray="2 2" />
       </svg>
     );
   }

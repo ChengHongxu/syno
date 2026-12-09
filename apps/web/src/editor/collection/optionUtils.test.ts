@@ -4,12 +4,16 @@ import {
   VIVID_TAG_COLORS,
   appendOption,
   computeCalculation,
+  createDefaultSavedViews,
   extractDateStart,
   formatDateValue,
   getOptionColor,
   getPrimaryFieldId,
+  isReadOnlyField,
+  isSystemField,
   normalizeOptions,
   parseDateFieldValue,
+  readSavedViews,
   serializeDateFieldValue,
   setOptionColor,
 } from "./optionUtils.ts";
@@ -101,5 +105,48 @@ describe("optionUtils — 主标题列识别与列尾统计", () => {
     assert.equal(computeCalculation("avg", "num", rows), "平均 416.67");
     assert.equal(computeCalculation("min", "num", rows), "最小 100");
     assert.equal(computeCalculation("max", "num", rows), "最大 900");
+  });
+});
+
+describe("optionUtils — Phase 1 多视图持久化与系统只读字段", () => {
+  it("readSavedViews 正确解析画廊/时间线视图并过滤非法项，缺省回退默认 4 视图", () => {
+    assert.equal(readSavedViews(undefined), null);
+    const defaults = createDefaultSavedViews({ groupBy: "status" });
+    assert.deepEqual(
+      defaults.map((v) => v.layout),
+      ["table", "kanban", "calendar", "list"],
+    );
+    assert.equal(defaults[0]?.groupBy, "status");
+
+    const parsed = readSavedViews({
+      savedViews: [
+        {
+          id: "v_gal",
+          name: "画廊",
+          layout: "gallery",
+          cardCoverField: "cover_file",
+          visibleFields: ["title", "status"],
+        },
+        {
+          id: "v_tl",
+          name: "时间线",
+          layout: "timeline",
+          dateField: "due",
+          filterGroup: { combinator: "or", rules: [{ field: "status", op: "eq", value: "进行中" }] },
+        },
+        { id: "bad", name: "非法", layout: "unknown" },
+      ],
+    });
+    assert.equal(parsed?.length, 2);
+    assert.equal(parsed?.[0]?.cardCoverField, "cover_file");
+    assert.equal(parsed?.[1]?.filterGroup?.combinator, "or");
+  });
+
+  it("识别系统元数据字段与只读派生字段", () => {
+    assert.equal(isSystemField("uniqueId"), true);
+    assert.equal(isSystemField("createdTime"), true);
+    assert.equal(isReadOnlyField("lastEditedBy"), true);
+    assert.equal(isReadOnlyField("formula"), true);
+    assert.equal(isReadOnlyField("text"), false);
   });
 });

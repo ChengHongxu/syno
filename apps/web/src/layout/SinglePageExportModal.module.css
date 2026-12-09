@@ -270,6 +270,22 @@
   gap: var(--space-sm);
 }
 
+.formatNote {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline-soft);
+  background: var(--surface-sunk);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.errorText {
+  font-size: var(--text-xs);
+  color: var(--danger);
+  line-height: 1.4;
+}
+
 /* === 底部操作区 === */
 
 .footer {

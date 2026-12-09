@@ -1,5 +1,5 @@
 import { DatabaseToolbar, ToolButton } from "./DatabaseToolbar.tsx";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./CollectionPane.module.css";
 import TableView, { FieldSettingsModal, type CollectionPrincipal } from "./TableView.tsx";
@@ -10,47 +10,49 @@ import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { TypeIcon } from "./PropertyCells.tsx";
 import { TemplateSplitButton, type RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import {
+  createDefaultSavedViews,
   readCollectionViewsProps,
+  readSavedViews,
   type CalcType,
   type CollectionViewsProps,
+  type SavedViewFilterRule,
+  type SavedViewLayout,
+  type SavedViewSpec,
 } from "./optionUtils.ts";
 import {
   ConditionBar,
   FilterIcon,
   PropertyPicker,
   SortIcon,
+  VALID_FILTER_OPS,
   newRule,
   usableFields,
   type BarPop,
+  type FilterCombinator,
   type FilterOp,
   type FilterRule,
   type SortRule,
 } from "./FilterPanel.tsx";
 
-export type CollectionView = "table" | "kanban" | "calendar" | "list";
+const LazyGalleryView = lazy(() => import("./GalleryView.tsx"));
+const LazyTimelineView = lazy(() => import("./TimelineView.tsx"));
 
-function viewKey(collectionId: string): string {
-  return `syno:colview:${collectionId}`;
+export type InlineCollectionView = "table" | "kanban" | "calendar" | "list";
+export type CollectionView = SavedViewLayout;
+
+function isInlineView(v: CollectionView): v is InlineCollectionView {
+  return v === "table" || v === "kanban" || v === "calendar" || v === "list";
 }
 
-function hideEmptyKey(collectionId: string): string {
-  return `syno:kanban-hide-empty:${collectionId}`;
+function activeViewStorageKey(collectionId: string): string {
+  return `syno:colview-id:${collectionId}`;
 }
 
-function loadView(collectionId: string): CollectionView {
+function loadStoredViewId(collectionId: string): string | null {
   try {
-    const v = localStorage.getItem(viewKey(collectionId));
-    return v === "kanban" || v === "calendar" || v === "list" ? v : "table";
+    return localStorage.getItem(activeViewStorageKey(collectionId));
   } catch {
-    return "table";
-  }
-}
-
-function loadHideEmpty(collectionId: string): boolean {
-  try {
-    return localStorage.getItem(hideEmptyKey(collectionId)) === "1";
-  } catch {
-    return false;
+    return null;
   }
 }
 
@@ -73,22 +75,71 @@ function saveJson(key: string, value: unknown) {
   }
 }
 
-const VALID_OPS = new Set<string>(["eq", "neq", "contains", "notContains", "empty", "notEmpty", "gt", "lt"]);
-const isRule = (x: unknown): boolean =>
-  !!x &&
-  typeof x === "object" &&
-  typeof (x as FilterRule).id === "string" &&
-  typeof (x as FilterRule).field === "string" &&
-  typeof (x as FilterRule).op === "string" &&
-  VALID_OPS.has((x as FilterRule).op) &&
-  typeof (x as FilterRule).value === "string";
+function toUiFilterRule(raw: SavedViewFilterRule, fallbackId: string): FilterRule | null {
+  if (!raw || typeof raw.field !== "string" || typeof raw.op !== "string") return null;
+  const op = VALID_FILTER_OPS.has(raw.op) ? (raw.op as FilterOp) : null;
+  if (!op) return null;
+  let value = "";
+  if (Array.isArray(raw.value)) {
+    value = raw.value.map(String).join(",");
+  } else if (raw.value !== undefined && raw.value !== null) {
+    value = String(raw.value);
+  }
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : fallbackId,
+    field: raw.field,
+    op,
+    value,
+  };
+}
 
-const isSort = (x: unknown): boolean =>
-  !!x &&
-  typeof x === "object" &&
-  typeof (x as SortRule).field === "string" &&
-  ((x as SortRule).dir === "asc" || (x as SortRule).dir === "desc");
+function extractFiltersFromView(v: SavedViewSpec): {
+  filters: FilterRule[];
+  combinator: FilterCombinator;
+} {
+  if (v.filterGroup && Array.isArray(v.filterGroup.rules) && v.filterGroup.rules.length > 0) {
+    const out: FilterRule[] = [];
+    v.filterGroup.rules.forEach((item, idx) => {
+      if ("field" in item) {
+        const parsed = toUiFilterRule(item, `vf_${v.id}_${idx}`);
+        if (parsed) out.push(parsed);
+      }
+    });
+    return { filters: out, combinator: v.filterGroup.combinator };
+  }
+  if (Array.isArray(v.filters) && v.filters.length > 0) {
+    const out: FilterRule[] = [];
+    v.filters.forEach((item, idx) => {
+      const parsed = toUiFilterRule(item, `vf_${v.id}_${idx}`);
+      if (parsed) out.push(parsed);
+    });
+    return { filters: out, combinator: "and" };
+  }
+  return { filters: [], combinator: "and" };
+}
 
+function serializeViewFilters(
+  viewSpec: SavedViewSpec,
+  rules: FilterRule[],
+  combinator: FilterCombinator,
+): SavedViewSpec {
+  const serialized: SavedViewFilterRule[] = rules.map((r) => ({
+    id: r.id,
+    field: r.field,
+    op: r.op,
+    value: r.value,
+  }));
+  const next: SavedViewSpec = { ...viewSpec };
+  if (combinator === "or" && serialized.length > 0) {
+    next.filterGroup = { combinator: "or", rules: serialized };
+    delete next.filters;
+  } else {
+    delete next.filterGroup;
+    if (serialized.length > 0) next.filters = serialized;
+    else delete next.filters;
+  }
+  return next;
+}
 
 type Pop = BarPop | { kind: "pickFilter" } | { kind: "pickSort" } | { kind: "group" };
 
@@ -99,15 +150,23 @@ export interface CreatedRecordEvent {
   relationTitles?: Record<string, string>;
 }
 
-/** 四个视图共用的统一工具栏查询与联动接口 */
+/** 全部集合视图共用的统一工具栏查询与联动接口 */
 export interface ViewQueryProps {
   filters: FilterRule[];
+  filterCombinator?: FilterCombinator;
   sorts: SortRule[];
+  visibleFields?: string[];
   onFilters: (next: FilterRule[]) => void;
+  onFilterCombinator?: (next: FilterCombinator) => void;
   onSorts: (next: SortRule[]) => void;
+  onVisibleFieldsChange?: (next: string[]) => void;
   onFields: (
     fields: Field[],
-    meta?: { templates?: RecordTemplateItem[]; relationTitles?: Record<string, string> },
+    meta?: {
+      templates?: RecordTemplateItem[];
+      savedViews?: SavedViewSpec[];
+      relationTitles?: Record<string, string>;
+    },
   ) => void;
   searchQuery: string;
   createdEvent: CreatedRecordEvent | null;
@@ -117,14 +176,12 @@ export interface ViewQueryProps {
 }
 
 const TABLE_GROUPABLE_TYPES = new Set(["status", "select", "checkbox", "person"]);
-const KANBAN_GROUPABLE_TYPES = new Set(["status", "select"]);
 
 export default function CollectionPane({
   collectionId,
   title = "",
   onTitleChange,
   nodeProps,
-  onUpdateProps,
   token,
   onRecordsChanged,
   peekCloseSignal,
@@ -150,22 +207,77 @@ export default function CollectionPane({
   inline?: boolean;
   linked?: boolean;
   initialView?: CollectionView;
-  onViewChange?: (next: CollectionView) => void;
+  onViewChange?: (next: InlineCollectionView) => void;
   viewConfigOverride?: CollectionViewsProps | null;
   onViewConfigChange?: (next: CollectionViewsProps) => void;
   onOpenFullCollection?: (collectionId: string) => void;
   onOpenRecordFullPage?: (recordId: string) => void;
 }) {
   const useLocalViewConfig = Boolean(onViewConfigChange);
-  const initialViews = useMemo(
+  const legacyViews = useMemo(
     () =>
-      useLocalViewConfig
-        ? viewConfigOverride
-          ? readCollectionViewsProps({ views: viewConfigOverride })
-          : readCollectionViewsProps(nodeProps)
+      useLocalViewConfig && viewConfigOverride
+        ? readCollectionViewsProps({ views: viewConfigOverride })
         : readCollectionViewsProps(nodeProps),
     [], // eslint-disable-line react-hooks/exhaustive-deps
   );
+
+  // 持久化多视图列表（数据库 collection.props.savedViews，缺省时无缝回退至默认 4 视图）
+  const [savedViews, setSavedViews] = useState<SavedViewSpec[]>(
+    () => readSavedViews(nodeProps) ?? createDefaultSavedViews(legacyViews),
+  );
+  const savedViewsRef = useRef<SavedViewSpec[]>(savedViews);
+  const viewsDirtyRef = useRef(false);
+  const saveTimerRef = useRef<number | undefined>(undefined);
+
+  const [activeViewId, setActiveViewId] = useState<string>(() => {
+    const list = readSavedViews(nodeProps) ?? createDefaultSavedViews(legacyViews);
+    if (initialView) {
+      const matched = list.find((v) => v.layout === initialView);
+      if (matched) return matched.id;
+    }
+    if (!inline) {
+      const stored = loadStoredViewId(collectionId);
+      if (stored && list.some((v) => v.id === stored)) return stored;
+    }
+    return list[0]!.id;
+  });
+
+  useEffect(() => {
+    if (!initialView) return;
+    const list = savedViewsRef.current;
+    const cur = list.find((v) => v.id === activeViewId);
+    if (cur?.layout === initialView) return;
+    const matched = list.find((v) => v.layout === initialView);
+    if (matched) setActiveViewId(matched.id);
+  }, [initialView, activeViewId]);
+
+  // 当 nodeProps 异步补回 savedViews 且用户尚未本地脏改时，同步服务端多视图配置
+  useEffect(() => {
+    if (viewsDirtyRef.current) return;
+    const incoming = readSavedViews(nodeProps);
+    if (!incoming) return;
+    savedViewsRef.current = incoming;
+    setSavedViews(incoming);
+    setActiveViewId((cur) => (incoming.some((v) => v.id === cur) ? cur : incoming[0]!.id));
+  }, [nodeProps]);
+
+  const activeView = useMemo(
+    () => savedViews.find((v) => v.id === activeViewId) ?? savedViews[0]!,
+    [savedViews, activeViewId],
+  );
+  const view: CollectionView = activeView.layout;
+
+  const { filters, combinator: filterCombinator } = useMemo(
+    () => extractFiltersFromView(activeView),
+    [activeView],
+  );
+  const sorts: SortRule[] = useMemo(() => activeView.sorts ?? [], [activeView.sorts]);
+  const groupBy = activeView.groupBy ?? null;
+  const visibleFields = activeView.visibleFields;
+  const calculations = useMemo(() => activeView.calculations ?? {}, [activeView.calculations]);
+  const persistedWidths = activeView.columnWidths;
+  const hideEmpty = Boolean(activeView.hideEmpty);
 
   // 内联可编辑数据库标题
   const [titleDraft, setTitleDraft] = useState(title);
@@ -173,10 +285,26 @@ export default function CollectionPane({
   const committedTitleRef = useRef(title);
   useEffect(() => {
     committedTitleRef.current = title;
-    if (!titleFocusedRef.current) {
-      setTitleDraft(title);
-    }
+    if (!titleFocusedRef.current) setTitleDraft(title);
   }, [title]);
+
+  const barKey = `syno:colbar:${collectionId}`;
+  const [barOpen, setBarOpen] = useState<boolean>(() => loadJson(barKey, true, (v) => typeof v === "boolean"));
+  const [fields, setFields] = useState<Field[]>([]);
+  const [principals, setPrincipals] = useState<CollectionPrincipal[]>([]);
+  const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
+  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
+  const [pop, setPop] = useState<Pop>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [settingsState, setSettingsState] = useState<{ open: boolean; focusFieldId?: string }>({ open: false });
+  const [schemaVersion, setSchemaVersion] = useState(0);
+  const [createdEvent, setCreatedEvent] = useState<CreatedRecordEvent | null>(null);
+  const [toolbarError, setToolbarError] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const groupPopRef = useRef<HTMLDivElement>(null);
+  const createdSeqRef = useRef(0);
 
   const commitTitle = useCallback(async () => {
     const trimmed = titleDraft.trim() || "未命名数据库";
@@ -196,122 +324,65 @@ export default function CollectionPane({
     }
   }, [titleDraft, collectionId, token, onTitleChange, onRecordsChanged]);
 
-  const [view, setView] = useState<CollectionView>(() => initialView ?? loadView(collectionId));
-  useEffect(() => {
-    if (initialView) setView(initialView);
-  }, [initialView]);
-  const filtersKey = `syno-col-filters-${collectionId}`;
-  const sortsKey = `syno-col-sorts-${collectionId}`;
-  const barKey = `syno:colbar:${collectionId}`;
-
-  const [filters, setFiltersState] = useState<FilterRule[]>(() => {
-    if (initialViews.filter && initialViews.filter.every(isRule)) {
-      return initialViews.filter as FilterRule[];
-    }
-    if (useLocalViewConfig) return [];
-    return loadJson(filtersKey, [], (v) => Array.isArray(v) && v.every(isRule));
-  });
-
-  const [sorts, setSortsState] = useState<SortRule[]>(() => {
-    if (initialViews.sort && initialViews.sort.every(isSort)) {
-      return initialViews.sort;
-    }
-    if (useLocalViewConfig) return [];
-    return loadJson(sortsKey, [], (v) => Array.isArray(v) && v.every(isSort));
-  });
-
-  const [groupBy, setGroupByState] = useState<string | null>(() => initialViews.groupBy ?? null);
-  const [kanbanGroupBy, setKanbanGroupByState] = useState<string | null>(() => initialViews.kanbanGroupBy ?? null);
-  const [calculations, setCalculationsState] = useState<Record<string, CalcType>>(
-    () => initialViews.calculations ?? {},
-  );
-  const [persistedWidths, setPersistedWidths] = useState<Record<string, number> | undefined>(
-    () => initialViews.columnWidths,
-  );
-  const [hideEmpty, setHideEmpty] = useState<boolean>(() => loadHideEmpty(collectionId));
-
-  const [barOpen, setBarOpen] = useState<boolean>(() => loadJson(barKey, true, (v) => typeof v === "boolean"));
-  const [fields, setFields] = useState<Field[]>([]);
-  const [principals, setPrincipals] = useState<CollectionPrincipal[]>([]);
-  const [templates, setTemplates] = useState<RecordTemplateItem[]>([]);
-  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
-  const [pop, setPop] = useState<Pop>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [settingsState, setSettingsState] = useState<{ open: boolean; focusFieldId?: string }>({ open: false });
-  const [schemaVersion, setSchemaVersion] = useState(0);
-  const [createdEvent, setCreatedEvent] = useState<CreatedRecordEvent | null>(null);
-  const [toolbarError, setToolbarError] = useState<string | null>(null);
-
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const groupPopRef = useRef<HTMLDivElement>(null);
-  const createdSeqRef = useRef(0);
-
-  // 维护持久化视图配置的最新快照与防抖落盘
-  const viewsRef = useRef<CollectionViewsProps>({ ...initialViews });
-  const dirtyKeysRef = useRef<Set<string>>(new Set());
-  const saveTimerRef = useRef<number | undefined>(undefined);
-
-  // 如果 nodeProps（或关联数据库块的 viewConfigOverride）在首帧之后才拉回，同步未脏改的持久化配置
-  useEffect(() => {
-    const incoming = useLocalViewConfig
-      ? viewConfigOverride
-        ? readCollectionViewsProps({ views: viewConfigOverride })
-        : {}
-      : readCollectionViewsProps(nodeProps);
-    if (Object.keys(incoming).length === 0) return;
-    if (!dirtyKeysRef.current.has("groupBy") && incoming.groupBy !== undefined) {
-      viewsRef.current.groupBy = incoming.groupBy;
-      setGroupByState(incoming.groupBy);
-    }
-    if (!dirtyKeysRef.current.has("kanbanGroupBy") && incoming.kanbanGroupBy !== undefined) {
-      viewsRef.current.kanbanGroupBy = incoming.kanbanGroupBy;
-      setKanbanGroupByState(incoming.kanbanGroupBy);
-    }
-    if (!dirtyKeysRef.current.has("calculations") && incoming.calculations !== undefined) {
-      viewsRef.current.calculations = incoming.calculations;
-      setCalculationsState(incoming.calculations);
-    }
-    if (!dirtyKeysRef.current.has("columnWidths") && incoming.columnWidths !== undefined) {
-      viewsRef.current.columnWidths = incoming.columnWidths;
-      setPersistedWidths(incoming.columnWidths);
-    }
-    if (!dirtyKeysRef.current.has("filter") && incoming.filter !== undefined && incoming.filter.every(isRule)) {
-      viewsRef.current.filter = incoming.filter;
-      setFiltersState(incoming.filter as FilterRule[]);
-    }
-    if (!dirtyKeysRef.current.has("sort") && incoming.sort !== undefined && incoming.sort.every(isSort)) {
-      viewsRef.current.sort = incoming.sort;
-      setSortsState(incoming.sort);
-    }
-  }, [nodeProps, viewConfigOverride, useLocalViewConfig]);
-
-  const flushViewsPersist = useCallback(() => {
-    window.clearTimeout(saveTimerRef.current);
-    const payload: CollectionViewsProps = { ...viewsRef.current };
-    if (onViewConfigChange) {
-      onViewConfigChange(payload);
-    } else if (onUpdateProps) {
-      void onUpdateProps({ views: payload });
-    } else {
-      void callOp("node.updateProps", { nodeId: collectionId, props: { views: payload } }, token).catch(() => {});
-    }
-  }, [collectionId, onUpdateProps, onViewConfigChange, token]);
-
-  const persistViews = useCallback(
-    (patch: Partial<CollectionViewsProps>, immediate = false) => {
-      for (const k of Object.keys(patch)) {
-        dirtyKeysRef.current.add(k);
+  const flushSavedViews = useCallback(
+    (viewsToSave: SavedViewSpec[]) => {
+      window.clearTimeout(saveTimerRef.current);
+      if (useLocalViewConfig && onViewConfigChange) {
+        const cur = viewsToSave.find((v) => v.id === activeViewId) ?? viewsToSave[0];
+        if (cur) {
+          const parsed = extractFiltersFromView(cur);
+          onViewConfigChange({
+            groupBy: cur.layout === "table" ? cur.groupBy ?? null : undefined,
+            kanbanGroupBy: cur.layout === "kanban" ? cur.groupBy ?? null : undefined,
+            calculations: cur.calculations,
+            columnWidths: cur.columnWidths,
+            filter: parsed.filters.map((r) => ({ id: r.id, field: r.field, op: r.op, value: r.value })),
+            sort: cur.sorts,
+            visibleFields: cur.visibleFields,
+          });
+        }
+        return;
       }
-      viewsRef.current = { ...viewsRef.current, ...patch };
+      void callOp<{ savedViews: SavedViewSpec[] }>(
+        "collection.saveViews",
+        { collectionId, savedViews: viewsToSave },
+        token,
+      )
+        .then(() => {
+          setToolbarError(null);
+        })
+        .catch((err) => {
+          setToolbarError(err instanceof Error ? err.message : "保存视图配置失败");
+        });
+    },
+    [activeViewId, collectionId, onViewConfigChange, token, useLocalViewConfig],
+  );
+
+  const commitSavedViews = useCallback(
+    (updater: (prev: SavedViewSpec[]) => SavedViewSpec[], immediate = false) => {
+      viewsDirtyRef.current = true;
+      const next = updater(savedViewsRef.current);
+      savedViewsRef.current = next;
+      setSavedViews(next);
       if (immediate) {
-        flushViewsPersist();
+        flushSavedViews(next);
       } else {
         window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = window.setTimeout(flushViewsPersist, 260);
+        saveTimerRef.current = window.setTimeout(() => flushSavedViews(savedViewsRef.current), 260);
       }
     },
-    [flushViewsPersist],
+    [flushSavedViews],
+  );
+
+  const updateActiveView = useCallback(
+    (updater: (cur: SavedViewSpec) => SavedViewSpec, immediate = false) => {
+      commitSavedViews(
+        (prev) =>
+          prev.map((v) => (v.id === activeView.id ? updater(v) : v)),
+        immediate,
+      );
+    },
+    [activeView.id, commitSavedViews],
   );
 
   useEffect(() => () => window.clearTimeout(saveTimerRef.current), []);
@@ -358,80 +429,138 @@ export default function CollectionPane({
 
   const setFilters = useCallback(
     (next: FilterRule[] | ((prev: FilterRule[]) => FilterRule[])) => {
-      setFiltersState((prev) => {
-        const resolved = typeof next === "function" ? next(prev) : next;
-        if (!useLocalViewConfig) saveJson(filtersKey, resolved);
-        persistViews({ filter: resolved.map((r) => ({ id: r.id, field: r.field, op: r.op as FilterOp, value: r.value })) });
-        return resolved;
-      });
+      updateActiveView((cur) => {
+        const current = extractFiltersFromView(cur);
+        const resolved = typeof next === "function" ? next(current.filters) : next;
+        return serializeViewFilters(cur, resolved, current.combinator);
+      }, false);
     },
-    [filtersKey, persistViews, useLocalViewConfig],
+    [updateActiveView],
+  );
+
+  const setFilterCombinator = useCallback(
+    (nextCombinator: FilterCombinator) => {
+      updateActiveView((cur) => {
+        const current = extractFiltersFromView(cur);
+        return serializeViewFilters(cur, current.filters, nextCombinator);
+      }, true);
+    },
+    [updateActiveView],
   );
 
   const setSorts = useCallback(
     (next: SortRule[] | ((prev: SortRule[]) => SortRule[])) => {
-      setSortsState((prev) => {
-        const resolved = typeof next === "function" ? next(prev) : next;
-        if (!useLocalViewConfig) saveJson(sortsKey, resolved);
-        persistViews({ sort: resolved });
-        return resolved;
-      });
+      updateActiveView((cur) => {
+        const resolved = typeof next === "function" ? next(cur.sorts ?? []) : next;
+        const copy: SavedViewSpec = { ...cur };
+        if (resolved.length > 0) copy.sorts = resolved;
+        else delete copy.sorts;
+        return copy;
+      }, false);
     },
-    [sortsKey, persistViews, useLocalViewConfig],
+    [updateActiveView],
   );
 
   const handleGroupBy = useCallback(
     (fieldId: string | null) => {
-      setGroupByState(fieldId);
-      persistViews({ groupBy: fieldId }, true);
+      updateActiveView((cur) => ({ ...cur, groupBy: fieldId }), true);
     },
-    [persistViews],
+    [updateActiveView],
   );
 
-  const handleKanbanGroupBy = useCallback(
-    (fieldId: string | null) => {
-      setKanbanGroupByState(fieldId);
-      persistViews({ kanbanGroupBy: fieldId }, true);
+  const handleVisibleFieldsChange = useCallback(
+    (next: string[]) => {
+      updateActiveView((cur) => ({ ...cur, visibleFields: next }), true);
     },
-    [persistViews],
+    [updateActiveView],
   );
 
   const handleCalculationsChange = useCallback(
     (next: Record<string, CalcType>) => {
-      setCalculationsState(next);
-      persistViews({ calculations: next }, true);
+      updateActiveView((cur) => ({ ...cur, calculations: next }), true);
     },
-    [persistViews],
+    [updateActiveView],
   );
 
   const handlePersistWidths = useCallback(
     (next: Record<string, number>) => {
-      setPersistedWidths(next);
-      persistViews({ columnWidths: next }, false);
+      updateActiveView((cur) => ({ ...cur, columnWidths: next }), false);
     },
-    [persistViews],
+    [updateActiveView],
+  );
+
+  const handleCardCoverFieldChange = useCallback(
+    (fieldId: string | null) => {
+      updateActiveView((cur) => ({ ...cur, cardCoverField: fieldId }), true);
+    },
+    [updateActiveView],
+  );
+
+  const handleDateFieldChange = useCallback(
+    (fieldId: string | null) => {
+      updateActiveView((cur) => ({ ...cur, dateField: fieldId }), true);
+    },
+    [updateActiveView],
+  );
+
+  const handleEndDateFieldChange = useCallback(
+    (fieldId: string | null) => {
+      updateActiveView((cur) => ({ ...cur, endDateField: fieldId }), true);
+    },
+    [updateActiveView],
   );
 
   function toggleHideEmpty(next: boolean) {
-    setHideEmpty(next);
-    try {
-      if (next) localStorage.setItem(hideEmptyKey(collectionId), "1");
-      else localStorage.removeItem(hideEmptyKey(collectionId));
-    } catch {
-      /* ignore */
-    }
+    updateActiveView((cur) => ({ ...cur, hideEmpty: next }), true);
   }
 
-  function choose(next: CollectionView) {
-    setView(next);
+  function handleSelectView(viewId: string) {
+    const target = savedViewsRef.current.find((v) => v.id === viewId);
+    if (!target) return;
+    setActiveViewId(target.id);
     setPop(null);
-    onViewChange?.(next);
+    if (isInlineView(target.layout)) {
+      onViewChange?.(target.layout);
+    }
     if (!inline) {
       try {
-        localStorage.setItem(viewKey(collectionId), next);
+        localStorage.setItem(activeViewStorageKey(collectionId), target.id);
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  function handleCreateView(viewName: string, layout: CollectionView) {
+    const id = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const nextView: SavedViewSpec = { id, name: viewName, layout };
+    commitSavedViews((prev) => [...prev, nextView], true);
+    setActiveViewId(id);
+    setPop(null);
+    if (isInlineView(layout)) onViewChange?.(layout);
+    if (!inline) {
+      try {
+        localStorage.setItem(activeViewStorageKey(collectionId), id);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function handleRenameView(viewId: string, nextName: string) {
+    commitSavedViews(
+      (prev) => prev.map((v) => (v.id === viewId ? { ...v, name: nextName } : v)),
+      true,
+    );
+  }
+
+  function handleDeleteView(viewId: string) {
+    if (savedViewsRef.current.length <= 1) return;
+    const remaining = savedViewsRef.current.filter((v) => v.id !== viewId);
+    commitSavedViews(() => remaining, true);
+    if (activeViewId === viewId && remaining[0]) {
+      setActiveViewId(remaining[0].id);
+      if (isInlineView(remaining[0].layout)) onViewChange?.(remaining[0].layout);
     }
   }
 
@@ -443,10 +572,21 @@ export default function CollectionPane({
   const onFields = useCallback(
     (
       nextFields: Field[],
-      meta?: { templates?: RecordTemplateItem[]; relationTitles?: Record<string, string> },
+      meta?: {
+        templates?: RecordTemplateItem[];
+        savedViews?: SavedViewSpec[];
+        relationTitles?: Record<string, string>;
+      },
     ) => {
       setFields(nextFields);
       if (meta?.templates) setTemplates(meta.templates);
+      if (meta?.savedViews && meta.savedViews.length > 0 && !viewsDirtyRef.current) {
+        savedViewsRef.current = meta.savedViews;
+        setSavedViews(meta.savedViews);
+        setActiveViewId((cur) =>
+          meta.savedViews!.some((v) => v.id === cur) ? cur : meta.savedViews![0]!.id,
+        );
+      }
       if (meta?.relationTitles) {
         setRelationTitles((prev) => ({ ...prev, ...meta.relationTitles }));
       }
@@ -477,11 +617,11 @@ export default function CollectionPane({
   }, [fields]);
 
   const effectiveKanbanGroupBy = useMemo(() => {
-    if (kanbanGroupBy && kanbanGroupFields.some((f) => f.id === kanbanGroupBy)) {
-      return kanbanGroupBy;
+    if (groupBy && kanbanGroupFields.some((f) => f.id === groupBy)) {
+      return groupBy;
     }
     return kanbanGroupFields[0]?.id ?? null;
-  }, [kanbanGroupBy, kanbanGroupFields]);
+  }, [groupBy, kanbanGroupFields]);
 
   const activeGroupFieldName = useMemo(() => {
     if (view === "table" && groupBy) {
@@ -516,13 +656,18 @@ export default function CollectionPane({
   }
 
   const groupSupported = view === "table" || view === "kanban";
-  const groupActive = (view === "table" && Boolean(groupBy)) || (view === "kanban" && Boolean(effectiveKanbanGroupBy));
+  const groupActive =
+    (view === "table" && Boolean(groupBy)) || (view === "kanban" && Boolean(effectiveKanbanGroupBy));
 
   const query: ViewQueryProps = {
     filters,
+    filterCombinator,
     sorts,
+    visibleFields,
     onFilters: setFilters,
+    onFilterCombinator: setFilterCombinator,
     onSorts: setSorts,
+    onVisibleFieldsChange: handleVisibleFieldsChange,
     onFields,
     searchQuery,
     createdEvent,
@@ -540,7 +685,7 @@ export default function CollectionPane({
       data-inline={inline ? "true" : undefined}
       data-linked={linked ? "true" : undefined}
     >
-      {/* 内联可编辑数据库标题（内联/链接视图为紧凑头 + 打开完整数据库入口） */}
+      {/* 内联可编辑数据库标题 */}
       <div className={styles.titleWrap}>
         {linked && (
           <span
@@ -597,290 +742,322 @@ export default function CollectionPane({
         )}
       </div>
 
-      {/* 唯一单行工具栏（4 视图共享） */}
+      {/* 唯一单行工具栏（6 视图共享，持久化至 collection.props.savedViews） */}
       <div className={styles.head}>
-        <DatabaseToolbar key={collectionId} collectionId={collectionId} view={view} choose={choose}>
-            {/* 筛选 */}
-            <span className={styles.anchor}>
-              <ToolButton
-                type="button"
-                className={styles.toolBtn}
-                data-active={filters.length > 0 ? "true" : undefined}
-                data-pop-anchor="tool-filter"
-                aria-haspopup="dialog"
-                aria-expanded={filters.length > 0 ? barVisible : pop?.kind === "pickFilter"}
-                aria-label={filters.length > 0 ? `筛选（${filters.length} 条）` : "筛选"}
-                title="筛选"
-                onClick={clickFilter}
-                disabled={usable.length === 0}
-              >
-                <FilterIcon />
-              </ToolButton>
-              {filters.length > 0 && <button type="button" className={styles.conditionPill} aria-label="清除筛选" onClick={() => setFilters([])}>筛选 {filters.length} ×</button>}
-              {pop?.kind === "pickFilter" && (
-                <PropertyPicker
-                  anchorKey="tool-filter"
-                  align="right"
-                  fields={usable}
-                  placeholder="筛选方式…"
-                  label="选择筛选属性"
-                  onClose={closePop}
-                  onPick={(id) => {
-                    const r = newRule(fields, id);
-                    if (!r) return;
-                    setFilters((prev) => [...prev, r]);
-                    showBar(true);
-                    setPop({ kind: "filter", id: r.id });
-                  }}
-                />
-              )}
-            </span>
-
-            {/* 排序 */}
-            <span className={styles.anchor}>
-              <ToolButton
-                type="button"
-                className={styles.toolBtn}
-                data-active={sorts.length > 0 ? "true" : undefined}
-                data-pop-anchor="tool-sort"
-                aria-haspopup="dialog"
-                aria-expanded={pop?.kind === "pickSort" || pop?.kind === "sort"}
-                aria-label={sorts.length > 0 ? `排序（${sorts.length} 条）` : "排序"}
-                title="排序"
-                onClick={clickSort}
-                disabled={usable.length === 0}
-              >
-                <SortIcon />
-              </ToolButton>
-              {sorts.length > 0 && <button type="button" className={styles.conditionPill} aria-label="清除排序" onClick={() => setSorts([])}>排序 {sorts.length} ×</button>}
-              {pop?.kind === "pickSort" && (
-                <PropertyPicker
-                  anchorKey="tool-sort"
-                  align="right"
-                  fields={usable}
-                  placeholder="排序方式…"
-                  label="选择排序属性"
-                  onClose={closePop}
-                  onPick={(id) => {
-                    setSorts([{ field: id, dir: "asc" }]);
-                    showBar(true);
-                    setPop({ kind: "sort" });
-                  }}
-                />
-              )}
-            </span>
-
-            {/* 分组（表格按字段分组 & 看板分组字段统一入口） */}
-            <span className={styles.anchor}>
-              <ToolButton
-                type="button"
-                className={styles.toolBtn}
-                data-active={groupSupported && groupActive ? "true" : undefined}
-                data-pop-anchor="tool-group"
-                data-testid="toolbar-group-btn"
-                aria-haspopup="menu"
-                aria-expanded={pop?.kind === "group"}
-                aria-label={activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组"}
-                title={
-                  groupSupported
-                    ? activeGroupFieldName
-                      ? `当前分组：${activeGroupFieldName}`
-                      : "按字段分组"
-                    : "表格与看板视图支持按字段分组"
-                }
-                disabled={!groupSupported || fields.length === 0}
-                onClick={clickGroup}
-              >
-                <GroupIcon />
-              </ToolButton>
-              {groupSupported && activeGroupFieldName && <button type="button" className={styles.conditionPill} onClick={() => view === "table" ? handleGroupBy(null) : clickGroup()}>分组: {activeGroupFieldName}{view === "table" ? " ×" : " ⌄"}</button>}
-              {pop?.kind === "group" && (
-                <div
-                  ref={groupPopRef}
-                  className={styles.groupPop}
-                  role="menu"
-                  aria-label="选择分组字段"
-                  data-testid="group-popover"
-                >
-                  <div className={styles.popTitle}>
-                    {view === "kanban" ? "看板分组字段" : "表格按字段分组"}
-                  </div>
-                  {view === "table" && (
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={!groupBy}
-                      className={styles.popItem}
-                      data-active={!groupBy ? "true" : undefined}
-                      onClick={() => {
-                        handleGroupBy(null);
-                        setPop(null);
-                      }}
-                    >
-                      <span className={styles.popItemMain}>不分组</span>
-                      {!groupBy && <span className={styles.popCheck}>✓</span>}
-                    </button>
-                  )}
-                  {(view === "kanban" ? kanbanGroupFields : tableGroupFields).length === 0 ? (
-                    <div className={styles.popEmpty}>
-                      {view === "kanban"
-                        ? "请先添加「状态」或「单选」字段"
-                        : "暂无可分组字段（支持状态 / 单选 / 复选框 / 人员）"}
-                    </div>
-                  ) : (
-                    (view === "kanban" ? kanbanGroupFields : tableGroupFields).map((f) => {
-                      const active =
-                        view === "kanban" ? effectiveKanbanGroupBy === f.id : groupBy === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          className={styles.popItem}
-                          data-active={active ? "true" : undefined}
-                          data-group-field={f.id}
-                          onClick={() => {
-                            if (view === "kanban") {
-                              handleKanbanGroupBy(f.id);
-                            } else {
-                              handleGroupBy(f.id);
-                            }
-                            setPop(null);
-                          }}
-                        >
-                          <span className={styles.popItemMain}>
-                            <TypeIcon type={f.type} />
-                            <span>{f.name}</span>
-                          </span>
-                          {active && <span className={styles.popCheck}>✓</span>}
-                        </button>
-                      );
-                    })
-                  )}
-                  {view === "kanban" && (
-                    <>
-                      <div className={styles.popDivider} />
-                      <label className={styles.popToggleRow}>
-                        <span>隐藏空列</span>
-                        <input
-                          id={`collection-hide-empty-${collectionId}`}
-                          name="hideEmptyColumns"
-                          type="checkbox"
-                          checked={hideEmpty}
-                          onChange={(e) => toggleHideEmpty(e.target.checked)}
-                        />
-                      </label>
-                    </>
-                  )}
-                </div>
-              )}
-            </span>
-
-            {/* 搜索 */}
-            {searchOpen ? (
-              <div className={styles.searchBox}>
-                <span className={styles.searchIconIn}>
-                  <SearchIcon />
-                </span>
-                <input
-                  id={`collection-search-${collectionId}`}
-                  name="collectionSearch"
-                  ref={searchInputRef}
-                  type="text"
-                  className={styles.searchInput}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      setSearchQuery("");
-                      setSearchOpen(false);
-                    }
-                  }}
-                  onBlur={() => {
-                    if (!searchQuery.trim()) setSearchOpen(false);
-                  }}
-                  placeholder="搜索记录…"
-                  aria-label="搜索记录"
-                  autoFocus
-                />
-                <button
-                  type="button"
-                  className={styles.searchClear}
-                  aria-label="清空搜索"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setSearchQuery("");
-                    setSearchOpen(false);
-                  }}
-                >
-                  <XSmallIcon />
-                </button>
-              </div>
-            ) : (
-              <ToolButton
-                type="button"
-                className={styles.toolBtn}
-                data-active={searchQuery.trim() ? "true" : undefined}
-                aria-label="搜索"
-                title="表内搜索"
-                onClick={() => {
-                  setSearchOpen(true);
-                  window.setTimeout(() => searchInputRef.current?.focus(), 0);
-                }}
-              >
-                <SearchIcon />
-              </ToolButton>
-            )}
-
-            {/* 唯一属性设置按钮 */}
+        <DatabaseToolbar
+          key={collectionId}
+          views={savedViews}
+          activeViewId={activeView.id}
+          onSelectView={handleSelectView}
+          onCreateView={handleCreateView}
+          onRenameView={handleRenameView}
+          onDeleteView={handleDeleteView}
+        >
+          {/* 筛选 */}
+          <span className={styles.anchor}>
             <ToolButton
               type="button"
               className={styles.toolBtn}
+              data-active={filters.length > 0 ? "true" : undefined}
+              data-pop-anchor="tool-filter"
               aria-haspopup="dialog"
-              aria-label="属性设置"
-              title="属性与列显示设置"
-              data-testid="toolbar-properties-btn"
-              disabled={fields.length === 0}
-              onClick={() => openSettings()}
+              aria-expanded={filters.length > 0 ? barVisible : pop?.kind === "pickFilter"}
+              aria-label={filters.length > 0 ? `筛选（${filters.length} 条）` : "筛选"}
+              title="筛选"
+              onClick={clickFilter}
+              disabled={usable.length === 0}
             >
-              <SlidersIcon />
+              <FilterIcon />
             </ToolButton>
+            {filters.length > 0 && (
+              <button
+                type="button"
+                className={styles.conditionPill}
+                aria-label="清除筛选"
+                onClick={() => setFilters([])}
+              >
+                筛选 {filters.length} ×
+              </button>
+            )}
+            {pop?.kind === "pickFilter" && (
+              <PropertyPicker
+                anchorKey="tool-filter"
+                align="right"
+                fields={usable}
+                placeholder="筛选方式…"
+                label="选择筛选属性"
+                onClose={closePop}
+                onPick={(id) => {
+                  const r = newRule(fields, id);
+                  if (!r) return;
+                  setFilters((prev) => [...prev, r]);
+                  showBar(true);
+                  setPop({ kind: "filter", id: r.id });
+                }}
+              />
+            )}
+          </span>
 
+          {/* 排序 */}
+          <span className={styles.anchor}>
             <ToolButton
-              title="全屏"
-              onClick={(event) => {
-                const pane = event.currentTarget.closest<HTMLElement>('[data-testid="collection-root"]');
-                const action = document.fullscreenElement ? document.exitFullscreen() : pane?.requestFullscreen();
-                void action?.catch(() => setToolbarError("无法切换全屏"));
+              type="button"
+              className={styles.toolBtn}
+              data-active={sorts.length > 0 ? "true" : undefined}
+              data-pop-anchor="tool-sort"
+              aria-haspopup="dialog"
+              aria-expanded={pop?.kind === "pickSort" || pop?.kind === "sort"}
+              aria-label={sorts.length > 0 ? `排序（${sorts.length} 条）` : "排序"}
+              title="排序"
+              onClick={clickSort}
+              disabled={usable.length === 0}
+            >
+              <SortIcon />
+            </ToolButton>
+            {sorts.length > 0 && (
+              <button
+                type="button"
+                className={styles.conditionPill}
+                aria-label="清除排序"
+                onClick={() => setSorts([])}
+              >
+                排序 {sorts.length} ×
+              </button>
+            )}
+            {pop?.kind === "pickSort" && (
+              <PropertyPicker
+                anchorKey="tool-sort"
+                align="right"
+                fields={usable}
+                placeholder="排序方式…"
+                label="选择排序属性"
+                onClose={closePop}
+                onPick={(id) => {
+                  setSorts([{ field: id, dir: "asc" }]);
+                  showBar(true);
+                  setPop({ kind: "sort" });
+                }}
+              />
+            )}
+          </span>
+
+          {/* 分组（表格 & 看板） */}
+          <span className={styles.anchor}>
+            <ToolButton
+              type="button"
+              className={styles.toolBtn}
+              data-active={groupSupported && groupActive ? "true" : undefined}
+              data-pop-anchor="tool-group"
+              data-testid="toolbar-group-btn"
+              aria-haspopup="menu"
+              aria-expanded={pop?.kind === "group"}
+              aria-label={activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组"}
+              title={
+                groupSupported
+                  ? activeGroupFieldName
+                    ? `当前分组：${activeGroupFieldName}`
+                    : "按字段分组"
+                  : "表格与看板视图支持按字段分组"
+              }
+              disabled={!groupSupported || fields.length === 0}
+              onClick={clickGroup}
+            >
+              <GroupIcon />
+            </ToolButton>
+            {groupSupported && activeGroupFieldName && (
+              <button
+                type="button"
+                className={styles.conditionPill}
+                onClick={() => (view === "table" ? handleGroupBy(null) : clickGroup())}
+              >
+                分组: {activeGroupFieldName}
+                {view === "table" ? " ×" : " ⌄"}
+              </button>
+            )}
+            {pop?.kind === "group" && (
+              <div
+                ref={groupPopRef}
+                className={styles.groupPop}
+                role="menu"
+                aria-label="选择分组字段"
+                data-testid="group-popover"
+              >
+                <div className={styles.popTitle}>
+                  {view === "kanban" ? "看板分组字段" : "表格按字段分组"}
+                </div>
+                {view === "table" && (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={!groupBy}
+                    className={styles.popItem}
+                    data-active={!groupBy ? "true" : undefined}
+                    onClick={() => {
+                      handleGroupBy(null);
+                      setPop(null);
+                    }}
+                  >
+                    <span className={styles.popItemMain}>不分组</span>
+                    {!groupBy && <span className={styles.popCheck}>✓</span>}
+                  </button>
+                )}
+                {(view === "kanban" ? kanbanGroupFields : tableGroupFields).length === 0 ? (
+                  <div className={styles.popEmpty}>
+                    {view === "kanban"
+                      ? "请先添加「状态」或「单选」字段"
+                      : "暂无可分组字段（支持状态 / 单选 / 复选框 / 人员）"}
+                  </div>
+                ) : (
+                  (view === "kanban" ? kanbanGroupFields : tableGroupFields).map((f) => {
+                    const active =
+                      view === "kanban" ? effectiveKanbanGroupBy === f.id : groupBy === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className={styles.popItem}
+                        data-active={active ? "true" : undefined}
+                        data-group-field={f.id}
+                        onClick={() => {
+                          handleGroupBy(f.id);
+                          setPop(null);
+                        }}
+                      >
+                        <span className={styles.popItemMain}>
+                          <TypeIcon type={f.type} />
+                          <span>{f.name}</span>
+                        </span>
+                        {active && <span className={styles.popCheck}>✓</span>}
+                      </button>
+                    );
+                  })
+                )}
+                {view === "kanban" && (
+                  <>
+                    <div className={styles.popDivider} />
+                    <label className={styles.popToggleRow}>
+                      <span>隐藏空列</span>
+                      <input
+                        id={`collection-hide-empty-${collectionId}`}
+                        name="hideEmptyColumns"
+                        type="checkbox"
+                        checked={hideEmpty}
+                        onChange={(e) => toggleHideEmpty(e.target.checked)}
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+            )}
+          </span>
+
+          {/* 搜索 */}
+          {searchOpen ? (
+            <div className={styles.searchBox}>
+              <span className={styles.searchIconIn}>
+                <SearchIcon />
+              </span>
+              <input
+                id={`collection-search-${collectionId}`}
+                name="collectionSearch"
+                ref={searchInputRef}
+                type="text"
+                className={styles.searchInput}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setSearchQuery("");
+                    setSearchOpen(false);
+                  }
+                }}
+                onBlur={() => {
+                  if (!searchQuery.trim()) setSearchOpen(false);
+                }}
+                placeholder="搜索记录…"
+                aria-label="搜索记录"
+                autoFocus
+              />
+              <button
+                type="button"
+                className={styles.searchClear}
+                aria-label="清空搜索"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }}
+              >
+                <XSmallIcon />
+              </button>
+            </div>
+          ) : (
+            <ToolButton
+              type="button"
+              className={styles.toolBtn}
+              data-active={searchQuery.trim() ? "true" : undefined}
+              aria-label="搜索"
+              title="表内搜索"
+              onClick={() => {
+                setSearchOpen(true);
+                window.setTimeout(() => searchInputRef.current?.focus(), 0);
               }}
             >
-              <FullscreenIcon />
+              <SearchIcon />
             </ToolButton>
-            {/* 蓝色主按钮：新建 ▾（含模板管理） */}
-            <TemplateSplitButton
-              inline={inline}
-              collectionId={collectionId}
-              token={token}
-              fields={fields}
-              templates={templates}
-              relationTitles={relationTitles}
-              onTemplatesChange={setTemplates}
-              onError={setToolbarError}
-              onRecordCreated={(rec, opts) => {
-                if (opts.relationTitles) {
-                  setRelationTitles((prev) => ({ ...prev, ...opts.relationTitles }));
-                }
-                createdSeqRef.current += 1;
-                setCreatedEvent({
-                  seq: createdSeqRef.current,
-                  record: rec,
-                  fromTemplate: opts.fromTemplate,
-                  relationTitles: opts.relationTitles,
-                });
-                onRecordsChanged();
-              }}
-            />
+          )}
+
+          {/* 属性设置按钮 */}
+          <ToolButton
+            type="button"
+            className={styles.toolBtn}
+            aria-haspopup="dialog"
+            aria-label="属性设置"
+            title="属性与列显示设置"
+            data-testid="toolbar-properties-btn"
+            disabled={fields.length === 0}
+            onClick={() => openSettings()}
+          >
+            <SlidersIcon />
+          </ToolButton>
+
+          <ToolButton
+            title="全屏"
+            onClick={(event) => {
+              const pane = event.currentTarget.closest<HTMLElement>('[data-testid="collection-root"]');
+              const action = document.fullscreenElement ? document.exitFullscreen() : pane?.requestFullscreen();
+              void action?.catch(() => setToolbarError("无法切换全屏"));
+            }}
+          >
+            <FullscreenIcon />
+          </ToolButton>
+
+          {/* 蓝色主按钮：新建 ▾（含模板管理） */}
+          <TemplateSplitButton
+            inline={inline}
+            collectionId={collectionId}
+            token={token}
+            fields={fields}
+            templates={templates}
+            relationTitles={relationTitles}
+            onTemplatesChange={setTemplates}
+            onError={setToolbarError}
+            onRecordCreated={(rec, opts) => {
+              if (opts.relationTitles) {
+                setRelationTitles((prev) => ({ ...prev, ...opts.relationTitles }));
+              }
+              createdSeqRef.current += 1;
+              setCreatedEvent({
+                seq: createdSeqRef.current,
+                record: rec,
+                fromTemplate: opts.fromTemplate,
+                relationTitles: opts.relationTitles,
+              });
+              onRecordsChanged();
+            }}
+          />
         </DatabaseToolbar>
 
         {toolbarError && (
@@ -893,8 +1070,10 @@ export default function CollectionPane({
           <ConditionBar
             fields={fields}
             filters={filters}
+            filterCombinator={filterCombinator}
             sorts={sorts}
             onFilters={setFilters}
+            onFilterCombinator={setFilterCombinator}
             onSorts={setSorts}
             pop={barPop}
             setPop={setPop}
@@ -904,6 +1083,7 @@ export default function CollectionPane({
 
       {view === "table" ? (
         <TableView
+          key={activeView.id}
           collectionId={collectionId}
           token={token}
           principals={principals}
@@ -920,27 +1100,62 @@ export default function CollectionPane({
         />
       ) : view === "kanban" ? (
         <KanbanView
+          key={activeView.id}
           collectionId={collectionId}
           token={token}
           onRecordsChanged={onRecordsChanged}
           peekCloseSignal={peekCloseSignal}
           onPeekChange={onPeekChange}
           groupField={effectiveKanbanGroupBy}
-          onGroupFieldChange={handleKanbanGroupBy}
+          onGroupFieldChange={handleGroupBy}
           hideEmpty={hideEmpty}
           {...query}
         />
       ) : view === "calendar" ? (
         <CalendarView
+          key={activeView.id}
           collectionId={collectionId}
           token={token}
           onRecordsChanged={onRecordsChanged}
           peekCloseSignal={peekCloseSignal}
           onPeekChange={onPeekChange}
+          dateField={activeView.dateField ?? null}
+          onDateFieldChange={handleDateFieldChange}
           {...query}
         />
+      ) : view === "gallery" ? (
+        <Suspense fallback={<div className={styles.viewLoading}>正在加载画廊视图…</div>}>
+          <LazyGalleryView
+            key={activeView.id}
+            collectionId={collectionId}
+            token={token}
+            onRecordsChanged={onRecordsChanged}
+            peekCloseSignal={peekCloseSignal}
+            onPeekChange={onPeekChange}
+            cardCoverField={activeView.cardCoverField ?? null}
+            onCardCoverFieldChange={handleCardCoverFieldChange}
+            {...query}
+          />
+        </Suspense>
+      ) : view === "timeline" ? (
+        <Suspense fallback={<div className={styles.viewLoading}>正在加载时间线视图…</div>}>
+          <LazyTimelineView
+            key={activeView.id}
+            collectionId={collectionId}
+            token={token}
+            onRecordsChanged={onRecordsChanged}
+            peekCloseSignal={peekCloseSignal}
+            onPeekChange={onPeekChange}
+            dateField={activeView.dateField ?? null}
+            endDateField={activeView.endDateField ?? null}
+            onDateFieldChange={handleDateFieldChange}
+            onEndDateFieldChange={handleEndDateFieldChange}
+            {...query}
+          />
+        </Suspense>
       ) : (
         <ListView
+          key={activeView.id}
           collectionId={collectionId}
           token={token}
           onRecordsChanged={onRecordsChanged}
@@ -954,12 +1169,13 @@ export default function CollectionPane({
         <FieldSettingsModal
           fields={fields}
           focusFieldId={settingsState.focusFieldId}
+          visibleFields={visibleFields}
           token={token}
           collectionId={collectionId}
           onClose={() => setSettingsState({ open: false })}
-          onSaved={(nextFields) => {
+          onSaved={(nextFields, nextVisibleIds) => {
             setFields(nextFields);
-            persistViews({ visibleFields: nextFields.filter((f) => !f.hidden).map((f) => f.id) }, false);
+            handleVisibleFieldsChange(nextVisibleIds);
             setSchemaVersion((v) => v + 1);
             onRecordsChanged();
           }}

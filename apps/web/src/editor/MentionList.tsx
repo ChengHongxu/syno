@@ -1,12 +1,9 @@
-import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { SuggestionProps, SuggestionKeyDownProps } from "@tiptap/suggestion";
+import type { MentionItem, MentionItemKind } from "./mentionUtils.ts";
 import styles from "./MentionList.module.css";
 
-export interface MentionItem {
-  id: string;
-  /** Must be named `label` — Mention node stores attrs.label for display */
-  label: string;
-}
+export type { MentionItem, MentionItemKind };
 
 export interface MentionListHandle {
   onKeyDown: (props: SuggestionKeyDownProps) => boolean;
@@ -17,16 +14,29 @@ interface Props extends SuggestionProps {
   command: (item: MentionItem) => void;
 }
 
+interface MentionGroup {
+  kind: MentionItemKind;
+  title: string;
+  entries: Array<{ item: MentionItem; index: number }>;
+}
+
+const GROUP_ORDER: readonly MentionItemKind[] = ["agent", "human", "page"];
+
 /**
- * @ 提及下拉列表。
- * 沿用 SlashMenuList 的模式：选中索引在整个 items 上的连续下标，
- * 键盘 ↑↓ Enter ESC 由 forwardRef 暴露给 suggestion render 生命周期。
+ * 统一 `@` 提及下拉列表（Agent / 成员 / 页面）。
+ * 选中索引在整个 items 上连续递增，支持 ↑↓ Enter ESC 跨分组平滑切换。
  */
 const MentionList = forwardRef<MentionListHandle, Props>((props, ref) => {
   const [selected, setSelected] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // 每次 items 变化重置选中
-  useEffect(() => { setSelected(0); }, [props.items]);
+  useEffect(() => {
+    setSelected(0);
+  }, [props.items]);
+
+  useEffect(() => {
+    itemRefs.current[selected]?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
 
   useImperativeHandle(ref, () => ({
     onKeyDown({ event }: SuggestionKeyDownProps) {
@@ -54,30 +64,80 @@ const MentionList = forwardRef<MentionListHandle, Props>((props, ref) => {
 
   const hasQuery = Boolean(props.query?.trim());
 
+  const groups = useMemo<MentionGroup[]>(() => {
+    const bucket: Record<MentionItemKind, Array<{ item: MentionItem; index: number }>> = {
+      agent: [],
+      human: [],
+      page: [],
+    };
+    props.items.forEach((item, index) => {
+      const k: MentionItemKind = item.kind ?? "page";
+      bucket[k].push({ item, index });
+    });
+    const labels: Record<MentionItemKind, string> = {
+      agent: "Agent",
+      human: "成员",
+      page: hasQuery ? "页面" : "最近页面",
+    };
+    return GROUP_ORDER
+      .filter((k) => bucket[k].length > 0)
+      .map((k) => ({ kind: k, title: labels[k], entries: bucket[k] }));
+  }, [props.items, hasQuery]);
+
   if (!props.items.length) {
     return (
-      <div className={styles.list} data-empty="true">
-        <p className={styles.empty}>{hasQuery ? "没有匹配的页面" : "暂无可提及的页面"}</p>
+      <div className={styles.list} data-empty="true" data-testid="mention-list-empty">
+        <p className={styles.empty}>
+          {hasQuery ? "没有匹配的 Agent、成员或页面" : "暂无可提及的对象"}
+        </p>
       </div>
     );
   }
 
   return (
-    <div className={styles.list} role="listbox" aria-label="提及页面">
-      <div className={styles.groupLabel}>{hasQuery ? "匹配页面" : "最近页面"}</div>
-      {props.items.map((item, i) => (
-        <button
-          key={item.id}
-          role="option"
-          aria-selected={i === selected}
-          className={`${styles.item} ${i === selected ? styles.selected : ""}`}
-          onClick={() => props.command(item)}
-          onMouseEnter={() => setSelected(i)}
-        >
-          <span className={styles.icon} aria-hidden>@</span>
-          <span className={styles.title}>{item.label || "未命名页面"}</span>
-        </button>
-      ))}
+    <div className={styles.list} role="listbox" aria-label="提及 Agent、成员或页面" data-testid="mention-list">
+      <div className={styles.scrollBody}>
+        {groups.map((group, groupIdx) => (
+          <div key={group.kind} className={groupIdx > 0 ? styles.groupDivider : undefined}>
+            <div className={styles.groupLabel} data-group={group.kind}>
+              {group.title}
+            </div>
+            {group.entries.map(({ item, index }) => {
+              const isAgent = item.kind === "agent";
+              const isHuman = item.kind === "human";
+              const initial = (item.label || item.handle || "?").slice(0, 1).toUpperCase();
+              return (
+                <button
+                  key={`${item.kind}:${item.id}`}
+                  ref={(el) => {
+                    itemRefs.current[index] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={index === selected}
+                  data-testid={`mention-option-${item.kind}`}
+                  className={`${styles.item} ${index === selected ? styles.selected : ""}`}
+                  onClick={() => props.command(item)}
+                  onMouseEnter={() => setSelected(index)}
+                >
+                  {isAgent ? (
+                    <span className={styles.agentAvatar} aria-hidden="true">AI</span>
+                  ) : isHuman ? (
+                    <span className={styles.humanAvatar} aria-hidden="true">{initial}</span>
+                  ) : (
+                    <span className={styles.icon} aria-hidden="true">@</span>
+                  )}
+                  <span className={styles.title}>{item.label || "未命名页面"}</span>
+                  {item.handle && (isAgent || isHuman) && (
+                    <span className={styles.handle}>@{item.handle}</span>
+                  )}
+                  {isAgent && <span className={styles.agentBadge}>Agent</span>}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
       <div className={styles.footer}>
         <span>↑↓ 选择</span>
         <span>↵ 插入</span>

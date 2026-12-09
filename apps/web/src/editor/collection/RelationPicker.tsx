@@ -39,7 +39,10 @@ export function RelationPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<TargetRecord[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -48,7 +51,8 @@ export function RelationPicker({
     if (!open || !targetCollectionId) return;
     let cancelled = false;
     setLoading(true);
-    callOp<{ rows: Array<{ id: string; title: string }> }>(
+    setNextCursor(null);
+    callOp<{ rows: Array<{ id: string; title: string }>; nextCursor: string | null; total: number }>(
       "collection.query",
       { collectionId: targetCollectionId, limit: 100 },
       token,
@@ -56,10 +60,16 @@ export function RelationPicker({
       .then((res) => {
         if (!cancelled) {
           setCandidates(res.rows.map((r) => ({ id: r.id, title: r.title || "未命名记录" })));
+          setNextCursor(res.nextCursor ?? null);
+          setTotal(typeof res.total === "number" ? res.total : res.rows.length);
         }
       })
       .catch(() => {
-        if (!cancelled) setCandidates([]);
+        if (!cancelled) {
+          setCandidates([]);
+          setNextCursor(null);
+          setTotal(0);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -68,6 +78,35 @@ export function RelationPicker({
       cancelled = true;
     };
   }, [open, targetCollectionId, token]);
+
+  async function loadMoreCandidates() {
+    if (!targetCollectionId || !nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await callOp<{
+        rows: Array<{ id: string; title: string }>;
+        nextCursor: string | null;
+        total: number;
+      }>(
+        "collection.query",
+        { collectionId: targetCollectionId, limit: 100, cursor: nextCursor },
+        token,
+      );
+      setCandidates((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        const extra = res.rows
+          .filter((r) => !seen.has(r.id))
+          .map((r) => ({ id: r.id, title: r.title || "未命名记录" }));
+        return [...prev, ...extra];
+      });
+      setNextCursor(res.nextCursor ?? null);
+      if (typeof res.total === "number") setTotal(res.total);
+    } catch {
+      /* ignore transient pagination error */
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -191,12 +230,26 @@ export function RelationPicker({
               )}
             </div>
             <div className={styles.footer}>
-              <span className={styles.countHint}>已选 {selectedIds.length} 条</span>
-              {selectedIds.length > 0 && (
-                <button type="button" className={styles.clearBtn} onClick={() => void onChange(null)}>
-                  清空关联
-                </button>
-              )}
+              <span className={styles.countHint}>
+                已选 {selectedIds.length} 条{total > 0 ? ` · 已加载 ${candidates.length} / 共 ${Math.max(total, candidates.length)} 条` : ""}
+              </span>
+              <span className={styles.footerActions}>
+                {nextCursor && (
+                  <button
+                    type="button"
+                    className={styles.loadMoreBtn}
+                    disabled={loadingMore}
+                    onClick={() => void loadMoreCandidates()}
+                  >
+                    {loadingMore ? "加载中…" : "加载更多"}
+                  </button>
+                )}
+                {selectedIds.length > 0 && (
+                  <button type="button" className={styles.clearBtn} onClick={() => void onChange(null)}>
+                    清空关联
+                  </button>
+                )}
+              </span>
             </div>
           </div>,
           document.body,

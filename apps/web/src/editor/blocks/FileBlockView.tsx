@@ -1,9 +1,26 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { authHeaders, callOp } from "../../lib/api.ts";
 import { getInlineDbContext, subscribeInlineDbContext } from "./inlineDatabaseRuntime.ts";
 import { FileAttachIcon } from "../../components/icons.tsx";
+import type { PreviewMediaKind } from "./FileMediaPreview.tsx";
 import styles from "./FileBlockView.module.css";
+
+const FileMediaPreview = lazy(() =>
+  import("./FileMediaPreview.tsx").then((m) => ({ default: m.FileMediaPreview })),
+);
+
+const AUDIO_EXTS = new Set(["mp3", "wav", "ogg", "m4a", "flac", "aac", "opus"]);
+const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "ogv", "m4v"]);
+
+export function detectPreviewMediaKind(mimeType: string, name: string): PreviewMediaKind | null {
+  const mime = mimeType.trim().toLowerCase();
+  const ext = extFromName(name).toLowerCase();
+  if (mime === "application/pdf" || ext === "pdf") return "pdf";
+  if (mime.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";
+  if (mime.startsWith("video/") || VIDEO_EXTS.has(ext)) return "video";
+  return null;
+}
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
@@ -58,10 +75,15 @@ export function FileBlockView({
   const [token, setToken] = useState(() => getInlineDbContext(editor).token);
   const [uploading, setUploading] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [captionDraft, setCaptionDraft] = useState(caption);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setPreviewOpen(false);
+  }, [fileId]);
 
   useEffect(() => {
     setToken(getInlineDbContext(editor).token);
@@ -149,6 +171,7 @@ export function FileBlockView({
   };
 
   const ext = extFromName(name);
+  const mediaKind = fileId ? detectPreviewMediaKind(mimeType, name) : null;
 
   return (
     <NodeViewWrapper
@@ -250,6 +273,18 @@ export function FileBlockView({
             </div>
 
             <div className={styles.cardActions}>
+              {mediaKind && (
+                <button
+                  type="button"
+                  className={styles.previewBtn}
+                  aria-expanded={previewOpen}
+                  data-active={previewOpen ? "true" : undefined}
+                  data-testid="file-block-preview-toggle"
+                  onClick={() => setPreviewOpen((prev) => !prev)}
+                >
+                  {previewOpen ? "收起预览" : "预览"}
+                </button>
+              )}
               <button
                 type="button"
                 className={styles.downloadBtn}
@@ -280,6 +315,19 @@ export function FileBlockView({
               )}
             </div>
           </div>
+
+          {previewOpen && mediaKind && (
+            <Suspense fallback={<div className={styles.previewState}>正在加载媒体预览…</div>}>
+              <FileMediaPreview
+                fileId={fileId}
+                name={name}
+                mimeType={mimeType}
+                mediaKind={mediaKind}
+                token={token}
+                onDownload={() => void handleDownload()}
+              />
+            </Suspense>
+          )}
 
           {(editor.isEditable || caption) && (
             <input

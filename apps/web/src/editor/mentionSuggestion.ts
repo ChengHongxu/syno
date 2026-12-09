@@ -2,19 +2,120 @@ import { ReactRenderer } from "@tiptap/react";
 import tippy, { type Instance as TippyInstance } from "tippy.js";
 import type { SuggestionOptions, SuggestionProps, SuggestionKeyDownProps } from "@tiptap/suggestion";
 import { callOp } from "../lib/api.ts";
-import MentionList, { type MentionItem, type MentionListHandle } from "./MentionList.tsx";
+import MentionList, { type MentionListHandle } from "./MentionList.tsx";
+import {
+  formatPrincipalMentionText,
+  mergeUnifiedMentionItems,
+  principalMentionHref,
+  principalMentionTitle,
+  type MentionItem,
+  type MentionPageRecord,
+  type MentionPrincipalRecord,
+} from "./mentionUtils.ts";
+
+export {
+  formatPrincipalMentionText,
+  mergeUnifiedMentionItems,
+  principalMentionHref,
+  principalMentionTitle,
+  type MentionItem,
+  type MentionPageRecord,
+  type MentionPrincipalRecord,
+};
 
 interface SearchHit {
   nodeId: string;
   title: string;
 }
 
+const PRINCIPAL_CACHE_TTL_MS = 30_000;
+
+interface PrincipalCacheEntry {
+  tokenKey: string;
+  expiresAt: number;
+  principals: MentionPrincipalRecord[];
+}
+
+let principalCache: PrincipalCacheEntry | null = null;
+let principalInFlight: { tokenKey: string; promise: Promise<MentionPrincipalRecord[]> } | null = null;
+
+export function clearMentionPrincipalCache(): void {
+  principalCache = null;
+  principalInFlight = null;
+}
+
+async function fetchCachedPrincipals(token: string): Promise<MentionPrincipalRecord[]> {
+  const tokenKey = token.slice(-16);
+  const now = Date.now();
+  if (principalCache && principalCache.tokenKey === tokenKey && principalCache.expiresAt > now) {
+    return principalCache.principals;
+  }
+  if (principalInFlight && principalInFlight.tokenKey === tokenKey) {
+    return principalInFlight.promise;
+  }
+  const promise = callOp<{ principals: MentionPrincipalRecord[] }>("principal.list", {}, token)
+    .then((res) => {
+      const list = Array.isArray(res.principals) ? res.principals : [];
+      principalCache = {
+        tokenKey,
+        expiresAt: Date.now() + PRINCIPAL_CACHE_TTL_MS,
+        principals: list,
+      };
+      return list;
+    })
+    .catch(() => [])
+    .finally(() => {
+      if (principalInFlight?.promise === promise) {
+        principalInFlight = null;
+      }
+    });
+  principalInFlight = { tokenKey, promise };
+  return promise;
+}
+
+async function fetchMentionPages(
+  query: string,
+  token: string,
+  selfId?: string,
+): Promise<MentionPageRecord[]> {
+  if (!query) {
+    try {
+      const data = await callOp<{
+        nodes: Array<{ id: string; title: string; type?: string; updatedAt?: string }>;
+      }>("node.list", { limit: 50 }, token);
+      return data.nodes
+        .filter((n) => n.type !== "record" && n.id !== selfId)
+        .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+        .slice(0, 8)
+        .map((n) => ({ id: n.id, title: n.title || "未命名页面" }));
+    } catch {
+      return [];
+    }
+  }
+  try {
+    const data = await callOp<{ hits: SearchHit[] }>("search", { query, limit: 20 }, token);
+    const seen = new Set<string>();
+    const result: MentionPageRecord[] = [];
+    for (const h of data.hits) {
+      if (h.nodeId === selfId || seen.has(h.nodeId)) continue;
+      if (!h.title.toLowerCase().includes(query.toLowerCase())) continue;
+      seen.add(h.nodeId);
+      result.push({ id: h.nodeId, title: h.title || "未命名页面" });
+      if (result.length >= 8) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
 /**
- * 工厂函数：返回 Mention extension 的 suggestion 配置。
+ * 工厂函数：返回统一 `@mention`（Agent / 成员 / 页面）的 suggestion 配置。
  *
- * token 经 getter 读取，这样即使 token prop 变化，编辑器实例无需重建：
- * EditorPane 保持 ref 的最新值，getter 每次都读最新的，和 AuthorTrace
- * 用 source: () => traceRef.current 的模式完全一致。
+ * - 选中 Agent 或成员时插入带 `/u/<principalId>` 链接的 `@handle` 文本并取消后续链接继承，
+ *   确保 `packages/blocks` 的 `extractPrincipalMentions` 与 `packages/operations` 的
+ *   `syncNodeMentions` / `agent.mention` Outbox 实时识别并触发唤醒。
+ * - 选中页面时保持原有 `mention` 原子节点不变。
  */
 export function createMentionSuggestion(
   getToken: () => string,
@@ -37,40 +138,62 @@ export function createMentionSuggestion(
 
     async items({ query }: { query: string }): Promise<MentionItem[]> {
       const q = query.trim();
+      const token = getToken();
       const selfId = getCurrentNodeId?.();
-      if (!q) {
-        try {
-          const data = await callOp<{
-            nodes: Array<{ id: string; title: string; type?: string; updatedAt?: string }>;
-          }>("node.list", { limit: 50 }, getToken());
-          return data.nodes
-            .filter((n) => n.type !== "record" && n.id !== selfId)
-            .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-            .slice(0, 8)
-            .map((n) => ({ id: n.id, label: n.title || "未命名页面" }));
-        } catch {
-          return [];
-        }
+      const [principals, pages] = await Promise.all([
+        fetchCachedPrincipals(token),
+        fetchMentionPages(q, token, selfId),
+      ]);
+      return mergeUnifiedMentionItems(principals, pages, q);
+    },
+
+    command({ editor, range, props }) {
+      const item = props as MentionItem;
+      const nodeAfter = editor.view.state.selection.$to.nodeAfter;
+      const targetRange = nodeAfter?.text?.startsWith(" ")
+        ? { from: range.from, to: range.to + 1 }
+        : range;
+
+      if (item.kind === "agent" || item.kind === "human") {
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(targetRange, [
+            {
+              type: "text",
+              text: formatPrincipalMentionText(item),
+              marks: [
+                {
+                  type: "link",
+                  attrs: {
+                    href: principalMentionHref(item.id),
+                    title: principalMentionTitle(item),
+                  },
+                },
+              ],
+            },
+            { type: "text", text: " " },
+          ])
+          .unsetMark("link")
+          .run();
+      } else {
+        editor
+          .chain()
+          .focus()
+          .insertContentAt(targetRange, [
+            {
+              type: "mention",
+              attrs: {
+                id: item.id,
+                label: item.label || "未命名页面",
+              },
+            },
+            { type: "text", text: " " },
+          ])
+          .run();
       }
-      try {
-        const data = await callOp<{ hits: SearchHit[] }>(
-          "search",
-          { query: q, limit: 20 },
-          getToken(),
-        );
-        const seen = new Set<string>();
-        const result: MentionItem[] = [];
-        for (const h of data.hits) {
-          if (h.nodeId === selfId || seen.has(h.nodeId)) continue;
-          if (!h.title.toLowerCase().includes(q.toLowerCase())) continue;
-          seen.add(h.nodeId);
-          result.push({ id: h.nodeId, label: h.title || "未命名页面" });
-          if (result.length >= 8) break;
-        }
-        return result;
-      } catch {
-        return [];
-      }
+
+      editor.view.dom.ownerDocument.defaultView?.getSelection()?.collapseToEnd();
     },
 
     render() {

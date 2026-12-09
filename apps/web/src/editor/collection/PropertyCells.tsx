@@ -559,7 +559,59 @@ function OptionPopover({
   );
 }
 
-/* ------------------------------ 类型图标（含主标题列 Aa 与 13 种字段） ------------------------------ */
+/* ------------------------------ 计算 / 系统只读值与公式错误提示 ------------------------------ */
+
+export function formatComputedDisplayValue(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw.toLocaleString("zh-CN", { maximumFractionDigits: 4 }) : "";
+  }
+  if (typeof raw === "boolean") return raw ? "是" : "否";
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw) && "start" in raw) {
+    return formatDateValue(raw);
+  }
+  if (Array.isArray(raw)) {
+    return raw.map((item) => formatComputedDisplayValue(item)).filter(Boolean).join(", ");
+  }
+  return String(raw);
+}
+
+/** 渲染公式/汇总单元格：当公式求值出错时，呈现克制的红色错误提示与 hover tooltip，不再静默留白 */
+export function FormulaCellValue({
+  value,
+  error,
+  label,
+  emptyText = "",
+  className,
+}: {
+  value: unknown;
+  error?: string;
+  label: string;
+  emptyText?: string;
+  className?: string;
+}) {
+  if (error) {
+    return (
+      <span
+        className={`${styles.formulaError} ${className ?? ""}`}
+        title={`公式错误：${error}`}
+        aria-label={`${label}：公式错误 ${error}`}
+        data-formula-error="true"
+      >
+        <span className={styles.formulaErrorIcon} aria-hidden="true">!</span>
+        <span className={styles.formulaErrorText}>公式错误</span>
+      </span>
+    );
+  }
+  const text = formatComputedDisplayValue(value);
+  return (
+    <span className={className} data-empty={!text || undefined} aria-label={label}>
+      {text || emptyText}
+    </span>
+  );
+}
+
+/* ------------------------------ 类型图标（含主标题列 Aa 与全部字段类型） ------------------------------ */
 
 export type PropType = FieldType;
 
@@ -671,6 +723,30 @@ export function TypeIcon({
       return (
         <svg {...p}>
           <path d="m21 11-8.5 8.5a6 6 0 0 1-8.5-8.5L12.5 2.5a4 4 0 0 1 5.7 5.7L9.6 16.8a2 2 0 0 1-2.8-2.8L15 6" />
+        </svg>
+      );
+    case "createdTime":
+    case "lastEditedTime":
+      return (
+        <svg {...p}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      );
+    case "createdBy":
+    case "lastEditedBy":
+      return (
+        <svg {...p}>
+          <circle cx="10" cy="8" r="3.5" />
+          <path d="M3.5 20a6.5 6.5 0 0 1 13 0" />
+          <path d="m17 11 2 2 3-3" />
+        </svg>
+      );
+    case "uniqueId":
+      return (
+        <svg {...p}>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="M8 9v6M12 9h3a2 2 0 0 1 0 4h-3V9z" />
         </svg>
       );
     default:

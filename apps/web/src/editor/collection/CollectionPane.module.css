@@ -551,11 +551,19 @@
 }
 
 .bannerError {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--danger);
-  padding: 4px 8px;
+  padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.viewLoading {
+  padding: var(--space-3xl) 0;
+  text-align: center;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  color: var(--ink-3);
 }
 
 @media (max-width: 720px) {
