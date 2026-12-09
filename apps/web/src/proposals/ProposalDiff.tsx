@@ -22,6 +22,32 @@ export interface ChangeDescription {
   targetNodeId?: string;
   effects: ChangeEffect[];
   items?: SelectableItem[];
+  stale?: boolean;
+  staleBlockIds?: string[];
+}
+
+export interface ProposalStaleConflict {
+  nodeId: string;
+  blockIds: string[];
+}
+
+export interface ProposalReviewFinding {
+  severity: "info" | "low" | "medium" | "high" | "critical";
+  category: string;
+  blockId?: string;
+  message: string;
+}
+
+export interface ProposalReview {
+  id: string;
+  proposalId: string;
+  reviewerPrincipalId: string;
+  reviewerName: string;
+  reviewerKind: "human" | "agent" | "service";
+  verdict: "pass" | "warn" | "block_recommended";
+  riskSummary: string;
+  findings: ProposalReviewFinding[];
+  createdAt: string;
 }
 
 export interface ProposalResolution {
@@ -207,7 +233,7 @@ export default function ProposalDiff({
             : groupUnitIds.length;
           const allGroupChecked = groupCheckedCount === groupUnitIds.length;
           const someGroupChecked = groupCheckedCount > 0 && !allGroupChecked;
-          const showCardHeader = changes.length > 1;
+          const showCardHeader = changes.length > 1 || Boolean(change.stale);
           const cardUnchecked = selectable && groupCheckedCount === 0;
 
           return (
@@ -231,11 +257,25 @@ export default function ProposalDiff({
                   ) : (
                     <span className={styles.cardLabel}>{headerText}</span>
                   )}
-                  {selectable && hasSubItems && (
-                    <span className={styles.cardCount}>
-                      {groupCheckedCount} / {groupUnitIds.length}
-                    </span>
-                  )}
+                  <div className={styles.cardHeaderRight}>
+                    {change.stale && (
+                      <span
+                        className={styles.changeStaleBadge}
+                        title={
+                          change.staleBlockIds && change.staleBlockIds.length > 0
+                            ? `冲突块：${change.staleBlockIds.join(", ")}`
+                            : "该变更对应的文档内容在提案后已有并发修改"
+                        }
+                      >
+                        存在并发冲突
+                      </span>
+                    )}
+                    {selectable && hasSubItems && (
+                      <span className={styles.cardCount}>
+                        {groupCheckedCount} / {groupUnitIds.length}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -349,6 +389,76 @@ export function ProposalResolutionView({ resolution }: { resolution: ProposalRes
             </div>
           </div>
         )}
+      </div>
+    </section>
+  );
+}
+
+const VERDICT_LABEL: Record<ProposalReview["verdict"], string> = {
+  pass: "通过",
+  warn: "需注意",
+  block_recommended: "建议拦截",
+};
+
+const SEVERITY_LABEL: Record<ProposalReviewFinding["severity"], string> = {
+  critical: "严重",
+  high: "高危",
+  medium: "中危",
+  low: "低危",
+  info: "提示",
+};
+
+/** Critic Agent 或审阅人的初审批注卡片 */
+export function ProposalReviewsSection({ reviews }: { reviews?: ProposalReview[] }) {
+  if (!reviews || reviews.length === 0) return null;
+  return (
+    <section className={styles.reviewsSection} data-testid="proposal-critic-reviews">
+      <div className={styles.headerBar}>
+        <h4 className={styles.title}>Critic Agent 初审批注（{reviews.length}）</h4>
+      </div>
+      <div className={styles.reviewList}>
+        {reviews.map((rev) => (
+          <article
+            key={rev.id}
+            className={styles.reviewCard}
+            data-verdict={rev.verdict}
+            data-testid={`proposal-review-card-${rev.id}`}
+          >
+            <div className={styles.reviewHead}>
+              <div className={styles.reviewReviewerRow}>
+                <span className={styles.verdictBadge} data-verdict={rev.verdict}>
+                  {VERDICT_LABEL[rev.verdict] ?? rev.verdict}
+                </span>
+                <span className={styles.reviewerName}>{rev.reviewerName}</span>
+                {rev.reviewerKind === "agent" && (
+                  <span className={styles.criticTag}>Critic AI</span>
+                )}
+              </div>
+              <span className={styles.reviewTime}>
+                {new Date(rev.createdAt).toLocaleString("zh-CN")}
+              </span>
+            </div>
+            <p className={styles.reviewSummary}>{rev.riskSummary}</p>
+            {rev.findings.length > 0 && (
+              <ul className={styles.findingList} aria-label="初审发现项">
+                {rev.findings.map((f, idx) => (
+                  <li key={idx} className={styles.findingItem}>
+                    <span className={styles.severityTag} data-severity={f.severity}>
+                      {SEVERITY_LABEL[f.severity] ?? f.severity}
+                    </span>
+                    <div className={styles.findingBody}>
+                      <span className={styles.findingMeta}>
+                        {f.category}
+                        {f.blockId ? ` · 块 ${f.blockId.slice(-6)}` : ""}
+                      </span>
+                      <span className={styles.findingMessage}>{f.message}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </article>
+        ))}
       </div>
     </section>
   );

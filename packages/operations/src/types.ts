@@ -131,6 +131,15 @@ export interface OpContext {
   externalProposalUpdates?: string[];
   /** 由服务端注入：在事务提交后向在线协作房间广播提案状态变化 */
   onExternalProposalChange?: (nodeId: string) => void | Promise<void>;
+  /**
+   * Phase 2 D11：双主体委托（RFC 8693 act_by）。
+   * 当人类触发共享 Agent 时填入触发人主体，权限判定强制取 Invoker ∩ Agent 交集，审计链记录 act_by。
+   */
+  actByPrincipal?: PrincipalRow | null;
+  /** Phase 2 D13：受限 A2A 子委托链路（如 [{ principalId, taskId, depth }]） */
+  delegationChain?: Array<{ principalId: string; taskId?: string; depth: number }>;
+  /** 请求来源客户端元信息（用于审计链与凭据最近使用记录） */
+  clientMeta?: { ip?: string | null; userAgent?: string | null };
 }
 
 /**

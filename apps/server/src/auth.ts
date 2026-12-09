@@ -1,6 +1,6 @@
 import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { sha256Hex } from "@syno/shared";
+import { AppError, sha256Hex } from "@syno/shared";
 import type { Pool } from "pg";
 import type { PrincipalRow } from "@syno/db";
 
@@ -95,23 +95,141 @@ export function formatSessionCookie(token: string, maxAgeSeconds: number, secure
   return attrs.join("; ");
 }
 
+export interface ClientMeta {
+  ip?: string | null;
+  userAgent?: string | null;
+}
+
 export interface AuthResult {
   principal: PrincipalRow;
   credentialId: string;
   authKind: "pat" | "oauth" | "session";
   resource?: string;
   scope?: string;
+  actByPrincipal?: PrincipalRow | null;
+}
+
+export const ACT_SCOPE_PREFIX = "act:";
+
+/** 从 OAuth scope 字符串中解析 RFC 8693 act_by 委托人 ID（格式：`act:<principalId>`） */
+export function extractActByPrincipalId(scope: string | null | undefined): string | null {
+  if (!scope) return null;
+  for (const part of scope.split(/\s+/)) {
+    if (part.startsWith(ACT_SCOPE_PREFIX)) {
+      const id = part.slice(ACT_SCOPE_PREFIX.length).trim();
+      if (id) return id;
+    }
+  }
+  return null;
+}
+
+type PrincipalAuthRow = PrincipalRow & {
+  credential_id: string;
+  last_active_at?: Date | string | null;
+  inactivity_freeze_days?: number | null;
+  cred_inactivity_days?: number | null;
+  cred_last_used_at?: Date | string | null;
+  cred_created_at?: Date | string | null;
+};
+
+const TOUCH_THROTTLE_MS = 30_000;
+const TOUCH_CACHE_MAX = 4096;
+const lastTouchCache = new Map<string, { at: number; ip: string | null; ua: string | null }>();
+
+function normalizeMetaText(raw: string | null | undefined, maxLen: number): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function assertNotInactiveFrozen(row: PrincipalAuthRow, now = Date.now()): void {
+  if (
+    row.kind === "agent" &&
+    typeof row.inactivity_freeze_days === "number" &&
+    row.inactivity_freeze_days > 0 &&
+    row.last_active_at
+  ) {
+    const lastActiveMs = new Date(row.last_active_at).getTime();
+    if (Number.isFinite(lastActiveMs) && now - lastActiveMs > row.inactivity_freeze_days * 86_400_000) {
+      throw new AppError(
+        "forbidden",
+        `Agent「${row.display_name}」因超过 ${row.inactivity_freeze_days} 天未活跃已被自动冻结，请联系管理员重新激活`,
+      );
+    }
+  }
+  if (typeof row.cred_inactivity_days === "number" && row.cred_inactivity_days > 0) {
+    const ref = row.cred_last_used_at ?? row.cred_created_at;
+    if (ref) {
+      const refMs = new Date(ref).getTime();
+      if (Number.isFinite(refMs) && now - refMs > row.cred_inactivity_days * 86_400_000) {
+        throw new AppError(
+          "forbidden",
+          `凭据因超过 ${row.cred_inactivity_days} 天未使用已失效，请重新签发`,
+        );
+      }
+    }
+  }
+}
+
+async function touchCredentialAndPrincipal(
+  pool: Pool,
+  credentialId: string,
+  principalId: string,
+  clientMeta?: ClientMeta,
+): Promise<void> {
+  const ip = normalizeMetaText(clientMeta?.ip, 128);
+  const ua = normalizeMetaText(clientMeta?.userAgent, 512);
+  const now = Date.now();
+  const cached = lastTouchCache.get(credentialId);
+  if (
+    cached &&
+    now - cached.at < TOUCH_THROTTLE_MS &&
+    (ip === null || cached.ip === ip) &&
+    (ua === null || cached.ua === ua)
+  ) {
+    return;
+  }
+
+  if (lastTouchCache.size >= TOUCH_CACHE_MAX) {
+    const firstKey = lastTouchCache.keys().next().value;
+    if (firstKey) lastTouchCache.delete(firstKey);
+  }
+  lastTouchCache.set(credentialId, {
+    at: now,
+    ip: ip ?? cached?.ip ?? null,
+    ua: ua ?? cached?.ua ?? null,
+  });
+
+  await Promise.all([
+    pool.query(
+      `update credentials
+          set last_used_at = now(),
+              last_used_ip = coalesce($2, last_used_ip),
+              last_used_ua = coalesce($3, last_used_ua)
+        where id = $1`,
+      [credentialId, ip, ua],
+    ),
+    pool.query("update principals set last_active_at = now() where id = $1", [principalId]),
+  ]).catch(() => {});
 }
 
 function normalizeResourceUrl(u: string): string {
   return u.trim().replace(/\/+$/, "");
 }
 
-async function resolveSessionToken(pool: Pool, rawToken: string): Promise<AuthResult | null> {
+async function resolveSessionToken(
+  pool: Pool,
+  rawToken: string,
+  clientMeta?: ClientMeta,
+): Promise<AuthResult | null> {
   if (!rawToken.startsWith(SESSION_PREFIX)) return null;
   const hash = sha256Hex(rawToken);
-  const res = await pool.query<PrincipalRow & { credential_id: string }>(
-    `select p.*, hs.credential_id
+  const res = await pool.query<PrincipalAuthRow>(
+    `select p.*, hs.credential_id,
+            cr.inactivity_days as cred_inactivity_days,
+            cr.last_used_at as cred_last_used_at,
+            cr.created_at as cred_created_at
        from human_sessions hs
        join principals p on p.id = hs.principal_id
        join credentials cr on cr.id = hs.credential_id
@@ -126,15 +244,14 @@ async function resolveSessionToken(pool: Pool, rawToken: string): Promise<AuthRe
   const row = res.rows[0];
   if (!row) return null;
 
-  void pool
-    .query("update credentials set last_used_at = now() where id = $1", [row.credential_id])
-    .catch(() => {});
+  assertNotInactiveFrozen(row);
+  await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
 
   return { principal: row, credentialId: row.credential_id, authKind: "session" };
 }
 
 /**
- * Bearer / Session 解析：同时支持个人访问令牌（PAT）、OAuth 2.1 短时效令牌（syno_oat_）
+ * Bearer / Session 解析：同时支持个人访问令牌（PAT）、OAuth 2.1 短时效令牌（syno_oat_，含 act_by 委托）
  * 与人类密码登录会话（syno_ses_，可通过 Authorization 头或 HttpOnly Cookie 传递）。
  */
 export async function resolveBearer(
@@ -142,14 +259,18 @@ export async function resolveBearer(
   header: string | undefined,
   expectedResource?: string | string[],
   cookieHeader?: string | undefined,
+  clientMeta?: ClientMeta,
 ): Promise<AuthResult | null> {
   if (header?.startsWith("Bearer ")) {
     const token = header.slice("Bearer ".length).trim();
 
     if (token.startsWith(PAT_PREFIX)) {
       const hash = sha256Hex(token);
-      const res = await pool.query<PrincipalRow & { credential_id: string }>(
-        `select p.*, cr.id as credential_id
+      const res = await pool.query<PrincipalAuthRow>(
+        `select p.*, cr.id as credential_id,
+                cr.inactivity_days as cred_inactivity_days,
+                cr.last_used_at as cred_last_used_at,
+                cr.created_at as cred_created_at
            from credentials cr
            join principals p on p.id = cr.principal_id
           where cr.token_hash = $1
@@ -163,24 +284,28 @@ export async function resolveBearer(
       const row = res.rows[0];
       if (!row) return null;
 
-      void pool
-        .query("update credentials set last_used_at = now() where id = $1", [row.credential_id])
-        .catch(() => {});
+      assertNotInactiveFrozen(row);
+      await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
 
       return { principal: row, credentialId: row.credential_id, authKind: "pat" };
     }
 
     if (token.startsWith(SESSION_PREFIX)) {
       if (expectedResource) return null; // MCP 端点仅接受 PAT 或受众绑定的 OAuth 令牌
-      return resolveSessionToken(pool, token);
+      return resolveSessionToken(pool, token, clientMeta);
     }
 
     if (token.startsWith(OAUTH_ACCESS_PREFIX)) {
       const hash = sha256Hex(token);
       const res = await pool.query<
-        PrincipalRow & { credential_id: string; oauth_resource: string; oauth_scope: string }
+        PrincipalAuthRow & { oauth_resource: string; oauth_scope: string }
       >(
-        `select p.*, cr.id as credential_id, ot.resource as oauth_resource, ot.scope as oauth_scope
+        `select p.*, cr.id as credential_id,
+                cr.inactivity_days as cred_inactivity_days,
+                cr.last_used_at as cred_last_used_at,
+                cr.created_at as cred_created_at,
+                ot.resource as oauth_resource,
+                ot.scope as oauth_scope
            from credentials cr
            join oauth_tokens ot on ot.credential_id = cr.id
            join principals p on p.id = cr.principal_id
@@ -208,9 +333,25 @@ export async function resolveBearer(
         return null;
       }
 
-      void pool
-        .query("update credentials set last_used_at = now() where id = $1", [row.credential_id])
-        .catch(() => {});
+      assertNotInactiveFrozen(row);
+
+      let actByPrincipal: PrincipalRow | null = null;
+      const actById = extractActByPrincipalId(row.oauth_scope);
+      if (actById) {
+        const actRes = await pool.query<PrincipalRow>(
+          `select * from principals
+            where id = $1 and workspace_id = $2 and status = 'active'
+            limit 1`,
+          [actById, row.workspace_id],
+        );
+        actByPrincipal = actRes.rows[0] ?? null;
+        if (!actByPrincipal) {
+          // 委托人已停用或不存在，fail-closed 拒绝该委托令牌
+          return null;
+        }
+      }
+
+      await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
 
       return {
         principal: row,
@@ -218,6 +359,7 @@ export async function resolveBearer(
         authKind: "oauth",
         resource: row.oauth_resource,
         scope: row.oauth_scope,
+        ...(actByPrincipal ? { actByPrincipal } : {}),
       };
     }
   }
@@ -226,7 +368,7 @@ export async function resolveBearer(
   if (!expectedResource && cookieHeader) {
     const cookieToken = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
     if (cookieToken) {
-      return resolveSessionToken(pool, cookieToken);
+      return resolveSessionToken(pool, cookieToken, clientMeta);
     }
   }
 

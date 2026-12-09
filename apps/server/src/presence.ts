@@ -21,11 +21,27 @@ export interface AgentPresenceItem {
   expiresAt: number;
 }
 
+export interface HumanPresenceItem {
+  principalId: string;
+  kind: "human";
+  handle: string;
+  displayName: string;
+  nodeId: string | null;
+  activity: "viewing" | "editing";
+  op?: string;
+  summary?: string;
+  updatedAt: string;
+  expiresAt: number;
+}
+
+export type PresenceItem = AgentPresenceItem | HumanPresenceItem;
+
 const WRITE_OPS = new Set([
   "node.create",
   "node.setBlocks",
   "node.patchBlocks",
   "node.updateTitle",
+  "node.updateProps",
   "node.move",
   "node.delete",
   "node.restore",
@@ -38,6 +54,7 @@ const WRITE_OPS = new Set([
 const VIEW_TTL_MS = 25_000;
 const EDIT_TTL_MS = 15_000;
 const EDIT_STICKY_MS = 6_000;
+const HUMAN_TTL_MS = 90_000;
 const MAX_STEPS = 5;
 
 function clip(text: string, maxLen: number): string {
@@ -94,6 +111,7 @@ export function describeAgentActivity(opName: string, rawInput: unknown): string
 
 export class AgentActivityTracker {
   private readonly byWorkspace = new Map<string, Map<string, AgentPresenceItem>>();
+  private readonly humansByWorkspace = new Map<string, Map<string, HumanPresenceItem>>();
 
   constructor(
     private readonly onNodeBroadcast?: (nodeId: string, item: AgentPresenceItem) => void,
@@ -212,16 +230,103 @@ export class AgentActivityTracker {
     return item;
   }
 
+  /** 记录人类显式心跳（POST /api/presence/heartbeat，默认 90s TTL） */
+  recordHumanHeartbeat(
+    principal: PrincipalRow,
+    opts?: {
+      nodeId?: string | null;
+      activity?: "viewing" | "editing";
+      op?: string;
+      summary?: string;
+      now?: number;
+    },
+  ): HumanPresenceItem | null {
+    if (principal.kind !== "human") return null;
+    const now = opts?.now ?? Date.now();
+    let wsMap = this.humansByWorkspace.get(principal.workspace_id);
+    if (!wsMap) {
+      wsMap = new Map();
+      this.humansByWorkspace.set(principal.workspace_id, wsMap);
+    }
+    const rawPrev = wsMap.get(principal.id);
+    const prev = rawPrev && rawPrev.expiresAt > now ? rawPrev : undefined;
+    const nodeId = opts?.nodeId !== undefined ? opts.nodeId : (prev?.nodeId ?? null);
+    const activity: "viewing" | "editing" =
+      opts?.activity === "editing" || opts?.activity === "viewing"
+        ? opts.activity
+        : opts?.op && WRITE_OPS.has(opts.op)
+          ? "editing"
+          : (prev?.activity ?? "viewing");
+    const summary = opts?.summary
+      ? clip(opts.summary, 60)
+      : activity === "editing"
+        ? "正在编辑文档"
+        : nodeId
+          ? "正在查看文档"
+          : "在线";
+    const item: HumanPresenceItem = {
+      principalId: principal.id,
+      kind: "human",
+      handle: principal.handle,
+      displayName: principal.display_name,
+      nodeId,
+      activity,
+      ...(opts?.op ? { op: opts.op } : prev?.op ? { op: prev.op } : {}),
+      summary,
+      updatedAt: new Date(now).toISOString(),
+      expiresAt: now + HUMAN_TTL_MS,
+    };
+    wsMap.set(principal.id, item);
+    return item;
+  }
+
+  /** 从活跃 REST / 协作操作自动推断人类在线态（90s TTL） */
+  recordHumanOp(
+    principal: PrincipalRow,
+    opName: string,
+    rawInput: unknown,
+    now = Date.now(),
+  ): HumanPresenceItem | null {
+    if (principal.kind !== "human") return null;
+    const obj = (rawInput && typeof rawInput === "object" ? rawInput : {}) as Record<string, unknown>;
+    const nodeId =
+      typeof obj.nodeId === "string"
+        ? obj.nodeId
+        : typeof obj.collectionId === "string"
+          ? obj.collectionId
+          : undefined;
+    const isWrite = WRITE_OPS.has(opName);
+    const wsMap = this.humansByWorkspace.get(principal.workspace_id);
+    const rawPrev = wsMap?.get(principal.id);
+    const prev = rawPrev && rawPrev.expiresAt > now ? rawPrev : undefined;
+    const keepEditing =
+      !isWrite &&
+      prev?.activity === "editing" &&
+      now - new Date(prev.updatedAt).getTime() < EDIT_STICKY_MS;
+    const activity: "viewing" | "editing" = isWrite || keepEditing ? "editing" : "viewing";
+    return this.recordHumanHeartbeat(principal, {
+      nodeId,
+      activity,
+      op: opName,
+      summary: describeAgentActivity(opName, rawInput),
+      now,
+    });
+  }
+
   /** 人类中断会话或停用 Agent 时立即清除在线态，并向所在文档协作房间广播退出 */
   clear(workspaceId: string, principalId: string): void {
     const wsMap = this.byWorkspace.get(workspaceId);
-    if (!wsMap) return;
-    const prev = wsMap.get(principalId);
-    if (!prev) return;
-    wsMap.delete(principalId);
-    if (prev.nodeId && this.onNodeClear) {
-      this.onNodeClear(prev.nodeId, principalId);
+    if (wsMap) {
+      const prev = wsMap.get(principalId);
+      if (prev) {
+        wsMap.delete(principalId);
+        if (prev.nodeId && this.onNodeClear) {
+          this.onNodeClear(prev.nodeId, principalId);
+        }
+      }
     }
+    const hMap = this.humansByWorkspace.get(workspaceId);
+    hMap?.delete(principalId);
   }
 
   listActive(workspaceId: string, nodeId?: string | null, now = Date.now()): AgentPresenceItem[] {
@@ -237,5 +342,38 @@ export class AgentActivityTracker {
       out.push(entry);
     }
     return out;
+  }
+
+  listActiveHumans(workspaceId: string, nodeId?: string | null, now = Date.now()): HumanPresenceItem[] {
+    const wsMap = this.humansByWorkspace.get(workspaceId);
+    if (!wsMap) return [];
+    const out: HumanPresenceItem[] = [];
+    for (const [id, entry] of wsMap.entries()) {
+      if (entry.expiresAt <= now) {
+        wsMap.delete(id);
+        continue;
+      }
+      if (nodeId && entry.nodeId !== nodeId) continue;
+      out.push(entry);
+    }
+    return out;
+  }
+
+  listAll(
+    workspaceId: string,
+    nodeId?: string | null,
+    now = Date.now(),
+  ): {
+    agents: AgentPresenceItem[];
+    humans: HumanPresenceItem[];
+    all: PresenceItem[];
+  } {
+    const agents = this.listActive(workspaceId, nodeId, now);
+    const humans = this.listActiveHumans(workspaceId, nodeId, now);
+    return {
+      agents,
+      humans,
+      all: [...agents, ...humans],
+    };
   }
 }

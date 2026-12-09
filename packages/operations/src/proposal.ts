@@ -12,7 +12,7 @@
 
 import { ulid, AppError } from "@syno/shared";
 import type { PoolClient } from "pg";
-import type { ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
+import type { AgentSpaceTrustRow, ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
 import type { OpContext } from "./types.js";
 import { recordChange } from "./audit.js";
 import { assertAccess, subjectOf } from "./policy.js";
@@ -22,15 +22,39 @@ import {
   evaluateProposalChangesStaleness,
   resolveSnapshotNodeId,
 } from "./proposal-stale.js";
-import { AUTO_EXECUTE_THRESHOLD, loadTrustStats, shouldPromote } from "./trust.js";
+import {
+  AUTO_DEMOTE_CONSECUTIVE_REJECTIONS,
+  AUTO_EXECUTE_THRESHOLD,
+  CIRCUIT_BREAKER_CONSECUTIVE_REJECTIONS,
+  CIRCUIT_BREAKER_FREEZE_MINUTES,
+  loadEffectiveTrustLevel,
+  loadSpaceTrustStats,
+  loadTrustStats,
+  resolveProposalSpaceIds,
+  shouldPromote,
+} from "./trust.js";
 
 /** 批准后若触发信任阶梯升级，返回升级详情 */
 export interface TrustPromotion {
   agentId: string;
+  spaceId?: string;
   from: number;
   to: number;
   approvals: number;
   rejections: number;
+}
+
+export interface RejectProposalOptions {
+  /** 可选：将驳回理由同步沉淀为目标空间的持久化协作准则 */
+  saveAsGuideline?: {
+    title?: string;
+  };
+}
+
+export interface RejectProposalResult {
+  guidelineIds: string[];
+  autoDemotedSpaces: string[];
+  trippedCircuitBreakerSpaces: string[];
 }
 
 export interface ApproveProposalOptions {
@@ -226,13 +250,14 @@ export async function approveProposal(
   const author = authorRes.rows[0];
   if (!author) throw new AppError("not_found", "提案作者不存在");
 
-  // 在重放修改数据库之前规划要执行的变更与载荷（并生成部分接受快照）
+  // 在重放修改数据库之前规划要执行的变更与载荷（传入审批人主体确保隐藏块不泄漏至 resolution）
   const plan = await planProposalExecution(
     c,
     ctx.principal.workspace_id,
     subjectOf(ctx.principal.id),
     pendingRes.rows,
     options?.selections,
+    ctx.principal,
   );
 
   const ignoreStale = options?.force === true || options?.allowStale === true;
@@ -279,9 +304,25 @@ export async function approveProposal(
     replayItems = staleness.executions.map((it) => ({ change: it.change, payload: it.payload }));
   }
 
+  // D11 委托重放：若提案提交时带有 act_by（人类触发共享 Agent），重放阶段仍强制校验 Invoker ∩ Agent 权限交集
+  let replayActBy: PrincipalRow | null = ctx.actByPrincipal ?? null;
+  const recordedActById = pendingRes.rows.find((ch) => Boolean(ch.act_by))?.act_by ?? null;
+  if (recordedActById) {
+    const actRes = await c.query<PrincipalRow>(
+      "select * from principals where id = $1",
+      [recordedActById],
+    );
+    const actPrincipal = actRes.rows[0];
+    if (!actPrincipal) {
+      throw new AppError("forbidden", "委托权限不足：触发者主体不存在，无法重放委托提案");
+    }
+    replayActBy = actPrincipal;
+  }
+
   const replayCtx: OpContext = {
     ...ctx,
     principal: author,
+    actByPrincipal: replayActBy,
     credentialId: null,
     sessionId: proposal.session_id,
     proposalId,
@@ -343,30 +384,92 @@ export async function approveProposal(
     status: "applied",
   });
 
-  // 信任阶梯：本次完整批准已计入统计，满足条件则升级到自动执行阈值
+  // 信任阶梯：空间级隔离升级（绝不跨空间解锁）；工作空间级提案（如 space.create）沿用全局信任升级
   let promoted: TrustPromotion | null = null;
   if (author.kind === "agent") {
-    const stats = await loadTrustStats(c, author.id);
-    if (shouldPromote(author.trust_level, stats)) {
-      await c.query(`update principals set trust_level = $2 where id = $1`, [
-        author.id,
-        AUTO_EXECUTE_THRESHOLD,
-      ]);
-      promoted = {
-        agentId: author.id,
-        from: author.trust_level,
-        to: AUTO_EXECUTE_THRESHOLD,
-        approvals: stats.approvals,
-        rejections: stats.rejections,
-      };
-      await recordChange(c, ctx, {
-        op: "agent.trust.promote",
-        nodeId: null,
-        riskClass: 2,
-        payload: { ...promoted, trigger: "proposal.approve", proposalId },
-        inverse: { kind: "agent.update", agentId: author.id, trustLevel: author.trust_level },
-        status: "applied",
-      });
+    const affectedSpaceIds = await resolveProposalSpaceIds(
+      c,
+      ctx.principal.workspace_id,
+      pendingRes.rows,
+    );
+
+    if (affectedSpaceIds.length > 0) {
+      for (const sid of affectedSpaceIds) {
+        const curTrust = await loadEffectiveTrustLevel(c, author, sid, {
+          enforceCircuitBreaker: false,
+        });
+        await c.query(
+          `insert into agent_space_trust
+             (workspace_id, principal_id, space_id, trust_level, consecutive_rejections, updated_at)
+           values ($1, $2, $3, $4, 0, now())
+           on conflict (workspace_id, principal_id, space_id) do update
+             set consecutive_rejections = 0,
+                 updated_at = now()`,
+          [ctx.principal.workspace_id, author.id, sid, curTrust.trustLevel],
+        );
+
+        const stats = await loadSpaceTrustStats(
+          c,
+          ctx.principal.workspace_id,
+          author.id,
+          sid,
+        );
+        if (shouldPromote(curTrust.trustLevel, stats)) {
+          await c.query(
+            `update agent_space_trust
+                set trust_level = $4,
+                    consecutive_rejections = 0,
+                    updated_at = now()
+              where workspace_id = $1 and principal_id = $2 and space_id = $3`,
+            [ctx.principal.workspace_id, author.id, sid, AUTO_EXECUTE_THRESHOLD],
+          );
+          const promo: TrustPromotion = {
+            agentId: author.id,
+            spaceId: sid,
+            from: curTrust.trustLevel,
+            to: AUTO_EXECUTE_THRESHOLD,
+            approvals: stats.approvals,
+            rejections: stats.rejections,
+          };
+          if (!promoted) promoted = promo;
+          await recordChange(c, ctx, {
+            op: "agent.trust.promote",
+            nodeId: null,
+            riskClass: 2,
+            payload: { ...promo, trigger: "proposal.approve", proposalId },
+            inverse: {
+              kind: "agent.update",
+              agentId: author.id,
+              spaceId: sid,
+              trustLevel: curTrust.trustLevel,
+            },
+            status: "applied",
+          });
+        }
+      }
+    } else {
+      const stats = await loadTrustStats(c, author.id);
+      if (shouldPromote(author.trust_level, stats)) {
+        await c.query(`update principals set trust_level = $2 where id = $1`, [
+          author.id,
+          AUTO_EXECUTE_THRESHOLD,
+        ]);
+        promoted = {
+          agentId: author.id,
+          from: author.trust_level,
+          to: AUTO_EXECUTE_THRESHOLD,
+          approvals: stats.approvals,
+          rejections: stats.rejections,
+        };
+        await recordChange(c, ctx, {
+          op: "agent.trust.promote",
+          nodeId: null,
+          riskClass: 2,
+          payload: { ...promoted, trigger: "proposal.approve", proposalId },
+          inverse: { kind: "agent.update", agentId: author.id, trustLevel: author.trust_level },
+          status: "applied",
+        });
+      }
     }
   }
 
@@ -374,15 +477,16 @@ export async function approveProposal(
 }
 
 /**
- * 拒绝提案：通过 proposal_id FK 找到所有关联变更，标记为 rejected。
- * 写入审计记录。
+ * 拒绝提案：通过 proposal_id FK 找到所有关联变更，更新提案为 rejected；
+ * 同时触发空间级连续驳回统计（连续 2 次自动降级、连续 3 次触发熔断暂停）与可选空间准则沉淀。
  */
 export async function rejectProposal(
   c: PoolClient,
   ctx: OpContext,
   proposalId: string,
   reason: string | null,
-): Promise<void> {
+  options?: RejectProposalOptions,
+): Promise<RejectProposalResult> {
   const res = await c.query<ProposalRow>(
     `select * from proposals where id = $1 and workspace_id = $2 for update`,
     [proposalId, ctx.principal.workspace_id],
@@ -414,15 +518,142 @@ export async function rejectProposal(
     [ctx.principal.id, proposalId, reason],
   );
 
+  const affectedSpaceIds = await resolveProposalSpaceIds(
+    c,
+    ctx.principal.workspace_id,
+    pendingRes.rows,
+  );
+
+  // 可选：将人类驳回理由自动沉淀为目标空间的持久化协作准则
+  const guidelineIds: string[] = [];
+  if (options?.saveAsGuideline && reason && reason.trim().length > 0 && affectedSpaceIds.length > 0) {
+    const guidelineTitle =
+      options.saveAsGuideline.title?.trim() || `驳回规范：${proposal.title.slice(0, 60)}`;
+    for (const sid of affectedSpaceIds) {
+      const gid = ulid();
+      await c.query(
+        `insert into space_guidelines
+           (id, workspace_id, space_id, title, rule_text, source_proposal_id, created_by, enabled)
+         values ($1, $2, $3, $4, $5, $6, $7, true)`,
+        [gid, ctx.principal.workspace_id, sid, guidelineTitle, reason.trim(), proposalId, ctx.principal.id],
+      );
+      guidelineIds.push(gid);
+    }
+  }
+
   // 为拒绝动作本身写入审计记录
   await recordChange(c, ctx, {
     op: "proposal.reject",
     nodeId: null,
     riskClass: 2,
-    payload: { proposalId, reason },
+    payload: {
+      proposalId,
+      reason,
+      ...(guidelineIds.length > 0 ? { guidelineIds } : {}),
+    },
     inverse: null,
     status: "applied",
   });
+
+  // 空间级自动降级（连续 2 次驳回且 >= L3 → 降至 L2）与异常熔断器（连续 3 次驳回 → 冻结 30 分钟）
+  const autoDemotedSpaces: string[] = [];
+  const trippedCircuitBreakerSpaces: string[] = [];
+  const authorRes = await c.query<PrincipalRow>(
+    "select * from principals where id = $1 and workspace_id = $2",
+    [proposal.author_id, ctx.principal.workspace_id],
+  );
+  const author = authorRes.rows[0];
+  if (author && author.kind === "agent" && affectedSpaceIds.length > 0) {
+    for (const sid of affectedSpaceIds) {
+      const curRowRes = await c.query<AgentSpaceTrustRow>(
+        `select * from agent_space_trust
+          where workspace_id = $1 and principal_id = $2 and space_id = $3`,
+        [ctx.principal.workspace_id, author.id, sid],
+      );
+      const curRow = curRowRes.rows[0];
+      const curTrustLevel = curRow ? curRow.trust_level : author.trust_level;
+      const nextConsec = (curRow?.consecutive_rejections ?? 0) + 1;
+
+      const shouldAutoDemote =
+        nextConsec >= AUTO_DEMOTE_CONSECUTIVE_REJECTIONS &&
+        curTrustLevel >= AUTO_EXECUTE_THRESHOLD;
+      const nextTrustLevel = shouldAutoDemote ? 2 : curTrustLevel;
+
+      const shouldTrip = nextConsec >= CIRCUIT_BREAKER_CONSECUTIVE_REJECTIONS;
+      const frozenUntil = shouldTrip
+        ? new Date(Date.now() + CIRCUIT_BREAKER_FREEZE_MINUTES * 60_000)
+        : null;
+      const freezeReason = shouldTrip ? "连续 3 次提案被驳回，触发自动熔断" : null;
+
+      await c.query(
+        `insert into agent_space_trust
+           (workspace_id, principal_id, space_id, trust_level, consecutive_rejections,
+            frozen_until, freeze_reason, trust_reset_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, case when $8::boolean then now() else null end, now())
+         on conflict (workspace_id, principal_id, space_id) do update
+           set trust_level = excluded.trust_level,
+               consecutive_rejections = excluded.consecutive_rejections,
+               frozen_until = coalesce(excluded.frozen_until, agent_space_trust.frozen_until),
+               freeze_reason = coalesce(excluded.freeze_reason, agent_space_trust.freeze_reason),
+               trust_reset_at = case when $8::boolean then now() else agent_space_trust.trust_reset_at end,
+               updated_at = now()`,
+        [
+          ctx.principal.workspace_id,
+          author.id,
+          sid,
+          nextTrustLevel,
+          nextConsec,
+          frozenUntil,
+          freezeReason,
+          shouldAutoDemote,
+        ],
+      );
+
+      if (shouldAutoDemote) {
+        autoDemotedSpaces.push(sid);
+        await recordChange(c, ctx, {
+          op: "agent.trust.auto_demote",
+          nodeId: null,
+          riskClass: 2,
+          payload: {
+            agentId: author.id,
+            spaceId: sid,
+            from: curTrustLevel,
+            to: 2,
+            consecutiveRejections: nextConsec,
+            proposalId,
+          },
+          inverse: null,
+          status: "applied",
+        });
+      }
+
+      if (shouldTrip) {
+        trippedCircuitBreakerSpaces.push(sid);
+        await recordChange(c, ctx, {
+          op: "agent.circuit_breaker.trip",
+          nodeId: null,
+          riskClass: 3,
+          payload: {
+            agentId: author.id,
+            spaceId: sid,
+            consecutiveRejections: nextConsec,
+            frozenUntil: frozenUntil!.toISOString(),
+            freezeReason,
+            proposalId,
+          },
+          inverse: null,
+          status: "applied",
+        });
+      }
+    }
+  }
+
+  return {
+    guidelineIds,
+    autoDemotedSpaces,
+    trippedCircuitBreakerSpaces,
+  };
 }
 
 /**

@@ -11,12 +11,16 @@ const KEEPALIVE_INTERVAL_MS = 25_000;
 
 export type ParsedMcpResourceUri =
   | { kind: "workspace_tree"; workspaceId: string }
+  | { kind: "workspace_presence"; workspaceId: string }
   | { kind: "node"; nodeId: string; format: "md" | "json" }
   | { kind: "schema"; collectionId: string };
 
 export function parseMcpResourceUri(uri: string): ParsedMcpResourceUri | null {
   const treeMatch = /^syno:\/\/workspace\/([^/]+)\/tree$/.exec(uri);
   if (treeMatch) return { kind: "workspace_tree", workspaceId: treeMatch[1]! };
+
+  const presenceMatch = /^syno:\/\/workspace\/([^/]+)\/presence$/.exec(uri);
+  if (presenceMatch) return { kind: "workspace_presence", workspaceId: presenceMatch[1]! };
 
   const mdMatch = /^syno:\/\/node\/([^/]+)\/md$/.exec(uri);
   if (mdMatch) return { kind: "node", nodeId: mdMatch[1]!, format: "md" };
@@ -43,7 +47,10 @@ interface McpSessionState {
 
 interface InflightCall {
   controller: AbortController;
+  principalId: string;
   sessionId: string | null;
+  taskId: string | null;
+  agentSessionId: string | null;
 }
 
 /**
@@ -251,11 +258,18 @@ export class McpSessionHub {
     principalId: string,
     requestId: string | number | null | undefined,
     sessionId?: string | null,
+    opts?: { taskId?: string | null; agentSessionId?: string | null },
   ): AbortController {
     const controller = new AbortController();
     if (requestId === null || requestId === undefined) return controller;
     const key = `${principalId}:${String(requestId)}`;
-    this.inflight.set(key, { controller, sessionId: sessionId ?? null });
+    this.inflight.set(key, {
+      controller,
+      principalId,
+      sessionId: sessionId ?? null,
+      taskId: opts?.taskId ?? null,
+      agentSessionId: opts?.agentSessionId ?? null,
+    });
     return controller;
   }
 
@@ -276,6 +290,34 @@ export class McpSessionHub {
     this.inflight.delete(key);
     entry.controller.abort(new AppError("cancelled", reason || "请求已取消"));
     return true;
+  }
+
+  /** 按 taskId、agentSessionId 或 MCP SessionId 批量中止关联的在途请求（供 MCP tasks/cancel 使用） */
+  cancelInflightByTaskOrSession(opts: {
+    principalId?: string | null;
+    taskId?: string | null;
+    agentSessionId?: string | null;
+    mcpSessionId?: string | null;
+    reason?: string;
+  }): number {
+    let aborted = 0;
+    for (const [key, entry] of this.inflight.entries()) {
+      const matchTask = Boolean(opts.taskId && entry.taskId === opts.taskId);
+      const matchAgentSession = Boolean(
+        opts.agentSessionId && entry.agentSessionId === opts.agentSessionId,
+      );
+      const matchMcpSession = Boolean(
+        opts.mcpSessionId &&
+          entry.sessionId === opts.mcpSessionId &&
+          (!opts.principalId || entry.principalId === opts.principalId),
+      );
+      if (matchTask || matchAgentSession || matchMcpSession) {
+        this.inflight.delete(key);
+        entry.controller.abort(new AppError("cancelled", opts.reason || "关联任务已取消"));
+        aborted += 1;
+      }
+    }
+    return aborted;
   }
 
   async notifyNodeUpdated(

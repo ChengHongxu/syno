@@ -5,9 +5,25 @@ import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "../block-acl.js";
-import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { hasNodesPlainTextColumn, recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
-import { hasNodeEmbeddingsTable, hasPgVectorColumn } from "../embedding-indexer.js";
+import {
+  hasNodeChunksTable,
+  hasNodeEmbeddingsTable,
+  hasPgVectorColumn,
+} from "../embedding-indexer.js";
+import {
+  EPISTEMIC_TIERS,
+  MIN_TRUST_TIERS,
+  computeEpistemicTier,
+  detectUnreviewedAgentBlocks,
+  epistemicWeight,
+  hasNodesEpistemicColumns,
+  loadWorkspaceAgentPrincipalIds,
+  meetsMinTrustTier,
+  type EpistemicTier,
+  type MinTrustTier,
+} from "../epistemic.js";
 
 const MIN_SEMANTIC_SIMILARITY = 0.25;
 
@@ -49,32 +65,57 @@ interface SearchCandidateRow {
   space_id: string;
   updated_at: Date;
   doc: unknown;
+  props: Record<string, unknown> | null;
+  review_state: string;
+  stale_reason: string | null;
+  updated_by_kind: string | null;
   rank_score: number;
   lex_rank: number | null;
   vec_rank: number | null;
   sim_score: number;
   rrf_score: number;
+  matched_heading_path: string | null;
+  matched_chunk_content: string | null;
+}
+
+function buildTrustPushdownSql(minTrustTier: MinTrustTier, alias = "n"): string {
+  switch (minTrustTier) {
+    case "verified":
+      return `and ${alias}.review_state = 'verified'`;
+    case "reviewed":
+      return `and ${alias}.review_state in ('verified', 'reviewed')`;
+    case "human_or_reviewed":
+      return `and ${alias}.review_state <> 'stale'`;
+    case "any":
+      return "";
+  }
 }
 
 /**
- * 检索 v2：关键词（BM25 / pg_trgm）+ 语义向量（pgvector / syno_cosine_similarity）+ SQL RRF(k=60) 混合融合。
+ * 检索 v2（Phase 2 升级）：
+ * 关键词（BM25 / pg_trgm，覆盖文档正文与集合记录 props）+ H1/H2 语义分块向量（node_chunks 优先、node_embeddings 回退）
+ * + SQL RRF(k=60) 融合 + Epistemic 可信层级加权与最低可信度过滤。
  *
  * 安全基线：
  * 1. 先按工作空间与节点 viewer ACL 过滤，再排名与截断；
- * 2. 向量索引构建阶段已剥离 `deny_read` 块；检索输出阶段对所有候选再执行一次 `redactBlockTree`，
- *    并用脱敏后纯文本重新核验词元与清零未通过词元的 lexical RRF 加成，消除侧信道。
+ * 2. 向量分块索引构建阶段已剥离 `deny_read` 块，且 `node_chunks` 关联有效 `node_embeddings` 随 `blockAcl.upsert` 同步失效；
+ *    检索输出阶段对所有候选再执行一次 `redactBlockTree`，并用脱敏后纯文本重新核验词元与清零未通过词元的 lexical RRF 加成，消除侧信道。
  */
 export const search = defineOp({
   name: "search",
   title: "检索知识",
   description:
-    "在当前身份可访问的范围内检索文档标题与正文，支持关键词、纯语义向量及 RRF(k=60) 混合检索，返回块级命中片段。" +
+    "在当前身份可访问的范围内检索文档标题、正文与集合记录结构化属性，支持关键词、H1/H2 分块语义向量及 RRF(k=60) 混合检索，按可信层级（verified > reviewed > human_draft > agent_unreviewed > stale）加权排序。" +
     "回答「某个主题在哪里被记录过」时首选此工具；结果已严格按权限过滤，不会返回无权访问的内容。",
   input: z.object({
     query: z.string().min(1).max(200),
     limit: z.number().int().min(1).max(50).default(10),
     spaceId: z.string().optional(),
     mode: z.enum(["hybrid", "keyword", "semantic"]).default("hybrid"),
+    minTrustTier: z
+      .enum(MIN_TRUST_TIERS)
+      .default("any")
+      .describe("可选最低可信层级过滤：any / human_or_reviewed / reviewed / verified"),
   }),
   output: z.object({
     hits: z.array(
@@ -84,9 +125,18 @@ export const search = defineOp({
         spaceId: z.string(),
         updatedAt: z.string(),
         snippet: z.string(),
-        blockId: z.string().nullable().describe("命中的块；命中标题或全文语义时可为对应首块或 null"),
+        blockId: z.string().nullable().describe("命中的块；命中标题、记录属性或全文语义时可为对应块或 null"),
         matchIn: z.enum(["title", "body"]).describe("命中位置；标题命中优先展示"),
         matchSource: z.enum(["keyword", "semantic", "hybrid"]).optional().describe("命中来源：关键词/语义/混合融合"),
+        epistemicTier: z
+          .enum(EPISTEMIC_TIERS)
+          .describe("知识可信层级：verified / reviewed / human_draft / agent_unreviewed / stale"),
+        reviewState: z.string().describe("节点审阅状态"),
+        staleReason: z.string().nullable().describe("节点过期/级联污染原因"),
+        matchedHeadingPath: z
+          .string()
+          .nullable()
+          .describe("命中的 H1/H2 章节路径（如 架构设计 > 权限模型）"),
       }),
     ),
     engine: z.enum(["bm25+vector-rrf", "trgm+vector-rrf", "bm25", "trgm", "vector"]).optional(),
@@ -102,6 +152,7 @@ export const search = defineOp({
     }
     ctx.reportProgress?.(1, 3, "准备关键词与向量检索参数");
 
+    const minTrustTier: MinTrustTier = input.minTrustTier ?? "any";
     const terms = tokenizeQuery(input.query);
     const whole = input.query.trim().toLowerCase();
     const subject = subjectOf(ctx.principal.id);
@@ -109,13 +160,18 @@ export const search = defineOp({
 
     const hasPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
     const bm25Ready = hasPlainText && (await hasParadeDbBm25(c, ctx.pool));
+    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
+    const staleColSql = hasEpistemicCols ? "n.stale_reason" : "null::text as stale_reason";
+    const trustFilterSql = buildTrustPushdownSql(minTrustTier, "n");
 
     let queryVec: number[] | null = null;
     let pgVectorReady = false;
+    let chunksReady = false;
     const provider = input.mode !== "keyword" ? (ctx.embeddingProvider ?? null) : null;
 
     if (provider && (await hasNodeEmbeddingsTable(c, ctx.pool))) {
       pgVectorReady = await hasPgVectorColumn(c, ctx.pool);
+      chunksReady = await hasNodeChunksTable(c, ctx.pool);
       try {
         const embedded = await provider.embed([input.query], {
           signal: ctx.signal,
@@ -163,19 +219,23 @@ export const search = defineOp({
           const bm25Idx = params.length;
           ctes.push(
             `lex_raw as (
-              select n.id, n.title, n.space_id, n.updated_at, n.doc,
+              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
+                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
                      coalesce(paradedb.score(n.id), 0)::double precision as rank_score
                 from nodes n
+                left join principals up on up.id = n.updated_by
                where n.workspace_id = $1
                  and n.deleted_at is null
                  and ($2::text is null or n.space_id = $2)
+                 ${trustFilterSql}
                  and (n.title @@@ $${bm25Idx} or n.plain_text @@@ $${bm25Idx})
                  and ${aclSql}
                order by rank_score desc, n.updated_at desc
                limit ${candidateLimit}
             )`,
             `lexical as (
-              select id, title, space_id, updated_at, doc, rank_score,
+              select id, title, space_id, updated_at, doc, props,
+                     review_state, stale_reason, updated_by_kind, rank_score,
                      row_number() over (order by rank_score desc, updated_at desc) as lex_rank
                 from lex_raw
             )`,
@@ -186,8 +246,8 @@ export const search = defineOp({
             params.push(esc(t));
             const idx = params.length;
             return hasPlainText
-              ? `(n.title ilike $${idx} escape '\\' or n.plain_text ilike $${idx} escape '\\' or (n.plain_text is null and n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`
-              : `(n.title ilike $${idx} escape '\\' or (n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`;
+              ? `(n.title ilike $${idx} escape '\\' or n.plain_text ilike $${idx} escape '\\' or (n.type = 'record' and n.props is not null and n.props::text ilike $${idx} escape '\\') or (n.plain_text is null and n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`
+              : `(n.title ilike $${idx} escape '\\' or (n.type = 'record' and n.props is not null and n.props::text ilike $${idx} escape '\\') or (n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`;
           });
           params.push(whole);
           const wholeIdx = params.length;
@@ -197,19 +257,23 @@ export const search = defineOp({
 
           ctes.push(
             `lex_raw as (
-              select n.id, n.title, n.space_id, n.updated_at, n.doc,
+              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
+                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
                      ${rankExpr} as rank_score
                 from nodes n
+                left join principals up on up.id = n.updated_by
                where n.workspace_id = $1
                  and n.deleted_at is null
                  and ($2::text is null or n.space_id = $2)
+                 ${trustFilterSql}
                  and ${termPreds.join(" and ")}
                  and ${aclSql}
                order by rank_score desc, n.updated_at desc
                limit ${candidateLimit}
             )`,
             `lexical as (
-              select id, title, space_id, updated_at, doc, rank_score,
+              select id, title, space_id, updated_at, doc, props,
+                     review_state, stale_reason, updated_by_kind, rank_score,
                      row_number() over (order by rank_score desc, updated_at desc) as lex_rank
                 from lex_raw
             )`,
@@ -220,39 +284,121 @@ export const search = defineOp({
       if (useSemantic) {
         params.push(provider!.model);
         const modelIdx = params.length;
-        let simExpr: string;
+
+        let arrayVecIdx = -1;
+        if (chunksReady || !pgVectorReady) {
+          params.push(queryVec);
+          arrayVecIdx = params.length;
+        }
+
+        let embSimExpr: string;
         if (pgVectorReady) {
           params.push(formatPgVectorLiteral(queryVec!));
-          const vecIdx = params.length;
-          simExpr = `coalesce(1.0 - (e.embedding_vec <=> $${vecIdx}::vector), 0.0)::double precision`;
+          const pgVecIdx = params.length;
+          embSimExpr = `coalesce(1.0 - (e.embedding_vec <=> $${pgVecIdx}::vector), 0.0)::double precision`;
         } else {
-          params.push(queryVec);
-          const vecIdx = params.length;
-          simExpr = `syno_cosine_similarity(e.embedding, $${vecIdx}::double precision[])::double precision`;
+          embSimExpr = `syno_cosine_similarity(e.embedding, $${arrayVecIdx}::double precision[])::double precision`;
         }
         const vecReadyCond = pgVectorReady ? "and e.embedding_vec is not null" : "";
-        ctes.push(
-          `sem_raw as (
-            select n.id, n.title, n.space_id, n.updated_at, n.doc,
-                   ${simExpr} as sim_score
-              from node_embeddings e
-              join nodes n on n.id = e.node_id
-             where n.workspace_id = $1
-               and n.deleted_at is null
-               and ($2::text is null or n.space_id = $2)
-               and e.model = $${modelIdx}
-               ${vecReadyCond}
-               and ${aclSql}
-               and ${simExpr} >= ${MIN_SEMANTIC_SIMILARITY}
-             order by sim_score desc, n.updated_at desc
-             limit ${candidateLimit}
-          )`,
-          `semantic as (
-            select id, title, space_id, updated_at, doc, sim_score,
-                   row_number() over (order by sim_score desc, updated_at desc) as vec_rank
-              from sem_raw
-          )`,
-        );
+
+        if (chunksReady) {
+          const chunkSimExpr = `syno_cosine_similarity(nc.embedding, $${arrayVecIdx}::double precision[])::double precision`;
+          ctes.push(
+            `sem_chunks as (
+              select distinct on (nc.node_id)
+                     nc.node_id,
+                     ${chunkSimExpr} as sim_score,
+                     nc.heading_path,
+                     nc.content as chunk_content
+                from node_chunks nc
+                join node_embeddings ne on ne.node_id = nc.node_id and ne.model = nc.model
+                join nodes n on n.id = nc.node_id
+               where n.workspace_id = $1
+                 and n.deleted_at is null
+                 and ($2::text is null or n.space_id = $2)
+                 ${trustFilterSql}
+                 and nc.model = $${modelIdx}
+                 and ${aclSql}
+                 and ${chunkSimExpr} >= ${MIN_SEMANTIC_SIMILARITY}
+               order by nc.node_id, sim_score desc, nc.chunk_index asc
+            )`,
+            `sem_fallback as (
+              select e.node_id,
+                     ${embSimExpr} as sim_score,
+                     null::text as heading_path,
+                     null::text as chunk_content
+                from node_embeddings e
+                join nodes n on n.id = e.node_id
+               where n.workspace_id = $1
+                 and n.deleted_at is null
+                 and ($2::text is null or n.space_id = $2)
+                 ${trustFilterSql}
+                 and e.model = $${modelIdx}
+                 ${vecReadyCond}
+                 and ${aclSql}
+                 and not exists (
+                   select 1 from node_chunks nc2
+                    where nc2.node_id = e.node_id
+                      and nc2.model = $${modelIdx}
+                 )
+                 and ${embSimExpr} >= ${MIN_SEMANTIC_SIMILARITY}
+            )`,
+            `sem_union as (
+              select * from sem_chunks
+              union all
+              select * from sem_fallback
+            )`,
+            `sem_raw as (
+              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
+                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
+                     u.sim_score,
+                     u.heading_path as matched_heading_path,
+                     u.chunk_content as matched_chunk_content
+                from sem_union u
+                join nodes n on n.id = u.node_id
+                left join principals up on up.id = n.updated_by
+               order by u.sim_score desc, n.updated_at desc
+               limit ${candidateLimit}
+            )`,
+            `semantic as (
+              select id, title, space_id, updated_at, doc, props,
+                     review_state, stale_reason, updated_by_kind,
+                     sim_score, matched_heading_path, matched_chunk_content,
+                     row_number() over (order by sim_score desc, updated_at desc) as vec_rank
+                from sem_raw
+            )`,
+          );
+        } else {
+          ctes.push(
+            `sem_raw as (
+              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
+                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
+                     ${embSimExpr} as sim_score,
+                     null::text as matched_heading_path,
+                     null::text as matched_chunk_content
+                from node_embeddings e
+                join nodes n on n.id = e.node_id
+                left join principals up on up.id = n.updated_by
+               where n.workspace_id = $1
+                 and n.deleted_at is null
+                 and ($2::text is null or n.space_id = $2)
+                 ${trustFilterSql}
+                 and e.model = $${modelIdx}
+                 ${vecReadyCond}
+                 and ${aclSql}
+                 and ${embSimExpr} >= ${MIN_SEMANTIC_SIMILARITY}
+               order by sim_score desc, n.updated_at desc
+               limit ${candidateLimit}
+            )`,
+            `semantic as (
+              select id, title, space_id, updated_at, doc, props,
+                     review_state, stale_reason, updated_by_kind,
+                     sim_score, matched_heading_path, matched_chunk_content,
+                     row_number() over (order by sim_score desc, updated_at desc) as vec_rank
+                from sem_raw
+            )`,
+          );
+        }
       }
 
       let finalSelect: string;
@@ -265,11 +411,17 @@ export const search = defineOp({
                  coalesce(l.space_id, s.space_id) as space_id,
                  coalesce(l.updated_at, s.updated_at) as updated_at,
                  coalesce(l.doc, s.doc) as doc,
+                 coalesce(l.props, s.props) as props,
+                 coalesce(l.review_state, s.review_state) as review_state,
+                 coalesce(l.stale_reason, s.stale_reason) as stale_reason,
+                 coalesce(l.updated_by_kind, s.updated_by_kind) as updated_by_kind,
                  coalesce(l.rank_score, 0)::double precision as rank_score,
                  l.lex_rank::int as lex_rank,
                  s.vec_rank::int as vec_rank,
                  coalesce(s.sim_score, 0)::double precision as sim_score,
-                 (coalesce(1.0 / (60.0 + l.lex_rank), 0.0) + coalesce(1.0 / (60.0 + s.vec_rank), 0.0))::double precision as rrf_score
+                 (coalesce(1.0 / (60.0 + l.lex_rank), 0.0) + coalesce(1.0 / (60.0 + s.vec_rank), 0.0))::double precision as rrf_score,
+                 s.matched_heading_path,
+                 s.matched_chunk_content
             from lexical l
             full outer join semantic s on s.id = l.id
            order by rrf_score desc, coalesce(l.updated_at, s.updated_at) desc
@@ -277,24 +429,30 @@ export const search = defineOp({
       } else if (useSemantic) {
         engine = "vector";
         finalSelect = `
-          select s.id, s.title, s.space_id, s.updated_at, s.doc,
+          select s.id, s.title, s.space_id, s.updated_at, s.doc, s.props,
+                 s.review_state, s.stale_reason, s.updated_by_kind,
                  0.0::double precision as rank_score,
                  null::int as lex_rank,
                  s.vec_rank::int as vec_rank,
                  s.sim_score::double precision as sim_score,
-                 (1.0 / (60.0 + s.vec_rank))::double precision as rrf_score
+                 (1.0 / (60.0 + s.vec_rank))::double precision as rrf_score,
+                 s.matched_heading_path,
+                 s.matched_chunk_content
             from semantic s
            order by rrf_score desc, s.updated_at desc
            limit ${candidateLimit}`;
       } else {
         engine = allowBm25 ? "bm25" : "trgm";
         finalSelect = `
-          select l.id, l.title, l.space_id, l.updated_at, l.doc,
+          select l.id, l.title, l.space_id, l.updated_at, l.doc, l.props,
+                 l.review_state, l.stale_reason, l.updated_by_kind,
                  l.rank_score::double precision as rank_score,
                  l.lex_rank::int as lex_rank,
                  null::int as vec_rank,
                  0.0::double precision as sim_score,
-                 (1.0 / (60.0 + l.lex_rank))::double precision as rrf_score
+                 (1.0 / (60.0 + l.lex_rank))::double precision as rrf_score,
+                 null::text as matched_heading_path,
+                 null::text as matched_chunk_content
             from lexical l
            order by l.lex_rank asc
            limit ${candidateLimit}`;
@@ -318,12 +476,16 @@ export const search = defineOp({
       ({ rows, engine } = await runCandidatesQuery(false));
     }
 
-    ctx.reportProgress?.(2, 3, "正在进行块级权限脱敏与 RRF 重排序");
+    ctx.reportProgress?.(2, 3, "正在进行块级权限脱敏与可信层级加权排序");
     const denyReadMap = await loadBulkDenyReadByNode(
       c,
       ctx.principal,
       rows.map((r) => r.id),
     );
+    const agentPrincipalIds =
+      rows.length > 0
+        ? await loadWorkspaceAgentPrincipalIds(c, ctx.principal.workspace_id)
+        : new Set<string>();
 
     const isHybridOrVector =
       engine === "bm25+vector-rrf" || engine === "trgm+vector-rrf" || engine === "vector";
@@ -332,8 +494,20 @@ export const search = defineOp({
       const title = r.title.toLowerCase();
       const rawTree = isBlockTree(r.doc) ? r.doc : null;
       const denySet = denyReadMap.get(r.id);
-      const tree = rawTree && denySet ? redactBlockTree(rawTree, denySet) : rawTree;
-      const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}`;
+      const hasDenyRead = Boolean(denySet && denySet.size > 0);
+      const tree = rawTree && hasDenyRead ? redactBlockTree(rawTree, denySet!) : rawTree;
+
+      const epistemicTier: EpistemicTier = computeEpistemicTier({
+        reviewState: r.review_state,
+        updatedByKind: r.updated_by_kind,
+        hasUnreviewedAgentBlocks: detectUnreviewedAgentBlocks(tree, agentPrincipalIds),
+      });
+      if (!meetsMinTrustTier(epistemicTier, minTrustTier)) {
+        return [];
+      }
+
+      const propsText = recordPropsToPlainText(r.props);
+      const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}\n${propsText.toLowerCase()}`;
       const lexicalVerified =
         terms.length > 0 && terms.every((t) => visibleText.includes(t.toLowerCase()));
       const hasSemantic = r.vec_rank !== null;
@@ -343,13 +517,16 @@ export const search = defineOp({
         return [];
       }
 
-      let hit: BlockHit | null = null;
+      let hit: { blockId: string | null; snippet: string } | null = null;
       let matchIn: "title" | "body" = "body";
       let lexicalScore = 0;
       let titleRrfBoost = 0;
 
       if (hasLexicalHit) {
-        hit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
+        const blockHit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
+        const propsSnippet = !blockHit ? findPropsSnippet(propsText, whole, terms) : null;
+        hit = blockHit ?? (propsSnippet ? { blockId: null, snippet: propsSnippet } : null);
+
         const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
         if (title === whole) {
           lexicalScore = 100;
@@ -371,10 +548,15 @@ export const search = defineOp({
           lexicalScore = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
         }
       } else {
-        // 纯语义召回：优先从脱敏后可见块树提取匹配词元的块片段，否则提取首个非标题正文块
+        // 纯语义召回：优先提取匹配词元或语义分块对应的正文片段，其次回退到首个可见块
+        const chunkBody = r.matched_chunk_content
+          ? stripChunkPrefix(r.title, r.matched_heading_path ?? "", r.matched_chunk_content)
+          : "";
         hit =
           (lexicalVerified ? (findBlock(tree, whole) ?? findBlockByTerms(tree, terms)) : null) ??
-          findFirstVisibleBlock(tree);
+          (chunkBody ? findBlockMatchingChunk(tree, chunkBody, hasDenyRead) : null) ??
+          findFirstVisibleBlock(tree) ??
+          (propsText ? { blockId: null, snippet: propsText.slice(0, 140) } : null);
       }
 
       const matchSource: "keyword" | "semantic" | "hybrid" =
@@ -385,9 +567,17 @@ export const search = defineOp({
             : "semantic";
 
       // 若原关键词仅命中了 deny_read 块（lexicalVerified 为 false），清空其词法 RRF 加成，消除侧信道
-      const score = isHybridOrVector
+      const baseScore = isHybridOrVector
         ? computeRrfScore(hasLexicalHit ? r.lex_rank : null, r.vec_rank) + titleRrfBoost
         : lexicalScore + (Number.isFinite(r.rank_score) ? Math.min(r.rank_score * 5, 5) : 0);
+
+      // 施加可信层级权重：verified(1.35) > reviewed(1.15) > human_draft(1.0) > agent_unreviewed(0.72) > stale(0.55)
+      const score = baseScore * epistemicWeight(epistemicTier);
+
+      const matchedHeadingPath =
+        (r.matched_heading_path && r.matched_heading_path.trim()) ||
+        findHeadingPathForBlock(tree, hit?.blockId ?? null) ||
+        null;
 
       return [{
         r,
@@ -395,6 +585,8 @@ export const search = defineOp({
         score,
         matchIn,
         matchSource,
+        epistemicTier,
+        matchedHeadingPath,
       }];
     });
 
@@ -402,16 +594,22 @@ export const search = defineOp({
     ctx.reportProgress?.(3, 3, "检索完成");
 
     return {
-      hits: scored.slice(0, input.limit).map(({ r, hit, matchIn, matchSource }) => ({
-        nodeId: r.id,
-        title: r.title,
-        spaceId: r.space_id,
-        updatedAt: r.updated_at.toISOString(),
-        snippet: hit && hit.snippet !== r.title ? hit.snippet : "",
-        blockId: hit?.blockId ?? null,
-        matchIn,
-        matchSource,
-      })),
+      hits: scored.slice(0, input.limit).map(
+        ({ r, hit, matchIn, matchSource, epistemicTier, matchedHeadingPath }) => ({
+          nodeId: r.id,
+          title: r.title,
+          spaceId: r.space_id,
+          updatedAt: r.updated_at.toISOString(),
+          snippet: hit && hit.snippet !== r.title ? hit.snippet : "",
+          blockId: hit?.blockId ?? null,
+          matchIn,
+          matchSource,
+          epistemicTier,
+          reviewState: r.review_state,
+          staleReason: r.stale_reason ?? null,
+          matchedHeadingPath,
+        }),
+      ),
       engine,
     };
   },
@@ -484,6 +682,126 @@ function findFirstVisibleBlock(tree: BlockTree | null): BlockHit | null {
     return { blockId: id, snippet };
   }
   return null;
+}
+
+function stripChunkPrefix(title: string, headingPath: string, chunkContent: string): string {
+  const nl = chunkContent.indexOf("\n");
+  if (nl >= 0) {
+    const firstLine = chunkContent.slice(0, nl).trim();
+    const cleanTitle = title.replace(/\s+/g, " ").trim();
+    const expected =
+      cleanTitle && headingPath
+        ? `${cleanTitle} / ${headingPath}`
+        : cleanTitle || headingPath;
+    if (expected && (firstLine === expected || firstLine.startsWith(expected.slice(0, 40)))) {
+      return chunkContent.slice(nl + 1).trim();
+    }
+  }
+  return chunkContent.trim();
+}
+
+function findBlockMatchingChunk(
+  tree: BlockTree | null,
+  chunkBody: string,
+  hasDenyRead: boolean,
+): { blockId: string | null; snippet: string } | null {
+  const normalizedBody = chunkBody.replace(/\s+/g, " ").trim();
+  if (!normalizedBody) return null;
+  if (tree) {
+    const firstLine = (chunkBody.split("\n")[0] ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    const probe = normalizedBody.slice(0, 48).trim().toLowerCase();
+    const order = flatten(tree);
+
+    // 1. 优先在非标题块中精确命中分块前段（同时兼容滑窗切片，从命中偏移处截取片段）
+    if (probe.length >= 6) {
+      for (const id of order) {
+        const block = tree.blocks[id];
+        if (!block || block.type === "heading") continue;
+        const text = blockSearchText(block);
+        if (!text) continue;
+        const idx = text.toLowerCase().indexOf(probe);
+        if (idx >= 0) {
+          const from = idx;
+          const to = Math.min(text.length, from + 140);
+          const snippet = `${from > 0 ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`;
+          return { blockId: id, snippet };
+        }
+      }
+    }
+
+    // 2. 分块首行属于短段落（<48 字）时，精确匹配首行文本所在的非标题块
+    if (firstLine.length >= 4) {
+      for (const id of order) {
+        const block = tree.blocks[id];
+        if (!block || block.type === "heading") continue;
+        const text = blockSearchText(block);
+        if (!text) continue;
+        if (text.toLowerCase() === firstLine || text.toLowerCase().includes(firstLine)) {
+          const snippet = text.length > 140 ? `${text.slice(0, 140)}…` : text;
+          return { blockId: id, snippet };
+        }
+      }
+    }
+  }
+  if (hasDenyRead) return null;
+  const snippet = normalizedBody.length > 140 ? `${normalizedBody.slice(0, 140)}…` : normalizedBody;
+  return { blockId: null, snippet };
+}
+
+function findPropsSnippet(propsText: string, whole: string, terms: string[]): string | null {
+  if (!propsText) return null;
+  const low = propsText.toLowerCase();
+  let idx = whole ? low.indexOf(whole) : -1;
+  let matchLen = whole.length;
+  if (idx < 0) {
+    for (const t of terms) {
+      const pos = low.indexOf(t.toLowerCase());
+      if (pos >= 0) {
+        idx = pos;
+        matchLen = t.length;
+        break;
+      }
+    }
+  }
+  if (idx < 0) return null;
+  const from = Math.max(0, idx - 30);
+  const to = Math.min(propsText.length, idx + matchLen + 60);
+  return `${from > 0 ? "…" : ""}${propsText.slice(from, to)}${to < propsText.length ? "…" : ""}`;
+}
+
+function findHeadingPathForBlock(tree: BlockTree | null, targetBlockId: string | null): string | null {
+  if (!tree || !targetBlockId) return null;
+  let h1: string | null = null;
+  let h2: string | null = null;
+  let found: string | null = null;
+
+  const visit = (ids: string[]): boolean => {
+    for (const id of ids) {
+      const b = tree.blocks[id];
+      if (!b) continue;
+      const text = blockText(b).replace(/\s+/g, " ").trim();
+      if (b.type === "heading" || (b.type === "toggle" && Number(b.props?.["level"] ?? 0) > 0)) {
+        const lv = Number(b.props?.["level"] ?? 1);
+        if (lv === 1) {
+          h1 = text || null;
+          h2 = null;
+        } else if (lv === 2) {
+          h2 = text || null;
+        }
+      }
+      if (id === targetBlockId) {
+        const path = [h1, h2].filter(Boolean).join(" > ");
+        found = path || null;
+        return true;
+      }
+      if (b.children.length > 0 && visit(b.children)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  visit(tree.root);
+  return found;
 }
 
 function findBlockByTerms(tree: BlockTree | null, terms: string[]): BlockHit | null {

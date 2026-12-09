@@ -59,6 +59,16 @@
   color: var(--agent-ink);
 }
 
+.staleTag {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  padding: var(--space-2xs) var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--tag-orange-bg);
+  color: var(--tag-orange-ink);
+  white-space: nowrap;
+}
+
 .previewText {
   margin: 0;
   font-size: var(--text-sm);

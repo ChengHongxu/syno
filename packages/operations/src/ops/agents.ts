@@ -3,18 +3,17 @@ import { z } from "zod";
 import type { PoolClient } from "pg";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import type { PrincipalRow } from "@syno/db";
-import {
-  matchesWebhookFilter,
-  parseWebhookFilterDsl,
-  type WebhookFilterAst,
-} from "../webhook-filter.js";
+import type { AgentSpaceTrustRow, PrincipalRow } from "@syno/db";
+import { syncEffectiveAccessForPrincipal } from "../policy.js";
 import {
   AUTO_EXECUTE_THRESHOLD,
   PROMOTE_MAX_REJECTIONS,
   PROMOTE_MIN_APPROVALS,
+  loadEffectiveTrustLevel,
+  loadSpaceTrustStats,
   loadTrustStats,
 } from "../trust.js";
+export { agentDispatchTask, type DispatchTaskResult } from "./tasks.js";
 
 // token 生成（mintToken）在 server 包，避免循环依赖，不在此 import。
 // credential.create 的 token 明文由 HTTP 层负责生成并返回给调用方；
@@ -57,13 +56,29 @@ export async function enforceAgentQuota(c: PoolClient, principal: PrincipalRow):
   const quota = normalizeAgentQuota(current.quota);
   if (quota.maxWritesPerHour === null && quota.maxWritesPerDay === null) return;
 
+  // 按主体加事务级咨询锁，消除并发写入配额检查的 TOCTOU 竞态
+  await c.query("select pg_advisory_xact_lock(hashtext($1))", [
+    `agent_quota:${principal.workspace_id}:${principal.id}`,
+  ]);
+
+  // 排除已批准/已处理的 pending_approval 行，避免提案提交 + 审批重放导致双倍扣减配额
   const stats = await c.query<{ hour_cnt: number; day_cnt: number }>(
     `select
-       count(*) filter (where created_at >= now() - interval '1 hour')::int as hour_cnt,
-       count(*) filter (where created_at >= now() - interval '24 hours')::int as day_cnt
-     from changes
-     where principal_id = $1`,
-    [principal.id],
+       count(*) filter (where c.created_at >= now() - interval '1 hour')::int as hour_cnt,
+       count(*) filter (where c.created_at >= now() - interval '24 hours')::int as day_cnt
+     from changes c
+     where c.principal_id = $1
+       and (
+         c.status <> 'pending_approval'
+         or (
+           c.status = 'pending_approval'
+           and c.proposal_id in (
+             select p.id from proposals p
+              where p.workspace_id = $2 and p.status = 'open'
+           )
+         )
+       )`,
+    [principal.id, principal.workspace_id],
   );
   const hourCnt = stats.rows[0]?.hour_cnt ?? 0;
   const dayCnt = stats.rows[0]?.day_cnt ?? 0;
@@ -152,6 +167,7 @@ export const agentCreate = defineOp({
   baseRisk: 2,
   reversible: true,
   mcp: false,
+  humanOnly: true,
   async execute(input, ctx, c) {
     if (ctx.principal.kind !== "human") {
       throw new AppError("forbidden", "只有人类可以创建 Agent 主体");
@@ -232,6 +248,8 @@ export const agentCreate = defineOp({
       );
     }
 
+    await syncEffectiveAccessForPrincipal(c, ctx.principal.workspace_id, id);
+
     await recordChange(c, ctx, {
       op: "agent.create",
       riskClass: 2,
@@ -264,10 +282,13 @@ export const agentUpdate = defineOp({
     "调低等级视为降级：信任阶梯的批准/驳回计数从此刻重新开始。",
   input: z.object({
     agentId: z.string(),
+    spaceId: z.string().min(1).optional().describe("可选：仅针对指定空间调整信任等级或解除熔断"),
     trustLevel: z.number().int().min(0).max(4).optional(),
     status: z.enum(["active", "suspended"]).optional(),
     displayName: z.string().min(1).max(80).optional(),
     quota: AgentQuotaSchema.optional(),
+    resetTrustWindow: z.boolean().optional().describe("可选：重置信任阶梯统计窗口与连续驳回计数"),
+    unfreeze: z.boolean().optional().describe("可选：解除空间级异常熔断冻结"),
   }),
   output: z.object({ agent: z.custom<AgentView>() }),
   relation: "owner",
@@ -316,25 +337,143 @@ export const agentUpdate = defineOp({
           })
         : null;
 
-    // 降级：重置信任阶梯的统计窗口
-    const updated = await c.query<PrincipalRow & { created_at: Date }>(
-      `update principals set
-         trust_reset_at = case when $2::smallint < trust_level then now() else trust_reset_at end,
-         trust_level  = coalesce($2::smallint, trust_level),
-         status       = coalesce($3, status),
-         display_name = coalesce($4, display_name),
-         quota        = coalesce($5::jsonb, quota)
-       where id = $1 returning *`,
-      [
-        input.agentId,
-        input.trustLevel ?? null,
-        input.status ?? null,
-        input.displayName ?? null,
-        nextQuota ? JSON.stringify(nextQuota) : null,
-      ],
-    );
+    let demoted = false;
+    let updatedAgent: PrincipalRow & { created_at: Date } = agent;
 
-    const demoted = input.trustLevel !== undefined && input.trustLevel < agent.trust_level;
+    if (input.spaceId) {
+      const spRes = await c.query<{ id: string }>(
+        "select id from spaces where id = $1 and workspace_id = $2",
+        [input.spaceId, ctx.principal.workspace_id],
+      );
+      if (!spRes.rows[0]) throw new AppError("not_found", "空间不存在");
+
+      const curSpaceRes = await c.query<AgentSpaceTrustRow>(
+        `select * from agent_space_trust
+          where workspace_id = $1 and principal_id = $2 and space_id = $3`,
+        [ctx.principal.workspace_id, input.agentId, input.spaceId],
+      );
+      const curSpace = curSpaceRes.rows[0];
+      const prevSpaceTrust = curSpace ? curSpace.trust_level : agent.trust_level;
+      const nextSpaceTrust = input.trustLevel ?? prevSpaceTrust;
+      demoted = input.trustLevel !== undefined && input.trustLevel < prevSpaceTrust;
+      const shouldReset = demoted || input.resetTrustWindow === true;
+      const shouldUnfreeze = input.unfreeze === true || shouldReset;
+
+      await c.query(
+        `insert into agent_space_trust
+           (workspace_id, principal_id, space_id, trust_level, consecutive_rejections,
+            frozen_until, freeze_reason, trust_reset_at, updated_at)
+         values (
+           $1, $2, $3, $4,
+           case when $5::boolean or $6::boolean or $7::boolean then 0 else 0 end,
+           null, null,
+           case when $5::boolean then now() else null end,
+           now()
+         )
+         on conflict (workspace_id, principal_id, space_id) do update
+           set trust_level = excluded.trust_level,
+               consecutive_rejections = case
+                 when $5::boolean or $6::boolean or $7::boolean then 0
+                 else agent_space_trust.consecutive_rejections
+               end,
+               frozen_until = case
+                 when $6::boolean then null
+                 else agent_space_trust.frozen_until
+               end,
+               freeze_reason = case
+                 when $6::boolean then null
+                 else agent_space_trust.freeze_reason
+               end,
+               trust_reset_at = case
+                 when $5::boolean then now()
+                 else agent_space_trust.trust_reset_at
+               end,
+               updated_at = now()`,
+        [
+          ctx.principal.workspace_id,
+          input.agentId,
+          input.spaceId,
+          nextSpaceTrust,
+          shouldReset,
+          shouldUnfreeze,
+          input.trustLevel !== undefined,
+        ],
+      );
+
+      if (input.status !== undefined || input.displayName !== undefined || nextQuota !== null) {
+        const up = await c.query<PrincipalRow & { created_at: Date }>(
+          `update principals set
+             status       = coalesce($2, status),
+             display_name = coalesce($3, display_name),
+             quota        = coalesce($4::jsonb, quota)
+           where id = $1 returning *`,
+          [
+            input.agentId,
+            input.status ?? null,
+            input.displayName ?? null,
+            nextQuota ? JSON.stringify(nextQuota) : null,
+          ],
+        );
+        updatedAgent = up.rows[0]!;
+      }
+    } else {
+      demoted = input.trustLevel !== undefined && input.trustLevel < agent.trust_level;
+      const shouldResetWindow = demoted || input.resetTrustWindow === true;
+
+      // 降级或显式重置：重置信任阶梯的统计窗口
+      const updated = await c.query<PrincipalRow & { created_at: Date }>(
+        `update principals set
+           trust_reset_at = case when $6::boolean then now() else trust_reset_at end,
+           trust_level  = coalesce($2::smallint, trust_level),
+           status       = coalesce($3, status),
+           display_name = coalesce($4, display_name),
+           quota        = coalesce($5::jsonb, quota)
+         where id = $1 returning *`,
+        [
+          input.agentId,
+          input.trustLevel ?? null,
+          input.status ?? null,
+          input.displayName ?? null,
+          nextQuota ? JSON.stringify(nextQuota) : null,
+          shouldResetWindow,
+        ],
+      );
+      updatedAgent = updated.rows[0]!;
+
+      if (demoted && input.trustLevel !== undefined) {
+        await c.query(
+          `update agent_space_trust
+              set trust_level = least(trust_level, $3::smallint),
+                  consecutive_rejections = 0,
+                  trust_reset_at = now(),
+                  updated_at = now()
+            where workspace_id = $1 and principal_id = $2`,
+          [ctx.principal.workspace_id, input.agentId, input.trustLevel],
+        );
+      }
+      if (input.resetTrustWindow) {
+        await c.query(
+          `update agent_space_trust
+              set consecutive_rejections = 0,
+                  trust_reset_at = now(),
+                  updated_at = now()
+            where workspace_id = $1 and principal_id = $2`,
+          [ctx.principal.workspace_id, input.agentId],
+        );
+      }
+      if (input.unfreeze) {
+        await c.query(
+          `update agent_space_trust
+              set consecutive_rejections = 0,
+                  frozen_until = null,
+                  freeze_reason = null,
+                  updated_at = now()
+            where workspace_id = $1 and principal_id = $2`,
+          [ctx.principal.workspace_id, input.agentId],
+        );
+      }
+    }
+
     await recordChange(c, ctx, {
       op: demoted ? "agent.trust.demote" : "agent.update",
       riskClass: 2,
@@ -343,12 +482,135 @@ export const agentUpdate = defineOp({
       inverse: { kind: "agent.update", agentId: input.agentId, ...before },
     });
 
-    return { agent: toAgentView(updated.rows[0]!) };
+    return { agent: toAgentView(updatedAgent) };
+  },
+});
+
+/** 人类重置 Agent 信任窗口并解除空间级熔断器（避免 L0 Agent 被永久锁死在驳回计数中） */
+export const agentResetTrust = defineOp({
+  name: "agent.resetTrust",
+  title: "重置 Agent 信任窗口并解除熔断",
+  description:
+    "将指定 Agent 在某空间（或全工作区）的信任阶梯统计窗口归零、清空连续驳回计数并解除异常熔断冻结，可选同步调整信任等级。仅人类 owner 可调用。",
+  input: z.object({
+    agentId: z.string().min(1),
+    spaceId: z.string().min(1).optional(),
+    trustLevel: z.number().int().min(0).max(4).optional(),
+    unfreeze: z.boolean().default(true),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    agentId: z.string(),
+    spaceId: z.string().nullable(),
+    trustLevel: z.number(),
+    unfrozen: z.boolean(),
+  }),
+  relation: "owner",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  baseRisk: 2,
+  reversible: true,
+  mcp: false,
+  humanOnly: true,
+  async execute(input, ctx, c) {
+    const row = await c.query<PrincipalRow>(
+      "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
+      [input.agentId, ctx.principal.workspace_id],
+    );
+    const agent = row.rows[0];
+    if (!agent) throw new AppError("not_found", "Agent 不存在");
+
+    if (agent.owner_id !== ctx.principal.id) {
+      const wsOwner = await c.query<{ id: string }>(
+        `select id from grants
+          where workspace_id = $1 and subject = $2 and relation = 'owner'
+            and object = $3`,
+        [
+          ctx.principal.workspace_id,
+          `principal:${ctx.principal.id}`,
+          `workspace:${ctx.principal.workspace_id}`,
+        ],
+      );
+      if (!wsOwner.rows[0]) {
+        throw new AppError("forbidden", "只有 Agent 的 owner 或工作空间 owner 才能重置其信任状态");
+      }
+    }
+
+    let finalTrust = input.trustLevel ?? agent.trust_level;
+
+    if (input.spaceId) {
+      const spRes = await c.query<{ id: string }>(
+        "select id from spaces where id = $1 and workspace_id = $2",
+        [input.spaceId, ctx.principal.workspace_id],
+      );
+      if (!spRes.rows[0]) throw new AppError("not_found", "空间不存在");
+
+      const cur = await c.query<AgentSpaceTrustRow>(
+        "select * from agent_space_trust where workspace_id = $1 and principal_id = $2 and space_id = $3",
+        [ctx.principal.workspace_id, input.agentId, input.spaceId],
+      );
+      finalTrust = input.trustLevel ?? cur.rows[0]?.trust_level ?? agent.trust_level;
+
+      await c.query(
+        `insert into agent_space_trust
+           (workspace_id, principal_id, space_id, trust_level, consecutive_rejections,
+            frozen_until, freeze_reason, trust_reset_at, updated_at)
+         values ($1, $2, $3, $4, 0, null, null, now(), now())
+         on conflict (workspace_id, principal_id, space_id) do update
+           set trust_level = excluded.trust_level,
+               consecutive_rejections = 0,
+               frozen_until = case when $5::boolean then null else agent_space_trust.frozen_until end,
+               freeze_reason = case when $5::boolean then null else agent_space_trust.freeze_reason end,
+               trust_reset_at = now(),
+               updated_at = now()`,
+        [ctx.principal.workspace_id, input.agentId, input.spaceId, finalTrust, input.unfreeze],
+      );
+    } else {
+      await c.query(
+        `update principals
+            set trust_reset_at = now(),
+                trust_level = coalesce($2::smallint, trust_level)
+          where id = $1`,
+        [input.agentId, input.trustLevel ?? null],
+      );
+      await c.query(
+        `update agent_space_trust
+            set trust_level = coalesce($3::smallint, trust_level),
+                consecutive_rejections = 0,
+                frozen_until = case when $4::boolean then null else frozen_until end,
+                freeze_reason = case when $4::boolean then null else freeze_reason end,
+                trust_reset_at = now(),
+                updated_at = now()
+          where workspace_id = $1 and principal_id = $2`,
+        [ctx.principal.workspace_id, input.agentId, input.trustLevel ?? null, input.unfreeze],
+      );
+    }
+
+    await recordChange(c, ctx, {
+      op: "agent.trust.reset",
+      riskClass: 2,
+      nodeId: null,
+      payload: {
+        agentId: input.agentId,
+        spaceId: input.spaceId ?? null,
+        trustLevel: finalTrust,
+        unfreeze: input.unfreeze,
+      },
+      inverse: null,
+    });
+
+    return {
+      ok: true,
+      agentId: input.agentId,
+      spaceId: input.spaceId ?? null,
+      trustLevel: finalTrust,
+      unfrozen: input.unfreeze,
+    };
   },
 });
 
 export interface TrustStatusView {
   agentId: string;
+  spaceId?: string | null;
   trustLevel: number;
   /** 当前 L2 操作是否自动执行 */
   autoExecuteL2: boolean;
@@ -359,18 +621,25 @@ export interface TrustStatusView {
   maxRejections: number;
   /** 统计窗口起点（最近一次降级）；null = 从未降级 */
   resetAt: string | null;
+  consecutiveRejections?: number;
+  frozenUntil?: string | null;
+  freezeReason?: string | null;
 }
 
-/** 信任阶梯进度：Agent 离自动执行还差多少次批准。人类和 Agent 自己都可查。 */
+/** 信任阶梯进度：Agent 离自动执行还差多少次批准。支持可选 spaceId 查询空间级状态。 */
 export const agentTrustStatus = defineOp({
   name: "agent.trustStatus",
   title: "查看信任阶梯进度",
   description:
     "返回 Agent 的信任等级、L2 是否自动执行，以及自上次降级以来的批准/驳回次数和升级门槛。" +
+    "传入 spaceId 时返回该空间下的独立信任等级与熔断状态。" +
     `规则：被批准 ≥ ${PROMOTE_MIN_APPROVALS} 次且被驳回 < ${PROMOTE_MAX_REJECTIONS} 次时，` +
     `自动升到 L${AUTO_EXECUTE_THRESHOLD}（L2 操作免审批）；L3 操作始终需要审批。` +
     "不传 agentId 时查询自己。只读操作。",
-  input: z.object({ agentId: z.string().optional() }),
+  input: z.object({
+    agentId: z.string().optional(),
+    spaceId: z.string().min(1).optional(),
+  }),
   output: z.object({ status: z.custom<TrustStatusView>() }),
   relation: "viewer",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
@@ -385,6 +654,36 @@ export const agentTrustStatus = defineOp({
     );
     const agent = row.rows[0];
     if (!agent) throw new AppError("not_found", "Agent 不存在");
+
+    if (input.spaceId) {
+      const eff = await loadEffectiveTrustLevel(c, agent, input.spaceId, {
+        enforceCircuitBreaker: false,
+      });
+      const stats = await loadSpaceTrustStats(
+        c,
+        ctx.principal.workspace_id,
+        agentId,
+        input.spaceId,
+      );
+      return {
+        status: {
+          agentId,
+          spaceId: input.spaceId,
+          trustLevel: eff.trustLevel,
+          autoExecuteL2: eff.trustLevel >= AUTO_EXECUTE_THRESHOLD,
+          threshold: AUTO_EXECUTE_THRESHOLD,
+          approvals: stats.approvals,
+          rejections: stats.rejections,
+          minApprovals: PROMOTE_MIN_APPROVALS,
+          maxRejections: PROMOTE_MAX_REJECTIONS,
+          resetAt: stats.resetAt?.toISOString() ?? null,
+          consecutiveRejections: eff.consecutiveRejections,
+          frozenUntil: eff.frozenUntil ? eff.frozenUntil.toISOString() : null,
+          freezeReason: eff.freezeReason,
+        },
+      };
+    }
+
     const stats = await loadTrustStats(c, agentId);
     return {
       status: {
@@ -398,142 +697,6 @@ export const agentTrustStatus = defineOp({
         maxRejections: PROMOTE_MAX_REJECTIONS,
         resetAt: stats.resetAt?.toISOString() ?? null,
       },
-    };
-  },
-});
-
-export interface DispatchTaskResult {
-  changeId: string;
-  agentId: string;
-  agentName: string;
-  agentHandle: string;
-  nodeId: string | null;
-  matchedWebhooks: number;
-}
-
-/** 人类主动向指定 Agent 派发一条可审计任务（同步写 outbox 唤醒 Webhook 与收件箱提及）。 */
-export const agentDispatchTask = defineOp({
-  name: "agent.dispatchTask",
-  title: "向 Agent 派发任务",
-  description:
-    "向工作空间内已启用的 Agent 发送一条带作用域（可选当前页面）的任务指令。" +
-    "会记录可审计变更并触发 agent.dispatchTask Outbox 事件以唤醒匹配 Webhook，同时写入 Agent 收件箱提及。",
-  input: z.object({
-    agentId: z.string().min(1),
-    instruction: z.string().trim().min(1).max(2000),
-    nodeId: z.string().min(1).optional(),
-    spaceId: z.string().min(1).optional(),
-  }),
-  output: z.custom<DispatchTaskResult>(),
-  relation: "viewer",
-  target: (input, ctx) =>
-    input.nodeId
-      ? { type: "node", id: input.nodeId }
-      : input.spaceId
-        ? { type: "space", id: input.spaceId }
-        : { type: "workspace", id: ctx.principal.workspace_id, anyScope: true },
-  baseRisk: 1,
-  reversible: false,
-  mcp: false,
-  humanOnly: true,
-  async execute(input, ctx, c) {
-    const agentRes = await c.query<PrincipalRow>(
-      "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
-      [input.agentId, ctx.principal.workspace_id],
-    );
-    const agent = agentRes.rows[0];
-    if (!agent) {
-      throw new AppError("not_found", "目标 Agent 不存在");
-    }
-    if (agent.status !== "active") {
-      throw new AppError("bad_request", "只能向已启用的 Agent 派发任务");
-    }
-
-    let node: { id: string; space_id: string; type: string; title: string } | null = null;
-    if (input.nodeId) {
-      const nodeRes = await c.query<{ id: string; space_id: string; type: string; title: string }>(
-        `select id, space_id, type, title
-           from nodes
-          where id = $1 and workspace_id = $2 and deleted_at is null`,
-        [input.nodeId, ctx.principal.workspace_id],
-      );
-      node = nodeRes.rows[0] ?? null;
-      if (!node) {
-        throw new AppError("not_found", "目标页面不存在或已删除");
-      }
-    }
-
-    const resolvedSpaceId = node?.space_id ?? input.spaceId ?? null;
-    const change = await recordChange(c, ctx, {
-      op: "agent.dispatchTask",
-      riskClass: 1,
-      nodeId: node?.id ?? null,
-      payload: {
-        agentId: agent.id,
-        agentHandle: agent.handle,
-        agentName: agent.display_name,
-        instruction: input.instruction,
-        nodeId: node?.id ?? null,
-        nodeTitle: node?.title ?? null,
-        spaceId: resolvedSpaceId,
-      },
-      inverse: null,
-    });
-
-    if (node) {
-      await c.query(
-        `insert into node_mentions
-           (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet)
-         values ($1, $2, $3, $4, $5, $6, $7)
-         on conflict (source_node_id, block_id, target_principal_id) do update
-           set snippet = excluded.snippet,
-               updated_at = now()`,
-        [
-          ulid(),
-          ctx.principal.workspace_id,
-          node.id,
-          `task:${change.id}`,
-          agent.id,
-          ctx.principal.id,
-          input.instruction.slice(0, 240),
-        ],
-      );
-    }
-
-    const subs = await c.query<{ filter_dsl: string; filter_ast: WebhookFilterAst | null }>(
-      `select filter_dsl, filter_ast
-         from webhook_subscriptions
-        where workspace_id = $1 and enabled = true`,
-      [ctx.principal.workspace_id],
-    );
-    const candidate = {
-      op: "agent.dispatchTask",
-      changeStatus: "applied",
-      riskClass: 1,
-      actorId: ctx.principal.id,
-      actorKind: ctx.principal.kind,
-      spaceId: resolvedSpaceId,
-      nodeId: node?.id ?? null,
-      nodeType: node?.type ?? null,
-    };
-    let matchedWebhooks = 0;
-    for (const sub of subs.rows) {
-      const ast =
-        sub.filter_ast && Object.keys(sub.filter_ast).length > 0
-          ? sub.filter_ast
-          : parseWebhookFilterDsl(sub.filter_dsl || "");
-      if (matchesWebhookFilter(ast, candidate)) {
-        matchedWebhooks += 1;
-      }
-    }
-
-    return {
-      changeId: change.id,
-      agentId: agent.id,
-      agentName: agent.display_name,
-      agentHandle: agent.handle,
-      nodeId: node?.id ?? null,
-      matchedWebhooks,
     };
   },
 });

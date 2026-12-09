@@ -1,13 +1,16 @@
-import { EmptyState, Button, Drawer, IconButton, Tag } from "@syno/ui";
+import { EmptyState, Button, Drawer, IconButton, Input, Modal, Tag } from "@syno/ui";
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
-import { callOp } from "../lib/api.ts";
+import { callOp, SynoApiError } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff, {
   ProposalResolutionView,
+  ProposalReviewsSection,
   buildProposalSelections,
   collectSelectableUnits,
   type ChangeDescription,
   type ProposalResolution,
+  type ProposalReview,
+  type ProposalStaleConflict,
 } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -67,7 +70,10 @@ interface Proposal {
   spaceName?: string | null;
   spaceIds?: string[];
   spaceNames?: string[];
+  stale?: boolean;
+  staleConflicts?: ProposalStaleConflict[];
   changes: ChangeDescription[];
+  reviews?: ProposalReview[];
 }
 
 interface InboxCounts {
@@ -170,6 +176,12 @@ const OP_LABEL: Record<string, string> = {
   "file.upload": "上传文件",
   "file.delete": "删除文件",
   "proposal.create": "提交提案",
+};
+
+const CRITIC_VERDICT_LABEL: Record<ProposalReview["verdict"], string> = {
+  pass: "初审通过",
+  warn: "初审需注意",
+  block_recommended: "建议拦截",
 };
 
 const EMPTY_COUNTS: InboxCounts = {
@@ -484,11 +496,15 @@ export default function ProposalInbox({
 
   const [dialogState, setDialogState] = useState<
     | { kind: "approve"; proposal: Proposal }
-    | { kind: "reject"; proposalId: string }
+    | { kind: "force_approve"; proposal: Proposal; partial: boolean }
     | null
   >(null);
+  const [rejectModal, setRejectModal] = useState<{ proposalId: string; title: string } | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectSaveAsGuideline, setRejectSaveAsGuideline] = useState(false);
+  const [rejectGuidelineTitle, setRejectGuidelineTitle] = useState("");
 
-  async function executeApproveFull(proposal: Proposal) {
+  async function executeApproveFull(proposal: Proposal, force = false) {
     setActionLoading(true);
     setActionError(null);
     try {
@@ -496,16 +512,28 @@ export default function ProposalInbox({
         status: string;
         appliedCount: number;
         promoted: { from: number; to: number; approvals: number } | null;
-      }>("proposal.approve", { proposalId: proposal.id }, token);
+      }>(
+        "proposal.approve",
+        { proposalId: proposal.id, ...(force ? { force: true } : {}) },
+        token,
+      );
       setNotice(
         res.promoted
           ? `已批准。${proposal.authorName} 累计获批 ${res.promoted.approvals} 次，信任等级自动从 L${res.promoted.from} 升到 L${res.promoted.to}，此后 L2 操作免审批（可在 Agent 页一键降级）。`
-          : `已批准提案「${proposal.title}」，共执行 ${res.appliedCount} 项变更。`,
+          : `${force ? "已强制覆盖批准" : "已批准"}提案「${proposal.title}」，共执行 ${res.appliedCount} 项变更。`,
       );
       onApplied?.();
       await loadAll();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
+      const isConflict =
+        (e instanceof SynoApiError && e.code === "conflict") ||
+        (e instanceof Error && e.message.includes("PROPOSAL_STALE_CONFLICT"));
+      if (isConflict && !force) {
+        setActionError("原文在提案期间已被修改，存在并发冲突。请刷新核对原文档，或确认无误后选择「仍强制覆盖批准」。");
+        void loadAll();
+      } else {
+        setActionError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setActionLoading(false);
     }
@@ -515,7 +543,7 @@ export default function ProposalInbox({
     setDialogState({ kind: "approve", proposal });
   }
 
-  async function approvePartial(proposal: Proposal) {
+  async function approvePartial(proposal: Proposal, force = false) {
     const selections = buildProposalSelections(proposal.changes, selectedUnits);
     if (selections.length === 0) return;
     setActionLoading(true);
@@ -531,29 +559,59 @@ export default function ProposalInbox({
           proposalId: proposal.id,
           selections,
           reason: partialNote.trim() || undefined,
+          ...(force ? { force: true } : {}),
         },
         token,
       );
       const acceptedN = res.resolution?.acceptedCount ?? selectedUnits.size;
       const skippedN = res.resolution?.skippedCount ?? allUnitIds.length - selectedUnits.size;
       setNotice(
-        `已部分接受「${proposal.title}」：执行 ${acceptedN} 项，跳过 ${skippedN} 项，结果已回传给 ${proposal.authorName}。`,
+        `${force ? "已强制覆盖并部分接受" : "已部分接受"}「${proposal.title}」：执行 ${acceptedN} 项，跳过 ${skippedN} 项，结果已回传给 ${proposal.authorName}。`,
       );
       onApplied?.();
       await loadAll();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
+      const isConflict =
+        (e instanceof SynoApiError && e.code === "conflict") ||
+        (e instanceof Error && e.message.includes("PROPOSAL_STALE_CONFLICT"));
+      if (isConflict && !force) {
+        setActionError("所选变更对应的原文已被修改，存在并发冲突。请核对原文档或确认后选择「仍强制覆盖批准」。");
+        void loadAll();
+      } else {
+        setActionError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setActionLoading(false);
     }
   }
 
-  async function executeRejectProposal(proposalId: string, reason: string) {
+  async function executeRejectProposal(
+    proposalId: string,
+    reason: string,
+    saveAsGuideline: boolean,
+    guidelineTitle: string,
+  ) {
     setActionLoading(true);
     setActionError(null);
+    const trimmedReason = reason.trim();
+    const trimmedTitle = guidelineTitle.trim();
     try {
-      await callOp("proposal.reject", { proposalId, reason: reason.trim() || undefined }, token);
-      setNotice("已驳回该提案，理由已回传给提交者。");
+      const res = await callOp<{ ok: boolean; guidelineIds?: string[] }>(
+        "proposal.reject",
+        {
+          proposalId,
+          reason: trimmedReason || undefined,
+          ...(saveAsGuideline && trimmedReason
+            ? { saveAsGuideline: trimmedTitle ? { title: trimmedTitle } : {} }
+            : {}),
+        },
+        token,
+      );
+      setNotice(
+        res.guidelineIds && res.guidelineIds.length > 0
+          ? `已驳回该提案，并将驳回理由沉淀为本空间协作准则（共 ${res.guidelineIds.length} 条）。`
+          : "已驳回该提案，理由已回传给提交者。",
+      );
       await loadAll();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
@@ -562,8 +620,11 @@ export default function ProposalInbox({
     }
   }
 
-  function rejectProposal(proposalId: string) {
-    setDialogState({ kind: "reject", proposalId });
+  function rejectProposal(proposalId: string, title?: string) {
+    setRejectReason("");
+    setRejectSaveAsGuideline(false);
+    setRejectGuidelineTitle("");
+    setRejectModal({ proposalId, title: title ?? "" });
   }
 
   function handleSwipeStart(p: Proposal, e: TouchEvent<HTMLElement>) {
@@ -615,7 +676,7 @@ export default function ProposalInbox({
     } else if (lastDx <= -84) {
       setSelectedProposalId(p.id);
       setMobilePane("detail");
-      rejectProposal(p.id);
+      rejectProposal(p.id, p.title);
     }
   }
 
@@ -1111,6 +1172,20 @@ export default function ProposalInbox({
                       <h3 className={styles.itemTitle}>
                         <button type="button" className={styles.itemButton} data-control-kind="card">{p.title}</button>
                       </h3>
+                      {p.status === "open" && p.stale && (
+                        <span className={styles.staleMiniTag} data-testid="inbox-item-stale">
+                          存在冲突
+                        </span>
+                      )}
+                      {p.reviews && p.reviews.length > 0 && (
+                        <span
+                          className={styles.criticMiniTag}
+                          data-verdict={p.reviews[0]!.verdict}
+                          data-testid="inbox-item-critic"
+                        >
+                          {CRITIC_VERDICT_LABEL[p.reviews[0]!.verdict] ?? p.reviews[0]!.verdict}
+                        </span>
+                      )}
                       {p.status === "open" ? (
                         <span
                           className={styles.risk}
@@ -1261,6 +1336,34 @@ export default function ProposalInbox({
 
                 {selectedProposal.status === "open" ? (
                   <>
+                    {selectedProposal.stale && (
+                      <div
+                        className={styles.staleBanner}
+                        role="alert"
+                        data-testid="proposal-stale-banner"
+                      >
+                        <div className={styles.staleBannerHead}>
+                          <strong className={styles.staleBannerTitle}>
+                            原文在提案期间已被修改，存在并发冲突
+                          </strong>
+                        </div>
+                        <p className={styles.staleBannerDesc}>
+                          目标文档在提案提交后发生了并发编辑
+                          {selectedProposal.staleConflicts && selectedProposal.staleConflicts.length > 0
+                            ? `（涉及 ${selectedProposal.staleConflicts.length} 篇文档，${
+                                selectedProposal.staleConflicts.reduce(
+                                  (sum, c) => sum + c.blockIds.length,
+                                  0,
+                                )
+                              } 个冲突块）`
+                            : ""}
+                          。直接批准会被安全拦截以防覆盖新内容；建议先打开原文档核对或驳回让 Agent 重新生成。若确认无需保留并发改动，可使用下方强制覆盖批准。
+                        </p>
+                      </div>
+                    )}
+
+                    <ProposalReviewsSection reviews={selectedProposal.reviews} />
+
                     <ProposalDiff
                       changes={selectedProposal.changes}
                       selectable={isSelectable}
@@ -1310,20 +1413,44 @@ export default function ProposalInbox({
                           {isNoneSelected ? "请至少勾选 1 项" : "批准"}
                         </Button>
                       )}
+                      {selectedProposal.stale && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className={styles.forceApproveBtn}
+                          data-testid="proposal-force-approve-btn"
+                          onClick={() =>
+                            setDialogState({
+                              kind: "force_approve",
+                              proposal: selectedProposal,
+                              partial: isPartialSelection,
+                            })
+                          }
+                          disabled={actionLoading || isNoneSelected}
+                        >
+                          仍强制覆盖批准
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="danger" size="sm"
                         className={styles.rejectBtn}
-                        onClick={() => void rejectProposal(selectedProposal.id)}
+                        onClick={() => rejectProposal(selectedProposal.id, selectedProposal.title)}
                         disabled={actionLoading}
                       >
                         拒绝
                       </Button>
                     </div>
                   </>
-                ) : selectedProposal.resolution ? (
-                  <ProposalResolutionView resolution={selectedProposal.resolution} />
-                ) : null}
+                ) : (
+                  <>
+                    <ProposalReviewsSection reviews={selectedProposal.reviews} />
+                    {selectedProposal.resolution && (
+                      <ProposalResolutionView resolution={selectedProposal.resolution} />
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1785,28 +1912,105 @@ export default function ProposalInbox({
       )}
       <ConfirmDialog
         open={dialogState !== null}
-        title={dialogState?.kind === "reject" ? "驳回提案" : "批准提案"}
+        title={dialogState?.kind === "force_approve" ? "确认强制覆盖批准" : "批准提案"}
         message={
-          dialogState?.kind === "reject"
-            ? "可填写驳回理由，系统会回传给提交者（Agent）供其修改后重新提交。"
-            : `确认批准提案「${dialogState?.kind === "approve" ? dialogState.proposal.title : ""}」？`
+          dialogState?.kind === "force_approve"
+            ? `原文在提案提交期间已被修改，强制覆盖批准可能会覆盖并丢失并发编辑产生的新内容。\n确认仍强制覆盖执行提案「${dialogState.proposal.title}」？`
+            : `确认批准提案「${dialogState?.proposal.title ?? ""}」？`
         }
-        confirmLabel={dialogState?.kind === "reject" ? "确认驳回" : "确认批准"}
-        danger={dialogState?.kind === "reject"}
-        prompt={
-          dialogState?.kind === "reject"
-            ? { label: "驳回理由（可选）", placeholder: "说明需要修改的原因…" }
-            : undefined
-        }
+        confirmLabel={dialogState?.kind === "force_approve" ? "仍强制覆盖批准" : "确认批准"}
+        danger={dialogState?.kind === "force_approve"}
         onCancel={() => setDialogState(null)}
-        onConfirm={(val) => {
+        onConfirm={() => {
           const cur = dialogState;
           setDialogState(null);
           if (!cur) return;
-          if (cur.kind === "approve") void executeApproveFull(cur.proposal);
-          else void executeRejectProposal(cur.proposalId, val);
+          if (cur.kind === "force_approve") {
+            if (cur.partial) void approvePartial(cur.proposal, true);
+            else void executeApproveFull(cur.proposal, true);
+          } else {
+            void executeApproveFull(cur.proposal, false);
+          }
         }}
       />
+
+      <Modal
+        open={rejectModal !== null}
+        onClose={() => setRejectModal(null)}
+        title="驳回提案"
+        size="sm"
+        footer={
+          <>
+            <Button type="button" variant="default" onClick={() => setRejectModal(null)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={rejectSaveAsGuideline && !rejectReason.trim()}
+              data-testid="reject-proposal-confirm-btn"
+              onClick={() => {
+                const cur = rejectModal;
+                if (!cur) return;
+                if (rejectSaveAsGuideline && !rejectReason.trim()) return;
+                setRejectModal(null);
+                void executeRejectProposal(
+                  cur.proposalId,
+                  rejectReason,
+                  rejectSaveAsGuideline,
+                  rejectGuidelineTitle,
+                );
+              }}
+            >
+              确认驳回
+            </Button>
+          </>
+        }
+      >
+        <div className={styles.rejectModalBody} data-testid="reject-proposal-modal">
+          <p className={styles.rejectModalDesc}>
+            可填写驳回理由，系统会回传给提交者（Agent）供其修改后重新提交。
+          </p>
+          <Input
+            label={rejectSaveAsGuideline ? "驳回理由（将保存为空间协作准则正文，必填）" : "驳回理由（可选）"}
+            placeholder="说明需要修改的原因或团队约定…"
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            maxLength={500}
+            autoFocus
+          />
+          <label className={styles.guidelineCheckRow}>
+            <input
+              type="checkbox"
+              className={styles.checkbox}
+              checked={rejectSaveAsGuideline}
+              data-testid="reject-save-guideline-checkbox"
+              onChange={(e) => setRejectSaveAsGuideline(e.target.checked)}
+            />
+            <span>同时将驳回理由沉淀为本空间协作准则</span>
+          </label>
+          {rejectSaveAsGuideline && (
+            <div className={styles.guidelineExtra}>
+              <Input
+                label="准则标题（可选）"
+                placeholder={
+                  rejectModal?.title
+                    ? `留空自动使用：驳回规范：${rejectModal.title.slice(0, 24)}`
+                    : "例如：API 文档格式规范（留空自动生成）"
+                }
+                value={rejectGuidelineTitle}
+                onChange={(e) => setRejectGuidelineTitle(e.target.value)}
+                maxLength={200}
+              />
+              {!rejectReason.trim() && (
+                <span className={styles.guidelineHint}>
+                  请先填写上方驳回理由，再确认驳回并沉淀为本空间协作准则。
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
     </Drawer>
   );
 }

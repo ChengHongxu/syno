@@ -10,7 +10,7 @@
  */
 
 import { AppError } from "@syno/shared";
-import type { ChangeRow, ProposalResolution } from "@syno/db";
+import type { ChangeRow, PrincipalRow, ProposalResolution } from "@syno/db";
 import type { PoolClient } from "pg";
 import {
   CollectionSchemaSchema,
@@ -169,6 +169,7 @@ export async function planProposalExecution(
   viewerSubject: string,
   pendingChanges: ChangeRow[],
   selections?: ProposalSelection[],
+  viewerPrincipal?: PrincipalRow,
 ): Promise<ExecutionPlan> {
   if (!selections) {
     return {
@@ -195,7 +196,7 @@ export async function planProposalExecution(
   }
 
   const multiChange = pendingChanges.length > 1;
-  const x = { c, workspaceId, viewerSubject };
+  const x = { c, workspaceId, viewerSubject, ...(viewerPrincipal ? { viewerPrincipal } : {}) };
   const executions: PlannedExecution[] = [];
   const acceptedItems: string[] = [];
   const skippedItems: string[] = [];

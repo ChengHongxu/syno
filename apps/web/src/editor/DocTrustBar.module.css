@@ -63,6 +63,55 @@
   border-color: color-mix(in srgb, var(--warn) 35%, transparent);
 }
 
+.statusPill[data-tier="agent_unreviewed"] {
+  color: var(--agent-ink);
+  background: var(--agent-wash);
+  border-color: color-mix(in srgb, var(--agent) 35%, transparent);
+}
+
+.staleNoticePill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--control-sm);
+  max-width: 100%;
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  background: var(--tag-orange-bg);
+  color: var(--tag-orange-ink);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+.staleNoticeText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 360px;
+}
+
+.guidelinesBtn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-sm);
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.guidelinesBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
 .proposalPill {
   border-color: color-mix(in srgb, var(--agent) 35%, transparent);
   color: var(--agent-ink);

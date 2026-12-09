@@ -1,16 +1,38 @@
 import { z } from "zod";
-import { AppError } from "@syno/shared";
+import { AppError, ulid } from "@syno/shared";
 import { defineOp, type RiskClass } from "../types.js";
 import { createProposal, listProposals, approveProposal, rejectProposal } from "../proposal.js";
 import { describeProposal, resolveTargetNodeId } from "../proposal-describe.js";
 import { evaluateProposalChangesStaleness, type ProposalStaleConflict } from "../proposal-stale.js";
-import type { ChangeRow } from "@syno/db";
-import { assertAccess, subjectOf } from "../policy.js";
+import type { ChangeRow, ProposalReviewRow } from "@syno/db";
+import { assertAccess, assertDelegatedAccess, subjectOf } from "../policy.js";
+import { loadEffectiveTrustLevel, resolveTargetSpaceId } from "../trust.js";
 import { assessOpRisk } from "../risk.js";
 import { proposalTitle } from "../proposal-title.js";
 import { recordChange } from "../audit.js";
 
 const EffectKindSchema = z.enum(["add", "remove", "change", "move", "info", "warn"]);
+
+const ReviewFindingSchema = z.object({
+  severity: z.enum(["info", "low", "medium", "high", "critical"]).default("medium"),
+  category: z.string().trim().min(1).max(80),
+  blockId: z.string().max(64).optional(),
+  message: z.string().trim().min(1).max(1000),
+});
+
+const ProposalReviewSchema = z.object({
+  id: z.string(),
+  proposalId: z.string(),
+  reviewerPrincipalId: z.string(),
+  reviewerName: z.string(),
+  reviewerKind: z.enum(["human", "agent", "service"]),
+  verdict: z.enum(["pass", "warn", "block_recommended"]),
+  riskSummary: z.string(),
+  findings: z.array(ReviewFindingSchema),
+  createdAt: z.string(),
+});
+
+export type ProposalReviewView = z.output<typeof ProposalReviewSchema>;
 
 const ProposalResolutionSchema = z.object({
   acceptedCount: z.number(),
@@ -119,7 +141,18 @@ export const proposalCreate = defineOp({
       }
       const innerInput = parsed.data as never;
       const innerTarget = innerOp.target(innerInput, ctx);
-      await assertAccess(c, ctx.principal, innerOp.relation, innerTarget);
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, innerOp.relation, innerTarget);
+      if (ctx.principal.kind !== "human") {
+        const subSpaceId = await resolveTargetSpaceId(
+          c,
+          ctx.principal.workspace_id,
+          innerTarget,
+          innerInput,
+        );
+        await loadEffectiveTrustLevel(c, ctx.principal, subSpaceId, {
+          enforceCircuitBreaker: true,
+        });
+      }
 
       const assessment = await assessOpRisk(c, innerOp, innerInput, ctx);
       if (assessment.risk > maxRisk) maxRisk = assessment.risk;
@@ -275,6 +308,10 @@ export const proposalList = defineOp({
             }),
           )
           .describe("待审提案的逐条影响说明与可勾选子项（按当前数据计算）；已处理的提案为空数组"),
+        reviews: z
+          .array(ProposalReviewSchema)
+          .optional()
+          .describe("Critic Agent 或人类审阅人附加的初审批注列表"),
       }),
     ),
   }),
@@ -420,6 +457,45 @@ export const proposalList = defineOp({
       }
     }
 
+    const reviewsByProposal = new Map<string, ProposalReviewView[]>();
+    if (allProposalIds.length > 0) {
+      const revRows = await c.query<
+        ProposalReviewRow & { reviewer_name: string | null }
+      >(
+        `select pr.*, coalesce(p.display_name, '未知审阅者') as reviewer_name
+           from proposal_reviews pr
+           left join principals p on p.id = pr.reviewer_principal_id
+          where pr.workspace_id = $1
+            and pr.proposal_id = any($2::text[])
+          order by pr.created_at desc`,
+        [ctx.principal.workspace_id, allProposalIds],
+      );
+      for (const rv of revRows.rows) {
+        const list = reviewsByProposal.get(rv.proposal_id) ?? [];
+        list.push({
+          id: rv.id,
+          proposalId: rv.proposal_id,
+          reviewerPrincipalId: rv.reviewer_principal_id,
+          reviewerName: rv.reviewer_name ?? "未知审阅者",
+          reviewerKind: rv.reviewer_kind,
+          verdict: rv.verdict,
+          riskSummary: rv.risk_summary,
+          findings: Array.isArray(rv.findings)
+            ? rv.findings.map((f) => ({
+                severity: (["info", "low", "medium", "high", "critical"].includes(f.severity)
+                  ? f.severity
+                  : "medium") as "info" | "low" | "medium" | "high" | "critical",
+                category: f.category,
+                ...(f.blockId ? { blockId: f.blockId } : {}),
+                message: f.message,
+              }))
+            : [],
+          createdAt: rv.created_at.toISOString(),
+        });
+        reviewsByProposal.set(rv.proposal_id, list);
+      }
+    }
+
     const proposals = [];
     for (const r of rows) {
       const changes = describedByProposal.get(r.id) ?? [];
@@ -472,6 +548,7 @@ export const proposalList = defineOp({
         stale: staleness.stale,
         staleConflicts: staleness.staleConflicts,
         changes,
+        reviews: reviewsByProposal.get(r.id) ?? [],
       });
     }
     return { proposals };
@@ -538,7 +615,14 @@ export const proposalApprove = defineOp({
     appliedCount: z.number(),
     resolution: ProposalResolutionSchema.nullable(),
     promoted: z
-      .object({ agentId: z.string(), from: z.number(), to: z.number(), approvals: z.number(), rejections: z.number() })
+      .object({
+        agentId: z.string(),
+        spaceId: z.string().optional(),
+        from: z.number(),
+        to: z.number(),
+        approvals: z.number(),
+        rejections: z.number(),
+      })
       .nullable(),
   }),
   relation: "approver",
@@ -577,9 +661,16 @@ export const proposalReject = defineOp({
   input: z.object({
     proposalId: z.string(),
     reason: z.string().max(500).optional(),
+    saveAsGuideline: z
+      .object({
+        title: z.string().trim().min(1).max(200).optional(),
+      })
+      .optional()
+      .describe("可选：将本次驳回理由自动沉淀为目标空间的持久化协作准则（space_guidelines）"),
   }),
   output: z.object({
     ok: z.boolean(),
+    guidelineIds: z.array(z.string()).optional(),
   }),
   relation: "approver",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
@@ -589,10 +680,217 @@ export const proposalReject = defineOp({
   humanOnly: true,
   async execute(input, ctx, c) {
     const targetNodeIds = await collectProposalTargetNodeIds(c, input.proposalId);
-    await rejectProposal(c, ctx, input.proposalId, input.reason?.trim() || null);
+    const rejectRes = await rejectProposal(
+      c,
+      ctx,
+      input.proposalId,
+      input.reason?.trim() || null,
+      input.saveAsGuideline ? { saveAsGuideline: input.saveAsGuideline } : undefined,
+    );
     if (targetNodeIds.length > 0) {
       (ctx.externalProposalUpdates ??= []).push(...targetNodeIds);
     }
-    return { ok: true };
+    return {
+      ok: true,
+      ...(rejectRes.guidelineIds.length > 0 ? { guidelineIds: rejectRes.guidelineIds } : {}),
+    };
+  },
+});
+
+async function assertCanViewProposal(
+  c: import("pg").PoolClient,
+  ctx: import("../types.js").OpContext,
+  proposalId: string,
+  authorId: string,
+): Promise<{ primaryNodeId: string | null }> {
+  const chRes = await c.query<{ node_id: string | null; payload: Record<string, unknown> | null }>(
+    "select node_id, payload from changes where proposal_id = $1 order by seq asc",
+    [proposalId],
+  );
+  const nodeIds = new Set<string>();
+  const spaceIds = new Set<string>();
+  let primaryNodeId: string | null = null;
+  for (const row of chRes.rows) {
+    const nid = row.node_id ?? (row.payload ? resolveTargetNodeId(row.payload) : undefined) ?? null;
+    if (nid) {
+      if (!primaryNodeId) primaryNodeId = nid;
+      nodeIds.add(nid);
+    } else if (row.payload && typeof row.payload.spaceId === "string" && row.payload.spaceId) {
+      spaceIds.add(row.payload.spaceId);
+    }
+  }
+  if (authorId === ctx.principal.id) {
+    return { primaryNodeId };
+  }
+  if (nodeIds.size > 0) {
+    for (const nid of nodeIds) {
+      await assertAccess(c, ctx.principal, "viewer", {
+        type: "node",
+        id: nid,
+        includeDeleted: true,
+      });
+    }
+  } else if (spaceIds.size > 0) {
+    for (const sid of spaceIds) {
+      await assertAccess(c, ctx.principal, "viewer", { type: "space", id: sid });
+    }
+  } else {
+    await assertAccess(c, ctx.principal, "viewer", {
+      type: "workspace",
+      id: ctx.principal.workspace_id,
+    });
+  }
+  return { primaryNodeId };
+}
+
+/** Critic Agent 只读初审批注（人类保留最终批准/驳回权，禁止自审） */
+export const proposalAnnotateReview = defineOp({
+  name: "proposal.annotateReview",
+  title: "提交提案初审批注",
+  description:
+    "允许只读/评论者角色的 Critic Agent 或人类审阅人为待审提案附带结构化初审批注（pass / warn / block_recommended 与具体 findings）。" +
+    "禁止提案作者自审；本操作仅追加评审意见，不会批准或驳回提案（最终审批权归人类）。",
+  input: z.object({
+    proposalId: z.string().min(1),
+    verdict: z.enum(["pass", "warn", "block_recommended"]),
+    riskSummary: z.string().trim().min(1).max(2000),
+    findings: z.array(ReviewFindingSchema).max(50).default([]),
+  }),
+  output: z.object({
+    review: ProposalReviewSchema,
+  }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const pRes = await c.query<{ id: string; author_id: string; status: string }>(
+      "select id, author_id, status from proposals where id = $1 and workspace_id = $2",
+      [input.proposalId, ctx.principal.workspace_id],
+    );
+    const proposal = pRes.rows[0];
+    if (!proposal) {
+      throw new AppError("not_found", "提案不存在");
+    }
+    if (proposal.author_id === ctx.principal.id) {
+      throw new AppError("forbidden", "禁止自审：不能对本人发起的提案提交初审批注");
+    }
+
+    const { primaryNodeId } = await assertCanViewProposal(
+      c,
+      ctx,
+      proposal.id,
+      proposal.author_id,
+    );
+
+    const reviewId = ulid();
+    const ins = await c.query<{ created_at: Date }>(
+      `insert into proposal_reviews
+         (id, workspace_id, proposal_id, reviewer_principal_id, reviewer_kind,
+          verdict, risk_summary, findings)
+       values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       returning created_at`,
+      [
+        reviewId,
+        ctx.principal.workspace_id,
+        proposal.id,
+        ctx.principal.id,
+        ctx.principal.kind,
+        input.verdict,
+        input.riskSummary,
+        JSON.stringify(input.findings),
+      ],
+    );
+
+    await recordChange(c, ctx, {
+      op: "proposal.annotateReview",
+      riskClass: 1,
+      nodeId: primaryNodeId,
+      proposalId: proposal.id,
+      payload: {
+        proposalId: proposal.id,
+        reviewId,
+        verdict: input.verdict,
+        riskSummary: input.riskSummary,
+        findingCount: input.findings.length,
+      },
+      inverse: { kind: "proposal.deleteReview", reviewId },
+    });
+
+    return {
+      review: {
+        id: reviewId,
+        proposalId: proposal.id,
+        reviewerPrincipalId: ctx.principal.id,
+        reviewerName: ctx.principal.display_name,
+        reviewerKind: ctx.principal.kind,
+        verdict: input.verdict,
+        riskSummary: input.riskSummary,
+        findings: input.findings,
+        createdAt: ins.rows[0]!.created_at.toISOString(),
+      },
+    };
+  },
+});
+
+export const proposalListReviews = defineOp({
+  name: "proposal.listReviews",
+  title: "查看提案初审批注",
+  description: "列出指定提案下的全部 Critic Agent 与人类初审批注。只读操作。",
+  input: z.object({
+    proposalId: z.string().min(1),
+  }),
+  output: z.object({
+    reviews: z.array(ProposalReviewSchema),
+  }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(input, ctx, c) {
+    const pRes = await c.query<{ id: string; author_id: string }>(
+      "select id, author_id from proposals where id = $1 and workspace_id = $2",
+      [input.proposalId, ctx.principal.workspace_id],
+    );
+    const proposal = pRes.rows[0];
+    if (!proposal) {
+      throw new AppError("not_found", "提案不存在");
+    }
+    await assertCanViewProposal(c, ctx, proposal.id, proposal.author_id);
+
+    const revRows = await c.query<
+      ProposalReviewRow & { reviewer_name: string | null }
+    >(
+      `select pr.*, coalesce(p.display_name, '未知审阅者') as reviewer_name
+         from proposal_reviews pr
+         left join principals p on p.id = pr.reviewer_principal_id
+        where pr.workspace_id = $1 and pr.proposal_id = $2
+        order by pr.created_at desc`,
+      [ctx.principal.workspace_id, proposal.id],
+    );
+    return {
+      reviews: revRows.rows.map((rv) => ({
+        id: rv.id,
+        proposalId: rv.proposal_id,
+        reviewerPrincipalId: rv.reviewer_principal_id,
+        reviewerName: rv.reviewer_name ?? "未知审阅者",
+        reviewerKind: rv.reviewer_kind,
+        verdict: rv.verdict,
+        riskSummary: rv.risk_summary,
+        findings: Array.isArray(rv.findings)
+          ? rv.findings.map((f) => ({
+              severity: (["info", "low", "medium", "high", "critical"].includes(f.severity)
+                ? f.severity
+                : "medium") as "info" | "low" | "medium" | "high" | "critical",
+              category: f.category,
+              ...(f.blockId ? { blockId: f.blockId } : {}),
+              message: f.message,
+            }))
+          : [],
+        createdAt: rv.created_at.toISOString(),
+      })),
+    };
   },
 });

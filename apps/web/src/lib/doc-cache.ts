@@ -47,6 +47,9 @@ export interface DocMeta {
   spaceId: string;
   props?: Record<string, unknown>;
   reviewState?: string;
+  epistemicTier?: string;
+  staleReason?: string | null;
+  taintedByNodeId?: string | null;
   reviewDueAt?: string | null;
   verifiedAt?: string | null;
   updatedAt?: string;

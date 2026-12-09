@@ -9,6 +9,15 @@ import { formatShortcut } from "../../lib/shortcuts.ts";
 import { FileDocIcon, TableIcon } from "../../components/icons.tsx";
 import styles from "./SearchPalette.module.css";
 
+type EpistemicTier = "verified" | "reviewed" | "human_draft" | "agent_unreviewed" | "stale";
+
+const EPISTEMIC_BADGE_LABEL: Partial<Record<EpistemicTier, string>> = {
+  verified: "已验证",
+  reviewed: "已复核",
+  agent_unreviewed: "Agent 草稿",
+  stale: "已过期",
+};
+
 interface Hit {
   nodeId: string;
   title: string;
@@ -20,6 +29,12 @@ interface Hit {
   matchIn?: "title" | "body";
   /** 混合检索命中来源 */
   matchSource?: "keyword" | "semantic" | "hybrid";
+  /** 知识可信层级 */
+  epistemicTier?: EpistemicTier;
+  reviewState?: string;
+  staleReason?: string | null;
+  /** 命中的 H1/H2 章节路径 */
+  matchedHeadingPath?: string | null;
 }
 
 export interface PaletteNodeInfo {
@@ -96,6 +111,7 @@ export default function SearchPalette({
   const [query, setQuery] = useState("");
   const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
   const [selectedSpaceId, setSelectedSpaceId] = useState("");
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [hits, setHits] = useState<Hit[]>([]);
   const [searchEngine, setSearchEngine] = useState<string | null>(null);
   const [allRecents, setAllRecents] = useState<Hit[]>([]);
@@ -140,6 +156,7 @@ export default function SearchPalette({
     setQuery("");
     setFilterMode(initialFilterMode);
     setSelectedSpaceId("");
+    setVerifiedOnly(false);
     setHits([]);
     setSearchEngine(null);
     setActive(0);
@@ -226,6 +243,7 @@ export default function SearchPalette({
           limit: 14,
           mode: effectiveMode === "title" ? "keyword" : "hybrid",
           ...(selectedSpaceId ? { spaceId: selectedSpaceId } : {}),
+          ...(verifiedOnly ? { minTrustTier: "verified" as const } : {}),
         },
         token,
       )
@@ -248,7 +266,7 @@ export default function SearchPalette({
     }, 180);
 
     return () => window.clearTimeout(timer);
-  }, [effectiveQuery, effectiveMode, selectedSpaceId, open, token]);
+  }, [effectiveQuery, effectiveMode, selectedSpaceId, verifiedOnly, open, token]);
 
   const matchedCommands = useMemo(() => {
     const q = effectiveQuery.toLowerCase();
@@ -307,7 +325,7 @@ export default function SearchPalette({
 
   useEffect(() => {
     setActive(0);
-  }, [rows.length, effectiveQuery, effectiveMode, selectedSpaceId]);
+  }, [rows.length, effectiveQuery, effectiveMode, selectedSpaceId, verifiedOnly]);
 
   const previewActive = canShowPreview && previewEnabled;
   const activeRow = rows[active] ?? null;
@@ -568,6 +586,25 @@ export default function SearchPalette({
                 </select>
               </>
             )}
+
+            {effectiveMode !== "commands" && (
+              <>
+                <span className={styles.filterDivider} aria-hidden />
+                <button
+                  type="button"
+                  className={styles.verifiedChip}
+                  aria-pressed={verifiedOnly}
+                  data-active={verifiedOnly ? "true" : undefined}
+                  data-testid="search-chip-verified"
+                  onClick={() => {
+                    setVerifiedOnly((v) => !v);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  仅看已验证
+                </button>
+              </>
+            )}
           </div>
 
           {canShowPreview && (
@@ -700,18 +737,41 @@ export default function SearchPalette({
                     </h3>
                   </div>
 
-                  {(activePreviewEntry?.updatedAt || activeRow.hit.updatedAt) && (
-                    <div className={styles.previewMeta}>
-                      最近编辑 ·{" "}
-                      {formatRelativeTimeZh(
-                        activePreviewEntry?.updatedAt || activeRow.hit.updatedAt,
+                  {(activePreviewEntry?.updatedAt || activeRow.hit.updatedAt || activeRow.hit.epistemicTier) && (
+                    <div className={styles.previewMetaRow}>
+                      {(activePreviewEntry?.updatedAt || activeRow.hit.updatedAt) && (
+                        <span className={styles.previewMeta}>
+                          最近编辑 ·{" "}
+                          {formatRelativeTimeZh(
+                            activePreviewEntry?.updatedAt || activeRow.hit.updatedAt,
+                          )}
+                        </span>
+                      )}
+                      {activeRow.hit.epistemicTier && EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier] && (
+                        <span
+                          className={styles.epistemicBadge}
+                          data-tier={activeRow.hit.epistemicTier}
+                        >
+                          {EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier]}
+                        </span>
                       )}
                     </div>
                   )}
 
+                  {activeRow.hit.staleReason && (
+                    <p className={styles.previewStaleNotice}>
+                      过期说明：{activeRow.hit.staleReason}
+                    </p>
+                  )}
+
                   {activeRow.hit.snippet && (
                     <div className={styles.previewSnippetCard}>
-                      <span className={styles.previewSnippetLabel}>命中片段</span>
+                      <span className={styles.previewSnippetLabel}>
+                        命中片段
+                        {activeRow.hit.matchedHeadingPath
+                          ? ` · ${activeRow.hit.matchedHeadingPath}`
+                          : ""}
+                      </span>
                       <p className={styles.previewSnippetText}>
                         {highlight(activeRow.hit.snippet, terms)}
                       </p>
@@ -1089,6 +1149,20 @@ function ResultRow({
           <span className={styles.hitTitleText}>{highlight(hit.title || "无标题", terms)}</span>
           {breadcrumb && <span className={styles.hitBreadcrumb}>— {breadcrumb}</span>}
         </span>
+        {hit.epistemicTier && EPISTEMIC_BADGE_LABEL[hit.epistemicTier] && (
+          <span
+            className={styles.epistemicBadge}
+            data-tier={hit.epistemicTier}
+            data-testid={`search-epistemic-${hit.epistemicTier}`}
+            title={
+              hit.epistemicTier === "stale" && hit.staleReason
+                ? hit.staleReason
+                : undefined
+            }
+          >
+            {EPISTEMIC_BADGE_LABEL[hit.epistemicTier]}
+          </span>
+        )}
         {hit.matchSource === "semantic" && (
           <span className={styles.semanticBadge} data-testid="search-semantic-badge">
             语义
@@ -1102,6 +1176,11 @@ function ResultRow({
         {hit.matchIn === "body" && <span className={styles.badge}>正文</span>}
         {relTime && <span className={styles.hitTime}>{relTime}</span>}
       </span>
+      {hit.matchedHeadingPath && (
+        <span className={styles.hitHeadingPath} data-testid="search-heading-path">
+          § {hit.matchedHeadingPath}
+        </span>
+      )}
       {hit.snippet && <span className={styles.hitSnippet}>{highlight(hit.snippet, terms)}</span>}
     </button>
   );

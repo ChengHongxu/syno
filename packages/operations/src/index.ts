@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import { tx } from "@syno/db";
+import { setWorkspaceContext, tx } from "@syno/db";
 import type { PoolClient } from "pg";
-import { assertAccess } from "./policy.js";
-import { requiresProposal } from "./trust.js";
+import { assertDelegatedAccess } from "./policy.js";
+import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
 import { assessOpRisk } from "./risk.js";
 import { proposalTitle } from "./proposal-title.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
@@ -29,7 +29,16 @@ import {
   nodeUpdateTitle,
   type TrashNodeView,
 } from "./ops/nodes.js";
-import { spaceCreate, spaceList } from "./ops/spaces.js";
+import {
+  spaceAddGuideline,
+  spaceCreate,
+  spaceDeleteGuideline,
+  spaceList,
+  spaceListGuidelines,
+  workspaceGetAgentsFrozen,
+  workspaceSetAgentsFrozen,
+  type SpaceGuidelineView,
+} from "./ops/spaces.js";
 import {
   collectionQuery,
   collectionUpdateSchema,
@@ -40,7 +49,17 @@ import {
   recordUpdate,
 } from "./ops/collections.js";
 import { search } from "./ops/search.js";
-import { changeList, changeUndo, changeVerify } from "./ops/changes.js";
+import { contextPack } from "./epistemic.js";
+import {
+  changeCreateAnchor,
+  changeList,
+  changeListAnchors,
+  changeUndo,
+  changeVerify,
+  computeThreeWayUndoDoc,
+  mergeUndoThreeWay,
+  type AuditAnchorView,
+} from "./ops/changes.js";
 import { principalList, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantExplain, grantList, grantMatrix, grantRevoke } from "./ops/grants.js";
 import {
@@ -52,17 +71,33 @@ import {
   type InheritedNodeGrantItem,
   type NodePermissionsView,
 } from "./ops/block-acl.js";
-import { proposalCreate, proposalList, proposalApprove, proposalReject } from "./ops/proposals.js";
+import {
+  proposalAnnotateReview,
+  proposalApprove,
+  proposalCreate,
+  proposalList,
+  proposalListReviews,
+  proposalReject,
+  type ProposalReviewView,
+} from "./ops/proposals.js";
 import { fileDelete, fileGet, fileUpload } from "./ops/files.js";
 import {
   agentCreate,
-  agentDispatchTask,
+  agentResetTrust,
   agentTrustStatus,
   agentUpdate,
   enforceAgentQuota,
   type AgentQuota,
-  type DispatchTaskResult,
 } from "./ops/agents.js";
+import {
+  agentDispatchTask,
+  agentListTasks,
+  agentUpdateTask,
+  MAX_A2A_DELEGATION_DEPTH,
+  type AgentTaskStatus,
+  type AgentTaskView,
+  type DispatchTaskResult,
+} from "./ops/tasks.js";
 import { sessionCreate, sessionClose, sessionFail, sessionUndo, sessionList } from "./ops/sessions.js";
 import {
   inboxSummary,
@@ -122,12 +157,18 @@ export * from "./types.js";
 export * from "@syno/blocks";
 export {
   assertAccess,
+  assertDelegatedAccess,
+  effectiveAccessSatisfies,
+  syncEffectiveAccessForPrincipal,
+  syncEffectiveAccessForWorkspace,
   subjectOf,
   relationImplies,
   expandSatisfiedRelations,
   pickPrimaryRelation,
   resolveTargetChain,
+  nodeAclExistsSql,
   nodeViewerAclExistsSql,
+  nodeEditorAclExistsSql,
   ALL_RELATIONS,
   type ChainNodeMeta,
 } from "./policy.js";
@@ -152,6 +193,8 @@ export {
   listProposals,
   type ApproveProposalOptions,
   type ApproveProposalResult,
+  type RejectProposalOptions,
+  type RejectProposalResult,
 } from "./proposal.js";
 export {
   planProposalExecution,
@@ -175,9 +218,19 @@ export type { InlineBlockSuggestion, ChangeDescription, ChangeEffect, Selectable
 export {
   requiresProposal,
   shouldPromote,
+  loadEffectiveTrustLevel,
+  loadSpaceTrustStats,
+  loadTrustStats,
+  resolveTargetSpaceId,
+  resolveProposalSpaceIds,
   AUTO_EXECUTE_THRESHOLD,
   PROMOTE_MIN_APPROVALS,
   PROMOTE_MAX_REJECTIONS,
+  AUTO_DEMOTE_CONSECUTIVE_REJECTIONS,
+  CIRCUIT_BREAKER_CONSECUTIVE_REJECTIONS,
+  CIRCUIT_BREAKER_FREEZE_MINUTES,
+  type EffectiveSpaceTrust,
+  type TrustStats,
 } from "./trust.js";
 export {
   computeRisk,
@@ -297,10 +350,21 @@ export {
   normalizeAgentQuota,
   enforceAgentQuota,
   type AgentQuota,
-  type DispatchTaskResult,
 } from "./ops/agents.js";
 export {
+  MAX_A2A_DELEGATION_DEPTH,
+  type AgentTaskStatus,
+  type AgentTaskView,
+  type DispatchTaskResult,
+  type SpaceGuidelineView,
+  type ProposalReviewView,
+  type AuditAnchorView,
+  computeThreeWayUndoDoc,
+  mergeUndoThreeWay,
+};
+export {
   loadEffectiveBlockRestrictions,
+  loadBulkDenyReadByNode,
   redactBlockTree,
   expandWithDescendants,
   summarizeTreeBlocks,
@@ -363,6 +427,11 @@ const ALL: AnyOp[] = [
   principalList,
   spaceList,
   spaceCreate,
+  workspaceSetAgentsFrozen,
+  workspaceGetAgentsFrozen,
+  spaceAddGuideline,
+  spaceListGuidelines,
+  spaceDeleteGuideline,
   nodeCreate,
   nodeGet,
   nodeList,
@@ -389,9 +458,12 @@ const ALL: AnyOp[] = [
   recordCreate,
   recordUpdate,
   search,
+  contextPack,
   changeList,
   changeVerify,
   changeUndo,
+  changeCreateAnchor,
+  changeListAnchors,
   grantList,
   grantMatrix,
   grantExplain,
@@ -404,14 +476,19 @@ const ALL: AnyOp[] = [
   proposalList,
   proposalApprove,
   proposalReject,
+  proposalAnnotateReview,
+  proposalListReviews,
   fileUpload,
   fileGet,
   fileDelete,
-  // M2-A: Agent 主体 + 会话
+  // M2-A & Phase 2: Agent 主体 + 受限 A2A 任务 + 会话
   agentCreate,
   agentUpdate,
+  agentResetTrust,
   agentTrustStatus,
   agentDispatchTask,
+  agentListTasks,
+  agentUpdateTask,
   sessionCreate,
   sessionClose,
   sessionFail,
@@ -506,8 +583,14 @@ export class OperationRegistry {
         throw new AppError("bad_request", `重放操作 ${opName} 输入校验失败`, innerParsed.error.issues);
       }
       const innerInput = innerParsed.data as never;
-      // 按重放身份（提案作者）重新判定权限：Agent 在提案期间可能被暂停或收回授权
-      await assertAccess(c, opCtx.principal, innerOp.relation, innerOp.target(innerInput, opCtx));
+      // 按重放身份（提案作者 + 可选触发者 act_by）重新判定权限交集：Agent 或触发者在提案期间可能被暂停或收回授权
+      await assertDelegatedAccess(
+        c,
+        opCtx.principal,
+        opCtx.actByPrincipal,
+        innerOp.relation,
+        innerOp.target(innerInput, opCtx),
+      );
       const innerAssessment = await assessOpRisk(c, innerOp, innerInput, opCtx);
       opCtx.effectiveRisk = innerAssessment.risk;
       opCtx.audit.audited = false;
@@ -522,7 +605,7 @@ export class OperationRegistry {
       }
     };
 
-    if (op.humanOnly && ctx.principal.kind === "agent") {
+    if (op.humanOnly && ctx.principal.kind !== "human") {
       throw new AppError("forbidden", `${op.title}只能由人类操作`);
     }
 
@@ -532,7 +615,30 @@ export class OperationRegistry {
     let turnedIntoProposal = false;
     let result = await tx(ctx.pool, async (c) => {
       try {
-        await assertAccess(c, ctx.principal, op.relation, target);
+        // Phase 2 PG RLS：在事务起点设置工作空间上下文，让数据库层行级策略主动强制隔离
+        await setWorkspaceContext(c, ctx.principal.workspace_id);
+
+        // Phase 2 D11：强制校验主体权限；若存在 actByPrincipal 则取 Invoker ∩ Agent 权限交集
+        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target);
+
+        // Phase 2 全局 Agent 急停开关（Kill Switch；兼容升级前旧表缺列场景）
+        if (ctx.principal.kind === "agent" && op.baseRisk >= 1) {
+          const freezeCol = await c.query<{ exists: boolean }>(
+            `select exists (
+               select 1 from information_schema.columns
+                where table_schema = 'public' and table_name = 'workspaces' and column_name = 'agents_frozen'
+             ) as exists`,
+          );
+          if (freezeCol.rows[0]?.exists === true) {
+            const freezeRes = await c.query<{ agents_frozen: boolean }>(
+              "select agents_frozen from workspaces where id = $1",
+              [ctx.principal.workspace_id],
+            );
+            if (freezeRes.rows[0]?.agents_frozen === true) {
+              throw new AppError("forbidden", "工作区已启用 Agent 全局急停冻结，暂不允许写入");
+            }
+          }
+        }
 
         if (
           ctx.principal.kind === "agent" &&
@@ -545,7 +651,29 @@ export class OperationRegistry {
 
         const assessment = await assessOpRisk(c, op, input, ctx);
         ctx.effectiveRisk = assessment.risk;
-        const needsApproval = requiresProposal(ctx.principal, assessment.risk);
+
+        // Phase 2 空间级信任阶梯 + 异常熔断器检查
+        let principalForTrust = ctx.principal;
+        if (ctx.principal.kind !== "human" && op.baseRisk >= 1) {
+          const targetSpaceId = await resolveTargetSpaceId(
+            c,
+            ctx.principal.workspace_id,
+            target,
+            input,
+          );
+          const effectiveTrust = await loadEffectiveTrustLevel(
+            c,
+            ctx.principal,
+            targetSpaceId,
+            { enforceCircuitBreaker: true },
+          );
+          principalForTrust = {
+            ...ctx.principal,
+            trust_level: effectiveTrust.trustLevel,
+          };
+        }
+
+        const needsApproval = requiresProposal(principalForTrust, assessment.risk);
 
         if (needsApproval) {
           turnedIntoProposal = true;

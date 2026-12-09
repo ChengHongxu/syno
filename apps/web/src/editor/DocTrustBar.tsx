@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import type { PresenceEntry } from "./EditorPane.tsx";
 import styles from "./DocTrustBar.module.css";
 
+const SpaceGuidelinesModal = lazy(() => import("./SpaceGuidelinesModal.tsx"));
+
 interface Props {
   nodeId: string;
+  spaceId?: string | null;
   token: string;
   readOnly?: boolean;
   reviewState?: string;
+  epistemicTier?: string;
+  staleReason?: string | null;
+  taintedByNodeId?: string | null;
   reviewDueAt?: string | null;
   docAgents: PresenceEntry[];
   pendingAgentBlocks: number;
@@ -18,8 +24,16 @@ interface Props {
   showInlineSuggestions: boolean;
   onToggleInlineSuggestions: () => void;
   onOpenInbox?: () => void;
+  onOpenNode?: (nodeId: string) => void;
   onMarkAllBlocksReviewed: () => void;
-  onReviewStateUpdated: (next: { reviewState: string; reviewDueAt: string | null; verifiedAt: string | null }) => void;
+  onReviewStateUpdated: (next: {
+    reviewState: string;
+    reviewDueAt: string | null;
+    verifiedAt: string | null;
+    staleReason?: string | null;
+    taintedByNodeId?: string | null;
+    epistemicTier?: string;
+  }) => void;
   onAgentInterrupted: (principalId: string) => void;
   onInboxChanged?: () => void;
 }
@@ -39,9 +53,13 @@ function formatTimeShort(iso: string): string {
 
 export function DocTrustBar({
   nodeId,
+  spaceId,
   token,
   readOnly = false,
   reviewState = "draft",
+  epistemicTier,
+  staleReason,
+  taintedByNodeId,
   reviewDueAt,
   docAgents,
   pendingAgentBlocks,
@@ -52,18 +70,21 @@ export function DocTrustBar({
   showInlineSuggestions,
   onToggleInlineSuggestions,
   onOpenInbox,
+  onOpenNode,
   onMarkAllBlocksReviewed,
   onReviewStateUpdated,
   onAgentInterrupted,
   onInboxChanged,
 }: Props) {
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
+  const [guidelinesOpen, setGuidelinesOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setOpenAgentId(null);
+    setGuidelinesOpen(false);
     setActionErr(null);
   }, [nodeId]);
 
@@ -130,12 +151,22 @@ export function DocTrustBar({
     setActionErr(null);
     try {
       const res = await callOp<{
-        node: { reviewState: string; reviewDueAt?: string | null; verifiedAt?: string | null };
+        node: {
+          reviewState: string;
+          reviewDueAt?: string | null;
+          verifiedAt?: string | null;
+          staleReason?: string | null;
+          taintedByNodeId?: string | null;
+          epistemicTier?: string;
+        };
       }>("node.setReviewState", { nodeId, reviewState: "verified" }, token);
       onReviewStateUpdated({
         reviewState: res.node.reviewState,
         reviewDueAt: res.node.reviewDueAt ?? null,
         verifiedAt: res.node.verifiedAt ?? null,
+        staleReason: res.node.staleReason ?? null,
+        taintedByNodeId: res.node.taintedByNodeId ?? null,
+        epistemicTier: res.node.epistemicTier ?? "verified",
       });
       onInboxChanged?.();
     } catch (e) {
@@ -226,7 +257,12 @@ export function DocTrustBar({
         );
       })}
 
-      <span className={styles.statusPill} data-state={reviewState}>
+      <span
+        className={styles.statusPill}
+        data-state={reviewState}
+        data-tier={epistemicTier}
+        title={staleReason || undefined}
+      >
         <span className={styles.statusDot} aria-hidden />
         <span>
           {reviewState === "verified"
@@ -236,8 +272,10 @@ export function DocTrustBar({
             : reviewState === "stale"
               ? "已过期待复盘"
               : reviewState === "reviewed"
-                ? "已初审"
-                : "草稿状态"}
+                ? "已复核"
+                : epistemicTier === "agent_unreviewed"
+                  ? "Agent 草稿"
+                  : "草稿状态"}
         </span>
         {!readOnly && (reviewState === "stale" || reviewState === "draft" || reviewState === "reviewed") && (
           <button
@@ -251,6 +289,26 @@ export function DocTrustBar({
           </button>
         )}
       </span>
+
+      {staleReason && (
+        <span
+          className={styles.staleNoticePill}
+          data-testid="doc-trust-stale-reason"
+          title={staleReason}
+        >
+          <span className={styles.staleNoticeText}>{staleReason}</span>
+          {taintedByNodeId && onOpenNode && (
+            <button
+              type="button"
+              className={styles.inlineBtn}
+              data-testid="doc-trust-open-taint-source"
+              onClick={() => onOpenNode(taintedByNodeId)}
+            >
+              查看上游文档
+            </button>
+          )}
+        </span>
+      )}
 
       {pendingAgentBlocks > 0 && (
         <span className={styles.statusPill}>
@@ -305,6 +363,29 @@ export function DocTrustBar({
             </button>
           )}
         </span>
+      )}
+
+      {spaceId && (
+        <button
+          type="button"
+          className={styles.guidelinesBtn}
+          data-testid="doc-trust-guidelines-btn"
+          onClick={() => setGuidelinesOpen(true)}
+        >
+          空间协作准则
+        </button>
+      )}
+
+      {guidelinesOpen && spaceId && (
+        <Suspense fallback={null}>
+          <SpaceGuidelinesModal
+            open={guidelinesOpen}
+            token={token}
+            spaceId={spaceId}
+            readOnly={readOnly}
+            onClose={() => setGuidelinesOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

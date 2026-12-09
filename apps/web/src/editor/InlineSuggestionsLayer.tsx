@@ -35,6 +35,7 @@ export interface DocProposalItem {
   rationale: string | null;
   riskClass: number;
   createdAt: string;
+  stale?: boolean;
   changes: DocProposalChangeItem[];
 }
 
@@ -403,6 +404,15 @@ export function InlineSuggestionsLayer({
                     </label>
                   )}
                   <span className={styles.opTag}>{OP_TEXT[suggestion.op]}</span>
+                  {proposal.stale && (
+                    <span
+                      className={styles.staleTag}
+                      data-testid="inline-suggestion-stale"
+                      title="原文在提案期间已被修改，存在并发冲突，建议前往收件箱对比处理"
+                    >
+                      存在冲突
+                    </span>
+                  )}
                   <span>{proposal.authorName}</span>
                 </div>
                 {isFirstOfProposal && !readOnly && renderControls()}
@@ -444,6 +454,15 @@ export function InlineSuggestionsLayer({
                 </label>
               )}
               <span className={styles.opTag}>{OP_TEXT[suggestion.op]}</span>
+              {proposal.stale && (
+                <span
+                  className={styles.staleTag}
+                  data-testid="inline-suggestion-stale"
+                  title="原文在提案期间已被修改，存在并发冲突，建议前往收件箱对比处理"
+                >
+                  存在冲突
+                </span>
+              )}
               <span>{proposal.authorName}</span>
               {hasOverlayDetails && overlayCount > 1 && (
                 <button

@@ -16,9 +16,11 @@ import {
 } from "@syno/editor";
 import {
   assertAccess,
+  expandWithDescendants,
   formatDateFieldValue,
   isBlockTree,
   isDateFieldValue,
+  loadBulkDenyReadByNode,
   readFileBytes,
   redactBlockTree,
   type BlockTree,
@@ -506,8 +508,10 @@ export function registerPortabilityRoutes(
       nodes = nodeRes.rows;
     }
 
-    // 对非 owner 主体执行 block_acl deny_read 脱敏，确保全库导出不绕过块级权限
+    // 对非节点人类 owner 主体执行 block_acl deny_read 脱敏（兼容工作空间/空间/节点级 owner 判定），
+    // 并同步收集每个节点展开后代后的完整隐藏块集合，用于过滤 json/edges.json 避免关系侧信道泄露
     let isWsOwner = false;
+    const hiddenBlocksByNode = new Map<string, Set<string>>();
     const client = await pool.connect();
     try {
       if (auth.principal.kind === "human") {
@@ -518,29 +522,24 @@ export function registerPortabilityRoutes(
         );
         isWsOwner = own.rows.length > 0;
       }
-      if (!isWsOwner) {
-        const subjects = [
-          `principal:${auth.principal.id}`,
-          ...(auth.principal.kind === "agent" ? ["agent:*"] : []),
-        ];
-        const aclRes = await client.query<{ node_id: string; block_id: string }>(
-          `select node_id, block_id from block_acl
-            where workspace_id = $1 and subject = any($2::text[]) and effect = 'deny_read'`,
-          [ws.id, subjects],
+      if (!isWsOwner && nodes.length > 0) {
+        const denyMap = await loadBulkDenyReadByNode(
+          client,
+          auth.principal,
+          nodes.map((n) => n.id),
         );
-        if (aclRes.rows.length > 0) {
-          const denyMap = new Map<string, Set<string>>();
-          for (const r of aclRes.rows) {
-            let s = denyMap.get(r.node_id);
-            if (!s) {
-              s = new Set();
-              denyMap.set(r.node_id, s);
-            }
-            s.add(r.block_id);
-          }
+        if (denyMap.size > 0) {
           nodes = nodes.map((n) => {
             const denied = denyMap.get(n.id);
-            if (!denied || !n.doc || !isBlockTree(n.doc)) return n;
+            if (!denied) return n;
+            const expanded = new Set(denied);
+            if (n.doc && isBlockTree(n.doc)) {
+              for (const bid of expandWithDescendants(n.doc, denied)) {
+                expanded.add(bid);
+              }
+            }
+            hiddenBlocksByNode.set(n.id, expanded);
+            if (!n.doc || !isBlockTree(n.doc)) return n;
             return { ...n, doc: redactBlockTree(n.doc, denied) };
           });
         }
@@ -550,7 +549,8 @@ export function registerPortabilityRoutes(
     }
 
     const nodeIdList = nodes.map((n) => n.id);
-    const edges =
+    const nodeIdSet = new Set(nodeIdList);
+    const rawEdges =
       nodeIdList.length > 0
         ? (
             await pool.query<ExportEdgeRow>(
@@ -561,6 +561,19 @@ export function registerPortabilityRoutes(
             )
           ).rows
         : [];
+    const edges = rawEdges.filter((e) => {
+      if (!nodeIdSet.has(e.src_node)) return false;
+      if (e.src_block && hiddenBlocksByNode.get(e.src_node)?.has(e.src_block)) {
+        return false;
+      }
+      if (e.dst_node !== null) {
+        if (!nodeIdSet.has(e.dst_node)) return false;
+        if (e.dst_block && hiddenBlocksByNode.get(e.dst_node)?.has(e.dst_block)) {
+          return false;
+        }
+      }
+      return true;
+    });
 
     // 收集附件：仅工作空间人类 owner 执行全库导出时包含未引用活文件；其余情况严格按可见节点引用的文件导出
     const refFileIds = extractWorkspaceFileRefs(nodes);

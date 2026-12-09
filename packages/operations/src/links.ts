@@ -522,6 +522,30 @@ export async function queryNodeEdges(
   return items;
 }
 
+/**
+ * 查询指定节点的 1-hop 邻接节点 ID（入向与出向物化边并集），
+ * 复用 queryNodeEdges 严格执行节点级 viewer ACL 与块级 deny_read 脱敏。
+ */
+export async function queryOneHopNeighborNodeIds(
+  c: PoolClient,
+  workspaceId: string,
+  nodeId: string,
+  subject: string,
+  limit = 20,
+  principal?: PrincipalRow,
+): Promise<string[]> {
+  const edges = await queryNodeEdges(c, workspaceId, nodeId, subject, limit, principal);
+  const out: string[] = [];
+  const seen = new Set<string>([nodeId]);
+  for (const e of edges) {
+    if (!e.counterpartNodeId || seen.has(e.counterpartNodeId)) continue;
+    seen.add(e.counterpartNodeId);
+    out.push(e.counterpartNodeId);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 /** 取某块的纯文本作片段；块已被删时退化为空串，不报错 */
 function snippetOf(doc: unknown, blockId: string): string {
   if (!isBlockTree(doc)) return "";

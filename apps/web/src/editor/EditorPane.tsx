@@ -76,6 +76,9 @@ export interface NodeMeta {
   spaceId: string;
   props?: Record<string, unknown>;
   reviewState?: string;
+  epistemicTier?: string;
+  staleReason?: string | null;
+  taintedByNodeId?: string | null;
   reviewDueAt?: string | null;
   verifiedAt?: string | null;
   updatedAt?: string;
@@ -660,6 +663,8 @@ export default function EditorPane({
         overlays.openProposals.length > 0 ||
         blockTrustStats.pendingAgentBlocks > 0 ||
         blockTrustStats.evidenceBlockCount > 0 ||
+        Boolean(nodeMeta.staleReason) ||
+        nodeMeta.epistemicTier === "agent_unreviewed" ||
         (nodeMeta.reviewState && nodeMeta.reviewState !== "draft")),
   );
 
@@ -734,9 +739,13 @@ export default function EditorPane({
               <Suspense fallback={null}>
                 <DocTrustBar
                   nodeId={nodeId}
+                  spaceId={nodeMeta.spaceId}
                   token={token}
                   readOnly={isLocked}
                   reviewState={nodeMeta.reviewState}
+                  epistemicTier={nodeMeta.epistemicTier}
+                  staleReason={nodeMeta.staleReason}
+                  taintedByNodeId={nodeMeta.taintedByNodeId}
                   reviewDueAt={nodeMeta.reviewDueAt}
                   docAgents={collab.docAgents}
                   pendingAgentBlocks={blockTrustStats.pendingAgentBlocks}
@@ -749,6 +758,7 @@ export default function EditorPane({
                     overlays.setShowInlineSuggestions((v) => !v)
                   }
                   onOpenInbox={onOpenInbox}
+                  onOpenNode={effectiveOpenNode}
                   onMarkAllBlocksReviewed={() => handleMarkBlocksReviewed()}
                   onReviewStateUpdated={(next) => {
                     setNodeMeta((cur) => (cur ? { ...cur, ...next } : cur));

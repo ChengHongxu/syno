@@ -62,6 +62,8 @@ export interface RiskSignals {
   backlinkCount?: number;
   /** 目标节点（或记录所属集合）是否已标记为 verified */
   isVerified?: boolean;
+  /** 目标节点或其所属空间/祖先目录是否处于有效公开分享范围 */
+  isPubliclyShared?: boolean;
   /** 触及的敏感字段显示名列表 */
   touchedSensitiveFields?: string[];
   /** 是否正在解锁已锁定页面 */
@@ -126,6 +128,11 @@ export function computeRisk(signals: RiskSignals): RiskAssessment {
   if (signals.isVerified) {
     risk = maxRisk(risk, 3);
     pushReason("目标已标记为「已验证」");
+  }
+
+  if (signals.isPubliclyShared) {
+    risk = maxRisk(risk, 3);
+    pushReason("内容处于公开分享范围");
   }
 
   if (signals.unlockingLockedPage) {
@@ -216,6 +223,45 @@ async function countIncomingBacklinks(
   return res.rows[0]?.n ?? 0;
 }
 
+async function isNodeOrSpacePubliclyShared(
+  c: PoolClient,
+  workspaceId: string,
+  nodeId: string,
+  spaceId: string,
+): Promise<boolean> {
+  const res = await c.query<{ ok: number }>(
+    `with recursive anc(id, parent_id, depth, visited) as (
+       select n.id, n.parent_id, 0, array[n.id]
+         from nodes n
+        where n.id = $2 and n.workspace_id = $1
+       union all
+       select p.id, p.parent_id, anc.depth + 1, anc.visited || p.id
+         from nodes p
+         join anc on p.id = anc.parent_id
+        where p.workspace_id = $1
+          and anc.depth < 16
+          and not (p.id = any(anc.visited))
+     )
+     select 1 as ok
+       from share_links sl
+      where sl.workspace_id = $1
+        and sl.revoked_at is null
+        and (sl.expires_at is null or sl.expires_at > now())
+        and (
+          (sl.target_type = 'space' and sl.target_id = $3)
+          or (sl.target_type = 'node' and sl.target_id = $2)
+          or (
+            sl.target_type = 'node'
+            and sl.include_children = true
+            and sl.target_id in (select id from anc where depth > 0)
+          )
+        )
+      limit 1`,
+    [workspaceId, nodeId, spaceId],
+  );
+  return Boolean(res.rows[0]);
+}
+
 const NODE_MUTATION_OPS = new Set([
   "node.updateTitle",
   "node.updateProps",
@@ -249,17 +295,24 @@ export async function assessOpRisk(
   if (NODE_MUTATION_OPS.has(op.name) && typeof input.nodeId === "string") {
     const nodeId = input.nodeId;
     const nodeRes = await c.query<{
+      space_id: string;
       review_state: string;
       doc: unknown;
       props: Record<string, unknown> | null;
     }>(
-      "select review_state, doc, props from nodes where id = $1 and deleted_at is null",
+      "select space_id, review_state, doc, props from nodes where id = $1 and deleted_at is null",
       [nodeId],
     );
     const node = nodeRes.rows[0];
     if (node) {
       signals.isVerified = node.review_state === "verified";
       signals.backlinkCount = await countIncomingBacklinks(c, ctx.principal.workspace_id, nodeId);
+      signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(
+        c,
+        ctx.principal.workspace_id,
+        nodeId,
+        node.space_id,
+      );
 
       if (op.name === "node.move" || op.name === "node.delete") {
         signals.descendantCount = await descendantCount(c, nodeId);
@@ -325,11 +378,25 @@ export async function assessOpRisk(
   }
 
   if (op.name === "record.create" && typeof input.collectionId === "string") {
-    const colRes = await c.query<{ props: Record<string, unknown> }>(
-      "select props from nodes where id = $1 and deleted_at is null",
+    const colRes = await c.query<{
+      space_id: string;
+      review_state: string;
+      props: Record<string, unknown>;
+    }>(
+      "select space_id, review_state, props from nodes where id = $1 and deleted_at is null",
       [input.collectionId],
     );
-    const fields = CollectionSchemaSchema.safeParse(colRes.rows[0]?.props?.schema).data?.fields ?? [];
+    const col = colRes.rows[0];
+    if (col) {
+      signals.isVerified = col.review_state === "verified";
+      signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(
+        c,
+        ctx.principal.workspace_id,
+        input.collectionId,
+        col.space_id,
+      );
+    }
+    const fields = CollectionSchemaSchema.safeParse(col?.props?.schema).data?.fields ?? [];
     const values = (input.values ?? {}) as Record<string, unknown>;
     signals.touchedSensitiveFields = fields
       .filter((f) => f.sensitive && hasCellValue(values[f.id]))
@@ -339,13 +406,22 @@ export async function assessOpRisk(
 
   if (op.name === "record.update" && typeof input.recordId === "string") {
     const recRes = await c.query<{
+      space_id: string;
       parent_id: string | null;
       review_state: string;
       props: Record<string, unknown>;
-    }>("select parent_id, review_state, props from nodes where id = $1 and deleted_at is null", [
+    }>("select space_id, parent_id, review_state, props from nodes where id = $1 and deleted_at is null", [
       input.recordId,
     ]);
     const rec = recRes.rows[0];
+    if (rec) {
+      signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(
+        c,
+        ctx.principal.workspace_id,
+        input.recordId,
+        rec.space_id,
+      );
+    }
     if (rec && rec.parent_id) {
       const colRes = await c.query<{ review_state: string; props: Record<string, unknown> }>(
         "select review_state, props from nodes where id = $1 and deleted_at is null",
@@ -372,13 +448,23 @@ export async function assessOpRisk(
     typeof input.collectionId === "string" &&
     Array.isArray(input.fields)
   ) {
-    const colRes = await c.query<{ review_state: string; props: Record<string, unknown> }>(
-      "select review_state, props from nodes where id = $1 and deleted_at is null",
+    const colRes = await c.query<{
+      space_id: string;
+      review_state: string;
+      props: Record<string, unknown>;
+    }>(
+      "select space_id, review_state, props from nodes where id = $1 and deleted_at is null",
       [input.collectionId],
     );
     const col = colRes.rows[0];
     if (col) {
       signals.isVerified = col.review_state === "verified";
+      signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(
+        c,
+        ctx.principal.workspace_id,
+        input.collectionId,
+        col.space_id,
+      );
       const before = CollectionSchemaSchema.safeParse(col.props.schema).data?.fields ?? [];
       const parsedAfter = CollectionSchemaSchema.safeParse({ fields: input.fields });
       const after = parsedAfter.success ? parsedAfter.data.fields : [];
@@ -457,15 +543,26 @@ export async function assessOpRisk(
   }
 
   if (op.name === "file.delete" && typeof input.fileId === "string" && input.fileId.length > 0) {
-    const refRes = await c.query<{ n: number }>(
-      `select count(*)::int as n
-         from nodes
+    const edgeRefRes = await c.query<{ n: number }>(
+      `select count(distinct src_node)::int as n
+         from edges
         where workspace_id = $1
-          and deleted_at is null
-          and (position($2 in coalesce(doc::text, '')) > 0 or position($2 in coalesce(props::text, '')) > 0)`,
+          and dst_text is not null
+          and position($2 in dst_text) > 0`,
       [ctx.principal.workspace_id, input.fileId],
     );
-    const refs = refRes.rows[0]?.n ?? 0;
+    let refs = edgeRefRes.rows[0]?.n ?? 0;
+    if (refs === 0) {
+      const refRes = await c.query<{ n: number }>(
+        `select count(*)::int as n
+           from nodes
+          where workspace_id = $1
+            and deleted_at is null
+            and (position($2 in coalesce(doc::text, '')) > 0 or position($2 in coalesce(props::text, '')) > 0)`,
+        [ctx.principal.workspace_id, input.fileId],
+      );
+      refs = refRes.rows[0]?.n ?? 0;
+    }
     if (refs > 0) {
       signals.irreversibleReason = `文件正被 ${refs} 个页面或记录引用，删除后无法通过会话撤销恢复（不可逆）`;
     }

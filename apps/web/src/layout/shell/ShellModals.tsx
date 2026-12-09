@@ -549,11 +549,13 @@ export default function ShellModals(props: ShellModalsProps) {
             onConnectAgent={onOpenAgentQuickStart}
             onDispatched={(res) => {
               onNotice({
-                title: `已向 ${res.agentName} 派发任务`,
+                title: `已向 ${res.agentName} 创建任务 #${res.taskId.slice(-6)}`,
                 hint:
                   res.matchedWebhooks > 0
-                    ? `已写入审计链并触发 ${res.matchedWebhooks} 个 Webhook`
-                    : "已写入审计链与 Agent 待办提及",
+                    ? `已写入任务队列并触发 ${res.matchedWebhooks} 个 Webhook`
+                    : res.nodeId
+                      ? "已写入任务队列、审计链与文档待办提及"
+                      : "已写入 Agent 任务队列与审计链",
               });
             }}
           />

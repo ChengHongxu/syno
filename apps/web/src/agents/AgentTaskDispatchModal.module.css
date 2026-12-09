@@ -184,6 +184,9 @@
 }
 
 .successBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   background: var(--agent-wash);
@@ -191,6 +194,44 @@
   color: var(--agent-ink);
   font-size: var(--text-sm);
   font-weight: 500;
+}
+
+.successHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.successStatusBadge {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  padding: var(--space-2xs) var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--agent-ink);
+}
+
+.successDetail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.taskIdCode {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  padding: var(--space-2xs) var(--space-xs);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
+  word-break: break-all;
 }
 
 .footerRow {

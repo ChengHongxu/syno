@@ -397,6 +397,7 @@ export const inboxList = defineOp({
       verified_by_name: string | null;
       verified_at: Date | null;
       review_due_at: Date | null;
+      stale_reason: string | null;
       updated_at: Date;
       updated_by_name: string;
       backlink_count: string;
@@ -409,6 +410,7 @@ export const inboxList = defineOp({
               vp.display_name as verified_by_name,
               n.verified_at,
               n.review_due_at,
+              n.stale_reason,
               n.updated_at,
               up.display_name as updated_by_name,
               (
@@ -435,9 +437,10 @@ export const inboxList = defineOp({
     const staleNodes: StaleNodeInboxItem[] = staleRows.rows.map((r) => {
       const dueStr = r.review_due_at ? r.review_due_at.toLocaleDateString("zh-CN") : null;
       const reason =
-        r.review_due_at && r.review_due_at.getTime() <= Date.now()
+        r.stale_reason?.trim() ||
+        (r.review_due_at && r.review_due_at.getTime() <= Date.now()
           ? `复盘限期已于 ${dueStr} 到期`
-          : "已标记为过期，等待人工复盘确认";
+          : "已标记为过期，等待人工复盘确认");
       return {
         nodeId: r.id,
         title: r.title || "无标题",
@@ -682,6 +685,8 @@ export const inboxReverifyStale = defineOp({
                 verified_by = $2,
                 verified_at = now(),
                 review_due_at = $3::timestamptz,
+                stale_reason = null,
+                tainted_by_node_id = null,
                 updated_by = $2,
                 updated_at = now()
           where id = $1`,

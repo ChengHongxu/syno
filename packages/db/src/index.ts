@@ -7,6 +7,14 @@ export function createPool(databaseUrl: string): pg.Pool {
   return pool;
 }
 
+/** 在当前事务内设置 PostgreSQL RLS 工作空间隔离上下文（SET LOCAL，事务结束自动重置） */
+export async function setWorkspaceContext(
+  c: pg.PoolClient,
+  workspaceId: string,
+): Promise<void> {
+  await c.query("select set_config('syno.workspace_id', $1, true)", [workspaceId]);
+}
+
 /** 事务包装。所有写操作都必须走这里——这是「同一个门」的第一层。 */
 export async function tx<T>(
   pool: pg.Pool,
@@ -83,6 +91,90 @@ export type ChangeRow = {
   status: string;
   prev_hash: string | null;
   hash: string;
+  act_by?: string | null;
+  delegation_chain?: Array<{ principalId: string; taskId?: string; depth: number }> | null;
+  ip_addr?: string | null;
+  user_agent?: string | null;
+  created_at: Date;
+};
+
+export type PrincipalEffectiveAccessRow = {
+  workspace_id: string;
+  principal_id: string;
+  object_type: "workspace" | "space" | "node";
+  object_id: string;
+  relation_rank: number;
+  has_commenter: boolean;
+  has_approver: boolean;
+  updated_at: Date;
+};
+
+export type AgentSpaceTrustRow = {
+  workspace_id: string;
+  principal_id: string;
+  space_id: string;
+  trust_level: number;
+  consecutive_rejections: number;
+  frozen_until: Date | null;
+  freeze_reason: string | null;
+  trust_reset_at: Date | null;
+  updated_at: Date;
+};
+
+export type AuditAnchorRow = {
+  id: string;
+  workspace_id: string;
+  anchor_seq: string;
+  head_hash: string;
+  change_count: number;
+  external_ref: string | null;
+  created_by: string | null;
+  created_at: Date;
+};
+
+export type AgentTaskRow = {
+  id: string;
+  workspace_id: string;
+  assignee_agent_id: string;
+  delegated_by_principal_id: string;
+  invoker_human_id: string | null;
+  delegation_depth: number;
+  parent_task_id: string | null;
+  node_id: string | null;
+  space_id: string | null;
+  title: string;
+  instructions: string;
+  scope_grant: Record<string, unknown> | null;
+  status: "queued" | "running" | "input_required" | "completed" | "failed" | "cancelled";
+  progress_percent: number | null;
+  progress_message: string | null;
+  session_id: string | null;
+  result_summary: string | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export type ProposalReviewRow = {
+  id: string;
+  workspace_id: string;
+  proposal_id: string;
+  reviewer_principal_id: string;
+  reviewer_kind: "human" | "agent" | "service";
+  verdict: "pass" | "warn" | "block_recommended";
+  risk_summary: string;
+  findings: Array<{ severity: string; category: string; blockId?: string; message: string }>;
+  created_at: Date;
+};
+
+export type SpaceGuidelineRow = {
+  id: string;
+  workspace_id: string;
+  space_id: string;
+  title: string;
+  rule_text: string;
+  source_proposal_id: string | null;
+  created_by: string;
+  enabled: boolean;
   created_at: Date;
 };
 

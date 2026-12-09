@@ -73,6 +73,8 @@ interface SessionView {
 }
 
 interface TrustStatus {
+  agentId?: string;
+  spaceId?: string | null;
   trustLevel: number;
   autoExecuteL2: boolean;
   threshold: number;
@@ -81,6 +83,46 @@ interface TrustStatus {
   minApprovals: number;
   maxRejections: number;
   resetAt: string | null;
+  consecutiveRejections?: number;
+  frozenUntil?: string | null;
+  freezeReason?: string | null;
+}
+
+interface AgentsFrozenState {
+  workspaceId: string;
+  agentsFrozen: boolean;
+  frozenAt: string | null;
+  frozenBy: string | null;
+}
+
+interface SpaceSummary {
+  id: string;
+  name: string;
+}
+
+type AgentTaskStatus = "queued" | "running" | "input_required" | "completed" | "failed" | "cancelled";
+
+interface AgentTaskView {
+  id: string;
+  assigneeAgentId: string;
+  assigneeName: string;
+  assigneeHandle: string;
+  delegatedByPrincipalId: string;
+  delegatedByName: string;
+  invokerHumanId: string | null;
+  delegationDepth: number;
+  parentTaskId: string | null;
+  nodeId: string | null;
+  spaceId: string | null;
+  title: string;
+  instructions: string;
+  status: AgentTaskStatus;
+  progressPercent: number | null;
+  progressMessage: string | null;
+  sessionId: string | null;
+  resultSummary: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /** 信任等级对应的审批行为说明（与 packages/operations/src/trust.ts 一致） */
@@ -98,14 +140,27 @@ interface Props {
 }
 
 type View = "list" | "create" | "detail";
+type ListTab = "agents" | "tasks";
 
 export default function AgentPage({ token, onClose, onOpenPermissions, embedded = false }: Props) {
   const [view, setView] = useState<View>("list");
+  const [listTab, setListTab] = useState<ListTab>("agents");
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [selected, setSelected] = useState<AgentView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [quickStartOpen, setQuickStartOpen] = useState(false);
+
+  const [freezeState, setFreezeState] = useState<AgentsFrozenState | null>(null);
+  const [freezeBusy, setFreezeBusy] = useState(false);
+  const [freezeConfirmOpen, setFreezeConfirmOpen] = useState(false);
+  const [freezeError, setFreezeError] = useState<string | null>(null);
+
+  const [tasks, setTasks] = useState<AgentTaskView[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [taskStatusFilter, setTaskStatusFilter] = useState<AgentTaskStatus | "all">("all");
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   const loadAgents = useCallback(async () => {
     setLoading(true);
@@ -124,7 +179,81 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
     }
   }, [token]);
 
-  useEffect(() => { loadAgents(); }, [loadAgents]);
+  const loadFreezeState = useCallback(async () => {
+    try {
+      const data = await callOp<AgentsFrozenState>("workspace.getAgentsFrozen", {}, token);
+      setFreezeState(data);
+    } catch {
+      // 无权限读取时保持静默
+    }
+  }, [token]);
+
+  const loadTasks = useCallback(async (statusFilter: AgentTaskStatus | "all" = taskStatusFilter) => {
+    setTasksLoading(true);
+    setTasksError(null);
+    try {
+      const data = await callOp<{ tasks: AgentTaskView[] }>(
+        "agent.listTasks",
+        {
+          ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+          limit: 50,
+        },
+        token,
+      );
+      setTasks(Array.isArray(data.tasks) ? data.tasks : []);
+    } catch (e) {
+      setTasksError(e instanceof Error ? e.message : "加载任务队列失败");
+    } finally {
+      setTasksLoading(false);
+    }
+  }, [token, taskStatusFilter]);
+
+  useEffect(() => {
+    void loadAgents();
+    void loadFreezeState();
+  }, [loadAgents, loadFreezeState]);
+
+  useEffect(() => {
+    if (view === "list" && listTab === "tasks") {
+      void loadTasks(taskStatusFilter);
+    }
+  }, [view, listTab, taskStatusFilter, loadTasks]);
+
+  async function applyGlobalFreeze(frozen: boolean, reason?: string) {
+    if (freezeBusy) return;
+    setFreezeBusy(true);
+    setFreezeError(null);
+    try {
+      const next = await callOp<AgentsFrozenState>(
+        "workspace.setAgentsFrozen",
+        { frozen, ...(reason?.trim() ? { reason: reason.trim() } : {}) },
+        token,
+      );
+      setFreezeState(next);
+    } catch (e) {
+      setFreezeError(e instanceof Error ? e.message : "切换全局急停状态失败");
+    } finally {
+      setFreezeBusy(false);
+    }
+  }
+
+  async function cancelTask(taskId: string) {
+    if (updatingTaskId) return;
+    setUpdatingTaskId(taskId);
+    setTasksError(null);
+    try {
+      const res = await callOp<{ task: AgentTaskView }>(
+        "agent.updateTask",
+        { taskId, status: "cancelled" },
+        token,
+      );
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? res.task : t)));
+    } catch (e) {
+      setTasksError(e instanceof Error ? e.message : "取消任务失败");
+    } finally {
+      setUpdatingTaskId(null);
+    }
+  }
 
   function openDetail(agent: AgentView) {
     setSelected(agent);
@@ -170,14 +299,96 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
         </div>
       </header>
 
+      {/* 全局急停冻结开关条 */}
+      <div
+        className={styles.freezeBanner}
+        data-frozen={freezeState?.agentsFrozen ? "true" : "false"}
+        data-testid="agent-freeze-banner"
+      >
+        <div className={styles.freezeBannerInfo}>
+          <span className={styles.freezeDot} aria-hidden="true" />
+          <div className={styles.freezeBannerText}>
+            <span className={styles.freezeBannerTitle}>
+              {freezeState?.agentsFrozen
+                ? "全局急停生效中：已冻结所有 Agent 写入"
+                : "全局 Agent 写入正常开放"}
+            </span>
+            {freezeState?.agentsFrozen && freezeState.frozenAt && (
+              <span className={styles.freezeBannerSub}>
+                冻结于 {new Date(freezeState.frozenAt).toLocaleString("zh-CN")} · 人类操作不受影响
+              </span>
+            )}
+            {freezeError && <span className={styles.freezeBannerErr}>{freezeError}</span>}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={freezeState?.agentsFrozen ? styles.unfreezeBtn : styles.freezeBtn}
+          disabled={freezeBusy}
+          data-testid="agent-freeze-toggle-btn"
+          onClick={() => {
+            if (freezeState?.agentsFrozen) {
+              void applyGlobalFreeze(false);
+            } else {
+              setFreezeConfirmOpen(true);
+            }
+          }}
+        >
+          {freezeBusy
+            ? "处理中…"
+            : freezeState?.agentsFrozen
+              ? "已冻结所有 Agent 写入 · 点击解除"
+              : "全局急停冻结所有 Agent"}
+        </button>
+      </div>
+
+      {view === "list" && (
+        <div className={styles.subTabs} role="tablist" aria-label="Agent 视图切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listTab === "agents"}
+            className={styles.subTab}
+            data-active={listTab === "agents" ? "true" : undefined}
+            data-testid="agent-tab-agents"
+            onClick={() => setListTab("agents")}
+          >
+            Agent 列表（{agents.length}）
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listTab === "tasks"}
+            className={styles.subTab}
+            data-active={listTab === "tasks" ? "true" : undefined}
+            data-testid="agent-tab-tasks"
+            onClick={() => setListTab("tasks")}
+          >
+            任务队列{tasks.length > 0 ? `（${tasks.length}）` : ""}
+          </button>
+        </div>
+      )}
+
       <div className={styles.body}>
-        {view === "list" && (
+        {view === "list" && listTab === "agents" && (
           <AgentList
             agents={agents}
             loading={loading}
             error={error}
             onRetry={loadAgents}
             onSelect={openDetail}
+          />
+        )}
+        {view === "list" && listTab === "tasks" && (
+          <AgentTaskQueue
+            tasks={tasks}
+            loading={tasksLoading}
+            error={tasksError}
+            statusFilter={taskStatusFilter}
+            updatingTaskId={updatingTaskId}
+            onChangeFilter={setTaskStatusFilter}
+            onRefresh={() => void loadTasks(taskStatusFilter)}
+            onCancelTask={(id) => void cancelTask(id)}
           />
         )}
         {view === "create" && (
@@ -203,6 +414,22 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
           />
         )}
       </div>
+      <ConfirmDialog
+        open={freezeConfirmOpen}
+        title="确认全局急停冻结所有 Agent"
+        message={"开启后，当前工作区内所有 Agent 的一切写操作（含提案提交）将被立即拦截拒绝。\n人类成员的编辑与审批不受影响，可随时解除冻结。"}
+        confirmLabel="立即全局冻结"
+        danger
+        prompt={{
+          label: "急停原因（可选，记入审计日志）",
+          placeholder: "例如：发现异常批量写入，紧急止损…",
+        }}
+        onCancel={() => setFreezeConfirmOpen(false)}
+        onConfirm={(reason) => {
+          setFreezeConfirmOpen(false);
+          void applyGlobalFreeze(true, reason);
+        }}
+      />
       {quickStartOpen && (
         <Suspense fallback={null}>
           <AgentQuickStartModal
@@ -307,6 +534,162 @@ function AgentList({
   );
 }
 
+/* ── Task Queue ───────────────────────────────────────────────── */
+
+const TASK_STATUS_LABEL: Record<AgentTaskStatus, string> = {
+  queued: "排队中",
+  running: "执行中",
+  input_required: "待人工输入",
+  completed: "已完成",
+  failed: "已失败",
+  cancelled: "已取消",
+};
+
+const TASK_FILTER_OPTIONS: ReadonlyArray<{ value: AgentTaskStatus | "all"; label: string }> = [
+  { value: "all", label: "全部" },
+  { value: "queued", label: "排队中" },
+  { value: "running", label: "执行中" },
+  { value: "input_required", label: "待输入" },
+  { value: "completed", label: "已完成" },
+  { value: "failed", label: "已失败" },
+];
+
+function AgentTaskQueue({
+  tasks,
+  loading,
+  error,
+  statusFilter,
+  updatingTaskId,
+  onChangeFilter,
+  onRefresh,
+  onCancelTask,
+}: {
+  tasks: AgentTaskView[];
+  loading: boolean;
+  error: string | null;
+  statusFilter: AgentTaskStatus | "all";
+  updatingTaskId: string | null;
+  onChangeFilter: (next: AgentTaskStatus | "all") => void;
+  onRefresh: () => void;
+  onCancelTask: (taskId: string) => void;
+}) {
+  return (
+    <div className={styles.listWrap} data-testid="agent-task-queue">
+      <div className={styles.taskToolbar}>
+        <div className={styles.taskFilters} role="tablist" aria-label="任务状态筛选">
+          {TASK_FILTER_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === opt.value}
+              className={styles.taskFilterChip}
+              data-active={statusFilter === opt.value ? "true" : undefined}
+              onClick={() => onChangeFilter(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className={styles.mcpActionBtn}
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          {loading ? "刷新中…" : "刷新"}
+        </button>
+      </div>
+
+      {error && <p className={styles.errorText}>{error}</p>}
+
+      {loading && tasks.length === 0 ? (
+        <p className={styles.state}>加载任务队列中…</p>
+      ) : tasks.length === 0 ? (
+        <div className={styles.empty}>
+          <p>暂无符合条件的 Agent 任务</p>
+          <p className={styles.emptyHint}>
+            可通过 ⌘K「向 Agent 派发任务」或由 Agent 发起受限 A2A 子委托创建任务。
+          </p>
+        </div>
+      ) : (
+        <ul className={styles.taskList}>
+          {tasks.map((t) => {
+            const canCancel =
+              t.status === "queued" || t.status === "running" || t.status === "input_required";
+            const pct =
+              typeof t.progressPercent === "number"
+                ? Math.max(0, Math.min(100, t.progressPercent))
+                : null;
+            return (
+              <li key={t.id} className={styles.taskCard} data-testid={`agent-task-${t.id}`}>
+                <div className={styles.taskCardHead}>
+                  <div className={styles.taskTitleRow}>
+                    <span className={styles.taskTitle}>{t.title}</span>
+                    <span className={styles.taskStatusBadge} data-status={t.status}>
+                      {TASK_STATUS_LABEL[t.status] ?? t.status}
+                    </span>
+                    {t.delegationDepth > 0 && (
+                      <span
+                        className={styles.delegationBadge}
+                        data-testid="task-delegation-badge"
+                        title={`由 ${t.delegatedByName} 发起 A2A 子委托（深度 L${t.delegationDepth}）`}
+                      >
+                        A2A 子委托 · L{t.delegationDepth}
+                      </span>
+                    )}
+                  </div>
+                  {canCancel && (
+                    <button
+                      type="button"
+                      className={styles.revokeBtn}
+                      disabled={updatingTaskId === t.id}
+                      onClick={() => onCancelTask(t.id)}
+                    >
+                      {updatingTaskId === t.id ? "取消中…" : "取消"}
+                    </button>
+                  )}
+                </div>
+
+                <p className={styles.taskMetaLine}>
+                  <span>受托：{t.assigneeName} (@{t.assigneeHandle})</span>
+                  <span>· 派发人：{t.delegatedByName}</span>
+                  <span>· {t.nodeId ? "文档任务" : t.spaceId ? "空间任务" : "全局任务"}</span>
+                  <span>· {relativeTime(t.updatedAt)}</span>
+                  <code className={styles.grantId}>#{t.id.slice(-6)}</code>
+                </p>
+
+                {(pct !== null || t.progressMessage) && (
+                  <div className={styles.taskProgressWrap}>
+                    {pct !== null && (
+                      <div className={styles.taskProgressRow}>
+                        <div className={styles.ladderBar} style={{ flex: 1 }}>
+                          <div
+                            className={styles.ladderFill}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className={styles.taskProgressPct}>{pct}%</span>
+                      </div>
+                    )}
+                    {t.progressMessage && (
+                      <span className={styles.taskProgressMsg}>{t.progressMessage}</span>
+                    )}
+                  </div>
+                )}
+
+                {t.resultSummary && (
+                  <p className={styles.taskResultSummary}>结果：{t.resultSummary}</p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /* ── Detail ───────────────────────────────────────────────────── */
 
 function AgentDetail({
@@ -344,6 +727,10 @@ function AgentDetail({
   const [savingQuota, setSavingQuota] = useState(false);
   const [undoingSession, setUndoingSession] = useState<string | null>(null);
   const [trustStatus, setTrustStatus] = useState<TrustStatus | null>(null);
+  const [spaceTrustRows, setSpaceTrustRows] = useState<
+    Array<{ space: SpaceSummary; status: TrustStatus }>
+  >([]);
+  const [resettingTrustKey, setResettingTrustKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -352,6 +739,7 @@ function AgentDetail({
     loadGrants();
     loadChanges();
     loadTrustStatus();
+    loadSpaceTrustStatuses();
   }, [agent.id]);
 
   useEffect(() => {
@@ -369,6 +757,74 @@ function AgentDetail({
       );
       setTrustStatus(data.status);
     } catch { /* skip */ }
+  }
+
+  async function loadSpaceTrustStatuses() {
+    try {
+      const spRes = await callOp<{ spaces: SpaceSummary[] }>("space.list", {}, token);
+      const spaces = Array.isArray(spRes.spaces) ? spRes.spaces.slice(0, 20) : [];
+      if (spaces.length === 0) {
+        setSpaceTrustRows([]);
+        return;
+      }
+      const results = await Promise.allSettled(
+        spaces.map(async (space) => {
+          const data = await callOp<{ status: TrustStatus }>(
+            "agent.trustStatus",
+            { agentId: agent.id, spaceId: space.id },
+            token,
+          );
+          return { space, status: data.status };
+        }),
+      );
+      const okRows: Array<{ space: SpaceSummary; status: TrustStatus }> = [];
+      for (const r of results) {
+        if (r.status === "fulfilled") okRows.push(r.value);
+      }
+      setSpaceTrustRows(okRows);
+    } catch {
+      /* skip */
+    }
+  }
+
+  async function handleResetTrust(spaceId?: string) {
+    const key = spaceId ?? "__global__";
+    if (resettingTrustKey) return;
+    setResettingTrustKey(key);
+    setError(null);
+    try {
+      await callOp(
+        "agent.resetTrust",
+        {
+          agentId: agent.id,
+          ...(spaceId ? { spaceId } : {}),
+          unfreeze: true,
+        },
+        token,
+      );
+      await Promise.all([loadTrustStatus(), loadSpaceTrustStatuses(), loadChanges()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "重置信任状态失败");
+    } finally {
+      setResettingTrustKey(null);
+    }
+  }
+
+  async function handleSpaceTrustLevelChange(spaceId: string, nextLevel: number) {
+    setResettingTrustKey(`lvl:${spaceId}`);
+    setError(null);
+    try {
+      await callOp(
+        "agent.update",
+        { agentId: agent.id, spaceId, trustLevel: nextLevel },
+        token,
+      );
+      await Promise.all([loadSpaceTrustStatuses(), loadChanges()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "更新空间信任等级失败");
+    } finally {
+      setResettingTrustKey(null);
+    }
   }
 
   async function loadCredentials() {
@@ -476,6 +932,7 @@ function AgentDetail({
       }, token);
       onUpdated(data.agent);
       await loadTrustStatus();
+      await loadSpaceTrustStatuses();
       await loadChanges();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -502,6 +959,7 @@ function AgentDetail({
           onUpdated(data.agent);
           setTrustDraft(0);
           await loadTrustStatus();
+          await loadSpaceTrustStatuses();
           await loadChanges();
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
@@ -631,7 +1089,101 @@ function AgentDetail({
               一键降级到 L0
             </button>
           )}
+          <button
+            type="button"
+            className={styles.cancelBtn}
+            disabled={resettingTrustKey !== null}
+            data-testid="reset-global-trust-btn"
+            onClick={() => void handleResetTrust()}
+          >
+            {resettingTrustKey === "__global__" ? "重置中…" : "重置信任 / 解除熔断"}
+          </button>
         </div>
+
+        {/* 空间级信任阶梯与熔断状态 */}
+        {spaceTrustRows.length > 0 && (
+          <div className={styles.spaceTrustBlock} data-testid="space-trust-section">
+            <h4 className={styles.subSectionTitle}>空间级信任阶梯与熔断状态</h4>
+            <ul className={styles.spaceTrustList}>
+              {spaceTrustRows.map(({ space, status: st }) => {
+                const isFrozen = Boolean(
+                  st.frozenUntil && Date.parse(st.frozenUntil) > Date.now(),
+                );
+                const consec = st.consecutiveRejections ?? 0;
+                const busyThis =
+                  resettingTrustKey === space.id || resettingTrustKey === `lvl:${space.id}`;
+                return (
+                  <li
+                    key={space.id}
+                    className={styles.spaceTrustRow}
+                    data-frozen={isFrozen ? "true" : undefined}
+                  >
+                    <div className={styles.spaceTrustHead}>
+                      <div className={styles.spaceTrustNameRow}>
+                        <span className={styles.spaceTrustName}>{space.name}</span>
+                        <TrustBadge level={st.trustLevel} />
+                        {st.autoExecuteL2 && (
+                          <span className={styles.autoExecTag}>L2 免审</span>
+                        )}
+                        {isFrozen && (
+                          <span
+                            className={styles.circuitBreakerBadge}
+                            data-testid="space-circuit-breaker-badge"
+                            title={st.freezeReason ?? "连续驳回触发自动熔断"}
+                          >
+                            熔断冻结中
+                          </span>
+                        )}
+                      </div>
+                      <div className={styles.spaceTrustControls}>
+                        <select
+                          aria-label={`${space.name} 信任等级`}
+                          className={styles.spaceTrustSelect}
+                          value={st.trustLevel}
+                          disabled={busyThis}
+                          onChange={(e) =>
+                            void handleSpaceTrustLevelChange(space.id, Number(e.target.value))
+                          }
+                        >
+                          {[0, 1, 2, 3, 4].map((lvl) => (
+                            <option key={lvl} value={lvl}>
+                              L{lvl}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className={isFrozen ? styles.unfreezeBtnSm : styles.cancelBtnSm}
+                          disabled={busyThis}
+                          data-testid={`reset-space-trust-${space.id}`}
+                          onClick={() => void handleResetTrust(space.id)}
+                        >
+                          {resettingTrustKey === space.id ? "处理中…" : "重置信任 / 解除熔断"}
+                        </button>
+                      </div>
+                    </div>
+                    <p className={styles.spaceTrustStats}>
+                      批准 {st.approvals} / {st.minApprovals} 次 · 驳回 {st.rejections} 次
+                      {consec > 0 && (
+                        <span className={styles.consecRejectWarn}>
+                          {" "}· 连续驳回 {consec} 次
+                        </span>
+                      )}
+                    </p>
+                    {isFrozen && (
+                      <p className={styles.freezeReasonLine}>
+                        {st.freezeReason || "连续驳回触发空间熔断器"}
+                        {st.frozenUntil
+                          ? `（冻结至 ${new Date(st.frozenUntil).toLocaleTimeString("zh-CN")}）`
+                          : ""}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
       </section>
 
       <section className={styles.section} aria-label="操作配额">
@@ -961,6 +1513,12 @@ const OP_LABEL: Record<string, string> = {
   "file.delete": "删除文件",
   "space.create": "创建空间",
   "proposal.create": "提交提案",
+  "agent.dispatchTask": "派发任务",
+  "agent.updateTask": "更新任务状态",
+  "agent.trust.reset": "重置信任窗口",
+  "agent.trust.auto_demote": "触发自动降级",
+  "agent.trust.demote": "手动降级信任",
+  "workspace.setAgentsFrozen": "切换全局 Agent 急停",
   "oauth.authorize": "OAuth 安装授权",
   "session.undo": "撤销会话",
 };

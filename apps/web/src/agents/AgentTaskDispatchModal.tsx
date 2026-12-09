@@ -19,13 +19,26 @@ interface AgentItem {
 }
 
 interface DispatchTaskResponse {
+  taskId: string;
   changeId: string;
   agentId: string;
   agentName: string;
   agentHandle: string;
   nodeId: string | null;
+  spaceId: string | null;
+  delegationDepth: number;
+  status: string;
   matchedWebhooks: number;
 }
+
+const DISPATCH_STATUS_LABEL: Record<string, string> = {
+  queued: "排队中",
+  running: "执行中",
+  input_required: "待输入",
+  completed: "已完成",
+  failed: "已失败",
+  cancelled: "已取消",
+};
 
 const PRESET_INSTRUCTIONS = [
   "梳理本周待办并补全负责人",
@@ -131,7 +144,9 @@ export default function AgentTaskDispatchModal({
       footer={
         <div className={styles.footerRow}>
           <span className={styles.footerHint}>
-            会同时写入审计链、Outbox 通知（Webhook）与 Agent 待办提及
+            {nodeId
+              ? "将写入 Agent 任务队列、审计链、文档待办提及与 Outbox（Webhook）"
+              : "将写入 Agent 任务队列、审计链与 Outbox（Webhook），Agent 可直接拉取执行"}
           </span>
           <div className={styles.footerBtns}>
             <Button variant="ghost" size="sm" type="button" onClick={onClose}>
@@ -262,9 +277,29 @@ export default function AgentTaskDispatchModal({
 
         {result && (
           <div className={styles.successBox} role="status" data-testid="agent-dispatch-success">
-            {result.matchedWebhooks > 0
-              ? `已派发给 ${result.agentName}（命中 ${result.matchedWebhooks} 个 Webhook，外部 Runtime 将自动唤醒）`
-              : `已派发给 ${result.agentName}（已写入任务记录与提及收件箱，等待 MCP Agent 读取）`}
+            <div className={styles.successHeader}>
+              <span>
+                已向 {result.agentName}（@{result.agentHandle}）创建任务
+              </span>
+              <span className={styles.successStatusBadge} data-testid="agent-dispatch-status">
+                {DISPATCH_STATUS_LABEL[result.status] ?? result.status}
+              </span>
+            </div>
+            <div className={styles.successDetail}>
+              <span>
+                任务 ID：
+                <code className={styles.taskIdCode} data-testid="agent-dispatch-task-id" title={result.taskId}>
+                  {result.taskId}
+                </code>
+              </span>
+              <span>
+                {result.matchedWebhooks > 0
+                  ? `已写入任务队列并命中 ${result.matchedWebhooks} 个 Webhook，外部 Runtime 将自动唤醒。`
+                  : result.nodeId
+                    ? "已持久化到 Agent 任务队列并写入文档待办提及，等待 Agent 拉取执行。"
+                    : "已持久化到 Agent 任务队列（无需绑定文档），等待 Agent 拉取执行。"}
+              </span>
+            </div>
           </div>
         )}
       </form>

@@ -4,18 +4,27 @@ import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
 import { tx } from "@syno/db";
 import type { EmbeddingProviderLike, OperationRegistry, OpContext } from "@syno/operations";
-import { parseCookieValue, resolveBearer, SESSION_COOKIE_NAME } from "./auth.js";
 import {
+  ACT_SCOPE_PREFIX,
+  mintToken,
+  OAUTH_ACCESS_PREFIX,
+  parseCookieValue,
+  resolveBearer,
+  SESSION_COOKIE_NAME,
+  type ClientMeta,
+} from "./auth.js";
+import {
+  assertAccess,
   createEmbeddingProvider,
   nodeViewerAclExistsSql,
   processOutboxBatch,
   readFileBytes,
   recordChange,
   subjectOf,
-  sweepExpiredNodes,
   syncPendingNodeEmbeddings,
 } from "@syno/operations";
-import { handleMcp } from "./mcp.js";
+import { handleMcp, queryVisiblePresence } from "./mcp.js";
+import { sweepAllExpiredNodesWithOutbox } from "./worker.js";
 import { McpSessionHub } from "./mcp-sessions.js";
 import { allowedMcpResources, effectiveBaseUrl, registerOAuthRoutes } from "./oauth.js";
 import { registerPasswordAuthRoutes } from "./password-auth.js";
@@ -43,6 +52,25 @@ function isSafeInlineMime(mime: string): boolean {
   const base = mime.split(";")[0]!.trim().toLowerCase();
   if (SAFE_INLINE_MIME_EXACT.has(base)) return true;
   return base.startsWith("audio/") || base.startsWith("video/");
+}
+
+function extractClientMeta(req: {
+  ip?: string;
+  headers: {
+    "user-agent"?: string | string[];
+    "x-forwarded-for"?: string | string[];
+  };
+}): ClientMeta {
+  const rawUa = req.headers["user-agent"];
+  const userAgent = Array.isArray(rawUa) ? (rawUa[0] ?? null) : (rawUa ?? null);
+  const rawFwd = req.headers["x-forwarded-for"];
+  const fwdStr = Array.isArray(rawFwd) ? rawFwd[0] : rawFwd;
+  const fwdIp =
+    typeof fwdStr === "string" && fwdStr.trim() ? fwdStr.split(",")[0]!.trim() : null;
+  return {
+    ip: fwdIp || req.ip || null,
+    userAgent,
+  };
 }
 
 const MUTATING_EMBED_OPS = new Set([
@@ -83,9 +111,11 @@ export function buildServer(
         : null;
   const mcpHub = new McpSessionHub();
 
+  const disableInProcessWorker = process.env.SYNO_DISABLE_INPROCESS_WORKER === "true";
+
   let embedSyncBusy = false;
   const triggerEmbeddingSync = () => {
-    if (!embeddingProvider || embedSyncBusy) return;
+    if (disableInProcessWorker || !embeddingProvider || embedSyncBusy) return;
     embedSyncBusy = true;
     void syncPendingNodeEmbeddings(pool, embeddingProvider, { limit: 24 })
       .catch(() => {})
@@ -94,7 +124,10 @@ export function buildServer(
       });
   };
   const embedIntervalMs = Math.max(1000, cfg.embedding?.syncIntervalMs ?? 5000);
-  const embedTimer = embeddingProvider ? setInterval(triggerEmbeddingSync, embedIntervalMs) : null;
+  const embedTimer =
+    !disableInProcessWorker && embeddingProvider
+      ? setInterval(triggerEmbeddingSync, embedIntervalMs)
+      : null;
   embedTimer?.unref();
 
   const notifyMcpMutation = (
@@ -188,7 +221,7 @@ export function buildServer(
   );
   let outboxBusy = false;
   const triggerOutboxFlush = () => {
-    if (outboxBusy) return;
+    if (disableInProcessWorker || outboxBusy) return;
     outboxBusy = true;
     void processOutboxBatch(pool, 50)
       .catch(() => {})
@@ -196,31 +229,28 @@ export function buildServer(
         outboxBusy = false;
       });
   };
-  const outboxTimer = setInterval(triggerOutboxFlush, 2000);
-  outboxTimer.unref();
+  const outboxTimer = !disableInProcessWorker ? setInterval(triggerOutboxFlush, 2000) : null;
+  outboxTimer?.unref();
 
-  // M6-2：定时巡检过期知识，间隔由 SYNO_SWEEP_INTERVAL_MS 控制（默认 10 分钟）
+  // Phase 2：定时巡检全部非 stale 且 review_due_at 到期节点，并写入 node.expiredStale 审计与 outbox 事件
   const sweepIntervalMs = Number(process.env.SYNO_SWEEP_INTERVAL_MS ?? 10 * 60 * 1000);
-  const sweepTimer = setInterval(() => {
-    void pool.query<{ workspace_id: string }>(
-      "select distinct workspace_id from nodes where deleted_at is null and review_state = 'verified' and review_due_at is not null and review_due_at <= now()"
-    ).then(async (res) => {
-      for (const row of res.rows) {
-        const c = await pool.connect();
-        try {
-          await sweepExpiredNodes(c, row.workspace_id);
-        } finally {
-          c.release();
-        }
-      }
-    }).catch(() => {});
-  }, sweepIntervalMs);
-  sweepTimer.unref();
+  const sweepTimer = !disableInProcessWorker
+    ? setInterval(() => {
+        void sweepAllExpiredNodesWithOutbox(pool)
+          .then((res) => {
+            if (res.sweptNodes > 0) {
+              setImmediate(triggerOutboxFlush);
+            }
+          })
+          .catch(() => {});
+      }, sweepIntervalMs)
+    : null;
+  sweepTimer?.unref();
 
   app.addHook("onReady", async () => collab.attach(app.server));
   app.addHook("onClose", async () => {
-    clearInterval(outboxTimer);
-    clearInterval(sweepTimer);
+    if (outboxTimer) clearInterval(outboxTimer);
+    if (sweepTimer) clearInterval(sweepTimer);
     if (embedTimer) clearInterval(embedTimer);
     mcpHub.closeAll();
     await collab.close();
@@ -230,10 +260,18 @@ export function buildServer(
     h: string | undefined,
     expectedResource?: string | string[],
     cookieHeader?: string | undefined,
-  ) => resolveBearer(pool, h, expectedResource, cookieHeader);
+    clientMeta?: ClientMeta,
+  ) => resolveBearer(pool, h, expectedResource, cookieHeader, clientMeta);
 
-  const resolveReq = (req: { headers: { authorization?: string; cookie?: string } }) =>
-    resolve(req.headers.authorization, undefined, req.headers.cookie);
+  const resolveReq = (req: {
+    ip?: string;
+    headers: {
+      authorization?: string;
+      cookie?: string;
+      "user-agent"?: string | string[];
+      "x-forwarded-for"?: string | string[];
+    };
+  }) => resolve(req.headers.authorization, undefined, req.headers.cookie, extractClientMeta(req));
 
   // CSRF 防护：对仅凭 HttpOnly Cookie 认证的写请求校验 Origin / Referer 同源与 Sec-Fetch-Site
   app.addHook("preHandler", async (req, reply) => {
@@ -318,22 +356,266 @@ export function buildServer(
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
     const q = (req.query ?? {}) as { nodeId?: string };
-    const entries = presence.listActive(auth.principal.workspace_id, q.nodeId ?? null);
-    const nodeIds = [...new Set(entries.map((e) => e.nodeId).filter((x): x is string => Boolean(x)))];
-    if (nodeIds.length === 0) {
-      return reply.send({ entries });
-    }
-    const visRes = await pool.query<{ id: string }>(
-      `select n.id from nodes n
-        where n.workspace_id = $1
-          and n.id = any($2::text[])
-          and n.deleted_at is null
-          and ${nodeViewerAclExistsSql("$3", "n")}`,
-      [auth.principal.workspace_id, nodeIds, subjectOf(auth.principal.id)],
-    );
-    const visibleIds = new Set(visRes.rows.map((r) => r.id));
+    const visible = await queryVisiblePresence(pool, presence, auth.principal, q.nodeId ?? null);
     return reply.send({
-      entries: entries.filter((e) => !e.nodeId || visibleIds.has(e.nodeId)),
+      entries: visible.agents,
+      agents: visible.agents,
+      humans: visible.humans,
+      all: visible.all,
+    });
+  });
+
+  app.post("/api/presence/heartbeat", async (req, reply) => {
+    const auth = await resolveReq(req);
+    if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+    const body = (req.body ?? {}) as {
+      nodeId?: string | null;
+      activity?: "viewing" | "editing";
+      summary?: string;
+    };
+    const activity: "viewing" | "editing" = body.activity === "editing" ? "editing" : "viewing";
+    const nodeId =
+      body.nodeId === null
+        ? null
+        : typeof body.nodeId === "string" && body.nodeId.trim()
+          ? body.nodeId.trim()
+          : undefined;
+
+    if (typeof nodeId === "string") {
+      const client = await pool.connect();
+      try {
+        await assertAccess(client, auth.principal, "viewer", { type: "node", id: nodeId });
+      } finally {
+        client.release();
+      }
+    }
+
+    if (auth.principal.kind === "human") {
+      const entry = presence.recordHumanHeartbeat(auth.principal, {
+        nodeId,
+        activity,
+        summary: typeof body.summary === "string" ? body.summary : undefined,
+      });
+      return reply.send({ ok: true, entry });
+    }
+    if (auth.principal.kind === "agent") {
+      const entry = presence.record(
+        auth.principal,
+        activity === "editing" ? "node.patchBlocks" : "node.get",
+        nodeId ? { nodeId } : {},
+      );
+      return reply.send({ ok: true, entry });
+    }
+    return reply.send({ ok: true, entry: null });
+  });
+
+  // Phase 2 D11：短时效 Agent 令牌交换（Agent PAT 自换 或 人类会话/PAT 签发带 act_by 委托的 15min syno_oat_ 令牌）
+  app.post("/api/auth/agent-token", async (req, reply) => {
+    const auth = await resolveReq(req);
+    if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
+
+    const body = (req.body ?? {}) as {
+      agentId?: string;
+      ttlSeconds?: number;
+      resource?: string;
+      scope?: string;
+      actByPrincipalId?: string | null;
+    };
+
+    const rawTtl = body.ttlSeconds === undefined ? 900 : Number(body.ttlSeconds);
+    if (!Number.isFinite(rawTtl) || rawTtl < 60 || rawTtl > 3600) {
+      return reply.code(400).send({
+        error: { code: "bad_request", message: "ttlSeconds 必须在 60 到 3600 秒之间（默认 900）" },
+      });
+    }
+    const ttlSeconds = Math.trunc(rawTtl);
+
+    const base = effectiveBaseUrl(req, cfg);
+    const rawResource = typeof body.resource === "string" && body.resource.trim()
+      ? body.resource.trim().replace(/\/+$/, "")
+      : `${base}/mcp`;
+    if (rawResource.length > 512 || !/^https?:\/\/[^/\s]+/i.test(rawResource)) {
+      return reply.code(400).send({
+        error: { code: "bad_request", message: "resource 必须是合法的 http(s) URL" },
+      });
+    }
+
+    let targetAgentId = "";
+    let effectiveActById: string | null = null;
+    let authorizedBy = auth.principal.id;
+
+    if (auth.principal.kind === "agent") {
+      if (auth.authKind !== "pat") {
+        return reply.code(403).send({
+          error: { code: "forbidden", message: "仅允许使用 Agent PAT 换取短时效令牌" },
+        });
+      }
+      if (body.agentId && body.agentId !== auth.principal.id) {
+        return reply.code(403).send({
+          error: { code: "forbidden", message: "Agent 只能为自身换取短时效令牌" },
+        });
+      }
+      if (
+        body.actByPrincipalId !== undefined &&
+        body.actByPrincipalId !== null &&
+        body.actByPrincipalId !== ""
+      ) {
+        return reply.code(403).send({
+          error: { code: "forbidden", message: "Agent 不得自签人类委托（act_by）令牌" },
+        });
+      }
+      targetAgentId = auth.principal.id;
+      effectiveActById = null;
+      authorizedBy = auth.principal.owner_id ?? auth.principal.id;
+    } else if (auth.principal.kind === "human") {
+      targetAgentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+      if (!targetAgentId) {
+        return reply.code(400).send({ error: { code: "bad_request", message: "agentId 必填" } });
+      }
+      const agentRes = await pool.query<{ id: string; owner_id: string | null; status: string }>(
+        "select id, owner_id, status from principals where id = $1 and workspace_id = $2 and kind = 'agent' limit 1",
+        [targetAgentId, auth.principal.workspace_id],
+      );
+      const agentRow = agentRes.rows[0];
+      if (!agentRow) {
+        return reply.code(404).send({ error: { code: "not_found", message: "Agent 不存在" } });
+      }
+      if (agentRow.status !== "active") {
+        return reply.code(403).send({ error: { code: "forbidden", message: "目标 Agent 已被停用或吊销" } });
+      }
+
+      const wsOwnerRes = await pool.query<{ id: string }>(
+        `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
+            and (expires_at is null or expires_at > now())
+          limit 1`,
+        [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
+      );
+      const isWsOwner = Boolean(wsOwnerRes.rows[0]);
+      const isAgentOwner = agentRow.owner_id === auth.principal.id;
+
+      if (body.actByPrincipalId === null) {
+        if (!isAgentOwner && !isWsOwner) {
+          return reply.code(403).send({
+            error: { code: "forbidden", message: "仅 Agent 归属人或工作空间管理员可签发非委托 Agent 令牌" },
+          });
+        }
+        effectiveActById = null;
+      } else if (typeof body.actByPrincipalId === "string" && body.actByPrincipalId.trim()) {
+        const requestedActBy = body.actByPrincipalId.trim();
+        if (requestedActBy !== auth.principal.id) {
+          if (!isWsOwner) {
+            return reply.code(403).send({
+              error: { code: "forbidden", message: "只能以自身身份作为 act_by 委托人" },
+            });
+          }
+          const actHumanRes = await pool.query<{ id: string }>(
+            "select id from principals where id = $1 and workspace_id = $2 and kind = 'human' and status = 'active' limit 1",
+            [requestedActBy, auth.principal.workspace_id],
+          );
+          if (!actHumanRes.rows[0]) {
+            return reply.code(404).send({ error: { code: "not_found", message: "指定的 act_by 人类主体不存在或已停用" } });
+          }
+        }
+        effectiveActById = requestedActBy;
+      } else {
+        effectiveActById = auth.principal.id;
+      }
+
+      if (!isAgentOwner && !isWsOwner) {
+        const client = await pool.connect();
+        try {
+          await assertAccess(client, auth.principal, "viewer", {
+            type: "workspace",
+            id: auth.principal.workspace_id,
+            anyScope: true,
+          });
+        } finally {
+          client.release();
+        }
+      }
+      authorizedBy = auth.principal.id;
+    } else {
+      return reply.code(403).send({ error: { code: "forbidden", message: "不支持的主体类型" } });
+    }
+
+    const rawScopeTokens = (
+      typeof body.scope === "string" && body.scope.trim()
+        ? body.scope.trim()
+        : "mcp:tools mcp:resources mcp:prompts"
+    )
+      .split(/\s+/)
+      .filter((s) => s.length > 0 && !s.startsWith(ACT_SCOPE_PREFIX));
+    if (effectiveActById) {
+      rawScopeTokens.push(`${ACT_SCOPE_PREFIX}${effectiveActById}`);
+    }
+    const finalScope = rawScopeTokens.join(" ");
+
+    const { token, hash } = mintToken(OAUTH_ACCESS_PREFIX);
+    const credId = ulid();
+    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+    const clientMeta = extractClientMeta(req);
+
+    await tx(pool, async (c) => {
+      await c.query(
+        `insert into oauth_clients
+          (client_id, client_name, redirect_uris, grant_types, response_types, token_endpoint_auth_method, registration_kind)
+         values
+          ('syno_agent_token_exchange', 'Syno Agent Short-Lived Token Exchange', '[]'::jsonb,
+           '["urn:ietf:params:oauth:grant-type:token-exchange"]'::jsonb, '[]'::jsonb, 'none', 'static')
+         on conflict (client_id) do nothing`,
+      );
+      await c.query(
+        `insert into credentials (id, principal_id, kind, label, token_hash, expires_at)
+         values ($1, $2, 'oauth', $3, $4, $5)`,
+        [
+          credId,
+          targetAgentId,
+          effectiveActById ? "agent-token-exchange (delegated)" : "agent-token-exchange",
+          hash,
+          expiresAt,
+        ],
+      );
+      await c.query(
+        `insert into oauth_tokens
+          (credential_id, client_id, workspace_id, principal_id, authorized_by, resource, scope)
+         values ($1, 'syno_agent_token_exchange', $2, $3, $4, $5, $6)`,
+        [credId, auth.principal.workspace_id, targetAgentId, authorizedBy, rawResource, finalScope],
+      );
+      const auditCtx: OpContext = {
+        principal: auth.principal,
+        credentialId: auth.credentialId,
+        sessionId: null,
+        pool,
+        traceId: ulid(),
+        audit: { audited: false },
+        clientMeta,
+      };
+      await recordChange(c, auditCtx, {
+        op: "credential.exchange",
+        riskClass: 1,
+        nodeId: null,
+        payload: {
+          credentialId: credId,
+          agentId: targetAgentId,
+          ttlSeconds,
+          resource: rawResource,
+          scope: finalScope,
+          actByPrincipalId: effectiveActById,
+        },
+        inverse: null,
+      });
+    });
+
+    return reply.send({
+      access_token: token,
+      token_type: "Bearer",
+      expires_in: ttlSeconds,
+      expires_at: expiresAt.toISOString(),
+      credential_id: credId,
+      agent_id: targetAgentId,
+      resource: rawResource,
+      scope: finalScope,
+      act_by: effectiveActById,
     });
   });
 
@@ -370,6 +652,8 @@ export function buildServer(
       traceId: ulid(),
       audit: { audited: false },
       embeddingProvider,
+      actByPrincipal: auth.actByPrincipal ?? null,
+      clientMeta: extractClientMeta(req),
       onExternalDocChange: collab.syncExternalDoc,
       onExternalMetaChange: (nodeId, editorId) => {
         collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
@@ -380,7 +664,11 @@ export function buildServer(
     };
     try {
       const result = await registry.execute(name, req.body, ctx);
-      presence.record(auth.principal, name, req.body, { sessionId });
+      if (auth.principal.kind === "agent") {
+        presence.record(auth.principal, name, req.body, { sessionId });
+      } else if (auth.principal.kind === "human") {
+        presence.recordHumanOp(auth.principal, name, req.body);
+      }
       notifyMcpMutation(auth.principal.workspace_id, name, req.body, result);
       if (name === "session.fail") {
         const failed = result as { session?: { principalId?: string } };
@@ -491,7 +779,6 @@ export function buildServer(
         return reply.code(403).send({ error: { code: "forbidden", message: "只有 Agent 的 owner 才能创建凭据" } });
       }
     }
-    const { mintToken } = await import("./auth.js");
     const { token, hash } = mintToken();
     const credId = ulid();
     const label = body.label ?? "";
@@ -511,6 +798,7 @@ export function buildServer(
         pool,
         traceId: ulid(),
         audit: { audited: false },
+        clientMeta: extractClientMeta(req),
       };
       await recordChange(c, auditCtx, {
         op: "credential.create",
@@ -564,6 +852,9 @@ export function buildServer(
       kind: string;
       label: string;
       last_used_at: Date | null;
+      last_used_ip: string | null;
+      last_used_ua: string | null;
+      inactivity_days: number | null;
       expires_at: Date | null;
       revoked_at: Date | null;
       created_at: Date;
@@ -571,7 +862,8 @@ export function buildServer(
       oauth_scope: string | null;
       client_name: string | null;
     }>(
-      `select cr.id, cr.kind, cr.label, cr.last_used_at, cr.expires_at, cr.revoked_at, cr.created_at,
+      `select cr.id, cr.kind, cr.label, cr.last_used_at, cr.last_used_ip, cr.last_used_ua, cr.inactivity_days,
+              cr.expires_at, cr.revoked_at, cr.created_at,
               ot.resource as oauth_resource, ot.scope as oauth_scope, oc.client_name
          from credentials cr
          join principals p on p.id = cr.principal_id
@@ -590,6 +882,9 @@ export function buildServer(
         oauthScope: r.oauth_scope ?? null,
         oauthClientName: r.client_name ?? null,
         lastUsedAt: r.last_used_at?.toISOString() ?? null,
+        lastUsedIp: r.last_used_ip ?? null,
+        lastUsedUa: r.last_used_ua ?? null,
+        inactivityDays: r.inactivity_days ?? null,
         expiresAt: r.expires_at?.toISOString() ?? null,
         revokedAt: r.revoked_at?.toISOString() ?? null,
         createdAt: r.created_at.toISOString(),
@@ -637,6 +932,7 @@ export function buildServer(
         pool,
         traceId: ulid(),
         audit: { audited: false },
+        clientMeta: extractClientMeta(req),
       };
       await recordChange(c, auditCtx, {
         op: "credential.revoke",
@@ -668,7 +964,10 @@ export function buildServer(
         hasProgressToken,
     );
 
-    const preAuth = wantsInlineSse ? await resolve(req.headers.authorization, expectedResources) : null;
+    const clientMeta = extractClientMeta(req);
+    const preAuth = wantsInlineSse
+      ? await resolve(req.headers.authorization, expectedResources, undefined, clientMeta)
+      : null;
     const streamInlineSse = wantsInlineSse && preAuth !== null;
 
     let finished = false;
@@ -707,7 +1006,9 @@ export function buildServer(
         sessions: mcpHub,
         embeddingProvider,
         requestSignal: reqAc.signal,
-        resolve: (h) => (preAuth ? Promise.resolve(preAuth) : resolve(h, expectedResources)),
+        clientMeta,
+        resolve: (h) =>
+          preAuth ? Promise.resolve(preAuth) : resolve(h, expectedResources, undefined, clientMeta),
         onExternalDocChange: collab.syncExternalDoc,
         onExternalMetaChange: (nodeId, editorId) => {
           collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
@@ -791,7 +1092,12 @@ export function buildServer(
     }
     const base = effectiveBaseUrl(req, cfg);
     const expectedResources = allowedMcpResources(req, cfg);
-    const auth = await resolve(req.headers.authorization, expectedResources);
+    const auth = await resolve(
+      req.headers.authorization,
+      expectedResources,
+      undefined,
+      extractClientMeta(req),
+    );
     if (!auth) {
       reply.header(
         "www-authenticate",
@@ -823,7 +1129,12 @@ export function buildServer(
   app.delete("/mcp", async (req, reply) => {
     const base = effectiveBaseUrl(req, cfg);
     const expectedResources = allowedMcpResources(req, cfg);
-    const auth = await resolve(req.headers.authorization, expectedResources);
+    const auth = await resolve(
+      req.headers.authorization,
+      expectedResources,
+      undefined,
+      extractClientMeta(req),
+    );
     if (!auth) {
       reply.header(
         "www-authenticate",

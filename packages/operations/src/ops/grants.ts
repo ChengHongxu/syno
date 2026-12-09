@@ -10,6 +10,7 @@ import {
   relationImplies,
   resolveTargetChain,
   subjectOf,
+  syncEffectiveAccessForPrincipal,
   type ChainNodeMeta,
 } from "../policy.js";
 import {
@@ -96,8 +97,8 @@ export const grantCreate = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    if (ctx.principal.kind === "agent") {
-      throw new AppError("forbidden", "Agent 不能修改授权");
+    if (ctx.principal.kind !== "human") {
+      throw new AppError("forbidden", "只有人类可以修改授权");
     }
     if (input.subject === subjectOf(ctx.principal.id)) {
       throw new AppError("bad_request", "不能给自己授权或修改自身权限");
@@ -128,7 +129,7 @@ export const grantCreate = defineOp({
     if (!targetPrincipal) throw new AppError("not_found", "被授权主体不存在");
 
     if (
-      targetPrincipal.kind === "agent" &&
+      targetPrincipal.kind !== "human" &&
       (input.relation === "owner" || input.relation === "approver")
     ) {
       throw new AppError(
@@ -173,6 +174,8 @@ export const grantCreate = defineOp({
       ],
     );
     const storedId = upserted.rows[0]!.id;
+
+    await syncEffectiveAccessForPrincipal(c, ctx.principal.workspace_id, targetPrincipalId);
 
     await recordChange(c, ctx, {
       op: "grant.create",
@@ -230,8 +233,8 @@ export const grantRevoke = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    if (ctx.principal.kind === "agent") {
-      throw new AppError("forbidden", "Agent 不能修改授权");
+    if (ctx.principal.kind !== "human") {
+      throw new AppError("forbidden", "只有人类可以修改授权");
     }
     if (input.subject === subjectOf(ctx.principal.id)) {
       throw new AppError("bad_request", "不能撤销自己的权限，避免误操作自锁");
@@ -260,6 +263,9 @@ export const grantRevoke = defineOp({
 
     const revokedRelations = res.rows.map((r) => r.relation);
     const revoked = revokedRelations.length;
+
+    const revokedPrincipalId = input.subject.slice("principal:".length);
+    await syncEffectiveAccessForPrincipal(c, ctx.principal.workspace_id, revokedPrincipalId);
 
     await recordChange(c, ctx, {
       op: "grant.revoke",
@@ -788,7 +794,7 @@ export const grantMatrix = defineOp({
         ? []
         : viewerAccess.summary.effectiveRelations;
       const canManage =
-        ctx.principal.kind !== "agent" &&
+        ctx.principal.kind === "human" &&
         ctx.principal.status === "active" &&
         viewerRels.includes("owner");
       const allowedRelations = canManage

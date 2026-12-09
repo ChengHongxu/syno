@@ -1,11 +1,22 @@
+import type { PoolClient } from "pg";
 import { z } from "zod";
-import { AppError } from "@syno/shared";
-import type { NodeRow } from "@syno/db";
-import { isBlockTree, treeText } from "@syno/blocks";
+import { AppError, canonicalJson, ulid } from "@syno/shared";
+import type { AuditAnchorRow, NodeRow } from "@syno/db";
+import {
+  EMPTY_TREE,
+  diffTrees,
+  isBlockTree,
+  patchTree,
+  treeText,
+  type Block,
+  type BlockPatch,
+  type BlockTree,
+} from "@syno/blocks";
 import { defineOp } from "../types.js";
 import { recordChange, verifyAuditChain } from "../audit.js";
 import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
-import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
+import { assertSetBlocksAllowed, expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
+import { computeBlockHashes } from "../proposal-stale.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { captureNodeRevision } from "./revisions.js";
@@ -18,12 +29,287 @@ export interface ChangeView {
   status: string;
   riskClass: number;
   principalId: string;
+  actBy?: string | null;
+  delegationChain?: Array<{ principalId: string; taskId?: string; depth: number }> | null;
   sessionId: string | null;
   nodeId: string | null;
   payload: Record<string, unknown>;
   hash: string;
   prevHash: string | null;
   createdAt: string;
+}
+
+export interface AuditAnchorView {
+  id: string;
+  workspaceId: string;
+  anchorSeq: string;
+  headHash: string;
+  changeCount: number;
+  externalRef: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+function cloneBlock(b: Block): Block {
+  return {
+    ...b,
+    content: b.content.map((n) => ({ ...n })),
+    props: structuredClone(b.props),
+    ...(b.provenance ? { provenance: { ...b.provenance } } : {}),
+    children: [...b.children],
+  };
+}
+
+function spliceRestoredRootBlocks(
+  targetOrder: string[],
+  sourceOrder: string[],
+  mergedBlocks: Record<string, Block>,
+  childIds: ReadonlySet<string>,
+): void {
+  const existing = new Set(targetOrder);
+  for (let i = 0; i < sourceOrder.length; i++) {
+    const id = sourceOrder[i]!;
+    if (existing.has(id) || !mergedBlocks[id] || childIds.has(id)) continue;
+
+    let insertAt = -1;
+    for (let j = i - 1; j >= 0; j--) {
+      const prevIdx = targetOrder.indexOf(sourceOrder[j]!);
+      if (prevIdx >= 0) {
+        insertAt = prevIdx + 1;
+        break;
+      }
+    }
+    if (insertAt < 0) {
+      if (i === 0) {
+        insertAt = 0;
+      } else {
+        for (let j = i + 1; j < sourceOrder.length; j++) {
+          const nextIdx = targetOrder.indexOf(sourceOrder[j]!);
+          if (nextIdx >= 0) {
+            insertAt = nextIdx;
+            break;
+          }
+        }
+        if (insertAt < 0) insertAt = targetOrder.length;
+      }
+    }
+    targetOrder.splice(insertAt, 0, id);
+    existing.add(id);
+  }
+}
+
+/**
+ * 纯函数：块级 3-Way Merge Undo。
+ * 对比目标变更产生的 afterDoc、变更前的 beforeDoc 与文档当前 liveDoc：
+ * - 目标变更未动过的块（含后续人类并发修改或新增的块）→ 完整保留 liveDoc 最新版本；
+ * - 目标变更改动/新增/删除的块，若 liveDoc 仍与 afterDoc 一致 → 精准回滚到 beforeDoc；
+ * - 目标变更改动/新增/删除的块，若之后又被他人并发编辑 → 保留 liveDoc 并记入 skippedBlocks（除非 force）。
+ */
+export function mergeUndoThreeWay(
+  beforeDoc: BlockTree,
+  afterDoc: BlockTree,
+  liveDoc: BlockTree,
+): { doc: BlockTree; skippedBlocks: string[]; merged: boolean } {
+  if (canonicalJson(liveDoc) === canonicalJson(afterDoc)) {
+    return { doc: beforeDoc, skippedBlocks: [], merged: false };
+  }
+
+  const beforeHashes = computeBlockHashes(beforeDoc);
+  const afterHashes = computeBlockHashes(afterDoc);
+  const liveHashes = computeBlockHashes(liveDoc);
+
+  const allIds = new Set<string>([
+    ...Object.keys(beforeDoc.blocks),
+    ...Object.keys(afterDoc.blocks),
+    ...Object.keys(liveDoc.blocks),
+  ]);
+
+  const mergedBlocks: Record<string, Block> = {};
+  const skippedBlocks: string[] = [];
+
+  for (const id of allIds) {
+    const bBlock = beforeDoc.blocks[id];
+    const aBlock = afterDoc.blocks[id];
+    const lBlock = liveDoc.blocks[id];
+    const bH = beforeHashes[id];
+    const aH = afterHashes[id];
+    const lH = liveHashes[id];
+
+    if (bH === aH) {
+      // 目标变更未触及此块：原样保留当前 live 状态（包含后续人类并发修改与新增）
+      if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
+      continue;
+    }
+
+    if (bH !== undefined && aH !== undefined) {
+      // 目标变更修改了此块
+      if (lH === aH || lH === bH) {
+        mergedBlocks[id] = cloneBlock(bBlock!);
+      } else {
+        skippedBlocks.push(id);
+        if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
+      }
+      continue;
+    }
+
+    if (bH === undefined && aH !== undefined) {
+      // 目标变更新增了此块
+      if (lH === aH || lH === undefined) {
+        // 无后续并发编辑：撤销该新增块
+      } else {
+        skippedBlocks.push(id);
+        if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
+      }
+      continue;
+    }
+
+    if (bH !== undefined && aH === undefined) {
+      // 目标变更删除了此块
+      if (lH === undefined || lH === bH) {
+        mergedBlocks[id] = cloneBlock(bBlock!);
+      } else {
+        skippedBlocks.push(id);
+        if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
+      }
+    }
+  }
+
+  const childIds = new Set<string>();
+  for (const blk of Object.values(mergedBlocks)) {
+    blk.children = blk.children.filter((cid) => Boolean(mergedBlocks[cid]));
+    for (const cid of blk.children) childIds.add(cid);
+  }
+
+  let mergedRoot: string[];
+  if (
+    canonicalJson(liveDoc.root) === canonicalJson(afterDoc.root) &&
+    canonicalJson(beforeDoc.root) !== canonicalJson(afterDoc.root)
+  ) {
+    mergedRoot = beforeDoc.root.filter((id) => Boolean(mergedBlocks[id]) && !childIds.has(id));
+    spliceRestoredRootBlocks(mergedRoot, liveDoc.root, mergedBlocks, childIds);
+  } else {
+    mergedRoot = liveDoc.root.filter((id) => Boolean(mergedBlocks[id]) && !childIds.has(id));
+    spliceRestoredRootBlocks(mergedRoot, beforeDoc.root, mergedBlocks, childIds);
+  }
+
+  const rootSet = new Set(mergedRoot);
+  for (const id of Object.keys(mergedBlocks)) {
+    if (!childIds.has(id) && !rootSet.has(id)) {
+      mergedRoot.push(id);
+      rootSet.add(id);
+    }
+  }
+
+  const reachable: Record<string, Block> = {};
+  const visit = (id: string) => {
+    if (reachable[id]) return;
+    const b = mergedBlocks[id];
+    if (!b) return;
+    reachable[id] = b;
+    for (const cid of b.children) visit(cid);
+  };
+  for (const rid of mergedRoot) visit(rid);
+
+  return {
+    doc: { version: 1, root: mergedRoot, blocks: reachable },
+    skippedBlocks,
+    merged: true,
+  };
+}
+
+/**
+ * 推导目标变更产生的 afterDoc 并执行块级 3-Way Merge Undo（供 change.undo 与 session.undo 共用）。
+ */
+export async function computeThreeWayUndoDoc(
+  c: PoolClient,
+  workspaceId: string,
+  changeMeta: {
+    seq: string;
+    op: string;
+    nodeId: string;
+    principalId: string;
+    payload: Record<string, unknown>;
+    createdAt?: Date;
+  },
+  beforeDoc: BlockTree,
+  liveDoc: BlockTree,
+  force: boolean,
+): Promise<{ doc: BlockTree; skippedBlocks: string[]; merged: boolean }> {
+  if (force) {
+    return { doc: beforeDoc, skippedBlocks: [], merged: false };
+  }
+
+  // 1. 最精确来源：同一节点紧随其后的下一条 applied node.restoreDoc 变更，其 inverse.doc 即本变更的精确 afterDoc
+  let afterDoc: BlockTree | null = null;
+  const nextRes = await c.query<{ doc: unknown }>(
+    `select inverse->'doc' as doc
+       from changes
+      where workspace_id = $1
+        and node_id = $2
+        and status = 'applied'
+        and seq > $3::bigint
+        and inverse->>'kind' = 'node.restoreDoc'
+      order by seq asc
+      limit 1`,
+    [workspaceId, changeMeta.nodeId, changeMeta.seq],
+  );
+  if (nextRes.rows[0] && isBlockTree(nextRes.rows[0].doc)) {
+    afterDoc = nextRes.rows[0].doc;
+  }
+
+  // 2. 次优来源：若后续并发修改绕过 changes，则从同事务落库的 node_revisions 中匹配 diff 吻合的版本
+  if (!afterDoc && changeMeta.createdAt) {
+    const revRes = await c.query<{ doc: unknown }>(
+      `select doc
+         from node_revisions
+        where workspace_id = $1
+          and node_id = $2
+          and author_id = $3
+        order by abs(extract(epoch from (created_at - $4::timestamptz))) asc
+        limit 5`,
+      [workspaceId, changeMeta.nodeId, changeMeta.principalId, changeMeta.createdAt],
+    );
+    const expectedDiff = changeMeta.payload?.diff as
+      | { added?: string[]; removed?: string[]; changed?: string[] }
+      | undefined;
+    for (const r of revRes.rows) {
+      if (!isBlockTree(r.doc)) continue;
+      if (expectedDiff && Array.isArray(expectedDiff.added) && Array.isArray(expectedDiff.removed) && Array.isArray(expectedDiff.changed)) {
+        const d = diffTrees(beforeDoc, r.doc);
+        if (
+          canonicalJson([...d.added].sort()) === canonicalJson([...expectedDiff.added].sort()) &&
+          canonicalJson([...d.removed].sort()) === canonicalJson([...expectedDiff.removed].sort()) &&
+          canonicalJson([...d.changed].sort()) === canonicalJson([...expectedDiff.changed].sort())
+        ) {
+          afterDoc = r.doc;
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. 兜底：node.patchBlocks 可用 patches 在 beforeDoc 上重放推算
+  if (
+    !afterDoc &&
+    changeMeta.op === "node.patchBlocks" &&
+    Array.isArray(changeMeta.payload?.patches)
+  ) {
+    try {
+      afterDoc = patchTree(
+        beforeDoc,
+        changeMeta.payload.patches as BlockPatch[],
+        changeMeta.principalId,
+      );
+    } catch {
+      afterDoc = null;
+    }
+  }
+
+  if (!afterDoc) {
+    afterDoc = liveDoc;
+  }
+
+  return mergeUndoThreeWay(beforeDoc, afterDoc, liveDoc);
 }
 
 /**
@@ -93,6 +379,8 @@ export const changeList = defineOp({
       status: string;
       risk_class: number;
       principal_id: string;
+      act_by: string | null;
+      delegation_chain: Array<{ principalId: string; taskId?: string; depth: number }> | null;
       session_id: string | null;
       node_id: string | null;
       node_doc: unknown;
@@ -101,7 +389,8 @@ export const changeList = defineOp({
       prev_hash: string | null;
       created_at: Date;
     }>(
-      `select ch.seq, ch.id, ch.op, ch.status, ch.risk_class, ch.principal_id, ch.session_id, ch.node_id,
+      `select ch.seq, ch.id, ch.op, ch.status, ch.risk_class, ch.principal_id,
+              ch.act_by, ch.delegation_chain, ch.session_id, ch.node_id,
               n.doc as node_doc, ch.payload, ch.hash, ch.prev_hash, ch.created_at
          from changes ch
          left join nodes n on n.id = ch.node_id
@@ -152,6 +441,8 @@ export const changeList = defineOp({
           status: r.status,
           riskClass: r.risk_class,
           principalId: r.principal_id,
+          actBy: r.act_by ?? null,
+          delegationChain: r.delegation_chain ?? null,
           sessionId: r.session_id,
           nodeId: r.node_id,
           payload: hidden ? sanitizeChangePayload(r.op, r.payload, hidden) : r.payload,
@@ -198,23 +489,26 @@ export const changeVerify = defineOp({
 });
 
 /**
- * 撤销单条由 Agent 执行的正文变更（L1 直写 5 秒后悔药用）：
+ * 撤销单条正文变更（块级 3-Way Merge Undo，保留后续并发修改的未冲突块）：
  * 只追加一条新的 change.undo 审计记录，绝不修改历史变更行以维持 SHA-256 哈希链不可篡改。
  */
 export const changeUndo = defineOp({
   name: "change.undo",
   title: "撤销单条正文变更",
   description:
-    "撤销指定变更记录对文档正文造成的修改，恢复到修改前版本并同步在线协作与审计链。" +
-    "只能由人类编辑者以上权限调用，支持单条 Agent 实时改写的即时回滚。",
+    "以块级 3-Way Merge 撤销指定变更记录对文档正文造成的修改，自动保留其他块上的人类并发编辑，" +
+    "遇同块冲突时保留现行版本并在 skippedBlocks 报告（传 force: true 可整篇强退）。" +
+    "只能由人类编辑者以上权限调用，并校验块级写权限例外（block_acl）。",
   input: z.object({
     changeId: z.string().min(1),
+    force: z.boolean().optional().describe("为 true 时跳过 3-way 冲突保护，整篇强退至修改前快照"),
   }),
   output: z.object({
     ok: z.boolean(),
     nodeId: z.string(),
     revertedChangeId: z.string(),
     undoChangeId: z.string(),
+    skippedBlocks: z.array(z.string()),
   }),
   relation: "editor",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
@@ -223,18 +517,22 @@ export const changeUndo = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    if (ctx.principal.kind === "agent") {
-      throw new AppError("forbidden", "Agent 不能发起变更撤销；请由人类操作");
+    if (ctx.principal.kind !== "human") {
+      throw new AppError("forbidden", "只有人类可以发起变更撤销");
     }
 
     const rowRes = await c.query<{
+      seq: string;
       id: string;
       op: string;
+      principal_id: string;
       node_id: string | null;
       status: string;
+      payload: Record<string, unknown>;
       inverse: Record<string, unknown> | null;
+      created_at: Date;
     }>(
-      `select id, op, node_id, status, inverse
+      `select seq, id, op, principal_id, node_id, status, payload, inverse, created_at
          from changes
         where id = $1 and workspace_id = $2`,
       [input.changeId, ctx.principal.workspace_id],
@@ -257,7 +555,7 @@ export const changeUndo = defineOp({
         where workspace_id = $1
           and op = 'change.undo'
           and status = 'applied'
-          and payload->>'revertedChangeId' = $2
+          and (payload->>'undoOf' = $2 or payload->>'revertedChangeId' = $2)
         limit 1`,
       [ctx.principal.workspace_id, row.id],
     );
@@ -277,8 +575,28 @@ export const changeUndo = defineOp({
       throw new AppError("not_found", "目标文档不存在或已被删除");
     }
 
+    const liveDoc: BlockTree = isBlockTree(nodeRow.doc) ? nodeRow.doc : EMPTY_TREE;
+    const { doc: restoredDoc, skippedBlocks, merged } = await computeThreeWayUndoDoc(
+      c,
+      ctx.principal.workspace_id,
+      {
+        seq: row.seq,
+        op: row.op,
+        nodeId: targetNodeId,
+        principalId: row.principal_id,
+        payload: row.payload ?? {},
+        createdAt: row.created_at,
+      },
+      inv.doc,
+      liveDoc,
+      input.force === true,
+    );
+
+    // 校验块级权限例外：禁止受限编辑者通过撤销覆盖 deny_write / deny_read 受保护块
+    const undoDiff = diffTrees(liveDoc, restoredDoc);
+    await assertSetBlocksAllowed(c, ctx.principal, targetNodeId, liveDoc, undoDiff);
+
     const beforeUndoDoc = nodeRow.doc;
-    const restoredDoc = inv.doc;
     const plainText = treeText(restoredDoc);
 
     if (await hasNodesPlainTextColumn(c, ctx.pool)) {
@@ -314,9 +632,12 @@ export const changeUndo = defineOp({
       riskClass: 2,
       nodeId: targetNodeId,
       payload: {
+        undoOf: row.id,
         revertedChangeId: row.id,
         targetOp: row.op,
         nodeId: targetNodeId,
+        merged,
+        skippedBlocks,
       },
       inverse: { kind: "node.restoreDoc", nodeId: targetNodeId, doc: beforeUndoDoc },
     });
@@ -338,6 +659,123 @@ export const changeUndo = defineOp({
       nodeId: targetNodeId,
       revertedChangeId: row.id,
       undoChangeId: undoChange.id,
+      skippedBlocks,
+    };
+  },
+});
+
+/** 审计链外部锚点：验证当前工作空间审计哈希链完整性并将链头固化到 audit_anchors */
+export const changeCreateAnchor = defineOp({
+  name: "change.createAnchor",
+  title: "创建审计链锚点",
+  description:
+    "校验当前工作空间审计哈希链完整后，生成一条不可篡改的外部存证锚点记录（audit_anchors），" +
+    "锁定当前 anchor_seq、head_hash 与 change_count，防止整链重算替换。仅人类 owner 可调用。",
+  input: z.object({
+    externalRef: z
+      .string()
+      .trim()
+      .max(500)
+      .optional()
+      .describe("可选外部存证引用（如对象存储路径、TSA 凭证编号或链上哈希）"),
+  }),
+  output: z.object({
+    anchor: z.custom<AuditAnchorView>(),
+  }),
+  relation: "owner",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  baseRisk: 1,
+  reversible: true,
+  mcp: false,
+  humanOnly: true,
+  async execute(input, ctx, c) {
+    const wsId = ctx.principal.workspace_id;
+    const verification = await verifyAuditChain(c, wsId);
+    if (!verification.ok) {
+      throw new AppError(
+        "conflict",
+        `审计链在 seq=${verification.brokenAt} 处校验失败，拒绝创建锚点`,
+      );
+    }
+
+    const anchorId = ulid();
+    const anchorChange = await recordChange(c, ctx, {
+      op: "change.createAnchor",
+      riskClass: 1,
+      nodeId: null,
+      payload: {
+        anchorId,
+        externalRef: input.externalRef ?? null,
+      },
+      inverse: null,
+    });
+
+    const changeCount = verification.checked + 1;
+    const ins = await c.query<AuditAnchorRow>(
+      `insert into audit_anchors
+         (id, workspace_id, anchor_seq, head_hash, change_count, external_ref, created_by)
+       values ($1, $2, $3::bigint, $4, $5, $6, $7)
+       returning *`,
+      [
+        anchorId,
+        wsId,
+        anchorChange.seq,
+        anchorChange.hash,
+        changeCount,
+        input.externalRef ?? null,
+        ctx.principal.id,
+      ],
+    );
+    const r = ins.rows[0]!;
+    return {
+      anchor: {
+        id: r.id,
+        workspaceId: r.workspace_id,
+        anchorSeq: String(r.anchor_seq),
+        headHash: r.head_hash,
+        changeCount: r.change_count,
+        externalRef: r.external_ref,
+        createdBy: r.created_by,
+        createdAt: r.created_at.toISOString(),
+      },
+    };
+  },
+});
+
+export const changeListAnchors = defineOp({
+  name: "change.listAnchors",
+  title: "列出审计链锚点",
+  description: "按锚点序号倒序列出工作空间的历史审计链外部锚点。只读操作。",
+  input: z.object({
+    limit: z.number().int().min(1).max(100).default(20),
+  }),
+  output: z.object({
+    anchors: z.array(z.custom<AuditAnchorView>()),
+  }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: false,
+  async execute(input, ctx, c) {
+    const res = await c.query<AuditAnchorRow>(
+      `select * from audit_anchors
+        where workspace_id = $1
+        order by anchor_seq desc
+        limit $2`,
+      [ctx.principal.workspace_id, input.limit],
+    );
+    return {
+      anchors: res.rows.map((r) => ({
+        id: r.id,
+        workspaceId: r.workspace_id,
+        anchorSeq: String(r.anchor_seq),
+        headHash: r.head_hash,
+        changeCount: r.change_count,
+        externalRef: r.external_ref,
+        createdBy: r.created_by,
+        createdAt: r.created_at.toISOString(),
+      })),
     };
   },
 });

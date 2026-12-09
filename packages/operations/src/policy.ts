@@ -200,9 +200,275 @@ export async function resolveTargetChain(
   return chain;
 }
 
+/** 计算一组授予关系对应的物化权限摘要（rank + 正交 commenter/approver 标记） */
+function summarizeEffectiveRelations(rels: Iterable<Relation>): {
+  rank: number;
+  hasCommenter: boolean;
+  hasApprover: boolean;
+} {
+  let rank = 0;
+  let hasCommenter = false;
+  let hasApprover = false;
+  for (const r of rels) {
+    const rr = RELATION_RANK[r];
+    if (rr > rank) rank = rr;
+    if (r === "commenter" || rr >= RELATION_RANK.editor) hasCommenter = true;
+    if (r === "approver" || rr >= RELATION_RANK.editor) hasApprover = true;
+  }
+  return { rank, hasCommenter, hasApprover };
+}
+
+/** 判定一行 principal_effective_access 物化投影是否满足所需关系 */
+export function effectiveAccessSatisfies(
+  row: { relation_rank: number; has_commenter: boolean; has_approver: boolean },
+  needed: Relation,
+): boolean {
+  if (needed === "viewer") return row.relation_rank >= RELATION_RANK.viewer;
+  if (needed === "commenter") {
+    return row.has_commenter || row.relation_rank >= RELATION_RANK.editor;
+  }
+  if (needed === "approver") {
+    return row.has_approver || row.relation_rank >= RELATION_RANK.editor;
+  }
+  return row.relation_rank >= RELATION_RANK[needed];
+}
+
+function buildPeaRelationPredicate(allowedRelations: readonly Relation[], alias = "pea"): string {
+  const relSet = new Set(allowedRelations);
+  const clauses: string[] = [];
+  if (relSet.has("viewer")) {
+    clauses.push(`${alias}.relation_rank >= 1`);
+  } else {
+    if (relSet.has("commenter")) {
+      clauses.push(
+        relSet.has("editor")
+          ? `${alias}.has_commenter = true`
+          : `(${alias}.has_commenter = true and ${alias}.relation_rank = 2)`,
+      );
+    }
+    if (relSet.has("approver")) {
+      clauses.push(
+        relSet.has("editor")
+          ? `${alias}.has_approver = true`
+          : `(${alias}.has_approver = true and ${alias}.relation_rank = 2)`,
+      );
+    }
+    if (relSet.has("editor")) {
+      clauses.push(`${alias}.relation_rank >= 3`);
+    } else if (relSet.has("publisher")) {
+      clauses.push(`${alias}.relation_rank >= 4`);
+    } else if (relSet.has("owner")) {
+      clauses.push(`${alias}.relation_rank >= 5`);
+    }
+  }
+  return clauses.length > 0 ? `(${clauses.join(" or ")})` : "false";
+}
+
+async function hasPrincipalEffectiveAccessTable(c: PoolClient): Promise<boolean> {
+  const res = await c.query<{ exists: boolean }>(
+    "select to_regclass('public.principal_effective_access') is not null as exists",
+  );
+  return res.rows[0]?.exists === true;
+}
+
+/**
+ * 同步单个主体在工作空间内的物化权限投影（principal_effective_access）。
+ * 覆盖：workspace 根对象、所有可访问 space 对象（含工作空间继承下推）、所有显式授权 node 对象（含祖先链聚合）。
+ */
+export async function syncEffectiveAccessForPrincipal(
+  c: PoolClient,
+  workspaceId: string,
+  principalId: string,
+): Promise<number> {
+  if (!(await hasPrincipalEffectiveAccessTable(c))) return 0;
+  await c.query("select pg_advisory_xact_lock(hashtext($1))", [
+    `pea:${workspaceId}:${principalId}`,
+  ]);
+
+  const pRes = await c.query<{ id: string }>(
+    "select id from principals where id = $1 and workspace_id = $2",
+    [principalId, workspaceId],
+  );
+  if (!pRes.rows[0]) {
+    await c.query(
+      "delete from principal_effective_access where workspace_id = $1 and principal_id = $2",
+      [workspaceId, principalId],
+    );
+    return 0;
+  }
+
+  const grantRes = await c.query<{ relation: Relation; object: string }>(
+    `select relation, object
+       from grants
+      where workspace_id = $1
+        and subject = $2
+        and (expires_at is null or expires_at > now())`,
+    [workspaceId, subjectOf(principalId)],
+  );
+
+  const wsGrants: Relation[] = [];
+  const spaceGrants = new Map<string, Relation[]>();
+  const nodeGrants = new Map<string, Relation[]>();
+
+  for (const g of grantRes.rows) {
+    if (g.object === `workspace:${workspaceId}`) {
+      wsGrants.push(g.relation);
+    } else if (g.object.startsWith("space:")) {
+      const sid = g.object.slice("space:".length);
+      const list = spaceGrants.get(sid) ?? [];
+      list.push(g.relation);
+      spaceGrants.set(sid, list);
+    } else if (g.object.startsWith("node:")) {
+      const nid = g.object.slice("node:".length);
+      const list = nodeGrants.get(nid) ?? [];
+      list.push(g.relation);
+      nodeGrants.set(nid, list);
+    }
+  }
+
+  const rowsToWrite: Array<{
+    objectType: TargetType;
+    objectId: string;
+    rank: number;
+    hasCommenter: boolean;
+    hasApprover: boolean;
+  }> = [];
+
+  if (wsGrants.length > 0) {
+    const s = summarizeEffectiveRelations(wsGrants);
+    rowsToWrite.push({
+      objectType: "workspace",
+      objectId: workspaceId,
+      ...s,
+    });
+  }
+
+  // 空间层投影：若持有工作空间授权则展开至所有空间；否则仅展开显式授权且存在的空间
+  if (wsGrants.length > 0) {
+    const spacesRes = await c.query<{ id: string }>(
+      "select id from spaces where workspace_id = $1",
+      [workspaceId],
+    );
+    for (const sp of spacesRes.rows) {
+      const combined = [...wsGrants, ...(spaceGrants.get(sp.id) ?? [])];
+      const s = summarizeEffectiveRelations(combined);
+      if (s.rank > 0) {
+        rowsToWrite.push({ objectType: "space", objectId: sp.id, ...s });
+      }
+    }
+  } else if (spaceGrants.size > 0) {
+    const validSpaces = await c.query<{ id: string }>(
+      "select id from spaces where workspace_id = $1 and id = any($2::text[])",
+      [workspaceId, [...spaceGrants.keys()]],
+    );
+    for (const sp of validSpaces.rows) {
+      const rels = spaceGrants.get(sp.id);
+      if (!rels || rels.length === 0) continue;
+      const s = summarizeEffectiveRelations(rels);
+      if (s.rank > 0) {
+        rowsToWrite.push({ objectType: "space", objectId: sp.id, ...s });
+      }
+    }
+  }
+
+  // 节点层投影：针对所有显式授权节点，向上聚合祖先节点 + 所在空间 + 工作空间授权
+  if (nodeGrants.size > 0) {
+    const grantedNodeIds = [...nodeGrants.keys()];
+    const ancRes = await c.query<{
+      seed_id: string;
+      anc_id: string;
+      space_id: string;
+    }>(
+      `with recursive anc(seed_id, anc_id, parent_id, space_id, depth, visited) as (
+         select n.id, n.id, n.parent_id, n.space_id, 0, array[n.id]
+           from nodes n
+          where n.workspace_id = $1
+            and n.id = any($2::text[])
+         union all
+         select anc.seed_id, p.id, p.parent_id, anc.space_id, anc.depth + 1, anc.visited || p.id
+           from nodes p
+           join anc on p.id = anc.parent_id
+          where p.workspace_id = $1
+            and anc.depth < 16
+            and not (p.id = any(anc.visited))
+       )
+       select seed_id, anc_id, space_id from anc`,
+      [workspaceId, grantedNodeIds],
+    );
+
+    const bySeed = new Map<string, { spaceId: string; ancIds: Set<string> }>();
+    for (const r of ancRes.rows) {
+      let entry = bySeed.get(r.seed_id);
+      if (!entry) {
+        entry = { spaceId: r.space_id, ancIds: new Set() };
+        bySeed.set(r.seed_id, entry);
+      }
+      entry.ancIds.add(r.anc_id);
+    }
+
+    for (const [nid, info] of bySeed) {
+      const combined: Relation[] = [...wsGrants, ...(spaceGrants.get(info.spaceId) ?? [])];
+      for (const aid of info.ancIds) {
+        const ng = nodeGrants.get(aid);
+        if (ng) combined.push(...ng);
+      }
+      const s = summarizeEffectiveRelations(combined);
+      if (s.rank > 0) {
+        rowsToWrite.push({ objectType: "node", objectId: nid, ...s });
+      }
+    }
+  }
+
+  await c.query(
+    "delete from principal_effective_access where workspace_id = $1 and principal_id = $2",
+    [workspaceId, principalId],
+  );
+
+  for (const row of rowsToWrite) {
+    await c.query(
+      `insert into principal_effective_access
+         (workspace_id, principal_id, object_type, object_id, relation_rank, has_commenter, has_approver, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, now())
+       on conflict (workspace_id, principal_id, object_type, object_id) do update
+         set relation_rank = excluded.relation_rank,
+             has_commenter = excluded.has_commenter,
+             has_approver = excluded.has_approver,
+             updated_at = now()`,
+      [
+        workspaceId,
+        principalId,
+        row.objectType,
+        row.objectId,
+        row.rank,
+        row.hasCommenter,
+        row.hasApprover,
+      ],
+    );
+  }
+
+  return rowsToWrite.length;
+}
+
+/** 同步工作空间内所有主体的物化权限投影（适用于新增空间或冷启动重建）。 */
+export async function syncEffectiveAccessForWorkspace(
+  c: PoolClient,
+  workspaceId: string,
+): Promise<number> {
+  const res = await c.query<{ id: string }>(
+    "select id from principals where workspace_id = $1 order by id asc",
+    [workspaceId],
+  );
+  let total = 0;
+  for (const row of res.rows) {
+    total += await syncEffectiveAccessForPrincipal(c, workspaceId, row.id);
+  }
+  return total;
+}
+
 /**
  * 列表/检索/反链/收件箱/回收站通用的行级节点权限 SQL 谓词：
- * 支持沿 parent_id 父目录递归向上匹配 node:<ancestorId>、space:<spaceId> 或 workspace:<wsId> 上的有效授权。
+ * 优先走 principal_effective_access 物化投影 O(1) 主键短路（自动规避已过期授权），
+ * 未命中或仅通过父目录继承/原生 SQL 测试直接写入 grants 时回退至递归祖先授权校验。
  */
 export function nodeAclExistsSql(
   subjectParam: string,
@@ -212,26 +478,47 @@ export function nodeAclExistsSql(
 ): string {
   const deletedFilter = includeDeleted ? "" : "p.deleted_at is null\n         and ";
   const relList = allowedRelations.map((r) => `'${r}'`).join(",");
-  return `exists (
-    with recursive anc(id, parent_id, depth, visited) as (
-      select ${nodeAlias}.id, ${nodeAlias}.parent_id, 0, array[${nodeAlias}.id]
-      union all
-      select p.id, p.parent_id, anc.depth + 1, anc.visited || p.id
-        from nodes p
-        join anc on p.id = anc.parent_id
-       where ${deletedFilter}anc.depth < 16
-         and not (p.id = any(anc.visited))
+  const peaRelPredicate = buildPeaRelationPredicate(allowedRelations, "pea");
+  return `(
+    exists (
+      select 1 from principal_effective_access pea
+       where pea.workspace_id = ${nodeAlias}.workspace_id
+         and pea.principal_id = replace(${subjectParam}, 'principal:', '')
+         and (
+           (pea.object_type = 'workspace' and pea.object_id = ${nodeAlias}.workspace_id)
+           or (pea.object_type = 'space' and pea.object_id = ${nodeAlias}.space_id)
+           or (pea.object_type = 'node' and pea.object_id = ${nodeAlias}.id)
+         )
+         and ${peaRelPredicate}
+         and not exists (
+           select 1 from grants eg
+            where eg.workspace_id = ${nodeAlias}.workspace_id
+              and eg.subject = ${subjectParam}
+              and eg.expires_at is not null
+              and eg.expires_at <= now()
+         )
     )
-    select 1 from grants g
-     where g.workspace_id = ${nodeAlias}.workspace_id
-       and g.subject = ${subjectParam}
-       and (
-         g.object = 'workspace:' || ${nodeAlias}.workspace_id
-         or g.object = 'space:' || ${nodeAlias}.space_id
-         or g.object in (select 'node:' || anc.id from anc)
-       )
-       and g.relation = any(array[${relList}])
-       and (g.expires_at is null or g.expires_at > now())
+    or exists (
+      with recursive anc(id, parent_id, depth, visited) as (
+        select ${nodeAlias}.id, ${nodeAlias}.parent_id, 0, array[${nodeAlias}.id]
+        union all
+        select p.id, p.parent_id, anc.depth + 1, anc.visited || p.id
+          from nodes p
+          join anc on p.id = anc.parent_id
+         where ${deletedFilter}anc.depth < 16
+           and not (p.id = any(anc.visited))
+      )
+      select 1 from grants g
+       where g.workspace_id = ${nodeAlias}.workspace_id
+         and g.subject = ${subjectParam}
+         and (
+           g.object = 'workspace:' || ${nodeAlias}.workspace_id
+           or g.object = 'space:' || ${nodeAlias}.space_id
+           or g.object in (select 'node:' || anc.id from anc)
+         )
+         and g.relation = any(array[${relList}])
+         and (g.expires_at is null or g.expires_at > now())
+    )
   )`;
 }
 
@@ -262,7 +549,8 @@ export function nodeEditorAclExistsSql(
 }
 
 /**
- * 权限判定：沿 node → parent_node... → space → workspace 向上查找。
+ * 权限判定：优先检查物化投影 principal_effective_access（自动校验过期授权），
+ * 未命中或尚未物化时沿 node → parent_node... → space → workspace 实时查询 grants。
  */
 export async function assertAccess(
   c: PoolClient,
@@ -274,15 +562,41 @@ export async function assertAccess(
     throw new AppError("forbidden", "主体已被暂停或吊销");
   }
 
+  const subject = subjectOf(principal.id);
+
   if (target.type === "workspace" && target.anyScope) {
     if (target.id !== principal.workspace_id) {
       throw new AppError("forbidden", "跨工作空间访问被拒绝");
     }
+    if (await hasPrincipalEffectiveAccessTable(c)) {
+      const peaRes = await c.query<{
+        relation_rank: number;
+        has_commenter: boolean;
+        has_approver: boolean;
+      }>(
+        `select pea.relation_rank, pea.has_commenter, pea.has_approver
+           from principal_effective_access pea
+          where pea.workspace_id = $1
+            and pea.principal_id = $2
+            and not exists (
+              select 1 from grants eg
+               where eg.workspace_id = $1
+                 and eg.subject = $3
+                 and eg.expires_at is not null
+                 and eg.expires_at <= now()
+            )`,
+        [principal.workspace_id, principal.id, subject],
+      );
+      if (peaRes.rows.some((r) => effectiveAccessSatisfies(r, needed))) {
+        return;
+      }
+    }
+
     const res = await c.query<{ relation: Relation }>(
       `select relation from grants
         where workspace_id = $1 and subject = $2
           and (expires_at is null or expires_at > now())`,
-      [principal.workspace_id, subjectOf(principal.id)],
+      [principal.workspace_id, subject],
     );
     const ok = res.rows.some((r) => relationImplies(r.relation, needed));
     if (!ok) {
@@ -298,11 +612,42 @@ export async function assertAccess(
   const chainMeta = await resolveTargetChain(c, principal.workspace_id, target);
   const chain = chainMeta.map((m) => m.object);
 
+  const spaceItem = chainMeta.find((m) => m.type === "space");
+  const nodeIds = chainMeta.filter((m) => m.type === "node").map((m) => m.id);
+  if (await hasPrincipalEffectiveAccessTable(c)) {
+    const peaRes = await c.query<{
+      relation_rank: number;
+      has_commenter: boolean;
+      has_approver: boolean;
+    }>(
+      `select pea.relation_rank, pea.has_commenter, pea.has_approver
+         from principal_effective_access pea
+        where pea.workspace_id = $1
+          and pea.principal_id = $2
+          and (
+            (pea.object_type = 'workspace' and pea.object_id = $1)
+            or ($3::text is not null and pea.object_type = 'space' and pea.object_id = $3)
+            or (array_length($4::text[], 1) is not null and pea.object_type = 'node' and pea.object_id = any($4::text[]))
+          )
+          and not exists (
+            select 1 from grants eg
+             where eg.workspace_id = $1
+               and eg.subject = $5
+               and eg.expires_at is not null
+               and eg.expires_at <= now()
+          )`,
+      [principal.workspace_id, principal.id, spaceItem?.id ?? null, nodeIds, subject],
+    );
+    if (peaRes.rows.some((r) => effectiveAccessSatisfies(r, needed))) {
+      return;
+    }
+  }
+
   const res = await c.query<{ relation: Relation }>(
     `select relation from grants
       where workspace_id = $1 and subject = $2 and object = any($3::text[])
         and (expires_at is null or expires_at > now())`,
-    [principal.workspace_id, subjectOf(principal.id), chain],
+    [principal.workspace_id, subject, chain],
   );
 
   const ok = res.rows.some((r) => relationImplies(r.relation, needed));
@@ -312,5 +657,47 @@ export async function assertAccess(
       required: needed,
       granted: res.rows.map((r) => r.relation),
     });
+  }
+}
+
+/**
+ * D11 防困惑代理人（Anti-Confused-Deputy）：
+ * 当人类触发共享 Agent 执行操作（ctx.actByPrincipal 存在）时，强制取 Invoker ∩ Agent 权限交集，
+ * 任一方缺少目标访问权限即拒绝，杜绝经由高权 Agent 越权读/写无权访问的空间或文档。
+ */
+export async function assertDelegatedAccess(
+  c: PoolClient,
+  principal: PrincipalRow,
+  actByPrincipal: PrincipalRow | null | undefined,
+  needed: Relation,
+  target: Target,
+): Promise<void> {
+  if (!actByPrincipal || actByPrincipal.id === principal.id) {
+    await assertAccess(c, principal, needed, target);
+    return;
+  }
+  try {
+    await assertAccess(c, principal, needed, target);
+  } catch (err) {
+    if (err instanceof AppError && err.code === "forbidden") {
+      throw new AppError(
+        "forbidden",
+        `委托权限不足：触发者或 Agent 缺少目标访问权限（${err.message}）`,
+        { actor: principal.id, actBy: actByPrincipal.id, ...(err.details as object | undefined) },
+      );
+    }
+    throw err;
+  }
+  try {
+    await assertAccess(c, actByPrincipal, needed, target);
+  } catch (err) {
+    if (err instanceof AppError && err.code === "forbidden") {
+      throw new AppError(
+        "forbidden",
+        `委托权限不足：触发者或 Agent 缺少目标访问权限（${err.message}）`,
+        { actor: principal.id, actBy: actByPrincipal.id, ...(err.details as object | undefined) },
+      );
+    }
+    throw err;
   }
 }

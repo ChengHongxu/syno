@@ -1,11 +1,12 @@
 import { AppError, ulid } from "@syno/shared";
-import { isBlockTree, treeText } from "@syno/blocks";
+import { EMPTY_TREE, isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { clearOutgoingLinks, syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { computeThreeWayUndoDoc } from "./changes.js";
 
 export interface SessionView {
   id: string;
@@ -123,20 +124,25 @@ export const sessionUndo = defineOp({
     "把整个会话里的可逆变更全部撤回。逆序重放每条 change 的 inverse 操作，" +
     "生成新的 change 记录（历史不删，只追加）。不可逆操作（如文件删除）会跳过并列入报告。" +
     "只有人类可以调用；高风险操作，会记录审计。",
-  input: z.object({ sessionId: z.string() }),
+  input: z.object({
+    sessionId: z.string(),
+    force: z.boolean().optional().describe("为 true 时忽略 3-way 冲突保护强退正文块"),
+  }),
   output: z.object({
     reverted: z.number().describe("成功撤销的变更数"),
-    skipped: z.number().describe("因无 inverse 而跳过的变更数"),
+    skipped: z.number().describe("因无 inverse 或已撤销而跳过的变更数"),
     sessionId: z.string(),
+    skippedBlocks: z.array(z.string()).optional(),
   }),
   relation: "owner",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
   baseRisk: 3,
   reversible: false,
   mcp: false,
+  humanOnly: true,
   async execute(input, ctx, c) {
-    if (ctx.principal.kind === "agent") {
-      throw new AppError("forbidden", "Agent 不能发起会话撤销；请由人类操作");
+    if (ctx.principal.kind !== "human") {
+      throw new AppError("forbidden", "只有人类可以发起会话撤销");
     }
     const row = await c.query<SessionRow>(
       "select * from agent_sessions where id = $1 and workspace_id = $2",
@@ -148,16 +154,31 @@ export const sessionUndo = defineOp({
       throw new AppError("bad_request", "会话已被撤销");
     }
 
+    // 查出已被 change.undo 单独撤销过的 changeId，避免重复回滚覆盖后续编辑
+    const undoneRes = await c.query<{ cid: string }>(
+      `select coalesce(payload->>'undoOf', payload->>'revertedChangeId') as cid
+         from changes
+        where workspace_id = $1
+          and op = 'change.undo'
+          and status = 'applied'
+          and (payload->>'undoOf' is not null or payload->>'revertedChangeId' is not null)`,
+      [ctx.principal.workspace_id],
+    );
+    const alreadyUndoneIds = new Set(undoneRes.rows.map((r) => r.cid).filter(Boolean));
+
     // 逆序取所有已应用且带 inverse 的变更
     const changes = await c.query<{
+      seq: string;
       id: string;
       op: string;
+      principal_id: string;
       node_id: string | null;
       payload: Record<string, unknown>;
       inverse: Record<string, unknown> | null;
       risk_class: number;
+      created_at: Date;
     }>(
-      `select id, op, node_id, payload, inverse, risk_class
+      `select seq, id, op, principal_id, node_id, payload, inverse, risk_class, created_at
          from changes
         where session_id = $1 and status = 'applied' and inverse is not null
         order by seq desc`,
@@ -167,6 +188,7 @@ export const sessionUndo = defineOp({
     let reverted = 0;
     let skipped = 0;
     const revertedChangeIds: string[] = [];
+    const allSkippedBlocks: string[] = [];
     const totalChanges = changes.rows.length;
 
     for (let idx = 0; idx < totalChanges; idx++) {
@@ -175,7 +197,10 @@ export const sessionUndo = defineOp({
       }
       ctx.reportProgress?.(idx + 1, Math.max(1, totalChanges), `正在回滚变更 (${idx + 1}/${totalChanges})`);
       const ch = changes.rows[idx]!;
-      if (!ch.inverse) { skipped++; continue; }
+      if (!ch.inverse || alreadyUndoneIds.has(ch.id)) {
+        skipped++;
+        continue;
+      }
 
       const inv = ch.inverse as {
         kind: string;
@@ -195,28 +220,62 @@ export const sessionUndo = defineOp({
         fields?: unknown[];
         templates?: unknown[];
         fileId?: string;
+        commentId?: string;
+        resolved?: boolean;
+        taskId?: string;
+        reviewId?: string;
+        guidelineId?: string;
       };
       if (inv.kind === "node.restoreDoc" && inv.nodeId && inv.doc) {
-        const plainText = isBlockTree(inv.doc) ? treeText(inv.doc) : null;
+        let finalDoc: unknown = inv.doc;
+        if (isBlockTree(inv.doc)) {
+          const liveNodeRes = await c.query<{ doc: unknown }>(
+            "select doc from nodes where id = $1 and workspace_id = $2",
+            [inv.nodeId, ctx.principal.workspace_id],
+          );
+          const liveDoc: BlockTree = isBlockTree(liveNodeRes.rows[0]?.doc)
+            ? (liveNodeRes.rows[0]!.doc as BlockTree)
+            : EMPTY_TREE;
+          const merged = await computeThreeWayUndoDoc(
+            c,
+            ctx.principal.workspace_id,
+            {
+              seq: ch.seq,
+              op: ch.op,
+              nodeId: inv.nodeId,
+              principalId: ch.principal_id,
+              payload: ch.payload ?? {},
+              createdAt: ch.created_at,
+            },
+            inv.doc,
+            liveDoc,
+            input.force === true,
+          );
+          finalDoc = merged.doc;
+          for (const bid of merged.skippedBlocks) {
+            if (!allSkippedBlocks.includes(bid)) allSkippedBlocks.push(bid);
+          }
+        }
+        const plainText = isBlockTree(finalDoc) ? treeText(finalDoc) : null;
         if (await hasNodesPlainTextColumn(c, ctx.pool)) {
           await c.query(
             `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
               where id = $1`,
-            [inv.nodeId, JSON.stringify(inv.doc), plainText, ctx.principal.id],
+            [inv.nodeId, JSON.stringify(finalDoc), plainText, ctx.principal.id],
           );
         } else {
           await c.query(
             `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
               where id = $1`,
-            [inv.nodeId, JSON.stringify(inv.doc), ctx.principal.id],
+            [inv.nodeId, JSON.stringify(finalDoc), ctx.principal.id],
           );
         }
-        await syncNodeLinks(c, ctx.principal.workspace_id, inv.nodeId, inv.doc);
-        await syncNodeMentions(c, ctx.principal.workspace_id, inv.nodeId, inv.doc, ctx.principal.id);
+        await syncNodeLinks(c, ctx.principal.workspace_id, inv.nodeId, finalDoc);
+        await syncNodeMentions(c, ctx.principal.workspace_id, inv.nodeId, finalDoc, ctx.principal.id);
         (ctx.externalDocUpdates ??= []).push({
           workspaceId: ctx.principal.workspace_id,
           nodeId: inv.nodeId,
-          doc: inv.doc,
+          doc: finalDoc,
           editorId: ctx.principal.id,
         });
         reverted++;
@@ -351,6 +410,48 @@ export const sessionUndo = defineOp({
           [inv.fileId, ctx.principal.workspace_id],
         );
         reverted++;
+      } else if (inv.kind === "comment.delete" && inv.commentId) {
+        await c.query(
+          `update node_comments
+              set deleted_at = now(), updated_at = now()
+            where workspace_id = $1 and deleted_at is null and (id = $2 or parent_id = $2)`,
+          [ctx.principal.workspace_id, inv.commentId],
+        );
+        reverted++;
+      } else if (inv.kind === "comment.setResolved" && inv.commentId && typeof inv.resolved === "boolean") {
+        const nextStatus = inv.resolved ? "resolved" : "open";
+        await c.query(
+          `update node_comments
+              set status = $2,
+                  resolved_by = case when $2 = 'resolved' then $3 else null end,
+                  resolved_at = case when $2 = 'resolved' then now() else null end,
+                  updated_at = now()
+            where id = $1 and workspace_id = $4 and deleted_at is null`,
+          [inv.commentId, nextStatus, ctx.principal.id, ctx.principal.workspace_id],
+        );
+        reverted++;
+      } else if (inv.kind === "comment.restore" && inv.commentId) {
+        await c.query(
+          `update node_comments
+              set deleted_at = null, updated_at = now()
+            where id = $1 and workspace_id = $2`,
+          [inv.commentId, ctx.principal.workspace_id],
+        );
+        reverted++;
+      } else if (inv.kind === "agent.cancelTask" && inv.taskId) {
+        await c.query(
+          `update agent_tasks
+              set status = 'cancelled', updated_at = now()
+            where id = $1 and workspace_id = $2 and status in ('queued', 'running', 'input_required')`,
+          [inv.taskId, ctx.principal.workspace_id],
+        );
+        reverted++;
+      } else if (inv.kind === "proposal.deleteReview" && inv.reviewId) {
+        await c.query(
+          `delete from proposal_reviews where id = $1 and workspace_id = $2`,
+          [inv.reviewId, ctx.principal.workspace_id],
+        );
+        reverted++;
       } else if (inv.kind === "space.remove" && inv.spaceId) {
         const liveNodes = await c.query<{ cnt: string }>(
           "select count(*)::text as cnt from nodes where space_id = $1 and deleted_at is null",
@@ -390,11 +491,22 @@ export const sessionUndo = defineOp({
       op: "session.undo",
       riskClass: 3,
       nodeId: null,
-      payload: { sessionId: input.sessionId, reverted, skipped, revertedChangeIds },
+      payload: {
+        sessionId: input.sessionId,
+        reverted,
+        skipped,
+        revertedChangeIds,
+        ...(allSkippedBlocks.length > 0 ? { skippedBlocks: allSkippedBlocks } : {}),
+      },
       inverse: null,
     });
 
-    return { reverted, skipped, sessionId: input.sessionId };
+    return {
+      reverted,
+      skipped,
+      sessionId: input.sessionId,
+      ...(allSkippedBlocks.length > 0 ? { skippedBlocks: allSkippedBlocks } : {}),
+    };
   },
 });
 

@@ -41,7 +41,25 @@ import {
   type BlockTree,
 } from "@syno/blocks";
 import { getSchema, validateTree } from "@syno/editor";
-import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { buildNodePlainText, hasNodesPlainTextColumn } from "../plain-text.js";
+import {
+  computeEpistemicTier,
+  detectUnreviewedAgentBlocks,
+  hasNodesEpistemicColumns,
+  loadWorkspaceAgentPrincipalIds,
+  propagateDependencyStaleness,
+  type EpistemicTier,
+} from "../epistemic.js";
+
+type NodeRowWithEpistemic = NodeRow & {
+  stale_reason?: string | null;
+  tainted_by_node_id?: string | null;
+};
+
+type NodeMetaRowWithEpistemic = NodeMetaRow & {
+  stale_reason?: string | null;
+  tainted_by_node_id?: string | null;
+};
 
 const NodeTypeSchema = z.enum(["doc", "collection", "record", "view", "canvas", "file", "link"]);
 
@@ -114,6 +132,9 @@ export interface NodeView {
   parentId: string | null;
   props: Record<string, unknown>;
   reviewState: string;
+  epistemicTier?: EpistemicTier;
+  staleReason?: string | null;
+  taintedByNodeId?: string | null;
   verifiedAt?: string | null;
   reviewDueAt?: string | null;
   excerpt?: string;
@@ -122,7 +143,12 @@ export interface NodeView {
   updatedAt: string;
 }
 
-export function toNodeView(r: NodeMetaRow & { excerpt?: string | null }): NodeView {
+export function toNodeView(
+  r: NodeMetaRowWithEpistemic & {
+    excerpt?: string | null;
+    epistemic_tier?: EpistemicTier;
+  },
+): NodeView {
   return {
     id: r.id,
     type: r.type,
@@ -131,6 +157,9 @@ export function toNodeView(r: NodeMetaRow & { excerpt?: string | null }): NodeVi
     parentId: r.parent_id,
     props: r.props,
     reviewState: r.review_state,
+    ...(r.epistemic_tier !== undefined ? { epistemicTier: r.epistemic_tier } : {}),
+    ...(r.stale_reason !== undefined ? { staleReason: r.stale_reason } : {}),
+    ...(r.tainted_by_node_id !== undefined ? { taintedByNodeId: r.tainted_by_node_id } : {}),
     verifiedAt: r.verified_at ? r.verified_at.toISOString() : null,
     reviewDueAt: r.review_due_at ? r.review_due_at.toISOString() : null,
     ...(typeof r.excerpt === "string" ? { excerpt: r.excerpt } : {}),
@@ -325,8 +354,8 @@ async function nextSortKey(
   return keyBetween(res.rows[0]?.sort_key ?? null, null);
 }
 
-async function loadNode(c: import("pg").PoolClient, nodeId: string): Promise<NodeRow> {
-  const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null", [
+async function loadNode(c: import("pg").PoolClient, nodeId: string): Promise<NodeRowWithEpistemic> {
+  const res = await c.query<NodeRowWithEpistemic>("select * from nodes where id = $1 and deleted_at is null", [
     nodeId,
   ]);
   const row = res.rows[0];
@@ -378,7 +407,7 @@ export const nodeCreate = defineOp({
     }
     const id = ulid();
     const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
-    const plainText = tree ? treeText(tree) : null;
+    const plainText = buildNodePlainText(tree, input.props ?? {});
     const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
 
     const res = withPlainText
@@ -482,14 +511,40 @@ export const nodeGet = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId);
-    const rawDoc = input.includeDoc ? (isBlockTree(row.doc) ? row.doc : null) : null;
-    let doc = rawDoc;
-    if (rawDoc) {
+    const fullRawDoc = isBlockTree(row.doc) ? row.doc : null;
+    let visibleFullDoc: BlockTree | null = fullRawDoc;
+    if (fullRawDoc) {
       const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
-      doc = redactBlockTree(rawDoc, denyRead);
+      visibleFullDoc = redactBlockTree(fullRawDoc, denyRead);
     }
+    const doc = input.includeDoc ? visibleFullDoc : null;
+
+    let updatedByKind: string | null = null;
+    let hasUnreviewedAgentBlocks = false;
+    if (row.review_state === "draft") {
+      const pRes = await c.query<{ kind: string }>(
+        "select kind from principals where id = $1",
+        [row.updated_by],
+      );
+      updatedByKind = pRes.rows[0]?.kind ?? null;
+      if (updatedByKind !== "agent" && visibleFullDoc) {
+        const agentIds = await loadWorkspaceAgentPrincipalIds(c, row.workspace_id);
+        hasUnreviewedAgentBlocks = detectUnreviewedAgentBlocks(visibleFullDoc, agentIds);
+      }
+    }
+    const epistemicTier = computeEpistemicTier({
+      reviewState: row.review_state,
+      updatedByKind,
+      hasUnreviewedAgentBlocks,
+    });
+
     return {
-      node: toNodeView(row),
+      node: toNodeView({
+        ...row,
+        epistemic_tier: epistemicTier,
+        stale_reason: row.stale_reason ?? null,
+        tainted_by_node_id: row.tainted_by_node_id ?? null,
+      }),
       doc,
       text: doc ? treeText(doc) : "",
     };
@@ -646,7 +701,7 @@ export const nodeSetBlocks = defineOp({
 
     await ensureBaselineRevisionBeforeEdit(c, row);
 
-    const plainText = treeText(after);
+    const plainText = buildNodePlainText(after, row.props);
     const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
       ? await c.query<NodeRow>(
           `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
@@ -702,6 +757,25 @@ export const nodeSetBlocks = defineOp({
         actorKind: ctx.principal.kind,
         mentions: mentionRes.newlyMentionedAgents,
       });
+    }
+
+    if (
+      (row.review_state === "verified" || row.review_state === "reviewed") &&
+      (diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0)
+    ) {
+      await propagateDependencyStaleness(
+        c,
+        ctx.principal.workspace_id,
+        input.nodeId,
+        row.title,
+        `引用源「${row.title || "未命名文档"}」已变更，需复核`,
+        {
+          changeId: change.id,
+          actorId: ctx.principal.id,
+          actorKind: ctx.principal.kind,
+          pool: ctx.pool,
+        },
+      );
     }
 
     if (!ctx.fromCollab) {
@@ -795,7 +869,7 @@ export const nodePatchBlocks = defineOp({
 
     await ensureBaselineRevisionBeforeEdit(c, row);
 
-    const plainText = treeText(after);
+    const plainText = buildNodePlainText(after, row.props);
     const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
       ? await c.query<NodeRow>(
           `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
@@ -850,6 +924,22 @@ export const nodePatchBlocks = defineOp({
         actorKind: ctx.principal.kind,
         mentions: mentionRes.newlyMentionedAgents,
       });
+    }
+
+    if (row.review_state === "verified" || row.review_state === "reviewed") {
+      await propagateDependencyStaleness(
+        c,
+        ctx.principal.workspace_id,
+        input.nodeId,
+        row.title,
+        `引用源「${row.title || "未命名文档"}」已变更，需复核`,
+        {
+          changeId: change.id,
+          actorId: ctx.principal.id,
+          actorKind: ctx.principal.kind,
+          pool: ctx.pool,
+        },
+      );
     }
 
     if (!ctx.fromCollab) {
@@ -1129,11 +1219,18 @@ export const nodeUpdateProps = defineOp({
         nextProps[key] = value;
       }
     }
-    const updated = await c.query<NodeRow>(
-      `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
-        where id = $1 returning *`,
-      [input.nodeId, JSON.stringify(nextProps), ctx.principal.id],
-    );
+    const plainText = buildNodePlainText(row.doc, nextProps);
+    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
+      ? await c.query<NodeRow>(
+          `update nodes set props = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, JSON.stringify(nextProps), plainText, ctx.principal.id],
+        )
+      : await c.query<NodeRow>(
+          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, JSON.stringify(nextProps), ctx.principal.id],
+        );
     if (!ctx.fromCollab) {
       (ctx.externalMetaUpdates ??= []).push({
         nodeId: input.nodeId,
@@ -1197,7 +1294,7 @@ export const nodeDuplicate = defineOp({
 
     const id = ulid();
     const sortKey = await nextSortKey(c, src.space_id, src.parent_id);
-    const plainText = clonedDoc ? treeText(clonedDoc) : null;
+    const plainText = buildNodePlainText(clonedDoc, baseProps);
     const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
     const res = withPlainText
       ? await c.query<NodeRow>(
@@ -1758,18 +1855,44 @@ export const nodeSetReviewState = defineOp({
     }
 
     const isVerified = input.reviewState === "verified";
-    const updated = await c.query<NodeRow>(
-      `update nodes
-          set review_state = $2,
-              verified_by = case when $4::boolean then $3 else verified_by end,
-              verified_at = case when $4::boolean then now() else verified_at end,
-              review_due_at = $5::timestamptz,
-              updated_by = $3,
-              updated_at = now()
-        where id = $1 returning *`,
-      [input.nodeId, input.reviewState, ctx.principal.id, isVerified, nextDue ? nextDue.toISOString() : null],
-    );
-    await recordChange(c, ctx, {
+    const clearStaleMeta =
+      input.reviewState === "reviewed" ||
+      input.reviewState === "verified" ||
+      input.reviewState === "draft";
+    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
+    const updated = hasEpistemicCols
+      ? await c.query<NodeRowWithEpistemic>(
+          `update nodes
+              set review_state = $2,
+                  verified_by = case when $4::boolean then $3 else verified_by end,
+                  verified_at = case when $4::boolean then now() else verified_at end,
+                  review_due_at = $5::timestamptz,
+                  stale_reason = case when $6::boolean then null else stale_reason end,
+                  tainted_by_node_id = case when $6::boolean then null else tainted_by_node_id end,
+                  updated_by = $3,
+                  updated_at = now()
+            where id = $1 returning *`,
+          [
+            input.nodeId,
+            input.reviewState,
+            ctx.principal.id,
+            isVerified,
+            nextDue ? nextDue.toISOString() : null,
+            clearStaleMeta,
+          ],
+        )
+      : await c.query<NodeRowWithEpistemic>(
+          `update nodes
+              set review_state = $2,
+                  verified_by = case when $4::boolean then $3 else verified_by end,
+                  verified_at = case when $4::boolean then now() else verified_at end,
+                  review_due_at = $5::timestamptz,
+                  updated_by = $3,
+                  updated_at = now()
+            where id = $1 returning *`,
+          [input.nodeId, input.reviewState, ctx.principal.id, isVerified, nextDue ? nextDue.toISOString() : null],
+        );
+    const change = await recordChange(c, ctx, {
       op: "node.setReviewState",
       riskClass: 1,
       nodeId: input.nodeId,
@@ -1786,6 +1909,21 @@ export const nodeSetReviewState = defineOp({
         reviewDueAt: row.review_due_at ? row.review_due_at.toISOString() : null,
       },
     });
+    if (input.reviewState === "stale" && row.review_state !== "stale") {
+      await propagateDependencyStaleness(
+        c,
+        ctx.principal.workspace_id,
+        input.nodeId,
+        row.title,
+        `引用源「${row.title || "未命名文档"}」已标记为过期，需复核`,
+        {
+          changeId: change.id,
+          actorId: ctx.principal.id,
+          actorKind: ctx.principal.kind,
+          pool: ctx.pool,
+        },
+      );
+    }
     return { node: toNodeView(updated.rows[0]!) };
   },
 });

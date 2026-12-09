@@ -16,6 +16,30 @@ import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import { assertAccess } from "../policy.js";
 import { expandWithDescendants, loadEffectiveBlockRestrictions } from "../block-acl.js";
+import { emitAgentMentionOutboxEvents, type NewlyMentionedAgent } from "../mentions.js";
+
+const COMMENT_HANDLE_MENTION_RE = /(?<![A-Za-z0-9._+-])@([a-z0-9][a-z0-9_-]{0,62})(?![A-Za-z0-9_-])/gi;
+const COMMENT_PRINCIPAL_LINK_RE = /\/u\/([0-9A-HJKMNP-TV-Z]{26})/gi;
+
+function extractCommentMentions(body: string): { principalIds: string[]; handles: string[] } {
+  const principalIds = new Set<string>();
+  const handles = new Set<string>();
+
+  COMMENT_PRINCIPAL_LINK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = COMMENT_PRINCIPAL_LINK_RE.exec(body)) !== null) {
+    if (m[1]) principalIds.add(m[1].toUpperCase());
+  }
+
+  if (body.includes("@")) {
+    COMMENT_HANDLE_MENTION_RE.lastIndex = 0;
+    while ((m = COMMENT_HANDLE_MENTION_RE.exec(body)) !== null) {
+      const h = m[1]?.toLowerCase();
+      if (h) handles.add(h);
+    }
+  }
+  return { principalIds: [...principalIds], handles: [...handles] };
+}
 
 export interface CommentView {
   id: string;
@@ -297,7 +321,7 @@ export const commentCreate = defineOp({
       throw new AppError("internal", "创建评论后读取失败");
     }
 
-    await recordChange(c, ctx, {
+    const change = await recordChange(c, ctx, {
       op: "comment.create",
       riskClass: 1,
       nodeId: input.nodeId,
@@ -309,8 +333,76 @@ export const commentCreate = defineOp({
         quote,
         body: input.body,
       },
-      inverse: null,
+      inverse: { kind: "comment.delete", commentId: id, nodeId: input.nodeId },
     });
+
+    // 从评论正文提取 @handle 与 /u/<principalId> 提及，写入 node_mentions 并通过 Outbox 唤醒被提及的 Agent
+    const extracted = extractCommentMentions(input.body);
+    if (extracted.principalIds.length > 0 || extracted.handles.length > 0) {
+      const pRes = await c.query<{
+        id: string;
+        handle: string;
+        display_name: string;
+        kind: string;
+        status: string;
+      }>(
+        `select id, lower(handle) as handle, display_name, kind, status
+           from principals
+          where workspace_id = $1
+            and status <> 'revoked'
+            and (id = any($2::text[]) or lower(handle) = any($3::text[]))`,
+        [ctx.principal.workspace_id, extracted.principalIds, extracted.handles],
+      );
+      const snippet = input.body.replace(/\s+/g, " ").trim().slice(0, 160);
+      const mentionBlockId = blockId ?? `comment:${id}`;
+      const mentionedAgents: NewlyMentionedAgent[] = [];
+      const seenTargetIds = new Set<string>();
+
+      for (const p of pRes.rows) {
+        if (seenTargetIds.has(p.id)) continue;
+        seenTargetIds.add(p.id);
+        await c.query(
+          `insert into node_mentions
+             (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet)
+           values ($1, $2, $3, $4, $5, $6, $7)
+           on conflict (source_node_id, block_id, target_principal_id) do update
+             set author_principal_id = excluded.author_principal_id,
+                 snippet = excluded.snippet,
+                 read_at = null,
+                 updated_at = now()`,
+          [
+            ulid(),
+            ctx.principal.workspace_id,
+            input.nodeId,
+            mentionBlockId,
+            p.id,
+            ctx.principal.id,
+            snippet,
+          ],
+        );
+        if (p.kind === "agent" && p.status === "active" && p.id !== ctx.principal.id) {
+          mentionedAgents.push({
+            agentId: p.id,
+            agentHandle: p.handle,
+            agentName: p.display_name,
+            blockId: mentionBlockId,
+            authorPrincipalId: ctx.principal.id,
+            snippet,
+          });
+        }
+      }
+
+      if (mentionedAgents.length > 0) {
+        await emitAgentMentionOutboxEvents(c, {
+          workspaceId: ctx.principal.workspace_id,
+          changeId: change.id,
+          nodeId: input.nodeId,
+          actorId: ctx.principal.id,
+          actorKind: ctx.principal.kind,
+          mentions: mentionedAgents,
+        });
+      }
+    }
 
     return { comment: view };
   },
@@ -335,22 +427,32 @@ export const commentResolve = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     const existing = await c.query<{
       id: string;
       node_id: string;
       parent_id: string | null;
+      block_id: string | null;
+      parent_block_id: string | null;
       status: "open" | "resolved";
     }>(
-      `select id, node_id, parent_id, status
-         from node_comments
-        where id = $1 and workspace_id = $2 and deleted_at is null`,
+      `select cm.id, cm.node_id, cm.parent_id, cm.block_id, parent_cm.block_id as parent_block_id, cm.status
+         from node_comments cm
+         left join node_comments parent_cm on parent_cm.id = cm.parent_id
+        where cm.id = $1 and cm.workspace_id = $2 and cm.deleted_at is null`,
       [input.commentId, ctx.principal.workspace_id],
     );
     const row = existing.rows[0];
     if (!row || row.node_id !== input.nodeId) {
       throw new AppError("not_found", "评论不存在");
+    }
+    const effectiveBlockId = row.block_id ?? row.parent_block_id;
+    if (effectiveBlockId) {
+      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+      if (hiddenBlocks.has(effectiveBlockId)) {
+        throw new AppError("forbidden", "无法操作受保护或无权查看块上的评论");
+      }
     }
     if (row.parent_id !== null) {
       throw new AppError("bad_request", "只能对主评论执行解决或重新打开操作");
@@ -382,7 +484,12 @@ export const commentResolve = defineOp({
         beforeStatus: row.status,
         afterStatus: nextStatus,
       },
-      inverse: null,
+      inverse: {
+        kind: "comment.setResolved",
+        commentId: input.commentId,
+        nodeId: input.nodeId,
+        resolved: row.status === "resolved",
+      },
     });
 
     return { comment: view };
@@ -408,22 +515,33 @@ export const commentDelete = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     const existing = await c.query<{
       id: string;
       node_id: string;
       author_id: string;
       parent_id: string | null;
+      block_id: string | null;
+      parent_block_id: string | null;
     }>(
-      `select id, node_id, author_id, parent_id
-         from node_comments
-        where id = $1 and workspace_id = $2 and deleted_at is null`,
+      `select cm.id, cm.node_id, cm.author_id, cm.parent_id, cm.block_id, parent_cm.block_id as parent_block_id
+         from node_comments cm
+         left join node_comments parent_cm on parent_cm.id = cm.parent_id
+        where cm.id = $1 and cm.workspace_id = $2 and cm.deleted_at is null`,
       [input.commentId, ctx.principal.workspace_id],
     );
     const row = existing.rows[0];
     if (!row || row.node_id !== input.nodeId) {
       throw new AppError("not_found", "评论不存在");
+    }
+
+    const effectiveBlockId = row.block_id ?? row.parent_block_id;
+    if (effectiveBlockId) {
+      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+      if (hiddenBlocks.has(effectiveBlockId)) {
+        throw new AppError("forbidden", "无法删除受保护或无权查看块上的评论");
+      }
     }
 
     if (row.author_id !== ctx.principal.id) {
@@ -446,7 +564,7 @@ export const commentDelete = defineOp({
         commentId: input.commentId,
         authorId: row.author_id,
       },
-      inverse: null,
+      inverse: { kind: "comment.restore", commentId: input.commentId, nodeId: input.nodeId },
     });
 
     return { deleted: true, commentId: input.commentId };
