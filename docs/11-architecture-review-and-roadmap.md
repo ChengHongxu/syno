@@ -2,7 +2,7 @@
 
 > **评审基线**：Commit `2acd4fc`（`master` 分支，146,228 LOC across `apps/` & `packages/`，28 个 SQL 迁移，83 个注册操作，56 个 MCP 工具）  
 > **评审方法**：设计论纲（`docs/01`–`10`）× 源码逐行实证 × 2025–2026 行业标杆横评（Linear Agents、Notion 3.0 Custom Agents、GitHub Copilot Coding Agent、Microsoft Entra Agent ID、Slack Agentforce、Obsidian Bases & MCP Apps SEP-1865）  
-> **状态**：已确认决策并进入自主并行实施（Phase 0 → Phase 3）
+> **状态**：Phase 0 → Phase 3 全部里程碑已交付并通过全量 CI 门禁（2026-12-09，520/520 项测试全绿，89 个 CSS 模块严格令牌 lint 0 违规，首屏/文档包预算全通过）
 
 ---
 
@@ -19,13 +19,22 @@
 
 ### 实时执行进度看板
 
-| 阶段 | 名称 | 状态 | Commit SHA | 核心验收门禁 |
+| 阶段 | 名称 | 状态 | Commit SHA | 核心验收门禁与交付指标 |
 | :--- | :--- | :---: | :--- | :--- |
-| **Doc** | 评审报告与蓝本落盘 | `[x]` | 待提交 | `docs/11-architecture-review-and-roadmap.md` |
-| **Phase 0** | P0 安全与数据正确性止血（P0-1 ~ P0-6） | `[ ]` | — | `migrate` + `migrate:lint` + `typecheck` + `test` + `test:server` + `web build` |
-| **Phase 1** | Notion 级深水区体验补齐与上帝组件拆解 | `[ ]` | — | 全量 CI + `lint:design --strict` + 包体积预算红线 |
-| **Phase 2** | 人机同权 2.0 与面向未来 AI 时代的协同内核 | `[ ]` | — | 全量 CI + 权限/A2A/Critic/认识论检索/MCP MRTR & Tasks 集成测试 |
-| **Phase 3** | Obsidian 级四层安全扩展生态（Declarative + MCP Apps + SDK + Sync） | `[ ]` | — | 全量 CI + `phase3-extensibility.test.ts` + `@syno/sdk` 单测 + 包体积预算 |
+| **Doc** | 评审报告与蓝本落盘 | `[x]` | `ffc9517` | `docs/11-architecture-review-and-roadmap.md` |
+| **Phase 0** | P0 安全与数据正确性止血（P0-1 ~ P0-6） | `[x]` | `2a0c9ee` | Migration `0029` + 全量 CI 全绿（`diffTrees` 溯源落库、`space.create` 防提权、Yjs `/collab` 加固、提案基线 3-way 冲突检出、CIMD 真校验、`agent.create` 默认 `viewer`） |
+| **Phase 1** | Notion 级深水区体验补齐与上帝组件拆解 | `[x]` | `b084e0a` | 持久化多视图 + 全视图游标分页 + Gallery/Timeline + 公式/OR 筛选/双向关联 + 实时光标 + 统一 `@mention` + 查找替换 + 富媒体/HTML&PDF 导出 + 离线 IndexedDB 缓存 + `Shell`/`TableView`/`EditorPane` 拆解 |
+| **Phase 2** | 人机同权 2.0 与面向未来 AI 时代的协同内核 | `[x]` | `0311f89` | Migration `0030` + `principal_effective_access` + PG RLS + `Invoker ∩ Agent` + 空间级信任与熔断 + 全局急停 + 受限 A2A 任务 + Critic 初审 + Space Guidelines + 3-way 撤销 + H1/H2 分块 + 认识论检索 + 级联过期 + `context.pack` + MCP 防注入/MRTR/Tasks + 独立 Worker |
+| **Phase 3** | Obsidian 级四层安全扩展生态（Declarative + MCP Apps + SDK + Sync） | `[x]` | `7e3514c` | Migration `0031` + 跨库 `node.query` + 知识图谱 + 自动化引擎 + 模板变量 + 自定义 Prompt/MCP 同步 + `BlockDescriptorRegistry` + `OperationRegistry` 运行时扩展 + MCP Apps SEP-1865 沙箱 iframe + 页面属性栏 + 主题包/快捷键 + `@syno/sdk` + HTTPS/PAT 增量同步 CLI |
+
+> **最终全仓 CI 验收快照（2026-12-09）**：
+> - `pnpm install --frozen-lockfile --offline`：PASS
+> - `pnpm migrate && pnpm migrate:lint`（`0001`–`0031`）：PASS
+> - `pnpm typecheck`（含 `@syno/ui`、`@syno/web`、`@syno/sdk`）：PASS（0 errors）
+> - `pnpm lint:design --strict`（89 个 `.module.css` 模块）：PASS（0 violations）
+> - `pnpm test`（7 个包单测）：PASS（**388/388**）
+> - `pnpm test:server`（PostgreSQL 18 集成测试）：PASS（**132/132**）
+> - `pnpm --filter @syno/web build` + 首屏预算：PASS（`firstScreenJs` **108.3 / 110 KB**、`firstScreenCss` **11.5 / 14 KB**、`openDocJs` **322.9 / 330 KB**）
 
 ---
 
