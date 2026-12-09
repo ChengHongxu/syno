@@ -16,6 +16,7 @@ import {
 import {
   assertAccess,
   createEmbeddingProvider,
+  evaluateAutomationsForOutboxEvent,
   nodeViewerAclExistsSql,
   processOutboxBatch,
   readFileBytes,
@@ -223,7 +224,11 @@ export function buildServer(
   const triggerOutboxFlush = () => {
     if (disableInProcessWorker || outboxBusy) return;
     outboxBusy = true;
-    void processOutboxBatch(pool, 50)
+    void processOutboxBatch(pool, 50, {
+      onEvent: async (ev) => {
+        await evaluateAutomationsForOutboxEvent(pool, registry, ev);
+      },
+    })
       .catch(() => {})
       .finally(() => {
         outboxBusy = false;
@@ -681,7 +686,7 @@ export function buildServer(
           presence.clear(auth.principal.workspace_id, updated.agent.id);
         }
       }
-      if (!name.startsWith("webhook.")) {
+      if (!name.startsWith("webhook.") && !name.startsWith("automation.")) {
         setImmediate(triggerOutboxFlush);
       }
       return reply.send(result);

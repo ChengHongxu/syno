@@ -197,6 +197,9 @@ export function parseWebhookFilterDsl(rawDsl: string): WebhookFilterAst {
   return ast;
 }
 
+/** 别名导出：校验并编译过滤 DSL，供 Webhook 与声明式自动化规则共用。 */
+export const compileWebhookFilter = parseWebhookFilterDsl;
+
 function matchOpPattern(pattern: string, op: string): boolean {
   if (pattern === "*") return true;
   if (pattern.endsWith("*")) {

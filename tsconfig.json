@@ -20,6 +20,9 @@
       ],
       "@syno/sync": [
         "packages/sync/src/index.ts"
+      ],
+      "@syno/sdk": [
+        "packages/sdk/src/index.ts"
       ]
     }
   },

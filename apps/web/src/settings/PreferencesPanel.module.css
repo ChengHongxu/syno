@@ -227,8 +227,202 @@
   white-space: nowrap;
 }
 
+/* 主题包网格 */
+.presetGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+  padding-top: var(--space-md);
+}
+
+.presetCard {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.presetCard:hover {
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+}
+
+.presetCard[data-active="true"] {
+  background: var(--surface);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.presetSwatch {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: var(--space-xs);
+  flex-shrink: 0;
+}
+
+.presetDot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+}
+
+.presetInfo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+
+.presetName {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.presetDesc {
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+/* 令牌微调 */
+.swatchRow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.colorBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: var(--control-md);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.colorBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.colorBtn[data-active="true"] {
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.colorDot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
+  flex-shrink: 0;
+}
+
+.sectionHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-bottom: var(--space-sm);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.sectionTitlePlain {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.resetBtn {
+  height: var(--control-sm);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.resetBtn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.shortcutControls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-shrink: 0;
+}
+
+.kbdBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 56px;
+  height: var(--control-sm);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--hairline);
+  background: var(--surface-sunk);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kbdBtn:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.kbdBtn[data-recording="true"] {
+  border-color: var(--accent);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
+}
+
+.statusMsg {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  font-size: var(--text-xs);
+}
+
+.errorMsg {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  background: var(--danger-wash);
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
 @media (max-width: 640px) {
-  .shortcutGrid {
+  .shortcutGrid,
+  .presetGrid {
     grid-template-columns: 1fr;
   }
 }

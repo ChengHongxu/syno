@@ -33,6 +33,8 @@ const UNTRUSTED_CONTENT_OPS = new Set([
   "node.listRevisions",
   "node.backlinks",
   "node.edges",
+  "node.query",
+  "node.graph",
   "search",
   "block.search",
   "comment.list",
@@ -468,7 +470,7 @@ const PROTOCOL_VERSION = "2026-07-28";
 const SERVER_CAPABILITIES = {
   tools: { listChanged: false },
   resources: { subscribe: true, listChanged: false },
-  prompts: { listChanged: false },
+  prompts: { listChanged: true },
   tasks: { list: true, get: true, update: true, cancel: true },
   extensions: {
     "io.modelcontextprotocol/tasks": {
@@ -476,6 +478,10 @@ const SERVER_CAPABILITIES = {
       get: true,
       update: true,
       cancel: true,
+    },
+    "io.modelcontextprotocol/ui": {
+      version: "SEP-1865",
+      sandbox: "iframe",
     },
   },
 };
@@ -664,8 +670,12 @@ async function dispatch(
       });
       return ok(req.id ?? null, { tools });
     }
-    case "prompts/list":
-      return ok(req.id ?? null, { prompts: listMcpPrompts() });
+    case "prompts/list": {
+      const prompts = auth
+        ? await listMcpPrompts(deps.pool, auth.principal.workspace_id, auth.principal)
+        : await listMcpPrompts();
+      return ok(req.id ?? null, { prompts });
+    }
     case "prompts/get": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
       assertMcpOAuthScope(auth, "mcp:prompts");

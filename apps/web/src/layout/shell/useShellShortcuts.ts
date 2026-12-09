@@ -1,5 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { FilterMode as SearchFilterMode } from "../../editor/search/SearchPalette.tsx";
+import {
+  matchesKeybinding,
+  resolveEffectiveKeybindings,
+  subscribeKeybindings,
+} from "../../lib/commands.ts";
 
 export interface UseShellShortcutsArgs {
   overlayOpen: boolean;
@@ -8,16 +13,18 @@ export interface UseShellShortcutsArgs {
   togglePanel: () => void;
   toggleSearchPalette: (mode: SearchFilterMode) => void;
   onQuickCapture: () => void;
+  onOpenGraph?: () => void;
 }
 
 /**
- * 全局键盘快捷键：
- * - ⌥N：快速捕获（使用 code 判断，避免 macOS 上 ⌥N 产生死键字符）
+ * 全局键盘快捷键（接入中央 Command Registry，支持用户自定义重映射）：
+ * - 默认 ⌥N：快速捕获
+ * - 默认 ⌘\：折叠/展开侧栏
+ * - 默认 ⌘K：全文/命令检索
+ * - 默认 ⌘P：按标题快速跳转
+ * - 默认 ⌘⇧I：开关审计/动态面板
+ * - 默认 ⌘⇧G：打开知识图谱
  * - Esc：关闭窄屏抽屉遮罩
- * - ⌘\：折叠/展开侧栏
- * - ⌘K：全文/命令检索
- * - ⌘P：按标题快速跳转
- * - ⌘⇧I：开关审计/动态面板
  */
 export function useShellShortcuts({
   overlayOpen,
@@ -26,17 +33,15 @@ export function useShellShortcuts({
   togglePanel,
   toggleSearchPalette,
   onQuickCapture,
+  onOpenGraph,
 }: UseShellShortcutsArgs): void {
+  const [bindings, setBindings] = useState(() => resolveEffectiveKeybindings());
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyN") {
-        e.preventDefault();
-        onQuickCapture();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onQuickCapture]);
+    return subscribeKeybindings(() => {
+      setBindings(resolveEffectiveKeybindings());
+    });
+  }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -44,24 +49,46 @@ export function useShellShortcuts({
         closeOverlays();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+      if (matchesKeybinding(e, bindings["capture.open"])) {
+        e.preventDefault();
+        onQuickCapture();
+        return;
+      }
+      if (matchesKeybinding(e, bindings["rail.toggle"])) {
         e.preventDefault();
         toggleRail();
+        return;
       }
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+      if (matchesKeybinding(e, bindings["search.open"])) {
         e.preventDefault();
         toggleSearchPalette("all");
+        return;
       }
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+      if (matchesKeybinding(e, bindings["search.title"])) {
         e.preventDefault();
         toggleSearchPalette("title");
+        return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "i") {
+      if (matchesKeybinding(e, bindings["panel.audit"])) {
         e.preventDefault();
         togglePanel();
+        return;
+      }
+      if (onOpenGraph && matchesKeybinding(e, bindings["graph.open"])) {
+        e.preventDefault();
+        onOpenGraph();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [overlayOpen, closeOverlays, toggleRail, togglePanel, toggleSearchPalette]);
+  }, [
+    bindings,
+    overlayOpen,
+    closeOverlays,
+    toggleRail,
+    togglePanel,
+    toggleSearchPalette,
+    onQuickCapture,
+    onOpenGraph,
+  ]);
 }

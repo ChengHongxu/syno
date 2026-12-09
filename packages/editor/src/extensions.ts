@@ -31,6 +31,7 @@ import { SubscriptMark } from "./marks/subscript.js";
 import { SuperscriptMark } from "./marks/superscript.js";
 import { Clipboard, type ClipboardOptions } from "./clipboard-extension.js";
 import { ImageFallback } from "./image-fallback.js";
+import { defaultBlockRegistry } from "./block-registry.js";
 
 /** Yjs 协作快照固定 fragment 名（与服务端 yjs_snapshots.fragment 一致；放此处避免前端仅引 FRAGMENT 时拖入 ydoc/codec/zod） */
 export const FRAGMENT = "content";
@@ -295,6 +296,7 @@ export const BlockIdentity = Extension.create({
           "tableRow",
           "tableCell",
           "tableHeader",
+          ...defaultBlockRegistry.identityTypes(),
         ],
         attributes: {
           [BLOCK_ID]: {
@@ -406,6 +408,7 @@ export function synoExtensions(options: SynoExtensionsOptions = {}): Extensions 
     EmbedBlock,
     TocBlock,
     InlineDatabase,
+    ...defaultBlockRegistry.extensions(),
     BlockIdentity,
     BlockIdAssigner,
     ImeGuard,
@@ -446,4 +449,13 @@ export const BLOCK_NODE_TYPES = new Set([
   "tableRow",
   "tableCell",
   "tableHeader",
+  ...defaultBlockRegistry.identityTypes(),
 ]);
+
+defaultBlockRegistry.subscribe((type, desc) => {
+  if (desc && desc.hasBlockIdentity !== false) {
+    BLOCK_NODE_TYPES.add(type);
+  } else {
+    BLOCK_NODE_TYPES.delete(type);
+  }
+});

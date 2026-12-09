@@ -140,7 +140,19 @@ export interface OpContext {
   delegationChain?: Array<{ principalId: string; taskId?: string; depth: number }>;
   /** 请求来源客户端元信息（用于审计链与凭据最近使用记录） */
   clientMeta?: { ip?: string | null; userAgent?: string | null };
+  /** Phase 3 自动化递归深度标记（用于阻止事件触发自动化形成无限循环） */
+  automationDepth?: number;
 }
+
+/**
+ * OperationRegistry 运行期中间件签名：可在操作执行前后拦截、计时、埋点或注入扩展行为。
+ */
+export type OpMiddleware = (
+  op: AnyOp,
+  input: unknown,
+  ctx: OpContext,
+  next: () => Promise<unknown>,
+) => Promise<unknown>;
 
 /**
  * 一个操作的完整契约。**这是唯一的契约来源**：

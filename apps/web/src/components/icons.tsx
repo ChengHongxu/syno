@@ -323,6 +323,35 @@ export function HistoryIcon(props: IconProps) {
   );
 }
 
+export function QueryViewIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="10" cy="10" r="6" />
+      <path d="m20 20-4.2-4.2" />
+      <path d="M7.5 10h5M10 7.5v5" />
+    </Svg>
+  );
+}
+
+export function McpWidgetIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 9h18" />
+      <path d="m10 14 2 2 4-4" />
+    </Svg>
+  );
+}
+
+export function TemplateIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="4" y="3" width="16" height="18" rx="2" />
+      <path d="M8 8h8M8 12h8M8 16h5" />
+    </Svg>
+  );
+}
+
 /* ── 按名字查表 ── */
 
 /**
@@ -358,6 +387,9 @@ export const SLASH_ICONS = {
   table: TableIcon,
   inlineDatabase: InlineDatabaseIcon,
   linkedDatabase: LinkedDatabaseIcon,
+  queryView: QueryViewIcon,
+  mcpWidget: McpWidgetIcon,
+  template: TemplateIcon,
   image: ImageIcon,
   toc: TocIcon,
 } as const;

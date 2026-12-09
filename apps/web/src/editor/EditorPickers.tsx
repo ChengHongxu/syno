@@ -9,6 +9,7 @@ import {
   INLINE_DB_CREATE_EVENT,
   LINKED_DB_PICKER_EVENT,
   SUBPAGE_CREATE_EVENT,
+  TEMPLATE_PICKER_EVENT,
   type InlineDbRangeRequest,
 } from "./blocks/inlineDatabaseRuntime.ts";
 import { IMAGE_PICKER_EVENT, type ImagePickerRequest } from "./blocks/imageUpload.ts";
@@ -33,6 +34,7 @@ const PagePicker = lazy(() =>
 const BlockPicker = lazy(() =>
   import("./nodelink/BlockPicker.tsx").then((m) => ({ default: m.BlockPicker })),
 );
+const TemplateInsertModal = lazy(() => import("./blocks/TemplateInsertModal.tsx"));
 
 export interface EditorPickersProps {
   editor: Editor | null;
@@ -41,6 +43,7 @@ export interface EditorPickersProps {
   token: string;
   readOnly: boolean;
   onNodesChanged?: () => void;
+  onOpenNode?: (nodeId: string) => void;
   onError: (msg: string) => void;
 }
 
@@ -51,12 +54,14 @@ export function EditorPickers({
   token,
   readOnly,
   onNodesChanged,
+  onOpenNode,
   onError,
 }: EditorPickersProps) {
   const [picker, setPicker] = useState<{ from: number; to: number } | null>(null);
   const [blockPicker, setBlockPicker] = useState<BlockPickerRequest | null>(null);
   const [imagePicker, setImagePicker] = useState<ImagePickerRequest | null>(null);
   const [linkedDbPicker, setLinkedDbPicker] = useState<InlineDbRangeRequest | null>(null);
+  const [templatePicker, setTemplatePicker] = useState<InlineDbRangeRequest | null>(null);
 
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
@@ -74,6 +79,7 @@ export function EditorPickers({
     setBlockPicker(null);
     setImagePicker(null);
     setLinkedDbPicker(null);
+    setTemplatePicker(null);
   }, [nodeId]);
 
   useEffect(() => {
@@ -83,6 +89,7 @@ export function EditorPickers({
       setBlockPicker(null);
       setImagePicker(null);
       setLinkedDbPicker(null);
+      setTemplatePicker(null);
     };
     const onPage = (r: PagePickerRequest) => {
       clearAll();
@@ -169,12 +176,19 @@ export function EditorPickers({
       })();
     };
 
+    const onTemplatePicker = (r: InlineDbRangeRequest) => {
+      if (readOnlyRef.current) return;
+      clearAll();
+      setTemplatePicker(r);
+    };
+
     editor.on(PAGE_PICKER_EVENT, onPage);
     editor.on(BLOCK_PICKER_EVENT, onBlock);
     editor.on(IMAGE_PICKER_EVENT, onImage);
     editor.on(INLINE_DB_CREATE_EVENT, onCreateInlineDb);
     editor.on(LINKED_DB_PICKER_EVENT, onLinkedDb);
     editor.on(SUBPAGE_CREATE_EVENT, onCreateSubpage);
+    editor.on(TEMPLATE_PICKER_EVENT, onTemplatePicker);
     return () => {
       editor.off(PAGE_PICKER_EVENT, onPage);
       editor.off(BLOCK_PICKER_EVENT, onBlock);
@@ -182,6 +196,7 @@ export function EditorPickers({
       editor.off(INLINE_DB_CREATE_EVENT, onCreateInlineDb);
       editor.off(LINKED_DB_PICKER_EVENT, onLinkedDb);
       editor.off(SUBPAGE_CREATE_EVENT, onCreateSubpage);
+      editor.off(TEMPLATE_PICKER_EVENT, onTemplatePicker);
     };
   }, [editor]);
 
@@ -280,6 +295,23 @@ export function EditorPickers({
             }}
             onClose={() => {
               setBlockPicker(null);
+              refocusEditor();
+            }}
+          />
+        </Suspense>
+      )}
+      {templatePicker && !readOnly && (
+        <Suspense fallback={null}>
+          <TemplateInsertModal
+            editor={editor}
+            token={token}
+            spaceId={spaceId}
+            parentNodeId={nodeId}
+            insertPos={templatePicker.from}
+            onNodesChanged={() => onNodesChangedRef.current?.()}
+            onOpenNode={onOpenNode}
+            onClose={() => {
+              setTemplatePicker(null);
               refocusEditor();
             }}
           />

@@ -1,0 +1,281 @@
+/* MCP Apps（SEP-1865）隔离沙箱组件卡片 — 严格使用 tokens.css 令牌 */
+
+.card {
+  width: 100%;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  overflow: hidden;
+  user-select: text;
+}
+
+.card[data-selected="true"] {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--surface-sunk);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sandboxBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.opsBadge {
+  padding: 2px var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--tag-default-bg);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.btn {
+  height: var(--control-sm);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.dangerBtn:hover {
+  border-color: var(--danger);
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+
+.confirmBanner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  background: var(--tag-orange-bg);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink);
+}
+
+.confirmTitle {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--tag-orange-ink);
+}
+
+.confirmMeta {
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.confirmPre {
+  margin: 0;
+  padding: var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink);
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.confirmActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.approveBtn {
+  height: var(--control-md);
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-sm);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.approveBtn:hover {
+  background: var(--btn-primary-bg-hover);
+}
+
+.rejectBtn {
+  height: var(--control-md);
+  padding: 0 var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.rejectBtn:hover {
+  background: var(--danger-wash);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.pickerBody {
+  padding: var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.pickerIntro {
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.appGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-sm);
+}
+
+.appOption {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.appOption:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.appOptionName {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.appOptionDesc {
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.appOptionUri {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paramsEditor {
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.paramsTextarea {
+  width: 100%;
+  min-height: 72px;
+  padding: var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  resize: vertical;
+}
+
+.paramsTextarea:focus {
+  outline: none;
+  border-color: var(--focus);
+}
+
+.iframeWrap {
+  position: relative;
+  width: 100%;
+  background: var(--paper);
+}
+
+.iframe {
+  display: block;
+  width: 100%;
+  border: none;
+  background: var(--paper);
+}
+
+.stateBox {
+  padding: var(--space-xl) var(--space-md);
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.errorBox {
+  margin: var(--space-md);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  background: var(--danger-wash);
+  color: var(--danger);
+  font-size: var(--text-xs);
+}

@@ -6,7 +6,7 @@ import { assertDelegatedAccess } from "./policy.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
 import { assessOpRisk } from "./risk.js";
 import { proposalTitle } from "./proposal-title.js";
-import { RELATION_RANK, type AnyOp, type OpContext, type Relation } from "./types.js";
+import { RELATION_RANK, type AnyOp, type OpContext, type OpMiddleware, type Relation } from "./types.js";
 
 import {
   blockSearch,
@@ -152,6 +152,59 @@ import {
   type RevisionDetailView,
   type CaptureRevisionParams,
 } from "./ops/revisions.js";
+import { nodeQuery, nodeGraph } from "./ops/query.js";
+import {
+  automationList,
+  automationCreate,
+  automationUpdate,
+  automationDelete,
+  automationRun,
+  automationListRuns,
+  evaluateAutomationsForOutboxEvent,
+  type AutomationTriggerType,
+  type AutomationActionType,
+  type AutomationRuleView,
+  type AutomationRunView,
+  type OutboxAutomationEvent,
+  type AutomationRegistryExecutor,
+} from "./ops/automations.js";
+import {
+  templateList,
+  templateCreate,
+  templateUpdate,
+  templateDelete,
+  templateInstantiate,
+  renderTemplateVariables,
+  type TemplateVariableDef,
+  type WorkspaceTemplateView,
+} from "./ops/templates.js";
+import {
+  promptList,
+  promptCreate,
+  promptUpdate,
+  promptDelete,
+  promptRender,
+  type CustomPromptArgumentDef,
+  type CustomPromptView,
+} from "./ops/prompts.js";
+import {
+  mcpAppList,
+  mcpAppRegister,
+  mcpAppUpdate,
+  mcpAppDelete,
+  mcpAppFetchUi,
+  mcpAppInvokeOp,
+  buildMcpAppCsp,
+  type McpAppCspPolicy,
+  type McpAppExtensionView,
+} from "./ops/mcp-apps.js";
+import {
+  appearanceGet,
+  appearanceUpdate,
+  ALLOWED_APPEARANCE_TOKENS,
+  validateAppearanceTokens,
+  validateAppearanceKeybindings,
+} from "./ops/appearance.js";
 
 export * from "./types.js";
 export * from "@syno/blocks";
@@ -253,6 +306,7 @@ export {
 };
 export {
   parseWebhookFilterDsl,
+  compileWebhookFilter,
   matchesWebhookFilter,
   describeWebhookFilter,
   type WebhookFilterAst,
@@ -266,6 +320,8 @@ export {
   maskWebhookSecret,
   isPrivateOrReservedIp,
   validateWebhookTargetUrl,
+  type ClaimedOutboxEvent,
+  type ProcessOutboxOptions,
 } from "./webhook-dispatch.js";
 
 export { tokenizeQuery, type SearchMode, type SearchEngine } from "./ops/search.js";
@@ -398,6 +454,28 @@ export type {
   ShareCommentView,
   ShareOverviewResult,
 };
+export {
+  evaluateAutomationsForOutboxEvent,
+  renderTemplateVariables,
+  buildMcpAppCsp,
+  ALLOWED_APPEARANCE_TOKENS,
+  validateAppearanceTokens,
+  validateAppearanceKeybindings,
+};
+export type {
+  AutomationTriggerType,
+  AutomationActionType,
+  AutomationRuleView,
+  AutomationRunView,
+  OutboxAutomationEvent,
+  AutomationRegistryExecutor,
+  TemplateVariableDef,
+  WorkspaceTemplateView,
+  CustomPromptArgumentDef,
+  CustomPromptView,
+  McpAppCspPolicy,
+  McpAppExtensionView,
+};
 
 /** 需要审批时展示给审批人的理由字段 */
 const RATIONALE = z
@@ -525,10 +603,40 @@ const ALL: AnyOp[] = [
   nodeGetRevision,
   nodeCreateRevision,
   nodeRestoreRevision,
+  // Phase 3: 跨空间结构化查询 & 图谱、声明式自动化、页面模板、Prompt 库、MCP Apps SEP-1865、外观偏好
+  nodeQuery,
+  nodeGraph,
+  automationList,
+  automationCreate,
+  automationUpdate,
+  automationDelete,
+  automationRun,
+  automationListRuns,
+  templateList,
+  templateCreate,
+  templateUpdate,
+  templateDelete,
+  templateInstantiate,
+  promptList,
+  promptCreate,
+  promptUpdate,
+  promptDelete,
+  promptRender,
+  mcpAppList,
+  mcpAppRegister,
+  mcpAppUpdate,
+  mcpAppDelete,
+  mcpAppFetchUi,
+  mcpAppInvokeOp,
+  appearanceGet,
+  appearanceUpdate,
 ];
 
 export class OperationRegistry {
   private readonly byName = new Map<string, AnyOp>();
+  private readonly middlewares: OpMiddleware[] = [];
+  private cachedMcpNameMap: Map<string, string> | null = null;
+  private cachedMcpTools: unknown[] | null = null;
 
   constructor(ops: AnyOp[] = ALL) {
     for (const raw of ops) {
@@ -537,6 +645,40 @@ export class OperationRegistry {
       if (this.byName.has(name)) throw new Error(`重复的操作名: ${name}`);
       this.byName.set(name, op);
     }
+  }
+
+  /** 运行期动态注册（或替换）一个操作，并失效 MCP 工具映射缓存 */
+  register(raw: AnyOp): void {
+    const op = withRationale(raw);
+    const name = (op as { name: string }).name;
+    if (!name || !name.trim()) {
+      throw new Error("操作名不能为空");
+    }
+    this.byName.set(name, op);
+    this.cachedMcpNameMap = null;
+    this.cachedMcpTools = null;
+  }
+
+  /** 运行期注销已注册的操作，并失效 MCP 工具映射缓存 */
+  unregister(name: string): boolean {
+    const removed = this.byName.delete(name);
+    if (removed) {
+      this.cachedMcpNameMap = null;
+      this.cachedMcpTools = null;
+    }
+    return removed;
+  }
+
+  /** 注册运行期拦截中间件，返回用于移除该中间件的清理函数 */
+  use(middleware: OpMiddleware): () => void {
+    this.middlewares.push(middleware);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      const idx = this.middlewares.indexOf(middleware);
+      if (idx >= 0) this.middlewares.splice(idx, 1);
+    };
   }
 
   list(): AnyOp[] {
@@ -551,7 +693,7 @@ export class OperationRegistry {
 
   /**
    * 执行一次操作。这是所有入口（REST / MCP / 未来的 UI、自动化）的唯一通道：
-   * 校验输入 → 解析目标 → 判定权限 → 风险分级 → 事务内执行 → 校验是否留痕。
+   * 校验输入 → 中间件链 → 解析目标 → 判定权限 → 风险分级 → 事务内执行 → 校验是否留痕。
    *
    * Agent 的 L3 一律、L2 在 trust_level 未达阈值时：生成提案而不执行（见 trust.ts）
    */
@@ -565,6 +707,8 @@ export class OperationRegistry {
       throw new AppError("bad_request", "输入校验失败", parsed.error.issues);
     }
     const input = parsed.data as never;
+
+    const runCore = async (): Promise<unknown> => {
     const target = op.target(input, ctx);
 
     // 注入 rawOp runner：供 approveProposal 在已开启的事务内重放存储的 payload，
@@ -799,34 +943,60 @@ export class OperationRegistry {
     }
 
     return result;
+    };
+
+    if (this.middlewares.length === 0) {
+      return runCore();
+    }
+
+    const chain = [...this.middlewares];
+    let lastIndex = -1;
+    const invokeAt = async (index: number): Promise<unknown> => {
+      if (index <= lastIndex) {
+        throw new AppError("internal", "操作中间件重复调用 next()");
+      }
+      lastIndex = index;
+      if (index < chain.length) {
+        const mw = chain[index]!;
+        return mw(op, input, ctx, () => invokeAt(index + 1));
+      }
+      return runCore();
+    };
+    return invokeAt(0);
   }
 
   /* ---------------- 契约导出：MCP 与 OpenAPI 共用 ---------------- */
 
   /** MCP 工具名 → 操作名。仅包含 mcp: true 的操作，避免 humanOnly 操作被经由 /mcp 绕过调用。 */
   mcpNameMap(): Map<string, string> {
-    return new Map(
-      this.list()
-        .filter((op) => (op as { mcp: boolean }).mcp)
-        .map((op) => [mcpToolName(op.name), op.name]),
-    );
+    if (!this.cachedMcpNameMap) {
+      this.cachedMcpNameMap = new Map(
+        this.list()
+          .filter((op) => (op as { mcp: boolean }).mcp)
+          .map((op) => [mcpToolName(op.name), op.name]),
+      );
+    }
+    return new Map(this.cachedMcpNameMap);
   }
 
   toMcpTools(): unknown[] {
-    return this.list()
-      .filter((op) => (op as { mcp: boolean }).mcp)
-      .map((op) => ({
-        name: mcpToolName(op.name),
-        title: op.title,
-        description: op.description,
-        inputSchema: z.toJSONSchema(op.input, { io: "input", target: "draft-7" }),
-        annotations: {
-          readOnlyHint: op.baseRisk === 0,
-          destructiveHint: op.baseRisk >= 2,
-          idempotentHint: false,
-          openWorldHint: false,
-        },
-      }));
+    if (!this.cachedMcpTools) {
+      this.cachedMcpTools = this.list()
+        .filter((op) => (op as { mcp: boolean }).mcp)
+        .map((op) => ({
+          name: mcpToolName(op.name),
+          title: op.title,
+          description: op.description,
+          inputSchema: z.toJSONSchema(op.input, { io: "input", target: "draft-7" }),
+          annotations: {
+            readOnlyHint: op.baseRisk === 0,
+            destructiveHint: op.baseRisk >= 2,
+            idempotentHint: false,
+            openWorldHint: false,
+          },
+        }));
+    }
+    return [...this.cachedMcpTools];
   }
 
   toOpenApi(baseUrl: string): Record<string, unknown> {

@@ -377,13 +377,36 @@ export interface OutboxFlushReport {
   retriedDeliveries: number;
 }
 
+export interface ClaimedOutboxEvent {
+  id: string;
+  workspaceId: string;
+  changeId: string;
+  op: string;
+  changeStatus: string;
+  riskClass: number;
+  actorId: string;
+  actorKind: string;
+  spaceId: string | null;
+  nodeId: string | null;
+  nodeType: string | null;
+  nodeTitle: string | null;
+  payload: Record<string, unknown>;
+  createdAt: Date;
+}
+
+export interface ProcessOutboxOptions {
+  onEvent?: (event: ClaimedOutboxEvent) => Promise<void> | void;
+}
+
 /** 扫描待处理的 outbox_events，按订阅过滤 DSL 匹配生成投递任务并执行（含到期重试）。 */
 export async function processOutboxBatch(
   pool: Pool,
   limit = 50,
+  opts?: ProcessOutboxOptions,
 ): Promise<OutboxFlushReport> {
   const client = await pool.connect();
   const createdDeliveryIds: string[] = [];
+  const claimedList: ClaimedOutboxEvent[] = [];
   let claimedEvents = 0;
 
   try {
@@ -491,6 +514,24 @@ export async function processOutboxBatch(
           "update outbox_events set status = 'processed', processed_at = now() where id = $1",
           [ev.id],
         );
+        if (opts?.onEvent) {
+          claimedList.push({
+            id: ev.id,
+            workspaceId: ev.workspace_id,
+            changeId: ev.change_id,
+            op: ev.op,
+            changeStatus: ev.change_status,
+            riskClass: ev.risk_class,
+            actorId: ev.actor_id,
+            actorKind: ev.actor_kind,
+            spaceId: ev.space_id,
+            nodeId: ev.node_id,
+            nodeType: ev.node_type,
+            nodeTitle: ev.node_title,
+            payload: ev.payload ?? {},
+            createdAt: ev.created_at,
+          });
+        }
       }
     }
 
@@ -504,6 +545,16 @@ export async function processOutboxBatch(
 
   for (const dId of createdDeliveryIds) {
     await dispatchDelivery(pool, dId).catch(() => {});
+  }
+
+  if (opts?.onEvent && claimedList.length > 0) {
+    for (const ev of claimedList) {
+      try {
+        await opts.onEvent(ev);
+      } catch {
+        // 单个自动化触发异常不阻断后续 outbox 投递与重试
+      }
+    }
   }
 
   // 将租约超时且已达最大尝试次数的陈旧 pending 投递标记为 dead，防止进程崩溃后永久卡死

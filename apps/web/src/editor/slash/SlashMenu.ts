@@ -10,6 +10,7 @@ import {
   requestInlineDatabaseCreate,
   requestLinkedDatabasePicker,
   requestSubpageCreate,
+  requestTemplatePicker,
 } from "../blocks/inlineDatabaseRuntime.ts";
 import type { SlashIconName } from "../../components/icons.tsx";
 
@@ -462,6 +463,38 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       const from = range.from;
       editor.chain().focus().deleteRange(range).run();
       requestLinkedDatabasePicker(editor, { from, to: from });
+    },
+  },
+  {
+    title: "跨库查询视图",
+    group: "数据库",
+    description: "按类型、标签、复核状态实时汇总跨空间页面",
+    keywords: ["query", "bases", "view", "filter", "查询", "跨库查询", "视图"],
+    icon: "queryView",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertQueryView({}).run();
+    },
+  },
+  {
+    title: "MCP App 沙箱组件",
+    group: "高级块",
+    description: "嵌入 SEP-1865 隔离沙箱交互式扩展组件",
+    keywords: ["widget", "mcp", "app", "iframe", "plugin", "组件", "沙箱", "插件"],
+    icon: "mcpWidget",
+    command: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).insertMcpAppWidget({}).run();
+    },
+  },
+  {
+    title: "从模板插入",
+    group: "高级块",
+    description: "选择工作区页面模板并填充变量插入正文或建页",
+    keywords: ["template", "tpl", "snippet", "模板", "从模板插入"],
+    icon: "template",
+    command: ({ editor, range }) => {
+      const from = range.from;
+      editor.chain().focus().deleteRange(range).run();
+      requestTemplatePicker(editor, { from, to: from });
     },
   },
   {

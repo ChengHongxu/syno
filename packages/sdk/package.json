@@ -1,0 +1,15 @@
+{
+  "name": "@syno/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript SDK and MCP App (SEP-1865) Guest Bridge for Syno",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./mcp-app": "./src/mcp-app-bridge.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test src/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {}
+}

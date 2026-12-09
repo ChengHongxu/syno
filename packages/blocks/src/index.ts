@@ -76,6 +76,27 @@ export interface CommentMarkAttrs {
   commentId: string;
 }
 
+/** 跨库查询视图块支持的展示布局 */
+export const QUERY_VIEW_LAYOUTS = ["table", "list", "cards"] as const;
+export type QueryViewLayout = (typeof QUERY_VIEW_LAYOUTS)[number];
+
+export function isQueryViewLayout(value: unknown): value is QueryViewLayout {
+  return typeof value === "string" && (QUERY_VIEW_LAYOUTS as readonly string[]).includes(value);
+}
+
+export interface QueryViewAttrs {
+  title: string;
+  layout: QueryViewLayout;
+  queryConfigJson: string;
+}
+
+export interface McpAppWidgetAttrs {
+  appId: string;
+  title: string;
+  paramsJson: string;
+  height: number;
+}
+
 /** 编辑器与块树当前内置支持的块类型 */
 export const KNOWN_BLOCK_TYPES = [
   "paragraph",
@@ -99,6 +120,8 @@ export const KNOWN_BLOCK_TYPES = [
   "embedBlock",
   "toc",
   "inlineDatabase",
+  "queryView",
+  "mcpAppWidget",
   "image",
   "table",
   "tableRow",
@@ -257,6 +280,61 @@ export function normalizeSubpageProps(raw: Record<string, unknown> | undefined):
   };
 }
 
+/** 校验并归一化 queryView 跨库查询视图块 props */
+export function normalizeQueryViewProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const title = src["title"] ?? "跨库查询视图";
+  if (typeof title !== "string" || title.length > 200) {
+    throw new AppError("bad_request", "queryView.props.title 必须是合法字符串（≤ 200 字符）");
+  }
+  const rawLayout = src["layout"];
+  if (rawLayout !== undefined && !isQueryViewLayout(rawLayout)) {
+    throw new AppError(
+      "bad_request",
+      `queryView.props.layout 非法：${String(rawLayout)}（仅支持 ${QUERY_VIEW_LAYOUTS.join("/")}）`,
+    );
+  }
+  const queryConfigJson = src["queryConfigJson"] ?? "{}";
+  if (typeof queryConfigJson !== "string" || queryConfigJson.length > 16_000) {
+    throw new AppError("bad_request", "queryView.props.queryConfigJson 必须是合法 JSON 字符串");
+  }
+  return {
+    ...src,
+    title,
+    layout: rawLayout ?? "table",
+    queryConfigJson,
+  };
+}
+
+/** 校验并归一化 mcpAppWidget 沙箱组件块 props */
+export function normalizeMcpAppWidgetProps(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  const src = raw ?? {};
+  const appId = src["appId"] ?? "";
+  if (typeof appId !== "string" || appId.length > 128) {
+    throw new AppError("bad_request", "mcpAppWidget.props.appId 必须是合法字符串");
+  }
+  const title = src["title"] ?? "MCP App 组件";
+  if (typeof title !== "string" || title.length > 200) {
+    throw new AppError("bad_request", "mcpAppWidget.props.title 必须是合法字符串（≤ 200 字符）");
+  }
+  const paramsJson = src["paramsJson"] ?? "{}";
+  if (typeof paramsJson !== "string" || paramsJson.length > 16_000) {
+    throw new AppError("bad_request", "mcpAppWidget.props.paramsJson 必须是合法 JSON 字符串");
+  }
+  const rawHeight = src["height"] ?? 360;
+  if (typeof rawHeight !== "number" || !Number.isFinite(rawHeight)) {
+    throw new AppError("bad_request", "mcpAppWidget.props.height 必须是有限数字");
+  }
+  const height = Math.max(120, Math.min(1600, Math.round(rawHeight)));
+  return {
+    ...src,
+    appId,
+    title,
+    paramsJson,
+    height,
+  };
+}
+
 /** 按块类型统一校验并归一化 props */
 export function normalizeBlockProps(
   type: string,
@@ -265,6 +343,10 @@ export function normalizeBlockProps(
   switch (type) {
     case "inlineDatabase":
       return normalizeInlineDatabaseProps(raw);
+    case "queryView":
+      return normalizeQueryViewProps(raw);
+    case "mcpAppWidget":
+      return normalizeMcpAppWidgetProps(raw);
     case "toggle":
       return normalizeToggleProps(raw);
     case "column":
@@ -479,6 +561,9 @@ export function blockText(b: Block): string {
     return typeof b.props["name"] === "string" ? b.props["name"].trim() : "";
   }
   if (b.type === "subpage") {
+    return typeof b.props["title"] === "string" ? b.props["title"].trim() : "";
+  }
+  if (b.type === "queryView" || b.type === "mcpAppWidget") {
     return typeof b.props["title"] === "string" ? b.props["title"].trim() : "";
   }
   return "";

@@ -40,6 +40,7 @@ const SinglePageExportModal = lazyPanel(() => import("../SinglePageExportModal.t
 const WorkspaceAccountMenu = lazyPanel(() => import("../WorkspaceAccountMenu.tsx"), (m) => m.default);
 const AgentQuickStartModal = lazyPanel(() => import("../../agents/AgentQuickStartModal.tsx"), (m) => m.default);
 const AgentTaskDispatchModal = lazyPanel(() => import("../../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
+const GraphViewModal = lazyPanel(() => import("../../editor/nodelink/GraphViewModal.tsx"), (m) => m.default);
 
 export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
@@ -77,6 +78,17 @@ function PaletteHomeIcon() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M2.5 7.5 8 2.75l5.5 4.75" />
       <path d="M4 6.5V13a.75.75 0 0 0 .75.75h6.5A.75.75 0 0 0 12 13V6.5" />
+    </svg>
+  );
+}
+
+function PaletteGraphIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="4" cy="4" r="2" />
+      <circle cx="12" cy="4.5" r="2" />
+      <circle cx="8" cy="12" r="2" />
+      <path d="m5.8 4.9 4.2-.3M4.9 5.8 7 10.3M11.1 6.3 9 10.3" />
     </svg>
   );
 }
@@ -164,6 +176,11 @@ export interface ShellModalsProps {
   onExportDoc: (blockIds: BlockIdExport, includeSubpages: boolean) => void;
   onCloseSingleExport: () => void;
 
+  graphOpen: boolean;
+  graphInitialMode: "global" | "local";
+  onOpenGraph: (mode?: "global" | "local") => void;
+  onCloseGraph: () => void;
+
   onOpenById: (nodeId: string) => void;
   onRefreshNodes: () => void;
   onRefreshInboxCount: () => void;
@@ -238,6 +255,10 @@ export default function ShellModals(props: ShellModalsProps) {
     singleExportOpen,
     onExportDoc,
     onCloseSingleExport,
+    graphOpen,
+    graphInitialMode,
+    onOpenGraph,
+    onCloseGraph,
     onOpenById,
     onRefreshNodes,
     onRefreshInboxCount,
@@ -307,6 +328,14 @@ export default function ShellModals(props: ShellModalsProps) {
         run: onOpenAgentDispatch,
       },
       {
+        id: "open-graph",
+        label: "打开知识图谱",
+        hint: "可视化查看页面双向链接与当前页邻域关系",
+        icon: <PaletteGraphIcon />,
+        keywords: "graph knowledge map links network tupu 图谱 知识图谱 关系图 双链",
+        run: () => onOpenGraph("global"),
+      },
+      {
         id: "open-trash",
         label: "打开回收站",
         hint: "还原或彻底删除已删除页面",
@@ -349,6 +378,7 @@ export default function ShellModals(props: ShellModalsProps) {
     onSetSettingsState,
     onOpenAgentQuickStart,
     onOpenAgentDispatch,
+    onOpenGraph,
     onOpenTrash,
     onToggleFullWidth,
     onGoHome,
@@ -593,6 +623,18 @@ export default function ShellModals(props: ShellModalsProps) {
           onClose={() => {
             if (!singleExporting) onCloseSingleExport();
           }}
+        />
+      )}
+
+      {graphOpen && (
+        <GraphViewModal
+          open={graphOpen}
+          token={token}
+          spaceId={activeNode?.spaceId ?? defaultSpaceId}
+          activeNodeId={activeNode?.id ?? null}
+          initialMode={graphInitialMode}
+          onOpenNode={onOpenById}
+          onClose={onCloseGraph}
         />
       )}
     </Suspense>

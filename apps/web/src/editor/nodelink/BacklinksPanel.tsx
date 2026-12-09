@@ -46,11 +46,13 @@ export function BacklinksPanel({
   token,
   version,
   onOpenNode,
+  onOpenGraph,
 }: {
   nodeId: string;
   token: string;
   version: number;
   onOpenNode: (nodeId: string) => void;
+  onOpenGraph?: () => void;
 }) {
   const [links, setLinks] = useState<Backlink[]>([]);
   const [uncreatedOut, setUncreatedOut] = useState<OutgoingUncreated[]>([]);
@@ -93,16 +95,45 @@ export function BacklinksPanel({
     return () => clearTimeout(t);
   }, [nodeId, token, version]);
 
-  if (state !== "error" && links.length === 0 && uncreatedOut.length === 0) return null;
+  if (state !== "error" && links.length === 0 && uncreatedOut.length === 0) {
+    if (!onOpenGraph) return null;
+    return (
+      <section className={styles.panel} aria-label="反向链接">
+        <div className={styles.headingRow}>
+          <span className={styles.empty}>暂无反向链接</span>
+          <button
+            type="button"
+            className={styles.graphBtn}
+            data-testid="backlinks-open-graph"
+            onClick={onOpenGraph}
+          >
+            在图谱中查看
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className={styles.panel} aria-label="反向链接">
       {links.length > 0 && (
         <>
-          <h2 className={styles.heading}>
-            反向链接与关联关系
-            <span className={styles.count}>{links.length}</span>
-          </h2>
+          <div className={styles.headingRow}>
+            <h2 className={styles.heading}>
+              反向链接与关联关系
+              <span className={styles.count}>{links.length}</span>
+            </h2>
+            {onOpenGraph && (
+              <button
+                type="button"
+                className={styles.graphBtn}
+                data-testid="backlinks-open-graph"
+                onClick={onOpenGraph}
+              >
+                在图谱中查看
+              </button>
+            )}
+          </div>
           {state === "error" && <p className={styles.empty}>{error}</p>}
           <ul className={styles.list}>
             {links.map((l, idx) => (

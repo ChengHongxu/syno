@@ -69,6 +69,7 @@ const LinkHoverPreview = lazy(() =>
 const BacklinksPanel = lazy(() =>
   import("./nodelink/BacklinksPanel.tsx").then((m) => ({ default: m.BacklinksPanel })),
 );
+const PagePropertiesBar = lazy(() => import("./PagePropertiesBar.tsx"));
 
 export interface NodeMeta {
   id: string;
@@ -137,6 +138,8 @@ interface Props {
   onInboxChanged?: () => void;
   /** 从文档内引导打开提案收件箱 */
   onOpenInbox?: () => void;
+  /** 从反向链接栏打开当前文档的关系图谱 */
+  onOpenGraph?: () => void;
 }
 
 interface FindBarState {
@@ -204,6 +207,7 @@ export default function EditorPane({
   focusCommentSignal = null,
   onInboxChanged,
   onOpenInbox,
+  onOpenGraph,
 }: Props) {
   const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(() => getCachedDocMeta(nodeId));
   const [titleLive, setTitleLive] = useState(() => getCachedDocMeta(nodeId)?.title ?? "");
@@ -735,6 +739,13 @@ export default function EditorPane({
                 onTitleChange?.(t);
               }}
             />
+            <Suspense fallback={null}>
+              <PagePropertiesBar
+                props={effectiveProps}
+                readOnly={isLocked}
+                onUpdateProps={handleUpdateProps}
+              />
+            </Suspense>
             {hasTrustSignals && (
               <Suspense fallback={null}>
                 <DocTrustBar
@@ -877,6 +888,7 @@ export default function EditorPane({
                 token={token}
                 version={collab.persistedVersion}
                 onOpenNode={(id) => onOpenNodeRef.current?.(id)}
+                onOpenGraph={onOpenGraph}
               />
             </Suspense>
           )}
@@ -888,6 +900,7 @@ export default function EditorPane({
           token={token}
           readOnly={isLocked}
           onNodesChanged={() => onNodesChangedRef.current?.()}
+          onOpenNode={(id) => onOpenNodeRef.current?.(id)}
           onError={collab.setLoadError}
         />
       </div>

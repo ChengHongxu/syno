@@ -30,6 +30,7 @@ import {
   BLOCK_PROPS,
   BLOCK_PROVENANCE,
 } from "./extensions.js";
+import { defaultBlockRegistry } from "./block-registry.js";
 
 /**
  * 容器节点：内容只能是子块。
@@ -249,9 +250,10 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   const spec = schema.nodes[block.type];
   if (!spec) throw new AppError("bad_request", `未知的块类型: ${block.type}`);
 
-  const isAtomic = ATOMIC_TYPES.has(block.type);
-  const isContainer = CONTAINER_TYPES.has(block.type);
-  const isVoid = VOID_TYPES.has(block.type);
+  const regDesc = defaultBlockRegistry.get(block.type);
+  const isAtomic = ATOMIC_TYPES.has(block.type) || Boolean(regDesc?.isAtomic);
+  const isContainer = CONTAINER_TYPES.has(block.type) || Boolean(regDesc?.isContainer);
+  const isVoid = VOID_TYPES.has(block.type) || Boolean(regDesc?.isVoid);
   const hasInline = isVoid || isAtomic ? false : !isContainer;
 
   if (isContainer && block.content.length > 0) {

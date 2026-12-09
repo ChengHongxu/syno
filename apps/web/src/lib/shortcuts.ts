@@ -52,6 +52,9 @@ export function formatShortcut(spec: string, mac = isMacPlatform()): string {
     if (lower === 'esc' || lower === 'escape') {
       return 'Esc';
     }
+    if (lower === 'backslash') {
+      return '\\';
+    }
     return token.length === 1 ? token.toUpperCase() : token;
   });
 

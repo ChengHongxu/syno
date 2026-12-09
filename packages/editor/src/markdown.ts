@@ -26,6 +26,7 @@ import { CALLOUT_TONES, DEFAULT_CALLOUT_ICON } from "./blocks/callout.js";
 import { normalizeCodeLanguage } from "./blocks/code-block.js";
 import { normalizeMathLatex } from "./blocks/math.js";
 import { matchEmojiShortcode } from "./emoji.js";
+import { defaultBlockRegistry } from "./block-registry.js";
 
 export { normalizeMathLatex };
 
@@ -296,9 +297,15 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
       out.push(`${pad}::database{${parts.join(" ")}}\n\n`);
       return;
     }
-    default:
+    default: {
+      const registeredMd = defaultBlockRegistry.toMarkdown(block, indent);
+      if (registeredMd !== null) {
+        out.push(registeredMd);
+        return;
+      }
       // 未知块类型：把文字原样写出来，不丢内容
       out.push(`${pad}${escapeLineStart(inline)}\n\n`);
+    }
   }
 }
 
@@ -676,6 +683,14 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
     // 块 ID 注释：导出时挂上的，导入时不是内容。跳过，
     // 否则它会变成一段正文，且每次往返都多一条。
     if (/^<!--\s*b:[0-9A-HJKMNP-TV-Z]{26}\s*-->\s*$/.test(line.trim())) {
+      i++;
+      continue;
+    }
+
+    // 统一扩展块注册表的单行 Markdown 投影（如 <!-- syno:queryView ... -->）
+    const registeredBlock = defaultBlockRegistry.fromMarkdownLine(line);
+    if (registeredBlock) {
+      blocks.push(registeredBlock);
       i++;
       continue;
     }
@@ -1088,7 +1103,8 @@ function isBlockStart(line: string): boolean {
     matchSingleLineMathBlock(trimmed) !== null ||
     /^\[toc\]\s*$/i.test(trimmed) ||
     /^([-*+]|\d+[.)])\s+/.test(line) ||
-    /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
+    /^(-{3,}|\*{3,}|_{3,})\s*$/.test(line) ||
+    defaultBlockRegistry.isMarkdownStart(trimmed)
   );
 }
 

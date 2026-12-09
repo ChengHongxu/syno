@@ -1,0 +1,518 @@
+/**
+ * 一等页面属性 / Frontmatter 编辑栏（支持文本 / 标签列表 / 数字 / 日期 / 复选框）。
+ *
+ * 位于 TitleEditor 下方：
+ * - 自动过滤系统内部键（pageStyle/icon/cover/favorite/savedViews/schema/templates 等）；
+ * - 兼容展示 Obsidian 导入的 YAML frontmatter 属性；
+ * - 无自定义属性时收敛为极轻量的「+ 添加属性」芯片，保持纯净写作画布。
+ */
+import { useEffect, useMemo, useState } from "react";
+import styles from "./PagePropertiesBar.module.css";
+
+export type PagePropType = "text" | "tags" | "number" | "date" | "checkbox";
+
+const PROP_TYPE_LABELS: Record<PagePropType, string> = {
+  text: "文本",
+  tags: "标签列表",
+  number: "数字",
+  date: "日期",
+  checkbox: "复选框",
+};
+
+/** 属于系统内部元信息的键名，不在一等属性栏中暴露 */
+export const INTERNAL_NODE_PROP_KEYS: ReadonlySet<string> = new Set([
+  "pageStyle",
+  "icon",
+  "cover",
+  "favorite",
+  "savedViews",
+  "schema",
+  "templates",
+  "views",
+  "viewConfig",
+  "sortOrder",
+  "sourcePath",
+]);
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:$|[T\s])/;
+
+function inferPropType(value: unknown): PagePropType {
+  if (typeof value === "boolean") return "checkbox";
+  if (typeof value === "number") return "number";
+  if (Array.isArray(value)) return "tags";
+  if (typeof value === "string" && ISO_DATE_RE.test(value.trim())) return "date";
+  return "text";
+}
+
+function toStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => (typeof item === "string" ? item.trim() : String(item ?? "").trim()))
+    .filter(Boolean);
+}
+
+function toDisplayString(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function formatPreviewValue(value: unknown, kind: PagePropType): string {
+  if (kind === "checkbox") return value ? "是" : "否";
+  if (kind === "tags") {
+    const list = toStringList(value);
+    return list.length > 0 ? list.slice(0, 2).join(", ") : "空";
+  }
+  const str = toDisplayString(value).trim();
+  return str || "空";
+}
+
+export interface PagePropertiesBarProps {
+  props: Record<string, unknown> | undefined;
+  readOnly?: boolean;
+  onUpdateProps: (patch: Record<string, unknown>) => void;
+}
+
+interface PropertyRowEditorProps {
+  propKey: string;
+  value: unknown;
+  kind: PagePropType;
+  readOnly: boolean;
+  onCommit: (nextValue: unknown) => void;
+  onDelete: () => void;
+}
+
+function PropertyRowEditor({
+  propKey,
+  value,
+  kind,
+  readOnly,
+  onCommit,
+  onDelete,
+}: PropertyRowEditorProps) {
+  const [draft, setDraft] = useState(() =>
+    kind === "date" ? toDisplayString(value).slice(0, 10) : toDisplayString(value),
+  );
+  const [tagInput, setTagInput] = useState("");
+
+  useEffect(() => {
+    setDraft(kind === "date" ? toDisplayString(value).slice(0, 10) : toDisplayString(value));
+  }, [value, kind]);
+
+  const tags = useMemo(() => (kind === "tags" ? toStringList(value) : []), [kind, value]);
+
+  const commitTextOrNumber = () => {
+    if (readOnly) return;
+    if (kind === "number") {
+      const trimmed = draft.trim();
+      if (!trimmed) {
+        onCommit(0);
+        return;
+      }
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed !== value) {
+        onCommit(parsed);
+      }
+      return;
+    }
+    if (draft !== toDisplayString(value)) {
+      onCommit(draft);
+    }
+  };
+
+  const addTag = () => {
+    if (readOnly) return;
+    const next = tagInput.trim();
+    if (!next) return;
+    const parts = next
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const merged = [...tags];
+    for (const part of parts) {
+      if (!merged.includes(part)) merged.push(part);
+    }
+    setTagInput("");
+    if (merged.length !== tags.length) {
+      onCommit(merged);
+    }
+  };
+
+  return (
+    <div className={styles.row} data-testid={`page-prop-row-${propKey}`}>
+      <div className={styles.keyCell}>
+        <span className={styles.keyName} title={propKey}>
+          {propKey}
+        </span>
+        <span className={styles.typeTag}>{PROP_TYPE_LABELS[kind]}</span>
+      </div>
+
+      <div className={styles.valueCell}>
+        {kind === "checkbox" ? (
+          <label className={styles.checkboxLabel}>
+            <input
+              type="checkbox"
+              className={styles.checkboxInput}
+              checked={Boolean(value)}
+              disabled={readOnly}
+              onChange={(e) => onCommit(e.target.checked)}
+            />
+            <span>{value ? "已勾选" : "未勾选"}</span>
+          </label>
+        ) : kind === "tags" ? (
+          <div className={styles.tagList}>
+            {tags.map((tag) => (
+              <span key={tag} className={styles.tagChip}>
+                <span>{tag}</span>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className={styles.tagRemoveBtn}
+                    aria-label={`移除标签 ${tag}`}
+                    onClick={() => onCommit(tags.filter((t) => t !== tag))}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+            {!readOnly && (
+              <input
+                type="text"
+                className={styles.tagAddInput}
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onBlur={addTag}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === ",") {
+                    e.preventDefault();
+                    addTag();
+                  }
+                }}
+                placeholder="+ 添加标签"
+                aria-label={`为 ${propKey} 添加标签`}
+              />
+            )}
+          </div>
+        ) : kind === "date" ? (
+          <input
+            type="date"
+            className={styles.inlineInput}
+            value={draft}
+            disabled={readOnly}
+            onChange={(e) => {
+              const next = e.target.value;
+              setDraft(next);
+              onCommit(next);
+            }}
+            aria-label={propKey}
+          />
+        ) : kind === "number" ? (
+          <input
+            type="number"
+            className={styles.inlineInput}
+            value={draft}
+            disabled={readOnly}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitTextOrNumber}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.currentTarget.blur();
+              }
+            }}
+            aria-label={propKey}
+          />
+        ) : (
+          <input
+            type="text"
+            className={styles.inlineInput}
+            value={draft}
+            disabled={readOnly}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitTextOrNumber}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder="输入属性值…"
+            aria-label={propKey}
+          />
+        )}
+      </div>
+
+      {!readOnly && (
+        <button
+          type="button"
+          className={styles.deleteBtn}
+          onClick={onDelete}
+          aria-label={`删除属性 ${propKey}`}
+          title="删除属性"
+        >
+          删除
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default function PagePropertiesBar({
+  props,
+  readOnly = false,
+  onUpdateProps,
+}: PagePropertiesBarProps) {
+  const entries = useMemo(() => {
+    if (!props) return [] as Array<{ key: string; value: unknown; kind: PagePropType }>;
+    return Object.entries(props)
+      .filter(([key, val]) => !INTERNAL_NODE_PROP_KEYS.has(key) && val !== null && val !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b, "zh-CN"))
+      .map(([key, value]) => ({
+        key,
+        value,
+        kind: inferPropType(value),
+      }));
+  }, [props]);
+
+  const [expanded, setExpanded] = useState(() => entries.length > 0 && entries.length <= 5);
+  const [adding, setAdding] = useState(false);
+  const [newKey, setNewKey] = useState("");
+  const [newType, setNewType] = useState<PagePropType>("text");
+  const [newValue, setNewValue] = useState("");
+  const [newChecked, setNewChecked] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (entries.length > 0 && entries.length <= 5) {
+      setExpanded(true);
+    }
+  }, [entries.length]);
+
+  const resetAddForm = () => {
+    setNewKey("");
+    setNewType("text");
+    setNewValue("");
+    setNewChecked(false);
+    setFormError(null);
+    setAdding(false);
+  };
+
+  const handleAddSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = newKey.trim();
+    if (!key) {
+      setFormError("请输入属性名");
+      return;
+    }
+    if (INTERNAL_NODE_PROP_KEYS.has(key)) {
+      setFormError(`「${key}」为系统保留键名，请换用其他属性名`);
+      return;
+    }
+    if (key.length > 64) {
+      setFormError("属性名不能超过 64 个字符");
+      return;
+    }
+
+    let typedValue: unknown;
+    switch (newType) {
+      case "checkbox":
+        typedValue = newChecked;
+        break;
+      case "number": {
+        const parsed = newValue.trim() ? Number(newValue.trim()) : 0;
+        if (!Number.isFinite(parsed)) {
+          setFormError("请输入合法数字");
+          return;
+        }
+        typedValue = parsed;
+        break;
+      }
+      case "tags":
+        typedValue = newValue
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        break;
+      case "date":
+        typedValue = newValue.trim() || new Date().toISOString().slice(0, 10);
+        break;
+      default:
+        typedValue = newValue;
+        break;
+    }
+
+    onUpdateProps({ [key]: typedValue });
+    setExpanded(true);
+    resetAddForm();
+  };
+
+  if (entries.length === 0 && !adding) {
+    if (readOnly) return null;
+    return (
+      <div className={styles.bar} data-testid="page-properties-bar">
+        <div className={styles.emptyRow}>
+          <button
+            type="button"
+            className={styles.addChip}
+            data-testid="page-props-add-chip"
+            onClick={() => setAdding(true)}
+          >
+            <span>+ 添加属性</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const addFormNode = adding && !readOnly && (
+    <form
+      className={entries.length === 0 ? `${styles.addForm} ${styles.addFormSolo}` : styles.addForm}
+      onSubmit={handleAddSubmit}
+      data-testid="page-props-add-form"
+    >
+      <input
+        type="text"
+        className={styles.formInput}
+        value={newKey}
+        onChange={(e) => {
+          setNewKey(e.target.value);
+          if (formError) setFormError(null);
+        }}
+        placeholder="属性名（如 tags / 状态 / 负责人）"
+        aria-label="属性名"
+        autoFocus
+      />
+      <select
+        className={styles.formSelect}
+        value={newType}
+        onChange={(e) => setNewType(e.target.value as PagePropType)}
+        aria-label="属性类型"
+      >
+        {(Object.keys(PROP_TYPE_LABELS) as PagePropType[]).map((t) => (
+          <option key={t} value={t}>
+            {PROP_TYPE_LABELS[t]}
+          </option>
+        ))}
+      </select>
+      {newType === "checkbox" ? (
+        <label className={styles.checkboxLabel}>
+          <input
+            type="checkbox"
+            className={styles.checkboxInput}
+            checked={newChecked}
+            onChange={(e) => setNewChecked(e.target.checked)}
+          />
+          <span>默认勾选</span>
+        </label>
+      ) : newType === "date" ? (
+        <input
+          type="date"
+          className={styles.formInput}
+          value={newValue}
+          onChange={(e) => setNewValue(e.target.value)}
+          aria-label="日期值"
+        />
+      ) : newType === "number" ? (
+        <input
+          type="number"
+          className={styles.formInput}
+          value={newValue}
+          onChange={(e) => setNewValue(e.target.value)}
+          placeholder="数值"
+          aria-label="数值"
+        />
+      ) : (
+        <input
+          type="text"
+          className={styles.formInput}
+          value={newValue}
+          onChange={(e) => setNewValue(e.target.value)}
+          placeholder={newType === "tags" ? "逗号分隔标签，如 设计, 架构" : "属性值"}
+          aria-label="属性值"
+        />
+      )}
+      <button type="submit" className={styles.primaryBtn}>
+        添加
+      </button>
+      <button type="button" className={styles.ghostBtn} onClick={resetAddForm}>
+        取消
+      </button>
+      {formError && <div className={styles.errorText}>{formError}</div>}
+    </form>
+  );
+
+  if (entries.length === 0) {
+    return (
+      <div className={styles.bar} data-testid="page-properties-bar">
+        {addFormNode}
+      </div>
+    );
+  }
+
+  return (
+    <section className={styles.bar} aria-label="页面属性" data-testid="page-properties-bar">
+      <div className={styles.card}>
+        <div className={styles.header}>
+          <button
+            type="button"
+            className={styles.toggleBtn}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <span className={styles.chevron} data-open={expanded ? "true" : undefined} aria-hidden>
+              ▸
+            </span>
+            <span>页面属性</span>
+            <span className={styles.countBadge}>{entries.length}</span>
+            {!expanded && (
+              <span className={styles.previewPills}>
+                {entries.slice(0, 3).map((e) => (
+                  <span key={e.key} className={styles.previewPill}>
+                    {e.key}: {formatPreviewValue(e.value, e.kind)}
+                  </span>
+                ))}
+              </span>
+            )}
+          </button>
+
+          {!readOnly && (
+            <div className={styles.headerActions}>
+              <button
+                type="button"
+                className={styles.addChip}
+                onClick={() => {
+                  setExpanded(true);
+                  setAdding((v) => !v);
+                }}
+              >
+                + 添加属性
+              </button>
+            </div>
+          )}
+        </div>
+
+        {expanded && (
+          <div className={styles.rows}>
+            {entries.map((entry) => (
+              <PropertyRowEditor
+                key={entry.key}
+                propKey={entry.key}
+                value={entry.value}
+                kind={entry.kind}
+                readOnly={readOnly}
+                onCommit={(nextVal) => onUpdateProps({ [entry.key]: nextVal })}
+                onDelete={() => onUpdateProps({ [entry.key]: null })}
+              />
+            ))}
+          </div>
+        )}
+
+        {addFormNode}
+      </div>
+    </section>
+  );
+}

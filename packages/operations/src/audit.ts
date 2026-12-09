@@ -154,6 +154,11 @@ export async function recordChange(
       }
     }
 
+    const outboxPayload =
+      ctx.automationDepth && ctx.automationDepth > 0
+        ? { ...input.payload, __automationDepth: ctx.automationDepth }
+        : input.payload;
+
     await c.query(
       `insert into outbox_events
         (id, workspace_id, change_id, op, change_status, risk_class, actor_id, actor_kind,
@@ -172,7 +177,7 @@ export async function recordChange(
         input.nodeId,
         nodeType,
         nodeTitle,
-        JSON.stringify(input.payload),
+        JSON.stringify(outboxPayload),
       ],
     );
   }

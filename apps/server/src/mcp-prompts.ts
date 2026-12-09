@@ -1,6 +1,13 @@
 import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { treeToMarkdown } from "@syno/editor";
-import type { OpContext, OperationRegistry } from "@syno/operations";
+import {
+  assertAccess,
+  renderTemplateVariables,
+  subjectOf,
+  type OpContext,
+  type OperationRegistry,
+} from "@syno/operations";
+import type { PrincipalRow } from "@syno/db";
 import { AppError, ulid } from "@syno/shared";
 import type { Pool } from "pg";
 import type { McpAuthInfo } from "./mcp.js";
@@ -78,8 +85,91 @@ const PROMPTS: readonly McpPromptInfo[] = [
   },
 ] as const;
 
-export function listMcpPrompts(): McpPromptInfo[] {
-  return [...PROMPTS];
+interface CustomPromptDbRow {
+  id: string;
+  space_id: string | null;
+  slug: string;
+  title: string;
+  description: string;
+  template: string;
+  arguments: unknown;
+}
+
+function normalizeCustomArguments(raw: unknown): McpPromptArgument[] {
+  if (!Array.isArray(raw)) return [];
+  const out: McpPromptArgument[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (!name) continue;
+    out.push({
+      name,
+      description: typeof obj.description === "string" ? obj.description : "",
+      required: Boolean(obj.required),
+    });
+  }
+  return out;
+}
+
+/**
+ * 列出内置 4 套工作流 Prompt 与当前工作空间的自定义 Prompt（custom_prompts）并集。
+ * 传入 principal 时按空间 viewer ACL 过滤空间专属自定义 Prompt。
+ */
+export async function listMcpPrompts(
+  pool?: Pool,
+  workspaceId?: string,
+  principal?: PrincipalRow,
+): Promise<McpPromptInfo[]> {
+  const merged: McpPromptInfo[] = [...PROMPTS];
+  if (!pool || !workspaceId) return merged;
+
+  const seen = new Set(merged.map((p) => p.name));
+  try {
+    const res = principal
+      ? await pool.query<CustomPromptDbRow>(
+          `select p.id, p.space_id, p.slug, p.title, p.description, p.template, p.arguments
+             from custom_prompts p
+            where p.workspace_id = $1
+              and (
+                p.space_id is null
+                or exists (
+                  select 1 from grants g
+                   where g.workspace_id = p.workspace_id
+                     and g.subject = $2
+                     and g.object = any(array['workspace:' || p.workspace_id, 'space:' || p.space_id])
+                     and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
+                     and (g.expires_at is null or g.expires_at > now())
+                )
+              )
+            order by p.updated_at desc`,
+          [workspaceId, subjectOf(principal.id)],
+        )
+      : await pool.query<CustomPromptDbRow>(
+          `select id, space_id, slug, title, description, template, arguments
+             from custom_prompts
+            where workspace_id = $1
+            order by updated_at desc`,
+          [workspaceId],
+        );
+
+    for (const row of res.rows) {
+      if (seen.has(row.slug)) continue;
+      seen.add(row.slug);
+      merged.push({
+        name: row.slug,
+        title: row.title,
+        description: row.description || row.title,
+        arguments: normalizeCustomArguments(row.arguments),
+      });
+    }
+  } catch (err: unknown) {
+    // 兼容未应用 0031 迁移前的旧库，静默回退至 4 套内置 Prompt
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode !== "42P01") throw err;
+  }
+
+  return merged;
 }
 
 function makeReadCtx(auth: McpAuthInfo, pool: Pool): OpContext {
@@ -103,11 +193,55 @@ export async function getMcpPrompt(
   messages: Array<{ role: "user"; content: { type: "text"; text: string } }>;
 }> {
   const def = PROMPTS.find((p) => p.name === name);
+  const args = rawArgs ?? {};
+
   if (!def) {
-    throw new AppError("not_found", `未知 Prompt 模板: ${name}`);
+    // 动态查找工作空间用户自定义 Prompt（custom_prompts）
+    const customRes = await deps.pool.query<CustomPromptDbRow>(
+      `select id, space_id, slug, title, description, template, arguments
+         from custom_prompts
+        where workspace_id = $1 and slug = $2
+        limit 1`,
+      [auth.principal.workspace_id, name],
+    );
+    const custom = customRes.rows[0];
+    if (!custom) {
+      throw new AppError("not_found", `未知 Prompt 模板: ${name}`);
+    }
+    if (custom.space_id) {
+      const client = await deps.pool.connect();
+      try {
+        await assertAccess(client, auth.principal, "viewer", {
+          type: "space",
+          id: custom.space_id,
+        });
+      } finally {
+        client.release();
+      }
+    }
+
+    const argDefs = normalizeCustomArguments(custom.arguments);
+    const stringArgs: Record<string, string> = {
+      author: auth.principal.display_name,
+    };
+    for (const [k, v] of Object.entries(args)) {
+      if (v !== undefined && v !== null) {
+        stringArgs[k] = String(v);
+      }
+    }
+    for (const aDef of argDefs) {
+      if (aDef.required && (!stringArgs[aDef.name] || !stringArgs[aDef.name]!.trim())) {
+        throw new AppError("bad_request", `Prompt「${custom.slug}」缺少必填参数 ${aDef.name}`);
+      }
+    }
+
+    const renderedText = renderTemplateVariables(custom.template, stringArgs);
+    return {
+      description: custom.description || custom.title,
+      messages: [{ role: "user", content: { type: "text", text: renderedText } }],
+    };
   }
 
-  const args = rawArgs ?? {};
   const ctx = makeReadCtx(auth, deps.pool);
 
   if (name === "weekly_todo_triage") {

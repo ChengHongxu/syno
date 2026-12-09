@@ -13,6 +13,9 @@ const WebhookPanel = lazy(() => import("../webhooks/WebhookPanel.tsx"));
 const PortabilityModal = lazy(() =>
   import("../portability/PortabilityModal.tsx").then((m) => ({ default: m.PortabilityModal })),
 );
+const AutomationsPanel = lazy(() => import("./AutomationsPanel.tsx"));
+const TemplatesPromptsPanel = lazy(() => import("./TemplatesPromptsPanel.tsx"));
+const McpAppsPanel = lazy(() => import("./McpAppsPanel.tsx"));
 
 export type SettingsTab =
   | "preferences"
@@ -21,6 +24,9 @@ export type SettingsTab =
   | "agents"
   | "permissions"
   | "webhooks"
+  | "automations"
+  | "templates"
+  | "mcpApps"
   | "import"
   | "export"
   | "ops"
@@ -92,6 +98,26 @@ const GROUPS: Array<{
         id: "webhooks",
         label: "事件订阅",
         keywords: "webhook 事件 订阅 回调 推送通知",
+      },
+    ],
+  },
+  {
+    label: "扩展与自动化",
+    items: [
+      {
+        id: "automations",
+        label: "自动化规则",
+        keywords: "automation 自动化 规则 触发器 cron dsl 工作流",
+      },
+      {
+        id: "templates",
+        label: "模板与 Prompt",
+        keywords: "template prompt skill 模板 变量 提示词 mcp",
+      },
+      {
+        id: "mcpApps",
+        label: "MCP Apps",
+        keywords: "mcp apps widget iframe sandbox sep-1865 扩展 插件 沙箱 组件",
       },
     ],
   },
@@ -188,6 +214,27 @@ function NavIcon({ id }: { id: SettingsTab }) {
           <circle cx="12" cy="12" r="2" />
           <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.4" />
           <path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1" />
+        </svg>
+      );
+    case "automations":
+      return (
+        <svg {...props}>
+          <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+        </svg>
+      );
+    case "templates":
+      return (
+        <svg {...props}>
+          <rect x="4" y="3" width="16" height="18" rx="2" />
+          <path d="M8 8h8M8 12h8M8 16h5" />
+        </svg>
+      );
+    case "mcpApps":
+      return (
+        <svg {...props}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M3 9h18" />
+          <path d="m10 14 2 2 4-4" />
         </svg>
       );
     case "import":
@@ -391,6 +438,7 @@ export default function WorkspaceSettingsModal({
             <Suspense fallback={<div className={styles.loading}>加载中…</div>}>
               {tab === "preferences" && (
                 <PreferencesPanel
+                  token={token}
                   themePref={themePref}
                   onChangeTheme={onChangeTheme}
                 />
@@ -447,6 +495,23 @@ export default function WorkspaceSettingsModal({
               {tab === "webhooks" && (
                 <WebhookPanel token={token} embedded onClose={onClose} />
               )}
+
+              {tab === "automations" && (
+                <AutomationsPanel token={token} spaceId={spaceId} spaceName={spaceName} />
+              )}
+
+              {tab === "templates" && (
+                <TemplatesPromptsPanel
+                  token={token}
+                  spaceId={spaceId}
+                  spaceName={spaceName}
+                  onDataChanged={onDataChanged}
+                  onNavigateNode={onNavigateNode}
+                  onClose={onClose}
+                />
+              )}
+
+              {tab === "mcpApps" && <McpAppsPanel token={token} />}
 
               {tab === "import" && (
                 spaceId ? (

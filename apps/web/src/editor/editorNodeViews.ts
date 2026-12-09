@@ -4,7 +4,8 @@
  * 将 `@syno/editor` 的统一 schema 扩展挂载上前端 ReactNodeViewRenderer，
  * 并拼接作者痕迹、编辑戳、Yjs 协作绑定、文档内查找高亮与交互扩展。
  */
-import { ReactNodeViewRenderer, type Extensions } from "@tiptap/react";
+import { createElement, lazy, Suspense } from "react";
+import { NodeViewWrapper, ReactNodeViewRenderer, type Extensions, type NodeViewProps } from "@tiptap/react";
 import type { SuggestionOptions } from "@tiptap/suggestion";
 import StarterKit from "@tiptap/starter-kit";
 import Mention from "@tiptap/extension-mention";
@@ -20,6 +21,8 @@ import {
   InlineDatabase,
   InlineMath,
   MathBlock,
+  McpAppWidget,
+  QueryView,
   Subpage,
   SynoImage,
   TocBlock,
@@ -46,6 +49,45 @@ import { BookmarkBlockView } from "./blocks/BookmarkBlockView.tsx";
 import { FileBlockView } from "./blocks/FileBlockView.tsx";
 import { SubpageBlockView } from "./blocks/SubpageBlockView.tsx";
 import { EmbedBlockView } from "./nodelink/EmbedBlockView.tsx";
+
+const LazyQueryViewBlock = lazy(() => import("./blocks/QueryViewBlockView.tsx"));
+const LazyMcpAppWidgetBlock = lazy(() => import("./blocks/McpAppWidgetView.tsx"));
+
+function QueryViewLazyHost(props: NodeViewProps) {
+  return createElement(
+    NodeViewWrapper,
+    {
+      as: "div",
+      style: { margin: "12px 0", width: "100%", minWidth: 0, userSelect: "none" },
+      "data-type": "query-view",
+      "data-testid": "query-view-block",
+      contentEditable: false,
+    },
+    createElement(
+      Suspense,
+      { fallback: createElement("div", { style: { height: 88 }, "aria-busy": true }) },
+      createElement(LazyQueryViewBlock, props),
+    ),
+  );
+}
+
+function McpAppWidgetLazyHost(props: NodeViewProps) {
+  return createElement(
+    NodeViewWrapper,
+    {
+      as: "div",
+      style: { margin: "12px 0", width: "100%", minWidth: 0, userSelect: "none" },
+      "data-type": "mcp-app-widget",
+      "data-testid": "mcp-app-widget-block",
+      contentEditable: false,
+    },
+    createElement(
+      Suspense,
+      { fallback: createElement("div", { style: { height: 120 }, "aria-busy": true }) },
+      createElement(LazyMcpAppWidgetBlock, props),
+    ),
+  );
+}
 
 export interface BuildEditorExtensionsOptions {
   ydoc: Y.Doc;
@@ -194,6 +236,30 @@ export function buildEditorExtensions({
         return Subpage.extend({
           addNodeView() {
             return ReactNodeViewRenderer(SubpageBlockView, {
+              as: "div",
+              attrs: blockViewAttrs,
+              stopEvent: stopInteractiveBlockEvent,
+              ignoreMutation: () => true,
+            });
+          },
+        });
+      }
+      if (ext.name === "queryView") {
+        return QueryView.extend({
+          addNodeView() {
+            return ReactNodeViewRenderer(QueryViewLazyHost, {
+              as: "div",
+              attrs: blockViewAttrs,
+              stopEvent: stopInteractiveBlockEvent,
+              ignoreMutation: () => true,
+            });
+          },
+        });
+      }
+      if (ext.name === "mcpAppWidget") {
+        return McpAppWidget.extend({
+          addNodeView() {
+            return ReactNodeViewRenderer(McpAppWidgetLazyHost, {
               as: "div",
               attrs: blockViewAttrs,
               stopEvent: stopInteractiveBlockEvent,

@@ -12,6 +12,7 @@ import {
   subscribeSystemTheme,
   type ThemePref,
 } from "../lib/theme.ts";
+import { saveKeybindingOverrides } from "../lib/commands.ts";
 import { readPageFavorite } from "../lib/page-identity.ts";
 import {
   filterNodesBySpace,
@@ -97,6 +98,30 @@ export default function Shell({ token, onLogout }: Props) {
   const themePrefRef = useRef(themePref);
   themePrefRef.current = themePref;
   useEffect(() => subscribeSystemTheme(() => themePrefRef.current), []);
+  useEffect(() => {
+    let cancelled = false;
+    void import("../lib/theme-appearance.ts").then(({ applyAppearance, isThemePresetId, readSavedAppearance }) => {
+      if (cancelled) return;
+      applyAppearance(readSavedAppearance(), false);
+      callOp<{
+        themePreset?: string;
+        customTokens?: Record<string, string>;
+        customKeybindings?: Record<string, string>;
+      }>("appearance.get", {}, token)
+        .then((prefs) => {
+          if (cancelled) return;
+          applyAppearance({
+            themePreset: isThemePresetId(prefs.themePreset) ? prefs.themePreset : "paper-ink",
+            customTokens: prefs.customTokens ?? {},
+          });
+          if (prefs.customKeybindings) saveKeybindingOverrides(prefs.customKeybindings);
+        })
+        .catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
   const handleChangeTheme = useCallback((pref: ThemePref) => {
     setThemePref(pref);
     applyThemePref(pref);
@@ -206,6 +231,13 @@ export default function Shell({ token, onLogout }: Props) {
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
   const [agentDispatchOpen, setAgentDispatchOpen] = useState(false);
+  const [graphState, setGraphState] = useState<{ open: boolean; mode: "global" | "local" }>({
+    open: false,
+    mode: "global",
+  });
+  const openGraphModal = useCallback((mode: "global" | "local" = "global") => {
+    setGraphState({ open: true, mode });
+  }, []);
 
   const { presence, setCollabPresence } = useShellPresence(token, activeNode?.id ?? null);
 
@@ -391,6 +423,7 @@ export default function Shell({ token, onLogout }: Props) {
     togglePanel,
     toggleSearchPalette,
     onQuickCapture: openQuickCapture,
+    onOpenGraph: () => openGraphModal("global"),
   });
 
   const syncNodeTitle = useCallback(
@@ -919,6 +952,7 @@ export default function Shell({ token, onLogout }: Props) {
     trashOpen ||
     agentQuickStartOpen ||
     agentDispatchOpen ||
+    graphState.open ||
     moveTargetNode !== null ||
     (singleExportOpen && activeNode !== null);
 
@@ -1212,6 +1246,7 @@ export default function Shell({ token, onLogout }: Props) {
                       focusCommentSignal={focusCommentSignal}
                       onInboxChanged={refreshInboxCount}
                       onOpenInbox={() => openInbox("proposals")}
+                      onOpenGraph={() => openGraphModal("local")}
                     />
                   ) : (
                     <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
@@ -1445,6 +1480,10 @@ export default function Shell({ token, onLogout }: Props) {
             singleExportOpen={singleExportOpen}
             onExportDoc={(blockIds, includeSubpages) => void exportDoc(blockIds, includeSubpages)}
             onCloseSingleExport={() => setSingleExportOpen(false)}
+            graphOpen={graphState.open}
+            graphInitialMode={graphState.mode}
+            onOpenGraph={openGraphModal}
+            onCloseGraph={() => setGraphState((prev) => ({ ...prev, open: false }))}
             onOpenById={(id) => openById(id)}
             onRefreshNodes={refreshNodes}
             onRefreshInboxCount={refreshInboxCount}
