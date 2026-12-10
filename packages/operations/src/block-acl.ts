@@ -57,7 +57,11 @@ export async function loadEffectiveBlockRestrictions(
   c: PoolClient,
   principal: PrincipalRow,
   nodeId: string,
+  opts?: { knownHumanOwner?: boolean },
 ): Promise<{ denyRead: Set<string>; denyWrite: Set<string> }> {
+  if (opts?.knownHumanOwner === true && principal.kind === "human" && principal.status === "active") {
+    return { denyRead: new Set(), denyWrite: new Set() };
+  }
   const subjects = subjectsForPrincipal(principal);
   const res = await c.query<{ block_id: string; effect: BlockAclEffect }>(
     `select block_id, effect
@@ -70,7 +74,7 @@ export async function loadEffectiveBlockRestrictions(
   if (res.rows.length === 0) {
     return { denyRead: new Set(), denyWrite: new Set() };
   }
-  if (await isNodeHumanOwner(c, principal, nodeId)) {
+  if (opts?.knownHumanOwner !== false && (await isNodeHumanOwner(c, principal, nodeId))) {
     return { denyRead: new Set(), denyWrite: new Set() };
   }
   const denyRead = new Set<string>();

@@ -94,26 +94,29 @@ function toCommentView(r: CommentQueryRow): CommentView {
   };
 }
 
-async function ensureNodeExists(c: PoolClient, workspaceId: string, nodeId: string): Promise<{ doc: unknown }> {
-  const res = await c.query<{ id: string; doc: unknown }>(
-    "select id, doc from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
+async function ensureNodeExists(c: PoolClient, workspaceId: string, nodeId: string): Promise<void> {
+  const res = await c.query<{ id: string }>(
+    "select id from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
     [nodeId, workspaceId],
   );
   if (!res.rows[0]) {
     throw new AppError("not_found", "节点不存在");
   }
-  return { doc: res.rows[0].doc };
 }
 
 async function loadHiddenBlockIds(
   c: PoolClient,
   principal: PrincipalRow,
   nodeId: string,
-  doc: unknown,
 ): Promise<Set<string>> {
   const { denyRead } = await loadEffectiveBlockRestrictions(c, principal, nodeId);
   if (denyRead.size === 0) return new Set();
   const hidden = new Set(denyRead);
+  const docRes = await c.query<{ doc: unknown }>(
+    "select doc from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
+    [nodeId, principal.workspace_id],
+  );
+  const doc = docRes.rows[0]?.doc;
   if (isBlockTree(doc)) {
     for (const id of expandWithDescendants(doc, denyRead)) {
       hidden.add(id);
@@ -170,8 +173,7 @@ export const commentList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
-    const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     const conditions = [
       "cm.workspace_id = $1",
@@ -233,6 +235,9 @@ export const commentList = defineOp({
       params,
     );
 
+    const hiddenBlocks =
+      res.rows.length > 0 ? await loadHiddenBlockIds(c, ctx.principal, input.nodeId) : new Set<string>();
+
     const visibleRows =
       hiddenBlocks.size === 0
         ? res.rows
@@ -269,7 +274,7 @@ export const commentCreate = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     let parentId: string | null = input.parentId?.trim() || null;
     let blockId: string | null = input.blockId?.trim() || null;
@@ -303,7 +308,7 @@ export const commentCreate = defineOp({
     }
 
     if (blockId) {
-      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId);
       if (hiddenBlocks.has(blockId)) {
         throw new AppError("forbidden", "无法对受保护或无权查看的块发表评论");
       }
@@ -427,7 +432,7 @@ export const commentResolve = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     const existing = await c.query<{
       id: string;
@@ -449,7 +454,7 @@ export const commentResolve = defineOp({
     }
     const effectiveBlockId = row.block_id ?? row.parent_block_id;
     if (effectiveBlockId) {
-      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId);
       if (hiddenBlocks.has(effectiveBlockId)) {
         throw new AppError("forbidden", "无法操作受保护或无权查看块上的评论");
       }
@@ -515,7 +520,7 @@ export const commentDelete = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const { doc } = await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
+    await ensureNodeExists(c, ctx.principal.workspace_id, input.nodeId);
 
     const existing = await c.query<{
       id: string;
@@ -538,7 +543,7 @@ export const commentDelete = defineOp({
 
     const effectiveBlockId = row.block_id ?? row.parent_block_id;
     if (effectiveBlockId) {
-      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId, doc);
+      const hiddenBlocks = await loadHiddenBlockIds(c, ctx.principal, input.nodeId);
       if (hiddenBlocks.has(effectiveBlockId)) {
         throw new AppError("forbidden", "无法删除受保护或无权查看块上的评论");
       }

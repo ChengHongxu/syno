@@ -11,6 +11,7 @@
  */
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { BLOCK_ID, BLOCK_NODE_TYPES } from "./extensions.js";
 import { isRemoteChange } from "./remote-change.js";
 
@@ -42,17 +43,47 @@ export function generateBlockUlid(now = Date.now()): string {
 
 export const BlockIdKey = new PluginKey<boolean>("blockIdAssigner");
 
+/** 判断本次文档变化是否仅为单个既有块内的纯行内编辑（无块拆分/插入/删改 ID） */
+function isPureSingleBlockInlineEdit(oldParent: PMNode, newParent: PMNode): boolean {
+  if (oldParent.childCount !== newParent.childCount) return false;
+  const count = oldParent.childCount;
+  let diffIdx = -1;
+  for (let i = 0; i < count; i++) {
+    if (oldParent.child(i) !== newParent.child(i)) {
+      if (diffIdx !== -1) return false;
+      diffIdx = i;
+    }
+  }
+  if (diffIdx === -1) return true;
+  const oldChild = oldParent.child(diffIdx);
+  const newChild = newParent.child(diffIdx);
+  if (oldChild.type !== newChild.type) return false;
+  if (oldChild.attrs[BLOCK_ID] !== newChild.attrs[BLOCK_ID]) return false;
+  if (BLOCK_NODE_TYPES.has(newChild.type.name) && !newChild.attrs[BLOCK_ID]) return false;
+  if (newChild.isTextblock || newChild.type.isLeaf) return true;
+  return isPureSingleBlockInlineEdit(oldChild, newChild);
+}
+
 /** 纯 ProseMirror 插件，便于脱离编辑器视图单测 */
 export function blockIdPlugin(): Plugin<boolean> {
+  // 记录已校验「所有块 ID 齐全且唯一」的不可变 PMNode 文档实例，避免每次纯打字都遍历千块文档
+  const cleanDocs = new WeakSet<PMNode>();
+
   return new Plugin<boolean>({
     key: BlockIdKey,
 
-    appendTransaction(trs, _oldState, newState) {
+    appendTransaction(trs, oldState, newState) {
       // 协作层渲染进来的内容不补 ID。Yjs 片段为空时 y-tiptap 会让 ProseMirror
       // 自动填一个空段落；若这里给它补上 ID，它就和「空文档」不同了，
       // y-tiptap 会把它写回 Yjs，服务端同步到后合并成正文顶部多一个空段 ——
       // 每次在新浏览器里打开文档都多一个。远端块本来就带 ID，也无需再补。
       if (!trs.some((tr) => tr.docChanged && !isRemoteChange(tr))) return null;
+
+      // 快路径：旧文档已验证所有块 ID 合法唯一，且本次仅为单块内行内打字，跳过全文档扫描
+      if (cleanDocs.has(oldState.doc) && isPureSingleBlockInlineEdit(oldState.doc, newState.doc)) {
+        cleanDocs.add(newState.doc);
+        return null;
+      }
 
       const assignPositions: number[] = [];
       const firstSeen = new Map<string, { pos: number; empty: boolean }>();
@@ -61,7 +92,7 @@ export function blockIdPlugin(): Plugin<boolean> {
         const id = node.attrs[BLOCK_ID] as string | null | undefined;
         if (!id) {
           assignPositions.push(pos);
-          return true;
+          return !node.isTextblock && !node.type.isLeaf;
         }
         const prev = firstSeen.get(id);
         if (!prev) {
@@ -73,9 +104,12 @@ export function blockIdPlugin(): Plugin<boolean> {
         } else {
           assignPositions.push(pos);
         }
-        return true;
+        return !node.isTextblock && !node.type.isLeaf;
       });
-      if (assignPositions.length === 0) return null;
+      if (assignPositions.length === 0) {
+        cleanDocs.add(newState.doc);
+        return null;
+      }
 
       const tr = newState.tr;
       for (const pos of assignPositions) {
@@ -85,6 +119,7 @@ export function blockIdPlugin(): Plugin<boolean> {
       }
       // 这是补元数据，不是用户输入：不标记为「改动」，避免影响撤销语义
       tr.setMeta("addToHistory", false);
+      cleanDocs.add(tr.doc);
       return tr;
     },
   });

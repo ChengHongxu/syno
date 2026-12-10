@@ -37,6 +37,7 @@ export type HomeInboxTab = "proposals" | "mentions" | "stale" | "failedTasks";
 
 interface Props {
   token: string;
+  spaceId?: string | null;
   spaceName: string;
   spaceCount?: number;
   nodes: HomeNodeItem[];
@@ -58,7 +59,6 @@ interface Props {
 
 const MAX_EXCERPT_LEN = 120;
 const excerptCache = new Map<string, { updatedAt: string; text: string }>();
-const excerptInFlight = new Map<string, Promise<string>>();
 
 function normalizeExcerpt(raw: string): string {
   const collapsed = raw.replace(/\s+/g, " ").trim();
@@ -90,33 +90,6 @@ function extractStaticExcerpt(node: HomeNodeItem): string | null {
     return "多视图结构化数据库";
   }
   return null;
-}
-
-function fetchDocExcerpt(nodeId: string, updatedAt: string, token: string): Promise<string> {
-  const cached = excerptCache.get(nodeId);
-  if (cached && cached.updatedAt === updatedAt) {
-    return Promise.resolve(cached.text);
-  }
-  const inflightKey = `${nodeId}:${updatedAt}`;
-  const existing = excerptInFlight.get(inflightKey);
-  if (existing) return existing;
-
-  const req = callOp<{ text?: string }>(
-    "node.get",
-    { nodeId, includeDoc: true },
-    token,
-  )
-    .then((res) => {
-      const text = normalizeExcerpt(typeof res.text === "string" ? res.text : "");
-      excerptCache.set(nodeId, { updatedAt, text });
-      return text;
-    })
-    .catch(() => "")
-    .finally(() => {
-      excerptInFlight.delete(inflightKey);
-    });
-  excerptInFlight.set(inflightKey, req);
-  return req;
 }
 
 function ImportMdIcon({ className }: { className?: string }) {
@@ -217,6 +190,7 @@ function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
 
 export default function HomePane({
   token,
+  spaceId,
   spaceName,
   spaceCount = 1,
   nodes,
@@ -268,10 +242,12 @@ export default function HomePane({
     return init;
   });
 
+  const effectiveSpaceId = spaceId ?? recentNodes[0]?.spaceId ?? null;
+
   useEffect(() => {
     const cachedSync: Record<string, string> = {};
     let hasCachedSync = false;
-    const targets: HomeNodeItem[] = [];
+    let missingCount = 0;
 
     for (const node of recentNodes) {
       if (node.type === "collection") continue;
@@ -290,7 +266,7 @@ export default function HomePane({
         cachedSync[node.id] = cached.text;
         hasCachedSync = true;
       } else {
-        targets.push(node);
+        missingCount += 1;
       }
     }
 
@@ -303,25 +279,28 @@ export default function HomePane({
       });
     }
 
-    if (targets.length === 0) return;
+    if (missingCount === 0 || !effectiveSpaceId) return;
 
     let cancelled = false;
-    const batchSize = 4;
-    void (async () => {
-      for (let i = 0; i < targets.length; i += batchSize) {
-        if (cancelled) return;
-        const batch = targets.slice(i, i + batchSize);
-        const results = await Promise.all(
-          batch.map(async (node) => {
-            const text = await fetchDocExcerpt(node.id, node.updatedAt ?? "", token);
-            return [node.id, text] as const;
-          }),
-        );
-        if (cancelled) return;
+    void callOp<{ nodes: HomeNodeItem[] }>(
+      "node.list",
+      { spaceId: effectiveSpaceId, limit: 8, excludeTypes: ["record"], includeExcerpt: true },
+      token,
+    )
+      .then((res) => {
+        if (cancelled || !Array.isArray(res.nodes)) return;
+        const fetched: Record<string, string> = {};
+        for (const item of res.nodes) {
+          if (typeof item.excerpt !== "string") continue;
+          const text = normalizeExcerpt(item.excerpt);
+          excerptCache.set(item.id, { updatedAt: item.updatedAt ?? "", text });
+          fetched[item.id] = text;
+        }
+        if (Object.keys(fetched).length === 0) return;
         setDocExcerpts((prev) => {
           let changed = false;
           const next = { ...prev };
-          for (const [id, text] of results) {
+          for (const [id, text] of Object.entries(fetched)) {
             if (next[id] !== text) {
               next[id] = text;
               changed = true;
@@ -329,13 +308,13 @@ export default function HomePane({
           }
           return changed ? next : prev;
         });
-      }
-    })();
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [recentNodes, token]);
+  }, [recentNodes, effectiveSpaceId, token]);
 
   const stats = useMemo(() => {
     let docs = 0;

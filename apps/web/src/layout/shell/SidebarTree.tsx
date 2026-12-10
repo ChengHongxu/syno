@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, DragEvent, MutableRefObject } from "react";
 import { StarIcon } from "../../components/icons.tsx";
 import { readPageFavorite, readPageIcon } from "../../lib/page-identity.ts";
@@ -60,7 +60,7 @@ export interface SidebarTreeProps {
   onCancelNavHoverPrefetch: () => void;
 }
 
-export default function SidebarTree({
+const SidebarTree = memo(function SidebarTree({
   collapsed,
   activeSpaceKey,
   allNodes,
@@ -91,10 +91,38 @@ export default function SidebarTree({
   const [dragNodeId, setDragNodeId] = useState<string | null>(null);
   const dragNodeIdRef = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const allNodesRef = useRef(allNodes);
+  allNodesRef.current = allNodes;
 
   useEffect(() => {
     setShowAllRootPages(false);
   }, [activeSpaceKey]);
+
+  const onDragStart = useCallback((id: string) => { dragNodeIdRef.current = id; setDragNodeId(id); onRowMenu(null); }, [onRowMenu]);
+  const onDragOver = useCallback((id: string, zone: DropZone) => {
+    setDropTarget((prev) => (prev?.nodeId === id && prev.zone === zone ? prev : { nodeId: id, zone }));
+  }, []);
+  const onDragLeave = useCallback((id: string) => { setDropTarget((prev) => (prev?.nodeId === id ? null : prev)); }, []);
+  const onDrop = useCallback(
+    (draggedId: string, target: NavNode, zone: DropZone) => {
+      dragNodeIdRef.current = null;
+      setDragNodeId(null);
+      setDropTarget(null);
+      if (draggedId === target.id || isDescendant(allNodesRef.current, draggedId, target.id)) return;
+      onMoveNode(
+        draggedId,
+        zone === "inside"
+          ? { parentId: target.id, spaceId: target.spaceId }
+          : { parentId: target.parentId ?? null, spaceId: target.spaceId, ...(zone === "before" ? { beforeId: target.id } : { afterId: target.id }) },
+      );
+    },
+    [onMoveNode],
+  );
+  const onDragEnd = useCallback(() => { dragNodeIdRef.current = null; setDragNodeId(null); setDropTarget(null); }, []);
+  const onSelectRow = useCallback((n: NavNode) => onOpenById(n.id), [onOpenById]);
+  const onFavRow = useCallback((n: NavNode) => onToggleFavorite(n.id), [onToggleFavorite]);
+  const onCopyRow = useCallback((n: NavNode) => onCopyLink(n.id), [onCopyLink]);
+  const onDupRow = useCallback((n: NavNode) => onDuplicate(n.id), [onDuplicate]);
 
   const tree = useMemo(() => buildTree(sidebarNodes), [sidebarNodes]);
 
@@ -201,58 +229,17 @@ export default function SidebarTree({
                 dragNodeId={dragNodeId}
                 dragNodeIdRef={dragNodeIdRef}
                 dropTarget={dropTarget}
-                onDragStartNode={(id) => {
-                  dragNodeIdRef.current = id;
-                  setDragNodeId(id);
-                  onRowMenu(null);
-                }}
-                onDragOverNode={(targetId, zone) => {
-                  setDropTarget((prev) =>
-                    prev?.nodeId === targetId && prev.zone === zone
-                      ? prev
-                      : { nodeId: targetId, zone },
-                  );
-                }}
-                onDragLeaveNode={(targetId) => {
-                  setDropTarget((prev) => (prev?.nodeId === targetId ? null : prev));
-                }}
-                onDropNode={(draggedId, targetNode, zone) => {
-                  dragNodeIdRef.current = null;
-                  setDragNodeId(null);
-                  setDropTarget(null);
-                  if (draggedId === targetNode.id || isDescendant(allNodes, draggedId, targetNode.id)) {
-                    return;
-                  }
-                  if (zone === "inside") {
-                    onMoveNode(draggedId, {
-                      parentId: targetNode.id,
-                      spaceId: targetNode.spaceId,
-                    });
-                  } else if (zone === "before") {
-                    onMoveNode(draggedId, {
-                      parentId: targetNode.parentId ?? null,
-                      spaceId: targetNode.spaceId,
-                      beforeId: targetNode.id,
-                    });
-                  } else {
-                    onMoveNode(draggedId, {
-                      parentId: targetNode.parentId ?? null,
-                      spaceId: targetNode.spaceId,
-                      afterId: targetNode.id,
-                    });
-                  }
-                }}
-                onDragEndNode={() => {
-                  dragNodeIdRef.current = null;
-                  setDragNodeId(null);
-                  setDropTarget(null);
-                }}
+                onDragStartNode={onDragStart}
+                onDragOverNode={onDragOver}
+                onDragLeaveNode={onDragLeave}
+                onDropNode={onDrop}
+                onDragEndNode={onDragEnd}
                 onToggle={onToggleFolder}
-                onSelect={(n) => onOpenById(n.id)}
+                onSelect={onSelectRow}
                 onCreateChild={onCreateChild}
-                onToggleFavorite={(n) => onToggleFavorite(n.id)}
-                onCopyLink={(n) => onCopyLink(n.id)}
-                onDuplicate={(n) => onDuplicate(n.id)}
+                onToggleFavorite={onFavRow}
+                onCopyLink={onCopyRow}
+                onDuplicate={onDupRow}
                 onMoveModal={onMoveModal}
                 onDelete={onDelete}
                 onRename={onRename}
@@ -276,7 +263,9 @@ export default function SidebarTree({
       </div>
     </>
   );
-}
+});
+
+export default SidebarTree;
 
 interface TreeRowProps {
   entry: TreeEntry;
@@ -307,7 +296,7 @@ interface TreeRowProps {
   onRowMenu: (menu: RowMenuState | null) => void;
 }
 
-function TreeRow({
+const TreeRow = memo(function TreeRow({
   entry,
   depth,
   collapsed,
@@ -689,4 +678,4 @@ function TreeRow({
       )}
     </>
   );
-}
+});

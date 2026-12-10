@@ -15,6 +15,7 @@ import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
   assertAccess,
+  hasWorkspaceRelation,
   nodeEditorAclExistsSql,
   nodeViewerAclExistsSql,
   subjectOf,
@@ -62,6 +63,9 @@ type NodeMetaRowWithEpistemic = NodeMetaRow & {
 };
 
 const NodeTypeSchema = z.enum(["doc", "collection", "record", "view", "canvas", "file", "link"]);
+
+const NODE_LIST_SWEEP_TTL_MS = 60_000;
+const lastNodeListSweepByPool = new WeakMap<import("pg").Pool, Map<string, number>>();
 
 /** 节点列表/回收站查询专用轻量列集合（显式跳过大字段 doc 与 plain_text，避免拉取 TOAST 数据） */
 const NODE_META_COLS = `
@@ -510,27 +514,32 @@ export const nodeGet = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const row = await loadNode(c, input.nodeId);
-    const fullRawDoc = isBlockTree(row.doc) ? row.doc : null;
-    let visibleFullDoc: BlockTree | null = fullRawDoc;
-    if (fullRawDoc) {
-      const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
-      visibleFullDoc = redactBlockTree(fullRawDoc, denyRead);
-    }
-    const doc = input.includeDoc ? visibleFullDoc : null;
+    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
+    const epistemicSelect = hasEpistemicCols ? ", n.stale_reason, n.tainted_by_node_id" : "";
+    const docSelect = input.includeDoc ? ", n.doc" : "";
+    const res = await c.query<
+      NodeMetaRowWithEpistemic & { doc?: unknown; updated_by_kind: string | null }
+    >(
+      `select ${NODE_META_COLS}${epistemicSelect}${docSelect}, up.kind as updated_by_kind
+         from nodes n
+         left join principals up on up.id = n.updated_by
+        where n.id = $1 and n.deleted_at is null`,
+      [input.nodeId],
+    );
+    const row = res.rows[0];
+    if (!row) throw new AppError("not_found", "节点不存在");
 
-    let updatedByKind: string | null = null;
+    let doc: BlockTree | null = null;
+    if (input.includeDoc && isBlockTree(row.doc)) {
+      const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
+      doc = redactBlockTree(row.doc, denyRead);
+    }
+
+    const updatedByKind = row.updated_by_kind ?? null;
     let hasUnreviewedAgentBlocks = false;
-    if (row.review_state === "draft") {
-      const pRes = await c.query<{ kind: string }>(
-        "select kind from principals where id = $1",
-        [row.updated_by],
-      );
-      updatedByKind = pRes.rows[0]?.kind ?? null;
-      if (updatedByKind !== "agent" && visibleFullDoc) {
-        const agentIds = await loadWorkspaceAgentPrincipalIds(c, row.workspace_id);
-        hasUnreviewedAgentBlocks = detectUnreviewedAgentBlocks(visibleFullDoc, agentIds);
-      }
+    if (row.review_state === "draft" && updatedByKind !== "agent" && doc) {
+      const agentIds = await loadWorkspaceAgentPrincipalIds(c, row.workspace_id);
+      hasUnreviewedAgentBlocks = detectUnreviewedAgentBlocks(doc, agentIds);
     }
     const epistemicTier = computeEpistemicTier({
       reviewState: row.review_state,
@@ -588,34 +597,65 @@ export const nodeList = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     if (!input.after) {
-      await sweepExpiredNodes(c, ctx.principal.workspace_id);
+      let wsSweeps = lastNodeListSweepByPool.get(ctx.pool);
+      if (!wsSweeps) {
+        wsSweeps = new Map();
+        lastNodeListSweepByPool.set(ctx.pool, wsSweeps);
+      }
+      const now = Date.now();
+      const lastSweep = wsSweeps.get(ctx.principal.workspace_id) ?? 0;
+      if (now - lastSweep >= NODE_LIST_SWEEP_TTL_MS) {
+        wsSweeps.set(ctx.principal.workspace_id, now);
+        await sweepExpiredNodes(c, ctx.principal.workspace_id);
+      }
     }
     const excludeTypes = input.excludeTypes && input.excludeTypes.length > 0 ? input.excludeTypes : null;
     const wantExcerpt = input.includeExcerpt === true && (await hasNodesPlainTextColumn(c, ctx.pool));
     const excerptSelect = wantExcerpt
-      ? `, left(regexp_replace(coalesce(n.plain_text, ''), E'[\\r\\n\\t]+', ' ', 'g'), 160) as excerpt`
+      ? `, left(regexp_replace(left(coalesce(n.plain_text, ''), 400), E'[\\r\\n\\t]+', ' ', 'g'), 160) as excerpt`
       : "";
-    const res = await c.query<NodeMetaRow & { excerpt?: string | null }>(
-      `select ${NODE_META_COLS}${excerptSelect} from nodes n
-        where n.workspace_id = $1 and n.deleted_at is null
-          and ($2::text is null or n.space_id = $2)
-          and ($3::text is null or n.parent_id = $3)
-          and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
-          and ($8::text[] is null or not (n.type = any($8::text[])))
-          and ${nodeViewerAclExistsSql("$7", "n")}
-        order by n.sort_key collate "C", n.id
-        limit $6`,
-      [
-        ctx.principal.workspace_id,
-        input.spaceId ?? null,
-        input.parentId ?? null,
-        input.after?.sortKey ?? null,
-        input.after?.id ?? null,
-        input.limit,
-        subjectOf(ctx.principal.id),
-        excludeTypes,
-      ],
-    );
+    const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool);
+    const res = hasWsViewer
+      ? await c.query<NodeMetaRow & { excerpt?: string | null }>(
+          `select ${NODE_META_COLS}${excerptSelect} from nodes n
+            where n.workspace_id = $1 and n.deleted_at is null
+              and ($2::text is null or n.space_id = $2)
+              and ($3::text is null or n.parent_id = $3)
+              and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
+              and ($7::text[] is null or not (n.type = any($7::text[])))
+            order by n.sort_key collate "C", n.id
+            limit $6`,
+          [
+            ctx.principal.workspace_id,
+            input.spaceId ?? null,
+            input.parentId ?? null,
+            input.after?.sortKey ?? null,
+            input.after?.id ?? null,
+            input.limit,
+            excludeTypes,
+          ],
+        )
+      : await c.query<NodeMetaRow & { excerpt?: string | null }>(
+          `select ${NODE_META_COLS}${excerptSelect} from nodes n
+            where n.workspace_id = $1 and n.deleted_at is null
+              and ($2::text is null or n.space_id = $2)
+              and ($3::text is null or n.parent_id = $3)
+              and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
+              and ($8::text[] is null or not (n.type = any($8::text[])))
+              and ${nodeViewerAclExistsSql("$7", "n", false, "$1")}
+            order by n.sort_key collate "C", n.id
+            limit $6`,
+          [
+            ctx.principal.workspace_id,
+            input.spaceId ?? null,
+            input.parentId ?? null,
+            input.after?.sortKey ?? null,
+            input.after?.id ?? null,
+            input.limit,
+            subjectOf(ctx.principal.id),
+            excludeTypes,
+          ],
+        );
     let denyMap: Map<string, Set<string>> | null = null;
     if (wantExcerpt && res.rows.length > 0) {
       denyMap = await loadBulkDenyReadByNode(

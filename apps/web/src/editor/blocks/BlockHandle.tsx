@@ -254,6 +254,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     let moveRaf: number | null = null;
     let pendingMove: { clientX: number; clientY: number; target: Node | null } | null = null;
     let docUpdateRaf: number | null = null;
+    let scrollRaf: number | null = null;
 
     const processMove = () => {
       moveRaf = null;
@@ -379,7 +380,13 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     };
     const onScroll = () => {
       if (draggingIds.current.length > 0 || menuRef.current) return;
-      if (hoverRef.current) applyHover(null);
+      if (!hoverRef.current) return;
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null;
+        if (draggingIds.current.length > 0 || menuRef.current) return;
+        if (hoverRef.current) applyHover(null);
+      });
     };
     const onDocUpdate = () => {
       if (draggingIds.current.length > 0 || menuRef.current) return;
@@ -409,6 +416,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     return () => {
       if (moveRaf !== null) window.cancelAnimationFrame(moveRaf);
       if (docUpdateRaf !== null) window.cancelAnimationFrame(docUpdateRaf);
+      if (scrollRaf !== null) window.cancelAnimationFrame(scrollRaf);
       hoverZone.removeEventListener("pointermove", onMove);
       hoverZone.removeEventListener("pointerleave", onLeave);
       hoverZone.removeEventListener("scroll", onScroll);
@@ -448,11 +456,14 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     // 正文所在的滚动容器：选区一长，第一块会滚出视口，操作条不能跟着跑出屏幕
     const scroller = scrollParent(container);
 
+    let syncRaf: number | null = null;
+
     const sync = () => {
+      if (!live(editor)) return;
       const range = BlockSelectionKey.getState(editor.state)?.range ?? null;
       const ids = range ? rangeIds(editor.state.doc, range) : [];
       if (!range || ids.length === 0) {
-        setRun(null);
+        setRun((prev) => (prev === null ? prev : null));
         return;
       }
       const dom = editor.view.dom as HTMLElement;
@@ -464,7 +475,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       const lastIdx = roots.indexOf(ids[ids.length - 1]!);
       const firstEl = all[firstIdx];
       if (!firstEl) {
-        setRun(null);
+        setRun((prev) => (prev === null ? prev : null));
         return;
       }
       const c = container.getBoundingClientRect();
@@ -488,31 +499,56 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
             ? Math.min(Math.max(raw, bandTop), bandBottom - barH)
             : Math.min(Math.max(raw, bandTop + barH), bandBottom))
         : raw;
-      setRun({
+      const nextRun: RunState = {
         count: ids.length,
         top,
         textLeft: r.left - c.left,
         atTop: firstIdx === 0,
         atBottom: lastIdx === all.length - 1,
         flip,
+      };
+      setRun((prev) => {
+        if (
+          prev &&
+          prev.count === nextRun.count &&
+          prev.atTop === nextRun.atTop &&
+          prev.atBottom === nextRun.atBottom &&
+          prev.flip === nextRun.flip &&
+          Math.abs(prev.top - nextRun.top) < 0.5 &&
+          Math.abs(prev.textLeft - nextRun.textLeft) < 0.5
+        ) {
+          return prev;
+        }
+        return nextRun;
       });
     };
 
-    sync();
+    const scheduleSync = () => {
+      if (syncRaf !== null) return;
+      syncRaf = window.requestAnimationFrame(() => {
+        syncRaf = null;
+        sync();
+      });
+    };
+
+    const onScrollSync = () => {
+      if (!live(editor) || !BlockSelectionKey.getState(editor.state)?.range) return;
+      scheduleSync();
+    };
+
+    scheduleSync();
     syncRef.current = sync;
-    editor.on("transaction", sync);
-    editor.on("update", sync);
+    // transaction 已覆盖选区变化与文档更新，不再重复挂 update 导致每次按键执行两次 sync
+    editor.on("transaction", scheduleSync);
     // 窗口尺寸变了块会重排，但不会产生事务 —— 手动重算一次。
-    // 滚动同理：块没动，是视口在动，操作条得跟着重新钳制。
-    // 滚动事件不冒泡，但会经过捕获阶段；挂在 document 上就不用猜真正的
-    // 滚动容器是谁（正文、文档、未来的外层都可能滚）
-    window.addEventListener("resize", sync);
-    document.addEventListener("scroll", sync, { passive: true, capture: true });
+    // 滚动同理：块没动，是视口在动，操作条得跟着重新钳制（以 rAF 节流且无选区时零开销）。
+    window.addEventListener("resize", scheduleSync);
+    document.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
     return () => {
-      editor.off("transaction", sync);
-      editor.off("update", sync);
-      window.removeEventListener("resize", sync);
-      document.removeEventListener("scroll", sync, true);
+      if (syncRaf !== null) window.cancelAnimationFrame(syncRaf);
+      editor.off("transaction", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+      document.removeEventListener("scroll", onScrollSync, true);
     };
   }, [editor, containerRef]);
 
@@ -589,6 +625,12 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     let moved = false;
     let dragMoveRaf: number | null = null;
     let pendingDragPos: { x: number; y: number } | null = null;
+    // 拖拽期间按需缓存候选块几何，仅在滚动时失效，避免每次 pointermove 对整篇块做两次 querySelectorAll + getBoundingClientRect
+    let dropCache: DropLayoutCache | null = null;
+    const dragScroller = scrollParent(container);
+    const invalidateDropCache = () => {
+      dropCache = null;
+    };
     const flushDragMove = () => {
       dragMoveRaf = null;
       const pos = pendingDragPos;
@@ -596,12 +638,14 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
       if (!pos || draggingIds.current.length === 0) return;
       const far = Math.hypot(pos.x - startX, pos.y - startY) > 4;
       if (far) moved = true;
+      if (!dropCache) {
+        dropCache = buildDropLayoutCache(dom, container, draggingIds.current);
+      }
       const target = computeDropTarget(
-        dom,
-        container,
+        dropCache,
         pos.x,
         pos.y,
-        draggingIds.current,
+        draggingIds.current.length === 1,
       );
       const prev = dropRef.current;
       if (!prev) return;
@@ -629,6 +673,8 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
         window.cancelAnimationFrame(dragMoveRaf);
         dragMoveRaf = null;
       }
+      dropCache = null;
+      dragScroller.removeEventListener("scroll", invalidateDropCache);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -708,6 +754,7 @@ export default function BlockHandle({ editor, containerRef, nodeId }: Props) {
     };
 
     dragCleanupRef.current = cleanupDrag;
+    dragScroller.addEventListener("scroll", invalidateDropCache, { passive: true });
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
@@ -1327,74 +1374,148 @@ function findHandleableBlockAtPoint(
   return null;
 }
 
-/** 收集编辑区内所有可作为拖拽落点的块元素（排除被拖块及其后代） */
-function collectDropCandidates(dom: HTMLElement, draggingIds: readonly string[]): HTMLElement[] {
-  const dragSet = new Set(draggingIds);
-  const draggedEls = draggingIds
-    .map((id) => dom.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`))
-    .filter((el): el is HTMLElement => Boolean(el));
+interface CachedDropRect {
+  id: string;
+  isRoot: boolean;
+  isColumnList: boolean;
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  width: number;
+  height: number;
+  canDropRight: boolean;
+}
 
-  const out: HTMLElement[] = [];
-  for (const el of dom.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    if (!isHandleableBlockEl(el, dom)) continue;
-    const id = el.getAttribute("data-block-id");
-    if (!id || dragSet.has(id)) continue;
-    if (draggedEls.some((d) => d.contains(el))) continue;
-    out.push(el);
+interface DropLayoutCache {
+  containerTop: number;
+  containerLeft: number;
+  draggingColumnList: boolean;
+  candidates: CachedDropRect[];
+  rootBlocks: CachedDropRect[];
+}
+
+/** 拖拽开始（及拖拽中滚动后）一次性快照所有候选落点与根块几何，避免每帧重复触发布局 */
+function buildDropLayoutCache(
+  dom: HTMLElement,
+  container: HTMLElement,
+  draggingIds: readonly string[],
+): DropLayoutCache {
+  const c = container.getBoundingClientRect();
+  const dragSet = new Set(draggingIds);
+  const draggedEls: HTMLElement[] = [];
+  for (const id of draggingIds) {
+    const el = dom.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`);
+    if (el) draggedEls.push(el);
   }
-  return out;
+  const draggedEl = draggingIds.length === 1 ? (draggedEls[0] ?? null) : null;
+  const draggingColumnList = draggedEl?.getAttribute("data-type") === "column-list";
+
+  // 缓存每个 column-list 的列数与是否包含被拖块，避免反复遍历 parentColList.children
+  const colListCanAdd = new Map<HTMLElement, boolean>();
+  const canAddToColList = (parentColList: HTMLElement): boolean => {
+    const hit = colListCanAdd.get(parentColList);
+    if (hit !== undefined) return hit;
+    let colCount = 0;
+    for (let i = 0; i < parentColList.children.length; i++) {
+      const ch = parentColList.children[i];
+      if (ch instanceof HTMLElement && ch.getAttribute("data-type") === "column") {
+        colCount++;
+      }
+    }
+    const draggedInsideSameList = draggedEl ? parentColList.contains(draggedEl) : false;
+    const ok = draggedInsideSameList || colCount < MAX_DRAG_COLUMNS;
+    colListCanAdd.set(parentColList, ok);
+    return ok;
+  };
+
+  const candidates: CachedDropRect[] = [];
+  const rootRectByEl = new Map<HTMLElement, CachedDropRect>();
+
+  for (const el of dom.querySelectorAll<HTMLElement>("[data-block-id]")) {
+    const isRoot = el.parentElement === dom;
+    const id = el.getAttribute("data-block-id");
+    if (!id) continue;
+    const isHandleable = isHandleableBlockEl(el, dom);
+    const isDraggedOrDesc =
+      dragSet.has(id) || draggedEls.some((d) => d.contains(el));
+
+    if (!isRoot && (!isHandleable || isDraggedOrDesc)) continue;
+
+    const r = el.getBoundingClientRect();
+    const isColumnList = el.getAttribute("data-type") === "column-list";
+    let canDropRight = !isColumnList;
+    if (canDropRight && !isDraggedOrDesc && isHandleable) {
+      const parentColList = el.closest<HTMLElement>('[data-type="column-list"]');
+      if (parentColList) {
+        canDropRight = canAddToColList(parentColList);
+      }
+    }
+    const entry: CachedDropRect = {
+      id,
+      isRoot,
+      isColumnList,
+      top: r.top,
+      bottom: r.bottom,
+      left: r.left,
+      right: r.right,
+      width: r.width,
+      height: r.height,
+      canDropRight,
+    };
+    if (isRoot) rootRectByEl.set(el, entry);
+    if (isHandleable && !isDraggedOrDesc) {
+      candidates.push(entry);
+    }
+  }
+
+  const rootBlocks: CachedDropRect[] = [];
+  for (let i = 0; i < dom.children.length; i++) {
+    const child = dom.children[i];
+    if (!(child instanceof HTMLElement)) continue;
+    const cached = rootRectByEl.get(child);
+    if (cached) rootBlocks.push(cached);
+  }
+
+  return {
+    containerTop: c.top,
+    containerLeft: c.left,
+    draggingColumnList,
+    candidates,
+    rootBlocks,
+  };
 }
 
 /**
- * 计算拖拽落点：
+ * 计算拖拽落点（纯数值计算，零 DOM 查询与布局读取）：
  * - 单块拖拽时，若指针落在某非 columnList 块的右侧热区（右 24% 宽度或贴右缘 28px 内）
  *   且所在分栏列数 < 4，返回竖向蓝线（side: "right"）；
  * - 否则计算最近的块（优先命中嵌套在分栏/容器内指针正下方的子块）并返回横向蓝线。
  */
 function computeDropTarget(
-  dom: HTMLElement,
-  container: HTMLElement,
+  cache: DropLayoutCache,
   clientX: number,
   clientY: number,
-  draggingIds: readonly string[],
+  single: boolean,
 ): Omit<DropState, "ghost"> {
-  const c = container.getBoundingClientRect();
-  const single = draggingIds.length === 1;
-  const draggedId = draggingIds[0] ?? null;
-  const draggedEl = draggedId
-    ? dom.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(draggedId)}"]`)
-    : null;
-  const draggingColumnList = draggedEl?.getAttribute("data-type") === "column-list";
+  const { containerTop, containerLeft, draggingColumnList, candidates, rootBlocks } = cache;
 
   // 1. 单块拖拽（且非 columnList）：检测右侧分栏热区
   if (single && !draggingColumnList) {
-    const candidates = collectDropCandidates(dom, draggingIds);
     // 优先命中更深层（更具体）的块：从后往前（DOM 顺序更深的节点在后）
     for (let i = candidates.length - 1; i >= 0; i--) {
-      const el = candidates[i]!;
-      if (el.getAttribute("data-type") === "column-list") continue;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      if (clientY < r.top - 4 || clientY > r.bottom + 4) continue;
-      const rightHotStart = r.left + r.width * 0.76;
-      if (clientX >= rightHotStart && clientX <= r.right + 32) {
-        const parentColList = el.closest<HTMLElement>('[data-type="column-list"]');
-        if (parentColList) {
-          const cols = Array.from(parentColList.children).filter(
-            (n) => n instanceof HTMLElement && n.getAttribute("data-type") === "column",
-          );
-          const draggedInsideSameList = draggedEl ? parentColList.contains(draggedEl) : false;
-          if (!draggedInsideSameList && cols.length >= MAX_DRAG_COLUMNS) {
-            continue;
-          }
-        }
+      const item = candidates[i]!;
+      if (!item.canDropRight || item.width <= 0 || item.height <= 0) continue;
+      if (clientY < item.top - 4 || clientY > item.bottom + 4) continue;
+      const rightHotStart = item.left + item.width * 0.76;
+      if (clientX >= rightHotStart && clientX <= item.right + 32) {
         return {
           side: "right",
-          top: r.top - c.top,
-          height: r.height,
-          textLeft: r.right - c.left + 4,
+          top: item.top - containerTop,
+          height: item.height,
+          textLeft: item.right - containerLeft + 4,
           textWidth: 3,
-          targetId: el.getAttribute("data-block-id"),
+          targetId: item.id,
           position: "after",
           afterId: null,
         };
@@ -1404,21 +1525,23 @@ function computeDropTarget(
 
   // 2. 单块拖拽命中嵌套容器（如 column / toggle / callout）内某个子块时，在子块上/下画横向蓝线
   if (single && !draggingColumnList) {
-    const candidates = collectDropCandidates(dom, draggingIds);
     for (let i = candidates.length - 1; i >= 0; i--) {
-      const el = candidates[i]!;
-      if (el.parentElement === dom) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      if (clientX >= r.left - 8 && clientX <= r.right + 8 && clientY >= r.top && clientY <= r.bottom) {
-        const before = clientY < r.top + r.height / 2;
+      const item = candidates[i]!;
+      if (item.isRoot || item.width <= 0 || item.height <= 0) continue;
+      if (
+        clientX >= item.left - 8 &&
+        clientX <= item.right + 8 &&
+        clientY >= item.top &&
+        clientY <= item.bottom
+      ) {
+        const before = clientY < item.top + item.height / 2;
         return {
           side: "horizontal",
-          top: (before ? r.top : r.bottom) - c.top,
+          top: (before ? item.top : item.bottom) - containerTop,
           height: 2,
-          textLeft: r.left - c.left,
-          textWidth: r.width,
-          targetId: el.getAttribute("data-block-id"),
+          textLeft: item.left - containerLeft,
+          textWidth: item.width,
+          targetId: item.id,
           position: before ? "before" : "after",
           afterId: null,
         };
@@ -1427,11 +1550,7 @@ function computeDropTarget(
   }
 
   // 3. 根层块纵向排序（兼容多块拖拽）
-  const blocks = Array.from(dom.children).filter(
-    (n): n is HTMLElement => n instanceof HTMLElement && n.hasAttribute("data-block-id"),
-  );
-
-  if (blocks.length === 0) {
+  if (rootBlocks.length === 0) {
     return {
       side: "horizontal",
       top: 0,
@@ -1444,35 +1563,33 @@ function computeDropTarget(
     };
   }
 
-  for (let i = 0; i < blocks.length; i++) {
-    const el = blocks[i]!;
-    const r = el.getBoundingClientRect();
-    if (clientY < r.top + r.height / 2) {
-      const prev = blocks[i - 1];
+  for (let i = 0; i < rootBlocks.length; i++) {
+    const item = rootBlocks[i]!;
+    if (clientY < item.top + item.height / 2) {
+      const prev = rootBlocks[i - 1];
       return {
         side: "horizontal",
-        top: r.top - c.top,
+        top: item.top - containerTop,
         height: 2,
-        textLeft: r.left - c.left,
-        textWidth: r.width,
-        targetId: el.getAttribute("data-block-id"),
+        textLeft: item.left - containerLeft,
+        textWidth: item.width,
+        targetId: item.id,
         position: "before",
-        afterId: i === 0 ? null : (prev?.getAttribute("data-block-id") ?? null),
+        afterId: i === 0 ? null : (prev?.id ?? null),
       };
     }
   }
 
-  const last = blocks[blocks.length - 1]!;
-  const r = last.getBoundingClientRect();
+  const last = rootBlocks[rootBlocks.length - 1]!;
   return {
     side: "horizontal",
-    top: r.bottom - c.top,
+    top: last.bottom - containerTop,
     height: 2,
-    textLeft: r.left - c.left,
-    textWidth: r.width,
-    targetId: last.getAttribute("data-block-id"),
+    textLeft: last.left - containerLeft,
+    textWidth: last.width,
+    targetId: last.id,
     position: "after",
-    afterId: last.getAttribute("data-block-id"),
+    afterId: last.id,
   };
 }
 

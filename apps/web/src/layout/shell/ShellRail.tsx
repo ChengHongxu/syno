@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { IconButton, Menu, MenuItem, Tag } from "@syno/ui";
@@ -81,7 +81,7 @@ export interface ShellRailProps {
   presence: PresenceEntry[];
 }
 
-export default function ShellRail({
+const ShellRail = memo(function ShellRail({
   narrow,
   collapsed,
   railWidth,
@@ -501,4 +501,6 @@ export default function ShellRail({
       )}
     </>
   );
-}
+});
+
+export default ShellRail;

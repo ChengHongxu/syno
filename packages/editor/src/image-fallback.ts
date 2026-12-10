@@ -50,6 +50,14 @@ function clearBroken(img: HTMLImageElement) {
  * 那些不会再有 `error` 事件。已 complete 且没有尺寸的就是这种。
  */
 function sweepBroken(root: HTMLElement) {
+  if (typeof root.getElementsByTagName === "function") {
+    const imgs = root.getElementsByTagName("img");
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i]!;
+      if (img.complete && img.naturalWidth === 0) markBroken(img);
+    }
+    return;
+  }
   root.querySelectorAll("img").forEach((img) => {
     if (img.complete && img.naturalWidth === 0) markBroken(img);
   });
@@ -79,8 +87,9 @@ export const ImageFallback = Extension.create({
           sweepBroken(dom);
 
           return {
-            update() {
-              // 每次文档更新都扫一遍是廉价的（一次 querySelectorAll）；
+            update(nextView, prevState) {
+              // 光标移动、选区变化、装饰刷新不触发整树 img 扫描
+              if (prevState && prevState.doc === nextView.state.doc) return;
               // 换文档、撤销恢复出之前失败的图时，靠它补上标记
               sweepBroken(dom);
             },

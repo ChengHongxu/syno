@@ -72,6 +72,23 @@ interface Props {
   onLogout: () => void;
 }
 
+function useStable<T extends (...args: never[]) => unknown>(fn: T): T {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback(((...args: never[]) => ref.current(...args)) as T, []);
+}
+
+function PaneSkeleton({ label, widths, title = true }: { label: string; widths: number[]; title?: boolean }) {
+  return (
+    <div className={styles.editorSkeleton} aria-busy="true" aria-label={label}>
+      {title && <div className={styles.skelTitle} />}
+      {widths.map((w, i) => (
+        <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
+      ))}
+    </div>
+  );
+}
+
 function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
   useEffect(() => {
@@ -144,11 +161,28 @@ export default function Shell({ token, onLogout }: Props) {
   const [autoFocusNodeId, setAutoFocusNodeId] = useState<string | null>(null);
   const [peekCloseSignal, setPeekCloseSignal] = useState(0);
 
-  const [activeNode, setActiveNode] = useState<NavNode | null>(null);
+  const [activeNode, setActiveNode] = useState<NavNode | null>(() => {
+    const id = readUrlNodeId();
+    if (!id) return null;
+    const c = getCachedDocMeta(id);
+    return {
+      id,
+      type: "doc",
+      title: c?.title ?? "",
+      spaceId: c?.spaceId ?? "",
+      parentId: null,
+      props: c?.props ?? {},
+      reviewState: c?.reviewState ?? "draft",
+      updatedAt: c?.updatedAt ?? "",
+    };
+  });
   const activeNodeIdRef = useRef<string | null>(null);
   activeNodeIdRef.current = activeNode?.id ?? null;
 
   const [nodes, setNodes] = useState<NavNode[]>([]);
+  const nodesRef = useRef<NavNode[]>(nodes);
+  nodesRef.current = nodes;
+  const freshNodeMetaRef = useRef<Map<string, { meta: DocMeta; at: number }>>(new Map());
   const [spaces, setSpaces] = useState<SpaceRow[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(() => readStoredSpaceId());
   const activeSpaceIdRef = useRef<string | null>(activeSpaceId);
@@ -277,19 +311,25 @@ export default function Shell({ token, onLogout }: Props) {
     [nodes],
   );
 
+  const nodesSeqRef = useRef(0);
   const refreshNodes = useCallback(() => {
+    const seq = ++nodesSeqRef.current;
     const all: NavNode[] = [];
     const page = (after?: { sortKey: string; id: string }): Promise<void> =>
       callOp<{ nodes: NavNode[]; nextCursor: { sortKey: string; id: string } | null }>(
         "node.list",
-        { limit: NODE_PAGE, after, excludeTypes: ["record"], includeExcerpt: true },
+        { limit: NODE_PAGE, after, excludeTypes: ["record"] },
         token,
       ).then((data) => {
+        if (seq !== nodesSeqRef.current) return;
         all.push(...data.nodes);
         if (data.nextCursor) return page(data.nextCursor);
         setNodes(all);
       });
-    page().catch((e) => setNotice({ title: `加载文档列表失败：${errText(e)}`, hint: "侧栏可能不完整，请刷新页面重试" }));
+    page().catch((e) => {
+      if (seq !== nodesSeqRef.current) return;
+      setNotice({ title: `加载文档列表失败：${errText(e)}`, hint: "侧栏可能不完整，请刷新页面重试" });
+    });
   }, [token]);
 
   const refreshInboxCount = useCallback(() => {
@@ -466,45 +506,46 @@ export default function Shell({ token, onLogout }: Props) {
     if (historyMode !== "none") syncUrlNodeId(null, historyMode);
   }, []);
 
-  const openRef = useRef<((id: string, historyMode?: "push" | "replace" | "none") => void) | null>(null);
-  const openById = useCallback(
-    (nodeId: string, historyMode: "push" | "replace" | "none" = "push") => {
-      const known = nodes.find((n) => n.id === nodeId);
-      if (known) {
-        selectNode(known, historyMode);
-        return;
-      }
-      callOp<{ node: NavNode & { type: string; parentId: string | null } }>(
-        "node.get",
-        { nodeId, includeDoc: false },
-        token,
-      )
-        .then((data) => {
-          setNodes((prev) => (prev.some((n) => n.id === data.node.id) ? prev : [data.node, ...prev]));
-          selectNode(data.node, historyMode);
-        })
-        .catch((e) => {
-          if (historyMode !== "push") clearActiveNode("replace");
-          setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" });
-        });
-    },
-    [nodes, selectNode, clearActiveNode, token],
-  );
-  openRef.current = openById;
+  const openById = useStable((nodeId: string, historyMode: "push" | "replace" | "none" = "push") => {
+    const known = nodesRef.current.find((n) => n.id === nodeId);
+    if (known) {
+      selectNode(known, historyMode);
+      return;
+    }
+    callOp<{ node: NavNode & Partial<DocMeta> & { type: string; parentId: string | null } }>(
+      "node.get",
+      { nodeId, includeDoc: false },
+      token,
+    )
+      .then((data) => {
+        const node = data.node;
+        if (node.spaceId && node.type !== "collection") {
+          const meta = { ...node, spaceId: node.spaceId } as DocMeta;
+          putCachedDocMeta(meta);
+          freshNodeMetaRef.current.set(node.id, { meta, at: Date.now() });
+        }
+        setNodes((prev) => (prev.some((n) => n.id === node.id) ? prev : [node, ...prev]));
+        selectNode(node, historyMode);
+      })
+      .catch((e) => {
+        if (historyMode !== "push") clearActiveNode("replace");
+        setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" });
+      });
+  });
 
   useEffect(() => {
     const initialId = readUrlNodeId();
-    if (initialId) openRef.current?.(initialId, "replace");
+    if (initialId) openById(initialId, "replace");
     const onPopState = () => {
       const id = readUrlNodeId();
       if (!id) clearActiveNode("none");
-      else openRef.current?.(id, "none");
+      else openById(id, "none");
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [token, clearActiveNode]);
+  }, [token, clearActiveNode, openById]);
 
-  const createDoc = useCallback(async () => {
+  const createDoc = useStable(async () => {
     if (!defaultSpaceId || creating) return;
     const queueOfflineDoc = () => {
       enqueueOfflineItem(principalId, {
@@ -530,13 +571,7 @@ export default function Shell({ token, onLogout }: Props) {
         title: "",
       }, token);
       const createdNode: NavNode = { ...data.node, spaceId: data.node.spaceId ?? defaultSpaceId };
-      putCachedDocMeta({
-        id: createdNode.id,
-        title: createdNode.title,
-        spaceId: createdNode.spaceId ?? defaultSpaceId,
-        props: createdNode.props,
-        updatedAt: createdNode.updatedAt,
-      });
+      putCachedDocMeta({ ...createdNode, spaceId: createdNode.spaceId ?? defaultSpaceId });
       setNodes((prev) => (prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode]));
       setAutoFocusNodeId(createdNode.id);
       selectNode(createdNode, "push");
@@ -547,9 +582,9 @@ export default function Shell({ token, onLogout }: Props) {
     } finally {
       setCreating(false);
     }
-  }, [defaultSpaceId, creating, principalId, token, selectNode, refreshNodes]);
+  });
 
-  const createCollection = useCallback(async () => {
+  const createCollection = useStable(async () => {
     if (!defaultSpaceId || creating) return;
     setCreating(true);
     try {
@@ -567,7 +602,7 @@ export default function Shell({ token, onLogout }: Props) {
     } finally {
       setCreating(false);
     }
-  }, [defaultSpaceId, creating, token, refreshNodes, selectNode]);
+  });
 
   const activeHasChildren = activeNode ? nodes.some((n) => n.parentId === activeNode.id) : false;
 
@@ -575,11 +610,12 @@ export default function Shell({ token, onLogout }: Props) {
     if (!activeNode) return null;
     const fromList = nodes.find((n) => n.id === activeNode.id);
     if (!fromList) return activeNode;
+    if (!activeNode.spaceId) return fromList;
     return {
       ...fromList,
       ...activeNode,
       props: activeNode.props ?? fromList.props,
-      updatedAt: activeNode.updatedAt ?? fromList.updatedAt,
+      updatedAt: activeNode.updatedAt || fromList.updatedAt,
     };
   }, [activeNode, nodes]);
 
@@ -597,7 +633,7 @@ export default function Shell({ token, onLogout }: Props) {
     setSingleExportOpen,
   });
 
-  async function createChild(parent: NavNode) {
+  const createChild = useStable(async (parent: NavNode) => {
     if (creating) return;
     setCreating(true);
     try {
@@ -612,13 +648,7 @@ export default function Shell({ token, onLogout }: Props) {
         spaceId: data.node.spaceId ?? parent.spaceId ?? defaultSpaceId ?? undefined,
       };
       if (createdNode.spaceId) {
-        putCachedDocMeta({
-          id: createdNode.id,
-          title: createdNode.title,
-          spaceId: createdNode.spaceId,
-          props: createdNode.props,
-          updatedAt: createdNode.updatedAt,
-        });
+        putCachedDocMeta({ ...createdNode, spaceId: createdNode.spaceId });
       }
       setNodes((prev) => (prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode]));
       setCollapsedFolders((prev) => {
@@ -635,9 +665,9 @@ export default function Shell({ token, onLogout }: Props) {
     } finally {
       setCreating(false);
     }
-  }
+  });
 
-  async function renameNode(node: NavNode, title: string) {
+  const renameNode = useStable(async (node: NavNode, title: string) => {
     const queueOfflineRename = () => {
       enqueueOfflineItem(principalId, {
         kind: "update_title",
@@ -662,9 +692,9 @@ export default function Shell({ token, onLogout }: Props) {
       if (isLikelyNetworkError(e)) queueOfflineRename();
       else setNotice({ title: `重命名失败：${errText(e)}` });
     }
-  }
+  });
 
-  async function deleteNode(node: NavNode) {
+  const deleteNode = useStable(async (node: NavNode) => {
     try {
       const res = await callOp<{ deletedIds: string[] }>("node.delete", { nodeId: node.id }, token);
       const deletedSet = new Set(res.deletedIds);
@@ -682,9 +712,9 @@ export default function Shell({ token, onLogout }: Props) {
     } catch (e) {
       setNotice({ title: `移至回收站失败：${errText(e)}` });
     }
-  }
+  });
 
-  const moveNode = useCallback(
+  const moveNode = useStable(
     async (
       nodeId: string,
       opts: { parentId?: string | null; spaceId?: string; beforeId?: string | null; afterId?: string | null },
@@ -714,13 +744,12 @@ export default function Shell({ token, onLogout }: Props) {
         setNotice({ title: `移动页面失败：${errText(e)}` });
       }
     },
-    [token, refreshNodes],
   );
 
   const sidebarNodes = useMemo(() => filterNodesBySpace(nodes, defaultSpaceId), [nodes, defaultSpaceId]);
   const sidebarFocusId =
     activeNode?.type === "record" ? (activeNode.parentId ?? activeNode.id) : (activeNode?.id ?? null);
-  const docTitle = liveTitle ?? activeNode?.title ?? "";
+  const docTitle = liveTitle ?? (activeNode?.title || activeNodeRecord?.title || "");
 
   useEffect(() => {
     document.title = activeNode ? `${docTitle.trim() || "无标题"} — 同知 Syno` : "首页 — 同知 Syno";
@@ -731,7 +760,7 @@ export default function Shell({ token, onLogout }: Props) {
     return nodes.find((n) => n.id === activeNode.id)?.reviewState ?? activeNode.reviewState ?? "draft";
   }, [activeNode, nodes]);
 
-  async function updateReviewState(next: "draft" | "verified" | "stale") {
+  const updateReviewState = useStable(async (next: "draft" | "verified" | "stale") => {
     if (!activeNode || reviewBusy) return;
     setReviewBusy(true);
     const reviewDueAt = next === "verified" ? new Date(Date.now() + verifyDueDays * 86_400_000).toISOString() : undefined;
@@ -745,38 +774,35 @@ export default function Shell({ token, onLogout }: Props) {
     } finally {
       setReviewBusy(false);
     }
-  }
+  });
 
   const activePageStyle = useMemo<PageStyle>(() => readPageStyle(activeNodeRecord?.props), [activeNodeRecord?.props]);
 
-  const updateNodeProps = useCallback(
-    async (nodeId: string, patch: Record<string, unknown>) => {
-      const target = (activeNode?.id === nodeId ? activeNodeRecord : null) ?? nodes.find((n) => n.id === nodeId) ?? null;
-      const prevProps = target?.props ?? {};
-      const optimisticProps: Record<string, unknown> = { ...prevProps };
-      for (const [k, v] of Object.entries(patch)) {
-        if (v === null) delete optimisticProps[k];
-        else optimisticProps[k] = v;
-      }
+  const updateNodeProps = useStable(async (nodeId: string, patch: Record<string, unknown>) => {
+    const target = (activeNode?.id === nodeId ? activeNodeRecord : null) ?? nodes.find((n) => n.id === nodeId) ?? null;
+    const prevProps = target?.props ?? {};
+    const optimisticProps: Record<string, unknown> = { ...prevProps };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete optimisticProps[k];
+      else optimisticProps[k] = v;
+    }
 
-      const applyNodePatch = (props: Record<string, unknown>, updatedAt?: string) => {
-        setActiveNode((cur) => (cur && cur.id === nodeId ? { ...cur, props, updatedAt: updatedAt ?? cur.updatedAt } : cur));
-        setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, props, updatedAt: updatedAt ?? n.updatedAt } : n)));
-        const cached = getCachedDocMeta(nodeId);
-        if (cached) putCachedDocMeta({ ...cached, props, updatedAt: updatedAt ?? cached.updatedAt });
-      };
+    const applyNodePatch = (props: Record<string, unknown>, updatedAt?: string) => {
+      setActiveNode((cur) => (cur && cur.id === nodeId ? { ...cur, props, updatedAt: updatedAt ?? cur.updatedAt } : cur));
+      setNodes((prev) => prev.map((n) => (n.id === nodeId ? { ...n, props, updatedAt: updatedAt ?? n.updatedAt } : n)));
+      const cached = getCachedDocMeta(nodeId);
+      if (cached) putCachedDocMeta({ ...cached, props, updatedAt: updatedAt ?? cached.updatedAt });
+    };
 
-      applyNodePatch(optimisticProps);
-      try {
-        const res = await callOp<{ node: NavNode }>("node.updateProps", { nodeId, props: patch }, token);
-        applyNodePatch(res.node.props ?? optimisticProps, res.node.updatedAt);
-      } catch (e) {
-        applyNodePatch(prevProps);
-        setNotice({ title: `保存页面属性失败：${errText(e)}` });
-      }
-    },
-    [activeNode?.id, activeNodeRecord, nodes, token],
-  );
+    applyNodePatch(optimisticProps);
+    try {
+      const res = await callOp<{ node: NavNode }>("node.updateProps", { nodeId, props: patch }, token);
+      applyNodePatch(res.node.props ?? optimisticProps, res.node.updatedAt);
+    } catch (e) {
+      applyNodePatch(prevProps);
+      setNotice({ title: `保存页面属性失败：${errText(e)}` });
+    }
+  });
 
   const isFavorite = Boolean(activeNodeRecord && readPageFavorite(activeNodeRecord.props));
   const favoriteNodes = useMemo(() => sidebarNodes.filter((n) => readPageFavorite(n.props)), [sidebarNodes]);
@@ -814,98 +840,86 @@ export default function Shell({ token, onLogout }: Props) {
     [token, refreshSpaces, clearActiveNode],
   );
 
-  const toggleFavorite = useCallback(
-    (targetNodeId?: string) => {
-      const id = targetNodeId ?? activeNode?.id;
-      if (!id) return;
-      const target = (activeNode?.id === id ? activeNodeRecord : null) ?? nodes.find((n) => n.id === id);
-      const currentlyFav = readPageFavorite(target?.props);
-      void updateNodeProps(id, { favorite: currentlyFav ? null : true });
-    },
-    [activeNode?.id, activeNodeRecord, nodes, updateNodeProps],
-  );
+  const toggleFavorite = useStable((targetNodeId?: string) => {
+    const id = targetNodeId ?? activeNode?.id;
+    if (!id) return;
+    const target = (activeNode?.id === id ? activeNodeRecord : null) ?? nodes.find((n) => n.id === id);
+    const currentlyFav = readPageFavorite(target?.props);
+    void updateNodeProps(id, { favorite: currentlyFav ? null : true });
+  });
 
-  const copyPageLink = useCallback(
-    async (targetNodeId?: string) => {
-      const id = targetNodeId ?? activeNode?.id;
-      if (!id) return;
-      const url = new URL(window.location.href);
-      url.pathname = "/";
-      url.searchParams.set("n", id);
-      const text = url.toString();
-      try {
-        let copied = false;
-        if (navigator.clipboard?.writeText) {
-          try {
-            await navigator.clipboard.writeText(text);
-            copied = true;
-          } catch {
-            copied = false;
-          }
+  const copyPageLink = useStable(async (targetNodeId?: string) => {
+    const id = targetNodeId ?? activeNode?.id;
+    if (!id) return;
+    const url = new URL(window.location.href);
+    url.pathname = "/";
+    url.searchParams.set("n", id);
+    const text = url.toString();
+    try {
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch {
+          copied = false;
         }
-        if (!copied) {
-          const ta = document.createElement("textarea");
-          ta.value = text;
-          ta.style.position = "fixed";
-          ta.style.opacity = "0";
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          document.body.removeChild(ta);
-        }
-        if (!targetNodeId || targetNodeId === activeNode?.id) {
-          setCopiedLink(true);
-          if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
-          copyTimerRef.current = window.setTimeout(() => {
-            setCopiedLink(false);
-            copyTimerRef.current = undefined;
-          }, 1800);
-        }
-        if (targetNodeId) setNotice({ title: "已复制页面链接到剪贴板" });
-      } catch (e) {
-        setNotice({ title: `复制链接失败：${errText(e)}` });
       }
-    },
-    [activeNode?.id],
-  );
-
-  const updatePageStyle = useCallback(
-    async (patch: Partial<PageStyle>) => {
-      if (!activeNode || activeNode.type === "collection") return;
-      const prevStyle = readPageStyle(activeNodeRecord?.props);
-      const nextStyle: PageStyle = {
-        font: patch.font !== undefined ? patch.font : (prevStyle.font ?? "sans"),
-        smallText: patch.smallText !== undefined ? patch.smallText : Boolean(prevStyle.smallText),
-        fullWidth: patch.fullWidth !== undefined ? patch.fullWidth : Boolean(prevStyle.fullWidth),
-        locked: patch.locked !== undefined ? patch.locked : Boolean(prevStyle.locked),
-      };
-      await updateNodeProps(activeNode.id, { pageStyle: nextStyle });
-    },
-    [activeNode, activeNodeRecord?.props, updateNodeProps],
-  );
-
-  const duplicateNodeById = useCallback(
-    async (nodeId: string) => {
-      if (duplicating) return;
-      setDuplicating(true);
-      setShowMenu(false);
-      try {
-        const res = await callOp<{ node: NavNode }>("node.duplicate", { nodeId }, token);
-        refreshNodes();
-        selectNode(res.node, "push");
-      } catch (e) {
-        setNotice({ title: `创建副本失败：${errText(e)}` });
-      } finally {
-        setDuplicating(false);
+      if (!copied) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
       }
-    },
-    [duplicating, token, refreshNodes, selectNode],
-  );
+      if (!targetNodeId || targetNodeId === activeNode?.id) {
+        setCopiedLink(true);
+        if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedLink(false);
+          copyTimerRef.current = undefined;
+        }, 1800);
+      }
+      if (targetNodeId) setNotice({ title: "已复制页面链接到剪贴板" });
+    } catch (e) {
+      setNotice({ title: `复制链接失败：${errText(e)}` });
+    }
+  });
 
-  const duplicateActiveNode = useCallback(async () => {
+  const updatePageStyle = useStable(async (patch: Partial<PageStyle>) => {
+    if (!activeNode || activeNode.type === "collection") return;
+    const prevStyle = readPageStyle(activeNodeRecord?.props);
+    const nextStyle: PageStyle = {
+      font: patch.font !== undefined ? patch.font : (prevStyle.font ?? "sans"),
+      smallText: patch.smallText !== undefined ? patch.smallText : Boolean(prevStyle.smallText),
+      fullWidth: patch.fullWidth !== undefined ? patch.fullWidth : Boolean(prevStyle.fullWidth),
+      locked: patch.locked !== undefined ? patch.locked : Boolean(prevStyle.locked),
+    };
+    await updateNodeProps(activeNode.id, { pageStyle: nextStyle });
+  });
+
+  const duplicateNodeById = useStable(async (nodeId: string) => {
+    if (duplicating) return;
+    setDuplicating(true);
+    setShowMenu(false);
+    try {
+      const res = await callOp<{ node: NavNode }>("node.duplicate", { nodeId }, token);
+      refreshNodes();
+      selectNode(res.node, "push");
+    } catch (e) {
+      setNotice({ title: `创建副本失败：${errText(e)}` });
+    } finally {
+      setDuplicating(false);
+    }
+  });
+
+  const duplicateActiveNode = useStable(async () => {
     if (!activeNode) return;
     await duplicateNodeById(activeNode.id);
-  }, [activeNode, duplicateNodeById]);
+  });
 
   const handleEditorMetaLoaded = useCallback((meta: DocMeta) => {
     if (meta.spaceId && activeNodeIdRef.current === meta.id && activeSpaceIdRef.current !== meta.spaceId) {
@@ -937,9 +951,77 @@ export default function Shell({ token, onLogout }: Props) {
     });
   }, []);
 
+  const noop = useCallback(() => {}, []);
+  const onOpenSearchAll = useCallback(() => openSearchPalette("all"), [openSearchPalette]);
+  const onImportMdRail = useCallback(() => { setDrawerOpen(false); fileInputRef.current?.click(); }, []);
+  const onOpenCaptureRail = useCallback(() => { setCapture({}); setDrawerOpen(false); }, []);
+  const onGoHomeRail = useCallback(() => {
+    setInboxOpen(false);
+    setInboxTabRequest(null);
+    clearActiveNode("push");
+    setDrawerOpen(false);
+  }, [clearActiveNode]);
+  const onOpenInboxAll = useCallback(() => openInbox(), [openInbox]);
+  const onOpenInboxProp = useCallback(() => openInbox("proposals"), [openInbox]);
+  const onOpenLocalGraph = useCallback(() => openGraphModal("local"), [openGraphModal]);
+  const onOpenTrashRail = useCallback(() => { setTrashOpen(true); setDrawerOpen(false); }, []);
+  const onClearPush = useCallback(() => clearActiveNode("push"), [clearActiveNode]);
+  const onToggleComments = useCallback(() => toggleRightPanel("comments"), [toggleRightPanel]);
+  const onOpenHistory = useCallback(() => openRightPanel("revisions"), [openRightPanel]);
+  const onOpenShareStable = useStable((anchorRect: ShareTarget["anchorRect"]) => {
+    if (activeNode && defaultSpaceId) {
+      setShareTarget({ nodeId: activeNode.id, spaceId: activeNode.spaceId || defaultSpaceId, tab: "share", anchorRect });
+    }
+  });
+  const onToggleFavCur = useCallback(() => toggleFavorite(), [toggleFavorite]);
+  const onCopyLinkCur = useCallback(() => { void copyPageLink(); }, [copyPageLink]);
+  const onTopBarMove = useStable(() => { if (activeNode) setMoveTargetNode(activeNode); });
+  const onTopBarTrash = useStable(() => { if (activeNode) void deleteNode(activeNode); });
+  const onOpenBlockAcl = useStable(() => { if (activeNode) setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" }); });
+  const onOpenPerms = useStable(() => {
+    if (!activeNode) return;
+    setInboxOpen(false);
+    setSettingsState({ open: true, tab: "permissions", object: `node:${activeNode.id}`, principalId: null });
+  });
+  const onImportMdTop = useCallback(() => { fileInputRef.current?.click(); }, []);
+  const onOpenExport = useCallback(() => setSingleExportOpen(true), []);
+  const onEditorTitle = useStable((nextTitle: string) => { if (activeNode) syncNodeTitle(activeNode.id, nextTitle); });
+  const onEditorProps = useStable((patch: Record<string, unknown>) => {
+    if (activeNode) return updateNodeProps(activeNode.id, patch);
+  });
+  const onTitleAutoFocused = useStable(() => {
+    setAutoFocusNodeId((cur) => (cur === activeNode?.id ? null : cur));
+  });
+  const onReqInlineComment = useCallback(
+    (req: PendingInlineComment) => {
+      setPendingInlineComment(req);
+      openRightPanel("comments");
+    },
+    [openRightPanel],
+  );
+  const onSelectComment = useCallback(
+    (commentId: string) => {
+      setActiveCommentId(commentId);
+      openRightPanel("comments");
+    },
+    [openRightPanel],
+  );
+
+  const initialEditorMeta = useMemo(() => {
+    if (!activeNode || activeNode.type === "collection" || activeNode.type === "record") return null;
+    const hit = freshNodeMetaRef.current.get(activeNode.id);
+    if (hit && Date.now() - hit.at < 10_000) return { m: hit.meta, f: true };
+    const c = getCachedDocMeta(activeNode.id);
+    if (c) return { m: c, f: false };
+    return activeNodeRecord?.spaceId ? { m: activeNodeRecord as DocMeta, f: false } : null;
+  }, [activeNode, activeNodeRecord]);
+
   const editedRelative = formatEditedRelative(activeNodeRecord?.updatedAt);
   const editedFull = formatEditedFull(activeNodeRecord?.updatedAt);
-  const parent = nodes.find((node) => node.id === activeNode?.parentId);
+  const parent = useMemo(
+    () => nodes.find((node) => node.id === activeNode?.parentId),
+    [nodes, activeNode?.parentId],
+  );
 
   const anyModalOpen =
     (accountMenuOpen && !collapsed) ||
@@ -982,28 +1064,14 @@ export default function Shell({ token, onLogout }: Props) {
         onSetAccountMenuOpen={setAccountMenuOpen}
         onSetCreateOpen={setCreateOpen}
         onToggleRail={toggleRail}
-        onOpenSearch={() => openSearchPalette("all")}
-        onCreateDoc={() => void createDoc()}
-        onCreateCollection={() => void createCollection()}
-        onImportMarkdown={() => {
-          setDrawerOpen(false);
-          fileInputRef.current?.click();
-        }}
-        onOpenCapture={() => {
-          setCapture({});
-          setDrawerOpen(false);
-        }}
-        onGoHome={() => {
-          setInboxOpen(false);
-          setInboxTabRequest(null);
-          clearActiveNode("push");
-          setDrawerOpen(false);
-        }}
-        onOpenInbox={() => openInbox()}
-        onOpenTrash={() => {
-          setTrashOpen(true);
-          setDrawerOpen(false);
-        }}
+        onOpenSearch={onOpenSearchAll}
+        onCreateDoc={createDoc}
+        onCreateCollection={createCollection}
+        onImportMarkdown={onImportMdRail}
+        onOpenCapture={onOpenCaptureRail}
+        onGoHome={onGoHomeRail}
+        onOpenInbox={onOpenInboxAll}
+        onOpenTrash={onOpenTrashRail}
         activeNodeId={activeNode?.id ?? null}
         inboxOpen={inboxOpen}
         inboxTotal={inboxTotal}
@@ -1017,15 +1085,15 @@ export default function Shell({ token, onLogout }: Props) {
         rowMenu={rowMenu}
         onRowMenu={setRowMenu}
         onToggleFolder={handleToggleFolder}
-        onOpenById={(id) => openById(id)}
-        onCreateChild={(n) => void createChild(n)}
-        onToggleFavorite={(id) => toggleFavorite(id)}
-        onCopyLink={(id) => void copyPageLink(id)}
-        onDuplicate={(id) => void duplicateNodeById(id)}
+        onOpenById={openById}
+        onCreateChild={createChild}
+        onToggleFavorite={toggleFavorite}
+        onCopyLink={copyPageLink}
+        onDuplicate={duplicateNodeById}
         onMoveModal={setMoveTargetNode}
-        onMoveNode={(nodeId, opts) => void moveNode(nodeId, opts)}
-        onDelete={(n) => void deleteNode(n)}
-        onRename={(n, title) => void renameNode(n, title)}
+        onMoveNode={moveNode}
+        onDelete={deleteNode}
+        onRename={renameNode}
         onNavHoverPrefetch={onNavHoverPrefetch}
         onCancelNavHoverPrefetch={cancelNavHoverPrefetch}
         presence={presence}
@@ -1080,44 +1148,27 @@ export default function Shell({ token, onLogout }: Props) {
             singleExporting={singleExporting}
             copiedLink={copiedLink}
             duplicating={duplicating}
-            wordCount={wordCount}
+            wordCount={showMenu ? wordCount : 0}
             editedButtonRef={editedButton}
             commentsButtonRef={commentsButton}
             moreButtonRef={moreButton}
-            onOpenParent={(id) => openById(id)}
-            onClearActiveNode={() => clearActiveNode("push")}
+            onOpenParent={openById}
+            onClearActiveNode={onClearPush}
             onTogglePanel={togglePanel}
-            onToggleComments={() => toggleRightPanel("comments")}
-            onOpenHistory={() => openRightPanel("revisions")}
-            onOpenShare={(anchorRect) => {
-              if (!activeNode || !defaultSpaceId) return;
-              setShareTarget({
-                nodeId: activeNode.id,
-                spaceId: activeNode.spaceId ?? defaultSpaceId,
-                tab: "share",
-                anchorRect,
-              });
-            }}
-            onToggleFavorite={() => toggleFavorite()}
-            onUpdatePageStyle={(patch) => void updatePageStyle(patch)}
-            onUpdateReviewState={(next) => void updateReviewState(next)}
-            onCopyLink={() => void copyPageLink()}
-            onDuplicate={() => void duplicateActiveNode()}
-            onMove={() => activeNode && setMoveTargetNode(activeNode)}
-            onTrash={() => activeNode && void deleteNode(activeNode)}
-            onOpenBlockAcl={() => activeNode && setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" })}
-            onOpenPermissions={() => {
-              if (!activeNode) return;
-              setInboxOpen(false);
-              setSettingsState({
-                open: true,
-                tab: "permissions",
-                object: `node:${activeNode.id}`,
-                principalId: null,
-              });
-            }}
-            onImportMarkdown={() => fileInputRef.current?.click()}
-            onOpenExport={() => setSingleExportOpen(true)}
+            onToggleComments={onToggleComments}
+            onOpenHistory={onOpenHistory}
+            onOpenShare={onOpenShareStable}
+            onToggleFavorite={onToggleFavCur}
+            onUpdatePageStyle={updatePageStyle}
+            onUpdateReviewState={updateReviewState}
+            onCopyLink={onCopyLinkCur}
+            onDuplicate={duplicateActiveNode}
+            onMove={onTopBarMove}
+            onTrash={onTopBarTrash}
+            onOpenBlockAcl={onOpenBlockAcl}
+            onOpenPermissions={onOpenPerms}
+            onImportMarkdown={onImportMdTop}
+            onOpenExport={onOpenExport}
           />
 
           {progress && (
@@ -1161,49 +1212,32 @@ export default function Shell({ token, onLogout }: Props) {
             {activeNode ? (
               activeNode.type === "collection" ? (
                 <div className={styles.collectionPane} data-testid="collection-pane">
-                  <Suspense
-                    fallback={
-                      <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入数据库">
-                        {[0, 1, 2, 3, 4].map((i) => (
-                          <div key={i} className={styles.skelLine} style={{ width: "100%" }} />
-                        ))}
-                      </div>
-                    }
-                  >
+                  <Suspense fallback={<PaneSkeleton label="正在载入数据库" widths={[100, 100, 100, 100, 100]} title={false} />}>
                     <CollectionPane
                       key={activeNode.id}
                       collectionId={activeNode.id}
                       title={docTitle}
-                      onTitleChange={(nextTitle: string) => syncNodeTitle(activeNode.id, nextTitle)}
+                      onTitleChange={onEditorTitle}
                       nodeProps={activeNodeRecord?.props}
-                      onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
+                      onUpdateProps={onEditorProps}
                       token={token}
-                      onRecordsChanged={refreshNodes}
-                      onOpenRecordFullPage={(recId: string) => openById(recId)}
+                      onRecordsChanged={noop}
+                      onOpenRecordFullPage={openById}
                       peekCloseSignal={peekCloseSignal}
                       onPeekChange={onPeekChange}
                     />
                   </Suspense>
                 </div>
               ) : activeNode.type === "record" ? (
-                <Suspense
-                  fallback={
-                    <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入记录">
-                      <div className={styles.skelTitle} />
-                      {[84, 72, 90, 64, 78].map((w, i) => (
-                        <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
-                      ))}
-                    </div>
-                  }
-                >
+                <Suspense fallback={<PaneSkeleton label="正在载入记录" widths={[84, 72, 90, 64, 78]} />}>
                   <RecordFullPage
                     key={activeNode.id}
                     recordId={activeNode.id}
                     token={token}
                     pageStyle={activePageStyle}
                     nodeProps={activeNodeRecord?.props}
-                    onUpdateProps={(patch: Record<string, unknown>) => updateNodeProps(activeNode.id, patch)}
-                    onTitleChange={(nextTitle: string) => syncNodeTitle(activeNode.id, nextTitle)}
+                    onUpdateProps={onEditorProps}
+                    onTitleChange={onEditorTitle}
                     onOpenNode={openById}
                     onNodesChanged={refreshNodes}
                     onPresenceChange={setCollabPresence}
@@ -1218,59 +1252,40 @@ export default function Shell({ token, onLogout }: Props) {
                     <EditorPaneComponent
                       nodeId={activeNode.id}
                       token={token}
-                      onTitleChange={(nextTitle) => syncNodeTitle(activeNode.id, nextTitle)}
+                      initialNodeMeta={initialEditorMeta?.m}
+                      initialNodeMetaFresh={initialEditorMeta?.f}
+                      onTitleChange={onEditorTitle}
                       onOpenNode={openById}
                       onNodesChanged={refreshNodes}
                       onPresenceChange={setCollabPresence}
                       pageStyle={activePageStyle}
-                      nodeProps={activeNode.props}
-                      onUpdateProps={(patch) => updateNodeProps(activeNode.id, patch)}
+                      nodeProps={activeNodeRecord?.props}
+                      onUpdateProps={onEditorProps}
                       onWordCountChange={setWordCount}
                       onMetaLoaded={handleEditorMetaLoaded}
                       onSaved={handleEditorSaved}
                       externalTitle={externalTitle}
                       autoFocusTitle={activeNode.id === autoFocusNodeId}
-                      onTitleAutoFocused={() =>
-                        setAutoFocusNodeId((cur) => (cur === activeNode.id ? null : cur))
-                      }
+                      onTitleAutoFocused={onTitleAutoFocused}
                       activeCommentId={activeCommentId}
-                      onRequestInlineComment={(req) => {
-                        setPendingInlineComment(req);
-                        openRightPanel("comments");
-                      }}
-                      onSelectComment={(commentId) => {
-                        setActiveCommentId(commentId);
-                        openRightPanel("comments");
-                      }}
+                      onRequestInlineComment={onReqInlineComment}
+                      onSelectComment={onSelectComment}
                       removeCommentSignal={removeCommentSignal}
                       focusCommentSignal={focusCommentSignal}
                       onInboxChanged={refreshInboxCount}
-                      onOpenInbox={() => openInbox("proposals")}
-                      onOpenGraph={() => openGraphModal("local")}
+                      onOpenInbox={onOpenInboxProp}
+                      onOpenGraph={onOpenLocalGraph}
                     />
                   ) : (
-                    <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入编辑器">
-                      <div className={styles.skelTitle} />
-                      {[92, 78, 86, 64, 90, 72, 48].map((w, i) => (
-                        <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
-                      ))}
-                    </div>
+                    <PaneSkeleton label="正在载入编辑器" widths={[92, 78, 86, 64, 90, 72, 48]} />
                   )}
                 </EditorBoundary>
               )
             ) : (
-              <Suspense
-                fallback={
-                  <div className={styles.editorSkeleton} aria-busy="true" aria-label="正在载入首页">
-                    <div className={styles.skelTitle} />
-                    {[90, 75, 82, 60].map((w, i) => (
-                      <div key={i} className={styles.skelLine} style={{ width: `${w}%` }} />
-                    ))}
-                  </div>
-                }
-              >
+              <Suspense fallback={<PaneSkeleton label="正在载入首页" widths={[90, 75, 82, 60]} />}>
                 <HomePane
                   token={token}
+                  spaceId={defaultSpaceId}
                   spaceName={spaceName}
                   spaceCount={spaces.length}
                   nodes={sidebarNodes}

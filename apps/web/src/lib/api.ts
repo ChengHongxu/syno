@@ -40,6 +40,44 @@ export const CACHEABLE_READ_OPS: ReadonlySet<string> = new Set([
   "inbox.summary",
 ]);
 
+const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
+  ...CACHEABLE_READ_OPS,
+  "principal.whoami",
+  "proposal.list",
+  "comment.list",
+  "node.edges",
+  "appearance.get",
+  "workspace.getAgentsFrozen",
+]);
+
+const MEM_TTL_MS: Record<string, number> = {
+  "principal.list": 30_000,
+  "space.list": 10_000,
+  "appearance.get": 10_000,
+};
+
+const inFlight = new Map<string, Promise<unknown>>();
+const memCache = new Map<string, { data: unknown; expiresAt: number }>();
+let cacheEpoch = 0;
+export let authEpoch = 0;
+
+function tokenKey(token: string): string {
+  return token.length > 16 ? `${token.length}:${token.slice(0, 6)}:${token.slice(-8)}` : token;
+}
+
+function clearMemCacheOps(ops: readonly string[]): void {
+  cacheEpoch += 1;
+  for (const key of memCache.keys()) {
+    if (ops.some((op) => key.includes(`:${op}:`))) memCache.delete(key);
+  }
+}
+
+async function readOfflineCache<T>(name: string, body: unknown): Promise<T | null> {
+  const cached = await getCachedOp<T>(name, body);
+  if (cached !== null) notifyOfflineCacheHit(name);
+  return cached;
+}
+
 const READ_ONLY_OP_RE = /\.(list|get|query|search|summary|whoami|backlinks|revisions|diff|status|preview)$/;
 
 export const OFFLINE_CACHE_HIT_EVENT = "syno:offline-cache-hit";
@@ -96,20 +134,31 @@ function invalidateAfterWrite(name: string, body: unknown): void {
   if (CACHEABLE_READ_OPS.has(name) || READ_ONLY_OP_RE.test(name)) return;
 
   const opsToInvalidate: string[] = [];
+  const memToInvalidate: string[] = [];
   if (name.startsWith("node.")) {
     opsToInvalidate.push("node.list", "collection.query", "inbox.summary", "node.backlinks");
   } else if (name.startsWith("record.") || name.startsWith("collection.")) {
     opsToInvalidate.push("collection.query", "node.list", "inbox.summary");
   } else if (name.startsWith("space.")) {
     opsToInvalidate.push("space.list", "node.list");
+    memToInvalidate.push("space.list");
   } else if (name.startsWith("proposal.")) {
     opsToInvalidate.push("inbox.summary", "node.list", "collection.query");
   } else if (name.startsWith("comment.")) {
     opsToInvalidate.push("inbox.summary");
   } else if (name.startsWith("agent.") || name.startsWith("principal.")) {
     opsToInvalidate.push("agent.list", "principal.list");
+    memToInvalidate.push("principal.list");
+  } else if (name.startsWith("appearance.")) {
+    memToInvalidate.push("appearance.get");
+  } else if (name.startsWith("grant.") || name.startsWith("workspace.")) {
+    opsToInvalidate.push("space.list", "principal.list");
+    memToInvalidate.push("space.list", "principal.list");
   }
 
+  if (memToInvalidate.length > 0) {
+    clearMemCacheOps(memToInvalidate);
+  }
   if (opsToInvalidate.length > 0) {
     void invalidateOps(opsToInvalidate);
   }
@@ -133,61 +182,81 @@ export function authHeaders(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}` };
 }
 
-export async function callOp<T>(
+export function callOp<T>(
   name: string,
   body: unknown,
   token: string,
 ): Promise<T> {
   const cacheable = CACHEABLE_READ_OPS.has(name);
+  const dedupe = DEDUPE_READ_OPS.has(name);
+  const ttl = MEM_TTL_MS[name] ?? 0;
+  const reqKey = dedupe ? `${tokenKey(token)}:${makeCacheKey(name, body)}` : "";
 
-  if (cacheable && typeof navigator !== "undefined" && navigator.onLine === false) {
-    const cached = await getCachedOp<T>(name, body);
-    if (cached !== null) {
-      notifyOfflineCacheHit(name);
-      return cached;
+  if (ttl > 0) {
+    const hit = memCache.get(reqKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return Promise.resolve(hit.data as T);
     }
+    if (hit) memCache.delete(reqKey);
   }
 
-  try {
-    const res = await fetch(`/api/ops/${name}`, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "content-type": "application/json",
-        ...authHeaders(token),
-      },
-      body: JSON.stringify(body),
-    });
+  if (dedupe) {
+    const existing = inFlight.get(reqKey);
+    if (existing) return existing as Promise<T>;
+  }
 
-    if (!res.ok) {
-      const err = (await res.json().catch(() => ({ error: { code: "unknown", message: res.statusText } }))) as
-        | { error: ApiError }
-        | undefined;
-      throw new SynoApiError(
-        err?.error?.code ?? "unknown",
-        err?.error?.message ?? res.statusText,
-        res.status,
-      );
+  const epoch = cacheEpoch;
+  const run = async (): Promise<T> => {
+    if (cacheable && typeof navigator !== "undefined" && navigator.onLine === false) {
+      const cached = await readOfflineCache<T>(name, body);
+      if (cached !== null) return cached;
     }
 
-    const data = (await res.json()) as T;
-    notifyNetworkLive();
-    if (cacheable) {
-      void putCachedOp(name, body, data);
-    } else {
-      invalidateAfterWrite(name, body);
-    }
-    return data;
-  } catch (err) {
-    if (cacheable && isNetworkFailure(err)) {
-      const cached = await getCachedOp<T>(name, body);
-      if (cached !== null) {
-        notifyOfflineCacheHit(name);
-        return cached;
+    try {
+      const res = await fetch(`/api/ops/${name}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", ...authHeaders(token) },
+        body: JSON.stringify(body),
+      });
+
+      if (!res.ok) {
+        const raw = (await res.json().catch(() => null)) as { error?: ApiError } | null;
+        const apiErr = raw?.error;
+        if (!apiErr && (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504)) {
+          if (cacheable) {
+            const cached = await readOfflineCache<T>(name, body);
+            if (cached !== null) return cached;
+          }
+          throw new SynoApiError("backend_unavailable", "后端服务暂不可用（请确认服务端已启动）", res.status);
+        }
+        throw new SynoApiError(apiErr?.code ?? "unknown", apiErr?.message ?? res.statusText, res.status);
       }
+
+      const data = (await res.json()) as T;
+      notifyNetworkLive();
+      if (ttl > 0 && epoch === cacheEpoch) memCache.set(reqKey, { data, expiresAt: Date.now() + ttl });
+      if (cacheable) void putCachedOp(name, body, data);
+      else invalidateAfterWrite(name, body);
+      return data;
+    } catch (err) {
+      if (cacheable && isNetworkFailure(err)) {
+        const cached = await readOfflineCache<T>(name, body);
+        if (cached !== null) return cached;
+      }
+      throw err;
     }
-    throw err;
+  };
+
+  const promise = run();
+  if (dedupe) {
+    inFlight.set(reqKey, promise);
+    const clear = () => {
+      if (inFlight.get(reqKey) === promise) inFlight.delete(reqKey);
+    };
+    promise.then(clear, clear);
   }
+  return promise;
 }
 
 /* ------------------------------ 主体缓存 ------------------------------ */
@@ -201,6 +270,12 @@ export interface PrincipalSelf {
 }
 
 let principalCache: { token: string; self: PrincipalSelf } | null = null;
+let principalPromise: { token: string; promise: Promise<PrincipalSelf> } | null = null;
+
+/** 同步读取已缓存的自身主体信息（未命中返回 null） */
+export function getCachedPrincipalSelf(token: string): PrincipalSelf | null {
+  return principalCache?.token === token ? principalCache.self : null;
+}
 
 /**
  * 当前 token 对应的主体 ID，进程内缓存一次。
@@ -212,17 +287,37 @@ export async function getPrincipalId(token: string): Promise<string> {
   return (await getPrincipalSelf(token)).id;
 }
 
-/** 完整的自身主体信息。同一个 token 只打一次网络请求。 */
-export async function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
-  if (principalCache?.token === token) return principalCache.self;
-  const data = await callOp<{ principal: PrincipalSelf }>("principal.whoami", {}, token);
-  principalCache = { token, self: data.principal };
-  return data.principal;
+/** 完整的自身主体信息。同一个 token 只打一次网络请求（并发调用共享同一在途 Promise）。 */
+export function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
+  if (principalCache?.token === token) return Promise.resolve(principalCache.self);
+  if (principalPromise?.token === token) return principalPromise.promise;
+  const promise = callOp<{ principal: PrincipalSelf }>("principal.whoami", {}, token)
+    .then((data) => {
+      principalCache = { token, self: data.principal };
+      return data.principal;
+    })
+    .finally(() => {
+      if (principalPromise?.promise === promise) principalPromise = null;
+    });
+  principalPromise = { token, promise };
+  return promise;
 }
 
 /** 退出登录时调用，避免下一个账号复用上一个账号的缓存键与离线缓存 */
 export function resetPrincipalCache(): void {
   principalCache = null;
+  principalPromise = null;
+  memCache.clear();
+  inFlight.clear();
+  cacheEpoch += 1;
+  authEpoch += 1;
   lastServedFromCache = false;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem("syno:offline-queue:last-principal");
+    }
+  } catch {
+    /* ignore */
+  }
   void clearRpcCache();
 }

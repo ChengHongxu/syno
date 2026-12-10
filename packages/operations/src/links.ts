@@ -17,7 +17,7 @@ import {
   type BlockEdgeKind,
   type BlockTree,
 } from "@syno/blocks";
-import { nodeViewerAclExistsSql } from "./policy.js";
+import { hasWorkspaceRelation, nodeViewerAclExistsSql } from "./policy.js";
 import {
   expandWithDescendants,
   loadBulkDenyReadByNode,
@@ -312,69 +312,159 @@ function expandedHiddenSet(doc: unknown, denyRead: ReadonlySet<string> | undefin
   return hidden;
 }
 
-/**
- * 反链与入向关系查询：谁引用、块级引用、同步嵌入或通过集合字段关联了当前节点。
- * 严格按来源节点 ACL（nodeViewerAclExistsSql）与块级 deny_read 过滤。
- */
-export async function queryBacklinks(
+async function loadDocsByIds(
+  c: PoolClient,
+  workspaceId: string,
+  nodeIds: string[],
+): Promise<Map<string, unknown>> {
+  const map = new Map<string, unknown>();
+  if (nodeIds.length === 0) return map;
+  const res = await c.query<{ id: string; doc: unknown }>(
+    "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
+    [workspaceId, nodeIds],
+  );
+  for (const r of res.rows) {
+    map.set(r.id, r.doc);
+  }
+  return map;
+}
+
+interface BacklinksInternalResult {
+  rows: BacklinkRow[];
+  targetDocLoaded: boolean;
+  targetDoc: unknown;
+}
+
+async function queryBacklinksInternal(
   c: PoolClient,
   workspaceId: string,
   targetNodeId: string,
   subject: string,
   limit: number,
   principal?: PrincipalRow,
-): Promise<BacklinkRow[]> {
-  const targetDocRes = await c.query<{ doc: unknown }>(
-    "select doc from nodes where id = $1 and workspace_id = $2",
-    [targetNodeId, workspaceId],
-  );
-  const targetDoc = targetDocRes.rows[0]?.doc ?? null;
+  opts?: {
+    hasWsViewer?: boolean;
+    preloadedTargetAcl?: { denyRead: Set<string>; denyWrite: Set<string> };
+  },
+): Promise<BacklinksInternalResult> {
+  const hasWsViewer =
+    opts?.hasWsViewer ?? (principal ? await hasWorkspaceRelation(c, principal, "viewer") : false);
 
-  const res = await c.query<{
-    src_node: string;
-    src_block: string | null;
-    dst_block: string | null;
-    kind: MaterializedEdgeKind;
-    props: Record<string, unknown> | null;
-    title: string;
-    type: string;
-    parent_id: string | null;
-    doc: unknown;
-    updated_at: Date;
-    space_id: string;
-  }>(
-    `select distinct on (e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''))
-            e.src_node, e.src_block, e.dst_block, e.kind, e.props,
-            n.title, n.type, n.parent_id, n.doc, n.updated_at, n.space_id
-       from edges e
-       join nodes n on n.id = e.src_node
-      where e.workspace_id = $1
-        and e.dst_node = $2
-        and e.src_node <> $2
-        and n.deleted_at is null
-        -- 引用了你不代表你有权看：来源节点单独过一遍 ACL
-        and ${nodeViewerAclExistsSql("$3", "n")}
-      order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
-      limit $4`,
-    [workspaceId, targetNodeId, subject, limit],
-  );
+  const res = hasWsViewer
+    ? await c.query<{
+        src_node: string;
+        src_block: string | null;
+        dst_block: string | null;
+        kind: MaterializedEdgeKind;
+        props: Record<string, unknown> | null;
+        title: string;
+        type: string;
+        parent_id: string | null;
+        updated_at: Date;
+        space_id: string;
+      }>(
+        `select distinct on (e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''))
+                e.src_node, e.src_block, e.dst_block, e.kind, e.props,
+                n.title, n.type, n.parent_id, n.updated_at, n.space_id
+           from edges e
+           join nodes n on n.id = e.src_node
+          where e.workspace_id = $1
+            and e.dst_node = $2
+            and e.src_node <> $2
+            and n.deleted_at is null
+          order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
+          limit $3`,
+        [workspaceId, targetNodeId, limit],
+      )
+    : await c.query<{
+        src_node: string;
+        src_block: string | null;
+        dst_block: string | null;
+        kind: MaterializedEdgeKind;
+        props: Record<string, unknown> | null;
+        title: string;
+        type: string;
+        parent_id: string | null;
+        updated_at: Date;
+        space_id: string;
+      }>(
+        `select distinct on (e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''))
+                e.src_node, e.src_block, e.dst_block, e.kind, e.props,
+                n.title, n.type, n.parent_id, n.updated_at, n.space_id
+           from edges e
+           join nodes n on n.id = e.src_node
+          where e.workspace_id = $1
+            and e.dst_node = $2
+            and e.src_node <> $2
+            and n.deleted_at is null
+            -- 引用了你不代表你有权看：来源节点单独过一遍 ACL
+            and ${nodeViewerAclExistsSql("$3", "n", false, "$1")}
+          order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
+          limit $4`,
+        [workspaceId, targetNodeId, subject, limit],
+      );
+
+  if (res.rows.length === 0) {
+    return { rows: [], targetDocLoaded: false, targetDoc: null };
+  }
+
+  let targetDocLoaded = false;
+  let targetDoc: unknown = null;
+  const ensureTargetDoc = async (): Promise<unknown> => {
+    if (!targetDocLoaded) {
+      const targetDocRes = await c.query<{ doc: unknown }>(
+        "select doc from nodes where id = $1 and workspace_id = $2",
+        [targetNodeId, workspaceId],
+      );
+      targetDoc = targetDocRes.rows[0]?.doc ?? null;
+      targetDocLoaded = true;
+    }
+    return targetDoc;
+  };
 
   let hiddenTarget = new Set<string>();
   const hiddenSrcByNode = new Map<string, Set<string>>();
+  let srcDenyMap = new Map<string, Set<string>>();
+
   if (principal) {
-    const targetAcl = await loadEffectiveBlockRestrictions(c, principal, targetNodeId);
-    hiddenTarget = expandedHiddenSet(targetDoc, targetAcl.denyRead);
-    const srcIds = [...new Set(res.rows.map((r) => r.src_node))];
-    const srcDenyMap = await loadBulkDenyReadByNode(c, principal, srcIds);
-    if (srcDenyMap.size > 0) {
-      const docBySrc = new Map<string, unknown>();
-      for (const r of res.rows) {
-        if (!docBySrc.has(r.src_node)) docBySrc.set(r.src_node, r.doc);
-      }
-      for (const [nid, denySet] of srcDenyMap) {
-        hiddenSrcByNode.set(nid, expandedHiddenSet(docBySrc.get(nid), denySet));
-      }
+    const targetAcl =
+      opts?.preloadedTargetAcl ??
+      (res.rows.some((r) => Boolean(r.dst_block))
+        ? await loadEffectiveBlockRestrictions(c, principal, targetNodeId)
+        : { denyRead: new Set<string>(), denyWrite: new Set<string>() });
+    if (targetAcl.denyRead.size > 0) {
+      hiddenTarget = expandedHiddenSet(await ensureTargetDoc(), targetAcl.denyRead);
     }
+    const srcIds = [...new Set(res.rows.map((r) => r.src_node))];
+    srcDenyMap = await loadBulkDenyReadByNode(c, principal, srcIds);
+  }
+
+  // 仅当存在同步嵌入块（需要目标块文案）或来源节点命中 deny_read / 缺失 props.snippet 时才按需加载大 JSONB doc
+  const needTargetDocForEmbeds = res.rows.some(
+    (r) => r.kind === "embeds" && Boolean(r.dst_block) && !hiddenTarget.has(r.dst_block!),
+  );
+  if (needTargetDocForEmbeds) {
+    await ensureTargetDoc();
+  }
+
+  const srcIdsNeedingDoc = new Set<string>(srcDenyMap.keys());
+  for (const r of res.rows) {
+    if (
+      r.kind !== "rel_field" &&
+      r.kind !== "embeds" &&
+      r.src_block &&
+      !(typeof r.props?.["snippet"] === "string" && r.props["snippet"].trim().length > 0)
+    ) {
+      srcIdsNeedingDoc.add(r.src_node);
+    }
+  }
+  const docBySrc =
+    srcIdsNeedingDoc.size > 0
+      ? await loadDocsByIds(c, workspaceId, [...srcIdsNeedingDoc])
+      : new Map<string, unknown>();
+
+  for (const [nid, denySet] of srcDenyMap) {
+    hiddenSrcByNode.set(nid, expandedHiddenSet(docBySrc.get(nid), denySet));
   }
 
   const out: BacklinkRow[] = [];
@@ -391,10 +481,8 @@ export async function queryBacklinks(
       const targetText = r.dst_block ? snippetOf(targetDoc, r.dst_block) : "";
       snippet = targetText ? `同步嵌入块：${targetText}` : "同步嵌入块";
     } else if (r.src_block) {
-      snippet = snippetOf(r.doc, r.src_block);
-      if (!snippet && typeof r.props?.["snippet"] === "string") {
-        snippet = r.props["snippet"];
-      }
+      const storedSnippet = typeof r.props?.["snippet"] === "string" ? r.props["snippet"] : "";
+      snippet = storedSnippet || snippetOf(docBySrc.get(r.src_node), r.src_block);
     }
     out.push({
       sourceNodeId: r.src_node,
@@ -410,7 +498,23 @@ export async function queryBacklinks(
       spaceId: r.space_id,
     });
   }
-  return out;
+  return { rows: out, targetDocLoaded, targetDoc };
+}
+
+/**
+ * 反链与入向关系查询：谁引用、块级引用、同步嵌入或通过集合字段关联了当前节点。
+ * 严格按来源节点 ACL（nodeViewerAclExistsSql）与块级 deny_read 过滤。
+ */
+export async function queryBacklinks(
+  c: PoolClient,
+  workspaceId: string,
+  targetNodeId: string,
+  subject: string,
+  limit: number,
+  principal?: PrincipalRow,
+): Promise<BacklinkRow[]> {
+  const res = await queryBacklinksInternal(c, workspaceId, targetNodeId, subject, limit, principal);
+  return res.rows;
 }
 
 export interface MaterializedEdgeItem {
@@ -435,52 +539,92 @@ export async function queryNodeEdges(
   limit: number,
   principal?: PrincipalRow,
 ): Promise<MaterializedEdgeItem[]> {
-  const incoming = await queryBacklinks(c, workspaceId, nodeId, subject, limit, principal);
-  const outRes = await c.query<{
-    src_block: string | null;
-    dst_node: string | null;
-    dst_block: string | null;
-    dst_text: string | null;
-    kind: MaterializedEdgeKind;
-    props: Record<string, unknown> | null;
-    dst_title: string | null;
-    dst_type: string | null;
-    dst_parent_id: string | null;
-    dst_doc: unknown;
-  }>(
-    `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
-            d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id, d.doc as dst_doc
-       from edges e
-       left join nodes d on d.id = e.dst_node and d.deleted_at is null
-      where e.workspace_id = $1
-        and e.src_node = $2
-        and (
-          (e.kind = 'uncreated' and e.dst_node is null)
-          or (d.id is not null and ${nodeViewerAclExistsSql("$3", "d")})
-        )
-      order by e.id asc
-      limit $4`,
-    [workspaceId, nodeId, subject, limit],
+  const hasWsViewer = principal ? await hasWorkspaceRelation(c, principal, "viewer") : false;
+  const targetAcl = principal
+    ? await loadEffectiveBlockRestrictions(c, principal, nodeId)
+    : undefined;
+
+  const incomingRes = await queryBacklinksInternal(
+    c,
+    workspaceId,
+    nodeId,
+    subject,
+    limit,
+    principal,
+    { hasWsViewer, preloadedTargetAcl: targetAcl },
   );
+  const incoming = incomingRes.rows;
+
+  const outRes = hasWsViewer
+    ? await c.query<{
+        src_block: string | null;
+        dst_node: string | null;
+        dst_block: string | null;
+        dst_text: string | null;
+        kind: MaterializedEdgeKind;
+        props: Record<string, unknown> | null;
+        dst_title: string | null;
+        dst_type: string | null;
+        dst_parent_id: string | null;
+      }>(
+        `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
+                d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id
+           from edges e
+           left join nodes d on d.id = e.dst_node and d.deleted_at is null
+          where e.workspace_id = $1
+            and e.src_node = $2
+            and (
+              (e.kind = 'uncreated' and e.dst_node is null)
+              or d.id is not null
+            )
+          order by e.id asc
+          limit $3`,
+        [workspaceId, nodeId, limit],
+      )
+    : await c.query<{
+        src_block: string | null;
+        dst_node: string | null;
+        dst_block: string | null;
+        dst_text: string | null;
+        kind: MaterializedEdgeKind;
+        props: Record<string, unknown> | null;
+        dst_title: string | null;
+        dst_type: string | null;
+        dst_parent_id: string | null;
+      }>(
+        `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
+                d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id
+           from edges e
+           left join nodes d on d.id = e.dst_node and d.deleted_at is null
+          where e.workspace_id = $1
+            and e.src_node = $2
+            and (
+              (e.kind = 'uncreated' and e.dst_node is null)
+              or (d.id is not null and ${nodeViewerAclExistsSql("$3", "d", false, "$1")})
+            )
+          order by e.id asc
+          limit $4`,
+        [workspaceId, nodeId, subject, limit],
+      );
 
   let hiddenSrc = new Set<string>();
   const hiddenDstByNode = new Map<string, Set<string>>();
   if (principal && outRes.rows.length > 0) {
-    const srcAcl = await loadEffectiveBlockRestrictions(c, principal, nodeId);
-    if (srcAcl.denyRead.size > 0) {
-      const srcDocRes = await c.query<{ doc: unknown }>(
-        "select doc from nodes where id = $1 and workspace_id = $2",
-        [nodeId, workspaceId],
-      );
-      hiddenSrc = expandedHiddenSet(srcDocRes.rows[0]?.doc ?? null, srcAcl.denyRead);
+    if (targetAcl && targetAcl.denyRead.size > 0 && outRes.rows.some((r) => Boolean(r.src_block))) {
+      let srcDoc = incomingRes.targetDoc;
+      if (!incomingRes.targetDocLoaded) {
+        const srcDocRes = await c.query<{ doc: unknown }>(
+          "select doc from nodes where id = $1 and workspace_id = $2",
+          [nodeId, workspaceId],
+        );
+        srcDoc = srcDocRes.rows[0]?.doc ?? null;
+      }
+      hiddenSrc = expandedHiddenSet(srcDoc, targetAcl.denyRead);
     }
     const dstIds = [...new Set(outRes.rows.map((r) => r.dst_node).filter((x): x is string => Boolean(x)))];
     const dstDenyMap = await loadBulkDenyReadByNode(c, principal, dstIds);
     if (dstDenyMap.size > 0) {
-      const docByDst = new Map<string, unknown>();
-      for (const r of outRes.rows) {
-        if (r.dst_node && !docByDst.has(r.dst_node)) docByDst.set(r.dst_node, r.dst_doc);
-      }
+      const docByDst = await loadDocsByIds(c, workspaceId, [...dstDenyMap.keys()]);
       for (const [nid, denySet] of dstDenyMap) {
         hiddenDstByNode.set(nid, expandedHiddenSet(docByDst.get(nid), denySet));
       }

@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef } from "react";
+import { memo, Suspense, useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { Button, IconButton } from "@syno/ui";
 import { CommentIcon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
@@ -59,7 +59,7 @@ export interface TopBarProps {
   onOpenExport: () => void;
 }
 
-export default function TopBar({
+const TopBar = memo(function TopBar({
   narrow,
   drawerOpen,
   onToggleRail,
@@ -325,4 +325,6 @@ export default function TopBar({
       )}
     </header>
   );
-}
+});
+
+export default TopBar;

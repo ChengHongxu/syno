@@ -3,7 +3,7 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { hasWorkspaceRelation, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "../block-acl.js";
 import { hasNodesPlainTextColumn, recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
@@ -205,12 +205,16 @@ export const search = defineOp({
       };
     }
 
+    const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool);
+
     const runCandidatesQuery = async (allowBm25: boolean): Promise<{
       rows: SearchCandidateRow[];
       engine: SearchEngine;
     }> => {
-      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null, subject];
-      const aclSql = nodeViewerAclExistsSql("$3", "n");
+      const params: unknown[] = hasWsViewer
+        ? [ctx.principal.workspace_id, input.spaceId ?? null]
+        : [ctx.principal.workspace_id, input.spaceId ?? null, subject];
+      const aclSql = hasWsViewer ? "true" : nodeViewerAclExistsSql("$3", "n", false, "$1");
       const ctes: string[] = [];
 
       if (useLexical) {

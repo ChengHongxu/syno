@@ -63,6 +63,7 @@ export function useEditorDocEffects({
   const [docVersion, setDocVersion] = useState(0);
   const flashedHashRef = useRef<string>("");
   const lastWordCountRef = useRef<number | null>(null);
+  const hasActiveCommentMarkRef = useRef(false);
 
   const nodeIdRef = useRef(nodeId);
   nodeIdRef.current = nodeId;
@@ -76,6 +77,7 @@ export function useEditorDocEffects({
   useEffect(() => {
     flashedHashRef.current = "";
     lastWordCountRef.current = null;
+    hasActiveCommentMarkRef.current = false;
   }, [nodeId]);
 
   useEffect(() => {
@@ -220,18 +222,22 @@ export function useEditorDocEffects({
     return () => window.clearTimeout(timer);
   }, [editor, docVersion]);
 
-  // 行内评论高亮、删除与滚动定位
+  // 行内评论高亮、删除与滚动定位：无激活评论且此前未高亮时跳过全 DOM 查询
   useEffect(() => {
+    if (activeCommentId === null && !hasActiveCommentMarkRef.current) return;
     const root = bodyRef.current;
     if (!root) return;
+    let anyActive = false;
     for (const el of root.querySelectorAll<HTMLElement>("[data-comment-id]")) {
       const id = el.getAttribute("data-comment-id");
       if (activeCommentId && id === activeCommentId) {
         el.setAttribute("data-comment-active", "true");
+        anyActive = true;
       } else {
         el.removeAttribute("data-comment-active");
       }
     }
+    hasActiveCommentMarkRef.current = anyActive;
   }, [activeCommentId, docVersion, bodyRef]);
 
   useEffect(() => {

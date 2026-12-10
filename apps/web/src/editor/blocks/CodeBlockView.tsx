@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import {
   CODE_LANGUAGES,
-  LOWLIGHT_REFRESH_META,
   ensureLowlightLoaded,
+  normalizeCodeLanguage,
 } from "@syno/editor";
 import type { MermaidTheme } from "./MermaidPreview.tsx";
 import styles from "./CodeBlockView.module.css";
@@ -25,23 +25,39 @@ const AVAILABLE_LANGUAGES = CODE_LANGUAGES.some((opt) => opt.value === "mermaid"
   ? CODE_LANGUAGES
   : [...CODE_LANGUAGES, MERMAID_LANG_OPTION];
 
+const LANGUAGE_LABEL_MAP = new Map<string, string>();
+for (const opt of AVAILABLE_LANGUAGES) {
+  if (opt.value) LANGUAGE_LABEL_MAP.set(opt.value.toLowerCase(), opt.label);
+  if (opt.aliases) {
+    for (const alias of opt.aliases) {
+      LANGUAGE_LABEL_MAP.set(alias.toLowerCase(), opt.label);
+    }
+  }
+}
+
 function isMermaidLanguage(value: string): boolean {
-  const norm = value.trim().toLowerCase();
-  return norm === "mermaid" || norm === "mmd";
+  return normalizeCodeLanguage(value) === "mermaid";
 }
 
 function languageLabel(value: string): string {
-  const norm = value.trim().toLowerCase();
-  const hit = AVAILABLE_LANGUAGES.find(
-    (opt) =>
-      opt.value === norm ||
-      opt.aliases?.some((a) => a.toLowerCase() === norm),
-  );
-  if (hit) return hit.label;
-  return norm || "自动识别";
+  const raw = value.trim().toLowerCase();
+  if (!raw) return "自动识别";
+  const direct = LANGUAGE_LABEL_MAP.get(raw);
+  if (direct) return direct;
+  const norm = normalizeCodeLanguage(raw);
+  if (norm) {
+    const normHit = LANGUAGE_LABEL_MAP.get(norm);
+    if (normHit) return normHit;
+  }
+  return raw;
 }
 
-export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps) {
+export const CodeBlockView = memo(function CodeBlockView({
+  node,
+  updateAttributes,
+  editor,
+  getPos,
+}: NodeViewProps) {
   const language = String(node.attrs["language"] ?? "");
   const isMermaid = isMermaidLanguage(language);
   const wrap = Boolean(node.attrs["wrap"]);
@@ -79,18 +95,16 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
     });
   };
 
-  // 确保代码块挂载后 lowlight 语法包已加载并刷新高亮
-  useEffect(() => {
-    let alive = true;
-    void ensureLowlightLoaded().then(() => {
-      if (alive && !editor.isDestroyed) {
-        editor.view.dispatch(editor.state.tr.setMeta(LOWLIGHT_REFRESH_META, true));
+  const getCurrentText = () => {
+    if (!editor.isDestroyed && typeof getPos === "function") {
+      const pos = getPos();
+      if (typeof pos === "number") {
+        const cur = editor.state.doc.nodeAt(pos);
+        if (cur) return cur.textContent;
       }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [editor]);
+    }
+    return node.textContent;
+  };
 
   useEffect(() => () => { window.clearTimeout(copyTimerRef.current); }, []);
 
@@ -128,23 +142,17 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
   const selectLanguage = (val: string) => {
     updateAttributes({ language: val || null });
     if (isMermaidLanguage(val)) {
-      setMermaidMode(node.textContent.trim().length > 0 ? "preview" : "split");
+      setMermaidMode(getCurrentText().trim().length > 0 ? "preview" : "split");
     }
     setLangMenu(null);
     setSearch("");
-    // 立即刷新语法高亮 Decoration，避免光标不在代码块内时未重算
-    void ensureLowlightLoaded().then(() => {
-      if (!editor.isDestroyed) {
-        editor.view.dispatch(editor.state.tr.setMeta(LOWLIGHT_REFRESH_META, true));
-      }
-    });
-    if (!editor.isDestroyed) {
-      editor.view.dispatch(editor.state.tr.setMeta(LOWLIGHT_REFRESH_META, true));
-    }
+    // updateAttributes 已产生 docChanged，由 lazyLowlightPlugin 仅增量重算本块；
+    // 仅需确保 lowlight 语言包开始按需加载（首次加载完毕时由插件统一刷新一次）
+    void ensureLowlightLoaded();
   };
 
   const copyCode = async () => {
-    const text = node.textContent;
+    const text = getCurrentText();
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -359,7 +367,7 @@ export function CodeBlockView({ node, updateAttributes, editor }: NodeViewProps)
       </div>
     </NodeViewWrapper>
   );
-}
+});
 
 function ChevronDownIcon() {
   return (

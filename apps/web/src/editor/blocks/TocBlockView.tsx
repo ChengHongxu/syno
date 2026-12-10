@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import {
   extractEditorHeadings,
@@ -7,7 +7,25 @@ import {
 } from "../headings.ts";
 import styles from "./TocBlockView.module.css";
 
-export function TocBlockView({ editor, selected }: NodeViewProps) {
+function headingsEqual(a: readonly EditorHeadingItem[], b: readonly EditorHeadingItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.key !== y.key ||
+      x.level !== y.level ||
+      x.text !== y.text ||
+      x.blockId !== y.blockId ||
+      (x.blockId === null && x.pos !== y.pos)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const TocBlockView = memo(function TocBlockView({ editor, selected }: NodeViewProps) {
   const listId = useId();
   const [collapsed, setCollapsed] = useState(false);
   const [headings, setHeadings] = useState<EditorHeadingItem[]>(() =>
@@ -15,11 +33,21 @@ export function TocBlockView({ editor, selected }: NodeViewProps) {
   );
 
   useEffect(() => {
-    const sync = () => setHeadings(extractEditorHeadings(editor));
+    let timer: number | null = null;
+    const sync = () => {
+      timer = null;
+      const next = extractEditorHeadings(editor);
+      setHeadings((prev) => (headingsEqual(prev, next) ? prev : next));
+    };
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(sync, 200);
+    };
     sync();
-    editor.on("update", sync);
+    editor.on("update", schedule);
     return () => {
-      editor.off("update", sync);
+      editor.off("update", schedule);
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, [editor]);
 
@@ -82,7 +110,7 @@ export function TocBlockView({ editor, selected }: NodeViewProps) {
         ))}
     </NodeViewWrapper>
   );
-}
+});
 
 function ChevronIcon(props: React.SVGProps<SVGSVGElement>) {
   return (

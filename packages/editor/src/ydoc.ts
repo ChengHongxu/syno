@@ -94,8 +94,9 @@ export function migrateLegacyYDoc(ydoc: Y.Doc): boolean {
   const targets: Y.XmlElement[] = [];
 
   const scan = (container: Y.XmlFragment | Y.XmlElement) => {
-    for (let i = 0; i < container.length; i++) {
-      const child = container.get(i);
+    const children = container.toArray();
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
       if (!(child instanceof Y.XmlElement)) continue;
       if (child.nodeName === "toggle") {
         const first = child.length > 0 ? child.get(0) : null;
@@ -336,34 +337,40 @@ export function patchYDocIncremental(tree: BlockTree, schema: Schema, ydoc: Y.Do
  */
 export function dedupeTopLevelBlocks(ydoc: Y.Doc): string[] {
   const fragment = ydoc.getXmlFragment(FRAGMENT);
-  const seen = new Map<string, string>();
+  const children = fragment.toArray();
+  // 仅在真正撞号时才惰性计算昂贵的 child.toString()，正常文档零序列化开销
+  const seen = new Map<string, { el: Y.XmlElement; sig: string | null }>();
   const extra: number[] = [];
-  const reid: number[] = [];
+  const reid: Y.XmlElement[] = [];
   const removed: string[] = [];
-  for (let i = 0; i < fragment.length; i++) {
-    const child = fragment.get(i);
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
     if (!(child instanceof Y.XmlElement)) continue;
     const id = child.getAttribute(BLOCK_ID);
     if (!id) continue;
+    const first = seen.get(id);
+    if (first === undefined) {
+      seen.set(id, { el: child, sig: null });
+      continue;
+    }
+    if (first.sig === null) {
+      first.sig = `${first.el.nodeName}:${first.el.toString()}`;
+    }
     const sig = `${child.nodeName}:${child.toString()}`;
-    const prevSig = seen.get(id);
-    if (prevSig === undefined) {
-      seen.set(id, sig);
-    } else if (prevSig === sig) {
+    if (first.sig === sig) {
       // 完全同构同内容的重复播种副本 → 删除副本
       extra.push(i);
       removed.push(id);
     } else {
       // 内容不同的撞号块（如段首拆分或粘贴副本）→ 绝不删用户正文，改签发新块 ID
-      reid.push(i);
+      reid.push(child);
     }
   }
   if (extra.length === 0 && reid.length === 0) return removed;
   // 先改号再从后往前删，确保下标不被带偏
   ydoc.transact(() => {
-    for (const i of reid) {
-      const child = fragment.get(i);
-      if (child instanceof Y.XmlElement) child.setAttribute(BLOCK_ID, ulid());
+    for (const child of reid) {
+      child.setAttribute(BLOCK_ID, ulid());
     }
     for (const i of extra.reverse()) fragment.delete(i, 1);
   });

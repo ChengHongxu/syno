@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import { setWorkspaceContext, tx } from "@syno/db";
-import type { PoolClient } from "pg";
+import { setWorkspaceContext, tx, withReadClient } from "@syno/db";
+import type { Pool, PoolClient } from "pg";
 import { assertDelegatedAccess } from "./policy.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
 import { assessOpRisk } from "./risk.js";
@@ -212,6 +212,8 @@ export {
   assertAccess,
   assertDelegatedAccess,
   effectiveAccessSatisfies,
+  hasWorkspaceRelation,
+  resolveNodeAccessSummary,
   syncEffectiveAccessForPrincipal,
   syncEffectiveAccessForWorkspace,
   subjectOf,
@@ -224,6 +226,7 @@ export {
   nodeEditorAclExistsSql,
   ALL_RELATIONS,
   type ChainNodeMeta,
+  type NodeAccessSummary,
 } from "./policy.js";
 export {
   computeInheritanceAccess,
@@ -632,6 +635,39 @@ const ALL: AnyOp[] = [
   appearanceUpdate,
 ];
 
+const poolsWithAgentsFrozenCol = new WeakSet<Pool>();
+const clientsWithAgentsFrozenCol = new WeakSet<PoolClient>();
+
+async function hasWorkspacesAgentsFrozenColumn(c: PoolClient, pool?: Pool): Promise<boolean> {
+  if ((pool && poolsWithAgentsFrozenCol.has(pool)) || clientsWithAgentsFrozenCol.has(c)) {
+    return true;
+  }
+  const freezeCol = await c.query<{ exists: boolean }>(
+    `select exists (
+       select 1 from pg_attribute
+        where attrelid = 'public.workspaces'::regclass
+          and attname = 'agents_frozen'
+          and not attisdropped
+     ) as exists`,
+  );
+  const ok = freezeCol.rows[0]?.exists === true;
+  if (ok) {
+    clientsWithAgentsFrozenCol.add(c);
+    if (pool) poolsWithAgentsFrozenCol.add(pool);
+  }
+  return ok;
+}
+
+/** baseRisk === 0 但会执行写库或状态变更的操作，必须走完整 tx() 事务 */
+const MUTATING_ZERO_RISK_OPS = new Set([
+  "inbox.markMentionRead",
+  "inbox.ackFailedTask",
+  "session.create",
+  "session.close",
+  "session.fail",
+  "webhook.flushOutbox",
+]);
+
 export class OperationRegistry {
   private readonly byName = new Map<string, AnyOp>();
   private readonly middlewares: OpMiddleware[] = [];
@@ -734,6 +770,7 @@ export class OperationRegistry {
         opCtx.actByPrincipal,
         innerOp.relation,
         innerOp.target(innerInput, opCtx),
+        opCtx.pool,
       );
       const innerAssessment = await assessOpRisk(c, innerOp, innerInput, opCtx);
       opCtx.effectiveRisk = innerAssessment.risk;
@@ -757,23 +794,41 @@ export class OperationRegistry {
     ctx.externalMetaUpdates = [];
     ctx.externalProposalUpdates = [];
     let turnedIntoProposal = false;
-    let result = await tx(ctx.pool, async (c) => {
+
+    const isPureReadOp = op.baseRisk === 0 && !MUTATING_ZERO_RISK_OPS.has(op.name);
+    let result = isPureReadOp
+      ? await withReadClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
+          try {
+            await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target, ctx.pool);
+            ctx.effectiveRisk = 0;
+            ctx.audit.audited = false;
+            const out = await op.execute(input, ctx, c);
+            if (ctx.signal?.aborted) {
+              throw new AppError("cancelled", "操作已取消");
+            }
+            if (op.afterCommit) {
+              return out;
+            }
+            const verified = op.output.safeParse(out);
+            if (!verified.success) {
+              throw new AppError("internal", `操作 ${name} 输出不符合契约`, verified.error.issues);
+            }
+            return verified.data;
+          } finally {
+            ctx.effectiveRisk = undefined;
+          }
+        })
+      : await tx(ctx.pool, async (c) => {
       try {
         // Phase 2 PG RLS：在事务起点设置工作空间上下文，让数据库层行级策略主动强制隔离
         await setWorkspaceContext(c, ctx.principal.workspace_id);
 
         // Phase 2 D11：强制校验主体权限；若存在 actByPrincipal 则取 Invoker ∩ Agent 权限交集
-        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target);
+        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target, ctx.pool);
 
         // Phase 2 全局 Agent 急停开关（Kill Switch；兼容升级前旧表缺列场景）
         if (ctx.principal.kind === "agent" && op.baseRisk >= 1) {
-          const freezeCol = await c.query<{ exists: boolean }>(
-            `select exists (
-               select 1 from information_schema.columns
-                where table_schema = 'public' and table_name = 'workspaces' and column_name = 'agents_frozen'
-             ) as exists`,
-          );
-          if (freezeCol.rows[0]?.exists === true) {
+          if (await hasWorkspacesAgentsFrozenColumn(c, ctx.pool)) {
             const freezeRes = await c.query<{ agents_frozen: boolean }>(
               "select agents_frozen from workspaces where id = $1",
               [ctx.principal.workspace_id],

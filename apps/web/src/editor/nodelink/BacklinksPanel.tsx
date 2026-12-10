@@ -58,9 +58,45 @@ export function BacklinksPanel({
   const [uncreatedOut, setUncreatedOut] = useState<OutgoingUncreated[]>([]);
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const seq = useRef(0);
 
   useEffect(() => {
+    setLinks([]);
+    setUncreatedOut([]);
+    setError(null);
+    setState("idle");
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    setVisible(false);
+  }, [nodeId]);
+
+  useEffect(() => {
+    if (visible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const el = sentinelRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [nodeId, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
     const mine = ++seq.current;
     setState("loading");
     const t = setTimeout(() => {
@@ -93,7 +129,11 @@ export function BacklinksPanel({
         });
     }, version === 0 ? 0 : 120);
     return () => clearTimeout(t);
-  }, [nodeId, token, version]);
+  }, [nodeId, token, version, visible]);
+
+  if (!visible) {
+    return <div ref={sentinelRef} aria-hidden="true" style={{ minHeight: 1 }} />;
+  }
 
   if (state !== "error" && links.length === 0 && uncreatedOut.length === 0) {
     if (!onOpenGraph) return null;

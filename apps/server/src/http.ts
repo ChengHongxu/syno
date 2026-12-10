@@ -1,11 +1,14 @@
 import Fastify from "fastify";
 import type { ServerResponse } from "node:http";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
 import { tx } from "@syno/db";
 import type { EmbeddingProviderLike, OperationRegistry, OpContext } from "@syno/operations";
 import {
   ACT_SCOPE_PREFIX,
+  invalidateAuthCache,
   mintToken,
   OAUTH_ACCESS_PREFIX,
   parseCookieValue,
@@ -38,6 +41,61 @@ import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
 import { getSchema } from "@syno/editor";
 import type { Config } from "./config.js";
+
+const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
+const COMPRESS_MIN_BYTES = 1024;
+const HEALTH_MIG_CACHE_TTL_MS = 15_000;
+
+function isCompressibleContentType(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const ct = raw.split(";")[0]!.trim().toLowerCase();
+  if (!ct || ct === "text/event-stream") return false;
+  if (ct.startsWith("text/")) return true;
+  return (
+    ct === "application/json" ||
+    ct.endsWith("+json") ||
+    ct === "application/javascript" ||
+    ct === "application/ecmascript" ||
+    ct === "application/xml" ||
+    ct.endsWith("+xml")
+  );
+}
+
+function acceptsEncoding(acceptEncoding: string, target: "br" | "gzip"): boolean {
+  for (const rawPart of acceptEncoding.split(",")) {
+    const part = rawPart.trim().toLowerCase();
+    if (!part) continue;
+    const [enc, ...params] = part.split(";").map((s) => s.trim());
+    if (enc !== target) continue;
+    let q = 1;
+    for (const p of params) {
+      if (p.startsWith("q=")) {
+        const parsed = Number(p.slice(2));
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    return q > 0;
+  }
+  return false;
+}
+
+function appendVaryAcceptEncoding(reply: import("fastify").FastifyReply): void {
+  const existing = reply.getHeader("vary");
+  if (!existing) {
+    reply.header("vary", "Accept-Encoding");
+    return;
+  }
+  const text = Array.isArray(existing) ? existing.join(", ") : String(existing);
+  const parts = text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.some((p) => p.toLowerCase() === "accept-encoding")) {
+    parts.push("Accept-Encoding");
+    reply.header("vary", parts.join(", "));
+  }
+}
 
 const SAFE_INLINE_MIME_EXACT = new Set([
   "image/png",
@@ -103,6 +161,48 @@ export function buildServer(
   opts?: { embeddingProvider?: EmbeddingProviderLike | null },
 ) {
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
+
+  // 零依赖 HTTP 响应压缩（node:zlib）：仅压缩 >= 1024B 的文本/JSON 响应，严格跳过 SSE、ZIP 与二进制内容
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (payload === null || payload === undefined) return payload;
+    if (req.method === "HEAD") return payload;
+    if (reply.statusCode < 200 || reply.statusCode === 204 || reply.statusCode === 304) return payload;
+    if (reply.getHeader("content-encoding")) return payload;
+    if (typeof payload !== "string" && !Buffer.isBuffer(payload)) return payload;
+
+    const contentType = reply.getHeader("content-type");
+    if (!isCompressibleContentType(contentType)) return payload;
+
+    const buf = typeof payload === "string" ? Buffer.from(payload, "utf8") : payload;
+    if (buf.byteLength < COMPRESS_MIN_BYTES) return payload;
+
+    appendVaryAcceptEncoding(reply);
+
+    const rawAe = req.headers["accept-encoding"];
+    const ae = Array.isArray(rawAe) ? rawAe.join(",") : (rawAe ?? "");
+    if (!ae) return payload;
+
+    let encoding: "br" | "gzip" | null = null;
+    if (acceptsEncoding(ae, "br")) {
+      encoding = "br";
+    } else if (acceptsEncoding(ae, "gzip")) {
+      encoding = "gzip";
+    }
+    if (!encoding) return payload;
+
+    const compressed =
+      encoding === "br"
+        ? await brotliAsync(buf, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+          })
+        : await gzipAsync(buf, { level: 5 });
+
+    if (compressed.byteLength >= buf.byteLength) return payload;
+
+    reply.header("content-encoding", encoding);
+    reply.header("content-length", compressed.byteLength);
+    return compressed;
+  });
 
   const embeddingProvider =
     opts?.embeddingProvider !== undefined
@@ -225,6 +325,7 @@ export function buildServer(
     if (disableInProcessWorker || outboxBusy) return;
     outboxBusy = true;
     void processOutboxBatch(pool, 50, {
+      deliverySweepIntervalMs: 15_000,
       onEvent: async (ev) => {
         await evaluateAutomationsForOutboxEvent(pool, registry, ev);
       },
@@ -329,9 +430,29 @@ export function buildServer(
   registerAuditExportRoutes(app, pool, resolveReq);
   registerBookmarkMetaRoutes(app, resolveReq);
 
+  let healthMigCache: {
+    status: Awaited<ReturnType<typeof getMigrationStatus>>;
+    expiresAt: number;
+  } | null = null;
+  let healthMigInFlight: Promise<Awaited<ReturnType<typeof getMigrationStatus>>> | null = null;
+
   app.get("/health", async (_req, reply) => {
     try {
-      const mig = await getMigrationStatus(pool);
+      const now = Date.now();
+      let mig: Awaited<ReturnType<typeof getMigrationStatus>>;
+      if (healthMigCache && now < healthMigCache.expiresAt) {
+        // 命中 15s 缓存时仅执行轻量 select 1 探活，避免每次健康检查重读并 SHA-256 磁盘上全部迁移 SQL
+        await pool.query("select 1");
+        mig = healthMigCache.status;
+      } else {
+        if (!healthMigInFlight) {
+          healthMigInFlight = getMigrationStatus(pool).finally(() => {
+            healthMigInFlight = null;
+          });
+        }
+        mig = await healthMigInFlight;
+        healthMigCache = { status: mig, expiresAt: Date.now() + HEALTH_MIG_CACHE_TTL_MS };
+      }
       return {
         ok: true,
         dbOk: true,
@@ -343,6 +464,7 @@ export function buildServer(
         documents: collab.hocuspocus.getDocumentsCount(),
       };
     } catch {
+      healthMigCache = null;
       return reply.code(503).send({
         ok: false,
         dbOk: false,
@@ -682,11 +804,19 @@ export function buildServer(
         }
       } else if (name === "agent.update") {
         const updated = result as { agent?: { id?: string; status?: string } };
-        if (updated.agent?.id && updated.agent.status === "suspended") {
-          presence.clear(auth.principal.workspace_id, updated.agent.id);
+        if (updated.agent?.id) {
+          invalidateAuthCache(updated.agent.id);
+          if (updated.agent.status === "suspended") {
+            presence.clear(auth.principal.workspace_id, updated.agent.id);
+          }
         }
+      } else if (name === "agent.resetTrust") {
+        const targetAgentId = (req.body as { agentId?: string } | null)?.agentId;
+        if (targetAgentId) invalidateAuthCache(targetAgentId);
       }
-      if (!name.startsWith("webhook.") && !name.startsWith("automation.")) {
+      // 仅写操作（baseRisk >= 1）会向 outbox_events 写入事件；只读操作绝不唤醒 Outbox 扫描风暴
+      const executedOp = registry.get(name);
+      if (executedOp.baseRisk >= 1 && !name.startsWith("webhook.") && !name.startsWith("automation.")) {
         setImmediate(triggerOutboxFlush);
       }
       return reply.send(result);
@@ -947,6 +1077,8 @@ export function buildServer(
         inverse: null,
       });
     });
+    invalidateAuthCache(credId);
+    invalidateAuthCache(agentId);
     return reply.send({ ok: true, credentialId: credId });
   });
 
@@ -1001,6 +1133,7 @@ export function buildServer(
       sseRes.flushHeaders?.();
     }
 
+    let shouldFlushOutbox = false;
     try {
       const out = await handleMcp(req.body, req.headers.authorization, {
         registry,
@@ -1023,6 +1156,18 @@ export function buildServer(
         },
         onToolSuccess: (workspaceId, opName, args, result) => {
           notifyMcpMutation(workspaceId, opName, args, result);
+          if (opName === "agent.update" || opName === "agent.resetTrust") {
+            const targetAgentId = typeof args.agentId === "string" ? args.agentId : undefined;
+            if (targetAgentId) invalidateAuthCache(targetAgentId);
+          }
+          try {
+            const op = registry.get(opName);
+            if (op.baseRisk >= 1 && !opName.startsWith("webhook.") && !opName.startsWith("automation.")) {
+              shouldFlushOutbox = true;
+            }
+          } catch {
+            /* ignore */
+          }
         },
         onProgress: sseRes
           ? (notification) => {
@@ -1038,7 +1183,9 @@ export function buildServer(
           : undefined,
         presence,
       });
-      setImmediate(triggerOutboxFlush);
+      if (shouldFlushOutbox) {
+        setImmediate(triggerOutboxFlush);
+      }
 
       if (sseRes) {
         if (!sseRes.writableEnded && !sseRes.destroyed) {

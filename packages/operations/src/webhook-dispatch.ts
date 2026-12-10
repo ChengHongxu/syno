@@ -396,7 +396,16 @@ export interface ClaimedOutboxEvent {
 
 export interface ProcessOutboxOptions {
   onEvent?: (event: ClaimedOutboxEvent) => Promise<void> | void;
+  /**
+   * 节流陈旧 pending / 失败重试扫描的最小间隔（ms）。
+   * 仅当 claimedEvents === 0 且未显式指定 forceSweep 时生效；默认 0（不节流，确保显式刷新与测试立即重试）。
+   */
+  deliverySweepIntervalMs?: number;
+  /** 强制立刻执行陈旧与失败重试扫描（如 webhook.flushOutbox） */
+  forceSweep?: boolean;
 }
+
+const lastDeliverySweepByPool = new WeakMap<Pool, number>();
 
 /** 扫描待处理的 outbox_events，按订阅过滤 DSL 匹配生成投递任务并执行（含到期重试）。 */
 export async function processOutboxBatch(
@@ -556,6 +565,24 @@ export async function processOutboxBatch(
       }
     }
   }
+
+  const sweepIntervalMs = opts?.deliverySweepIntervalMs ?? 0;
+  const now = Date.now();
+  const lastSweep = lastDeliverySweepByPool.get(pool) ?? 0;
+  const shouldSweepDeliveries =
+    claimedEvents > 0 ||
+    opts?.forceSweep === true ||
+    sweepIntervalMs <= 0 ||
+    now - lastSweep >= sweepIntervalMs;
+
+  if (!shouldSweepDeliveries) {
+    return {
+      claimedEvents,
+      enqueuedDeliveries: createdDeliveryIds.length,
+      retriedDeliveries: 0,
+    };
+  }
+  lastDeliverySweepByPool.set(pool, now);
 
   // 将租约超时且已达最大尝试次数的陈旧 pending 投递标记为 dead，防止进程崩溃后永久卡死
   await pool.query(

@@ -1,12 +1,12 @@
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { AppError } from "@syno/shared";
 import { isBlockTree } from "@syno/blocks";
 import type { PrincipalRow } from "@syno/db";
 import { defineOp } from "../types.js";
-import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { assertAccess, hasWorkspaceRelation, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { recordChange } from "../audit.js";
-import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
+import { expandWithDescendants, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
 
 /**
  * 自动时效巡检（docs/01-product-thesis.md）：
@@ -85,7 +85,7 @@ export interface FailedTaskInboxItem {
   acknowledgedByName: string | null;
 }
 
-const NODE_VIEWER_ACL_SQL = nodeViewerAclExistsSql("$2", "n");
+const NODE_VIEWER_ACL_SQL = nodeViewerAclExistsSql("$2", "n", false, "$1");
 
 const WORKSPACE_VIEWER_ACL_SQL = `
   exists (
@@ -98,8 +98,9 @@ const WORKSPACE_VIEWER_ACL_SQL = `
   )
 `;
 
-async function filterVisibleMentions<T extends { source_node_id: string; block_id: string; source_doc?: unknown }>(
+async function filterVisibleMentions<T extends { source_node_id: string; block_id: string }>(
   c: PoolClient,
+  workspaceId: string,
   principal: PrincipalRow,
   rows: T[],
 ): Promise<T[]> {
@@ -108,12 +109,18 @@ async function filterVisibleMentions<T extends { source_node_id: string; block_i
   const denyMap = await loadBulkDenyReadByNode(c, principal, nodeIds);
   if (denyMap.size === 0) return rows;
 
+  const docRes = await c.query<{ id: string; doc: unknown }>(
+    "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
+    [workspaceId, [...denyMap.keys()]],
+  );
+  const docByNode = new Map(docRes.rows.map((r) => [r.id, r.doc]));
+
   const hiddenByNode = new Map<string, Set<string>>();
   for (const [nid, denySet] of denyMap) {
-    const sample = rows.find((r) => r.source_node_id === nid);
+    const doc = docByNode.get(nid);
     const hidden = new Set(denySet);
-    if (sample && isBlockTree(sample.source_doc)) {
-      for (const id of expandWithDescendants(sample.source_doc, denySet)) {
+    if (isBlockTree(doc)) {
+      for (const id of expandWithDescendants(doc, denySet)) {
         hidden.add(id);
       }
     }
@@ -126,83 +133,145 @@ async function computeInboxCounts(
   c: PoolClient,
   workspaceId: string,
   principal: PrincipalRow,
+  pool?: Pool,
+  knownHasWsViewer?: boolean,
 ): Promise<InboxCounts> {
   const principalId = principal.id;
   const viewerSubject = subjectOf(principalId);
+  const hasWsViewer =
+    knownHasWsViewer ?? (await hasWorkspaceRelation(c, principal, "viewer", pool));
 
-  const res = await c.query<{
-    proposals: number | string;
-    mentions: number | string;
-    stale: number | string;
-    failed_tasks: number | string;
-  }>(
-    `select
-       (
-         select count(*)::int
-           from proposals p
-          where p.workspace_id = $1
-            and p.status = 'open'
-            and (p.author_id = $3 or ${WORKSPACE_VIEWER_ACL_SQL})
-       ) as proposals,
-       (
-         select count(*)::int
-           from node_mentions m
-           join nodes n on n.id = m.source_node_id
-          where m.workspace_id = $1
-            and m.target_principal_id = $3
-            and m.read_at is null
-            and n.deleted_at is null
-            and ${NODE_VIEWER_ACL_SQL}
-       ) as mentions,
-       (
-         select count(*)::int
-           from nodes n
-          where n.workspace_id = $1
-            and n.deleted_at is null
-            and n.review_state = 'stale'
-            and ${NODE_VIEWER_ACL_SQL}
-       ) as stale,
-       (
-         select count(*)::int
-           from agent_sessions s
-          where s.workspace_id = $1
-            and s.status = 'failed'
-            and s.acknowledged_at is null
-            and (
-              s.principal_id = $3
-              or ${WORKSPACE_VIEWER_ACL_SQL}
-              or exists (
-                select 1 from nodes n
-                 where n.id = s.target_node_id
-                   and n.deleted_at is null
-                   and ${NODE_VIEWER_ACL_SQL}
-              )
-            )
-       ) as failed_tasks`,
-    [workspaceId, viewerSubject, principalId],
-  );
+  const res = hasWsViewer
+    ? await c.query<{
+        proposals: number | string;
+        mentions: number | string;
+        stale: number | string;
+        failed_tasks: number | string;
+      }>(
+        `select
+           (
+             select count(*)::int
+               from proposals p
+              where p.workspace_id = $1
+                and p.status = 'open'
+           ) as proposals,
+           (
+             select count(*)::int
+               from node_mentions m
+               join nodes n on n.id = m.source_node_id
+              where m.workspace_id = $1
+                and m.target_principal_id = $2
+                and m.read_at is null
+                and n.deleted_at is null
+           ) as mentions,
+           (
+             select count(*)::int
+               from nodes n
+              where n.workspace_id = $1
+                and n.deleted_at is null
+                and n.review_state = 'stale'
+           ) as stale,
+           (
+             select count(*)::int
+               from agent_sessions s
+              where s.workspace_id = $1
+                and s.status = 'failed'
+                and s.acknowledged_at is null
+           ) as failed_tasks`,
+        [workspaceId, principalId],
+      )
+    : await c.query<{
+        proposals: number | string;
+        mentions: number | string;
+        stale: number | string;
+        failed_tasks: number | string;
+      }>(
+        `select
+           (
+             select count(*)::int
+               from proposals p
+              where p.workspace_id = $1
+                and p.status = 'open'
+                and (p.author_id = $3 or ${WORKSPACE_VIEWER_ACL_SQL})
+           ) as proposals,
+           (
+             select count(*)::int
+               from node_mentions m
+               join nodes n on n.id = m.source_node_id
+              where m.workspace_id = $1
+                and m.target_principal_id = $3
+                and m.read_at is null
+                and n.deleted_at is null
+                and ${NODE_VIEWER_ACL_SQL}
+           ) as mentions,
+           (
+             select count(*)::int
+               from nodes n
+              where n.workspace_id = $1
+                and n.deleted_at is null
+                and n.review_state = 'stale'
+                and ${NODE_VIEWER_ACL_SQL}
+           ) as stale,
+           (
+             select count(*)::int
+               from agent_sessions s
+              where s.workspace_id = $1
+                and s.status = 'failed'
+                and s.acknowledged_at is null
+                and (
+                  s.principal_id = $3
+                  or ${WORKSPACE_VIEWER_ACL_SQL}
+                  or exists (
+                    select 1 from nodes n
+                     where n.id = s.target_node_id
+                       and n.deleted_at is null
+                       and ${NODE_VIEWER_ACL_SQL}
+                  )
+                )
+           ) as failed_tasks`,
+        [workspaceId, viewerSubject, principalId],
+      );
 
   const row = res.rows[0];
   const proposals = Number(row?.proposals ?? 0);
   let mentions = Number(row?.mentions ?? 0);
   if (mentions > 0) {
-    const unreadMentions = await c.query<{
-      source_node_id: string;
-      block_id: string;
-      source_doc: unknown;
-    }>(
-      `select m.source_node_id, m.block_id, n.doc as source_doc
-         from node_mentions m
-         join nodes n on n.id = m.source_node_id
-        where m.workspace_id = $1
-          and m.target_principal_id = $3
-          and m.read_at is null
-          and n.deleted_at is null
-          and ${NODE_VIEWER_ACL_SQL}`,
-      [workspaceId, viewerSubject, principalId],
+    // 先极速探测主体是否存在任何 block_acl deny_read 例外，无例外时绝不加载大 JSONB nodes.doc
+    const denyProbe = await c.query<{ ok: boolean }>(
+      `select exists (
+         select 1 from block_acl
+          where workspace_id = $1
+            and subject = any($2::text[])
+            and effect = 'deny_read'
+       ) as ok`,
+      [workspaceId, subjectsForPrincipal(principal)],
     );
-    const visibleUnread = await filterVisibleMentions(c, principal, unreadMentions.rows);
-    mentions = visibleUnread.length;
+    if (denyProbe.rows[0]?.ok === true) {
+      const unreadMentions = hasWsViewer
+        ? await c.query<{ source_node_id: string; block_id: string }>(
+            `select m.source_node_id, m.block_id
+               from node_mentions m
+               join nodes n on n.id = m.source_node_id
+              where m.workspace_id = $1
+                and m.target_principal_id = $2
+                and m.read_at is null
+                and n.deleted_at is null`,
+            [workspaceId, principalId],
+          )
+        : await c.query<{ source_node_id: string; block_id: string }>(
+            `select m.source_node_id, m.block_id
+               from node_mentions m
+               join nodes n on n.id = m.source_node_id
+              where m.workspace_id = $1
+                and m.target_principal_id = $3
+                and m.read_at is null
+                and n.deleted_at is null
+                and ${NODE_VIEWER_ACL_SQL}`,
+            [workspaceId, viewerSubject, principalId],
+          );
+      const visibleUnread = await filterVisibleMentions(c, workspaceId, principal, unreadMentions.rows);
+      mentions = visibleUnread.length;
+    }
   }
   const stale = Number(row?.stale ?? 0);
   const failedTasks = Number(row?.failed_tasks ?? 0);
@@ -291,7 +360,7 @@ export const inboxSummary = defineOp({
   mcp: true,
   async execute(_input, ctx, c) {
     await sweepExpiredNodes(c, ctx.principal.workspace_id);
-    const counts = await computeInboxCounts(c, ctx.principal.workspace_id, ctx.principal);
+    const counts = await computeInboxCounts(c, ctx.principal.workspace_id, ctx.principal, ctx.pool);
     return { counts };
   },
 });
@@ -322,55 +391,97 @@ export const inboxList = defineOp({
     const viewerSubject = subjectOf(ctx.principal.id);
 
     await sweepExpiredNodes(c, wsId);
-    const counts = await computeInboxCounts(c, wsId, ctx.principal);
+    const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool);
+    const counts = await computeInboxCounts(c, wsId, ctx.principal, ctx.pool, hasWsViewer);
 
-    const mentionRows = await c.query<{
-      id: string;
-      source_node_id: string;
-      source_title: string;
-      source_type: string;
-      source_doc: unknown;
-      space_id: string;
-      space_name: string;
-      block_id: string;
-      snippet: string;
-      author_id: string;
-      author_name: string;
-      author_kind: string;
-      read_at: Date | null;
-      created_at: Date;
-      updated_at: Date;
-    }>(
-      `select m.id,
-              m.source_node_id,
-              n.title as source_title,
-              n.type as source_type,
-              n.doc as source_doc,
-              n.space_id as space_id,
-              sp.name as space_name,
-              m.block_id,
-              m.snippet,
-              m.author_principal_id as author_id,
-              ap.display_name as author_name,
-              ap.kind as author_kind,
-              m.read_at,
-              m.created_at,
-              m.updated_at
-         from node_mentions m
-         join nodes n on n.id = m.source_node_id
-         join spaces sp on sp.id = n.space_id
-         join principals ap on ap.id = m.author_principal_id
-        where m.workspace_id = $1
-          and m.target_principal_id = $3
-          and ($4::boolean = true or m.read_at is null)
-          and n.deleted_at is null
-          and ${NODE_VIEWER_ACL_SQL}
-        order by (m.read_at is not null) asc, m.updated_at desc
-        limit $5`,
-      [wsId, viewerSubject, ctx.principal.id, input.includeReadMentions, input.limit],
-    );
+    const mentionRows = hasWsViewer
+      ? await c.query<{
+          id: string;
+          source_node_id: string;
+          source_title: string;
+          source_type: string;
+          space_id: string;
+          space_name: string;
+          block_id: string;
+          snippet: string;
+          author_id: string;
+          author_name: string;
+          author_kind: string;
+          read_at: Date | null;
+          created_at: Date;
+          updated_at: Date;
+        }>(
+          `select m.id,
+                  m.source_node_id,
+                  n.title as source_title,
+                  n.type as source_type,
+                  n.space_id as space_id,
+                  sp.name as space_name,
+                  m.block_id,
+                  m.snippet,
+                  m.author_principal_id as author_id,
+                  ap.display_name as author_name,
+                  ap.kind as author_kind,
+                  m.read_at,
+                  m.created_at,
+                  m.updated_at
+             from node_mentions m
+             join nodes n on n.id = m.source_node_id
+             join spaces sp on sp.id = n.space_id
+             join principals ap on ap.id = m.author_principal_id
+            where m.workspace_id = $1
+              and m.target_principal_id = $2
+              and ($3::boolean = true or m.read_at is null)
+              and n.deleted_at is null
+            order by (m.read_at is not null) asc, m.updated_at desc
+            limit $4`,
+          [wsId, ctx.principal.id, input.includeReadMentions, input.limit],
+        )
+      : await c.query<{
+          id: string;
+          source_node_id: string;
+          source_title: string;
+          source_type: string;
+          space_id: string;
+          space_name: string;
+          block_id: string;
+          snippet: string;
+          author_id: string;
+          author_name: string;
+          author_kind: string;
+          read_at: Date | null;
+          created_at: Date;
+          updated_at: Date;
+        }>(
+          `select m.id,
+                  m.source_node_id,
+                  n.title as source_title,
+                  n.type as source_type,
+                  n.space_id as space_id,
+                  sp.name as space_name,
+                  m.block_id,
+                  m.snippet,
+                  m.author_principal_id as author_id,
+                  ap.display_name as author_name,
+                  ap.kind as author_kind,
+                  m.read_at,
+                  m.created_at,
+                  m.updated_at
+             from node_mentions m
+             join nodes n on n.id = m.source_node_id
+             join spaces sp on sp.id = n.space_id
+             join principals ap on ap.id = m.author_principal_id
+            where m.workspace_id = $1
+              and m.target_principal_id = $3
+              and ($4::boolean = true or m.read_at is null)
+              and n.deleted_at is null
+              and ${NODE_VIEWER_ACL_SQL}
+            order by (m.read_at is not null) asc, m.updated_at desc
+            limit $5`,
+          [wsId, viewerSubject, ctx.principal.id, input.includeReadMentions, input.limit],
+        );
 
-    const visibleMentionRows = await filterVisibleMentions(c, ctx.principal, mentionRows.rows);
+    const visibleMentionRows = await filterVisibleMentions(c, wsId, ctx.principal, mentionRows.rows);
     const mentions: MentionInboxItem[] = visibleMentionRows.map((r) => ({
       id: r.id,
       sourceNodeId: r.source_node_id,
@@ -388,51 +499,96 @@ export const inboxList = defineOp({
       updatedAt: r.updated_at.toISOString(),
     }));
 
-    const staleRows = await c.query<{
-      id: string;
-      title: string;
-      type: string;
-      space_id: string;
-      space_name: string;
-      verified_by_name: string | null;
-      verified_at: Date | null;
-      review_due_at: Date | null;
-      stale_reason: string | null;
-      updated_at: Date;
-      updated_by_name: string;
-      backlink_count: string;
-    }>(
-      `select n.id,
-              n.title,
-              n.type,
-              n.space_id as space_id,
-              sp.name as space_name,
-              vp.display_name as verified_by_name,
-              n.verified_at,
-              n.review_due_at,
-              n.stale_reason,
-              n.updated_at,
-              up.display_name as updated_by_name,
-              (
-                select count(distinct l.source_node_id)::text
-                  from node_links l
-                  join nodes sn on sn.id = l.source_node_id
-                 where l.workspace_id = n.workspace_id
-                   and l.target_node_id = n.id
-                   and sn.deleted_at is null
-              ) as backlink_count
-         from nodes n
-         join spaces sp on sp.id = n.space_id
-         join principals up on up.id = n.updated_by
-         left join principals vp on vp.id = n.verified_by
-        where n.workspace_id = $1
-          and n.deleted_at is null
-          and n.review_state = 'stale'
-          and ${NODE_VIEWER_ACL_SQL}
-        order by coalesce(n.review_due_at, n.updated_at) asc
-        limit $3`,
-      [wsId, viewerSubject, input.limit],
-    );
+    const staleRows = hasWsViewer
+      ? await c.query<{
+          id: string;
+          title: string;
+          type: string;
+          space_id: string;
+          space_name: string;
+          verified_by_name: string | null;
+          verified_at: Date | null;
+          review_due_at: Date | null;
+          stale_reason: string | null;
+          updated_at: Date;
+          updated_by_name: string;
+          backlink_count: string;
+        }>(
+          `select n.id,
+                  n.title,
+                  n.type,
+                  n.space_id as space_id,
+                  sp.name as space_name,
+                  vp.display_name as verified_by_name,
+                  n.verified_at,
+                  n.review_due_at,
+                  n.stale_reason,
+                  n.updated_at,
+                  up.display_name as updated_by_name,
+                  (
+                    select count(distinct l.source_node_id)::text
+                      from node_links l
+                      join nodes sn on sn.id = l.source_node_id
+                     where l.workspace_id = n.workspace_id
+                       and l.target_node_id = n.id
+                       and sn.deleted_at is null
+                  ) as backlink_count
+             from nodes n
+             join spaces sp on sp.id = n.space_id
+             join principals up on up.id = n.updated_by
+             left join principals vp on vp.id = n.verified_by
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.review_state = 'stale'
+            order by coalesce(n.review_due_at, n.updated_at) asc
+            limit $2`,
+          [wsId, input.limit],
+        )
+      : await c.query<{
+          id: string;
+          title: string;
+          type: string;
+          space_id: string;
+          space_name: string;
+          verified_by_name: string | null;
+          verified_at: Date | null;
+          review_due_at: Date | null;
+          stale_reason: string | null;
+          updated_at: Date;
+          updated_by_name: string;
+          backlink_count: string;
+        }>(
+          `select n.id,
+                  n.title,
+                  n.type,
+                  n.space_id as space_id,
+                  sp.name as space_name,
+                  vp.display_name as verified_by_name,
+                  n.verified_at,
+                  n.review_due_at,
+                  n.stale_reason,
+                  n.updated_at,
+                  up.display_name as updated_by_name,
+                  (
+                    select count(distinct l.source_node_id)::text
+                      from node_links l
+                      join nodes sn on sn.id = l.source_node_id
+                     where l.workspace_id = n.workspace_id
+                       and l.target_node_id = n.id
+                       and sn.deleted_at is null
+                  ) as backlink_count
+             from nodes n
+             join spaces sp on sp.id = n.space_id
+             join principals up on up.id = n.updated_by
+             left join principals vp on vp.id = n.verified_by
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and n.review_state = 'stale'
+              and ${NODE_VIEWER_ACL_SQL}
+            order by coalesce(n.review_due_at, n.updated_at) asc
+            limit $3`,
+          [wsId, viewerSubject, input.limit],
+        );
 
     const staleNodes: StaleNodeInboxItem[] = staleRows.rows.map((r) => {
       const dueStr = r.review_due_at ? r.review_due_at.toLocaleDateString("zh-CN") : null;
@@ -457,70 +613,125 @@ export const inboxList = defineOp({
       };
     });
 
-    const failedRows = await c.query<{
-      id: string;
-      title: string;
-      agent_id: string;
-      agent_name: string;
-      agent_handle: string;
-      error_message: string | null;
-      failed_op: string | null;
-      target_node_id: string | null;
-      target_node_title: string | null;
-      space_id: string | null;
-      space_name: string | null;
-      reversible_count: string;
-      started_at: Date;
-      closed_at: Date | null;
-      created_at: Date;
-      acknowledged_at: Date | null;
-      ack_by_name: string | null;
-    }>(
-      `select s.id,
-              s.title,
-              s.principal_id as agent_id,
-              ap.display_name as agent_name,
-              ap.handle as agent_handle,
-              s.error_message,
-              s.failed_op,
-              s.target_node_id,
-              tn.title as target_node_title,
-              tn.space_id as space_id,
-              sp.name as space_name,
-              (
-                select count(*)::text
-                  from changes c
-                 where c.session_id = s.id
-                   and c.status = 'applied'
-                   and c.inverse is not null
-              ) as reversible_count,
-              s.started_at,
-              s.closed_at,
-              s.created_at,
-              s.acknowledged_at,
-              kp.display_name as ack_by_name
-         from agent_sessions s
-         join principals ap on ap.id = s.principal_id
-         left join nodes tn on tn.id = s.target_node_id and tn.deleted_at is null
-         left join spaces sp on sp.id = tn.space_id
-         left join principals kp on kp.id = s.acknowledged_by
-        where s.workspace_id = $1
-          and s.status = 'failed'
-          and ($4::boolean = true or s.acknowledged_at is null)
-          and (
-            s.principal_id = $3
-            or ${WORKSPACE_VIEWER_ACL_SQL}
-            or exists (
-              select 1 from nodes n
-               where n.id = s.target_node_id
-                 and n.deleted_at is null
-                 and ${NODE_VIEWER_ACL_SQL}
-            )
-          )
-        order by (s.acknowledged_at is not null) asc, coalesce(s.closed_at, s.created_at) desc
-        limit $5`,
-      [wsId, viewerSubject, ctx.principal.id, input.includeAckedTasks, input.limit],
-    );
+    const failedRows = hasWsViewer
+      ? await c.query<{
+          id: string;
+          title: string;
+          agent_id: string;
+          agent_name: string;
+          agent_handle: string;
+          error_message: string | null;
+          failed_op: string | null;
+          target_node_id: string | null;
+          target_node_title: string | null;
+          space_id: string | null;
+          space_name: string | null;
+          reversible_count: string;
+          started_at: Date;
+          closed_at: Date | null;
+          created_at: Date;
+          acknowledged_at: Date | null;
+          ack_by_name: string | null;
+        }>(
+          `select s.id,
+                  s.title,
+                  s.principal_id as agent_id,
+                  ap.display_name as agent_name,
+                  ap.handle as agent_handle,
+                  s.error_message,
+                  s.failed_op,
+                  s.target_node_id,
+                  tn.title as target_node_title,
+                  tn.space_id as space_id,
+                  sp.name as space_name,
+                  (
+                    select count(*)::text
+                      from changes c
+                     where c.session_id = s.id
+                       and c.status = 'applied'
+                       and c.inverse is not null
+                  ) as reversible_count,
+                  s.started_at,
+                  s.closed_at,
+                  s.created_at,
+                  s.acknowledged_at,
+                  kp.display_name as ack_by_name
+             from agent_sessions s
+             join principals ap on ap.id = s.principal_id
+             left join nodes tn on tn.id = s.target_node_id and tn.deleted_at is null
+             left join spaces sp on sp.id = tn.space_id
+             left join principals kp on kp.id = s.acknowledged_by
+            where s.workspace_id = $1
+              and s.status = 'failed'
+              and ($2::boolean = true or s.acknowledged_at is null)
+            order by (s.acknowledged_at is not null) asc, coalesce(s.closed_at, s.created_at) desc
+            limit $3`,
+          [wsId, input.includeAckedTasks, input.limit],
+        )
+      : await c.query<{
+          id: string;
+          title: string;
+          agent_id: string;
+          agent_name: string;
+          agent_handle: string;
+          error_message: string | null;
+          failed_op: string | null;
+          target_node_id: string | null;
+          target_node_title: string | null;
+          space_id: string | null;
+          space_name: string | null;
+          reversible_count: string;
+          started_at: Date;
+          closed_at: Date | null;
+          created_at: Date;
+          acknowledged_at: Date | null;
+          ack_by_name: string | null;
+        }>(
+          `select s.id,
+                  s.title,
+                  s.principal_id as agent_id,
+                  ap.display_name as agent_name,
+                  ap.handle as agent_handle,
+                  s.error_message,
+                  s.failed_op,
+                  s.target_node_id,
+                  tn.title as target_node_title,
+                  tn.space_id as space_id,
+                  sp.name as space_name,
+                  (
+                    select count(*)::text
+                      from changes c
+                     where c.session_id = s.id
+                       and c.status = 'applied'
+                       and c.inverse is not null
+                  ) as reversible_count,
+                  s.started_at,
+                  s.closed_at,
+                  s.created_at,
+                  s.acknowledged_at,
+                  kp.display_name as ack_by_name
+             from agent_sessions s
+             join principals ap on ap.id = s.principal_id
+             left join nodes tn on tn.id = s.target_node_id and tn.deleted_at is null
+             left join spaces sp on sp.id = tn.space_id
+             left join principals kp on kp.id = s.acknowledged_by
+            where s.workspace_id = $1
+              and s.status = 'failed'
+              and ($4::boolean = true or s.acknowledged_at is null)
+              and (
+                s.principal_id = $3
+                or ${WORKSPACE_VIEWER_ACL_SQL}
+                or exists (
+                  select 1 from nodes n
+                   where n.id = s.target_node_id
+                     and n.deleted_at is null
+                     and ${NODE_VIEWER_ACL_SQL}
+                )
+              )
+            order by (s.acknowledged_at is not null) asc, coalesce(s.closed_at, s.created_at) desc
+            limit $5`,
+          [wsId, viewerSubject, ctx.principal.id, input.includeAckedTasks, input.limit],
+        );
 
     const failedTasks: FailedTaskInboxItem[] = failedRows.rows.map((r) => ({
       sessionId: r.id,

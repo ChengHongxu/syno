@@ -15,9 +15,51 @@
  *    不是 bug；需要彻底清空时调 clearLocalMirror。
  */
 import { IndexeddbPersistence } from "y-indexeddb";
+import { FRAGMENT } from "@syno/editor";
 import * as Y from "yjs";
 
 const PREFIX = "syno";
+const HOT_CACHE_MAX_DOCS = 12;
+const HOT_CACHE_MAX_BYTES = 1_500_000;
+
+/**
+ * 内存热缓存（按 principalId/nodeId 隔离，最多 12 篇）：
+ * 同标签页切回近期访问过的文档时，同步把最新 Yjs 状态写进 Y.Doc，
+ * 做到首帧即出内容且 WS SyncStep1 直接带完整状态向量（0 字节重复收发）。
+ */
+const hotYDocCache = new Map<string, Uint8Array>();
+
+export function getHotYDocState(principalId: string, nodeId: string): Uint8Array | null {
+  const key = localMirrorKey(principalId, nodeId);
+  const hit = hotYDocCache.get(key);
+  if (!hit) return null;
+  hotYDocCache.delete(key);
+  hotYDocCache.set(key, hit);
+  return hit;
+}
+
+export function setHotYDocState(principalId: string, nodeId: string, ydoc: Y.Doc): void {
+  if (!principalId || principalId === "anon") return;
+  try {
+    if (ydoc.getXmlFragment(FRAGMENT).length === 0) return;
+    const encoded = Y.encodeStateAsUpdate(ydoc);
+    if (encoded.byteLength === 0 || encoded.byteLength > HOT_CACHE_MAX_BYTES) return;
+    const key = localMirrorKey(principalId, nodeId);
+    hotYDocCache.delete(key);
+    hotYDocCache.set(key, encoded);
+    while (hotYDocCache.size > HOT_CACHE_MAX_DOCS) {
+      const oldest = hotYDocCache.keys().next().value;
+      if (oldest === undefined) break;
+      hotYDocCache.delete(oldest);
+    }
+  } catch {
+    // 忽略序列化异常，绝不影响编辑
+  }
+}
+
+export function clearHotYDocStates(): void {
+  hotYDocCache.clear();
+}
 
 /** 本地镜像的数据库名。主体 + 节点，两者都不可跨用。 */
 export function localMirrorKey(principalId: string, nodeId: string): string {
@@ -92,6 +134,7 @@ export function openLocalMirror(principalId: string, nodeId: string, ydoc: Y.Doc
  * 删库之后必须重新从服务端加载，否则下一次编辑会把旧增量写回去。
  */
 export async function clearLocalMirror(principalId: string, nodeId: string): Promise<void> {
+  hotYDocCache.delete(localMirrorKey(principalId, nodeId));
   // clearData 是实例方法：需要一个绑定到目标 Doc 的实例才能清掉那个库
   const scratch = new IndexeddbPersistence(localMirrorKey(principalId, nodeId), new Y.Doc());
   await scratch.clearData();

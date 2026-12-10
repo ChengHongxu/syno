@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
 import { callOp } from "../lib/api.ts";
 import styles from "./InlineSuggestionsLayer.module.css";
@@ -73,12 +73,23 @@ const OP_TEXT: Record<DocInlineSuggestionItem["op"], string> = {
   move: "建议移动",
 };
 
-function findBlockEl(container: HTMLElement, blockId?: string | null): HTMLElement | null {
-  if (!blockId) return null;
+function buildBlockElementMap(container: HTMLElement): Map<string, HTMLElement> {
+  const map = new Map<string, HTMLElement>();
   for (const el of container.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    if (el.getAttribute("data-block-id") === blockId) return el;
+    const id = el.getAttribute("data-block-id");
+    if (id && !map.has(id)) map.set(id, el);
   }
-  return null;
+  return map;
+}
+
+function placedSignature(list: readonly PlacedSuggestion[]): string {
+  if (list.length === 0) return "";
+  let sig = "";
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i]!;
+    sig += `${item.key}:${item.mode}:${Math.round(item.top)}:${Math.round(item.left)}:${Math.round(item.width)}:${Math.round(item.height)}|`;
+  }
+  return sig;
 }
 
 export function InlineSuggestionsLayer({
@@ -133,10 +144,21 @@ export function InlineSuggestionsLayer({
     return map;
   }, [proposals]);
 
+  const proposalsRef = useRef(proposals);
+  proposalsRef.current = proposals;
+  const nodeIdRef = useRef(nodeId);
+  nodeIdRef.current = nodeId;
+  const lastSigRef = useRef("");
+  const lastProposalsRef = useRef<DocProposalItem[] | null>(null);
+  const scheduleMeasureRef = useRef<() => void>(() => {});
+
+  // 稳定挂载 ResizeObserver 与编辑器/窗口监听：编辑文档与提案刷新不再重建 observer
   useEffect(() => {
     const container = containerRef.current;
     if (!container || editor.isDestroyed) {
-      setPlaced([]);
+      lastSigRef.current = "";
+      scheduleMeasureRef.current = () => {};
+      setPlaced((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const dom = editor.view.dom as HTMLElement;
@@ -145,6 +167,37 @@ export function InlineSuggestionsLayer({
     const measure = () => {
       raf = 0;
       if (editor.isDestroyed) return;
+      const curProposals = proposalsRef.current;
+      const curNodeId = nodeIdRef.current;
+      if (curProposals.length === 0) {
+        if (lastSigRef.current !== "") {
+          lastSigRef.current = "";
+          setPlaced([]);
+        }
+        return;
+      }
+
+      let hasSuggestions = false;
+      for (let pIdx = 0; pIdx < curProposals.length && !hasSuggestions; pIdx++) {
+        const changes = curProposals[pIdx]!.changes;
+        for (let cIdx = 0; cIdx < changes.length; cIdx++) {
+          const ch = changes[cIdx]!;
+          if (ch.targetNodeId && ch.targetNodeId !== curNodeId) continue;
+          if (ch.blockSuggestions && ch.blockSuggestions.length > 0) {
+            hasSuggestions = true;
+            break;
+          }
+        }
+      }
+      if (!hasSuggestions) {
+        if (lastSigRef.current !== "") {
+          lastSigRef.current = "";
+          setPlaced([]);
+        }
+        return;
+      }
+
+      const blockMap = buildBlockElementMap(container);
       const base = container.getBoundingClientRect();
       const domRect = dom.getBoundingClientRect();
       const lastContentEl = dom.lastElementChild as HTMLElement | null;
@@ -154,16 +207,17 @@ export function InlineSuggestionsLayer({
       const list: PlacedSuggestion[] = [];
       let ghostCursorTop = Math.max(0, contentBottom + 12);
 
-      for (const proposal of proposals) {
+      for (const proposal of curProposals) {
         let firstAssigned = false;
         for (const ch of proposal.changes) {
-          if (ch.targetNodeId && ch.targetNodeId !== nodeId) continue;
+          if (ch.targetNodeId && ch.targetNodeId !== curNodeId) continue;
           const items = ch.blockSuggestions ?? [];
           for (let i = 0; i < items.length; i++) {
             const s = items[i]!;
             const isMulti = Boolean(ch.items && ch.items.length >= 2);
             const unitKey = isMulti && s.itemKey ? `${ch.changeId}::${s.itemKey}` : ch.changeId;
-            const targetEl = s.op !== "insert" ? findBlockEl(container, s.blockId) : null;
+            const targetEl =
+              s.op !== "insert" && s.blockId ? (blockMap.get(s.blockId) ?? null) : null;
             if (targetEl) {
               const r = targetEl.getBoundingClientRect();
               list.push({
@@ -182,7 +236,7 @@ export function InlineSuggestionsLayer({
               firstAssigned = true;
               continue;
             }
-            const afterEl = findBlockEl(container, s.afterBlockId);
+            const afterEl = s.afterBlockId ? (blockMap.get(s.afterBlockId) ?? null) : null;
             const anchorTop = afterEl
               ? afterEl.getBoundingClientRect().bottom - base.top + 4
               : ghostCursorTop;
@@ -205,6 +259,10 @@ export function InlineSuggestionsLayer({
           }
         }
       }
+      const nextSig = placedSignature(list);
+      if (nextSig === lastSigRef.current && lastProposalsRef.current === curProposals) return;
+      lastSigRef.current = nextSig;
+      lastProposalsRef.current = curProposals;
       setPlaced(list);
     };
 
@@ -213,19 +271,25 @@ export function InlineSuggestionsLayer({
       raf = requestAnimationFrame(measure);
     };
 
-    measure();
+    scheduleMeasureRef.current = schedule;
+    schedule();
     const ro = new ResizeObserver(schedule);
     ro.observe(dom);
     ro.observe(container);
     editor.on("update", schedule);
     window.addEventListener("resize", schedule);
     return () => {
+      scheduleMeasureRef.current = () => {};
       ro.disconnect();
       editor.off("update", schedule);
       window.removeEventListener("resize", schedule);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [editor, containerRef, docVersion, nodeId, proposals]);
+  }, [editor, containerRef]);
+
+  useEffect(() => {
+    scheduleMeasureRef.current();
+  }, [docVersion, nodeId, proposals]);
 
   const handleApprove = useCallback(
     async (proposal: DocProposalItem, partial: boolean) => {

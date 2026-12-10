@@ -3,6 +3,29 @@ import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
 import type { ChangeRow } from "@syno/db";
 import type { OpContext, RiskClass } from "./types.js";
 
+const poolsWithChangesPhase2Cols = new WeakSet<Pool>();
+const clientsWithChangesPhase2Cols = new WeakSet<PoolClient>();
+
+async function hasChangesPhase2Columns(c: PoolClient, pool?: Pool): Promise<boolean> {
+  if ((pool && poolsWithChangesPhase2Cols.has(pool)) || clientsWithChangesPhase2Cols.has(c)) {
+    return true;
+  }
+  const colRes = await c.query<{ exists: boolean }>(
+    `select exists (
+       select 1 from pg_attribute
+        where attrelid = 'public.changes'::regclass
+          and attname = 'act_by'
+          and not attisdropped
+     ) as exists`,
+  );
+  const ok = colRes.rows[0]?.exists === true;
+  if (ok) {
+    clientsWithChangesPhase2Cols.add(c);
+    if (pool) poolsWithChangesPhase2Cols.add(pool);
+  }
+  return ok;
+}
+
 export interface RecordChangeInput {
   op: string;
   riskClass: RiskClass;
@@ -67,13 +90,7 @@ export async function recordChange(
   const ipAddr = ctx.clientMeta?.ip ?? null;
   const userAgent = ctx.clientMeta?.userAgent ?? null;
 
-  const colRes = await c.query<{ exists: boolean }>(
-    `select exists (
-       select 1 from information_schema.columns
-        where table_schema = 'public' and table_name = 'changes' and column_name = 'act_by'
-     ) as exists`,
-  );
-  const hasPhase2Cols = colRes.rows[0]?.exists === true;
+  const hasPhase2Cols = await hasChangesPhase2Columns(c, ctx.pool);
 
   const res = hasPhase2Cols
     ? await c.query<ChangeRow>(

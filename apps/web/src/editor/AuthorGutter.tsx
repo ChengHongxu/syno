@@ -11,8 +11,9 @@
  * 定位以 `.body` 为基准（`position: relative`）。滚动发生在更外层，
  * 竖标跟着 .body 一起走，不需要监听 scroll；只有换行/改宽度时才重测。
  */
-import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { BLOCK_LAST_EDIT, BLOCK_PROVENANCE, inkOwner } from "@syno/editor";
 import type { AuthorGutterRun, ProvenanceInfo } from "./provenanceTypes.ts";
 import styles from "./AuthorGutter.module.css";
@@ -90,7 +91,58 @@ interface ActivePopover {
   initialEditMode: boolean;
 }
 
-export function AuthorGutter({
+const logicalRunsCache = new WeakMap<PMNode, { selfId: string; runs: LogicalRun[] }>();
+
+function getLogicalRuns(doc: PMNode, selfId: string): LogicalRun[] {
+  const cached = logicalRunsCache.get(doc);
+  if (cached && cached.selfId === selfId) return cached.runs;
+
+  // 纯遍历 ProseMirror AST：完全不触碰 DOM 几何，零强制布局；结果按不可变 PMNode 缓存，滚动期间 O(1) 命中
+  const logicalRuns: LogicalRun[] = [];
+  let open: LogicalRun | null = null;
+  const flushLogical = () => {
+    if (!open) return;
+    logicalRuns.push(open);
+    open = null;
+  };
+
+  doc.forEach((node, offset) => {
+    const author = inkOwner(node);
+    const provenance = extractProvenance(node.attrs[BLOCK_PROVENANCE]);
+    const hasExternalAuthor = Boolean(author && author !== selfId);
+    // 空作者且无外部引用，或本人无外部引用的块不占边注；自带来源依据时仍标出以支持溯源查看与编辑
+    if (!hasExternalAuthor && !provenance) {
+      flushLogical();
+      return;
+    }
+    const runAuthor = author || selfId;
+    const pending = hasExternalAuthor && (node.attrs[BLOCK_LAST_EDIT] as string | null) === runAuthor;
+    const pKey = provSig(provenance);
+    const id = (node.attrs.blockId as string | null) ?? null;
+    const blockSpan: LogicalBlock = { offset, end: offset + node.nodeSize };
+    if (open && open.author === runAuthor && open.pending === pending && open.provKey === pKey) {
+      open.blocks.push(blockSpan);
+      if (id) open.blockIds.push(id);
+      return;
+    }
+    flushLogical();
+    open = {
+      key: id ?? `${runAuthor}-${logicalRuns.length}`,
+      author: runAuthor,
+      pending,
+      provenance,
+      provKey: pKey,
+      blockIds: id ? [id] : [],
+      blocks: [blockSpan],
+    };
+  });
+  flushLogical();
+
+  logicalRunsCache.set(doc, { selfId, runs: logicalRuns });
+  return logicalRuns;
+}
+
+function AuthorGutterInner({
   editor,
   containerRef,
   version,
@@ -130,46 +182,7 @@ export function AuthorGutter({
       raf = 0;
       if (editor.isDestroyed) return;
 
-      // 第一遍纯遍历 ProseMirror AST：完全不触碰 DOM 几何，零强制布局
-      const logicalRuns: LogicalRun[] = [];
-      let open: LogicalRun | null = null;
-      const flushLogical = () => {
-        if (!open) return;
-        logicalRuns.push(open);
-        open = null;
-      };
-
-      editor.state.doc.forEach((node, offset) => {
-        const author = inkOwner(node);
-        const provenance = extractProvenance(node.attrs[BLOCK_PROVENANCE]);
-        const hasExternalAuthor = Boolean(author && author !== selfId);
-        // 空作者且无外部引用，或本人无外部引用的块不占边注；自带来源依据时仍标出以支持溯源查看与编辑
-        if (!hasExternalAuthor && !provenance) {
-          flushLogical();
-          return;
-        }
-        const runAuthor = author || selfId;
-        const pending = hasExternalAuthor && (node.attrs[BLOCK_LAST_EDIT] as string | null) === runAuthor;
-        const pKey = provSig(provenance);
-        const id = (node.attrs.blockId as string | null) ?? null;
-        const blockSpan: LogicalBlock = { offset, end: offset + node.nodeSize };
-        if (open && open.author === runAuthor && open.pending === pending && open.provKey === pKey) {
-          open.blocks.push(blockSpan);
-          if (id) open.blockIds.push(id);
-          return;
-        }
-        flushLogical();
-        open = {
-          key: id ?? `${runAuthor}-${logicalRuns.length}`,
-          author: runAuthor,
-          pending,
-          provenance,
-          provKey: pKey,
-          blockIds: id ? [id] : [],
-          blocks: [blockSpan],
-        };
-      });
-      flushLogical();
+      const logicalRuns = getLogicalRuns(editor.state.doc, selfId);
 
       hasCandidatesRef.current = logicalRuns.length > 0;
       if (logicalRuns.length === 0) {
@@ -324,7 +337,8 @@ export function AuthorGutter({
       });
     };
 
-    measure();
+    // 首次测量推迟到 rAF，避免挂载期在 useEffect 中触发同步强制布局
+    schedule();
     // 字体加载、窗口缩放、侧栏开合都会改行高，块位置随之变化；
     // ResizeObserver 与 editor update 监听只在 editor/container 切换时挂载一次，避免每次按键重建。
     const ro = new ResizeObserver(schedule);
@@ -452,6 +466,18 @@ export function AuthorGutter({
     </div>
   );
 }
+
+export const AuthorGutter = memo(
+  AuthorGutterInner,
+  (prev, next) =>
+    prev.editor === next.editor &&
+    prev.containerRef === next.containerRef &&
+    prev.selfId === next.selfId &&
+    prev.authors === next.authors &&
+    prev.readOnly === next.readOnly &&
+    prev.onMarkReviewed === next.onMarkReviewed &&
+    prev.onUpdateProvenance === next.onUpdateProvenance,
+);
 
 /** Agent 字形：11px 的 SVG（设计 §3.3 明确不用 emoji 当图标） */
 function AgentGlyph() {

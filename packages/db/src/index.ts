@@ -3,7 +3,15 @@ import pg from "pg";
 export type Sql = pg.Pool;
 
 export function createPool(databaseUrl: string): pg.Pool {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+  const rawMax = Number(process.env.PG_POOL_MAX);
+  const max = Number.isFinite(rawMax) && rawMax > 0 ? Math.trunc(rawMax) : 25;
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max,
+    idleTimeoutMillis: 30_000,
+  });
+  // node-postgres 要求监听 pool error，防止空闲连接被服务端回收/重启时触发未捕获异常
+  pool.on("error", () => {});
   return pool;
 }
 
@@ -13,6 +21,33 @@ export async function setWorkspaceContext(
   workspaceId: string,
 ): Promise<void> {
   await c.query("select set_config('syno.workspace_id', $1, true)", [workspaceId]);
+}
+
+const readClientWorkspace = new WeakMap<pg.PoolClient, string>();
+
+/**
+ * 轻量只读执行通道：复用连接池上的会话级 RLS 上下文（syno.workspace_id），
+ * 仅在连接首次使用或切换工作空间时下发一次 set_config(..., false)，
+ * 省去只读请求的 BEGIN / COMMIT 与重复 set_config 往返，同时保持 PostgreSQL RLS 严格隔离。
+ */
+export async function withReadClient<T>(
+  pool: pg.Pool,
+  workspaceId: string,
+  fn: (c: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    if (readClientWorkspace.get(client) !== workspaceId) {
+      await client.query("select set_config('syno.workspace_id', $1, false)", [workspaceId]);
+      readClientWorkspace.set(client, workspaceId);
+    }
+    return await fn(client);
+  } catch (e) {
+    readClientWorkspace.delete(client);
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 /** 事务包装。所有写操作都必须走这里——这是「同一个门」的第一层。 */

@@ -14,13 +14,75 @@ import {
   inkOwner,
   type AuthorTraceOptions,
 } from "@syno/editor";
-import { callOp, getPrincipalId } from "../lib/api.ts";
+import { authEpoch, callOp, getCachedPrincipalSelf, getPrincipalId } from "../lib/api.ts";
 import type { GutterAuthor } from "./AuthorGutter.tsx";
 import type { AgentUndoBanner } from "./AgentUndoToast.tsx";
 import type { DocProposalItem } from "./InlineSuggestionsLayer.tsx";
 import type { ProvenanceInfo } from "./provenanceTypes.ts";
 import { scrollToAndFlashBlock } from "./nodelink/NodeLink.tsx";
 import type { ExternalDocUpdatedPayload } from "./useEditorCollab.ts";
+
+interface PrincipalSummary {
+  id: string;
+  kind: string;
+  handle: string;
+  displayName: string;
+}
+
+interface PrincipalListCacheEntry {
+  token: string;
+  epoch: number;
+  expiresAt: number;
+  agentIds: Set<string>;
+  authors: Map<string, GutterAuthor>;
+}
+
+const PRINCIPAL_LIST_TTL_MS = 60_000;
+let principalListCache: PrincipalListCacheEntry | null = null;
+let principalListInFlight: { token: string; epoch: number; promise: Promise<PrincipalListCacheEntry> } | null = null;
+
+function getFreshPrincipalList(token: string): PrincipalListCacheEntry | null {
+  if (
+    principalListCache &&
+    principalListCache.token === token &&
+    principalListCache.epoch === authEpoch &&
+    principalListCache.expiresAt > Date.now()
+  ) {
+    return principalListCache;
+  }
+  return null;
+}
+
+function loadPrincipalListCached(token: string): Promise<PrincipalListCacheEntry> {
+  const hit = getFreshPrincipalList(token);
+  if (hit) return Promise.resolve(hit);
+  const epoch = authEpoch;
+  if (principalListInFlight?.token === token && principalListInFlight.epoch === epoch) {
+    return principalListInFlight.promise;
+  }
+  const promise = callOp<{ principals: PrincipalSummary[] }>("principal.list", {}, token)
+    .then((data) => {
+      const entry: PrincipalListCacheEntry = {
+        token,
+        epoch,
+        expiresAt: Date.now() + PRINCIPAL_LIST_TTL_MS,
+        agentIds: new Set(data.principals.filter((p) => p.kind === "agent").map((p) => p.id)),
+        authors: new Map(
+          data.principals.map((p) => [
+            p.id,
+            { name: p.displayName || p.handle || "", agent: p.kind === "agent" } satisfies GutterAuthor,
+          ]),
+        ),
+      };
+      if (epoch === authEpoch) principalListCache = entry;
+      return entry;
+    })
+    .finally(() => {
+      if (principalListInFlight?.promise === promise) principalListInFlight = null;
+    });
+  principalListInFlight = { token, epoch, promise };
+  return promise;
+}
 
 export interface UseEditorAgentOverlaysOptions {
   nodeId: string;
@@ -37,9 +99,16 @@ export function useEditorAgentOverlays({
   readOnlyRef,
   bodyRef,
 }: UseEditorAgentOverlaysOptions) {
-  const traceRef = useRef<AuthorTraceOptions>({ selfId: "", agentIds: new Set() });
-  const [traceVersion, setTraceVersion] = useState(0);
-  const [authors, setAuthors] = useState<ReadonlyMap<string, GutterAuthor>>(new Map());
+  const initSelfId = getCachedPrincipalSelf(token)?.id ?? "";
+  const initList = getFreshPrincipalList(token);
+  const traceRef = useRef<AuthorTraceOptions>({
+    selfId: initSelfId,
+    agentIds: initList ? initList.agentIds : new Set(),
+  });
+  const [traceVersion, setTraceVersion] = useState(() => (initSelfId && initList ? 1 : 0));
+  const [authors, setAuthors] = useState<ReadonlyMap<string, GutterAuthor>>(
+    () => initList?.authors ?? new Map(),
+  );
   const authorsRef = useRef(authors);
   authorsRef.current = authors;
   const embeddedRef = useRef(embedded);
@@ -57,32 +126,23 @@ export function useEditorAgentOverlays({
   }, [nodeId]);
 
   useEffect(() => {
+    const syncSelf = getCachedPrincipalSelf(token);
+    const syncList = getFreshPrincipalList(token);
+    if (syncSelf && syncList) {
+      traceRef.current = { selfId: syncSelf.id, agentIds: syncList.agentIds };
+      setAuthors(syncList.authors);
+      setTraceVersion((v) => (v === 0 ? 1 : v));
+      return;
+    }
     let cancelled = false;
-    Promise.all([
-      getPrincipalId(token),
-      callOp<{
-        principals: {
-          id: string;
-          kind: string;
-          handle: string;
-          displayName: string;
-        }[];
-      }>("principal.list", {}, token),
-    ])
-      .then(([selfId, data]) => {
+    Promise.all([getPrincipalId(token), loadPrincipalListCached(token)])
+      .then(([selfId, entry]) => {
         if (cancelled) return;
         traceRef.current = {
           selfId,
-          agentIds: new Set(data.principals.filter((p) => p.kind === "agent").map((p) => p.id)),
+          agentIds: entry.agentIds,
         };
-        setAuthors(
-          new Map(
-            data.principals.map((p) => [
-              p.id,
-              { name: p.displayName || p.handle || "", agent: p.kind === "agent" } satisfies GutterAuthor,
-            ]),
-          ),
-        );
+        setAuthors(entry.authors);
         setTraceVersion((v) => v + 1);
       })
       .catch(() => {});

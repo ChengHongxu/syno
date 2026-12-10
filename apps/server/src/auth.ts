@@ -130,11 +130,70 @@ type PrincipalAuthRow = PrincipalRow & {
   cred_inactivity_days?: number | null;
   cred_last_used_at?: Date | string | null;
   cred_created_at?: Date | string | null;
+  cred_expires_at?: Date | string | null;
 };
 
 const TOUCH_THROTTLE_MS = 30_000;
 const TOUCH_CACHE_MAX = 4096;
 const lastTouchCache = new Map<string, { at: number; ip: string | null; ua: string | null }>();
+
+const AUTH_CACHE_TTL_MS = 3_000;
+const AUTH_CACHE_MAX = 4096;
+
+interface CachedAuthEntry {
+  pool: Pool;
+  tokenHash: string;
+  principalId: string;
+  credentialId: string;
+  actByPrincipalId: string | null;
+  authKind: "pat" | "oauth" | "session";
+  row: PrincipalAuthRow;
+  oauthResource?: string;
+  oauthScope?: string;
+  actByPrincipal?: PrincipalRow | null;
+  credExpiresAtMs: number | null;
+  expiresAt: number;
+}
+
+const authCache = new Map<string, CachedAuthEntry>();
+
+/**
+ * 主动失效内存鉴权缓存（支持按 tokenHash、principalId 或 credentialId 失效；不传参数清空全部）。
+ * 在登出、吊销凭据/OAuth 令牌、改密、暂停或重置 Agent 状态时调用。
+ */
+export function invalidateAuthCache(tokenHashOrPrincipalId?: string): void {
+  if (!tokenHashOrPrincipalId) {
+    authCache.clear();
+    return;
+  }
+  authCache.delete(tokenHashOrPrincipalId);
+  for (const [key, entry] of authCache) {
+    if (
+      entry.principalId === tokenHashOrPrincipalId ||
+      entry.credentialId === tokenHashOrPrincipalId ||
+      entry.actByPrincipalId === tokenHashOrPrincipalId
+    ) {
+      authCache.delete(key);
+    }
+  }
+}
+
+function storeAuthCache(entry: CachedAuthEntry): void {
+  // 仅缓存人类主体凭据（浏览器页面加载并发突发 10+ 请求 100% 命中）；
+  // Agent 主体保持直连 DB 读取最新 trust_level / quota / inactivity_freeze_days，避免治理状态滞后。
+  if (entry.row.kind !== "human") return;
+  if (authCache.size >= AUTH_CACHE_MAX) {
+    const firstKey = authCache.keys().next().value;
+    if (firstKey) authCache.delete(firstKey);
+  }
+  authCache.set(entry.tokenHash, entry);
+}
+
+function parseOptionalMs(raw: Date | string | null | undefined): number | null {
+  if (!raw) return null;
+  const ms = raw instanceof Date ? raw.getTime() : new Date(raw).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
 
 function normalizeMetaText(raw: string | null | undefined, maxLen: number): string | null {
   if (typeof raw !== "string") return null;
@@ -172,22 +231,21 @@ function assertNotInactiveFrozen(row: PrincipalAuthRow, now = Date.now()): void 
   }
 }
 
-async function touchCredentialAndPrincipal(
+function touchCredentialAndPrincipal(
   pool: Pool,
   credentialId: string,
   principalId: string,
   clientMeta?: ClientMeta,
-): Promise<void> {
+): Promise<void> | void {
   const ip = normalizeMetaText(clientMeta?.ip, 128);
   const ua = normalizeMetaText(clientMeta?.userAgent, 512);
   const now = Date.now();
   const cached = lastTouchCache.get(credentialId);
-  if (
-    cached &&
-    now - cached.at < TOUCH_THROTTLE_MS &&
-    (ip === null || cached.ip === ip) &&
-    (ua === null || cached.ua === ua)
-  ) {
+  const metaChanged =
+    (ip !== null && ip !== (cached?.ip ?? null)) ||
+    (ua !== null && ua !== (cached?.ua ?? null));
+
+  if (cached && now - cached.at < TOUCH_THROTTLE_MS && !metaChanged) {
     return;
   }
 
@@ -201,21 +259,92 @@ async function touchCredentialAndPrincipal(
     ua: ua ?? cached?.ua ?? null,
   });
 
-  await Promise.all([
-    pool.query(
-      `update credentials
-          set last_used_at = now(),
-              last_used_ip = coalesce($2, last_used_ip),
-              last_used_ua = coalesce($3, last_used_ua)
-        where id = $1`,
-      [credentialId, ip, ua],
-    ),
-    pool.query("update principals set last_active_at = now() where id = $1", [principalId]),
-  ]).catch(() => {});
+  // 单条 CTE 合并更新 credentials 与 principals，仅占用 1 个连接池槽位
+  const q = pool
+    .query(
+      `with c_upd as (
+         update credentials
+            set last_used_at = now(),
+                last_used_ip = coalesce($2, last_used_ip),
+                last_used_ua = coalesce($3, last_used_ua)
+          where id = $1
+       )
+       update principals
+          set last_active_at = now()
+        where id = $4`,
+      [credentialId, ip, ua, principalId],
+    )
+    .then(() => undefined)
+    .catch(() => undefined);
+
+  // IP / User-Agent 发生真实变更时同步等待落库以保证观测确定性；周期性 30s 刷新异步执行
+  if (metaChanged) {
+    return q;
+  }
 }
 
 function normalizeResourceUrl(u: string): string {
   return u.trim().replace(/\/+$/, "");
+}
+
+function oauthAudienceMatches(
+  oauthResource: string,
+  expectedResource?: string | string[],
+): boolean {
+  if (expectedResource) {
+    const allowed = (Array.isArray(expectedResource) ? expectedResource : [expectedResource]).map(
+      normalizeResourceUrl,
+    );
+    return allowed.includes(normalizeResourceUrl(oauthResource));
+  }
+  if (normalizeResourceUrl(oauthResource).endsWith("/mcp")) {
+    // 受众隔离：受限于 /mcp 资源的 OAuth 令牌禁止跨受众调用通用 REST /api/* 路由
+    return false;
+  }
+  return true;
+}
+
+async function resolveFromCache(
+  pool: Pool,
+  tokenHash: string,
+  expectedKind: "pat" | "oauth" | "session",
+  expectedResource?: string | string[],
+  clientMeta?: ClientMeta,
+): Promise<AuthResult | null | undefined> {
+  const entry = authCache.get(tokenHash);
+  if (!entry || entry.pool !== pool || entry.authKind !== expectedKind) {
+    return undefined;
+  }
+  const now = Date.now();
+  if (now >= entry.expiresAt || (entry.credExpiresAtMs !== null && now >= entry.credExpiresAtMs)) {
+    authCache.delete(tokenHash);
+    return undefined;
+  }
+  if (expectedKind === "session" && expectedResource) {
+    return null;
+  }
+  if (expectedKind === "oauth" && entry.oauthResource) {
+    if (!oauthAudienceMatches(entry.oauthResource, expectedResource)) {
+      return null;
+    }
+  }
+  assertNotInactiveFrozen(entry.row, now);
+  await touchCredentialAndPrincipal(pool, entry.credentialId, entry.principalId, clientMeta);
+  if (entry.authKind === "oauth") {
+    return {
+      principal: entry.row,
+      credentialId: entry.credentialId,
+      authKind: "oauth",
+      resource: entry.oauthResource,
+      scope: entry.oauthScope,
+      ...(entry.actByPrincipal ? { actByPrincipal: entry.actByPrincipal } : {}),
+    };
+  }
+  return {
+    principal: entry.row,
+    credentialId: entry.credentialId,
+    authKind: entry.authKind,
+  };
 }
 
 async function resolveSessionToken(
@@ -225,8 +354,12 @@ async function resolveSessionToken(
 ): Promise<AuthResult | null> {
   if (!rawToken.startsWith(SESSION_PREFIX)) return null;
   const hash = sha256Hex(rawToken);
+  const cached = await resolveFromCache(pool, hash, "session", undefined, clientMeta);
+  if (cached !== undefined) return cached;
+
   const res = await pool.query<PrincipalAuthRow>(
     `select p.*, hs.credential_id,
+            hs.expires_at as cred_expires_at,
             cr.inactivity_days as cred_inactivity_days,
             cr.last_used_at as cred_last_used_at,
             cr.created_at as cred_created_at
@@ -247,6 +380,18 @@ async function resolveSessionToken(
   assertNotInactiveFrozen(row);
   await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
 
+  storeAuthCache({
+    pool,
+    tokenHash: hash,
+    principalId: row.id,
+    credentialId: row.credential_id,
+    actByPrincipalId: null,
+    authKind: "session",
+    row,
+    credExpiresAtMs: parseOptionalMs(row.cred_expires_at),
+    expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+  });
+
   return { principal: row, credentialId: row.credential_id, authKind: "session" };
 }
 
@@ -266,8 +411,12 @@ export async function resolveBearer(
 
     if (token.startsWith(PAT_PREFIX)) {
       const hash = sha256Hex(token);
+      const cached = await resolveFromCache(pool, hash, "pat", expectedResource, clientMeta);
+      if (cached !== undefined) return cached;
+
       const res = await pool.query<PrincipalAuthRow>(
         `select p.*, cr.id as credential_id,
+                cr.expires_at as cred_expires_at,
                 cr.inactivity_days as cred_inactivity_days,
                 cr.last_used_at as cred_last_used_at,
                 cr.created_at as cred_created_at
@@ -287,6 +436,18 @@ export async function resolveBearer(
       assertNotInactiveFrozen(row);
       await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
 
+      storeAuthCache({
+        pool,
+        tokenHash: hash,
+        principalId: row.id,
+        credentialId: row.credential_id,
+        actByPrincipalId: null,
+        authKind: "pat",
+        row,
+        credExpiresAtMs: parseOptionalMs(row.cred_expires_at),
+        expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+      });
+
       return { principal: row, credentialId: row.credential_id, authKind: "pat" };
     }
 
@@ -297,10 +458,14 @@ export async function resolveBearer(
 
     if (token.startsWith(OAUTH_ACCESS_PREFIX)) {
       const hash = sha256Hex(token);
+      const cached = await resolveFromCache(pool, hash, "oauth", expectedResource, clientMeta);
+      if (cached !== undefined) return cached;
+
       const res = await pool.query<
         PrincipalAuthRow & { oauth_resource: string; oauth_scope: string }
       >(
         `select p.*, cr.id as credential_id,
+                cr.expires_at as cred_expires_at,
                 cr.inactivity_days as cred_inactivity_days,
                 cr.last_used_at as cred_last_used_at,
                 cr.created_at as cred_created_at,
@@ -321,15 +486,7 @@ export async function resolveBearer(
       const row = res.rows[0];
       if (!row) return null;
 
-      if (expectedResource) {
-        const allowed = (Array.isArray(expectedResource) ? expectedResource : [expectedResource]).map(
-          normalizeResourceUrl,
-        );
-        if (!allowed.includes(normalizeResourceUrl(row.oauth_resource))) {
-          return null;
-        }
-      } else if (normalizeResourceUrl(row.oauth_resource).endsWith("/mcp")) {
-        // 受众隔离：受限于 /mcp 资源的 OAuth 令牌禁止跨受众调用通用 REST /api/* 路由
+      if (!oauthAudienceMatches(row.oauth_resource, expectedResource)) {
         return null;
       }
 
@@ -352,6 +509,21 @@ export async function resolveBearer(
       }
 
       await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
+
+      storeAuthCache({
+        pool,
+        tokenHash: hash,
+        principalId: row.id,
+        credentialId: row.credential_id,
+        actByPrincipalId: actByPrincipal?.id ?? null,
+        authKind: "oauth",
+        row,
+        oauthResource: row.oauth_resource,
+        oauthScope: row.oauth_scope,
+        actByPrincipal,
+        credExpiresAtMs: parseOptionalMs(row.cred_expires_at),
+        expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+      });
 
       return {
         principal: row,

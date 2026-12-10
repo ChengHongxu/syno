@@ -212,12 +212,15 @@ export async function getMigrationStatus(
 
     let appliedRows: AppliedMigrationRow[] = [];
     if (exists) {
-      // 兼容尚未追加新列的老库（只读查询时不强行 ALTER TABLE，避免只读账号失败）
+      // 兼容尚未追加新列的老库（改用 pg_attribute 避免 information_schema 视图扫描开销）
       const cols = new Set(
         (
           await pool.query<{ column_name: string }>(
-            `select column_name from information_schema.columns
-              where table_schema = 'public' and table_name = 'schema_migrations'`,
+            `select attname as column_name
+               from pg_attribute
+              where attrelid = 'public.schema_migrations'::regclass
+                and attnum > 0
+                and not attisdropped`,
           )
         ).rows.map((r) => r.column_name),
       );

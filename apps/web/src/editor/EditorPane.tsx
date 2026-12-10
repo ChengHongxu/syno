@@ -1,9 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 // tippy 只给斜杠菜单 / @提及弹层用；放在编辑器里引入，别让它的 CSS 把
 // 整个 vendor chunk 拖进登录页和首屏
 import "tippy.js/dist/tippy.css";
 import { useEditor, EditorContent } from "@tiptap/react";
-import type { EditorView } from "@tiptap/pm/view";
+import type { EditorProps, EditorView } from "@tiptap/pm/view";
 import type { MarkdownPasteEvent } from "@syno/editor";
 import { createMentionSuggestion } from "./mentionSuggestion.ts";
 import { buildEditorExtensions } from "./editorNodeViews.ts";
@@ -140,6 +140,10 @@ interface Props {
   onOpenInbox?: () => void;
   /** 从反向链接栏打开当前文档的关系图谱 */
   onOpenGraph?: () => void;
+  /** 外层已持有的节点元信息（用于首帧立即绘制标题与页头，避免空标题闪烁） */
+  initialNodeMeta?: NodeMeta;
+  /** 外层传入的 initialNodeMeta 是否刚刚通过 node.get 新鲜拉取，可直接跳过重复 node.get */
+  initialNodeMetaFresh?: boolean;
 }
 
 interface FindBarState {
@@ -181,7 +185,7 @@ function uploadInsertedImages(
 /**
  * 编辑窗格：标题 + Tiptap + Yjs + Hocuspocus。
  */
-export default function EditorPane({
+const EditorPane = memo(function EditorPane({
   nodeId,
   token,
   onTitleChange,
@@ -208,9 +212,21 @@ export default function EditorPane({
   onInboxChanged,
   onOpenInbox,
   onOpenGraph,
+  initialNodeMeta,
+  initialNodeMetaFresh = false,
 }: Props) {
-  const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(() => getCachedDocMeta(nodeId));
-  const [titleLive, setTitleLive] = useState(() => getCachedDocMeta(nodeId)?.title ?? "");
+  const [nodeMeta, setNodeMeta] = useState<NodeMeta | null>(
+    () => getCachedDocMeta(nodeId) ?? (initialNodeMeta?.id === nodeId ? initialNodeMeta : null),
+  );
+  const [titleLive, setTitleLive] = useState(
+    () =>
+      getCachedDocMeta(nodeId)?.title ??
+      (initialNodeMeta?.id === nodeId ? initialNodeMeta.title : ""),
+  );
+  const initialNodeMetaRef = useRef(initialNodeMeta);
+  initialNodeMetaRef.current = initialNodeMeta;
+  const initialNodeMetaFreshRef = useRef(initialNodeMetaFresh);
+  initialNodeMetaFreshRef.current = initialNodeMetaFresh;
   const titleLiveRef = useRef(titleLive);
   titleLiveRef.current = titleLive;
   const localTitleEditedRef = useRef<string | null>(null);
@@ -435,16 +451,24 @@ export default function EditorPane({
     }));
   }, []);
 
-  // 拉取节点元信息（标题与属性）
+  // 拉取节点元信息（标题与属性）：优先使用外层传入的新鲜元信息跳过重复 node.get
   useEffect(() => {
     let cancelled = false;
     localTitleEditedRef.current = null;
     const cached = getCachedDocMeta(nodeId);
-    if (cached) {
-      setNodeMeta(cached);
-      setTitleLive(cached.title);
+    const passed = initialNodeMetaRef.current?.id === nodeId ? initialNodeMetaRef.current : null;
+    const immediate = cached ?? passed;
+    if (immediate) {
+      setNodeMeta(immediate);
+      setTitleLive(immediate.title);
     }
     collab.setLoadError(null);
+    if (initialNodeMetaFreshRef.current && passed) {
+      putCachedDocMeta(passed);
+      return () => {
+        cancelled = true;
+      };
+    }
     callOp<{ node: NodeMeta }>("node.get", { nodeId, includeDoc: false }, token)
       .then((data) => {
         if (cancelled) return;
@@ -459,7 +483,7 @@ export default function EditorPane({
       })
       .catch((e) => {
         if (cancelled) return;
-        if (!cached) setNodeMeta(null);
+        if (!immediate) setNodeMeta(null);
         collab.setLoadError(`无法读取文档信息：${e instanceof Error ? e.message : String(e)}`);
       });
     return () => {
@@ -497,11 +521,13 @@ export default function EditorPane({
     [collab.ydoc, mentionSuggestion, overlays.traceRef],
   );
 
-  const editor = useEditor({
-    // 延迟到挂载后再创建，避免按需加载 chunk 解析期间游离实例被 1ms 定时器提前销毁
-    immediatelyRender: false,
-    extensions,
-    editorProps: {
+  const openInternalHrefRef = useRef(openInternalHref);
+  openInternalHrefRef.current = openInternalHref;
+  const openFindBarFromViewRef = useRef(openFindBarFromView);
+  openFindBarFromViewRef.current = openFindBarFromView;
+
+  const editorProps = useMemo<EditorProps>(
+    () => ({
       attributes: { class: "tiptap", spellcheck: "false" },
       handleClick(view, _pos, event) {
         const target = event.target as HTMLElement | null;
@@ -533,7 +559,7 @@ export default function EditorPane({
           return true;
         }
 
-        if (openInternalHref(href, view)) {
+        if (openInternalHrefRef.current(href, view)) {
           event.preventDefault();
           return true;
         }
@@ -551,13 +577,13 @@ export default function EditorPane({
           if (key === "f") {
             event.preventDefault();
             event.stopPropagation();
-            openFindBarFromView(view, false);
+            openFindBarFromViewRef.current(view, false);
             return true;
           }
           if (key === "h" && !readOnlyRef.current) {
             event.preventDefault();
             event.stopPropagation();
-            openFindBarFromView(view, true);
+            openFindBarFromViewRef.current(view, true);
             return true;
           }
           // ⌘K 有文字选区时打开行内链接对话框，无选区时让 Shell 的全局 ⌘K 接管
@@ -596,7 +622,15 @@ export default function EditorPane({
         );
         return true;
       },
-    },
+    }),
+    [],
+  );
+
+  const editor = useEditor({
+    // 延迟到挂载后再创建，避免按需加载 chunk 解析期间游离实例被 1ms 定时器提前销毁
+    immediatelyRender: false,
+    extensions,
+    editorProps,
   });
 
   // 实时多人 / Agent 协同光标挂载
@@ -798,6 +832,35 @@ export default function EditorPane({
             if (e.target === e.currentTarget) editor.commands.focus("end");
           }}
         >
+          {!collab.synced &&
+            !collab.loadError &&
+            collab.status !== "error" &&
+            docVersion === 0 &&
+            (!editor || editor.state.doc.content.size <= 2) && (
+              <div
+                aria-busy="true"
+                aria-label="正在同步文档内容"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-sm)",
+                  padding: "var(--space-sm) 0",
+                  pointerEvents: "none",
+                }}
+              >
+                {[88, 72, 80, 56].map((w, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      height: 16,
+                      width: `${w}%`,
+                      borderRadius: "var(--radius-sm)",
+                      background: "var(--surface-sunk)",
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           <EditorContent editor={editor} />
           {editor && !isLocked && (
             <BubbleToolbar
@@ -939,4 +1002,6 @@ export default function EditorPane({
       )}
     </>
   );
-}
+});
+
+export default EditorPane;

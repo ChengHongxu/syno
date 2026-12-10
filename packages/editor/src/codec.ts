@@ -281,9 +281,21 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
 
   const effectiveProps = normalizeBlockProps(block.type, block.props);
 
-  // 原生属性：block.props 里有、且 schema 认识的，提升为 PM 属性
+  // 原生属性：block.props 里有、且 schema 认识的，提升为 PM 属性；
+  // 不再把已提升为原生 PM 属性的字段重复写进 BLOCK_PROPS，减小 Yjs 快照体积
   const attrs: Record<string, unknown> = {};
+  const nativeAttrKeys = new Set<string>();
   for (const key of Object.keys(spec.spec.attrs ?? {})) {
+    if (
+      key === BLOCK_ID ||
+      key === BLOCK_AUTHOR ||
+      key === BLOCK_LAST_EDIT ||
+      key === BLOCK_PROPS ||
+      key === BLOCK_PROVENANCE
+    ) {
+      continue;
+    }
+    nativeAttrKeys.add(key);
     if (effectiveProps[key] !== undefined) attrs[key] = effectiveProps[key];
   }
   // 兼容旧数据：callout 的 props.emoji 在缺少 icon 时兜底映射到 icon
@@ -301,13 +313,18 @@ function blockToPM(block: Block, tree: BlockTree, schema: Schema): PMJsonNode {
   const prov = normalizeBlockProvenance(block.provenance);
   if (prov) attrs[BLOCK_PROVENANCE] = prov;
   if (Object.keys(effectiveProps).length > 0) {
-    const preserved = { ...effectiveProps };
-    if (block.type === "toggle") {
-      // toggle 的标题真相已迁入 toggleTitle 子节点，避免旧 summary 残留在 BLOCK_PROPS 中
-      delete preserved["summary"];
-      delete preserved["summaryContent"];
+    const preserved: Record<string, unknown> = {};
+    let hasPreserved = false;
+    for (const [k, v] of Object.entries(effectiveProps)) {
+      if (nativeAttrKeys.has(k)) continue;
+      if (block.type === "toggle" && (k === "summary" || k === "summaryContent")) {
+        // toggle 的标题真相已迁入 toggleTitle 子节点，避免旧 summary 残留在 BLOCK_PROPS 中
+        continue;
+      }
+      preserved[k] = v;
+      hasPreserved = true;
     }
-    if (Object.keys(preserved).length > 0) attrs[BLOCK_PROPS] = preserved;
+    if (hasPreserved) attrs[BLOCK_PROPS] = preserved;
   }
 
   const node: PMJsonNode = { type: block.type, attrs };

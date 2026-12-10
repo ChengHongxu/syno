@@ -8,6 +8,7 @@ import {
   SESSION_PREFIX,
   formatSessionCookie,
   hashPassword,
+  invalidateAuthCache,
   mintToken,
   parseCookieValue,
   verifyPassword,
@@ -424,6 +425,7 @@ export function registerPasswordAuthRoutes(
         });
       });
 
+      invalidateAuthCache(auth.principal.id);
       return reply.send({ ok: true, email });
     } catch (e) {
       if (e instanceof AppError) {
@@ -441,11 +443,12 @@ export function registerPasswordAuthRoutes(
       : null;
     for (const tok of [cookieToken, bearer]) {
       if (tok && tok.startsWith(SESSION_PREFIX)) {
-        const { sha256Hex } = await import("@syno/shared");
+        const hash = sha256Hex(tok);
         await pool.query(
           "update human_sessions set revoked_at = now() where session_token_hash = $1 and revoked_at is null",
-          [sha256Hex(tok)],
+          [hash],
         );
+        invalidateAuthCache(hash);
       }
     }
     reply.header("set-cookie", formatSessionCookie("", 0, isSecureReq(req)));

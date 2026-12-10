@@ -4,15 +4,100 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import {
+  HocuspocusProvider,
+  HocuspocusProviderWebsocket,
+  WebSocketStatus,
+} from "@hocuspocus/provider";
+import { FRAGMENT } from "@syno/editor";
 import * as Y from "yjs";
-import { authHeaders, getPrincipalId, getPrincipalSelf } from "../lib/api.ts";
-import { openLocalMirror, type LocalMirror } from "./offline.ts";
+import {
+  authEpoch,
+  getCachedPrincipalSelf,
+  getPrincipalId,
+  getPrincipalSelf,
+  type PrincipalSelf,
+} from "../lib/api.ts";
+import { getRememberedPrincipalId, rememberPrincipalId } from "../lib/offline-queue.ts";
+import { fetchWorkspacePresence } from "../layout/shell/useShellPresence.ts";
+import {
+  getHotYDocState,
+  openLocalMirror,
+  setHotYDocState,
+  type LocalMirror,
+} from "./offline.ts";
 import {
   createCollabCursorPlugin,
   yCursorPluginKey,
   type CollabAwareness,
 } from "./collab-field.ts";
+
+interface SharedCollabSocket {
+  url: string;
+  token: string;
+  epoch: number;
+  ws: HocuspocusProviderWebsocket;
+  idleTimer: number | null;
+}
+
+const SHARED_WS_IDLE_MS = 15_000;
+let sharedCollabSocket: SharedCollabSocket | null = null;
+
+/**
+ * 按 (wsUrl, token, authEpoch) 复用单条多路复用 Hocuspocus WebSocket：
+ * 切换文档时跳过 TCP + WS 握手，直接在新文档上发鉴权与同步帧；
+ * 退出登录（authEpoch 递增）时立即销毁旧连接，避免 cookie 会话串号；
+ * 若所有文档都已卸载，15 秒宽限期后自动断开以防空连接触发 30 秒心跳重连循环。
+ */
+function acquireSharedSocket(
+  wsUrl: string,
+  token: string,
+  docName: string,
+): HocuspocusProviderWebsocket | null {
+  if (
+    sharedCollabSocket &&
+    (sharedCollabSocket.url !== wsUrl ||
+      sharedCollabSocket.token !== token ||
+      sharedCollabSocket.epoch !== authEpoch)
+  ) {
+    if (sharedCollabSocket.idleTimer !== null) {
+      window.clearTimeout(sharedCollabSocket.idleTimer);
+    }
+    sharedCollabSocket.ws.destroy();
+    sharedCollabSocket = null;
+  }
+  if (!sharedCollabSocket) {
+    sharedCollabSocket = {
+      url: wsUrl,
+      token,
+      epoch: authEpoch,
+      ws: new HocuspocusProviderWebsocket({ url: wsUrl }),
+      idleTimer: null,
+    };
+  }
+  if (sharedCollabSocket.idleTimer !== null) {
+    window.clearTimeout(sharedCollabSocket.idleTimer);
+    sharedCollabSocket.idleTimer = null;
+  }
+  if (sharedCollabSocket.ws.configuration.providerMap.has(docName)) {
+    return null;
+  }
+  return sharedCollabSocket.ws;
+}
+
+function releaseSharedSocket(ws: HocuspocusProviderWebsocket): void {
+  if (!sharedCollabSocket || sharedCollabSocket.ws !== ws) return;
+  if (ws.configuration.providerMap.size > 0) return;
+  if (sharedCollabSocket.idleTimer !== null) {
+    window.clearTimeout(sharedCollabSocket.idleTimer);
+  }
+  sharedCollabSocket.idleTimer = window.setTimeout(() => {
+    if (sharedCollabSocket?.ws === ws && ws.configuration.providerMap.size === 0) {
+      ws.destroy();
+      sharedCollabSocket = null;
+    }
+  }, SHARED_WS_IDLE_MS);
+}
 
 export type ConnStatus = "connecting" | "connected" | "error";
 
@@ -95,10 +180,27 @@ export function useEditorCollab({
   onExternalMetaUpdated,
   onSaved,
 }: UseEditorCollabOptions) {
-  const [ydoc] = useState(() => new Y.Doc());
+  const [ydoc] = useState(() => {
+    const doc = new Y.Doc();
+    const cachedSelf = getCachedPrincipalSelf(token);
+    const remembered = getRememberedPrincipalId();
+    const syncId = cachedSelf?.id || (remembered && remembered !== "anon" ? remembered : "");
+    if (syncId) {
+      const hot = getHotYDocState(syncId, nodeId);
+      if (hot) {
+        try {
+          Y.applyUpdate(doc, hot, "local-cache");
+        } catch {
+          // 忽略损坏的热缓存，退回 IndexedDB / WS
+        }
+      }
+    }
+    return doc;
+  });
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [localReady, setLocalReady] = useState(false);
+  const [localReady, setLocalReady] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
+  const [synced, setSynced] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
   const [serverReadOnly, setServerReadOnly] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [persistedVersion, setPersistedVersion] = useState(0);
@@ -108,6 +210,8 @@ export function useEditorCollab({
   const savedTimer = useRef<number | undefined>(undefined);
   const providerRef = useRef<HocuspocusProvider | null>(null);
   const mirrorRef = useRef<LocalMirror | null>(null);
+  const principalIdRef = useRef<string>("");
+  const mirrorReadyRef = useRef<Promise<void>>(Promise.resolve());
   const clearMcpAgentRef = useRef<((principalId: string) => void) | null>(null);
 
   const onPresenceChangeRef = useRef(onPresenceChange);
@@ -126,95 +230,97 @@ export function useEditorCollab({
     setDocAgents([]);
     setPersistedVersion(0);
     setLoadError(null);
-  }, [nodeId]);
+    setSynced(ydoc.getXmlFragment(FRAGMENT).length > 0);
+  }, [nodeId, ydoc]);
 
-  // 本地镜像：先打开 IndexedDB 副本，再建协作连接，防止旧本地增量晚到导致闪回旧版本
+  // 本地镜像与远程 WS 协作：热缓存命中 0ms 首帧即出内容；
+  // 冷刷新时给 IndexedDB 最多 40ms 先行窗口，命中本地副本可免除全量 375KB 收发
   useEffect(() => {
     let cancelled = false;
     let mirror: LocalMirror | null = null;
-    setLocalReady(false);
+    const hasHotContent = ydoc.getXmlFragment(FRAGMENT).length > 0;
+    if (!hasHotContent) setLocalReady(false);
 
-    getPrincipalId(token)
-      .then(async (principalId) => {
+    let resolveMirrorGate: (() => void) | null = null;
+    mirrorReadyRef.current = hasHotContent
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          resolveMirrorGate = resolve;
+          window.setTimeout(resolve, 40);
+        });
+
+    const openForPrincipal = (principalId: string) => {
+      if (cancelled) return;
+      principalIdRef.current = principalId;
+      mirror = openLocalMirror(principalId, nodeId, ydoc);
+      mirrorRef.current = mirror;
+      void mirror.whenSynced.then(() => {
+        resolveMirrorGate?.();
         if (cancelled) return;
-        mirror = openLocalMirror(principalId, nodeId, ydoc);
-        mirrorRef.current = mirror;
-        await mirror.whenSynced;
-        if (!cancelled) setLocalReady(true);
-      })
-      .catch(() => {
-        if (!cancelled) setLocalReady(true);
+        setLocalReady(true);
+        if (ydoc.getXmlFragment(FRAGMENT).length > 0) {
+          setSynced(true);
+          setHotYDocState(principalId, nodeId, ydoc);
+        }
       });
+    };
+
+    const cachedSelf = getCachedPrincipalSelf(token);
+    const remembered = getRememberedPrincipalId();
+    const syncId = cachedSelf?.id || (remembered && remembered !== "anon" ? remembered : "");
+    if (syncId) {
+      openForPrincipal(syncId);
+    } else {
+      getPrincipalId(token)
+        .then((principalId) => {
+          rememberPrincipalId(principalId);
+          openForPrincipal(principalId);
+        })
+        .catch(() => {
+          resolveMirrorGate?.();
+          if (!cancelled) setLocalReady(true);
+        });
+    }
 
     return () => {
       cancelled = true;
+      resolveMirrorGate?.();
+      if (principalIdRef.current) {
+        setHotYDocState(principalIdRef.current, nodeId, ydoc);
+      }
       mirrorRef.current = null;
       mirror?.destroy();
     };
   }, [nodeId, token, ydoc]);
 
   useEffect(() => {
-    if (!localReady) return;
     let disposed = false;
+    let cleanupProvider: (() => void) | null = null;
     const wsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/collab`;
     const mcpAgents = new Map<string, PresenceEntry & { expiresAt: number }>();
     let emitPresenceFn: (() => void) | null = null;
 
-    const provider = new HocuspocusProvider({
-      url: wsUrl,
-      name: nodeId,
-      document: ydoc,
-      token,
-      onAuthenticated({ scope }) {
-        setServerReadOnly(scope === "readonly");
-      },
+    const startProvider = () => {
+      if (disposed) return;
+      const sharedWs = acquireSharedSocket(wsUrl, token, nodeId);
+      const commonConfig = {
+        name: nodeId,
+        document: ydoc,
+        token,
+        onAuthenticated({ scope }: { scope: string }) {
+          setServerReadOnly(scope === "readonly");
+          setStatus("connected");
+        },
+        onSynced({ state }: { state: boolean }) {
+          if (state) {
+            setSynced(true);
+            if (principalIdRef.current) {
+              setHotYDocState(principalIdRef.current, nodeId, ydoc);
+            }
+          }
+        },
       onConnect() {
         setStatus("connected");
-        // 写入 awareness（含 yCursorPlugin 所需的 user 字段）供远程协作者看到在线状态与实时光标
-        getPrincipalSelf(token)
-          .then((self) => {
-            if (disposed) return;
-            const displayName = self.displayName || self.handle || "协作者";
-            provider.setAwarenessField("principalId", self.id);
-            provider.setAwarenessField("kind", self.kind);
-            provider.setAwarenessField("displayName", displayName);
-            provider.setAwarenessField("activity", "viewing");
-            provider.setAwarenessField("user", {
-              name: displayName,
-              principalId: self.id,
-              kind: self.kind,
-            });
-          })
-          .catch(() => {});
-
-        // 首次连接时同步一次当前文档的活跃 Agent 状态，避免打开文档前刚启动的任务错过首条广播
-        fetch(`/api/presence?nodeId=${encodeURIComponent(nodeId)}`, {
-          credentials: "include",
-          headers: authHeaders(token),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d: { entries?: Array<PresenceEntry & { expiresAt?: number }> } | null) => {
-            if (disposed || !Array.isArray(d?.entries)) return;
-            let touched = false;
-            for (const entry of d.entries) {
-              if (entry.kind !== "agent" || !entry.principalId) continue;
-              mcpAgents.set(entry.principalId, {
-                principalId: entry.principalId,
-                kind: "agent",
-                displayName: entry.displayName,
-                activity: entry.activity === "editing" ? "editing" : "viewing",
-                nodeId: entry.nodeId ?? nodeId,
-                op: entry.op,
-                summary: entry.summary,
-                sessionId: entry.sessionId ?? null,
-                steps: Array.isArray(entry.steps) ? entry.steps : undefined,
-                expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : Date.now() + 15_000,
-              });
-              touched = true;
-            }
-            if (touched) emitPresenceFn?.();
-          })
-          .catch(() => {});
       },
       onStateless({ payload }: { payload: string }) {
         let msg: {
@@ -300,19 +406,56 @@ export function useEditorCollab({
       onDisconnect() {
         setStatus("error");
       },
-      onStatus({ status: s }) {
+      onStatus({ status: s }: { status: string }) {
         if (s === "connected") setStatus("connected");
         else if (s === "disconnected") setStatus("error");
       },
-      onAuthenticationFailed({ reason }) {
+      onAuthenticationFailed({ reason }: { reason: string }) {
         setLoadError(reason && reason !== "permission-denied" ? reason : "没有权限打开这篇文档");
         setStatus("error");
       },
-    });
+    };
+
+    const provider = sharedWs
+      ? new HocuspocusProvider({ ...commonConfig, websocketProvider: sharedWs })
+      : new HocuspocusProvider({ ...commonConfig, url: wsUrl });
 
     providerRef.current = provider;
     const providerAwareness = (provider.awareness ?? null) as CollabAwareness | null;
     setAwareness(providerAwareness);
+
+    // 单次原子写入本地 awareness，彻底消除 5 次连续 setAwarenessField 引发的广播风暴
+    const applyLocalAwareness = (self: PrincipalSelf) => {
+      if (disposed || !provider.awareness) return;
+      const displayName = self.displayName || self.handle || "协作者";
+      const prev = (provider.awareness.getLocalState() ?? {}) as Record<string, unknown>;
+      provider.awareness.setLocalState({
+        ...prev,
+        principalId: self.id,
+        kind: self.kind,
+        displayName,
+        activity: prev["activity"] === "editing" ? "editing" : "viewing",
+        user: {
+          name: displayName,
+          principalId: self.id,
+          kind: self.kind,
+        },
+      });
+    };
+
+    const cachedSelf = getCachedPrincipalSelf(token);
+    if (cachedSelf) {
+      applyLocalAwareness(cachedSelf);
+    } else {
+      getPrincipalSelf(token).then(applyLocalAwareness).catch(() => {});
+    }
+
+    if (sharedWs) {
+      provider.attach();
+      setStatus(sharedWs.status === WebSocketStatus.Connected ? "connected" : "connecting");
+    } else {
+      setStatus("connecting");
+    }
 
     let lastPresenceSig = "";
     const emitPresence = () => {
@@ -378,36 +521,85 @@ export function useEditorCollab({
       if (mcpAgents.size > 0) emitPresence();
     }, 3000);
 
-    // 本地事务发生时把 activity 升级为 editing；只读模式下不上报 editing
+    // 复用 Shell 共享的 /api/presence 快照补齐当前文档活跃 Agent，避免重复 HTTP 请求
+    void fetchWorkspacePresence(token, false).then((entries) => {
+      if (disposed || !entries) return;
+      let touched = false;
+      for (const entry of entries) {
+        if (entry.kind !== "agent" || !entry.principalId) continue;
+        if (entry.nodeId && entry.nodeId !== nodeId) continue;
+        mcpAgents.set(entry.principalId, {
+          principalId: entry.principalId,
+          kind: "agent",
+          displayName: entry.displayName,
+          activity: entry.activity === "editing" ? "editing" : "viewing",
+          nodeId: entry.nodeId ?? nodeId,
+          op: entry.op,
+          summary: entry.summary,
+          sessionId: entry.sessionId ?? null,
+          steps: Array.isArray(entry.steps) ? entry.steps : undefined,
+          expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : Date.now() + 15_000,
+        });
+        touched = true;
+      }
+      if (touched) emitPresence();
+    });
+
+    // 仅真实本地编辑（排除远端同步、IndexedDB 回灌与外部同步）且从 false→true 转换时上报 editing
     let editingTimer: number | null = null;
-    const markEditing = () => {
+    const isEditingRef = { current: false };
+    const markEditing = (_update: Uint8Array, origin: unknown) => {
       if (readOnlyRef.current) return;
-      provider.setAwarenessField("activity", "editing");
+      if (origin === providerRef.current) return;
+      if (origin && origin === mirrorRef.current?.persistence) return;
+      if (origin === "external-sync" || origin === "local-cache") return;
+      if (!isEditingRef.current) {
+        isEditingRef.current = true;
+        provider.setAwarenessField("activity", "editing");
+      }
       if (editingTimer !== null) window.clearTimeout(editingTimer);
       editingTimer = window.setTimeout(() => {
+        isEditingRef.current = false;
         provider.setAwarenessField("activity", "viewing");
         editingTimer = null;
       }, 2000);
     };
     ydoc.on("update", markEditing);
 
-    return () => {
-      disposed = true;
+    cleanupProvider = () => {
+      isEditingRef.current = false;
       clearMcpAgentRef.current = null;
       setAwareness(null);
       window.clearInterval(sweepTimer);
       if (providerAwareness) providerAwareness.off("change", emitPresence);
       ydoc.off("update", markEditing);
       if (editingTimer !== null) window.clearTimeout(editingTimer);
+      if (principalIdRef.current) {
+        setHotYDocState(principalIdRef.current, nodeId, ydoc);
+      }
       provider.destroy();
+      if (sharedWs) releaseSharedSocket(sharedWs);
     };
-  }, [nodeId, token, ydoc, localReady, readOnlyRef]);
+    };
 
-  // 本地改动 → 「保存中」（排除远端 provider 更新与本地 IndexedDB 回灌）
+    if (ydoc.getXmlFragment(FRAGMENT).length > 0) {
+      startProvider();
+    } else {
+      void mirrorReadyRef.current.then(startProvider);
+    }
+
+    return () => {
+      disposed = true;
+      cleanupProvider?.();
+    };
+  }, [nodeId, token, ydoc, readOnlyRef]);
+
+  // 本地改动 → 「保存中」（排除远端 provider 更新、本地 IndexedDB/热缓存回灌与外部同步）
   useEffect(() => {
     const onDocUpdate = (_update: Uint8Array, origin: unknown) => {
       if (origin === providerRef.current) return;
       if (origin && origin === mirrorRef.current?.persistence) return;
+      if (origin === "external-sync" || origin === "local-cache") return;
       setSaveState("saving");
       window.clearTimeout(savedTimer.current);
     };
@@ -453,6 +645,7 @@ export function useEditorCollab({
     status,
     saveState,
     localReady,
+    synced,
     serverReadOnly,
     loadError,
     setLoadError,

@@ -24,7 +24,13 @@ import {
   type Relation,
 } from "@syno/operations";
 import { AppError, sha256Hex, ulid } from "@syno/shared";
-import { mintToken, OAUTH_ACCESS_PREFIX, OAUTH_REFRESH_PREFIX, type AuthResult } from "./auth.js";
+import {
+  invalidateAuthCache,
+  mintToken,
+  OAUTH_ACCESS_PREFIX,
+  OAUTH_REFRESH_PREFIX,
+  type AuthResult,
+} from "./auth.js";
 import type { Config } from "./config.js";
 
 const ACCESS_TOKEN_TTL_SEC = 900; // 15 分钟（见架构 §6.1）
@@ -1191,6 +1197,7 @@ export function registerOAuthRoutes(
               },
             );
           });
+          invalidateAuthCache(authCode.issued_credential_id);
         }
         return reply.code(400).send({
           error: "invalid_grant",
@@ -1398,6 +1405,7 @@ export function registerOAuthRoutes(
 
         return {
           ok: true,
+          previousCredentialId: cur.credential_id,
           accessToken: nextAccess.token,
           refreshToken: nextRefresh.token,
           scope: cur.scope,
@@ -1412,6 +1420,7 @@ export function registerOAuthRoutes(
         });
       }
 
+      invalidateAuthCache(rotated.previousCredentialId);
       return reply.send({
         access_token: rotated.accessToken,
         token_type: "Bearer",
@@ -1435,6 +1444,7 @@ export function registerOAuthRoutes(
     if (token) {
       const callerAuth = await resolve(req.headers.authorization, undefined, req.headers.cookie);
       const hash = sha256Hex(token);
+      let revokedCredId: string | null = null;
       await tx(pool, async (c) => {
         let revoked: {
           credentialId: string;
@@ -1497,6 +1507,7 @@ export function registerOAuthRoutes(
         }
 
         if (revoked) {
+          revokedCredId = revoked.credentialId;
           const pRes = await c.query<PrincipalRow>(
             "select * from principals where id = $1",
             [revoked.principalId],
@@ -1532,6 +1543,10 @@ export function registerOAuthRoutes(
           }
         }
       });
+      invalidateAuthCache(hash);
+      if (revokedCredId) {
+        invalidateAuthCache(revokedCredId);
+      }
     }
     return reply.code(200).send({ ok: true });
   });

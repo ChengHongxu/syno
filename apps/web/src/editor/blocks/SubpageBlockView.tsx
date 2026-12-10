@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { callOp } from "../../lib/api.ts";
+import { getCachedDocMeta, putCachedDocMeta } from "../../lib/doc-cache.ts";
 import { readPageIcon } from "../../lib/page-identity.ts";
 import { getInlineDbContext, subscribeInlineDbContext } from "./inlineDatabaseRuntime.ts";
 import { FileDocIcon } from "../../components/icons.tsx";
@@ -16,8 +17,12 @@ export function SubpageBlockView({
   const storedIcon = typeof node.attrs["icon"] === "string" ? node.attrs["icon"] : "";
 
   const [ctx, setCtx] = useState(() => getInlineDbContext(editor));
-  const [liveTitle, setLiveTitle] = useState(storedTitle);
-  const [liveIcon, setLiveIcon] = useState(storedIcon);
+  const [liveTitle, setLiveTitle] = useState(
+    () => (nodeId ? getCachedDocMeta(nodeId)?.title : "") || storedTitle,
+  );
+  const [liveIcon, setLiveIcon] = useState(
+    () => (nodeId ? readPageIcon(getCachedDocMeta(nodeId)?.props) : "") || storedIcon,
+  );
 
   useEffect(() => {
     setCtx(getInlineDbContext(editor));
@@ -27,21 +32,38 @@ export function SubpageBlockView({
   }, [editor]);
 
   useEffect(() => {
-    setLiveTitle(storedTitle);
-    setLiveIcon(storedIcon);
-  }, [storedTitle, storedIcon]);
+    const cached = nodeId ? getCachedDocMeta(nodeId) : null;
+    setLiveTitle(cached?.title || storedTitle);
+    setLiveIcon(readPageIcon(cached?.props) || storedIcon);
+  }, [nodeId, storedTitle, storedIcon]);
 
-  // 后台同步子页面最新标题与图标（静默降级，不闪烁）
+  // 后台同步子页面最新标题与图标：命中 doc-cache 时跳过重复 node.get RPC
   useEffect(() => {
     if (!nodeId || !ctx.token) return;
+    const cached = getCachedDocMeta(nodeId);
+    if (cached) {
+      if (cached.title) setLiveTitle(cached.title);
+      const iconVal = readPageIcon(cached.props);
+      if (iconVal) setLiveIcon(iconVal);
+      return;
+    }
     let cancelled = false;
-    callOp<{ node: { id: string; title: string; props?: Record<string, unknown> } }>(
+    callOp<{ node: { id: string; title: string; spaceId?: string; props?: Record<string, unknown>; updatedAt?: string } }>(
       "node.get",
       { nodeId, includeDoc: false },
       ctx.token,
     )
       .then((res) => {
         if (cancelled) return;
+        if (res.node.spaceId) {
+          putCachedDocMeta({
+            id: res.node.id,
+            title: res.node.title,
+            spaceId: res.node.spaceId,
+            props: res.node.props,
+            updatedAt: res.node.updatedAt,
+          });
+        }
         if (res.node.title) setLiveTitle(res.node.title);
         const iconVal = readPageIcon(res.node.props);
         if (iconVal) {

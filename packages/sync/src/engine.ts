@@ -67,12 +67,14 @@ export class CollabStore {
 
   /**
    * 仅推进 updated_at 时间戳，避免协作落库后再次编码并重写整份 Y.Doc 二进制。
+   * 返回是否命中已有记录（未命中时调用方可回退至完整 store）。
    */
-  async touchUpdatedAt(workspaceId: string, nodeId: string): Promise<void> {
-    await this.pool.query(
+  async touchUpdatedAt(workspaceId: string, nodeId: string): Promise<boolean> {
+    const res = await this.pool.query(
       "update node_collab set updated_at = now() where node_id = $1 and workspace_id = $2",
       [nodeId, workspaceId],
     );
+    return (res.rowCount ?? 0) > 0;
   }
 
   /** 只读诊断：某个节点的协作态元信息 */

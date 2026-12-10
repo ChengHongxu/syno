@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import {
-  findHeadingElement,
   scrollToEditorHeading,
   type EditorHeadingItem,
 } from "./headings.ts";
@@ -23,10 +22,50 @@ function findScrollContainer(el: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
-export default function MiniToc({ editor, bodyRef, headings }: Props) {
+function resolveHeadingElements(
+  editor: Editor,
+  bodyEl: HTMLElement,
+  headings: readonly EditorHeadingItem[],
+): Array<{ index: number; key: string; el: HTMLElement }> {
+  let byBlockId: Map<string, HTMLElement> | null = null;
+  const getByBlockId = () => {
+    if (!byBlockId) {
+      byBlockId = new Map<string, HTMLElement>();
+      for (const el of bodyEl.querySelectorAll<HTMLElement>("h1[data-block-id], h2[data-block-id], h3[data-block-id]")) {
+        const id = el.getAttribute("data-block-id");
+        if (id && !byBlockId.has(id)) byBlockId.set(id, el);
+      }
+    }
+    return byBlockId;
+  };
+
+  const out: Array<{ index: number; key: string; el: HTMLElement }> = [];
+  for (let i = 0; i < headings.length; i++) {
+    const h = headings[i]!;
+    let el: HTMLElement | null = null;
+    if (!editor.isDestroyed) {
+      try {
+        const dom = editor.view.nodeDOM(h.pos);
+        if (dom instanceof HTMLElement && /^H[1-6]$/.test(dom.tagName)) {
+          el = dom;
+        }
+      } catch {
+        // pos 已偏移，回退按 blockId 查表
+      }
+    }
+    if (!el && h.blockId) {
+      el = getByBlockId().get(h.blockId) ?? null;
+    }
+    if (el) {
+      out.push({ index: i, key: h.key, el });
+    }
+  }
+  return out;
+}
+
+function MiniTocInner({ editor, bodyRef, headings }: Props) {
   const [activeKey, setActiveKey] = useState<string>(() => headings[0]?.key ?? "");
   const [expanded, setExpanded] = useState(false);
-  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (headings.length === 0) return;
@@ -38,37 +77,77 @@ export default function MiniToc({ editor, bodyRef, headings }: Props) {
   useEffect(() => {
     const bodyEl = bodyRef.current;
     if (!bodyEl || headings.length < 2) return;
+    if (typeof IntersectionObserver === "undefined") return;
     const scroller = findScrollContainer(bodyEl);
     if (!scroller) return;
 
-    const computeActive = () => {
-      rafRef.current = null;
-      const scrollerTop = scroller.getBoundingClientRect().top;
-      const threshold = scrollerTop + 120;
-      let current = headings[0]!.key;
-      for (const h of headings) {
-        const el = findHeadingElement(editor, bodyEl, h);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.top <= threshold) {
-          current = h.key;
-        } else {
-          break;
+    const resolved = resolveHeadingElements(editor, bodyEl, headings);
+    if (resolved.length === 0) return;
+
+    const elToMeta = new Map<Element, { index: number; key: string }>();
+    for (const item of resolved) {
+      elToMeta.set(item.el, { index: item.index, key: item.key });
+    }
+
+    // rootMargin 顶部内缩 120px：与原 threshold = scrollerTop + 120 语义完全一致，
+    // 浏览器原生追踪交叉状态，滚动全程零 querySelector 与零 getBoundingClientRect 强制布局
+    const aboveIndices = new Set<number>();
+    const visibleIndices = new Set<number>();
+
+    const observerRoot =
+      scroller === document.documentElement || scroller === document.body ? null : scroller;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]!;
+          const meta = elToMeta.get(entry.target);
+          if (!meta) continue;
+          const rootTop = entry.rootBounds ? entry.rootBounds.top : 120;
+          if (entry.isIntersecting) {
+            visibleIndices.add(meta.index);
+            aboveIndices.delete(meta.index);
+          } else {
+            visibleIndices.delete(meta.index);
+            if (entry.boundingClientRect.top <= rootTop) {
+              aboveIndices.add(meta.index);
+            } else {
+              aboveIndices.delete(meta.index);
+            }
+          }
         }
-      }
-      setActiveKey(current);
-    };
 
-    const onScroll = () => {
-      if (rafRef.current !== null) return;
-      rafRef.current = window.requestAnimationFrame(computeActive);
-    };
+        let nextIdx = 0;
+        if (aboveIndices.size > 0) {
+          let maxAbove = -1;
+          for (const idx of aboveIndices) {
+            if (idx > maxAbove) maxAbove = idx;
+          }
+          nextIdx = maxAbove >= 0 ? maxAbove : 0;
+        } else if (visibleIndices.size > 0) {
+          let minVisible = Infinity;
+          for (const idx of visibleIndices) {
+            if (idx < minVisible) minVisible = idx;
+          }
+          nextIdx = Number.isFinite(minVisible) ? minVisible : 0;
+        }
 
-    computeActive();
-    scroller.addEventListener("scroll", onScroll, { passive: true });
+        const nextKey = headings[nextIdx]?.key ?? headings[0]!.key;
+        setActiveKey((prev) => (prev === nextKey ? prev : nextKey));
+      },
+      {
+        root: observerRoot,
+        rootMargin: "-120px 0px 0px 0px",
+        threshold: 0,
+      },
+    );
+
+    for (const item of resolved) {
+      observer.observe(item.el);
+    }
+
     return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+      observer.disconnect();
     };
   }, [editor, bodyRef, headings]);
 
@@ -125,3 +204,6 @@ export default function MiniToc({ editor, bodyRef, headings }: Props) {
     </aside>
   );
 }
+
+const MiniToc = memo(MiniTocInner);
+export default MiniToc;

@@ -1,6 +1,50 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PresenceEntry } from "../../editor/EditorPane.tsx";
-import { authHeaders } from "../../lib/api.ts";
+import { authEpoch, authHeaders } from "../../lib/api.ts";
+
+export type PresenceEntryWithExpiry = PresenceEntry & { expiresAt?: number };
+
+const PRESENCE_FRESH_MS = 2000;
+let cachedPresence: { token: string; epoch: number; at: number; entries: PresenceEntryWithExpiry[] } | null = null;
+let inFlightPresence: { token: string; epoch: number; promise: Promise<PresenceEntryWithExpiry[] | null> } | null = null;
+
+/**
+ * 共享的 /api/presence 拉取（在途去重 + 2s 短缓存），供 Shell 轮询与编辑器首次连接复用，
+ * 避免冷启动与 StrictMode 发出重复请求。
+ */
+export function fetchWorkspacePresence(
+  token: string,
+  force = false,
+): Promise<PresenceEntryWithExpiry[] | null> {
+  const epoch = authEpoch;
+  if (
+    !force &&
+    cachedPresence &&
+    cachedPresence.token === token &&
+    cachedPresence.epoch === epoch &&
+    Date.now() - cachedPresence.at < PRESENCE_FRESH_MS
+  ) {
+    return Promise.resolve(cachedPresence.entries);
+  }
+  if (inFlightPresence?.token === token && inFlightPresence.epoch === epoch) {
+    return inFlightPresence.promise;
+  }
+  const promise = fetch("/api/presence", { credentials: "include", headers: authHeaders(token) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d: { entries?: PresenceEntryWithExpiry[] } | null) => {
+      if (Array.isArray(d?.entries)) {
+        if (epoch === authEpoch) cachedPresence = { token, epoch, at: Date.now(), entries: d.entries };
+        return d.entries;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (inFlightPresence?.promise === promise) inFlightPresence = null;
+    });
+  inFlightPresence = { token, epoch, promise };
+  return promise;
+}
 
 /**
  * 合并协作实时在线态（Yjs awareness）与 HTTP 轮询在线态（/api/presence），
@@ -19,27 +63,23 @@ export function useShellPresence(token: string, activeNodeId: string | null) {
     let timer: number | null = null;
     let lastHttpSig = "";
 
-    const poll = () => {
+    const poll = (force: boolean) => {
       if (!alive || document.hidden) return;
-      fetch("/api/presence", { credentials: "include", headers: authHeaders(token) })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { entries?: PresenceEntry[] } | null) => {
-          if (alive && Array.isArray(d?.entries)) {
-            const sig = d.entries
-              .map((e) => `${e.principalId}:${e.kind}:${e.displayName}:${e.activity}:${e.op ?? ""}:${e.summary ?? ""}`)
-              .sort()
-              .join("|");
-            if (sig === lastHttpSig) return;
-            lastHttpSig = sig;
-            setHttpPresence(d.entries);
-          }
-        })
-        .catch(() => {});
+      void fetchWorkspacePresence(token, force).then((entries) => {
+        if (!alive || !entries) return;
+        const sig = entries
+          .map((e) => `${e.principalId}:${e.kind}:${e.displayName}:${e.activity}:${e.op ?? ""}:${e.summary ?? ""}`)
+          .sort()
+          .join("|");
+        if (sig === lastHttpSig) return;
+        lastHttpSig = sig;
+        setHttpPresence(entries);
+      });
     };
 
     const startTimer = () => {
       if (timer !== null || document.hidden || !alive) return;
-      timer = window.setInterval(poll, 4000);
+      timer = window.setInterval(() => poll(true), 4000);
     };
 
     const stopTimer = () => {
@@ -52,13 +92,13 @@ export function useShellPresence(token: string, activeNodeId: string | null) {
       if (document.hidden) {
         stopTimer();
       } else {
-        void poll();
+        poll(true);
         startTimer();
       }
     };
 
     if (!document.hidden) {
-      void poll();
+      poll(false);
       startTimer();
     }
     document.addEventListener("visibilitychange", onVisibilityChange);

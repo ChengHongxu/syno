@@ -652,7 +652,7 @@ export const webhookFlushOutbox = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(_input, ctx) {
-    return processOutboxBatch(ctx.pool, 100);
+    return processOutboxBatch(ctx.pool, 100, { forceSweep: true });
   },
 });
 

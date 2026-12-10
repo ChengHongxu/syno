@@ -185,7 +185,7 @@ export function createWorker(pool: Pool, opts: WorkerOptions = {}): SynoWorker {
     if (outboxBusy || stopping) return;
     outboxBusy = true;
     try {
-      await track(processOutboxBatch(pool, outboxBatchSize));
+      await track(processOutboxBatch(pool, outboxBatchSize, { deliverySweepIntervalMs: 15_000 }));
     } catch (err) {
       onError("outbox", err);
     } finally {

@@ -1,5 +1,5 @@
 import { Button, EmptyState, IconButton } from "@syno/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
 import { RecordPeek, type Field, type FieldType, type RecordRow } from "./RecordPeek.tsx";
@@ -32,6 +32,7 @@ export { FieldSettingsModal } from "./TableFieldSettingsModal.tsx";
 export type { CollectionPrincipal } from "./TableCell.tsx";
 
 const GROUPABLE_TYPES = new Set<FieldType>(["status", "select", "checkbox", "person"]);
+const MemoTableCell = memo(TableCell);
 
 interface Props extends ViewQueryProps {
   collectionId: string;
@@ -167,6 +168,8 @@ export default function TableView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
+  const selectedRecordIdRef = useRef<string | null>(null);
+  selectedRecordIdRef.current = selectedRecord?.id ?? null;
   const closePeek = useCallback(() => setSelectedRecord(null), []);
 
   const mergeRelationTitles = useCallback((extra?: Record<string, string>) => {
@@ -486,9 +489,23 @@ export default function TableView({
     }
   }
 
-  function saved(updated: RecordRow) {
+  const saved = useCallback((updated: RecordRow) => {
     setRows((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-  }
+  }, []);
+
+  const handleCellSaved = useCallback(
+    (updated: RecordRow) => {
+      saved(updated);
+      if (selectedRecordIdRef.current === updated.id) {
+        setSelectedRecord(updated);
+      }
+    },
+    [saved],
+  );
+
+  const persistSchemaRef = useRef<(nextFields: Field[]) => Promise<Field[]>>(async () => []);
+  const fieldsRef = useRef(fields);
+  fieldsRef.current = fields;
 
   async function persistSchema(nextFields: Field[]) {
     const data = await callOp<{ fields: Field[] }>(
@@ -509,19 +526,18 @@ export default function TableView({
     setError(null);
     return data.fields;
   }
+  persistSchemaRef.current = persistSchema;
 
-  const updateFieldOptions = useCallback(
-    async (fieldId: string, nextOptions: NormalizedOption[]) => {
-      const nextFields = fields.map((f) => (f.id === fieldId ? { ...f, options: nextOptions } : f));
-      try {
-        await persistSchema(nextFields);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "更新选项失败");
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fields, collectionId, token, primaryFieldId],
-  );
+  const updateFieldOptions = useCallback(async (fieldId: string, nextOptions: NormalizedOption[]) => {
+    const nextFields = fieldsRef.current.map((f) =>
+      f.id === fieldId ? { ...f, options: nextOptions } : f,
+    );
+    try {
+      await persistSchemaRef.current(nextFields);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "更新选项失败");
+    }
+  }, []);
 
   async function handleCreateField(newField: Field, startInlineRename: boolean) {
     const nextFields = [...fields, newField];
@@ -599,14 +615,18 @@ export default function TableView({
     }));
   }
 
-  function toggleRowSelect(id: string) {
+  const toggleRowSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  }
+  }, []);
+
+  const togglePeekRow = useCallback((row: RecordRow) => {
+    setSelectedRecord((cur) => (cur?.id === row.id ? null : row));
+  }, []);
 
   function toggleSelectAll() {
     if (allChecked) {
@@ -643,7 +663,6 @@ export default function TableView({
       setSelectedRecord(updatedMap.get(selectedRecord.id) ?? null);
     }
     setError(failed > 0 ? `${failed} 条记录批量修改失败` : null);
-    onRecordsChanged?.();
   }
 
   async function handleBatchDelete() {
@@ -692,80 +711,24 @@ export default function TableView({
   );
 
   function renderDataRow(r: RecordRow) {
-    const isChecked = selectedIds.has(r.id);
-    const isPeek = selectedRecord?.id === r.id;
     return (
-      <tr
+      <TableDataRow
         key={r.id}
-        data-row=""
-        data-row-id={r.id}
-        data-peek={isPeek ? "true" : undefined}
-        data-selected={isChecked ? "true" : undefined}
-      >
-        <td className={styles.checkTd}>
-          <input
-            id={`table-row-select-${r.id}`}
-            name="tableRowSelect"
-            type="checkbox"
-            className={styles.rowCheck}
-            checked={isChecked}
-            onChange={() => toggleRowSelect(r.id)}
-            aria-label={`选择 ${r.title || "无标题"}`}
-            data-testid="row-select-checkbox"
-          />
-        </td>
-        {orderedFields.map((f) => {
-          const isPrimary = f.id === primaryFieldId;
-          const raw = r.props[f.id];
-          const numericComputed =
-            (f.type === "formula" || f.type === "rollup") && typeof raw === "number";
-          return (
-            <td
-              key={f.id}
-              data-type={f.type}
-              data-field-id={f.id}
-              data-numeric={numericComputed ? "true" : undefined}
-              className={isPrimary ? styles.firstCell : undefined}
-            >
-              {isPrimary && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className={styles.openBtn}
-                  onClick={() => setSelectedRecord(isPeek ? null : r)}
-                  aria-label={isPeek ? "关闭侧边预览" : `打开 ${r.title || "无标题"}`}
-                  data-testid="row-open-btn"
-                  type="button"
-                >
-                  <OpenIcon />
-                  {isPeek ? "关闭" : "打开"}
-                </Button>
-              )}
-              <div className={styles.cellContent}>
-                <TableCell
-                  field={f}
-                  isPrimary={isPrimary}
-                  row={r}
-                  principals={principals}
-                  relationTitles={relationTitles}
-                  onRelationTitles={mergeRelationTitles}
-                  onUpdateFieldOptions={updateFieldOptions}
-                  token={token}
-                  onSaved={(updated) => {
-                    saved(updated);
-                    if (selectedRecord?.id === updated.id) {
-                      setSelectedRecord(updated);
-                    }
-                    onRecordsChanged?.();
-                  }}
-                  onError={setError}
-                />
-              </div>
-            </td>
-          );
-        })}
-        <td className={styles.tailTd} />
-      </tr>
+        row={r}
+        isChecked={selectedIds.has(r.id)}
+        isPeek={selectedRecord?.id === r.id}
+        orderedFields={orderedFields}
+        primaryFieldId={primaryFieldId}
+        principals={principals}
+        relationTitles={relationTitles}
+        token={token}
+        onToggleSelect={toggleRowSelect}
+        onTogglePeek={togglePeekRow}
+        onRelationTitles={mergeRelationTitles}
+        onUpdateFieldOptions={updateFieldOptions}
+        onSaved={handleCellSaved}
+        onError={setError}
+      />
     );
   }
 
@@ -995,7 +958,6 @@ export default function TableView({
           onSaved={(updated) => {
             saved(updated);
             setSelectedRecord(updated);
-            onRecordsChanged?.();
           }}
           onError={setError}
           onClose={() => setSelectedRecord(null)}
@@ -1010,6 +972,107 @@ export default function TableView({
     </div>
   );
 }
+
+/* ------------------------------ 记忆化数据行 ------------------------------ */
+
+const TableDataRow = memo(function TableDataRow({
+  row,
+  isChecked,
+  isPeek,
+  orderedFields,
+  primaryFieldId,
+  principals,
+  relationTitles,
+  token,
+  onToggleSelect,
+  onTogglePeek,
+  onRelationTitles,
+  onUpdateFieldOptions,
+  onSaved,
+  onError,
+}: {
+  row: RecordRow;
+  isChecked: boolean;
+  isPeek: boolean;
+  orderedFields: Field[];
+  primaryFieldId: string | null;
+  principals: CollectionPrincipal[];
+  relationTitles: Record<string, string>;
+  token: string;
+  onToggleSelect: (id: string) => void;
+  onTogglePeek: (row: RecordRow) => void;
+  onRelationTitles: (extra?: Record<string, string>) => void;
+  onUpdateFieldOptions: (fieldId: string, next: NormalizedOption[]) => Promise<void>;
+  onSaved: (r: RecordRow) => void;
+  onError: (msg: string | null) => void;
+}) {
+  return (
+    <tr
+      data-row=""
+      data-row-id={row.id}
+      data-peek={isPeek ? "true" : undefined}
+      data-selected={isChecked ? "true" : undefined}
+    >
+      <td className={styles.checkTd}>
+        <input
+          id={`table-row-select-${row.id}`}
+          name="tableRowSelect"
+          type="checkbox"
+          className={styles.rowCheck}
+          checked={isChecked}
+          onChange={() => onToggleSelect(row.id)}
+          aria-label={`选择 ${row.title || "无标题"}`}
+          data-testid="row-select-checkbox"
+        />
+      </td>
+      {orderedFields.map((f) => {
+        const isPrimary = f.id === primaryFieldId;
+        const raw = row.props[f.id];
+        const numericComputed =
+          (f.type === "formula" || f.type === "rollup") && typeof raw === "number";
+        return (
+          <td
+            key={f.id}
+            data-type={f.type}
+            data-field-id={f.id}
+            data-numeric={numericComputed ? "true" : undefined}
+            className={isPrimary ? styles.firstCell : undefined}
+          >
+            {isPrimary && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className={styles.openBtn}
+                onClick={() => onTogglePeek(row)}
+                aria-label={isPeek ? "关闭侧边预览" : `打开 ${row.title || "无标题"}`}
+                data-testid="row-open-btn"
+                type="button"
+              >
+                <OpenIcon />
+                {isPeek ? "关闭" : "打开"}
+              </Button>
+            )}
+            <div className={styles.cellContent}>
+              <MemoTableCell
+                field={f}
+                isPrimary={isPrimary}
+                row={row}
+                principals={principals}
+                relationTitles={relationTitles}
+                onRelationTitles={onRelationTitles}
+                onUpdateFieldOptions={onUpdateFieldOptions}
+                token={token}
+                onSaved={onSaved}
+                onError={onError}
+              />
+            </div>
+          </td>
+        );
+      })}
+      <td className={styles.tailTd} />
+    </tr>
+  );
+});
 
 /* ------------------------------ 分组区块 ------------------------------ */
 

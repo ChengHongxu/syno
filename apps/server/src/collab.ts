@@ -23,13 +23,13 @@ import {
 import * as Y from "yjs";
 import type { Schema } from "@tiptap/pm/model";
 import {
-  assertAccess,
   loadEffectiveBlockRestrictions,
+  resolveNodeAccessSummary,
   type ExternalDocUpdateMeta,
   type OperationRegistry,
 } from "@syno/operations";
 import { AppError } from "@syno/shared";
-import { tx } from "@syno/db";
+import { withReadClient } from "@syno/db";
 import {
   dedupeTopLevelBlocks,
   migrateLegacyYDoc,
@@ -55,6 +55,12 @@ export interface CollabContext {
   workspaceId: string;
   readOnly: boolean;
   readOnlyReason: CollabReadOnlyReason | null;
+  nodeMeta?: {
+    workspaceId: string;
+    type: string;
+    deletedAt: Date | null;
+    updatedAt: Date;
+  };
 }
 
 function readOnlyReasonMessage(reason: CollabReadOnlyReason): string {
@@ -92,9 +98,12 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
   ): Promise<boolean> {
     if (principal.kind === "agent") return false;
     try {
-      return await tx(deps.pool, async (c) => {
-        await assertAccess(c, principal, "editor", { type: "node", id: nodeId });
-        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, principal, nodeId);
+      return await withReadClient(deps.pool, principal.workspace_id, async (c) => {
+        const summary = await resolveNodeAccessSummary(c, principal, nodeId, deps.pool);
+        if (!summary.canEdit) return false;
+        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, principal, nodeId, {
+          knownHumanOwner: principal.kind === "human" && summary.isOwner,
+        });
         return denyRead.size === 0 && denyWrite.size === 0;
       });
     } catch {
@@ -142,10 +151,24 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       const nodeId = parseDocName(documentName);
       let readOnly = false;
       let readOnlyReason: CollabReadOnlyReason | null = null;
-      await tx(deps.pool, async (c) => {
-        // 只要具备 viewer 及以上权限即可建立协作订阅；不满足可写边界时由 Hocuspocus 强制设为 readOnly。
-        await assertAccess(c, auth.principal, "viewer", { type: "node", id: nodeId });
-        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId);
+      const nodeMeta = await withReadClient(deps.pool, auth.principal.workspace_id, async (c) => {
+        if (auth.principal.status !== "active") {
+          throw new AppError("forbidden", "主体已被暂停或吊销");
+        }
+        // 单次 SQL 同时取回节点元数据与 viewer / editor / owner 权限摘要，替代串联 2 次 assertAccess（8+ 查询）
+        const summary = await resolveNodeAccessSummary(c, auth.principal, nodeId, deps.pool);
+        if (!summary.exists) throw new AppError("not_found", "节点不存在");
+        if (summary.workspaceId !== auth.principal.workspace_id) {
+          throw new AppError("forbidden", "跨工作空间访问被拒绝");
+        }
+        if (summary.deleted) throw new AppError("not_found", "节点已删除");
+        if (!summary.canView) {
+          throw new AppError("forbidden", "需要 viewer 权限");
+        }
+
+        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId, {
+          knownHumanOwner: auth.principal.kind === "human" && summary.isOwner,
+        });
         if (denyRead.size > 0) {
           throw Object.assign(new Error("block-read-restricted"), {
             reason: "当前页面包含对您隐藏的受限块，已停用全量协作流以保护块级隐私",
@@ -155,23 +178,21 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         if (auth.principal.kind === "agent") {
           readOnly = true;
           readOnlyReason = "agent-read-only";
-          return;
-        }
-        try {
-          await assertAccess(c, auth.principal, "editor", { type: "node", id: nodeId });
-        } catch (err) {
-          if (err instanceof AppError && err.code === "forbidden") {
-            readOnly = true;
-            readOnlyReason = "viewer-only";
-            return;
-          }
-          throw err;
-        }
-        // P0-3：存在块级 deny_write 约束时，强制 Yjs 连接只读，避免受限编辑者在 Y.Doc 侧投毒锁定块。
-        if (denyWrite.size > 0) {
+        } else if (!summary.canEdit) {
+          readOnly = true;
+          readOnlyReason = "viewer-only";
+        } else if (denyWrite.size > 0) {
+          // P0-3：存在块级 deny_write 约束时，强制 Yjs 连接只读，避免受限编辑者在 Y.Doc 侧投毒锁定块。
           readOnly = true;
           readOnlyReason = "block-write-restricted";
         }
+
+        return {
+          workspaceId: summary.workspaceId,
+          type: summary.type!,
+          deletedAt: null as Date | null,
+          updatedAt: summary.updatedAt!,
+        };
       });
 
       if (readOnly) {
@@ -185,6 +206,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         workspaceId: auth.principal.workspace_id,
         readOnly,
         readOnlyReason,
+        nodeMeta,
       } as Partial<CollabContext>;
     },
 
@@ -206,28 +228,42 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       const principal = context?.principal;
       if (!principal) throw new Error("unauthorized");
 
-      // 权限与存在性都在这里判：连上管道不等于能读正文
-      const meta = await tx(deps.pool, async (c) => {
-        const res = await c.query<{
-          workspace_id: string;
-          type: string;
-          deleted_at: Date | null;
-          doc: unknown;
-          updated_at: Date;
-        }>("select workspace_id, type, deleted_at, doc, updated_at from nodes where id = $1", [nodeId]);
-        const row = res.rows[0];
-        if (!row || row.deleted_at) return null;
-        if (row.type !== "doc" && row.type !== "record") {
-          throw new Error("only documents and records can be edited collaboratively");
-        }
-        if (row.workspace_id !== principal.workspace_id) return null;
-        await assertAccess(c, principal, "viewer", { type: "node", id: nodeId });
-        return row;
-      });
-      if (!meta) throw new Error("not found");
+      // 优先复用 onAuthenticate 阶段已校验的节点元数据，避免第 3 次 assertAccess 与提前 detoast 450KB nodes.doc
+      let meta = context.nodeMeta ?? null;
+      if (!meta) {
+        meta = await withReadClient(deps.pool, principal.workspace_id, async (c) => {
+          const summary = await resolveNodeAccessSummary(c, principal, nodeId, deps.pool);
+          if (!summary.exists || summary.deleted || summary.workspaceId !== principal.workspace_id) {
+            return null;
+          }
+          if (!summary.canView) {
+            throw new AppError("forbidden", "需要 viewer 权限");
+          }
+          return {
+            workspaceId: summary.workspaceId,
+            type: summary.type!,
+            deletedAt: null as Date | null,
+            updatedAt: summary.updatedAt!,
+          };
+        });
+      }
+      if (!meta || meta.deletedAt || meta.workspaceId !== principal.workspace_id) {
+        throw new Error("not found");
+      }
+      if (meta.type !== "doc" && meta.type !== "record") {
+        throw new Error("only documents and records can be edited collaboratively");
+      }
+
+      const loadDbTree = async (): Promise<BlockTree> => {
+        const res = await deps.pool.query<{ doc: unknown }>(
+          "select doc from nodes where id = $1 and workspace_id = $2",
+          [nodeId, principal.workspace_id],
+        );
+        const raw = res.rows[0]?.doc;
+        return isBlockTree(raw) ? raw : { version: 1, root: [], blocks: {} };
+      };
 
       try {
-        const dbTree: BlockTree = isBlockTree(meta.doc) ? meta.doc : { version: 1, root: [], blocks: {} };
         const collabMeta = await store.meta(principal.workspace_id, nodeId);
         if (collabMeta) {
           Y.applyUpdate(document, collabMeta.state);
@@ -241,8 +277,9 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
             );
           }
           // 若 nodes.doc 在协作会话外（如 MCP / REST / 会话回滚）发生过更新，
-          // 按块 ID 增量同步进既有 Y.Doc，避免覆盖未修改块的 Yjs 历史与并发增量。
-          if (meta.updated_at.getTime() > collabMeta.updatedAt.getTime() + 50) {
+          // 此时才按需拉取 nodes.doc 并按块 ID 增量同步进既有 Y.Doc，稳态打开零 JSONB detoast。
+          if (meta.updatedAt.getTime() > collabMeta.updatedAt.getTime() + 50) {
+            const dbTree = await loadDbTree();
             const currentTree = yDocToTree(document, deps.schema, { authorFallback: principal.id });
             const drift = diffTrees(currentTree, dbTree);
             if (drift.added.length > 0 || drift.removed.length > 0 || drift.changed.length > 0) {
@@ -261,7 +298,8 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
           }
           return;
         }
-        // 首次协作：以存储里的块树为起点，块 ID 原样带进 Y.Doc。
+        // 首次协作：仅在尚无 node_collab 记录时读取 nodes.doc 播种 Y.Doc
+        const dbTree = await loadDbTree();
         // clientID 由 nodeId 决定，二进制丢失后重播不会叠出第二份内容
         const seed = treeToYDoc(dbTree, deps.schema, { clientId: seedClientId(nodeId) });
         Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
@@ -350,19 +388,25 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
           }
 
           // r === null 表示投影结果与库里的块树逐块一致（无内容/元数据变更）：
-          // 仅在写者仍具备有效可写权限且无 deny_write 约束时维护 node_collab 并回执 persisted。
+          // 仅在写者仍具备有效可写权限且无 deny_write 约束时推进 updated_at（免去重读重写 375KB 二进制）并回执 persisted。
           const authorized = await canWriteCollabBinary(principal, nodeId);
           if (!authorized) {
             log(`writer ${principal.id} not authorized to persist collab binary for ${nodeId}`);
             return;
           }
-          await store.store(
-            principal.workspace_id,
-            nodeId,
-            Y.encodeStateAsUpdate(document),
-            principal.id,
-            null,
-          );
+          const touched =
+            dropped.length === 0
+              ? await store.touchUpdatedAt(principal.workspace_id, nodeId)
+              : false;
+          if (!touched) {
+            await store.store(
+              principal.workspace_id,
+              nodeId,
+              Y.encodeStateAsUpdate(document),
+              principal.id,
+              null,
+            );
+          }
           document.broadcastStateless(
             JSON.stringify({ type: "persisted", nodeId, changeId: null }),
           );
@@ -399,7 +443,14 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
   }
   pendingStoreWaiters.set(hocuspocus, waitForPendingStores);
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: {
+      threshold: 1024,
+      zlibDeflateOptions: { level: 3 },
+      concurrencyLimit: 10,
+    },
+  });
 
   function attach(server: Server) {
     server.on("upgrade", (request: IncomingMessage, socket, head) => {

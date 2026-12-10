@@ -27,6 +27,7 @@ import {
   SynoImage,
   TocBlock,
   lowlight,
+  normalizeCodeLanguage,
   synoExtensions,
   synoStarterKitOptions,
   type AuthorTraceOptions,
@@ -145,7 +146,31 @@ export function buildEditorExtensions({
             return this.parent?.() ?? [];
           },
           addNodeView() {
-            return ReactNodeViewRenderer(CodeBlockView, { as: "div", attrs: blockViewAttrs });
+            return ReactNodeViewRenderer(CodeBlockView, {
+              as: "div",
+              attrs: blockViewAttrs,
+              // 非 Mermaid 代码块内打字时，language/wrap 与块身份属性未变则跳过 React 重渲染，
+              // 由 ProseMirror 原生更新 contentDOM
+              update: ({ oldNode, newNode, updateProps }) => {
+                if (oldNode.type !== newNode.type) return false;
+                const oldLang = String(oldNode.attrs["language"] ?? "");
+                const newLang = String(newNode.attrs["language"] ?? "");
+                const isMermaid =
+                  normalizeCodeLanguage(oldLang) === "mermaid" ||
+                  normalizeCodeLanguage(newLang) === "mermaid";
+                if (
+                  isMermaid ||
+                  oldLang !== newLang ||
+                  Boolean(oldNode.attrs["wrap"]) !== Boolean(newNode.attrs["wrap"]) ||
+                  oldNode.attrs["blockId"] !== newNode.attrs["blockId"] ||
+                  oldNode.attrs["author"] !== newNode.attrs["author"] ||
+                  oldNode.attrs["lastEdit"] !== newNode.attrs["lastEdit"]
+                ) {
+                  updateProps();
+                }
+                return true;
+              },
+            });
           },
         }).configure({ lowlight, defaultLanguage: null });
       }
