@@ -22,7 +22,8 @@ async function assertWorkspaceOwner(pool: Pool, principal: PrincipalRow): Promis
   if (principal.kind !== "human") return false;
   const r = await withReadClient(pool, principal.workspace_id, (c) => c.query<{ id: string }>(
     `select id from grants
-      where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3`,
+      where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
+        and (expires_at is null or expires_at > now())`,
     [principal.workspace_id, `principal:${principal.id}`, `workspace:${principal.workspace_id}`],
   ));
   return Boolean(r.rows[0]);

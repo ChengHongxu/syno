@@ -17,13 +17,14 @@ import {
   type ClientMeta,
 } from "./auth.js";
 import {
+  accessSubjects,
   assertAccess,
   assertDelegatedAccess,
   createEmbeddingProvider,
+  hasWorkspaceRelation,
   nodeViewerAclExistsSql,
   readFileBytes,
   recordChange,
-  subjectOf,
   syncPendingNodeEmbeddings,
 } from "@syno/operations";
 import { handleMcp, queryVisiblePresence } from "./mcp.js";
@@ -785,6 +786,7 @@ export function buildServer(
       if (executedOp.baseRisk >= 1 && !name.startsWith("webhook.") && !name.startsWith("automation.")) {
         setImmediate(triggerOutboxFlush);
       }
+      if (!executedOp.readOnly) reply.header("x-syno-op-mutated", "1");
       return reply.send(result);
     } catch (e) {
       return sendError(reply, e);
@@ -796,8 +798,9 @@ export function buildServer(
     const auth = await resolveReq(req);
     if (!auth) return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的凭据" } });
     const fileId = (req.params as { id: string }).id;
-    const wsId = auth.principal.workspace_id;
-    const subject = subjectOf(auth.principal.id);
+    const { principal, actByPrincipal } = auth;
+    const wsId = principal.workspace_id;
+    const subjects = accessSubjects(principal, actByPrincipal);
 
     const file = await withReadClient(pool, wsId, async (c) => {
       const metaRes = await c.query<{ id: string; uploaded_by: string }>(
@@ -807,33 +810,24 @@ export function buildServer(
       const meta = metaRes.rows[0];
       if (!meta) throw new AppError("not_found", "文件不存在");
 
-      let allowed = meta.uploaded_by === auth.principal.id;
+      let allowed = subjects.length === 1 &&
+        (meta.uploaded_by === principal.id || await hasWorkspaceRelation(c, principal, "owner"));
       if (!allowed) {
-        const wsGrant = await c.query<{ relation: string }>(
-          `select relation from grants
-            where workspace_id = $1 and subject = $2 and object = $3
-              and (expires_at is null or expires_at > now())`,
-          [wsId, subject, `workspace:${wsId}`],
+        const visible = subjects.map((_, index) => nodeViewerAclExistsSql(`$${index + 3}`, "n")).join(" and ");
+        const refRes = await c.query<{ total_refs: number; visible_refs: number }>(
+          `select count(*)::int as total_refs,
+                  count(*) filter (where ${visible})::int as visible_refs
+             from nodes n
+            where n.workspace_id = $1
+              and n.deleted_at is null
+              and (position($2 in coalesce(n.doc::text, '')) > 0 or position($2 in coalesce(n.props::text, '')) > 0)`,
+          [wsId, fileId, ...subjects],
         );
-        const isWsOwner = wsGrant.rows.some((r) => r.relation === "owner");
-        const isWsViewer = wsGrant.rows.some((r) =>
-          ["viewer", "commenter", "approver", "editor", "publisher", "owner"].includes(r.relation),
-        );
-        if (isWsOwner) {
-          allowed = true;
-        } else {
-          const refRes = await c.query<{ total_refs: number; visible_refs: number }>(
-            `select count(*)::int as total_refs,
-                    count(*) filter (where ${nodeViewerAclExistsSql("$3", "n")})::int as visible_refs
-               from nodes n
-              where n.workspace_id = $1
-                and n.deleted_at is null
-                and (position($2 in coalesce(n.doc::text, '')) > 0 or position($2 in coalesce(n.props::text, '')) > 0)`,
-            [wsId, fileId, subject],
-          );
-          const totalRefs = refRes.rows[0]?.total_refs ?? 0;
-          const visibleRefs = refRes.rows[0]?.visible_refs ?? 0;
-          allowed = totalRefs > 0 ? visibleRefs > 0 : isWsViewer;
+        const { total_refs, visible_refs } = refRes.rows[0]!;
+        allowed = visible_refs > 0;
+        if (total_refs === 0) {
+          allowed = (meta.uploaded_by === principal.id || await hasWorkspaceRelation(c, principal, "viewer")) &&
+            (!actByPrincipal || meta.uploaded_by === actByPrincipal.id || await hasWorkspaceRelation(c, actByPrincipal, "viewer"));
         }
       }
       if (!allowed) {

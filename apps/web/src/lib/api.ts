@@ -73,8 +73,6 @@ async function readOfflineCache<T>(access: CacheAccess, name: string, body: unkn
   return cached;
 }
 
-const READ_ONLY_OP_RE = /\.(list|get|query|search|summary|whoami|backlinks|revisions|diff|status|preview)$/;
-
 export const OFFLINE_CACHE_HIT_EVENT = "syno:offline-cache-hit";
 export const OFFLINE_CACHE_CLEARED_EVENT = "syno:offline-cache-cleared";
 
@@ -126,8 +124,6 @@ function extractTargetNodeIds(body: unknown): string[] {
 }
 
 function invalidateAfterWrite(access: CacheAccess | null, name: string, body: unknown): void {
-  if (DEDUPE_READ_OPS.has(name) || READ_ONLY_OP_RE.test(name)) return;
-
   inFlight.clear();
   cacheEpoch += 1;
 
@@ -252,7 +248,7 @@ export function callOp<T>(
         if (ttl > 0) memCache.set(reqKey, { op: name, data, expiresAt: Date.now() + ttl });
         if (cacheable) void putCachedOp(currentAccess, name, body, data);
       }
-      if (!cacheable) invalidateAfterWrite(currentAccess, name, body);
+      if (res.headers.get("x-syno-op-mutated") === "1") invalidateAfterWrite(currentAccess, name, body);
       return data;
     } catch (err) {
       if (cacheable && isNetworkFailure(err)) {

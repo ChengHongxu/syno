@@ -877,3 +877,92 @@ test("9. OAuth CIMD 开放重定向拦截、Loopback fail-closed、登录/解锁
   });
   assert.equal(limitedUnlock.statusCode, 429);
 });
+
+test("委托下载要求 Agent 和委托人看见同一个附件引用节点", async () => {
+  const ownerHeaders = { authorization: `Bearer ${ownerPat}` };
+  const write = await app.inject({ method: "POST", url: "/api/ops/file.upload", headers: ownerHeaders,
+    payload: { name: "delegated.txt", mime: "text/plain", dataBase64: Buffer.from("delegated attachment").toString("base64") } });
+  assert.equal(write.statusCode, 200);
+  assert.equal(write.headers["x-syno-op-mutated"], "1");
+  const fileId: string = write.json().file.id;
+  const reference = (spaceId: string) => runAs<{ node: { id: string } }>(ownerId, "node.create", {
+    spaceId, title: "附件引用", blocks: [{ type: "fileBlock", props: { fileId, name: "delegated.txt" } }],
+  });
+  const { node } = await reference(spaceBId);
+  const grant = async (principalId: string, spaceId: string) => {
+    const id = ulid();
+    await pool.query(`insert into grants (id, workspace_id, subject, relation, object, granted_by)
+      values ($1, $2, $3, 'viewer', $4, $5)`, [id, workspaceId, `principal:${principalId}`, `space:${spaceId}`, ownerId]);
+    return id;
+  };
+  const agentGrant = await grant(agentId, spaceBId);
+  const issued = await app.inject({ method: "POST", url: "/api/auth/agent-token", headers: ownerHeaders,
+    payload: { agentId, actByPrincipalId: memberId, resource: `${PUBLIC_BASE}/api` } });
+  assert.equal(issued.statusCode, 200, issued.body);
+  const delegatedToken: string = issued.json().access_token;
+  const download = (token: string) => app.inject({ url: `/api/files/${fileId}`, headers: { authorization: `Bearer ${token}` } });
+  assert.equal((await download(agentPat)).statusCode, 200);
+  assert.equal((await download(delegatedToken)).statusCode, 403);
+
+  const memberGrant = await grant(memberId, spaceBId);
+  try {
+    const response = await download(delegatedToken);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, "delegated attachment");
+    for (const [op, payload] of [["search", { query: "附件" }], ["node.get", { nodeId: node.id }], ["space.list", {}]] as const) {
+      const read = await app.inject({ method: "POST", url: `/api/ops/${op}`, headers: ownerHeaders, payload });
+      assert.equal(read.statusCode, 200, read.body);
+      assert.equal(read.headers["x-syno-op-mutated"], undefined);
+    }
+  } finally {
+    await pool.query("delete from grants where id = any($1::text[])", [[agentGrant, memberGrant]]);
+  }
+});
+
+test("工作空间临时 owner 授权过期后无法导出审计", async () => {
+  const grantId = ulid();
+  await pool.query(`insert into grants (id, workspace_id, subject, relation, object, granted_by, expires_at)
+    values ($1, $2, $3, 'owner', $4, $5, now() + interval '1 hour')`,
+    [grantId, workspaceId, `principal:${memberId}`, `workspace:${workspaceId}`, ownerId]);
+  const exportAudit = () => app.inject({ url: "/api/export/audit", headers: { authorization: `Bearer ${memberPat}` } });
+  try {
+    assert.equal((await exportAudit()).statusCode, 200);
+    await pool.query("update grants set expires_at = now() - interval '1 minute' where id = $1", [grantId]);
+    assert.equal((await exportAudit()).statusCode, 403);
+  } finally {
+    await pool.query("delete from grants where id = $1", [grantId]);
+  }
+});
+
+test("同一邮箱可用各租户的密码登录，状态仅返回会话所属的工作区名称", async () => {
+  const otherWorkspace = ulid();
+  const firstUser = ulid();
+  const secondUser = ulid();
+  const email = "multi-workspace@sec.test";
+  const passwords = ["FirstTestPassword", "SecondTestPassword", "ExpiredTestPassword"];
+  const hashes = await Promise.all(passwords.map(hashPassword));
+  await pool.query("insert into workspaces (id, slug, name) values ($1,$1,'另一工作区')", [otherWorkspace]);
+  await pool.query(`insert into principals (id, workspace_id, kind, handle, display_name, email)
+    values ($1,$2,'human','same-email','甲',$5), ($3,$4,'human','same-email','乙',$5)`,
+    [firstUser, workspaceId, secondUser, otherWorkspace, email]);
+  await pool.query(`insert into credentials (id, principal_id, kind, token_hash, created_at, expires_at)
+    values ($1,$2,'password',$3,now() - interval '2 minutes',null),
+           ($4,$5,'password',$6,now() - interval '1 minute',null),
+           ($7,$5,'password',$8,now(),now() - interval '1 second')`,
+    [ulid(), firstUser, hashes[0], ulid(), secondUser, hashes[1], ulid(), hashes[2]]);
+
+  assert.equal((await app.inject("/api/auth/status")).json().workspaceName, null);
+  const login = (password: string) => app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password } });
+  for (const [password, principalId, name] of [
+    [passwords[0]!, firstUser, "安全加固测试空间"],
+    [passwords[1]!, secondUser, "另一工作区"],
+  ]) {
+    const response = await login(password!);
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().principal.id, principalId);
+    const cookie = String(response.headers["set-cookie"]).split(";")[0]!;
+    const status = await app.inject({ url: "/api/auth/status", headers: { cookie } });
+    assert.equal(status.json().workspaceName, name);
+  }
+  assert.equal((await login(passwords[2]!)).statusCode, 401);
+});

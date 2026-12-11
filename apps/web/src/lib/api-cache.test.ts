@@ -118,7 +118,9 @@ test("a successful write invalidates in-flight reads of the same cursor", async 
   const after = new Promise<Response>((resolve) => { finishAfter = resolve; });
   let reads = 0;
   t.mock.method(globalThis, "fetch", (url: string) => {
-    if (url.endsWith("record.create")) return Promise.resolve(Response.json({ ok: true }));
+    if (url.endsWith("record.create")) return Promise.resolve(Response.json({ ok: true }, {
+      headers: { "x-syno-op-mutated": "1" },
+    }));
     return ++reads === 1 ? before : after;
   });
   const query = { collectionId: "collection-1", after: { sortKey: "A", id: "previous-record" } };
@@ -132,4 +134,55 @@ test("a successful write invalidates in-flight reads of the same cursor", async 
   finishAfter(Response.json({ rows: [{ id: "new-record" }] }));
   assert.deepEqual(await next, { rows: [{ id: "new-record" }] });
   assert.equal(reads, 2);
+});
+
+test("concurrent read-only calls preserve node.get deduplication and its IndexedDB write", async (t) => {
+  resetPrincipalCache();
+  const writes = new Map<string, unknown>();
+  const db = {
+    onclose: () => {},
+    transaction() {
+      const tx = {
+        oncomplete: () => {},
+        objectStore: () => ({
+          count: () => ({}),
+          put: ({ key, data }: { key: string; data: unknown }) => writes.set(key, data),
+        }),
+      };
+      queueMicrotask(() => tx.oncomplete());
+      return tx;
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: { open() {
+    const request = { result: db, onsuccess: () => {} };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  } } });
+  t.after(() => {
+    db.onclose();
+    if (original) Object.defineProperty(globalThis, "indexedDB", original);
+    else Reflect.deleteProperty(globalThis, "indexedDB");
+    resetPrincipalCache();
+  });
+
+  let finishNode!: (response: Response) => void;
+  const pendingNode = new Promise<Response>((resolve) => { finishNode = resolve; });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("principal.whoami")) return Response.json({ principal: { id: "alice" } });
+    if (url.endsWith("workspace.getAgentsFrozen")) return Response.json({ workspaceId: "workspace-a" });
+    if (url.endsWith("node.get")) return pendingNode;
+    return Response.json({});
+  });
+  const token = "test";
+  await getPrincipalSelf(token);
+  const query = { nodeId: "node-1" };
+  const first = callOp("node.get", query, token);
+  await Promise.all(["search", "space.list", "node.listTrash"].map((name) => callOp(name, {}, token)));
+  assert.equal(callOp("node.get", query, token), first);
+  const result = { node: { id: "node-1" } };
+  finishNode(Response.json(result));
+  await first;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(writes.get(makeCacheKey(getCacheAccess(token)!, "node.get", query)), result);
 });

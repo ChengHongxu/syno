@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { setWorkspaceContext, withSystemClient, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
+import { setWorkspaceContext, withReadClient, withSystemClient, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { AppError, keyBetween, sha256Hex, ulid } from "@syno/shared";
 import { recordChange, type OpContext } from "@syno/operations";
 import {
@@ -73,17 +73,22 @@ export function registerPasswordAuthRoutes(
   const loginLimiter = createFailureLimiter(LOGIN_RATE_WINDOW_MS, LOGIN_MAX_FAILURES);
   app.get("/api/auth/status", async (req, reply) => {
     const status = await withSystemRead(pool, async (c) => (await c.query<{
-      initialized: boolean; hasPasswordLogin: boolean; workspaceName: string | null;
+      initialized: boolean; hasPasswordLogin: boolean;
     }>(
       `select exists (select 1 from principals where kind = 'human') as initialized,
               exists (select 1 from credentials cr join principals p on p.id = cr.principal_id
                        where cr.kind = 'password' and cr.revoked_at is null
-                         and p.kind = 'human' and p.status = 'active') as "hasPasswordLogin",
-              (select name from workspaces order by created_at asc limit 1) as "workspaceName"`,
+                         and (cr.expires_at is null or cr.expires_at > now())
+                         and p.kind = 'human' and p.status = 'active') as "hasPasswordLogin"`,
     )).rows[0]!);
     const auth = await resolveReq(req);
+    const workspaceName = auth ? await withReadClient(pool, auth.principal.workspace_id, async (c) => {
+      const res = await c.query<{ name: string }>("select name from workspaces where id = $1", [auth.principal.workspace_id]);
+      return res.rows[0]?.name ?? null;
+    }) : null;
     return reply.send({
       ...status,
+      workspaceName,
       session: auth
         ? {
             id: auth.principal.id,
@@ -270,18 +275,18 @@ export function registerPasswordAuthRoutes(
           and p.status = 'active'
           and cr.kind = 'password'
           and cr.revoked_at is null
-        order by cr.created_at desc
-        limit 1`,
+          and (cr.expires_at is null or cr.expires_at > now())
+        order by cr.created_at desc, cr.id desc`,
       [email],
     ));
-    const row = res.rows[0];
-    if (!row) {
-      loginLimiter.recordFailure(rateKey);
-      return reply.code(401).send({ error: { code: "unauthorized", message: "邮箱或密码不正确" } });
+    let row: (typeof res.rows)[number] | undefined;
+    for (const candidate of res.rows) {
+      if (await verifyPassword(password, candidate.pw_hash)) {
+        row = candidate;
+        break;
+      }
     }
-
-    const ok = await verifyPassword(password, row.pw_hash);
-    if (!ok) {
+    if (!row) {
       loginLimiter.recordFailure(rateKey);
       return reply.code(401).send({ error: { code: "unauthorized", message: "邮箱或密码不正确" } });
     }
