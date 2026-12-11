@@ -4,11 +4,12 @@
  * 并对安全只读操作接入 IndexedDB 离线读缓存与写后失效。
  */
 import {
-  clearRpcCache,
   deleteCachedKeys,
   getCachedOp,
   invalidateOps,
   makeCacheKey,
+  stableStringify,
+  type CacheAccess,
   putCachedOp,
 } from "./idb-cache.ts";
 
@@ -23,6 +24,7 @@ export class SynoApiError extends Error {
     public readonly code: string,
     message: string,
     public readonly status: number,
+    public readonly details?: unknown,
   ) {
     super(message);
   }
@@ -57,23 +59,21 @@ const MEM_TTL_MS: Record<string, number> = {
 };
 
 const inFlight = new Map<string, Promise<unknown>>();
-const memCache = new Map<string, { data: unknown; expiresAt: number }>();
+const memCache = new Map<string, { op: string; data: unknown; expiresAt: number }>();
 let cacheEpoch = 0;
 export let authEpoch = 0;
-
-function tokenKey(token: string): string {
-  return token.length > 16 ? `${token.length}:${token.slice(0, 6)}:${token.slice(-8)}` : token;
-}
+let sessionAbort = new AbortController();
 
 function clearMemCacheOps(ops: readonly string[]): void {
   cacheEpoch += 1;
-  for (const key of memCache.keys()) {
-    if (ops.some((op) => key.includes(`:${op}:`))) memCache.delete(key);
+  for (const [key, entry] of memCache) {
+    if (ops.includes(entry.op)) memCache.delete(key);
   }
 }
 
-async function readOfflineCache<T>(name: string, body: unknown): Promise<T | null> {
-  const cached = await getCachedOp<T>(name, body);
+async function readOfflineCache<T>(access: CacheAccess, name: string, body: unknown): Promise<T | null> {
+  const cached = await getCachedOp<T>(access, name, body);
+  if (access.signal.aborted) return null;
   if (cached !== null) notifyOfflineCacheHit(name);
   return cached;
 }
@@ -130,7 +130,7 @@ function extractTargetNodeIds(body: unknown): string[] {
   return ids;
 }
 
-function invalidateAfterWrite(name: string, body: unknown): void {
+function invalidateAfterWrite(access: CacheAccess, name: string, body: unknown): void {
   if (CACHEABLE_READ_OPS.has(name) || READ_ONLY_OP_RE.test(name)) return;
 
   const opsToInvalidate: string[] = [];
@@ -160,7 +160,7 @@ function invalidateAfterWrite(name: string, body: unknown): void {
     clearMemCacheOps(memToInvalidate);
   }
   if (opsToInvalidate.length > 0) {
-    void invalidateOps(opsToInvalidate);
+    void invalidateOps(access, opsToInvalidate);
   }
 
   const targetIds = extractTargetNodeIds(body);
@@ -168,12 +168,12 @@ function invalidateAfterWrite(name: string, body: unknown): void {
     const keys: string[] = [];
     for (const nodeId of targetIds) {
       keys.push(
-        makeCacheKey("node.get", { nodeId, includeDoc: false }),
-        makeCacheKey("node.get", { nodeId, includeDoc: true }),
-        makeCacheKey("node.get", { nodeId }),
+        makeCacheKey(access, "node.get", { nodeId, includeDoc: false }),
+        makeCacheKey(access, "node.get", { nodeId, includeDoc: true }),
+        makeCacheKey(access, "node.get", { nodeId }),
       );
     }
-    void deleteCachedKeys(keys);
+    void deleteCachedKeys(access, keys);
   }
 }
 
@@ -189,8 +189,10 @@ export function callOp<T>(
 ): Promise<T> {
   const cacheable = CACHEABLE_READ_OPS.has(name);
   const dedupe = DEDUPE_READ_OPS.has(name);
-  const ttl = MEM_TTL_MS[name] ?? 0;
-  const reqKey = dedupe ? `${tokenKey(token)}:${makeCacheKey(name, body)}` : "";
+  const requestAuthEpoch = authEpoch;
+  const access = getCacheAccess(token);
+  const ttl = access ? MEM_TTL_MS[name] ?? 0 : 0;
+  const reqKey = dedupe ? stableStringify([requestAuthEpoch, token, name, body ?? {}]) : "";
 
   if (ttl > 0) {
     const hit = memCache.get(reqKey);
@@ -207,8 +209,8 @@ export function callOp<T>(
 
   const epoch = cacheEpoch;
   const run = async (): Promise<T> => {
-    if (cacheable && typeof navigator !== "undefined" && navigator.onLine === false) {
-      const cached = await readOfflineCache<T>(name, body);
+    if (access && cacheable && typeof navigator !== "undefined" && navigator.onLine === false) {
+      const cached = await readOfflineCache<T>(access, name, body);
       if (cached !== null) return cached;
     }
 
@@ -224,24 +226,28 @@ export function callOp<T>(
         const raw = (await res.json().catch(() => null)) as { error?: ApiError } | null;
         const apiErr = raw?.error;
         if (!apiErr && (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504)) {
-          if (cacheable) {
-            const cached = await readOfflineCache<T>(name, body);
+          if (access && cacheable) {
+            const cached = await readOfflineCache<T>(access, name, body);
             if (cached !== null) return cached;
           }
           throw new SynoApiError("backend_unavailable", "后端服务暂不可用（请确认服务端已启动）", res.status);
         }
-        throw new SynoApiError(apiErr?.code ?? "unknown", apiErr?.message ?? res.statusText, res.status);
+        throw new SynoApiError(apiErr?.code ?? "unknown", apiErr?.message ?? res.statusText, res.status, apiErr?.details);
       }
 
       const data = (await res.json()) as T;
+      if (requestAuthEpoch !== authEpoch) throw new SynoApiError("unauthorized", "登录状态已变更", 401);
       notifyNetworkLive();
-      if (ttl > 0 && epoch === cacheEpoch) memCache.set(reqKey, { data, expiresAt: Date.now() + ttl });
-      if (cacheable) void putCachedOp(name, body, data);
-      else invalidateAfterWrite(name, body);
+      const currentAccess = access ?? getCacheAccess(token);
+      if (currentAccess) {
+        if (ttl > 0 && epoch === cacheEpoch) memCache.set(reqKey, { op: name, data, expiresAt: Date.now() + ttl });
+        if (cacheable && epoch === cacheEpoch) void putCachedOp(currentAccess, name, body, data);
+        else if (!cacheable) invalidateAfterWrite(currentAccess, name, body);
+      }
       return data;
     } catch (err) {
-      if (cacheable && isNetworkFailure(err)) {
-        const cached = await readOfflineCache<T>(name, body);
+      if (access && cacheable && isNetworkFailure(err)) {
+        const cached = await readOfflineCache<T>(access, name, body);
         if (cached !== null) return cached;
       }
       throw err;
@@ -269,7 +275,11 @@ export interface PrincipalSelf {
   email?: string | null;
 }
 
-let principalCache: { token: string; self: PrincipalSelf } | null = null;
+let principalCache: { token: string; self: PrincipalSelf; access: CacheAccess } | null = null;
+
+export function getCacheAccess(token?: string): CacheAccess | null {
+  return principalCache && (token === undefined || token === principalCache.token) ? principalCache.access : null;
+}
 let principalPromise: { token: string; promise: Promise<PrincipalSelf> } | null = null;
 
 /** 同步读取已缓存的自身主体信息（未命中返回 null） */
@@ -291,10 +301,19 @@ export async function getPrincipalId(token: string): Promise<string> {
 export function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
   if (principalCache?.token === token) return Promise.resolve(principalCache.self);
   if (principalPromise?.token === token) return principalPromise.promise;
-  const promise = callOp<{ principal: PrincipalSelf }>("principal.whoami", {}, token)
-    .then((data) => {
-      principalCache = { token, self: data.principal };
-      return data.principal;
+  const epoch = authEpoch;
+  const promise = Promise.all([
+    callOp<{ principal: PrincipalSelf }>("principal.whoami", {}, token),
+    callOp<{ workspaceId: string }>("workspace.getAgentsFrozen", {}, token),
+  ])
+    .then(([{ principal }, { workspaceId }]) => {
+      if (epoch !== authEpoch || !principal.id || !workspaceId) {
+        throw new SynoApiError("unauthorized", "无法确认工作区登录身份", 401);
+      }
+      principalCache = {
+        token, self: principal, access: { principalId: principal.id, workspaceId, signal: sessionAbort.signal },
+      };
+      return principal;
     })
     .finally(() => {
       if (principalPromise?.promise === promise) principalPromise = null;
@@ -311,13 +330,7 @@ export function resetPrincipalCache(): void {
   inFlight.clear();
   cacheEpoch += 1;
   authEpoch += 1;
+  sessionAbort.abort();
+  sessionAbort = new AbortController();
   lastServedFromCache = false;
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem("syno:offline-queue:last-principal");
-    }
-  } catch {
-    /* ignore */
-  }
-  void clearRpcCache();
 }

@@ -8,13 +8,8 @@
  * L1 同步 Map 保证零延迟读取；每次写入异步透写到 idb-cache，启动时按需水合，
  * 离线冷刷新后仍可秒出标题、空间与页面样式。
  */
-import {
-  deleteCachedOp,
-  getCachedOp,
-  invalidateOps,
-  listCachedOps,
-  putCachedOp,
-} from "./idb-cache.ts";
+import { getCacheAccess } from "./api.ts";
+import { deleteCachedKeys, listCachedOps, makeCacheKey, putCachedOp, type CacheAccess } from "./idb-cache.ts";
 
 const DOC_META_OP = "doc.meta";
 
@@ -56,56 +51,44 @@ export interface DocMeta {
 }
 
 const cache = new Map<string, DocMeta>();
+let activeAccess: CacheAccess | null = null;
 let hydrated = false;
 
+function accessDocCache(): CacheAccess | null {
+  const access = getCacheAccess();
+  if (activeAccess !== access) {
+    cache.clear();
+    hydrated = false;
+    activeAccess = access;
+  }
+  return access;
+}
+
 export function getCachedDocMeta(id: string): DocMeta | null {
-  return cache.get(id) ?? null;
+  return accessDocCache() ? cache.get(id) ?? null : null;
 }
 
-/** 异步查 L1 + L2（冷启动未水合完时可直接命中 IndexedDB 并回填 L1） */
-export async function loadCachedDocMeta(id: string): Promise<DocMeta | null> {
-  const hit = cache.get(id);
-  if (hit) return hit;
-  if (!id) return null;
-  const persisted = await getCachedOp<DocMeta>(DOC_META_OP, id);
-  if (persisted?.id && !cache.has(persisted.id)) {
-    cache.set(persisted.id, persisted);
-  }
-  return cache.get(id) ?? persisted ?? null;
-}
-
-/** 从 IndexedDB 水合文档元信息到 L1 Map（不覆盖本会话内已写入的新值） */
-export async function hydrateDocMetaCache(): Promise<number> {
-  if (hydrated) return 0;
+export async function hydrateDocMetaCache(): Promise<void> {
+  const access = accessDocCache();
+  if (!access || hydrated) return;
   hydrated = true;
-  const rows = await listCachedOps<DocMeta>(DOC_META_OP);
-  let loaded = 0;
-  for (const row of rows) {
-    const meta = row.data;
-    if (meta && typeof meta.id === "string" && meta.id && !cache.has(meta.id)) {
-      cache.set(meta.id, meta);
-      loaded += 1;
-    }
+  const rows = await listCachedOps<DocMeta>(access, DOC_META_OP);
+  if (access.signal.aborted) return;
+  for (const meta of rows) {
+    if (meta?.id && !cache.has(meta.id)) cache.set(meta.id, meta);
   }
-  return loaded;
 }
 
 export function putCachedDocMeta(meta: DocMeta): void {
-  // 只缓存有 id 的；空标题也缓存，占位符本来就由界面决定怎么显示
-  if (!meta.id) return;
+  const access = accessDocCache();
+  if (!access || !meta.id) return;
   cache.set(meta.id, meta);
-  void putCachedOp(DOC_META_OP, meta.id, meta);
+  void putCachedOp(access, DOC_META_OP, meta.id, meta);
 }
 
-/** 文档被删除或改名后，旧标题不该继续出现 */
 export function forgetCachedDocMeta(id: string): void {
+  const access = accessDocCache();
+  if (!access || !id) return;
   cache.delete(id);
-  if (id) void deleteCachedOp(DOC_META_OP, id);
-}
-
-/** 退出登录时清空全部文档元信息缓存，避免跨账号残留 */
-export function clearDocMetaCache(): void {
-  cache.clear();
-  hydrated = false;
-  void invalidateOps([DOC_META_OP]);
+  void deleteCachedKeys(access, [makeCacheKey(access, DOC_META_OP, id)]);
 }

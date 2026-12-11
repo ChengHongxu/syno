@@ -2,15 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   enqueueOfflineItem,
-  flushOfflineQueue,
+  offlineQueueRetryAt,
   formatOfflineQueueItemLabel,
   isLikelyNetworkError,
   listOfflineQueue,
   queueStorageKey,
   retryConflictItems,
-  type QueueCallOp,
   type StorageLike,
 } from "./offline-queue.ts";
+import { flushOfflineQueue, type QueueCallOp } from "./offline-queue-flush.ts";
 import { getCachedOp, makeCacheKey, putCachedOp, stableStringify } from "./idb-cache.ts";
 
 class MemoryStorage implements StorageLike {
@@ -164,6 +164,11 @@ test("flushOfflineQueue：网络断开立即中止并保留 pending；非网络�
   assert.equal(itemsAfter[0]!.lastError, "无写入权限");
   assert.equal(itemsAfter[1]!.status, "pending");
 
+  assert.equal(itemsAfter[1]!.retryCount, 1);
+  assert.ok(offlineQueueRetryAt(itemsAfter) > Date.now());
+  const waiting = await flushOfflineQueue({ principalId: "u-alice", token: "tok", callOpFn: mockCallOp, storage });
+  assert.equal(waiting.syncedCount, 0);
+
   // 人工点重试并恢复联网后全部清空
   const retried = retryConflictItems("u-alice", storage);
   assert.equal(retried, 1);
@@ -173,6 +178,7 @@ test("flushOfflineQueue：网络断开立即中止并保留 pending；非网络�
     token: "tok",
     callOpFn: mockCallOp,
     storage,
+    force: true,
   });
   assert.equal(r2.syncedCount, 2);
   assert.equal(listOfflineQueue("u-alice", storage).length, 0);
@@ -283,8 +289,8 @@ test("offline-queue：同一节点连续 update_title 自动去重，仅重放�
     storage,
   );
 
-  assert.equal(second.id, first.id);
-  assert.equal(third.id, first.id);
+  assert.notEqual(second.id, first.id);
+  assert.notEqual(third.id, second.id);
   const queued = listOfflineQueue("u-alice", storage);
   assert.equal(queued.length, 2);
   assert.equal(queued[0]!.kind === "update_title" && queued[0]!.title, "最终定稿");
@@ -350,12 +356,43 @@ test("idb-cache：键序列化顺序无关且在无 IndexedDB 的 Node 环境安
     stableStringify({ b: 2, a: { d: 4, c: 3 }, skip: undefined }),
     stableStringify({ a: { c: 3, d: 4 }, b: 2 }),
   );
+  const access = { workspaceId: "w", principalId: "p", signal: new AbortController().signal };
   assert.equal(
-    makeCacheKey("node.get", { includeDoc: false, nodeId: "n-1" }),
-    makeCacheKey("node.get", { nodeId: "n-1", includeDoc: false }),
+    makeCacheKey(access, "node.get", { includeDoc: false, nodeId: "n-1" }),
+    makeCacheKey(access, "node.get", { nodeId: "n-1", includeDoc: false }),
   );
 
-  await putCachedOp("node.get", { nodeId: "n-1" }, { node: { id: "n-1" } });
-  const hit = await getCachedOp("node.get", { nodeId: "n-1" });
+  await putCachedOp(access, "node.get", { nodeId: "n-1" }, { node: { id: "n-1" } });
+  const hit = await getCachedOp(access, "node.get", { nodeId: "n-1" });
   assert.equal(hit, null);
+});
+
+
+test("队列持久化失败会抛出错误并保留待同步项目", async () => {
+  const storage = new MemoryStorage();
+  enqueueOfflineItem("p", { kind: "update_title", nodeId: "n", title: "New" }, storage);
+  const write = storage.setItem.bind(storage);
+  storage.setItem = () => { throw new Error("quota exceeded"); };
+  assert.throws(() => enqueueOfflineItem("p", { kind: "create_doc", spaceId: "w", parentId: null, title: "A" }, storage), /无法保存本地离线队列/);
+  await assert.rejects(flushOfflineQueue({
+    principalId: "p", storage, token: "token", callOpFn: async () => { throw new TypeError("Failed to fetch"); },
+  }), /无法保存本地离线队列/);
+  assert.equal(listOfflineQueue("p", storage).length, 1);
+  storage.setItem = write;
+});
+
+
+test("完成旧标题的同步后仍保留发送期间的新标题", async () => {
+  const storage = new MemoryStorage();
+  const principalId = "u-alice";
+  enqueueOfflineItem(principalId, { kind: "update_title", nodeId: "doc-1", title: "First" }, storage);
+  const result = await flushOfflineQueue({
+    principalId, token: "tok", storage,
+    callOpFn: async () => {
+      enqueueOfflineItem(principalId, { kind: "update_title", nodeId: "doc-1", title: "Latest" }, storage);
+      return {} as never;
+    },
+  });
+  assert.equal(result.syncedCount, 1);
+  assert.equal(listOfflineQueue(principalId, storage).map((item) => item.kind === "update_title" && item.title).join(), "Latest");
 });

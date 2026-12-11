@@ -1,21 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
-import { withDefaultSchema } from "./defaultSchema.ts";
+import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
-import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
-  COLLECTION_PAGE_SIZE,
   extractDateStart,
   formatDateValue,
   getOptionColor,
   isDateObject,
   parseDateFieldValue,
   type NormalizedOption,
-  type SavedViewSpec,
   type VividTagColor,
 } from "./optionUtils.ts";
 import styles from "./TimelineView.module.css";
@@ -33,16 +29,6 @@ interface Props extends ViewQueryProps {
 }
 
 type TimelineScale = "week" | "month";
-
-interface TimelineQueryResult {
-  fields: Field[];
-  rows: RecordRow[];
-  nextCursor: string | null;
-  total: number;
-  templates?: RecordTemplateItem[];
-  savedViews?: SavedViewSpec[];
-  relationTitles?: Record<string, string>;
-}
 
 const DAY_MS = 86_400_000;
 
@@ -106,19 +92,15 @@ export default function TimelineView({
   onDateFieldChange,
   onEndDateFieldChange,
 }: Props) {
+  const {
+    fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, loadMore,
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const todayYmd = useMemo(() => toLocalYmd(new Date()), []);
   const todayMs = useMemo(() => ymdToUtcMs(todayYmd), [todayYmd]);
 
   const [scale, setScale] = useState<TimelineScale>("month");
   const [anchorMs, setAnchorMs] = useState<number>(() => todayMs);
-  const [allFields, setAllFields] = useState<Field[]>([]);
-  const [records, setRecords] = useState<RecordRow[]>([]);
-  const [total, setTotal] = useState(0);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [peekId, setPeekId] = useState<string | null>(null);
   const [dateFieldId, setDateFieldId] = useState<string | null>(dateFieldProp ?? null);
   const [endDateFieldId, setEndDateFieldId] = useState<string | null>(endDateFieldProp ?? null);
@@ -128,6 +110,11 @@ export default function TimelineView({
   const [autoPositioned, setAutoPositioned] = useState(false);
   const lastCreatedSeqRef = useRef(0);
 
+  useEffect(() => {
+    if (loading) return;
+    const dateFields = allFields.filter((field) => field.type === "date");
+    setDateFieldId((prev) => dateFields.some((field) => field.id === prev) ? prev : dateFields[0]?.id ?? null);
+  }, [allFields, loading]);
   useEffect(() => {
     if (dateFieldProp !== undefined) setDateFieldId(dateFieldProp);
   }, [dateFieldProp]);
@@ -143,98 +130,17 @@ export default function TimelineView({
     closePeek,
   });
 
-  const queryFilters = useQueryFilters(filters, allFields);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<TimelineQueryResult>(
-          "collection.query",
-          {
-            collectionId,
-            limit: COLLECTION_PAGE_SIZE,
-            ...filterParams,
-            ...(sorts.length ? { sorts } : {}),
-          },
-          token,
-        ),
-      );
-      setAllFields(data.fields);
-      onFields(data.fields, {
-        templates: data.templates ?? [],
-        savedViews: data.savedViews,
-        relationTitles: data.relationTitles,
-      });
-      setRecords(data.rows);
-      setNextCursor(data.nextCursor ?? null);
-      setTotal(typeof data.total === "number" ? data.total : data.rows.length);
-      setRelationTitles(data.relationTitles ?? {});
-      setError(null);
-
-      const dFields = data.fields.filter((f) => f.type === "date");
-      setDateFieldId((prev) => {
-        if (prev && dFields.some((f) => f.id === prev)) return prev;
-        return dFields[0]?.id ?? null;
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载时间线失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [collectionId, token, queryFilters, filterCombinator, sorts, onFields]);
-
-  const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await callOp<TimelineQueryResult>(
-        "collection.query",
-        {
-          collectionId,
-          limit: COLLECTION_PAGE_SIZE,
-          cursor: nextCursor,
-          ...filterParams,
-          ...(sorts.length ? { sorts } : {}),
-        },
-        token,
-      );
-      setRecords((prev) => {
-        const seen = new Set(prev.map((r) => r.id));
-        return [...prev, ...data.rows.filter((r) => !seen.has(r.id))];
-      });
-      setNextCursor(data.nextCursor ?? null);
-      if (typeof data.total === "number") setTotal(data.total);
-      if (data.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...data.relationTitles }));
-      }
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载更多失败");
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts]);
-
-  useEffect(() => {
-    void load();
-  }, [load, schemaVersion]);
-
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    if (createdEvent.relationTitles) {
-      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
-    }
+    mergeRelationTitles(createdEvent.relationTitles);
     setRecords((prev) => {
       if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
       setTotal((t) => t + 1);
       return [...prev, createdEvent.record];
     });
     setPeekId(createdEvent.record.id);
-  }, [createdEvent]);
+  }, [createdEvent, mergeRelationTitles]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -460,9 +366,7 @@ export default function TimelineView({
         },
         token,
       );
-      if (res.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...res.relationTitles }));
-      }
+      mergeRelationTitles(res.relationTitles);
       setRecords((prev) => {
         if (prev.some((r) => r.id === res.record.id)) return prev;
         setTotal((t) => t + 1);
@@ -751,7 +655,7 @@ export default function TimelineView({
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
-          onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+          onRelationTitles={mergeRelationTitles}
           onUpdateFieldOptions={updateFieldOptions}
           onSchemaChanged={(nextFields) => {
             setAllFields(nextFields);

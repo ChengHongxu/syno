@@ -9,6 +9,10 @@
  * 4. `mcpApp.invokeOp` 严格校验 `enabled`、`allowed_ops` 白名单、写操作 `userConfirmed === true` 门禁，
  *    并通过 `ctx.runOp` 执行完整 Zanzibar ACL、风险评估与 hash 链审计。
  */
+import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
@@ -17,7 +21,7 @@ import { recordChange } from "../audit.js";
 import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { assessOpRisk } from "../risk.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "../trust.js";
-import { validateWebhookTargetUrl } from "../webhook-dispatch.js";
+import { isPrivateOrReservedIp, validateWebhookTargetUrl } from "../webhook-dispatch.js";
 
 const MAX_UI_HTML_BYTES = 128 * 1024;
 const SAFE_CSP_DOMAIN_RE =
@@ -130,7 +134,6 @@ function validateUiResourceUri(uri: string): string {
 
 async function validateMcpAppServerUrl(
   serverUrl: string,
-  opts?: { resolveDns?: boolean },
 ): Promise<string> {
   const clean = serverUrl.trim();
   if (clean.startsWith("builtin://")) {
@@ -139,7 +142,7 @@ async function validateMcpAppServerUrl(
     }
     return clean;
   }
-  await validateWebhookTargetUrl(clean, false, opts);
+  await validateWebhookTargetUrl(clean, false);
   return clean;
 }
 
@@ -156,12 +159,11 @@ export function buildMcpAppCsp(policy: McpAppCspPolicy | null | undefined): stri
       : "";
   return [
     "default-src 'none'",
-    "script-src 'self' 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data:${resourceExtra}`,
-    `font-src 'self' data:${resourceExtra}`,
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    `img-src data:${resourceExtra}`,
+    `font-src data:${resourceExtra}`,
     `connect-src ${connectSrc}`,
-    "frame-ancestors 'self'",
     "base-uri 'none'",
     "form-action 'none'",
     "object-src 'none'",
@@ -332,15 +334,6 @@ async function renderBuiltinWidgetHtml(
   <p>${widgetDesc}</p>
   ${bodyCards}
   ${allowedOpsHtml ? `<div class="ops">${allowedOpsHtml}</div>` : ""}
-  <script>
-    window.synoInvokeOp = function (op, input, userConfirmed) {
-      window.parent.postMessage({
-        jsonrpc: "2.0",
-        method: "ui/callOp",
-        params: { appId: ${JSON.stringify(app.id)}, op: op, input: input || {}, userConfirmed: Boolean(userConfirmed) }
-      }, "*");
-    };
-  </script>
 </body>
 </html>`;
 }
@@ -629,6 +622,9 @@ export const mcpAppFetchUi = defineOp({
     if (!row) throw new AppError("not_found", "MCP App 扩展不存在");
     if (!row.enabled) throw new AppError("forbidden", "该 MCP App 扩展已停用");
 
+    if (row.granted_principal_id && row.granted_principal_id !== ctx.principal.id) {
+      throw new AppError("forbidden", "当前主体未获授权使用该 MCP App");
+    }
     const app = toAppView(row);
     const cspHeader = buildMcpAppCsp(app.cspPolicy);
 
@@ -650,22 +646,25 @@ export const mcpAppFetchUi = defineOp({
       allowedOps: app.allowedOps,
     };
   },
-  async afterCommit(input, txResult) {
+  async afterCommit(input, txResult, ctx) {
     const { app, cspHeader, allowedOps } = txResult;
     if (app.serverUrl.startsWith("builtin://")) {
       return txResult;
     }
 
-    await validateMcpAppServerUrl(app.serverUrl, { resolveDns: true });
+    const endpoint = await validateWebhookTargetUrl(app.serverUrl, false);
+    const params = { uri: app.uiResourceUri, arguments: input.params };
+    const hostname = endpoint.hostname.replace(/^\[|\]$/g, "");
+    if (!isIP(hostname)) {
+      const result = await callRemoteMcp(endpoint, "resources/read", params, ctx.signal);
+      return { ...txResult, html: remoteResourceHtml(result) };
+    }
 
     const rpcBody = JSON.stringify({
       jsonrpc: "2.0",
       id: `syno-ui-${ulid()}`,
       method: "resources/read",
-      params: {
-        uri: app.uiResourceUri,
-        arguments: input.params ?? {},
-      },
+      params,
     });
 
     const response = await fetch(app.serverUrl, {
@@ -677,7 +676,7 @@ export const mcpAppFetchUi = defineOp({
       },
       body: rpcBody,
       redirect: "error",
-      signal: AbortSignal.timeout(5000),
+      signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000),
     });
 
     if (response.status < 200 || response.status >= 300) {
@@ -685,63 +684,55 @@ export const mcpAppFetchUi = defineOp({
     }
 
     const rawText = await readBoundedResponseUtf8(response, MAX_UI_HTML_BYTES);
-    let parsed: {
-      error?: { message?: string };
-      result?: {
-        html?: unknown;
-        contents?: Array<{ text?: unknown; mimeType?: unknown }>;
-      };
-    };
+    let parsed: { error?: { message?: string }; result?: unknown };
     try {
       parsed = JSON.parse(rawText);
     } catch {
       throw new AppError("bad_request", "远端 MCP App 返回了无效的 JSON-RPC 响应");
     }
-
-    if (parsed.error) {
-      throw new AppError(
-        "bad_request",
-        `远端 MCP App resources/read 失败: ${parsed.error.message ?? "未知错误"}`,
-      );
+    if (parsed?.error) {
+      throw new AppError("bad_request", `远端 MCP App resources/read 失败: ${parsed.error.message ?? "未知错误"}`);
     }
-
-    let html = "";
-    const firstContent = parsed.result?.contents?.[0];
-    if (firstContent && typeof firstContent.text === "string") {
-      html = firstContent.text;
-    } else if (typeof parsed.result?.html === "string") {
-      html = parsed.result.html;
-    } else {
-      throw new AppError("bad_request", "远端 MCP App 未返回有效的 UI HTML 内容");
-    }
-
-    if (Buffer.byteLength(html, "utf8") > MAX_UI_HTML_BYTES) {
-      throw new AppError("bad_request", `MCP App UI HTML 超过 ${MAX_UI_HTML_BYTES} 字节上限`);
-    }
-
-    return {
-      app,
-      html,
-      cspHeader,
-      allowedOps,
-    };
+    return { app, html: remoteResourceHtml(parsed?.result), cspHeader, allowedOps };
   },
+});
+
+function remoteResourceHtml(result: unknown): string {
+  const schema = z.object({
+    html: z.string().optional(),
+    contents: z.array(z.object({ text: z.string().optional() })).optional(),
+  });
+  const parsed = schema.safeParse(result);
+  const html = parsed.success ? parsed.data.contents?.[0]?.text ?? parsed.data.html : undefined;
+  if (html === undefined || Buffer.byteLength(html) > MAX_UI_HTML_BYTES) {
+    throw new AppError("bad_request", "远端 MCP App 未返回有效且大小合规的 UI HTML");
+  }
+  return html;
+}
+
+const ConfirmedAppRequest = z.object({
+  appId: z.string().min(1),
+  userConfirmed: z.boolean().default(false),
 });
 
 export const mcpAppInvokeOp = defineOp({
   name: "mcpApp.invokeOp",
-  title: "代理执行 MCP App 声明的操作",
-  description:
-    "在严格校验扩展启用状态、allowed_ops 白名单与写操作人工确认门禁（userConfirmed: true）后，通过 OperationRegistry 完整权限/风险/审计通道执行目标操作。",
-  input: z.object({
-    appId: z.string().min(1),
-    op: z.string().trim().min(1).max(100),
-    input: z.record(z.string(), z.unknown()).default({}),
-    userConfirmed: z.boolean().default(false),
-  }),
+  title: "代理执行 MCP App 操作或远端工具",
+  description: "校验扩展授权与人工确认，通过操作注册表执行 Syno 操作，或向已注册的远端 MCP Server 转发工具调用。",
+  input: z.union([
+    ConfirmedAppRequest.extend({
+      op: z.string().trim().min(1).max(100),
+      input: z.record(z.string(), z.unknown()).default({}),
+    }).strict(),
+    ConfirmedAppRequest.extend({
+      tool: z.string().trim().min(1).max(128),
+      arguments: z.record(z.string(), z.unknown()).default({}),
+    }).strict(),
+  ]),
   output: z.object({
     appId: z.string(),
-    op: z.string(),
+    op: z.string().optional(),
+    tool: z.string().optional(),
     result: z.unknown(),
   }),
   relation: "viewer",
@@ -758,6 +749,24 @@ export const mcpAppInvokeOp = defineOp({
     const row = res.rows[0];
     if (!row) throw new AppError("not_found", "MCP App 扩展不存在");
     if (!row.enabled) throw new AppError("forbidden", "该 MCP App 扩展已停用");
+
+    if (row.granted_principal_id && row.granted_principal_id !== ctx.principal.id) {
+      throw new AppError("forbidden", "当前主体未获授权使用该 MCP App");
+    }
+    if ("tool" in input) {
+      if (row.server_url.startsWith("builtin://")) throw new AppError("forbidden", "内置组件没有远端工具");
+      if (ctx.principal.kind !== "human" || !input.userConfirmed) {
+        throw new AppError("forbidden", "调用远端工具须经用户确认", { requiresConfirmation: true });
+      }
+      if (Buffer.byteLength(JSON.stringify(input.arguments)) > MAX_UI_HTML_BYTES) {
+        throw new AppError("bad_request", "MCP 工具参数超出大小上限");
+      }
+      await recordChange(c, ctx, {
+        op: "mcpApp.invokeOp", riskClass: 1, nodeId: null, inverse: null,
+        payload: { appId: row.id, tool: input.tool, userConfirmed: true },
+      });
+      return { appId: row.id, tool: input.tool, result: row.server_url };
+    }
 
     if (input.op.startsWith("mcpApp.")) {
       throw new AppError("forbidden", "MCP App 禁止嵌套调用 mcpApp.* 自身管理操作");
@@ -788,6 +797,7 @@ export const mcpAppInvokeOp = defineOp({
       throw new AppError(
         "forbidden",
         `写操作 ${targetOp.name} 必须经过用户显式确认（userConfirmed: true）`,
+        { requiresConfirmation: true },
       );
     }
 
@@ -839,4 +849,128 @@ export const mcpAppInvokeOp = defineOp({
       result,
     };
   },
+  async afterCommit(input, result, ctx) {
+    if (!("tool" in input) || typeof result.result !== "string") return result;
+    const endpoint = await validateWebhookTargetUrl(result.result, false);
+    const toolResult = await callRemoteMcp(endpoint, "tools/call", { name: input.tool, arguments: input.arguments }, ctx.signal);
+    return { ...result, result: toolResult };
+  },
 });
+
+const lookupAll = (hostname: string) => lookup(hostname, { all: true });
+
+const MCP_PROTOCOL_VERSION = "2025-11-25";
+const MCP_PROTOCOLS = new Set([MCP_PROTOCOL_VERSION, "2025-06-18", "2025-03-26"]);
+const RpcEnvelope = z.object({ jsonrpc: z.literal("2.0"), id: z.string(), result: z.unknown().optional(), error: z.unknown().optional() });
+
+async function callRemoteMcp(
+  endpoint: URL,
+  method: "resources/read" | "tools/call",
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const deadline = AbortSignal.timeout(5_000);
+  const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const hostname = endpoint.hostname.replace(/^\[|\]$/g, "");
+    const family = isIP(hostname);
+    abort.throwIfAborted();
+    const addresses = family ? [{ address: hostname, family }] : await new Promise<Awaited<ReturnType<typeof lookupAll>>>((resolve, reject) => {
+      const onAbort = () => reject(abort.reason);
+      abort.addEventListener("abort", onAbort, { once: true });
+      void lookupAll(hostname).then(resolve, reject).finally(() => abort.removeEventListener("abort", onAbort));
+    });
+    if (!addresses.length || addresses.some(({ address }) => isPrivateOrReservedIp(address))) {
+      throw new AppError("forbidden", "MCP Server 必须解析到公网地址");
+    }
+    const address = addresses[0]!;
+    let sessionId: string | undefined;
+    let protocolVersion = MCP_PROTOCOL_VERSION;
+    const post = async (method: string, params?: Record<string, unknown>) => {
+      const id = method === "notifications/initialized" ? undefined : ulid();
+      const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+      const send = endpoint.protocol === "https:" ? httpsRequest : httpRequest;
+      return new Promise<unknown>((resolve, reject) => {
+        const request = send(endpoint, {
+          method: "POST", agent: false, signal: abort, family: address.family,
+          // Retain the registered URL for Host, TLS SNI and certificate verification.
+          lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
+          headers: {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(body),
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": protocolVersion,
+            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          },
+        }, (response) => {
+          const status = response.statusCode ?? 0;
+          const incomingSession = response.headers["mcp-session-id"];
+          if (method === "initialize" && typeof incomingSession === "string") sessionId = incomingSession;
+          if (status < 200 || status >= 300 || Number(response.headers["content-length"]) > MAX_UI_HTML_BYTES) {
+            response.destroy();
+            reject(new AppError("bad_request", `远端 MCP Server 响应无效（HTTP ${status} 或响应过大）`));
+            return;
+          }
+          if (!id) {
+            response.destroy();
+            resolve(undefined);
+            return;
+          }
+          let byteCount = 0;
+          let raw = "";
+          const sse = response.headers["content-type"]?.startsWith("text/event-stream");
+          const readRpc = (text: string) => {
+            const parsed = RpcEnvelope.safeParse(JSON.parse(text));
+            if (!parsed.success || parsed.data.id !== id) return false;
+            if (parsed.data.error !== undefined || parsed.data.result === undefined) {
+              reject(new AppError("bad_request", `远端 MCP Server ${method} 执行失败`));
+            } else {
+              resolve(parsed.data.result);
+            }
+            response.destroy();
+            return true;
+          };
+          response.on("error", reject);
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            byteCount += Buffer.byteLength(chunk);
+            if (byteCount > MAX_UI_HTML_BYTES) {
+              reject(new AppError("bad_request", "远端 MCP Server 响应超出大小上限"));
+              response.destroy();
+              return;
+            }
+            raw += chunk;
+            if (!sse) return;
+            let boundary: RegExpExecArray | null;
+            while ((boundary = /\r?\n\r?\n/.exec(raw))) {
+              const frame = raw.slice(0, boundary.index);
+              raw = raw.slice(boundary.index + boundary[0].length);
+              const event = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+              if (event) {
+                try { if (readRpc(event)) return; } catch { /* skip unrelated SSE events */ }
+              }
+            }
+          });
+          response.on("end", () => {
+            try { if (!sse && readRpc(raw)) return; } catch { /* invalid JSON */ }
+            reject(new AppError("bad_request", `远端 MCP Server 未返回 ${method} 响应`));
+          });
+        });
+        request.on("error", reject);
+        request.end(body);
+      });
+    };
+
+    const init = await post("initialize", {
+      protocolVersion, capabilities: {}, clientInfo: { name: "Syno MCP Apps", version: "0.1.0" },
+    });
+    const negotiated = z.object({ protocolVersion: z.string() }).parse(init).protocolVersion;
+    if (!MCP_PROTOCOLS.has(negotiated)) throw new AppError("bad_request", "远端 MCP Server 协议版本不受支持");
+    protocolVersion = negotiated;
+    await post("notifications/initialized");
+    return await post(method, params);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError("bad_request", abort.aborted ? "远端 MCP Server 请求超时或已取消" : "无法请求远端 MCP Server");
+  }
+}

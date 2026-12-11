@@ -10,7 +10,7 @@ import {
 import styles from "./LoginPage.module.css";
 
 interface Props {
-  onLogin: (token: string) => void;
+  onLogin: (token: string, cookieChanged?: boolean) => void;
 }
 
 type AuthMode = "pat" | "password" | "bootstrap";
@@ -97,7 +97,7 @@ export default function LoginPage({ onLogin }: Props) {
         return;
       }
       // 使用 HttpOnly Cookie 会话标识登录工作台
-      onLogin("cookie");
+      onLogin("cookie", true);
     } catch {
       setError("无法连接到服务端，请确认服务正在运行。");
     } finally {
@@ -128,7 +128,7 @@ export default function LoginPage({ onLogin }: Props) {
         setError(data?.error?.message ?? "创建首个管理员账号失败。");
         return;
       }
-      onLogin("cookie");
+      onLogin("cookie", true);
     } catch {
       setError("无法连接到服务端，请确认服务正在运行。");
     } finally {

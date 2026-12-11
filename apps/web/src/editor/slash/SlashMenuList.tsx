@@ -51,7 +51,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
 
   if (!props.items.length) {
     // 06：无结果时浮层缩到 40px 高
-    return <div className={styles.list} data-empty="true"><p className={styles.empty}>没有匹配的块类型</p></div>;
+    return <div className={styles.list} data-empty="true"><p className={styles.empty}>没有匹配的命令</p></div>;
   }
 
   // 分组只是视觉收拢：选中索引仍然是在整个 items 上的连续下标，
@@ -63,7 +63,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
     .filter((row) => row.rows.length > 0);
 
   return (
-    <div ref={listRef} className={styles.list} role="listbox" aria-label="块类型">
+    <div ref={listRef} className={styles.list} role="listbox" aria-label="插入命令">
       {groups.map(({ g, rows }) => (
         <div key={g} className={styles.group} role="group" aria-label={g}>
           <p className={styles.groupLabel}>{g}</p>
@@ -71,7 +71,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
             const Icon = SLASH_ICONS[item.icon];
             return (
               <button
-                key={item.title}
+                key={item.id ?? item.title}
                 role="option"
                 data-index={i}
                 aria-selected={i === selected}

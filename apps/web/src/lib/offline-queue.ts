@@ -1,16 +1,18 @@
 import { SynoApiError } from "./api.ts";
-import {
-  CAPTURE_INBOX_PROP,
-  CAPTURE_INBOX_TITLE,
-  CAPTURE_KIND_LABEL,
-  buildCaptureBlocks,
-  type CaptureKind,
-} from "../capture/capture-blocks.ts";
+import type { CaptureKind } from "../capture/capture-blocks.ts";
 
-export type OfflineQueueStatus = "pending" | "syncing" | "conflict";
+export type OfflineQueueStatus = "pending" | "conflict";
 
-export interface OfflineCaptureItem {
+interface QueueEntry {
   id: string;
+  createdAt: string;
+  status: OfflineQueueStatus;
+  lastError?: string;
+  retryCount?: number;
+  nextRetryAt?: number;
+}
+
+export interface OfflineCaptureItem extends QueueEntry {
   kind: "capture";
   spaceId: string;
   preferredInboxId: string | null;
@@ -18,46 +20,30 @@ export interface OfflineCaptureItem {
   text: string;
   sourceUrl?: string;
   sourceTitle?: string;
-  createdAt: string;
-  status: OfflineQueueStatus;
-  lastError?: string;
 }
 
-export interface OfflineCreateDocItem {
-  id: string;
+export interface OfflineCreateDocItem extends QueueEntry {
   kind: "create_doc";
   spaceId: string;
   parentId: string | null;
   title: string;
-  createdAt: string;
-  status: OfflineQueueStatus;
-  lastError?: string;
 }
 
-export interface OfflineUpdateTitleItem {
-  id: string;
+export interface OfflineUpdateTitleItem extends QueueEntry {
   kind: "update_title";
   spaceId?: string;
   nodeId: string;
   title: string;
-  createdAt: string;
-  status: OfflineQueueStatus;
-  lastError?: string;
 }
 
-export interface OfflineUpdateRecordItem {
-  id: string;
+export interface OfflineUpdateRecordItem extends QueueEntry {
   kind: "update_record";
   spaceId?: string;
   recordId: string;
   values: Record<string, unknown>;
-  createdAt: string;
-  status: OfflineQueueStatus;
-  lastError?: string;
 }
 
-export interface OfflineCreateCommentItem {
-  id: string;
+export interface OfflineCreateCommentItem extends QueueEntry {
   kind: "create_comment";
   spaceId?: string;
   nodeId: string;
@@ -65,9 +51,6 @@ export interface OfflineCreateCommentItem {
   parentId?: string | null;
   blockId?: string | null;
   quote?: string | null;
-  createdAt: string;
-  status: OfflineQueueStatus;
-  lastError?: string;
 }
 
 export type OfflineQueueItem =
@@ -78,11 +61,11 @@ export type OfflineQueueItem =
   | OfflineCreateCommentItem;
 
 export type EnqueueOfflineInput =
-  | Omit<OfflineCaptureItem, "id" | "createdAt" | "status" | "lastError">
-  | Omit<OfflineCreateDocItem, "id" | "createdAt" | "status" | "lastError">
-  | Omit<OfflineUpdateTitleItem, "id" | "createdAt" | "status" | "lastError">
-  | Omit<OfflineUpdateRecordItem, "id" | "createdAt" | "status" | "lastError">
-  | Omit<OfflineCreateCommentItem, "id" | "createdAt" | "status" | "lastError">;
+  | Omit<OfflineCaptureItem, keyof QueueEntry>
+  | Omit<OfflineCreateDocItem, keyof QueueEntry>
+  | Omit<OfflineUpdateTitleItem, keyof QueueEntry>
+  | Omit<OfflineUpdateRecordItem, keyof QueueEntry>
+  | Omit<OfflineCreateCommentItem, keyof QueueEntry>;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -90,19 +73,9 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
-export type QueueCallOp = <T>(name: string, body: unknown, token: string) => Promise<T>;
-
-export interface FlushOfflineResult {
-  syncedCount: number;
-  conflictCount: number;
-  syncedNodeIds: string[];
-  stoppedOffline: boolean;
-}
-
 const KEY_PREFIX = "syno:offline-queue:";
-const LAST_PRINCIPAL_KEY = "syno:offline-queue:last-principal";
+const MAX_AUTO_RETRIES = 6;
 const listeners = new Set<() => void>();
-const inflightFlush = new Map<string, Promise<FlushOfflineResult>>();
 
 function resolveStorage(explicit?: StorageLike): StorageLike | null {
   if (explicit) return explicit;
@@ -114,27 +87,19 @@ function resolveStorage(explicit?: StorageLike): StorageLike | null {
 }
 
 export function queueStorageKey(principalId: string): string {
-  return `${KEY_PREFIX}${principalId || "anon"}`;
+  return `${KEY_PREFIX}${principalId}`;
 }
 
-export function getRememberedPrincipalId(explicitStorage?: StorageLike): string {
-  const storage = resolveStorage(explicitStorage);
-  if (!storage) return "anon";
-  try {
-    return storage.getItem(LAST_PRINCIPAL_KEY) || "anon";
-  } catch {
-    return "anon";
+export class OfflineQueueStorageError extends Error {
+  constructor(cause?: unknown) {
+    super("无法保存本地离线队列，请检查浏览器存储空间或权限", { cause });
   }
 }
 
-export function rememberPrincipalId(principalId: string, explicitStorage?: StorageLike): void {
-  const storage = resolveStorage(explicitStorage);
-  if (!storage || !principalId) return;
-  try {
-    storage.setItem(LAST_PRINCIPAL_KEY, principalId);
-  } catch {
-    /* ignore */
-  }
+export function offlineQueueRetryAt(items: readonly OfflineQueueItem[]): number {
+  const next = items.find((item) => item.status === "pending");
+  if (!next || (next.retryCount ?? 0) >= MAX_AUTO_RETRIES) return Infinity;
+  return next.nextRetryAt ?? 0;
 }
 
 function notify(): void {
@@ -156,15 +121,15 @@ function makeQueueId(): string {
 
 function saveQueue(principalId: string, items: OfflineQueueItem[], storage?: StorageLike): void {
   const s = resolveStorage(storage);
-  if (!s) return;
+  if (!s) throw new OfflineQueueStorageError();
   try {
     if (items.length === 0) {
       s.removeItem(queueStorageKey(principalId));
     } else {
       s.setItem(queueStorageKey(principalId), JSON.stringify(items));
     }
-  } catch {
-    /* quota/private mode fallback */
+  } catch (error) {
+    throw new OfflineQueueStorageError(error);
   }
   notify();
 }
@@ -185,6 +150,7 @@ export function formatOfflineQueueItemLabel(item: OfflineQueueItem): string {
 }
 
 export function listOfflineQueue(principalId: string, storage?: StorageLike): OfflineQueueItem[] {
+  if (!principalId) return [];
   const s = resolveStorage(storage);
   if (!s) return [];
   try {
@@ -202,11 +168,14 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
       const status: OfflineQueueStatus =
         obj.status === "conflict" ? "conflict" : "pending";
       const lastError = typeof obj.lastError === "string" ? obj.lastError : undefined;
+      const retryCount = typeof obj.retryCount === "number" && Number.isInteger(obj.retryCount) ? obj.retryCount : undefined;
+      const nextRetryAt = typeof obj.nextRetryAt === "number" && Number.isFinite(obj.nextRetryAt) ? obj.nextRetryAt : undefined;
+      const entry = { id: obj.id, createdAt: obj.createdAt, status, lastError, retryCount, nextRetryAt };
       const optSpaceId = typeof obj.spaceId === "string" ? obj.spaceId : undefined;
 
       if (obj.kind === "capture" && typeof obj.spaceId === "string" && typeof obj.text === "string") {
         valid.push({
-          id: obj.id,
+          ...entry,
           kind: "capture",
           spaceId: obj.spaceId,
           preferredInboxId: typeof obj.preferredInboxId === "string" ? obj.preferredInboxId : null,
@@ -214,31 +183,22 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
           text: obj.text,
           sourceUrl: typeof obj.sourceUrl === "string" ? obj.sourceUrl : undefined,
           sourceTitle: typeof obj.sourceTitle === "string" ? obj.sourceTitle : undefined,
-          createdAt: obj.createdAt,
-          status,
-          lastError,
         });
       } else if (obj.kind === "create_doc" && typeof obj.spaceId === "string") {
         valid.push({
-          id: obj.id,
+          ...entry,
           kind: "create_doc",
           spaceId: obj.spaceId,
           parentId: typeof obj.parentId === "string" ? obj.parentId : null,
           title: typeof obj.title === "string" ? obj.title : "",
-          createdAt: obj.createdAt,
-          status,
-          lastError,
         });
       } else if (obj.kind === "update_title" && typeof obj.nodeId === "string" && typeof obj.title === "string") {
         valid.push({
-          id: obj.id,
+          ...entry,
           kind: "update_title",
           spaceId: optSpaceId,
           nodeId: obj.nodeId,
           title: obj.title,
-          createdAt: obj.createdAt,
-          status,
-          lastError,
         });
       } else if (
         obj.kind === "update_record" &&
@@ -248,14 +208,11 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
         !Array.isArray(obj.values)
       ) {
         valid.push({
-          id: obj.id,
+          ...entry,
           kind: "update_record",
           spaceId: optSpaceId,
           recordId: obj.recordId,
           values: obj.values as Record<string, unknown>,
-          createdAt: obj.createdAt,
-          status,
-          lastError,
         });
       } else if (
         obj.kind === "create_comment" &&
@@ -263,7 +220,7 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
         typeof obj.body === "string"
       ) {
         valid.push({
-          id: obj.id,
+          ...entry,
           kind: "create_comment",
           spaceId: optSpaceId,
           nodeId: obj.nodeId,
@@ -271,9 +228,6 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
           parentId: typeof obj.parentId === "string" ? obj.parentId : obj.parentId === null ? null : undefined,
           blockId: typeof obj.blockId === "string" ? obj.blockId : obj.blockId === null ? null : undefined,
           quote: typeof obj.quote === "string" ? obj.quote : obj.quote === null ? null : undefined,
-          createdAt: obj.createdAt,
-          status,
-          lastError,
         });
       }
     }
@@ -288,6 +242,7 @@ export function enqueueOfflineItem(
   input: EnqueueOfflineInput,
   storage?: StorageLike,
 ): OfflineQueueItem {
+  if (!principalId || principalId === "anon") throw new Error("请先确认登录身份，再保存离线操作");
   const existing = listOfflineQueue(principalId, storage);
   const nowIso = new Date().toISOString();
 
@@ -297,6 +252,10 @@ export function enqueueOfflineItem(
     if (last.kind === "update_title" && last.status === "pending" && last.nodeId === input.nodeId) {
       const merged: OfflineUpdateTitleItem = {
         ...last,
+        id: makeQueueId(),
+        nextRetryAt: undefined,
+        retryCount: undefined,
+        lastError: undefined,
         title: input.title,
         spaceId: input.spaceId ?? last.spaceId,
         createdAt: nowIso,
@@ -319,7 +278,7 @@ export function enqueueOfflineItem(
 export function updateOfflineItem(
   principalId: string,
   id: string,
-  patch: Partial<Pick<OfflineQueueItem, "status" | "lastError">>,
+  patch: Partial<Omit<QueueEntry, "id" | "createdAt">>,
   storage?: StorageLike,
 ): void {
   const existing = listOfflineQueue(principalId, storage);
@@ -347,7 +306,7 @@ export function retryConflictItems(principalId: string, storage?: StorageLike): 
     if (item.status !== "conflict") return item;
     retried += 1;
     const { lastError: _dropped, ...rest } = item;
-    return { ...rest, status: "pending" as const };
+    return { ...rest, status: "pending" as const, retryCount: undefined, nextRetryAt: undefined };
   });
   if (retried > 0) saveQueue(principalId, next, storage);
   return retried;
@@ -370,7 +329,7 @@ export function subscribeOfflineQueue(cb: () => void): () => void {
 }
 
 export function isLikelyNetworkError(err: unknown): boolean {
-  if (err instanceof SynoApiError) return false;
+  if (err instanceof SynoApiError) return err.code === "backend_unavailable" || [502, 503, 504].includes(err.status);
   if (err && typeof err === "object" && "status" in err && typeof (err as { status: unknown }).status === "number") {
     return false;
   }
@@ -379,192 +338,4 @@ export function isLikelyNetworkError(err: unknown): boolean {
     return /network|fetch|offline|failed to fetch|load failed|connection|timeout|err_internet/i.test(err.message);
   }
   return false;
-}
-
-async function findSpaceInbox(
-  callOpFn: QueueCallOp,
-  spaceId: string,
-  token: string,
-): Promise<string | null> {
-  let after: { sortKey: string; id: string } | undefined;
-  for (let i = 0; i < 20; i++) {
-    const page = await callOpFn<{
-      nodes: Array<{ id: string; type?: string; props?: Record<string, unknown> }>;
-      nextCursor: { sortKey: string; id: string } | null;
-    }>("node.list", { spaceId, limit: 200, after, excludeTypes: ["record"] }, token);
-    const hit = page.nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
-    if (hit) return hit.id;
-    if (!page.nextCursor) break;
-    after = page.nextCursor;
-  }
-  return null;
-}
-
-function isNotFoundApiError(err: unknown): boolean {
-  if (err instanceof SynoApiError) {
-    return err.status === 404 || err.code === "not_found";
-  }
-  if (err && typeof err === "object") {
-    const rec = err as { status?: unknown; code?: unknown };
-    return rec.status === 404 || rec.code === "not_found";
-  }
-  return false;
-}
-
-function pushUnique(arr: string[], id: string | null | undefined): void {
-  if (id && !arr.includes(id)) arr.push(id);
-}
-
-export async function flushOfflineQueue(opts: {
-  principalId: string;
-  token: string;
-  callOpFn: QueueCallOp;
-  storage?: StorageLike;
-}): Promise<FlushOfflineResult> {
-  const key = opts.principalId || "anon";
-  const running = inflightFlush.get(key);
-  if (running) return running;
-
-  const task = (async (): Promise<FlushOfflineResult> => {
-    const snapshot = listOfflineQueue(key, opts.storage);
-    const syncedNodeIds: string[] = [];
-    let syncedCount = 0;
-    let conflictCount = 0;
-    let stoppedOffline = false;
-
-    for (let idx = 0; idx < snapshot.length; idx++) {
-      const item = snapshot[idx]!;
-      if (item.status !== "pending") continue;
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        stoppedOffline = true;
-        break;
-      }
-
-      // 防御性去重：若存储中存在同一节点的连续 pending 标题修改（例如多标签写入），跳过旧项直接发最新值
-      if (item.kind === "update_title") {
-        const nextItem = snapshot[idx + 1];
-        if (
-          nextItem &&
-          nextItem.status === "pending" &&
-          nextItem.kind === "update_title" &&
-          nextItem.nodeId === item.nodeId
-        ) {
-          removeOfflineItem(key, item.id, opts.storage);
-          continue;
-        }
-      }
-
-      try {
-        if (item.kind === "capture") {
-          const blocks = buildCaptureBlocks(
-            {
-              kind: item.captureKind,
-              text: item.text,
-              sourceUrl: item.sourceUrl,
-              sourceTitle: item.sourceTitle,
-            },
-            new Date(item.createdAt),
-          );
-          const patches = blocks.map((block) => ({ op: "insert", block }));
-          const rationale = `离线快速捕获同步：${CAPTURE_KIND_LABEL[item.captureKind]}`;
-
-          let targetId = item.preferredInboxId;
-          let patched = false;
-          if (targetId) {
-            try {
-              await opts.callOpFn("node.patchBlocks", { nodeId: targetId, patches, rationale }, opts.token);
-              patched = true;
-            } catch (patchErr) {
-              if (!isNotFoundApiError(patchErr)) throw patchErr;
-              targetId = null;
-            }
-          }
-          if (!patched) {
-            const discovered = await findSpaceInbox(opts.callOpFn, item.spaceId, opts.token);
-            if (discovered) {
-              await opts.callOpFn("node.patchBlocks", { nodeId: discovered, patches, rationale }, opts.token);
-              targetId = discovered;
-            } else {
-              const created = await opts.callOpFn<{ node: { id: string } }>(
-                "node.create",
-                {
-                  spaceId: item.spaceId,
-                  type: "doc",
-                  title: CAPTURE_INBOX_TITLE,
-                  props: { [CAPTURE_INBOX_PROP]: true },
-                  blocks,
-                },
-                opts.token,
-              );
-              targetId = created.node.id;
-            }
-          }
-          pushUnique(syncedNodeIds, targetId);
-        } else if (item.kind === "create_doc") {
-          const created = await opts.callOpFn<{ node: { id: string } }>(
-            "node.create",
-            {
-              spaceId: item.spaceId,
-              ...(item.parentId ? { parentId: item.parentId } : {}),
-              type: "doc",
-              title: item.title,
-            },
-            opts.token,
-          );
-          pushUnique(syncedNodeIds, created.node.id);
-        } else if (item.kind === "update_title") {
-          await opts.callOpFn(
-            "node.updateTitle",
-            { nodeId: item.nodeId, title: item.title },
-            opts.token,
-          );
-          pushUnique(syncedNodeIds, item.nodeId);
-        } else if (item.kind === "update_record") {
-          await opts.callOpFn(
-            "record.update",
-            { recordId: item.recordId, values: item.values },
-            opts.token,
-          );
-          pushUnique(syncedNodeIds, item.recordId);
-        } else if (item.kind === "create_comment") {
-          const bodyPayload: Record<string, unknown> = {
-            nodeId: item.nodeId,
-            body: item.body,
-          };
-          if (item.parentId) bodyPayload.parentId = item.parentId;
-          if (item.blockId) bodyPayload.blockId = item.blockId;
-          if (item.quote) bodyPayload.quote = item.quote;
-          await opts.callOpFn("comment.create", bodyPayload, opts.token);
-          pushUnique(syncedNodeIds, item.nodeId);
-        }
-
-        removeOfflineItem(key, item.id, opts.storage);
-        syncedCount += 1;
-      } catch (err) {
-        if (isLikelyNetworkError(err)) {
-          stoppedOffline = true;
-          break;
-        }
-        conflictCount += 1;
-        updateOfflineItem(
-          key,
-          item.id,
-          {
-            status: "conflict",
-            lastError: err instanceof Error ? err.message : String(err),
-          },
-          opts.storage,
-        );
-      }
-    }
-
-    return { syncedCount, conflictCount, syncedNodeIds, stoppedOffline };
-  })();
-
-  inflightFlush.set(key, task);
-  try {
-    return await task;
-  } finally {
-    inflightFlush.delete(key);
-  }
 }

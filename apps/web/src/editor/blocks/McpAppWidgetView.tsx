@@ -7,11 +7,13 @@
  * 3. `postMessage` 仅接受来自当前 `iframeRef.current.contentWindow` 的 JSON-RPC 2.0 消息；
  * 4. 所有写操作（非只读 op）必须经过上方显式「人工确认横幅」批准后，才携带 `userConfirmed: true` 调用 `mcpApp.invokeOp`。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NodeViewProps } from "@tiptap/react";
 import { clampWidgetHeight } from "@syno/editor";
-import { callOp, SynoApiError } from "../../lib/api.ts";
+import { callOp, getCacheAccess, SynoApiError } from "../../lib/api.ts";
 import { getInlineDbContext, subscribeInlineDbContext } from "./inlineDatabaseRuntime.ts";
+import { readThemePref, resolveEffectiveTheme } from "../../lib/theme.ts";
+import { buildWidgetDocument, createMcpAppHost, DEFAULT_STRICT_CSP, type WidgetConfirmation } from "./mcp-app-host.ts";
 import styles from "./McpAppWidgetView.module.css";
 
 interface McpAppSummary {
@@ -20,11 +22,8 @@ interface McpAppSummary {
   description?: string;
   icon?: string;
   serverUrl?: string;
-  server_url?: string;
   uiResourceUri?: string;
-  ui_resource_uri?: string;
   allowedOps?: string[];
-  allowed_ops?: string[];
   enabled?: boolean;
 }
 
@@ -33,38 +32,6 @@ interface FetchUiResponse {
   html: string;
   cspHeader?: string;
   allowedOps?: string[];
-}
-
-interface PendingOpConfirmation {
-  rpcId: string | number | null;
-  op: string;
-  input: Record<string, unknown>;
-}
-
-const DEFAULT_STRICT_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:;";
-
-const READ_ONLY_OP_RE =
-  /^(?:search|node\.(?:list|get|query|graph|backlinks|edges|revisions|diff)|space\.list|collection\.query|principal\.(?:list|whoami)|agent\.list|inbox\.summary|automation\.list|automation\.listRuns|template\.list|prompt\.(?:list|render)|mcpApp\.list|appearance\.get)$/;
-
-function escapeHtmlAttr(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function injectCspMeta(html: string, cspHeader: string): string {
-  const effectiveCsp = cspHeader.trim() || DEFAULT_STRICT_CSP;
-  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(effectiveCsp)}" />`;
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head([^>]*)>/i, `<head$1>\n${metaTag}`);
-  }
-  if (/<html[^>]*>/i.test(html)) {
-    return html.replace(/<html([^>]*)>/i, `<html$1><head>${metaTag}</head>`);
-  }
-  return `<!doctype html><html><head><meta charset="utf-8" />${metaTag}</head><body>${html}</body></html>`;
 }
 
 function parseParamsJson(raw: string): Record<string, unknown> {
@@ -105,14 +72,22 @@ export default function McpAppWidgetView({
     html: string;
     cspHeader: string;
     allowedOps: string[];
+    loadKey: string;
   } | null>(null);
   const [loadingUi, setLoadingUi] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [frameHeight, setFrameHeight] = useState(heightAttr);
 
-  const [pendingConfirm, setPendingConfirm] = useState<PendingOpConfirmation | null>(null);
-  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<WidgetConfirmation | null>(null);
+  const loadKey = JSON.stringify([ctx.token, appId, paramsJson, reloadTick, picking]);
+  const contextRef = useRef(ctx);
+  contextRef.current = ctx;
+  const resizeRef = useRef<(height: number) => void>(() => {});
+  resizeRef.current = (height) => {
+    setFrameHeight(height);
+    if (editor.isEditable) updateAttributes({ height });
+  };
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -166,16 +141,13 @@ export default function McpAppWidgetView({
         if (cancelled) return;
         const allowed = Array.isArray(res.allowedOps)
           ? res.allowedOps
-          : Array.isArray(res.app?.allowedOps)
-            ? res.app.allowedOps
-            : Array.isArray(res.app?.allowed_ops)
-              ? res.app.allowed_ops
-              : [];
+          : res.app.allowedOps ?? [];
         setUiState({
           app: res.app ?? null,
           html: typeof res.html === "string" ? res.html : "",
           cspHeader: typeof res.cspHeader === "string" ? res.cspHeader : DEFAULT_STRICT_CSP,
           allowedOps: allowed,
+          loadKey,
         });
       })
       .catch((err: unknown) => {
@@ -189,145 +161,45 @@ export default function McpAppWidgetView({
     return () => {
       cancelled = true;
     };
-  }, [ctx.token, appId, paramsJson, picking, reloadTick]);
+  }, [ctx.token, appId, paramsJson, picking, loadKey]);
 
-  const srcDoc = useMemo(() => {
-    if (!uiState) return "";
-    return injectCspMeta(uiState.html, uiState.cspHeader);
-  }, [uiState]);
+  const currentUi = uiState?.loadKey === loadKey ? uiState : null;
+  const srcDoc = useMemo(() => currentUi ? buildWidgetDocument(currentUi.html, currentUi.cspHeader) : "", [currentUi]);
 
-  const replyToIframe = useCallback(
-    (id: string | number | null, payload: { result?: unknown; error?: { code: number; message: string } }) => {
-      if (id === null || id === undefined) return;
-      const win = iframeRef.current?.contentWindow;
-      if (!win) return;
-      const msg = payload.error
-        ? { jsonrpc: "2.0", id, error: payload.error }
-        : { jsonrpc: "2.0", id, result: payload.result };
-      // sandbox="allow-scripts" 拥有不透明源（"null"），回复目标窗口须使用 "*"
-      win.postMessage(msg, "*");
-    },
-    [],
-  );
-
-  const executeInvokeOp = useCallback(
-    async (req: PendingOpConfirmation, userConfirmed: boolean) => {
-      try {
-        const res = await callOp<Record<string, unknown>>(
-          "mcpApp.invokeOp",
-          {
-            appId,
-            op: req.op,
-            input: req.input,
-            userConfirmed,
-          },
-          ctx.token,
-        );
-        if (res && res["requiresConfirmation"] === true && !userConfirmed) {
-          setPendingConfirm(req);
-          return;
-        }
-        replyToIframe(req.rpcId, { result: res });
-      } catch (err) {
-        if (
-          !userConfirmed &&
-          err instanceof SynoApiError &&
-          /confirm|确认/i.test(`${err.code} ${err.message}`)
-        ) {
-          setPendingConfirm(req);
-          return;
-        }
-        replyToIframe(req.rpcId, {
-          error: {
-            code: -32000,
-            message: err instanceof Error ? err.message : "操作执行失败",
-          },
-        });
-      }
-    },
-    [appId, ctx.token, replyToIframe],
-  );
-
-  // 监听来自隔离沙箱 iframe 的 JSON-RPC 2.0 postMessage
-  useEffect(() => {
-    if (!appId || picking) return;
-    const onMessage = (event: MessageEvent) => {
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
-      const data = event.data as Record<string, unknown> | null;
-      if (!data || typeof data !== "object" || data["jsonrpc"] !== "2.0") return;
-
-      const method = typeof data["method"] === "string" ? data["method"] : "";
-      const rpcId =
-        typeof data["id"] === "string" || typeof data["id"] === "number" ? data["id"] : null;
-      const params =
-        data["params"] && typeof data["params"] === "object" && !Array.isArray(data["params"])
-          ? (data["params"] as Record<string, unknown>)
-          : {};
-
-      if (method === "syno/resize" || method === "ui/size-change") {
-        const nextH = clampWidgetHeight(params["height"]);
-        setFrameHeight(nextH);
-        if (editor.isEditable) {
-          updateAttributes({ height: nextH });
-        }
-        replyToIframe(rpcId, { result: { height: nextH } });
-        return;
-      }
-
-      if (method === "syno/callOp" || method === "ui/callOp" || method === "tools/call") {
-        const op =
-          typeof params["op"] === "string"
-            ? params["op"].trim()
-            : typeof params["name"] === "string"
-              ? params["name"].trim()
-              : "";
-        if (!op) {
-          replyToIframe(rpcId, { error: { code: -32602, message: "缺少 op 名称" } });
-          return;
-        }
-        const allowed = uiState?.allowedOps ?? [];
-        if (allowed.length > 0 && !allowed.includes(op)) {
-          replyToIframe(rpcId, {
-            error: { code: -32003, message: `操作 ${op} 不在当前 MCP App 允许列表中` },
-          });
-          return;
-        }
-        const rawInput = params["input"] ?? params["arguments"];
-        const input =
-          rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
-            ? (rawInput as Record<string, unknown>)
-            : {};
-
-        const req: PendingOpConfirmation = { rpcId, op, input };
-        if (READ_ONLY_OP_RE.test(op)) {
-          void executeInvokeOp(req, false);
-        } else {
-          // 所有写操作一律挂起等待人类显式确认
-          setPendingConfirm(req);
-        }
-      }
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [appId, picking, editor.isEditable, updateAttributes, uiState?.allowedOps, replyToIframe, executeInvokeOp]);
-
-  const handleConfirmApprove = async () => {
-    if (!pendingConfirm || confirmBusy) return;
-    const req = pendingConfirm;
-    setConfirmBusy(true);
-    try {
-      await executeInvokeOp(req, true);
-    } finally {
-      setConfirmBusy(false);
-      setPendingConfirm(null);
-    }
-  };
-
-  const handleConfirmReject = () => {
-    if (!pendingConfirm) return;
-    replyToIframe(pendingConfirm.rpcId, {
-      error: { code: -32001, message: "用户已拒绝执行写操作" },
+  useLayoutEffect(() => {
+    const frameWindow = iframeRef.current?.contentWindow;
+    if (!frameWindow || !currentUi) return;
+    const host = createMcpAppHost({
+      window: frameWindow,
+      appId,
+      allowedOps: currentUi.allowedOps,
+      remoteTools: Boolean(currentUi.app?.serverUrl && !currentUi.app.serverUrl.startsWith("builtin://")),
+      context: () => ({
+        theme: resolveEffectiveTheme(readThemePref()),
+        locale: navigator.language,
+        workspaceId: getCacheAccess(ctx.token)?.workspaceId,
+        spaceId: contextRef.current.spaceId,
+        nodeId: contextRef.current.nodeId,
+      }),
+      resize: (height) => resizeRef.current(height),
+      invoke: async (request, userConfirmed) => {
+        const response = await callOp<{ result: unknown }>("mcpApp.invokeOp", { appId, ...request, userConfirmed }, ctx.token);
+        return response.result;
+      },
+      requiresConfirmation: (error) => error instanceof SynoApiError && error.code === "forbidden" &&
+        (error.details as { requiresConfirmation?: boolean } | null)?.requiresConfirmation === true,
+      confirm: setPendingConfirm,
     });
+    const onMessage = (event: MessageEvent) => void host.receive(event);
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      host.dispose();
+    };
+  }, [appId, ctx.token, currentUi, loadingUi, error]);
+
+  const resolveConfirmation = (approved: boolean) => {
+    pendingConfirm?.resolve(approved);
     setPendingConfirm(null);
   };
 
@@ -347,7 +219,7 @@ export default function McpAppWidgetView({
   };
 
   const editable = editor.isEditable;
-  const displayName = uiState?.app?.name || titleAttr || "MCP App 组件";
+  const displayName = currentUi?.app?.name || titleAttr || "MCP App 组件";
 
   return (
     <div
@@ -361,9 +233,9 @@ export default function McpAppWidgetView({
         <div className={styles.headerLeft}>
           <span className={styles.title}>{displayName}</span>
           <span className={styles.sandboxBadge}>隔离沙箱 · SEP-1865</span>
-          {uiState && (
+          {currentUi && (
             <span className={styles.opsBadge}>
-              授权操作 {uiState.allowedOps.length} 项
+              授权操作 {currentUi.allowedOps.length} 项
             </span>
           )}
         </div>
@@ -410,31 +282,29 @@ export default function McpAppWidgetView({
         </div>
       </div>
 
-      {pendingConfirm && (
+      {currentUi && pendingConfirm && (
         <div className={styles.confirmBanner} role="alert" data-testid="mcp-widget-confirm-banner">
           <div className={styles.confirmTitle}>
-            沙箱组件「{displayName}」请求执行写入操作，需要您的人工确认
+            沙箱组件「{displayName}」请求执行操作，需要您的人工确认
           </div>
           <div className={styles.confirmMeta}>
-            目标操作：<strong>{pendingConfirm.op}</strong>
+            目标操作：<strong>{"op" in pendingConfirm.request ? pendingConfirm.request.op : pendingConfirm.request.tool}</strong>
           </div>
           <pre className={styles.confirmPre}>
-            {JSON.stringify(pendingConfirm.input, null, 2)}
+            {JSON.stringify("op" in pendingConfirm.request ? pendingConfirm.request.input : pendingConfirm.request.arguments, null, 2)}
           </pre>
           <div className={styles.confirmActions}>
             <button
               type="button"
               className={styles.approveBtn}
-              disabled={confirmBusy}
-              onClick={() => void handleConfirmApprove()}
+              onClick={() => resolveConfirmation(true)}
             >
-              {confirmBusy ? "执行中…" : "批准执行"}
+              批准执行
             </button>
             <button
               type="button"
               className={styles.rejectBtn}
-              disabled={confirmBusy}
-              onClick={handleConfirmReject}
+              onClick={() => resolveConfirmation(false)}
             >
               拒绝
             </button>
@@ -502,7 +372,7 @@ export default function McpAppWidgetView({
                     <span className={styles.appOptionDesc}>{app.description}</span>
                   )}
                   <span className={styles.appOptionUri}>
-                    {app.uiResourceUri ?? app.ui_resource_uri ?? ""}
+                    {app.uiResourceUri ?? ""}
                   </span>
                 </button>
               ))}
@@ -520,11 +390,12 @@ export default function McpAppWidgetView({
         <div className={styles.errorBox} role="alert">
           {error}
         </div>
-      ) : loadingUi || !uiState ? (
+      ) : loadingUi || !currentUi ? (
         <div className={styles.stateBox}>正在通过 SEP-1865 协议加载隔离沙箱组件…</div>
       ) : (
         <div className={styles.iframeWrap}>
           <iframe
+            key={loadKey}
             ref={iframeRef}
             title={displayName}
             className={styles.iframe}

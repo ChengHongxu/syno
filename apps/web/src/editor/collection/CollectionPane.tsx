@@ -1,5 +1,6 @@
 import { DatabaseToolbar, ToolButton } from "./DatabaseToolbar.tsx";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { stableStringify } from "../../lib/idb-cache.ts";
 import { callOp } from "../../lib/api.ts";
 import styles from "./CollectionPane.module.css";
 import TableView, { FieldSettingsModal, type CollectionPrincipal } from "./TableView.tsx";
@@ -166,6 +167,7 @@ export interface ViewQueryProps {
       templates?: RecordTemplateItem[];
       savedViews?: SavedViewSpec[];
       relationTitles?: Record<string, string>;
+      requestedAt?: number;
     },
   ) => void;
   searchQuery: string;
@@ -228,6 +230,8 @@ export default function CollectionPane({
   );
   const savedViewsRef = useRef<SavedViewSpec[]>(savedViews);
   const viewsDirtyRef = useRef(false);
+  const lastSavedAt = useRef(0);
+  const saveQueue = useRef(Promise.resolve());
   const saveTimerRef = useRef<number | undefined>(undefined);
 
   const [activeViewId, setActiveViewId] = useState<string>(() => {
@@ -252,27 +256,29 @@ export default function CollectionPane({
     if (matched) setActiveViewId(matched.id);
   }, [initialView, activeViewId]);
 
-  // 当 nodeProps 异步补回 savedViews 且用户尚未本地脏改时，同步服务端多视图配置
-  useEffect(() => {
-    if (viewsDirtyRef.current) return;
-    const incoming = readSavedViews(nodeProps);
-    if (!incoming) return;
+  const syncSavedViews = useCallback((incoming: SavedViewSpec[]) => {
+    const current = savedViewsRef.current;
+    if (!incoming.length || stableStringify(incoming) === stableStringify(current)) return;
     savedViewsRef.current = incoming;
     setSavedViews(incoming);
     setActiveViewId((cur) => (incoming.some((v) => v.id === cur) ? cur : incoming[0]!.id));
-  }, [nodeProps]);
+  }, []);
 
-  const activeView = useMemo(
-    () => savedViews.find((v) => v.id === activeViewId) ?? savedViews[0]!,
-    [savedViews, activeViewId],
-  );
+  const incomingViews = stableStringify(readSavedViews(nodeProps));
+  useEffect(() => {
+    if (viewsDirtyRef.current) return;
+    const incoming: SavedViewSpec[] | null = JSON.parse(incomingViews);
+    if (incoming) syncSavedViews(incoming);
+  }, [incomingViews, syncSavedViews]);
+
+  const activeView = savedViews.find((v) => v.id === activeViewId) ?? savedViews[0]!;
   const view: CollectionView = activeView.layout;
-
-  const { filters, combinator: filterCombinator } = useMemo(
-    () => extractFiltersFromView(activeView),
-    [activeView],
+  const filterKey = stableStringify(extractFiltersFromView(activeView));
+  const { filters, combinator: filterCombinator } = useMemo<ReturnType<typeof extractFiltersFromView>>(
+    () => JSON.parse(filterKey), [filterKey],
   );
-  const sorts: SortRule[] = useMemo(() => activeView.sorts ?? [], [activeView.sorts]);
+  const sortKey = stableStringify(activeView.sorts ?? []);
+  const sorts = useMemo<SortRule[]>(() => JSON.parse(sortKey), [sortKey]);
   const groupBy = activeView.groupBy ?? null;
   const visibleFields = activeView.visibleFields;
   const calculations = useMemo(() => activeView.calculations ?? {}, [activeView.calculations]);
@@ -341,27 +347,33 @@ export default function CollectionPane({
             visibleFields: cur.visibleFields,
           });
         }
+        viewsDirtyRef.current = false;
         return;
       }
-      void callOp<{ savedViews: SavedViewSpec[] }>(
-        "collection.saveViews",
-        { collectionId, savedViews: viewsToSave },
-        token,
-      )
-        .then(() => {
+      saveQueue.current = saveQueue.current.then(async () => {
+        const { savedViews: confirmed } = await callOp<{ savedViews: SavedViewSpec[] }>(
+          "collection.saveViews", { collectionId, savedViews: viewsToSave }, token,
+        );
+        lastSavedAt.current = performance.now();
+        if (savedViewsRef.current === viewsToSave) {
+          viewsDirtyRef.current = false;
+          syncSavedViews(confirmed);
           setToolbarError(null);
-        })
+        }
+      })
         .catch((err) => {
           setToolbarError(err instanceof Error ? err.message : "保存视图配置失败");
         });
     },
-    [activeViewId, collectionId, onViewConfigChange, token, useLocalViewConfig],
+    [activeViewId, collectionId, onViewConfigChange, syncSavedViews, token, useLocalViewConfig],
   );
 
   const commitSavedViews = useCallback(
     (updater: (prev: SavedViewSpec[]) => SavedViewSpec[], immediate = false) => {
+      const current = savedViewsRef.current;
+      const next = updater(current);
+      if (stableStringify(next) === stableStringify(current)) return;
       viewsDirtyRef.current = true;
-      const next = updater(savedViewsRef.current);
       savedViewsRef.current = next;
       setSavedViews(next);
       if (immediate) {
@@ -576,22 +588,20 @@ export default function CollectionPane({
         templates?: RecordTemplateItem[];
         savedViews?: SavedViewSpec[];
         relationTitles?: Record<string, string>;
+        requestedAt?: number;
       },
     ) => {
       setFields(nextFields);
       if (meta?.templates) setTemplates(meta.templates);
-      if (meta?.savedViews && meta.savedViews.length > 0 && !viewsDirtyRef.current) {
-        savedViewsRef.current = meta.savedViews;
-        setSavedViews(meta.savedViews);
-        setActiveViewId((cur) =>
-          meta.savedViews!.some((v) => v.id === cur) ? cur : meta.savedViews![0]!.id,
-        );
+      if (meta?.savedViews && !viewsDirtyRef.current && !useLocalViewConfig &&
+          (meta.requestedAt ?? 0) >= lastSavedAt.current) {
+        syncSavedViews(meta.savedViews);
       }
       if (meta?.relationTitles) {
         setRelationTitles((prev) => ({ ...prev, ...meta.relationTitles }));
       }
     },
-    [],
+    [syncSavedViews, useLocalViewConfig],
   );
 
   const closePop = useCallback(() => setPop(null), []);

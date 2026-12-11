@@ -1,21 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
-import { withDefaultSchema } from "./defaultSchema.ts";
+import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
-import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
-  COLLECTION_PAGE_SIZE,
   extractDateStart,
   formatDateValue,
   isDateObject,
   parseDateFieldValue,
   serializeDateFieldValue,
   type NormalizedOption,
-  type SavedViewSpec,
 } from "./optionUtils.ts";
 import styles from "./CalendarView.module.css";
 
@@ -118,23 +114,24 @@ export default function CalendarView({
   dateField: dateFieldProp,
   onDateFieldChange,
 }: Props) {
+  const {
+    fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, loadMore,
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const today = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toLocalYmd(today), [today]);
 
   const [cursorYear, setCursorYear] = useState(() => today.getFullYear());
   const [cursorMonth, setCursorMonth] = useState(() => today.getMonth());
-  const [allFields, setAllFields] = useState<Field[]>([]);
-  const [records, setRecords] = useState<RecordRow[]>([]);
-  const [total, setTotal] = useState(0);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [dateFieldId, setDateFieldId] = useState<string | null>(() => dateFieldProp ?? loadDateField(collectionId));
+  useEffect(() => {
+    if (loading) return;
+    const dateFields = allFields.filter((field) => field.type === "date");
+    setDateFieldId((prev) => dateFields.some((field) => field.id === prev) ? prev : dateFields[0]?.id ?? null);
+  }, [allFields, loading]);
   useEffect(() => {
     if (dateFieldProp !== undefined) setDateFieldId(dateFieldProp);
   }, [dateFieldProp]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
   const [showUnscheduled, setShowUnscheduled] = useState(false);
   const [dragRecordId, setDragRecordId] = useState<string | null>(null);
@@ -150,110 +147,16 @@ export default function CalendarView({
     closePeek,
   });
 
-  const queryFilters = useQueryFilters(filters, allFields);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<{
-          fields: Field[];
-          rows: RecordRow[];
-          nextCursor: string | null;
-          total: number;
-          templates?: RecordTemplateItem[];
-          savedViews?: SavedViewSpec[];
-          relationTitles?: Record<string, string>;
-        }>(
-          "collection.query",
-          {
-            collectionId,
-            limit: COLLECTION_PAGE_SIZE,
-            ...filterParams,
-            ...(sorts.length ? { sorts } : {}),
-          },
-          token,
-        ),
-      );
-      setAllFields(data.fields);
-      onFields(data.fields, {
-        templates: data.templates ?? [],
-        savedViews: data.savedViews,
-        relationTitles: data.relationTitles,
-      });
-      setRecords(data.rows);
-      setNextCursor(data.nextCursor ?? null);
-      setTotal(typeof data.total === "number" ? data.total : data.rows.length);
-      setRelationTitles(data.relationTitles ?? {});
-      setError(null);
-
-      const dateFields = data.fields.filter((f) => f.type === "date");
-      setDateFieldId((prev) => {
-        if (prev && dateFields.some((f) => f.id === prev)) return prev;
-        return dateFields[0]?.id ?? null;
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载日历失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [collectionId, token, queryFilters, filterCombinator, sorts, onFields]);
-
-  const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await callOp<{
-        rows: RecordRow[];
-        nextCursor: string | null;
-        total: number;
-        relationTitles?: Record<string, string>;
-      }>(
-        "collection.query",
-        {
-          collectionId,
-          limit: COLLECTION_PAGE_SIZE,
-          cursor: nextCursor,
-          ...filterParams,
-          ...(sorts.length ? { sorts } : {}),
-        },
-        token,
-      );
-      setRecords((prev) => {
-        const seen = new Set(prev.map((r) => r.id));
-        return [...prev, ...data.rows.filter((r) => !seen.has(r.id))];
-      });
-      setNextCursor(data.nextCursor ?? null);
-      if (typeof data.total === "number") setTotal(data.total);
-      if (data.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...data.relationTitles }));
-      }
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载更多失败");
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts]);
-
-  useEffect(() => {
-    void load();
-  }, [load, schemaVersion]);
-
   // 响应统一工具栏「新建 ▾」创建的记录
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    if (createdEvent.relationTitles) {
-      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
-    }
+    mergeRelationTitles(createdEvent.relationTitles);
     setRecords((prev) =>
       prev.some((r) => r.id === createdEvent.record.id) ? prev : [...prev, createdEvent.record],
     );
     setPeekId(createdEvent.record.id);
-  }, [createdEvent]);
+  }, [createdEvent, mergeRelationTitles]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -363,9 +266,7 @@ export default function CalendarView({
         },
         token,
       );
-      if (res.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...res.relationTitles }));
-      }
+      mergeRelationTitles(res.relationTitles);
       setRecords((prev) => {
         if (prev.some((r) => r.id === res.record.id)) return prev;
         setTotal((t) => t + 1);
@@ -405,9 +306,7 @@ export default function CalendarView({
         },
         token,
       );
-      if (res.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...res.relationTitles }));
-      }
+      mergeRelationTitles(res.relationTitles);
       setRecords((prev) => prev.map((r) => (r.id === recordId ? res.record : r)));
       onRecordsChanged?.();
       setError(null);
@@ -698,7 +597,7 @@ export default function CalendarView({
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
-          onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+          onRelationTitles={mergeRelationTitles}
           onUpdateFieldOptions={updateFieldOptions}
           onSchemaChanged={(nextFields) => {
             setAllFields(nextFields);

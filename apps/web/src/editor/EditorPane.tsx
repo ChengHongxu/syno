@@ -335,7 +335,7 @@ const EditorPane = memo(function EditorPane({
     },
   });
 
-  const isLocked = Boolean(effectiveStyle.locked || readOnly || collab.serverReadOnly);
+  const isLocked = Boolean(effectiveStyle.locked || readOnly || collab.serverReadOnly || collab.accessDenied);
   readOnlyRef.current = isLocked;
 
   const handleUpdateProps = useCallback(
@@ -626,12 +626,17 @@ const EditorPane = memo(function EditorPane({
     [],
   );
 
-  const editor = useEditor({
+  const mountedEditor = useEditor({
     // 延迟到挂载后再创建，避免按需加载 chunk 解析期间游离实例被 1ms 定时器提前销毁
     immediatelyRender: false,
     extensions,
     editorProps,
   });
+
+  const editor = collab.accessDenied ? null : mountedEditor;
+  useEffect(() => {
+    if (collab.accessDenied) mountedEditor?.destroy();
+  }, [collab.accessDenied, mountedEditor]);
 
   // 实时多人 / Agent 协同光标挂载
   useCollabCursors(editor, collab.awareness);
@@ -705,6 +710,10 @@ const EditorPane = memo(function EditorPane({
         nodeMeta.epistemicTier === "agent_unreviewed" ||
         (nodeMeta.reviewState && nodeMeta.reviewState !== "draft")),
   );
+
+  if (collab.accessDenied) {
+    return <div className={styles.loadError} role="alert">{collab.loadError}</div>;
+  }
 
   const syncBadge = resolveSyncBadge(
     collab.loadError,

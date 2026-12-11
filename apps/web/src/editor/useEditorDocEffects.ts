@@ -85,11 +85,12 @@ export function useEditorDocEffects({
     updateInlineDbContext(editor, {
       token,
       spaceId,
+      nodeId,
       onNavigateNode: (targetId) => onOpenNodeRef.current?.(targetId),
       onNodesChanged: () => onNodesChangedRef.current?.(),
     });
     return () => clearInlineDbContext(editor);
-  }, [editor, token, spaceId]);
+  }, [editor, token, spaceId, nodeId]);
 
   useEffect(() => {
     updateImageRuntimeContext({ token });

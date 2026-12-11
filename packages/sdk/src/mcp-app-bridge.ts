@@ -77,6 +77,7 @@ export interface SynoMcpAppInitParams {
 export interface SynoMcpAppInitResult {
   protocolVersion?: string;
   extensionId?: string;
+  appId?: string;
   workspaceId?: string;
   spaceId?: string | null;
   nodeId?: string | null;
@@ -226,8 +227,8 @@ export class SynoMcpAppGuest {
   }
 
   private isTrustedEvent(event: McpAppMessageEvent): boolean {
-    // 1. Source check: when the host environment supplies `event.source`, it must be `parentTarget`.
-    if (event.source !== undefined && event.source !== null && event.source !== this.parentTarget) {
+    // Replies must come from the parent endpoint configured for this bridge.
+    if (event.source !== this.parentTarget) {
       return false;
     }
     // 2. Origin check: when a concrete `hostOrigin` is configured, enforce exact match.
@@ -417,6 +418,15 @@ export class SynoMcpAppGuest {
       },
       opts,
     );
+  }
+
+  /** Invoke a tool on the remote MCP Server registered for this widget. */
+  callTool<TResult = unknown>(
+    name: string,
+    args: Record<string, unknown> = {},
+    opts: { timeoutMs?: number } = {},
+  ): Promise<TResult> {
+    return this.request<TResult>("tools/call", { name, arguments: args }, opts);
   }
 
   /** Request host container resize via `syno/resize`. */

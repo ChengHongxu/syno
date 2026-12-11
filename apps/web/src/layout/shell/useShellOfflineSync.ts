@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   OFFLINE_CACHE_CLEARED_EVENT,
   OFFLINE_CACHE_HIT_EVENT,
   callOp,
+  getCacheAccess,
   getPrincipalId,
 } from "../../lib/api.ts";
 import { hydrateDocMetaCache } from "../../lib/doc-cache.ts";
 import { onNetworkChange } from "../../lib/offline.ts";
 import {
-  flushOfflineQueue,
-  getRememberedPrincipalId,
+  offlineQueueRetryAt,
   listOfflineQueue,
-  rememberPrincipalId,
   removeOfflineItem,
   retryConflictItems,
   subscribeOfflineQueue,
@@ -46,29 +45,24 @@ export function useShellOfflineSync({
   onSyncedNodes,
   onNotice,
 }: UseShellOfflineSyncArgs): ShellOfflineSyncState {
-  const [principalId, setPrincipalId] = useState<string>(() => getRememberedPrincipalId());
-  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() =>
-    listOfflineQueue(getRememberedPrincipalId()),
-  );
+  const [principalId, setPrincipalId] = useState(() => getCacheAccess(token)?.principalId ?? "");
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>([]);
   const [syncingQueue, setSyncingQueue] = useState(false);
-  const [isOffline, setIsOffline] = useState(() =>
-    typeof navigator !== "undefined" ? !navigator.onLine : false,
-  );
+  const [storageError, setStorageError] = useState(false);
+  const flushing = useRef(false);
+  const [isOffline, setIsOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
   const [usingOfflineCache, setUsingOfflineCache] = useState(false);
+  const [connectionVersion, setConnectionVersion] = useState(0);
+  const callbacks = useRef({ onSyncedNodes, onNotice });
+  callbacks.current = { onSyncedNodes, onNotice };
 
-  // 挂载时从 IndexedDB 后台水合文档元信息到 L1 Map
-  useEffect(() => {
-    void hydrateDocMetaCache();
-  }, []);
-
-  useEffect(
-    () =>
-      onNetworkChange((online) => {
-        setIsOffline(!online);
-        if (online) setUsingOfflineCache(false);
-      }),
-    [],
-  );
+  useEffect(() => onNetworkChange((online) => {
+    setIsOffline(!online);
+    if (online) {
+      setUsingOfflineCache(false);
+      setConnectionVersion((version) => version + 1);
+    }
+  }), []);
 
   // 监听 api.ts 发出的只读 RPC 离线缓存命中 / 恢复联网事件
   useEffect(() => {
@@ -87,14 +81,14 @@ export function useShellOfflineSync({
     getPrincipalId(token)
       .then((id) => {
         if (!alive) return;
-        rememberPrincipalId(id);
         setPrincipalId(id);
+        void hydrateDocMetaCache();
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [token]);
+  }, [token, connectionVersion]);
 
   useEffect(() => {
     setOfflineQueue(listOfflineQueue(principalId));
@@ -112,41 +106,66 @@ export function useShellOfflineSync({
     [offlineQueue],
   );
 
-  const runOfflineFlush = useCallback(async () => {
-    if (isOffline || syncingQueue) return;
-    if (listOfflineQueue(principalId).every((item) => item.status !== "pending")) return;
+  const reportQueueError = useCallback((error: unknown) => {
+    setStorageError(true);
+    callbacks.current.onNotice({ title: error instanceof Error ? error.message : "同步离线队列失败" });
+  }, []);
+
+  const flush = useCallback(async (force: boolean) => {
+    const access = getCacheAccess(token);
+    if (!access || access.principalId !== principalId || !navigator.onLine || flushing.current) return;
+    const items = listOfflineQueue(principalId);
+    if (force ? !items.some((item) => item.status === "pending") : offlineQueueRetryAt(items) > Date.now()) return;
+    flushing.current = true;
     setSyncingQueue(true);
+    if (force) setStorageError(false);
     try {
-      const res = await flushOfflineQueue({ principalId, token, callOpFn: callOp });
+      const { flushOfflineQueue } = await import("../../lib/offline-queue-flush.ts");
+      const res = await flushOfflineQueue({ principalId, token, callOpFn: callOp, force, signal: access.signal });
+      if (access.signal.aborted) return;
       if (res.syncedCount > 0) {
-        onSyncedNodes();
-        onNotice({
-          title: `已自动同步 ${res.syncedCount} 条离线记录`,
+        callbacks.current.onSyncedNodes();
+        callbacks.current.onNotice({
+          title: `已同步 ${res.syncedCount} 条离线记录`,
           hint: res.conflictCount > 0 ? `另有 ${res.conflictCount} 条需手动处理` : undefined,
         });
       }
+    } catch (error) {
+      if (!access.signal.aborted) reportQueueError(error);
     } finally {
-      setSyncingQueue(false);
+      flushing.current = false;
+      if (!access.signal.aborted) setSyncingQueue(false);
     }
-  }, [isOffline, syncingQueue, principalId, token, onSyncedNodes, onNotice]);
+  }, [principalId, token, reportQueueError]);
+
+  const retryAt = offlineQueueRetryAt(offlineQueue);
+  useEffect(() => {
+    if (isOffline || storageError || syncingQueue || !Number.isFinite(retryAt)) return;
+    const timer = window.setTimeout(() => void flush(false), Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [isOffline, storageError, syncingQueue, retryAt, flush]);
 
   useEffect(() => {
-    if (!isOffline && offlinePendingItems.length > 0) {
-      void runOfflineFlush();
-    }
-  }, [isOffline, offlinePendingItems.length, runOfflineFlush]);
+    if (connectionVersion) void flush(true);
+  }, [connectionVersion, flush]);
 
+  const runOfflineFlush = useCallback(() => flush(true), [flush]);
   const retryConflicts = useCallback(() => {
-    retryConflictItems(principalId);
-    void runOfflineFlush();
-  }, [principalId, runOfflineFlush]);
+    try {
+      retryConflictItems(principalId);
+      void flush(true);
+    } catch (error) {
+      reportQueueError(error);
+    }
+  }, [principalId, flush, reportQueueError]);
 
-  const discardConflictItem = useCallback(
-    (id: string) => {
+  const discardConflictItem = useCallback((id: string) => {
+    try {
       removeOfflineItem(principalId, id);
-    },
-    [principalId],
-  );
+    } catch (error) {
+      reportQueueError(error);
+    }
+  }, [principalId, reportQueueError]);
 
   const refreshOfflineQueue = useCallback(() => {
     setOfflineQueue(listOfflineQueue(principalId));

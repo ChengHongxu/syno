@@ -14,7 +14,7 @@
  *    本地副本里的旧增量会在重连时合并回去。这是 Yjs 的合并语义，
  *    不是 bug；需要彻底清空时调 clearLocalMirror。
  */
-import { IndexeddbPersistence } from "y-indexeddb";
+import { clearDocument, IndexeddbPersistence } from "y-indexeddb";
 import { FRAGMENT } from "@syno/editor";
 import * as Y from "yjs";
 
@@ -135,8 +135,5 @@ export function openLocalMirror(principalId: string, nodeId: string, ydoc: Y.Doc
  */
 export async function clearLocalMirror(principalId: string, nodeId: string): Promise<void> {
   hotYDocCache.delete(localMirrorKey(principalId, nodeId));
-  // clearData 是实例方法：需要一个绑定到目标 Doc 的实例才能清掉那个库
-  const scratch = new IndexeddbPersistence(localMirrorKey(principalId, nodeId), new Y.Doc());
-  await scratch.clearData();
-  scratch.destroy();
+  if (typeof indexedDB !== "undefined") await clearDocument(localMirrorKey(principalId, nodeId));
 }

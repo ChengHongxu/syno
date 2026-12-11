@@ -43,6 +43,7 @@ export function requestTemplatePicker(editor: Editor, req: InlineDbRangeRequest)
 export interface InlineDbRuntimeContext {
   token: string;
   spaceId: string | null;
+  nodeId?: string;
   onNavigateNode?: (nodeId: string) => void;
   onNodesChanged?: () => void;
 }

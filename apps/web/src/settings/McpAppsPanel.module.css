@@ -1,81 +1,5 @@
 /* MCP Apps（SEP-1865）沙箱扩展管理面板 — 严格复用 tokens.css 设计令牌 */
 
-.panel {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--surface);
-  color: var(--ink);
-  font-family: var(--font-ui);
-}
-
-.body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-xl);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-lg);
-}
-
-.headerRow {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-md);
-  flex-wrap: wrap;
-}
-
-.intro {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-}
-
-.title {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.desc {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--ink-2);
-  line-height: 1.5;
-}
-
-.actionsRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
-.primaryBtn {
-  height: var(--control-lg);
-  padding: 0 var(--space-md);
-  border-radius: var(--radius-sm);
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-ink);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.primaryBtn:hover:not(:disabled) {
-  background: var(--btn-primary-bg-hover);
-}
-
-.primaryBtn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 .secondaryBtn {
   height: var(--control-lg);
   padding: 0 var(--space-md);
@@ -108,12 +32,6 @@
   color: var(--ink);
 }
 
-.dangerBtn:hover:not(:disabled) {
-  border-color: var(--danger);
-  background: var(--danger-wash);
-  color: var(--danger);
-}
-
 .securityNote {
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
@@ -122,54 +40,6 @@
   color: var(--agent-ink);
   font-size: var(--text-xs);
   line-height: 1.5;
-}
-
-.notice {
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-sm);
-  background: var(--tag-green-bg);
-  color: var(--tag-green-ink);
-  font-size: var(--text-xs);
-}
-
-.errorBox {
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-sm);
-  background: var(--danger-wash);
-  color: var(--danger);
-  font-size: var(--text-xs);
-}
-
-.formCard {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-md);
-  padding: var(--space-lg);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--surface-sunk);
-}
-
-.formGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-md);
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-}
-
-.fieldFull {
-  grid-column: 1 / -1;
-}
-
-.label {
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--ink-2);
 }
 
 .input {
@@ -216,43 +86,6 @@
   color: var(--tag-blue-ink);
 }
 
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  padding: var(--space-md);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-
-.cardTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
-.cardTitleGroup {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
-.cardTitle {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--ink);
-}
-
 .pill {
   padding: 2px var(--space-6);
   border-radius: var(--radius-pill);
@@ -279,12 +112,6 @@
   word-break: break-all;
 }
 
-.cardDesc {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--ink-2);
-}
-
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -300,17 +127,54 @@
   font-size: var(--text-2xs);
 }
 
-.empty {
-  padding: var(--space-xl);
-  text-align: center;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  border: 1px dashed var(--hairline);
-  border-radius: var(--radius-md);
-}
-
 @media (max-width: 680px) {
   .formGrid {
     grid-template-columns: 1fr;
   }
 }
+
+.panel { composes: panel from "./SettingsPanelShared.module.css"; }
+
+.body { composes: body from "./SettingsPanelShared.module.css"; }
+
+.headerRow { composes: headerRow from "./SettingsPanelShared.module.css"; }
+
+.intro { composes: intro from "./SettingsPanelShared.module.css"; }
+
+.title { composes: title from "./SettingsPanelShared.module.css"; }
+
+.desc { composes: desc from "./SettingsPanelShared.module.css"; }
+
+.primaryBtn { composes: primaryBtnState primaryBtn from "./SettingsPanelShared.module.css"; }
+
+.dangerBtn { composes: dangerBtn from "./SettingsPanelShared.module.css"; }
+
+.errorBox { composes: errorBox from "./SettingsPanelShared.module.css"; }
+
+.formCard { composes: formCard from "./SettingsPanelShared.module.css"; }
+
+.formGrid { composes: formGrid from "./SettingsPanelShared.module.css"; }
+
+.field { composes: field from "./SettingsPanelShared.module.css"; }
+
+.fieldFull { composes: fieldFull from "./SettingsPanelShared.module.css"; }
+
+.label { composes: label from "./SettingsPanelShared.module.css"; }
+
+.list { composes: list from "./SettingsPanelShared.module.css"; }
+
+.card { composes: card from "./SettingsPanelShared.module.css"; }
+
+.cardTop { composes: cardTop from "./SettingsPanelShared.module.css"; }
+
+.cardTitleGroup { composes: cardTitleGroup from "./SettingsPanelShared.module.css"; }
+
+.cardTitle { composes: cardTitle from "./SettingsPanelShared.module.css"; }
+
+.cardDesc { composes: cardDesc from "./SettingsPanelShared.module.css"; }
+
+.empty { composes: empty from "./SettingsPanelShared.module.css"; }
+
+.actionsRow { composes: actionsRow from "./SettingsPanelShared.module.css"; }
+
+.notice { composes: notice from "./SettingsPanelShared.module.css"; }

@@ -18,6 +18,7 @@
     "@hocuspocus/provider": "^3.4.4",
     "@syno/blocks": "workspace:*",
     "@syno/editor": "workspace:*",
+    "@syno/sdk": "workspace:*",
     "@syno/shared": "workspace:*",
     "@syno/ui": "workspace:*",
     "@tiptap/core": "^3.33.1",

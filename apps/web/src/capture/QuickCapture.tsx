@@ -132,15 +132,20 @@ export default function QuickCapture({
         (!spaceId || !n.spaceId || n.spaceId === spaceId),
     );
     const saveOfflineDraft = () => {
-      enqueueOfflineItem(principalId, {
-        kind: "capture",
-        spaceId,
-        preferredInboxId: localInbox?.id ?? null,
-        captureKind: kind,
-        text,
-        sourceUrl: sourceUrl || undefined,
-        sourceTitle: sourceTitle || undefined,
-      });
+      try {
+        enqueueOfflineItem(principalId, {
+          kind: "capture",
+          spaceId,
+          preferredInboxId: localInbox?.id ?? null,
+          captureKind: kind,
+          text,
+          sourceUrl: sourceUrl || undefined,
+          sourceTitle: sourceTitle || undefined,
+        });
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "保存离线速记失败");
+        return;
+      }
       setQueuedCount((n) => n + 1);
       setError(null);
       setText("");

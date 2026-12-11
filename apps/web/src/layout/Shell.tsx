@@ -548,16 +548,20 @@ export default function Shell({ token, onLogout }: Props) {
   const createDoc = useStable(async () => {
     if (!defaultSpaceId || creating) return;
     const queueOfflineDoc = () => {
-      enqueueOfflineItem(principalId, {
-        kind: "create_doc",
-        spaceId: defaultSpaceId,
-        parentId: null,
-        title: "离线新建草稿",
-      });
-      setNotice({
-        title: "当前处于离线状态，已加入新建文档队列",
-        hint: "恢复网络连接后将自动创建空白页面",
-      });
+      try {
+        enqueueOfflineItem(principalId, {
+          kind: "create_doc",
+          spaceId: defaultSpaceId,
+          parentId: null,
+          title: "离线新建草稿",
+        });
+        setNotice({
+          title: "当前处于离线状态，已加入新建文档队列",
+          hint: "恢复网络连接后将自动创建空白页面",
+        });
+      } catch (error) {
+        setNotice({ title: errText(error) });
+      }
     };
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       queueOfflineDoc();
@@ -669,17 +673,21 @@ export default function Shell({ token, onLogout }: Props) {
 
   const renameNode = useStable(async (node: NavNode, title: string) => {
     const queueOfflineRename = () => {
-      enqueueOfflineItem(principalId, {
-        kind: "update_title",
-        spaceId: node.spaceId ?? defaultSpaceId ?? undefined,
-        nodeId: node.id,
-        title,
-      });
-      syncNodeTitle(node.id, title, { pushToEditor: true });
-      setNotice({
-        title: "当前处于离线状态，已加入重命名队列",
-        hint: "恢复网络连接后将自动同步最新标题",
-      });
+      try {
+        enqueueOfflineItem(principalId, {
+          kind: "update_title",
+          spaceId: node.spaceId ?? defaultSpaceId ?? undefined,
+          nodeId: node.id,
+          title,
+        });
+        syncNodeTitle(node.id, title, { pushToEditor: true });
+        setNotice({
+          title: "当前处于离线状态，已加入重命名队列",
+          hint: "恢复网络连接后将自动同步最新标题",
+        });
+      } catch (error) {
+        setNotice({ title: errText(error) });
+      }
     };
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       queueOfflineRename();

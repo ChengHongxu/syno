@@ -393,6 +393,25 @@ test("SynoClient.searchAndPatch searches hits, transforms docs, skips untouched,
   assert.equal(patchedPayloads[0]?.["expectedUpdatedAt"], "2026-01-02T12:00:00.000Z");
 });
 
+test("SynoClient.searchAndPatch reports pending proposals separately from applied patches", async () => {
+  const proposal = { id: "proposal-1", status: "pending_approval", riskClass: 2, baseRisk: 1, riskReasons: [], message: "Awaiting approval" };
+  const client = new SynoClient({
+    baseUrl: "https://syno.example.com", token: "tok",
+    fetch: async (url) => {
+      switch (String(url).split("/api/ops/")[1]) {
+        case "search": return jsonResponse({ hits: [{ nodeId: "doc-1", title: "Guide" }] });
+        case "node.get": return jsonResponse({ node: { id: "doc-1" }, doc: null, text: "old" });
+        case "node.patchBlocks": return jsonResponse({ proposal });
+        default: throw new Error("Unexpected operation");
+      }
+    },
+  });
+  const result = await client.searchAndPatch("old", () => [{ op: "delete", blockId: "b1" }], "Cleanup");
+  assert.deepEqual(result.patched, []);
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(result.pending, [{ nodeId: "doc-1", proposal }]);
+});
+
 test("SynoClient exchangeAgentToken, fetchOpenApi, queryNodes, packContext, and task helpers", async () => {
   const requests: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
 
