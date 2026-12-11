@@ -11,9 +11,11 @@
  *    `node.updateTitle` / `record.update` / `node.create` / `record.create`).
  */
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { markdownToInput, treeToMarkdown } from "@syno/editor";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { sha256Hex } from "@syno/shared";
 import { assignSpaceDirs, isInsideRoot, safeName } from "./mirror.js";
 
@@ -206,6 +208,7 @@ export interface RemoteChangeRecord {
 
 export interface SyncFileState {
   nodeId: string;
+  remoteDeleted?: boolean;
   type: string;
   sha256: string;
   updatedAt: string;
@@ -228,6 +231,8 @@ export interface RemoteSyncState {
   lastChangeSeq: string | null;
   files: Record<string, SyncFileState>;
   dirs?: Record<string, SyncDirState>;
+  submitted?: Record<string, string>;
+  pendingCreates?: Record<string, { title: string; parentId: string | null; type: string; digest: string }>;
 }
 
 /* ========================== YAML Frontmatter ========================== */
@@ -250,78 +255,6 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-const PLAIN_YAML_STRING_RE = /^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff .\/\-]*$/;
-const YAML_RESERVED_LITERALS = new Set([
-  "true",
-  "false",
-  "yes",
-  "no",
-  "on",
-  "off",
-  "null",
-  "~",
-]);
-
-function formatYamlScalar(value: unknown): string {
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "null";
-  if (typeof value === "string") {
-    const lower = value.toLowerCase();
-    const needsQuotes =
-      value.length === 0 ||
-      value !== value.trim() ||
-      YAML_RESERVED_LITERALS.has(lower) ||
-      /^[+-]?\d+(\.\d+)?$/.test(value) ||
-      value.includes(": ") ||
-      value.includes(" #") ||
-      value.endsWith(":") ||
-      !PLAIN_YAML_STRING_RE.test(value);
-    return needsQuotes ? JSON.stringify(value) : value;
-  }
-  return JSON.stringify(value);
-}
-
-function formatYamlKey(key: string): string {
-  return /^[A-Za-z0-9_\-\u4e00-\u9fff]+$/.test(key) ? key : JSON.stringify(key);
-}
-
-function renderYamlValueLines(key: string, value: unknown, indent: number): string[] {
-  const pad = " ".repeat(indent);
-  const k = formatYamlKey(key);
-
-  if (Array.isArray(value)) {
-    if (value.length === 0) {
-      return [`${pad}${k}: []`];
-    }
-    const lines = [`${pad}${k}:`];
-    for (const item of value) {
-      if (isPlainObject(item) || Array.isArray(item)) {
-        lines.push(`${pad}  - ${JSON.stringify(item)}`);
-      } else {
-        lines.push(`${pad}  - ${formatYamlScalar(item)}`);
-      }
-    }
-    return lines;
-  }
-
-  if (isPlainObject(value)) {
-    const entries = Object.entries(value)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b));
-    if (entries.length === 0) {
-      return [`${pad}${k}: {}`];
-    }
-    const lines = [`${pad}${k}:`];
-    for (const [subKey, subVal] of entries) {
-      lines.push(...renderYamlValueLines(subKey, subVal, indent + 2));
-    }
-    return lines;
-  }
-
-  return [`${pad}${k}: ${formatYamlScalar(value)}`];
-}
-
 export function extractExportableProps(props: Record<string, unknown> | null | undefined): Record<string, unknown> {
   if (!isPlainObject(props)) return {};
   const out: Record<string, unknown> = {};
@@ -337,248 +270,15 @@ export function serializeFrontmatter(
   meta: FrontmatterMeta,
   props: Record<string, unknown> = {},
 ): string {
-  const lines: string[] = ["---"];
-
-  if (meta.syno_id !== undefined) {
-    lines.push(...renderYamlValueLines("syno_id", meta.syno_id, 0));
+  const values: Record<string, unknown> = { ...meta };
+  if (meta.review_state === "") delete values.review_state;
+  const collidingProps = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(extractExportableProps(props)).sort(([a], [b]) => a.localeCompare(b))) {
+    const target = SYSTEM_FRONTMATTER_KEYS.has(key) ? collidingProps : values;
+    Object.defineProperty(target, key, { value, enumerable: true, configurable: true });
   }
-  if (meta.type !== undefined) {
-    lines.push(...renderYamlValueLines("type", meta.type, 0));
-  }
-  if (meta.title !== undefined) {
-    lines.push(...renderYamlValueLines("title", meta.title, 0));
-  }
-  if (meta.review_state !== undefined && meta.review_state !== "") {
-    lines.push(...renderYamlValueLines("review_state", meta.review_state, 0));
-  }
-
-  const collidingProps: Record<string, unknown> = {};
-  const sortedKeys = Object.keys(props).sort((a, b) => a.localeCompare(b));
-  for (const key of sortedKeys) {
-    const val = props[key];
-    if (val === undefined || RESERVED_INTERNAL_PROP_KEYS.has(key)) continue;
-    if (SYSTEM_FRONTMATTER_KEYS.has(key)) {
-      collidingProps[key] = val;
-    } else {
-      lines.push(...renderYamlValueLines(key, val, 0));
-    }
-  }
-  if (Object.keys(collidingProps).length > 0) {
-    lines.push(...renderYamlValueLines("props", collidingProps, 0));
-  }
-
-  lines.push("---");
-  return lines.join("\n") + "\n";
-}
-
-function parseYamlScalar(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (trimmed === "" || trimmed === "null" || trimmed === "~") return null;
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return trimmed.slice(1, -1);
-    }
-  }
-
-  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1).replace(/''/g, "'");
-  }
-
-  if (
-    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
-    (trimmed.startsWith("{") && trimmed.endsWith("}"))
-  ) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        const inner = trimmed.slice(1, -1).trim();
-        if (!inner) return [];
-        return splitFlowList(inner).map((part) => parseYamlScalar(part));
-      }
-      return trimmed;
-    }
-  }
-
-  if (/^[+-]?\d+$/.test(trimmed)) {
-    const num = Number(trimmed);
-    if (Number.isSafeInteger(num)) return num;
-  }
-  if (/^[+-]?\d+\.\d+$/.test(trimmed)) {
-    const num = Number(trimmed);
-    if (Number.isFinite(num)) return num;
-  }
-
-  return trimmed;
-}
-
-function splitFlowList(input: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  let escape = false;
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i]!;
-    if (escape) {
-      current += ch;
-      escape = false;
-      continue;
-    }
-    if (quote === '"' && ch === "\\") {
-      current += ch;
-      escape = true;
-      continue;
-    }
-    if (quote) {
-      current += ch;
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === ",") {
-      parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim() !== "") parts.push(current.trim());
-  return parts;
-}
-
-function unquoteYamlKey(rawKey: string): string {
-  const trimmed = rawKey.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      return typeof parsed === "string" ? parsed : trimmed.slice(1, -1);
-    } catch {
-      return trimmed.slice(1, -1);
-    }
-  }
-  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-    return trimmed.slice(1, -1).replace(/''/g, "'");
-  }
-  return trimmed;
-}
-
-function splitYamlKeyValue(line: string): { key: string; rest: string } | null {
-  let quote: '"' | "'" | null = null;
-  let escape = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (escape) {
-      escape = false;
-      continue;
-    }
-    if (quote === '"' && ch === "\\") {
-      escape = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === ":" && (i + 1 === line.length || line[i + 1] === " " || line[i + 1] === "\t")) {
-      const key = unquoteYamlKey(line.slice(0, i));
-      const rest = line.slice(i + 1).trim();
-      return key ? { key, rest } : null;
-    }
-  }
-  return null;
-}
-
-function countIndent(line: string): number {
-  let n = 0;
-  while (n < line.length && line[n] === " ") n++;
-  return n;
-}
-
-function parseYamlBlock(
-  lines: string[],
-  startIdx: number,
-  minIndent: number,
-): { value: Record<string, unknown>; nextIdx: number } {
-  const out: Record<string, unknown> = {};
-  let i = startIdx;
-
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) {
-      i++;
-      continue;
-    }
-    const indent = countIndent(line);
-    if (indent < minIndent) break;
-
-    const kv = splitYamlKeyValue(line.slice(indent));
-    if (!kv) {
-      i++;
-      continue;
-    }
-
-    if (kv.rest !== "") {
-      out[kv.key] = parseYamlScalar(kv.rest);
-      i++;
-      continue;
-    }
-
-    // Look ahead for nested array or object block
-    let j = i + 1;
-    while (j < lines.length && (!lines[j]!.trim() || lines[j]!.trim().startsWith("#"))) {
-      j++;
-    }
-    if (j >= lines.length || countIndent(lines[j]!) <= indent) {
-      out[kv.key] = null;
-      i = j;
-      continue;
-    }
-
-    const childIndent = countIndent(lines[j]!);
-    const childTrimmed = lines[j]!.slice(childIndent);
-    if (childTrimmed.startsWith("- ") || childTrimmed === "-") {
-      const arr: unknown[] = [];
-      let k = j;
-      while (k < lines.length) {
-        const itemLine = lines[k]!;
-        const itemTrimmed = itemLine.trim();
-        if (!itemTrimmed || itemTrimmed.startsWith("#")) {
-          k++;
-          continue;
-        }
-        const itemIndent = countIndent(itemLine);
-        if (itemIndent < childIndent) break;
-        const content = itemLine.slice(itemIndent);
-        if (!content.startsWith("-")) break;
-        const afterDash = content.slice(1).trim();
-        arr.push(parseYamlScalar(afterDash));
-        k++;
-      }
-      out[kv.key] = arr;
-      i = k;
-    } else {
-      const nested = parseYamlBlock(lines, j, childIndent);
-      out[kv.key] = nested.value;
-      i = nested.nextIdx;
-    }
-  }
-
-  return { value: out, nextIdx: i };
+  if (Object.keys(collidingProps).length > 0) values.props = collidingProps;
+  return `---\n${stringifyYaml(values, { aliasDuplicateObjects: false })}---\n`;
 }
 
 /**
@@ -613,25 +313,26 @@ export function parseFrontmatter(raw: string): ParsedFrontmatterDocument {
     };
   }
 
-  const yamlLines = lines.slice(1, endIdx);
-  const { value: parsed } = parseYamlBlock(yamlLines, 0, 0);
+  const parsed: unknown = parseYaml(lines.slice(1, endIdx).join("\n"), { maxAliasCount: 0 });
+  if (parsed !== null && !isPlainObject(parsed)) throw new Error("YAML frontmatter must be a mapping");
+  const values = parsed ?? {};
 
   const meta: FrontmatterMeta = {};
-  if (typeof parsed["syno_id"] === "string" && parsed["syno_id"].trim()) {
-    meta.syno_id = parsed["syno_id"].trim();
+  if (typeof values["syno_id"] === "string" && values["syno_id"].trim()) {
+    meta.syno_id = values["syno_id"].trim();
   }
-  if (typeof parsed["type"] === "string" && parsed["type"].trim()) {
-    meta.type = parsed["type"].trim();
+  if (typeof values["type"] === "string" && values["type"].trim()) {
+    meta.type = values["type"].trim();
   }
-  if (typeof parsed["title"] === "string") {
-    meta.title = parsed["title"];
+  if (typeof values["title"] === "string") {
+    meta.title = values["title"];
   }
-  if (typeof parsed["review_state"] === "string" && parsed["review_state"].trim()) {
-    meta.review_state = parsed["review_state"].trim();
+  if (typeof values["review_state"] === "string" && values["review_state"].trim()) {
+    meta.review_state = values["review_state"].trim();
   }
 
   const props: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(parsed)) {
+  for (const [key, value] of Object.entries(values)) {
     if (key === "syno_id" || key === "type" || key === "title" || key === "review_state") {
       continue;
     }
@@ -711,6 +412,8 @@ export async function readSyncState(
       lastChangeSeq: typeof parsed.lastChangeSeq === "string" ? parsed.lastChangeSeq : null,
       files: parsed.files as Record<string, SyncFileState>,
       dirs: isPlainObject(parsed.dirs) ? (parsed.dirs as Record<string, SyncDirState>) : {},
+      submitted: isPlainObject(parsed.submitted) ? parsed.submitted : {},
+      pendingCreates: isPlainObject(parsed.pendingCreates) ? parsed.pendingCreates : {},
     };
   } catch {
     return null;
@@ -732,6 +435,8 @@ async function writeSyncState(spaceDir: string, state: RemoteSyncState): Promise
     lastChangeSeq: state.lastChangeSeq,
     files: sortedFiles,
     dirs: sortedDirs,
+    submitted: state.submitted,
+    pendingCreates: state.pendingCreates,
   };
   await writeAtomic(
     join(resolve(spaceDir), SYNC_STATE_FILENAME),
@@ -838,6 +543,10 @@ export async function pullRemoteSpace(
   const forceFull = opts.forceFull === true;
   const prevState = await readSyncState(dir, spaceId);
   const prevFiles = prevState?.files ?? {};
+  const submitted = { ...prevState?.submitted };
+  const pendingCreates = { ...prevState?.pendingCreates };
+  const submittedNewFiles = new Map<string, NonNullable<RemoteSyncState["pendingCreates"]>[string]>();
+  const previousByNode = new Map(Object.entries(prevFiles).map(([path, entry]) => [entry.nodeId, { path, entry }]));
 
   // 1. Check incremental change log via `change.list`
   const changeProbe = await fetchRecentChangesSafe(transport);
@@ -845,7 +554,6 @@ export async function pullRemoteSpace(
 
   let maxSeqBig = prevSeqBig;
   const changedNodeIds = new Set<string>();
-  let newChangesCount = 0;
 
   if (changeProbe.available) {
     for (const ch of changeProbe.changes) {
@@ -854,7 +562,6 @@ export async function pullRemoteSpace(
         maxSeqBig = seqBig;
       }
       if (prevSeqBig !== null && seqBig !== null && seqBig > prevSeqBig) {
-        newChangesCount++;
         if (ch.nodeId) changedNodeIds.add(ch.nodeId);
         const payload = ch.payload;
         if (payload && typeof payload === "object") {
@@ -869,29 +576,6 @@ export async function pullRemoteSpace(
 
   const nextChangeSeq = maxSeqBig !== null ? maxSeqBig.toString() : (prevState?.lastChangeSeq ?? null);
 
-  // Incremental fast-path: if `change.list` confirms zero new changes since last pull
-  if (
-    !forceFull &&
-    changeProbe.available &&
-    prevState !== null &&
-    prevSeqBig !== null &&
-    newChangesCount === 0
-  ) {
-    const existingFiles = Object.keys(prevFiles).sort();
-    return {
-      root: dir,
-      spaceId,
-      written: 0,
-      skipped: existingFiles.length,
-      removed: 0,
-      fetchedNodes: 0,
-      incremental: true,
-      lastChangeSeq: nextChangeSeq,
-      files: existingFiles,
-      externalModified: [],
-    };
-  }
-
   // 2. Fetch lightweight space node hierarchy via paginated `node.list`
   const nodes = await fetchAllSpaceNodes(transport, spaceId);
   const byParent = new Map<string | null, RemoteNodeMeta[]>();
@@ -904,8 +588,32 @@ export async function pullRemoteSpace(
 
   const nextFiles: Record<string, SyncFileState> = {};
   const nextDirs: Record<string, SyncDirState> = {};
-  const externalModified: string[] = [];
+  const externalModified = new Set<string>();
   const usedPaths = new Set<string>();
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  for (const path of await collectMarkdownFilesRecursive(dir)) {
+    const previous = prevFiles[path];
+    if (!previous) {
+      usedPaths.add(resolve(dir, path));
+      const pending = pendingCreates[path];
+      if (pending) {
+        submittedNewFiles.set(path, pending);
+      } else if (submitted[`path:${path}`]) {
+        const { meta } = parseFrontmatter(await readFile(resolve(dir, path), "utf8"));
+        const parent = resolveParentForNewFile(path, prevState);
+        if (!meta.syno_id) submittedNewFiles.set(path, {
+          title: meta.title?.trim() || basename(path, ".md"),
+          parentId: parent.parentId,
+          type: meta.type ?? (parent.parentType === "collection" ? "record" : "doc"),
+          digest: submitted[`path:${path}`]!,
+        });
+      }
+    } else if (await hashDiskFile(resolve(dir, path)) !== previous.sha256) {
+      usedPaths.add(resolve(dir, path));
+      externalModified.add(path);
+      nextFiles[path] = { ...previous, remoteDeleted: !nodesById.has(previous.nodeId) };
+    }
+  }
 
   let written = 0;
   let skipped = 0;
@@ -932,14 +640,18 @@ export async function pullRemoteSpace(
 
       const fallbackTitle = node.type === "record" ? "未命名记录" : "无标题";
       const baseName = safeName(node.title || fallbackTitle);
-      const file = uniquePath(usedPaths, currentDir, `${baseName}.md`);
-      const rel = toPosix(relative(dir, file));
+      const previous = previousByNode.get(node.id);
+      const keepPrevious = previous && externalModified.has(previous.path) && preserveExternalEdits;
+      let file = keepPrevious
+        ? resolve(dir, previous.path)
+        : uniquePath(usedPaths, currentDir, `${baseName}.md`);
+      let rel = toPosix(relative(dir, file));
       const children = byParent.get(node.id);
-      const prevEntry = prevFiles[rel];
+      const prevEntry = previous?.entry;
 
       const diskExists = await fileExists(file);
       const unchangedMeta =
-        !forceFull &&
+        !forceFull && previous?.path === rel &&
         prevEntry !== undefined &&
         prevEntry.nodeId === node.id &&
         prevEntry.type === node.type &&
@@ -952,7 +664,7 @@ export async function pullRemoteSpace(
           try {
             const onDisk = await readFile(file, "utf8");
             if (sha256Hex(onDisk) !== prevEntry.sha256) {
-              externalModified.push(rel);
+              externalModified.add(rel);
             }
           } catch {
             // ignore read race
@@ -970,37 +682,60 @@ export async function pullRemoteSpace(
         const rendered = renderRemoteNode(fullNode, fetched.doc);
         const contentHash = sha256Hex(rendered.content);
         const bodyHash = sha256Hex(rendered.body);
+        const remoteEntry: SyncFileState = {
+          nodeId: fullNode.id,
+          type: fullNode.type,
+          sha256: contentHash,
+          updatedAt: fullNode.updatedAt || node.updatedAt,
+          title: fullNode.title,
+          parentId: fullNode.parentId,
+          reviewState: fullNode.reviewState,
+          bodySha256: bodyHash,
+          props: rendered.exportedProps,
+        };
+        let adoptedDigest: string | undefined;
+        if (!previous) {
+          for (const [path, pending] of submittedNewFiles) {
+            if (pending.title !== fullNode.title || pending.parentId !== fullNode.parentId || pending.type !== fullNode.type) continue;
+            adoptedDigest = pending.digest;
+            file = resolve(dir, path);
+            rel = path;
+            break;
+          }
+        }
 
         let preserved = false;
-        if (preserveExternalEdits && prevEntry && diskExists) {
-          try {
-            const onDisk = await readFile(file, "utf8");
-            const diskHash = sha256Hex(onDisk);
-            if (diskHash !== prevEntry.sha256 && diskHash !== contentHash) {
-              externalModified.push(rel);
-              nextFiles[rel] = prevEntry;
-              skipped++;
-              preserved = true;
-            }
-          } catch {
-            // file missing -> write normally
+        while (preserveExternalEdits || adoptedDigest) {
+          const occupant = prevFiles[rel];
+          const diskHash = await hashDiskFile(file);
+          if (diskHash === null || diskHash === occupant?.sha256 || diskHash === contentHash ||
+              diskHash === adoptedDigest) break;
+          externalModified.add(rel);
+          if (adoptedDigest) {
+            nextFiles[rel] = remoteEntry;
+            skipped++;
+            preserved = true;
+            break;
           }
+          if (occupant) nextFiles[rel] = { ...occupant, remoteDeleted: !nodesById.has(occupant.nodeId) };
+          if (occupant?.nodeId === node.id) {
+            skipped++;
+            preserved = true;
+            break;
+          }
+          file = uniquePath(usedPaths, currentDir, `${baseName}.md`);
+          rel = toPosix(relative(dir, file));
         }
 
         if (!preserved) {
           await writeAtomic(file, rendered.content);
           written++;
-          nextFiles[rel] = {
-            nodeId: fullNode.id,
-            type: fullNode.type,
-            sha256: contentHash,
-            updatedAt: fullNode.updatedAt || node.updatedAt,
-            title: fullNode.title,
-            parentId: fullNode.parentId,
-            reviewState: fullNode.reviewState,
-            bodySha256: bodyHash,
-            props: rendered.exportedProps,
-          };
+          nextFiles[rel] = remoteEntry;
+        }
+        if (adoptedDigest) {
+          submittedNewFiles.delete(rel);
+          delete pendingCreates[rel];
+          delete submitted[`path:${rel}`];
         }
       }
 
@@ -1020,7 +755,7 @@ export async function pullRemoteSpace(
   await walk(null, dir);
 
   // 3. Remove tracked files whose nodes were deleted/renamed on server
-  const removed = await pruneStaleTrackedFiles(dir, prevFiles, nextFiles);
+  const removed = await pruneStaleTrackedFiles(dir, prevFiles, nextFiles, nodesById, externalModified);
 
   // 4. Persist `.syno-sync-state.json`
   await writeSyncState(dir, {
@@ -1029,6 +764,8 @@ export async function pullRemoteSpace(
     lastChangeSeq: nextChangeSeq,
     files: nextFiles,
     dirs: nextDirs,
+    submitted,
+    pendingCreates,
   });
 
   return {
@@ -1041,7 +778,7 @@ export async function pullRemoteSpace(
     incremental: prevState !== null && !forceFull,
     lastChangeSeq: nextChangeSeq,
     files: Object.keys(nextFiles).sort(),
-    externalModified,
+    externalModified: [...externalModified].sort(),
   };
 }
 
@@ -1107,6 +844,7 @@ export interface LocalSyncChange {
   bodyChanged: boolean;
   bodyMarkdown: string;
   rawMarkdown: string;
+  baseUpdatedAt?: string;
 }
 
 function stableEquals(a: unknown, b: unknown): boolean {
@@ -1239,11 +977,11 @@ export async function scanLocalSyncChanges(
     }
 
     const parsed = parseFrontmatter(raw);
-    const tracked =
-      trackedByPath[relPath] ??
-      (parsed.meta.syno_id ? trackedByNodeId.get(parsed.meta.syno_id) : undefined);
+    const tracked = parsed.meta.syno_id ? trackedByNodeId.get(parsed.meta.syno_id) : trackedByPath[relPath];
+    if (parsed.meta.syno_id && !tracked) continue;
 
     if (tracked) {
+      if (tracked.remoteDeleted) continue;
       if (sha256Hex(raw) === tracked.sha256) {
         continue;
       }
@@ -1278,6 +1016,7 @@ export async function scanLocalSyncChanges(
         bodyChanged,
         bodyMarkdown: parsed.body,
         rawMarkdown: raw,
+        baseUpdatedAt: tracked.updatedAt,
       });
       continue;
     }
@@ -1329,15 +1068,39 @@ export interface SubmittedSyncProposal {
  * Turns all locally modified & newly added (including deeply nested) `.md` files
  * into governed Syno Proposals via `proposal.create` over HTTPS/PAT.
  */
+interface ProposalFileOptions {
+  onFileError?: (path: string, error: RemoteSyncHttpError) => void;
+}
+
 export async function proposeRemoteSyncChanges(
   transport: RemoteSyncTransport,
   spaceId: string,
   spaceDir: string,
+  opts: ProposalFileOptions = {},
 ): Promise<SubmittedSyncProposal[]> {
   const detected = await scanLocalSyncChanges(spaceDir, spaceId);
+  const state = await readSyncState(spaceDir, spaceId) ?? {
+    version: 1 as const, spaceId, lastChangeSeq: null, files: {},
+  };
+  const digests = state.submitted ??= {};
+  const pendingCreates = state.pendingCreates ??= {};
   const submitted: SubmittedSyncProposal[] = [];
 
+  const submitFile = async (path: string, input: Record<string, unknown>): Promise<string | null> => {
+    try {
+      const result = await transport.callOp<{ proposal: { id: string } }>("proposal.create", input);
+      return result.proposal.id;
+    } catch (error) {
+      if (!(error instanceof RemoteSyncHttpError) || ![404, 409].includes(error.status) || !opts.onFileError) throw error;
+      opts.onFileError(path, error);
+      return null;
+    }
+  };
+
   for (const item of detected) {
+    const key = item.nodeId ? `node:${item.nodeId}` : `path:${item.relPath}`;
+    const digest = sha256Hex(item.rawMarkdown);
+    if (digests[key] === digest || (item.kind === "create" && (pendingCreates[item.relPath] || digests[key]))) continue;
     const opChanges: Array<{ op: string; input: Record<string, unknown> }> = [];
 
     if (item.kind === "update" && item.nodeId) {
@@ -1384,6 +1147,7 @@ export async function proposeRemoteSyncChanges(
             op: "node.setBlocks",
             input: {
               nodeId: item.nodeId,
+              expectedUpdatedAt: item.baseUpdatedAt,
               blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
               rationale: `从本地同步文件 ${item.relPath} 更新记录正文`,
             },
@@ -1414,6 +1178,7 @@ export async function proposeRemoteSyncChanges(
             op: "node.setBlocks",
             input: {
               nodeId: item.nodeId,
+              expectedUpdatedAt: item.baseUpdatedAt,
               blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
               rationale: `从本地同步文件 ${item.relPath} 导入外部修改`,
             },
@@ -1423,14 +1188,17 @@ export async function proposeRemoteSyncChanges(
 
       if (opChanges.length === 0) continue;
 
-      const res = await transport.callOp<{ proposal: { id: string } }>("proposal.create", {
+      const proposalId = await submitFile(item.relPath, {
         title: `导入本地改动：《${item.title}》`,
         rationale: `检测到本地同步文件 ${item.relPath} 被修改，提交受治理提案供人工审阅。`,
         changes: opChanges,
       });
+      if (!proposalId) continue;
+      digests[key] = digest;
+      await writeSyncState(spaceDir, state);
 
       submitted.push({
-        proposalId: res.proposal.id,
+        proposalId,
         relPath: item.relPath,
         kind: "update",
         nodeType: item.nodeType,
@@ -1476,14 +1244,17 @@ export async function proposeRemoteSyncChanges(
         });
       }
 
-      const res = await transport.callOp<{ proposal: { id: string } }>("proposal.create", {
+      const proposalId = await submitFile(item.relPath, {
         title: `从本地同步导入新${item.nodeType === "record" ? "记录" : "文档"}：《${item.title}》`,
         rationale: `检测到本地同步目录新增文件 ${item.relPath}，提交导入提案创建对应节点。`,
         changes: opChanges,
       });
+      if (!proposalId) continue;
+      pendingCreates[item.relPath] = { title: item.title, parentId: item.parentId, type: item.nodeType, digest };
+      await writeSyncState(spaceDir, state);
 
       submitted.push({
-        proposalId: res.proposal.id,
+        proposalId,
         relPath: item.relPath,
         kind: "create",
         nodeType: item.nodeType,
@@ -1492,6 +1263,7 @@ export async function proposeRemoteSyncChanges(
         ops: opChanges.map((c) => c.op),
       });
     }
+
   }
 
   return submitted;
@@ -1500,7 +1272,7 @@ export async function proposeRemoteSyncChanges(
 export async function proposeRemoteWorkspaceChanges(
   transport: RemoteSyncTransport,
   rootDir: string,
-  opts: { spaceId?: string } = {},
+  opts: ProposalFileOptions & { spaceId?: string } = {},
 ): Promise<Array<{ spaceId: string; spaceName: string; proposals: SubmittedSyncProposal[] }>> {
   const root = resolve(rootDir);
   const spaceRes = await transport.callOp<{ spaces: RemoteSpaceView[] }>("space.list", {});
@@ -1513,7 +1285,7 @@ export async function proposeRemoteWorkspaceChanges(
   const out: Array<{ spaceId: string; spaceName: string; proposals: SubmittedSyncProposal[] }> = [];
   for (const space of selected) {
     const spaceDir = join(root, dirNames.get(space.id)!);
-    const proposals = await proposeRemoteSyncChanges(transport, space.id, spaceDir);
+    const proposals = await proposeRemoteSyncChanges(transport, space.id, spaceDir, opts);
     out.push({
       spaceId: space.id,
       spaceName: space.name,
@@ -1553,6 +1325,17 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
+async function hashDiskFile(path: string): Promise<string | null> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile()) return "";
+    return createHash("sha256").update(await readFile(path)).digest("hex");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 async function writeAtomic(file: string, content: string): Promise<void> {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
   await writeFile(tmp, content, "utf8");
@@ -1563,6 +1346,8 @@ async function pruneStaleTrackedFiles(
   rootDir: string,
   prevFiles: Record<string, SyncFileState>,
   nextFiles: Record<string, SyncFileState>,
+  nodesById: ReadonlyMap<string, RemoteNodeMeta>,
+  externalModified: Set<string>,
 ): Promise<number> {
   let removed = 0;
   const touchedDirs = new Set<string>();
@@ -1574,6 +1359,12 @@ async function pruneStaleTrackedFiles(
     try {
       const info = await lstat(abs);
       if (info.isSymbolicLink() || !info.isFile()) continue;
+      const entry = prevFiles[rel]!;
+      if (await hashDiskFile(abs) !== entry.sha256) {
+        externalModified.add(rel);
+        nextFiles[rel] = { ...entry, remoteDeleted: !nodesById.has(entry.nodeId) };
+        continue;
+      }
       await unlink(abs);
       removed++;
       touchedDirs.add(resolve(abs, ".."));

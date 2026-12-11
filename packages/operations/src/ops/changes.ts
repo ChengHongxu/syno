@@ -6,17 +6,14 @@ import {
   EMPTY_TREE,
   diffTrees,
   isBlockTree,
-  patchTree,
   treeText,
-  type Block,
-  type BlockPatch,
   type BlockTree,
 } from "@syno/blocks";
 import { defineOp } from "../types.js";
 import { recordChange, verifyAuditChain } from "../audit.js";
 import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { assertSetBlocksAllowed, expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
-import { computeBlockHashes } from "../proposal-stale.js";
+import { computeBlockHashes, mergeBlockTrees } from "../tree-merge.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { captureNodeRevision } from "./revisions.js";
@@ -50,266 +47,36 @@ export interface AuditAnchorView {
   createdAt: string;
 }
 
-function cloneBlock(b: Block): Block {
-  return {
-    ...b,
-    content: b.content.map((n) => ({ ...n })),
-    props: structuredClone(b.props),
-    ...(b.provenance ? { provenance: { ...b.provenance } } : {}),
-    children: [...b.children],
-  };
-}
-
-function spliceRestoredRootBlocks(
-  targetOrder: string[],
-  sourceOrder: string[],
-  mergedBlocks: Record<string, Block>,
-  childIds: ReadonlySet<string>,
-): void {
-  const existing = new Set(targetOrder);
-  for (let i = 0; i < sourceOrder.length; i++) {
-    const id = sourceOrder[i]!;
-    if (existing.has(id) || !mergedBlocks[id] || childIds.has(id)) continue;
-
-    let insertAt = -1;
-    for (let j = i - 1; j >= 0; j--) {
-      const prevIdx = targetOrder.indexOf(sourceOrder[j]!);
-      if (prevIdx >= 0) {
-        insertAt = prevIdx + 1;
-        break;
-      }
-    }
-    if (insertAt < 0) {
-      if (i === 0) {
-        insertAt = 0;
-      } else {
-        for (let j = i + 1; j < sourceOrder.length; j++) {
-          const nextIdx = targetOrder.indexOf(sourceOrder[j]!);
-          if (nextIdx >= 0) {
-            insertAt = nextIdx;
-            break;
-          }
-        }
-        if (insertAt < 0) insertAt = targetOrder.length;
-      }
-    }
-    targetOrder.splice(insertAt, 0, id);
-    existing.add(id);
-  }
-}
-
-/**
- * 纯函数：块级 3-Way Merge Undo。
- * 对比目标变更产生的 afterDoc、变更前的 beforeDoc 与文档当前 liveDoc：
- * - 目标变更未动过的块（含后续人类并发修改或新增的块）→ 完整保留 liveDoc 最新版本；
- * - 目标变更改动/新增/删除的块，若 liveDoc 仍与 afterDoc 一致 → 精准回滚到 beforeDoc；
- * - 目标变更改动/新增/删除的块，若之后又被他人并发编辑 → 保留 liveDoc 并记入 skippedBlocks（除非 force）。
- */
 export function mergeUndoThreeWay(
-  beforeDoc: BlockTree,
-  afterDoc: BlockTree,
-  liveDoc: BlockTree,
+  before: BlockTree,
+  after: BlockTree,
+  live: BlockTree,
 ): { doc: BlockTree; skippedBlocks: string[]; merged: boolean } {
-  if (canonicalJson(liveDoc) === canonicalJson(afterDoc)) {
-    return { doc: beforeDoc, skippedBlocks: [], merged: false };
+  if (canonicalJson(live) === canonicalJson(after)) {
+    return { doc: before, skippedBlocks: [], merged: false };
   }
-
-  const beforeHashes = computeBlockHashes(beforeDoc);
-  const afterHashes = computeBlockHashes(afterDoc);
-  const liveHashes = computeBlockHashes(liveDoc);
-
-  const allIds = new Set<string>([
-    ...Object.keys(beforeDoc.blocks),
-    ...Object.keys(afterDoc.blocks),
-    ...Object.keys(liveDoc.blocks),
-  ]);
-
-  const mergedBlocks: Record<string, Block> = {};
-  const skippedBlocks: string[] = [];
-
-  for (const id of allIds) {
-    const bBlock = beforeDoc.blocks[id];
-    const aBlock = afterDoc.blocks[id];
-    const lBlock = liveDoc.blocks[id];
-    const bH = beforeHashes[id];
-    const aH = afterHashes[id];
-    const lH = liveHashes[id];
-
-    if (bH === aH) {
-      // 目标变更未触及此块：原样保留当前 live 状态（包含后续人类并发修改与新增）
-      if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
-      continue;
-    }
-
-    if (bH !== undefined && aH !== undefined) {
-      // 目标变更修改了此块
-      if (lH === aH || lH === bH) {
-        mergedBlocks[id] = cloneBlock(bBlock!);
-      } else {
-        skippedBlocks.push(id);
-        if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
-      }
-      continue;
-    }
-
-    if (bH === undefined && aH !== undefined) {
-      // 目标变更新增了此块
-      if (lH === aH || lH === undefined) {
-        // 无后续并发编辑：撤销该新增块
-      } else {
-        skippedBlocks.push(id);
-        if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
-      }
-      continue;
-    }
-
-    if (bH !== undefined && aH === undefined) {
-      // 目标变更删除了此块
-      if (lH === undefined || lH === bH) {
-        mergedBlocks[id] = cloneBlock(bBlock!);
-      } else {
-        skippedBlocks.push(id);
-        if (lBlock) mergedBlocks[id] = cloneBlock(lBlock);
-      }
-    }
-  }
-
-  const childIds = new Set<string>();
-  for (const blk of Object.values(mergedBlocks)) {
-    blk.children = blk.children.filter((cid) => Boolean(mergedBlocks[cid]));
-    for (const cid of blk.children) childIds.add(cid);
-  }
-
-  let mergedRoot: string[];
-  if (
-    canonicalJson(liveDoc.root) === canonicalJson(afterDoc.root) &&
-    canonicalJson(beforeDoc.root) !== canonicalJson(afterDoc.root)
-  ) {
-    mergedRoot = beforeDoc.root.filter((id) => Boolean(mergedBlocks[id]) && !childIds.has(id));
-    spliceRestoredRootBlocks(mergedRoot, liveDoc.root, mergedBlocks, childIds);
-  } else {
-    mergedRoot = liveDoc.root.filter((id) => Boolean(mergedBlocks[id]) && !childIds.has(id));
-    spliceRestoredRootBlocks(mergedRoot, beforeDoc.root, mergedBlocks, childIds);
-  }
-
-  const rootSet = new Set(mergedRoot);
-  for (const id of Object.keys(mergedBlocks)) {
-    if (!childIds.has(id) && !rootSet.has(id)) {
-      mergedRoot.push(id);
-      rootSet.add(id);
-    }
-  }
-
-  const reachable: Record<string, Block> = {};
-  const visit = (id: string) => {
-    if (reachable[id]) return;
-    const b = mergedBlocks[id];
-    if (!b) return;
-    reachable[id] = b;
-    for (const cid of b.children) visit(cid);
-  };
-  for (const rid of mergedRoot) visit(rid);
-
-  return {
-    doc: { version: 1, root: mergedRoot, blocks: reachable },
-    skippedBlocks,
-    merged: true,
-  };
+  const { doc, conflicts } = mergeBlockTrees({ root: after.root, blockHashes: computeBlockHashes(after) }, live, before);
+  return { doc, skippedBlocks: conflicts, merged: true };
 }
 
-/**
- * 推导目标变更产生的 afterDoc 并执行块级 3-Way Merge Undo（供 change.undo 与 session.undo 共用）。
- */
 export async function computeThreeWayUndoDoc(
   c: PoolClient,
   workspaceId: string,
-  changeMeta: {
-    seq: string;
-    op: string;
-    nodeId: string;
-    principalId: string;
-    payload: Record<string, unknown>;
-    createdAt?: Date;
-  },
-  beforeDoc: BlockTree,
-  liveDoc: BlockTree,
+  seq: string,
+  before: BlockTree,
+  live: BlockTree,
   force: boolean,
 ): Promise<{ doc: BlockTree; skippedBlocks: string[]; merged: boolean }> {
-  if (force) {
-    return { doc: beforeDoc, skippedBlocks: [], merged: false };
-  }
-
-  // 1. 最精确来源：同一节点紧随其后的下一条 applied node.restoreDoc 变更，其 inverse.doc 即本变更的精确 afterDoc
-  let afterDoc: BlockTree | null = null;
-  const nextRes = await c.query<{ doc: unknown }>(
-    `select inverse->'doc' as doc
-       from changes
-      where workspace_id = $1
-        and node_id = $2
-        and status = 'applied'
-        and seq > $3::bigint
-        and inverse->>'kind' = 'node.restoreDoc'
-      order by seq asc
-      limit 1`,
-    [workspaceId, changeMeta.nodeId, changeMeta.seq],
+  const result = await c.query<{ after_doc: unknown }>(
+    "select after_doc from changes where workspace_id = $1 and seq = $2",
+    [workspaceId, seq],
   );
-  if (nextRes.rows[0] && isBlockTree(nextRes.rows[0].doc)) {
-    afterDoc = nextRes.rows[0].doc;
+  const row = result.rows[0];
+  if (!isBlockTree(row?.after_doc)) {
+    throw new AppError("conflict", "变更缺少可验证的后态快照，请手动检查并恢复正文");
   }
-
-  // 2. 次优来源：若后续并发修改绕过 changes，则从同事务落库的 node_revisions 中匹配 diff 吻合的版本
-  if (!afterDoc && changeMeta.createdAt) {
-    const revRes = await c.query<{ doc: unknown }>(
-      `select doc
-         from node_revisions
-        where workspace_id = $1
-          and node_id = $2
-          and author_id = $3
-        order by abs(extract(epoch from (created_at - $4::timestamptz))) asc
-        limit 5`,
-      [workspaceId, changeMeta.nodeId, changeMeta.principalId, changeMeta.createdAt],
-    );
-    const expectedDiff = changeMeta.payload?.diff as
-      | { added?: string[]; removed?: string[]; changed?: string[] }
-      | undefined;
-    for (const r of revRes.rows) {
-      if (!isBlockTree(r.doc)) continue;
-      if (expectedDiff && Array.isArray(expectedDiff.added) && Array.isArray(expectedDiff.removed) && Array.isArray(expectedDiff.changed)) {
-        const d = diffTrees(beforeDoc, r.doc);
-        if (
-          canonicalJson([...d.added].sort()) === canonicalJson([...expectedDiff.added].sort()) &&
-          canonicalJson([...d.removed].sort()) === canonicalJson([...expectedDiff.removed].sort()) &&
-          canonicalJson([...d.changed].sort()) === canonicalJson([...expectedDiff.changed].sort())
-        ) {
-          afterDoc = r.doc;
-          break;
-        }
-      }
-    }
-  }
-
-  // 3. 兜底：node.patchBlocks 可用 patches 在 beforeDoc 上重放推算
-  if (
-    !afterDoc &&
-    changeMeta.op === "node.patchBlocks" &&
-    Array.isArray(changeMeta.payload?.patches)
-  ) {
-    try {
-      afterDoc = patchTree(
-        beforeDoc,
-        changeMeta.payload.patches as BlockPatch[],
-        changeMeta.principalId,
-      );
-    } catch {
-      afterDoc = null;
-    }
-  }
-
-  if (!afterDoc) {
-    afterDoc = liveDoc;
-  }
-
-  return mergeUndoThreeWay(beforeDoc, afterDoc, liveDoc);
+  if (force) return { doc: before, skippedBlocks: [], merged: false };
+  return mergeUndoThreeWay(before, row.after_doc, live);
 }
 
 /**
@@ -534,7 +301,7 @@ export const changeUndo = defineOp({
     }>(
       `select seq, id, op, principal_id, node_id, status, payload, inverse, created_at
          from changes
-        where id = $1 and workspace_id = $2`,
+        where id = $1 and workspace_id = $2 for update`,
       [input.changeId, ctx.principal.workspace_id],
     );
     const row = rowRes.rows[0];
@@ -553,9 +320,9 @@ export const changeUndo = defineOp({
     const alreadyRes = await c.query<{ id: string }>(
       `select id from changes
         where workspace_id = $1
-          and op = 'change.undo'
           and status = 'applied'
-          and (payload->>'undoOf' = $2 or payload->>'revertedChangeId' = $2)
+          and ((op = 'change.undo' and (payload->>'undoOf' = $2 or payload->>'revertedChangeId' = $2))
+            or (op = 'session.undo' and (payload->'revertedChangeIds') ? $2))
         limit 1`,
       [ctx.principal.workspace_id, row.id],
     );
@@ -579,14 +346,7 @@ export const changeUndo = defineOp({
     const { doc: restoredDoc, skippedBlocks, merged } = await computeThreeWayUndoDoc(
       c,
       ctx.principal.workspace_id,
-      {
-        seq: row.seq,
-        op: row.op,
-        nodeId: targetNodeId,
-        principalId: row.principal_id,
-        payload: row.payload ?? {},
-        createdAt: row.created_at,
-      },
+      row.seq,
       inv.doc,
       liveDoc,
       input.force === true,

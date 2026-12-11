@@ -8,12 +8,13 @@ import {
   mergeSetBlocksThreeWay,
 } from "./proposal-stale.js";
 
-function snapshotOf(nodeId: string, tree: ReturnType<typeof normalizeTree>): ProposalBaseSnapshot {
+function snapshotOf(nodeId: string, tree: ReturnType<typeof normalizeTree>): ProposalBaseSnapshot & { tree: ReturnType<typeof normalizeTree> } {
   return {
     nodeId,
     updatedAt: "2026-12-09T00:00:00.000Z",
     root: [...tree.root],
     blockHashes: computeBlockHashes(tree),
+    tree,
   };
 }
 
@@ -110,4 +111,30 @@ test("mergeSetBlocksThreeWay：无冲突并发修改自动 3-way merge，同块�
   const liveDelConflict = patchTree(base, [{ op: "update", blockId: "B3", text: "人类刚补充了 B3" }], "human:1");
   const resDelConflict = mergeSetBlocksThreeWay(snap, liveDelConflict, proposedInput, "agent:1");
   assert.deepEqual(resDelConflict.conflicts, ["B3"]);
+});
+
+test("setBlocks 3-way merge preserves a human review made after submission", () => {
+  const base = normalizeTree([
+    { id: "reviewed", type: "paragraph", text: "Agent paragraph", provenance: { source: "agent:writer" } },
+    { id: "edited", type: "paragraph", text: "Other paragraph" },
+  ], "agent:writer");
+  const live = structuredClone(base);
+  live.blocks.reviewed!.lastEdit = "human:reviewer";
+  live.blocks.reviewed!.provenance = { source: "human", rationale: "Reviewed" };
+  const result = mergeSetBlocksThreeWay(snapshotOf("doc", base), live, [
+    { id: "reviewed", type: "paragraph", text: "Agent paragraph" },
+    { id: "edited", type: "paragraph", text: "Proposal edit" },
+  ], "agent:writer");
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(result.mergedBlocks[0]?.lastEdit, "human:reviewer");
+  assert.deepEqual(result.mergedBlocks[0]?.provenance, live.blocks.reviewed!.provenance);
+});
+
+test("setBlocks conflicts when a proposed deletion targets a block moved beneath another parent", () => {
+  const parent = { id: "parent", type: "blockquote", children: [{ id: "child", type: "paragraph", text: "kept" }] };
+  const moved = { id: "moved", type: "paragraph", text: "manually moved" };
+  const baseline = normalizeTree([parent, moved], "human");
+  const live = normalizeTree([{ ...parent, children: [...parent.children, moved] }], "human");
+  const result = mergeSetBlocksThreeWay(snapshotOf("doc", baseline), live, [parent], "human");
+  assert.deepEqual(result.conflicts, ["moved"]);
 });

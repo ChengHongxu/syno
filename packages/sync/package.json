@@ -17,6 +17,7 @@
     "@syno/shared": "workspace:*",
     "@tiptap/pm": "^3.33.1",
     "pg": "^8.23.1",
+    "yaml": "^2.9.1",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

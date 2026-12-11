@@ -19,10 +19,10 @@ import { normalizeTree, treeText } from "@syno/blocks";
 import { markdownToInput } from "@syno/editor";
 import { z } from "zod";
 import type { NodeRow } from "@syno/db";
-import { defineOp } from "../types.js";
+import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
-import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { assertDelegatedAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
@@ -1722,13 +1722,28 @@ function toFilterList(val: unknown): string[] {
   return [String(val)];
 }
 
+const DECIMAL_NUMBER = /^-?[0-9]+(\.[0-9]+)?$/;
+
+function normalizeStoredNumber(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return DECIMAL_NUMBER.test(trimmed) ? Number(trimmed) : trimmed;
+}
+
+function trimmedNumberText(key: string): string {
+  // PostgreSQL btrim defaults to ASCII space. Use the same whitespace set as String.trim().
+  return `btrim(props->>${key}, U&'\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF')`;
+}
+
 /** 在内存里判断一条记录是否命中筛选（支持相对日期值 $today / $past_7_days / $next_7_days / $this_month）。 */
 export function matchesFilter(
   rec: Record<string, unknown>,
   f: Filter,
   now: Date = new Date(),
+  fieldType?: FieldType,
 ): boolean {
-  const v = rec[f.field];
+  const rawValue = rec[f.field];
+  const v = fieldType === "number" ? normalizeStoredNumber(rawValue) : rawValue;
   const dateStart = isDateFieldValue(v) ? extractDateStart(v) : null;
   const empty =
     v === undefined ||
@@ -1737,7 +1752,8 @@ export function matchesFilter(
     (Array.isArray(v) && v.length === 0) ||
     (isDateFieldValue(v) && !dateStart);
 
-  const relDate = resolveRelativeDateRange(f.value, now);
+  const dateComparison = !fieldType || ["date", "createdTime", "lastEditedTime", "formula", "rollup"].includes(fieldType);
+  const relDate = dateComparison ? resolveRelativeDateRange(f.value, now) : null;
 
   switch (f.op) {
     case "empty":
@@ -1747,12 +1763,12 @@ export function matchesFilter(
     case "is_not_empty":
       return !empty;
     case "eq": {
-      if (empty) return false;
+      if (empty || f.value === null || f.value === undefined) return false;
       if (relDate) {
         const a = asComparable(v);
         return Number.isFinite(a) && a >= relDate.startMs && a <= relDate.endMs;
       }
-      if (isDateValueOrString(v) && isDateValueOrString(f.value)) {
+      if (dateComparison && isDateValueOrString(v) && isDateValueOrString(f.value)) {
         return dateValuesEqual(v, f.value);
       }
       return String(v) === String(f.value);
@@ -1764,7 +1780,7 @@ export function matchesFilter(
         if (!Number.isFinite(a)) return true;
         return a < relDate.startMs || a > relDate.endMs;
       }
-      if (isDateValueOrString(v) && isDateValueOrString(f.value)) {
+      if (dateComparison && isDateValueOrString(v) && isDateValueOrString(f.value)) {
         return !dateValuesEqual(v, f.value);
       }
       return String(v) !== String(f.value);
@@ -1776,7 +1792,7 @@ export function matchesFilter(
       const hit = Array.isArray(v)
         ? v.some((x) => list.includes(String(x)))
         : list.some((item) => {
-            const itemRel = resolveRelativeDateRange(item, now);
+            const itemRel = dateComparison ? resolveRelativeDateRange(item, now) : null;
             if (itemRel) {
               const a = asComparable(v);
               return Number.isFinite(a) && a >= itemRel.startMs && a <= itemRel.endMs;
@@ -1830,16 +1846,17 @@ export function matchesFilterGroup(
   group: FilterGroup,
   now: Date = new Date(),
   depth = 0,
+  fieldById?: ReadonlyMap<string, Field>,
 ): boolean {
   if (depth > 6) return true;
   if (!group.rules || group.rules.length === 0) return true;
   if (group.combinator === "or") {
     return group.rules.some((item) =>
-      isFilterGroupNode(item) ? matchesFilterGroup(rec, item, now, depth + 1) : matchesFilter(rec, item, now),
+      isFilterGroupNode(item) ? matchesFilterGroup(rec, item, now, depth + 1, fieldById) : matchesFilter(rec, item, now, fieldById?.get(item.field)?.type),
     );
   }
   return group.rules.every((item) =>
-    isFilterGroupNode(item) ? matchesFilterGroup(rec, item, now, depth + 1) : matchesFilter(rec, item, now),
+    isFilterGroupNode(item) ? matchesFilterGroup(rec, item, now, depth + 1, fieldById) : matchesFilter(rec, item, now, fieldById?.get(item.field)?.type),
   );
 }
 
@@ -1999,6 +2016,27 @@ function parseOffsetCursor(cursor?: string): number {
 
 const SQL_STRING_SCALAR_TYPES = new Set<FieldType>(["text", "url", "person", "select", "status"]);
 
+function normalizeFilter(filter: Filter, field?: Field): Filter {
+  if (!field || !["eq", "neq", "in", "not_in", "gt", "lt", "gte", "lte"].includes(filter.op)) return filter;
+  const normalize = (value: unknown): unknown => {
+    if (value === null || value === undefined || value === "") return value;
+    if (field.type === "number") return normalizeFieldValue(field, value);
+    if (field.type === "checkbox") {
+      return normalizeFieldValue(field, value === "true" ? true : value === "false" ? false : value);
+    }
+    return value;
+  };
+  const value = filter.op === "in" || filter.op === "not_in"
+    ? toFilterList(filter.value).map(normalize) : normalize(filter.value);
+  return { ...filter, value };
+}
+
+function normalizeFilterGroup(group: FilterGroup, fields: ReadonlyMap<string, Field>, depth = 0): FilterGroup {
+  if (depth > 6) return group;
+  return { ...group, rules: group.rules.map((item) => isFilterGroupNode(item)
+    ? normalizeFilterGroup(item, fields, depth + 1) : normalizeFilter(item, fields.get(item.field))) };
+}
+
 function tryBuildLeafSqlFilter(
   f: Filter,
   fieldById: ReadonlyMap<string, Field>,
@@ -2006,7 +2044,6 @@ function tryBuildLeafSqlFilter(
 ): string | null {
   const field = fieldById.get(f.field);
   if (!field) return null;
-  if (resolveRelativeDateRange(f.value)) return null;
 
   const pushParam = (val: unknown): string => {
     params.push(val);
@@ -2027,8 +2064,8 @@ function tryBuildLeafSqlFilter(
 
   if (field.type === "number") {
     const keyP = pushParam(field.id);
-    const rawExpr = `(props->>${keyP})`;
-    const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '^-?[0-9]+(\\.[0-9]+)?$' then (${rawExpr})::double precision end)`;
+    const rawExpr = trimmedNumberText(keyP);
+    const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '${DECIMAL_NUMBER.source}' then (${rawExpr})::double precision end)`;
     switch (f.op) {
       case "empty":
       case "is_empty":
@@ -2042,8 +2079,8 @@ function tryBuildLeafSqlFilter(
       case "lt":
       case "gte":
       case "lte": {
-        const n = typeof f.value === "number" ? f.value : Number(f.value);
-        if (!Number.isFinite(n)) return null;
+        if (typeof f.value !== "number") return null;
+        const n = f.value;
         const valP = pushParam(n);
         if (f.op === "eq") return `(${numExpr} = ${valP}::double precision)`;
         if (f.op === "neq") return `(${numExpr} is null or ${numExpr} <> ${valP}::double precision)`;
@@ -2098,7 +2135,7 @@ function buildStringSqlCondition(
     case "is_not_empty":
       return `(${expr} is not null and ${expr} <> '')`;
     case "eq": {
-      if (f.value === null || f.value === undefined) return "(false)";
+      if (f.value === null || f.value === undefined) return `${expr} is null and false`;
       const s = String(f.value);
       return `(${expr} is not null and ${expr} <> '' and ${expr} = ${pushParam(s)})`;
     }
@@ -2119,12 +2156,12 @@ function buildStringSqlCondition(
     }
     case "in": {
       const list = toFilterList(f.value);
-      if (list.length === 0) return "(false)";
+      if (list.length === 0) return `${expr} is null and false`;
       return `(${expr} is not null and ${expr} <> '' and ${expr} = any(${pushParam(list)}::text[]))`;
     }
     case "not_in": {
       const list = toFilterList(f.value);
-      if (list.length === 0) return "(true)";
+      if (list.length === 0) return `(${expr} is null or true)`;
       return `(${expr} is null or ${expr} = '' or not (${expr} = any(${pushParam(list)}::text[])))`;
     }
     default:
@@ -2179,25 +2216,25 @@ function tryBuildSqlOrderBy(
     const dir = s.dir === "desc" ? "desc" : "asc";
     if (field.type === "number") {
       const keyP = pushParam(field.id);
-      const rawExpr = `(props->>${keyP})`;
-      const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '^-?[0-9]+(\\.[0-9]+)?$' then (${rawExpr})::double precision end)`;
+      const rawExpr = trimmedNumberText(keyP);
+      const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '${DECIMAL_NUMBER.source}' then (${rawExpr})::double precision end)`;
       clauses.push(`${numExpr} ${dir} nulls last`);
     } else if (SQL_STRING_SCALAR_TYPES.has(field.type)) {
       const keyP = pushParam(field.id);
-      clauses.push(`nullif(props->>${keyP}, '') ${dir} nulls last`);
+      clauses.push(`nullif(props->>${keyP}, '') collate "C" ${dir} nulls last`);
     } else if (field.type === "checkbox") {
       const keyP = pushParam(field.id);
       clauses.push(
         `(case when props->>${keyP} = 'true' then 1 when props->>${keyP} = 'false' then 0 end) ${dir} nulls last`,
       );
     } else if (field.type === "createdTime") {
-      clauses.push(`created_at ${dir} nulls last`);
+      clauses.push(`date_trunc('milliseconds', created_at) ${dir} nulls last`);
     } else if (field.type === "lastEditedTime") {
-      clauses.push(`updated_at ${dir} nulls last`);
+      clauses.push(`date_trunc('milliseconds', updated_at) ${dir} nulls last`);
     } else if (field.type === "createdBy") {
-      clauses.push(`nullif(created_by, '') ${dir} nulls last`);
+      clauses.push(`nullif(created_by, '') collate "C" ${dir} nulls last`);
     } else if (field.type === "lastEditedBy") {
-      clauses.push(`nullif(updated_by, '') ${dir} nulls last`);
+      clauses.push(`nullif(updated_by, '') collate "C" ${dir} nulls last`);
     } else {
       params.length = snapshotLen;
       return null;
@@ -2289,8 +2326,9 @@ export const collectionQuery = defineOp({
       };
     }
 
-    const flatFilters = input.filters ?? [];
-    const filterGroup = input.filterGroup;
+    const fieldById = new Map(fields.map((field) => [field.id, field]));
+    const flatFilters = (input.filters ?? []).map((filter) => normalizeFilter(filter, fieldById.get(filter.field)));
+    const filterGroup = input.filterGroup ? normalizeFilterGroup(input.filterGroup, fieldById) : undefined;
     const hasFilters = flatFilters.length > 0 || Boolean(filterGroup && filterGroup.rules.length > 0);
     const hasSorts = Boolean(input.sorts?.length);
 
@@ -2360,7 +2398,6 @@ export const collectionQuery = defineOp({
     }
 
     // 尝试将简单标量 JSONB 筛选与排序下推到 SQL，避免大集合把全量行拉入 Node 内存
-    const fieldById = new Map(fields.map((f) => [f.id, f]));
     const sqlParams: unknown[] = [input.collectionId];
     const pushedWhereParts: string[] = [];
     const remainingFlatFilters: Filter[] = [];
@@ -2477,10 +2514,10 @@ export const collectionQuery = defineOp({
 
     let matched = enrichedAll.rows;
     for (const f of remainingFlatFilters) {
-      matched = matched.filter((r) => matchesFilter(r.props, f, now));
+      matched = matched.filter((r) => matchesFilter(r.props, f, now, fieldById.get(f.field)?.type));
     }
     if (remainingFilterGroup && remainingFilterGroup.rules.length > 0) {
-      matched = matched.filter((r) => matchesFilterGroup(r.props, remainingFilterGroup!, now));
+      matched = matched.filter((r) => matchesFilterGroup(r.props, remainingFilterGroup!, now, 0, fieldById));
     }
 
     const total = matched.length;
@@ -2488,8 +2525,17 @@ export const collectionQuery = defineOp({
     if (hasSorts) {
       matched = [...matched].sort((a, b) => {
         for (const s of input.sorts ?? []) {
-          const r = compareValues(a.props[s.field], b.props[s.field]);
-          if (r !== 0) return s.dir === "asc" ? r : -r;
+          const type = fieldById.get(s.field)?.type;
+          const sortValue = type === "number" ? normalizeStoredNumber : (value: unknown) => value;
+          const lhs = sortValue(a.props[s.field]);
+          const rhs = sortValue(b.props[s.field]);
+          const empty = (value: unknown) => value == null || value === "" || (isDateFieldValue(value) && !extractDateStart(value));
+          if (empty(lhs) && empty(rhs)) continue;
+          if (empty(lhs)) return 1;
+          if (empty(rhs)) return -1;
+          const text = type && (SQL_STRING_SCALAR_TYPES.has(type) || type === "createdBy" || type === "lastEditedBy");
+          const comparison = text ? Buffer.compare(Buffer.from(String(lhs)), Buffer.from(String(rhs))) : compareValues(lhs, rhs);
+          if (comparison !== 0) return s.dir === "asc" ? comparison : -comparison;
         }
         const ka = sortKeyById.get(a.id) ?? a.id;
         const kb = sortKeyById.get(b.id) ?? b.id;
@@ -2516,15 +2562,22 @@ export const collectionQuery = defineOp({
 
 /* ---------------------------- 双向关联同步辅助 ---------------------------- */
 
+function setRelationIds(props: Record<string, unknown>, fieldId: string, ids: string[]): void {
+  if (ids.length === 0) delete props[fieldId];
+  else props[fieldId] = ids.length === 1 ? ids[0] : ids;
+}
+
 async function syncBidirectionalRelations(
   c: import("pg").PoolClient,
-  workspaceId: string,
-  actorId: string,
+  ctx: OpContext,
   sourceRecordId: string,
+  sourceCollectionId: string,
   fields: readonly Field[],
   beforeProps: Record<string, unknown>,
   afterProps: Record<string, unknown>,
+  restoring = false,
 ): Promise<void> {
+  const { id: actorId, workspace_id: workspaceId } = ctx.principal;
   const biFields = fields.filter(
     (f) => f.type === "relation" && f.bidirectional && f.relationTarget && f.syncedPropertyId,
   );
@@ -2533,7 +2586,7 @@ async function syncBidirectionalRelations(
   for (const f of biFields) {
     const beforeSet = new Set(extractRelationIds(beforeProps[f.id]));
     const afterSet = new Set(extractRelationIds(afterProps[f.id]));
-    const added = [...afterSet].filter((id) => !beforeSet.has(id) && id !== sourceRecordId);
+    const added = [...afterSet].filter((id) => !beforeSet.has(id));
     const removed = [...beforeSet].filter((id) => !afterSet.has(id) && id !== sourceRecordId);
     if (added.length === 0 && removed.length === 0) continue;
 
@@ -2542,24 +2595,41 @@ async function syncBidirectionalRelations(
       [f.relationTarget, workspaceId],
     );
     const targetCol = targetColRes.rows[0];
-    if (!targetCol) continue;
+    if (!targetCol) {
+      if (!restoring) throw new AppError("bad_request", "双向关联的目标集合不存在");
+      delete afterProps[f.id];
+      continue;
+    }
     const targetFields = SchemaSchema.safeParse(targetCol.props["schema"]).data?.fields ?? [];
     const inverseField = targetFields.find(
-      (tf) => tf.id === f.syncedPropertyId && tf.type === "relation",
+      (tf) => tf.id === f.syncedPropertyId && tf.type === "relation" && tf.bidirectional &&
+        tf.relationTarget === sourceCollectionId && tf.syncedPropertyId === f.id,
     );
-    if (!inverseField) continue;
+    if (!inverseField) {
+      if (!restoring) throw new AppError("conflict", "双向关联的反向字段不存在或已变更");
+      delete afterProps[f.id];
+      continue;
+    }
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: targetCol.id }, ctx.pool);
 
     const affectedIds = [...new Set([...added, ...removed])];
     const targetRecRes = await c.query<NodeRow>(
       `select * from nodes
         where workspace_id = $1 and parent_id = $2 and type = 'record' and deleted_at is null
-          and id = any($3::text[])`,
+          and id = any($3::text[]) order by id for update`,
       [workspaceId, f.relationTarget, affectedIds],
     );
+    const found = new Set(targetRecRes.rows.map((record) => record.id));
+    if (added.some((id) => !found.has(id))) {
+      if (!restoring) throw new AppError("bad_request", "新增关联记录不存在或不属于目标集合");
+      setRelationIds(afterProps, f.id, [...afterSet].filter((id) => found.has(id)));
+    }
     const addedSet = new Set(added);
     const removedSet = new Set(removed);
 
     for (const tr of targetRecRes.rows) {
+      if (tr.id === sourceRecordId) continue;
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: tr.id }, ctx.pool);
       const curIds = extractRelationIds(tr.props[inverseField.id]);
       const nextList = [...curIds];
       let changed = false;
@@ -2577,13 +2647,7 @@ async function syncBidirectionalRelations(
       if (!changed) continue;
 
       const nextProps: Record<string, unknown> = { ...tr.props };
-      if (nextList.length === 0) {
-        delete nextProps[inverseField.id];
-      } else if (nextList.length === 1) {
-        nextProps[inverseField.id] = nextList[0];
-      } else {
-        nextProps[inverseField.id] = nextList;
-      }
+      setRelationIds(nextProps, inverseField.id, nextList);
 
       await c.query(
         "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
@@ -2591,6 +2655,56 @@ async function syncBidirectionalRelations(
       );
       await syncRecordRelationEdges(c, workspaceId, tr.id, targetFields, nextProps, actorId);
     }
+  }
+}
+
+export async function clearDeletedRecordRelations(c: import("pg").PoolClient, ctx: OpContext, deletedIds: string[]) {
+  const records = await c.query<NodeRow & { collection_props: Record<string, unknown> }>(
+    `select n.*, collection.props as collection_props from nodes n
+       join nodes collection on collection.id = n.parent_id
+      where n.workspace_id = $1 and n.type = 'record' and n.deleted_at is null
+        and exists (select 1 from edges e join nodes deleted on deleted.id = e.dst_node
+                     where e.src_node = n.id and e.kind = 'rel_field' and deleted.type = 'record'
+                       and e.dst_node = any($2::text[]))
+      order by n.id for update of n`, [ctx.principal.workspace_id, deletedIds],
+  );
+  const deleted = new Set(deletedIds);
+  for (const record of records.rows) {
+    const fields = SchemaSchema.safeParse(record.collection_props.schema).data?.fields ?? [];
+    const props = { ...record.props };
+    let changed = false;
+    for (const field of fields) {
+      if (field.type !== "relation" || !field.bidirectional) continue;
+      const previous = extractRelationIds(props[field.id]);
+      const next = previous.filter((id) => !deleted.has(id));
+      if (next.length === previous.length) continue;
+      changed = true;
+      setRelationIds(props, field.id, next);
+    }
+    if (!changed) continue;
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: record.parent_id! }, ctx.pool);
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: record.id }, ctx.pool);
+    await c.query("update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
+      [record.id, JSON.stringify(props), ctx.principal.id]);
+    await syncRecordRelationEdges(c, ctx.principal.workspace_id, record.id, fields, props, ctx.principal.id);
+  }
+}
+
+export async function restoreRecordRelations(c: import("pg").PoolClient, ctx: OpContext, restoredIds: string[]) {
+  const records = await c.query<NodeRow & { collection_props: Record<string, unknown> }>(
+    `select n.*, collection.props as collection_props from nodes n
+       join nodes collection on collection.id = n.parent_id and collection.deleted_at is null
+      where n.workspace_id = $1 and n.id = any($2::text[]) and n.type = 'record' and n.deleted_at is null
+      order by n.id for update of n`, [ctx.principal.workspace_id, restoredIds],
+  );
+  for (const record of records.rows) {
+    const fields = SchemaSchema.safeParse(record.collection_props.schema).data?.fields ?? [];
+    const props = { ...record.props };
+    await syncBidirectionalRelations(c, ctx, record.id, record.parent_id!, fields, {}, props, true);
+    if (JSON.stringify(props) !== JSON.stringify(record.props)) {
+      await c.query("update nodes set props = $2::jsonb where id = $1", [record.id, JSON.stringify(props)]);
+    }
+    await syncRecordRelationEdges(c, ctx.principal.workspace_id, record.id, fields, props, ctx.principal.id);
   }
 }
 
@@ -2707,9 +2821,9 @@ export const recordCreate = defineOp({
     await syncRecordRelationEdges(c, ctx.principal.workspace_id, created.id, fields, props, ctx.principal.id);
     await syncBidirectionalRelations(
       c,
-      ctx.principal.workspace_id,
-      ctx.principal.id,
+      ctx,
       created.id,
+      collection.id,
       fields,
       {},
       props,
@@ -2773,7 +2887,7 @@ export const recordUpdate = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null", [input.recordId]);
+    const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null for update", [input.recordId]);
     const row = res.rows[0];
     if (!row) throw new AppError("not_found", "记录不存在");
     if (row.type !== "record" || !row.parent_id) throw new AppError("bad_request", "目标不是集合下的记录");
@@ -2798,9 +2912,9 @@ export const recordUpdate = defineOp({
     await syncRecordRelationEdges(c, ctx.principal.workspace_id, input.recordId, fields, merged, ctx.principal.id);
     await syncBidirectionalRelations(
       c,
-      ctx.principal.workspace_id,
-      ctx.principal.id,
+      ctx,
       input.recordId,
+      row.parent_id,
       fields,
       before,
       merged,
@@ -3052,7 +3166,8 @@ export const collectionUpdateSchema = defineOp({
     // 双向关联：自动在目标集合创建或绑定反向 relation 列，并把 syncedPropertyId 写回双方 schema
     for (let i = 0; i < normalizedFields.length; i++) {
       const f = normalizedFields[i]!;
-      if (f.type !== "relation" || !f.bidirectional || !f.relationTarget) continue;
+      if (f.type !== "relation" || !f.bidirectional) continue;
+      if (!f.relationTarget) throw new AppError("bad_request", "双向关联必须指定目标集合");
 
       if (f.relationTarget === input.collectionId) {
         // 自关联：未指定反向列时默认对称指向自身
@@ -3063,11 +3178,12 @@ export const collectionUpdateSchema = defineOp({
       }
 
       const targetRes = await c.query<NodeRow>(
-        "select * from nodes where id = $1 and workspace_id = $2 and type = 'collection' and deleted_at is null",
+        "select * from nodes where id = $1 and workspace_id = $2 and type = 'collection' and deleted_at is null for update",
         [f.relationTarget, ctx.principal.workspace_id],
       );
       const targetCol = targetRes.rows[0];
-      if (!targetCol) continue;
+      if (!targetCol) throw new AppError("bad_request", "双向关联的目标集合不存在");
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: targetCol.id }, ctx.pool);
 
       const targetFields = [...(SchemaSchema.safeParse(targetCol.props["schema"]).data?.fields ?? [])];
       const existingIdx = f.syncedPropertyId
@@ -3078,9 +3194,12 @@ export const collectionUpdateSchema = defineOp({
       let targetDirty = false;
       if (existingIdx >= 0) {
         const existing = targetFields[existingIdx]!;
+        if (existing.relationTarget !== input.collectionId ||
+            (existing.bidirectional && existing.syncedPropertyId && existing.syncedPropertyId !== f.id)) {
+          throw new AppError("conflict", "该反向关联字段已指向其他集合或字段");
+        }
         inverseId = existing.id;
         if (
-          existing.relationTarget !== input.collectionId ||
           !existing.bidirectional ||
           existing.syncedPropertyId !== f.id
         ) {

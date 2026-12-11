@@ -6,6 +6,8 @@ import { recordChange } from "../audit.js";
 import { clearOutgoingLinks, syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { syncEffectiveAccessForWorkspace } from "../policy.js";
+import { clearDeletedRecordRelations, restoreRecordRelations } from "./collections.js";
 import { computeThreeWayUndoDoc } from "./changes.js";
 
 export interface SessionView {
@@ -145,7 +147,7 @@ export const sessionUndo = defineOp({
       throw new AppError("forbidden", "只有人类可以发起会话撤销");
     }
     const row = await c.query<SessionRow>(
-      "select * from agent_sessions where id = $1 and workspace_id = $2",
+      "select * from agent_sessions where id = $1 and workspace_id = $2 for update",
       [input.sessionId, ctx.principal.workspace_id],
     );
     const session = row.rows[0];
@@ -153,18 +155,6 @@ export const sessionUndo = defineOp({
     if (session.status === "reverted") {
       throw new AppError("bad_request", "会话已被撤销");
     }
-
-    // 查出已被 change.undo 单独撤销过的 changeId，避免重复回滚覆盖后续编辑
-    const undoneRes = await c.query<{ cid: string }>(
-      `select coalesce(payload->>'undoOf', payload->>'revertedChangeId') as cid
-         from changes
-        where workspace_id = $1
-          and op = 'change.undo'
-          and status = 'applied'
-          and (payload->>'undoOf' is not null or payload->>'revertedChangeId' is not null)`,
-      [ctx.principal.workspace_id],
-    );
-    const alreadyUndoneIds = new Set(undoneRes.rows.map((r) => r.cid).filter(Boolean));
 
     // 逆序取所有已应用且带 inverse 的变更
     const changes = await c.query<{
@@ -181,9 +171,21 @@ export const sessionUndo = defineOp({
       `select seq, id, op, principal_id, node_id, payload, inverse, risk_class, created_at
          from changes
         where session_id = $1 and status = 'applied' and inverse is not null
-        order by seq desc`,
+        order by seq desc for update`,
       [input.sessionId],
     );
+
+    // 查出已被 change.undo 单独撤销过的 changeId，避免重复回滚覆盖后续编辑
+    const undoneRes = await c.query<{ cid: string }>(
+      `select coalesce(payload->>'undoOf', payload->>'revertedChangeId') as cid
+         from changes
+        where workspace_id = $1
+          and op = 'change.undo'
+          and status = 'applied'
+          and (payload->>'undoOf' is not null or payload->>'revertedChangeId' is not null)`,
+      [ctx.principal.workspace_id],
+    );
+    const alreadyUndoneIds = new Set(undoneRes.rows.map((r) => r.cid).filter(Boolean));
 
     let reverted = 0;
     let skipped = 0;
@@ -230,7 +232,7 @@ export const sessionUndo = defineOp({
         let finalDoc: unknown = inv.doc;
         if (isBlockTree(inv.doc)) {
           const liveNodeRes = await c.query<{ doc: unknown }>(
-            "select doc from nodes where id = $1 and workspace_id = $2",
+            "select doc from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update",
             [inv.nodeId, ctx.principal.workspace_id],
           );
           const liveDoc: BlockTree = isBlockTree(liveNodeRes.rows[0]?.doc)
@@ -239,14 +241,7 @@ export const sessionUndo = defineOp({
           const merged = await computeThreeWayUndoDoc(
             c,
             ctx.principal.workspace_id,
-            {
-              seq: ch.seq,
-              op: ch.op,
-              nodeId: inv.nodeId,
-              principalId: ch.principal_id,
-              payload: ch.payload ?? {},
-              createdAt: ch.created_at,
-            },
+            ch.seq,
             inv.doc,
             liveDoc,
             input.force === true,
@@ -285,6 +280,7 @@ export const sessionUndo = defineOp({
             where id = $1 and deleted_at is null`,
           [inv.nodeId, ctx.principal.id],
         );
+        await clearDeletedRecordRelations(c, ctx, [inv.nodeId]);
         await c.query("delete from node_links where workspace_id = $1 and source_node_id = $2", [
           ctx.principal.workspace_id,
           inv.nodeId,
@@ -297,6 +293,7 @@ export const sessionUndo = defineOp({
             returning id, doc`,
           [inv.nodeIds, ctx.principal.id],
         );
+        await restoreRecordRelations(c, ctx, restored.rows.map(({ id }) => id));
         for (const r of restored.rows) {
           await syncNodeLinks(c, ctx.principal.workspace_id, r.id, r.doc);
           await syncNodeMentions(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
@@ -319,6 +316,7 @@ export const sessionUndo = defineOp({
             where id in (select id from d) and space_id <> $2`,
           [inv.nodeId, inv.spaceId, ctx.principal.id],
         );
+        await syncEffectiveAccessForWorkspace(c, ctx.principal.workspace_id, ctx.pool);
         reverted++;
       } else if (inv.kind === "node.updateTitle" && inv.nodeId && typeof inv.title === "string") {
         await c.query(
@@ -351,6 +349,7 @@ export const sessionUndo = defineOp({
             where id = $1 and deleted_at is null`,
           [inv.recordId, ctx.principal.id],
         );
+        await clearDeletedRecordRelations(c, ctx, [inv.recordId]);
         await clearOutgoingLinks(c, [inv.recordId]);
         reverted++;
       } else if (inv.kind === "record.update" && inv.recordId && inv.values) {

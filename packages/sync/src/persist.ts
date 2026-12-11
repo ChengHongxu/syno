@@ -10,13 +10,14 @@
  *    「这块是谁敲的」，落库时不能被会话主体整体覆盖。
  */
 import * as Y from "yjs";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { tx, setWorkspaceContext, withReadClient } from "@syno/db";
 import type { Schema } from "@tiptap/pm/model";
 import type { BlockTree } from "@syno/blocks";
-import { diffTrees, treeToInput } from "@syno/blocks";
+import { diffTrees, EMPTY_TREE, isBlockTree, treeToInput } from "@syno/blocks";
 import { yDocToTree } from "@syno/editor";
-import type { OpContext, OperationRegistry } from "@syno/operations";
-import { AppError } from "@syno/shared";
+import { loadEffectiveBlockRestrictions, resolveNodeAccessSummary, type OpContext, type OperationRegistry } from "@syno/operations";
+import { AppError, canonicalJson, sha256Hex } from "@syno/shared";
 import { EmptyDocError } from "./errors.js";
 
 export interface PersistDeps {
@@ -43,6 +44,7 @@ export interface PersistAppliedResult {
   changed: number;
   changeId: string;
   updatedAt: string;
+  docHash: string;
 }
 
 export interface PersistDivertedResult {
@@ -66,8 +68,74 @@ export interface PersistOptions {
   principal: OpContext["principal"];
   /** 触发协作连接的凭据 ID（可选，用于审计溯源） */
   credentialId?: string | null;
+  sessionTokenHash?: string;
+  writers?: CollabWriter[];
+  snapshotUpdate?: Uint8Array;
+  expectedDocHash?: string;
+  actByPrincipal?: OpContext["actByPrincipal"];
   /** 写入 changes 的说明，默认「协作编辑」 */
   rationale?: string;
+}
+
+export interface CollabWriter {
+  principal: OpContext["principal"];
+  credentialId: string;
+  sessionTokenHash?: string;
+  actByPrincipal?: OpContext["actByPrincipal"];
+}
+
+export function collabDocHash(doc: unknown): string {
+  return sha256Hex(canonicalJson(isBlockTree(doc) ? doc : EMPTY_TREE));
+}
+
+export class CollabWriterRevoked extends AppError {
+  constructor(
+    readonly writer: CollabWriter,
+    readonly reason: "syno:auth-denied" | "syno:acl-denied" = "syno:acl-denied",
+  ) {
+    super("forbidden", "协作凭据、主体或文档权限已失效");
+  }
+}
+
+export async function revalidateCollabAccess(c: PoolClient, writer: CollabWriter, nodeId: string, write: boolean) {
+  const { principal, credentialId, sessionTokenHash, actByPrincipal } = writer;
+  const result = await c.query<OpContext["principal"]>(
+    `select p.* from credentials cr join principals p on p.id = cr.principal_id
+      where cr.id = $1 and p.id = $2 and p.workspace_id = $3 and p.status = 'active'
+        and cr.revoked_at is null and (cr.expires_at is null or cr.expires_at > clock_timestamp())
+        and (coalesce(cr.inactivity_days, 0) <= 0 or coalesce(cr.last_used_at, cr.created_at) +
+             cr.inactivity_days * interval '1 day' > clock_timestamp())
+        and (cr.kind <> 'oauth' or exists (select 1 from oauth_tokens ot
+             where ot.credential_id = cr.id and ot.revoked_at is null))
+        and (cr.kind not in ('password', 'sso') or exists (select 1 from human_sessions hs
+             where hs.credential_id = cr.id and hs.principal_id = p.id and hs.session_token_hash = $4
+               and hs.revoked_at is null and hs.expires_at > clock_timestamp()))`,
+    [credentialId, principal.id, principal.workspace_id, sessionTokenHash ?? null],
+  );
+  const fresh = result.rows[0];
+  if (!fresh) throw new CollabWriterRevoked(writer, "syno:auth-denied");
+  const principals = [fresh];
+  if (actByPrincipal && actByPrincipal.id !== fresh.id) {
+    const delegate = await c.query<OpContext["principal"]>(
+      "select * from principals where id = $1 and workspace_id = $2 and status = 'active'",
+      [actByPrincipal.id, fresh.workspace_id],
+    );
+    if (!delegate.rows[0]) throw new CollabWriterRevoked(writer, "syno:auth-denied");
+    principals.push(delegate.rows[0]);
+  }
+  for (const subject of principals) {
+    const access = await resolveNodeAccessSummary(c, subject, nodeId);
+    if (!access.canView || access.deleted || (write && (!access.canEdit || subject.kind !== "human"))) {
+      throw new CollabWriterRevoked(writer);
+    }
+    const restrictions = await loadEffectiveBlockRestrictions(c, subject, nodeId, {
+      knownHumanOwner: subject.kind === "human" && access.isOwner,
+    });
+    if (restrictions.denyRead.size || (write && restrictions.denyWrite.size)) {
+      throw new CollabWriterRevoked(writer);
+    }
+  }
+
 }
 
 function isProposalOutput(val: unknown): val is { proposal: PersistProposalSummary } {
@@ -109,15 +177,52 @@ export async function persistDocument(
     throw new EmptyDocError(opts.nodeId);
   }
 
-  const ctx = makeContext(deps.pool, opts.principal, opts.credentialId ?? null);
-  const loaded = (await deps.registry.execute("node.get", { nodeId: opts.nodeId, includeDoc: true }, ctx)) as {
-    node: { updatedAt: string };
-    doc: BlockTree | null;
+  if (!opts.credentialId) throw new AppError("forbidden", "协作写入需要有效凭据");
+  const ctx = makeContext(deps.pool, opts.principal, opts.credentialId);
+  ctx.actByPrincipal = opts.actByPrincipal;
+  const currentWriter: CollabWriter = { ...opts, credentialId: opts.credentialId };
+  if (opts.principal.kind !== "human") throw new CollabWriterRevoked(currentWriter);
+  const writers = new Map<string, CollabWriter>();
+  for (const writer of [...(opts.writers ?? []), currentWriter]) {
+    writers.set(collabWriterKey(writer), writer);
+  }
+  const workspaceId = opts.principal.workspace_id;
+  const revalidate = async (c: PoolClient) => {
+    for (const writer of writers.values()) await revalidateCollabAccess(c, writer, opts.nodeId, true);
   };
-
-  const before: BlockTree = loaded.doc ?? { version: 1, root: [], blocks: {} };
+  let docHash = collabDocHash(projected);
+  const writeSnapshot = async (c: PoolClient, savedDoc?: BlockTree) => {
+    if (savedDoc) docHash = collabDocHash(savedDoc);
+    if (!opts.snapshotUpdate) return;
+    await c.query(
+      `insert into node_collab (node_id, workspace_id, state, last_editor, updated_at)
+       values ($1, $2, $3, $4, clock_timestamp()) on conflict (node_id) do update
+       set state = excluded.state, last_editor = excluded.last_editor, updated_at = excluded.updated_at`,
+      [opts.nodeId, workspaceId, Buffer.from(opts.snapshotUpdate), opts.principal.id],
+    );
+  };
+  const readDoc = (c: PoolClient, lock = false) => c.query<{ doc: unknown }>(
+    `select doc from nodes where id = $1 and workspace_id = $2 and deleted_at is null ${lock ? "for update" : ""}`,
+    [opts.nodeId, workspaceId],
+  );
+  const loaded = (await withReadClient(deps.pool, workspaceId, readDoc)).rows[0];
+  if (!loaded) throw new CollabWriterRevoked(currentWriter);
+  const before: BlockTree = isBlockTree(loaded.doc) ? loaded.doc : EMPTY_TREE;
+  const expected = opts.expectedDocHash ?? collabDocHash(before);
+  const assertSameDoc = (value: unknown) => {
+    if (collabDocHash(value) !== expected) throw new AppError("conflict", "协作正文基线已变更，文档需要重新同步");
+  };
+  assertSameDoc(before);
   const diff = diffTrees(before, projected);
-  if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
+  if (collabDocHash(projected) === expected) {
+    await tx(deps.pool, async (c) => {
+      await setWorkspaceContext(c, workspaceId);
+      const current = (await readDoc(c, true)).rows[0];
+      if (!current) throw new CollabWriterRevoked(currentWriter);
+      await revalidate(c);
+      assertSameDoc(current.doc);
+      await writeSnapshot(c);
+    });
     return null;
   }
 
@@ -128,7 +233,13 @@ export async function persistDocument(
       blocks: treeToInput(projected),
       rationale: opts.rationale ?? "协作编辑",
     },
-    ctx,
+    Object.assign(ctx, {
+      beforeCollabWrite: async (c: PoolClient, liveDoc: unknown) => {
+        await revalidate(c);
+        assertSameDoc(liveDoc);
+      },
+      afterCollabWrite: writeSnapshot,
+    }),
   );
 
   if (isProposalOutput(rawOut)) {
@@ -159,7 +270,12 @@ export async function persistDocument(
     changed: diff.changed.length,
     changeId: rawOut.changeId,
     updatedAt: rawOut.node.updatedAt,
+    docHash,
   };
+}
+
+export function collabWriterKey(writer: CollabWriter): string {
+  return `${writer.credentialId}:${writer.sessionTokenHash ?? ""}:${writer.actByPrincipal?.id ?? ""}`;
 }
 
 export function makeContext(

@@ -19,6 +19,7 @@ import { OperationRegistry, syncEffectiveAccessForWorkspace, type OpContext } fr
 import { ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
 import { buildServer } from "./http.js";
+import { createWorker } from "./worker.js";
 import type { Config } from "./config.js";
 import { readZip } from "./zip.js";
 
@@ -702,10 +703,13 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
       handle: "critic-bot",
       displayName: "审校 Critic",
       trustLevel: 0,
+      agentKind: "critic",
       initialRelation: "viewer",
       spaceIds: [spaceAId],
     })
   ).agent;
+
+  await pool.query("update spaces set critic_agent_id = $2 where id = $1", [spaceAId, criticBot.id]);
 
   const doc = (
     await execAs<{ node: { id: string } }>(ownerId, "node.create", {
@@ -715,11 +719,29 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     })
   ).node.id;
 
+  await pool.query(
+    "insert into space_guidelines (id,workspace_id,space_id,title,rule_text,created_by) values ($1,$2,$3,$4,$5,$6)",
+    [ulid(), wsA, spaceAId, "接口规则", "禁止：破坏性修改", ownerId],
+  );
   const prop = await execAs<{ proposal: { id: string } }>(writerBot.id, "node.patchBlocks", {
     nodeId: doc,
     patches: [{ op: "update", blockId: "api-1", text: "v2 破坏性修改" }],
     rationale: "更新接口字段",
   });
+
+  const worker = createWorker(pool, { outboxBatchSize: 500 });
+  await worker.runOutboxOnce();
+  await worker.runOutboxOnce();
+  const tasks = await pool.query<{ scope_grant: { relation: string } }>(
+    "select scope_grant from agent_tasks where review_proposal_id = $1 and assignee_agent_id = $2",
+    [prop.proposal.id, criticBot.id],
+  );
+  assert.deepEqual(tasks.rows.map((task) => task.scope_grant.relation), ["viewer"]);
+  const dispatch = await pool.query<{ task_id: string }>(
+    `select payload->>'taskId' as task_id from outbox_events
+      where op = 'agent.dispatchTask' and payload->>'proposalId' = $1`, [prop.proposal.id],
+  );
+  assert.equal(dispatch.rows.length, 1);
 
   // 禁止自审
   await assert.rejects(
@@ -758,15 +780,26 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
   const targetProp = listed.proposals.find((p) => p.id === prop.proposal.id);
   assert.ok(targetProp);
   assert.equal(targetProp.status, "open", "Critic 初审不得改变提案 open 状态");
-  assert.equal(targetProp.reviews?.length, 1);
-  assert.equal(targetProp.reviews?.[0]?.verdict, "block_recommended");
+  assert.equal(targetProp.reviews?.length, 2);
+  assert.equal(targetProp.reviews?.find((review) => review.id === rev.review.id)?.verdict, "block_recommended");
 
-  const revList = await execAs<{ reviews: Array<{ id: string }> }>(
+  const revList = await execAs<{ reviews: Array<{ id: string; findings: Array<{ category: string; blockId?: string }> }> }>(
     criticBot.id,
     "proposal.listReviews",
     { proposalId: prop.proposal.id },
   );
-  assert.equal(revList.reviews.length, 1);
+  assert.equal(revList.reviews.length, 2);
+  assert.deepEqual(revList.reviews.flatMap(({ findings }) => findings)
+    .filter(({ category }) => category === "space_guideline").map(({ blockId }) => blockId), ["api-1"]);
+
+  await execAs(ownerId, "blockAcl.upsert", {
+    nodeId: doc, blockId: "api-1", subject: `principal:${limitedHumanId}`, effect: "deny_read",
+  });
+  const limitedReviews = await execAs<{ reviews: Array<{ findings: Array<{ blockId?: string }> }> }>(
+    limitedHumanId, "proposal.listReviews", { proposalId: prop.proposal.id },
+  );
+  assert.equal(limitedReviews.reviews.length, 2);
+  assert.ok(limitedReviews.reviews.every(({ findings }) => findings.every(({ blockId }) => blockId !== "api-1")));
 
   // 人类驳回提案并勾选 saveAsGuideline → 自动沉淀到 space_guidelines
   const rejRes = await execAs<{ ok: boolean; guidelineIds?: string[] }>(ownerId, "proposal.reject", {
@@ -886,6 +919,9 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   );
 
   // 在公开块发表评论并 @comment-bot → 应写入 node_mentions 与 agent.mention outbox
+  await execAs(ownerId, "node.patchBlocks", {
+    nodeId: docA, patches: [{ op: "update", blockId: "vis-1", text: "正文 @comment-bot" }],
+  });
   const cmMention = await execAs<{ comment: { id: string } }>(ownerId, "comment.create", {
     nodeId: docA,
     blockId: "vis-1",
@@ -899,6 +935,19 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   );
   assert.equal(outboxEv.rows.length, 1);
   assert.equal(outboxEv.rows[0]!.payload["agentId"], mentionBot.id);
+  const bothSources = await pool.query<{ source: string }>(
+    `select source from node_mentions where source_node_id = $1 and target_principal_id = $2 and block_id = 'vis-1'
+     order by source`, [docA, mentionBot.id],
+  );
+  assert.deepEqual(bothSources.rows, [{ source: "comment" }, { source: "doc" }]);
+  await execAs(ownerId, "node.patchBlocks", {
+    nodeId: docA, patches: [{ op: "update", blockId: "vis-1", text: "正文重新索引" }],
+  });
+  const mention = await pool.query<{ source: string }>(
+    "select source from node_mentions where source_node_id = $1 and target_principal_id = $2 and block_id = 'vis-1'",
+    [docA, mentionBot.id],
+  );
+  assert.deepEqual(mention.rows, [{ source: "comment" }]);
 
   // Agent 在会话内发表评论并解决 owner 的评论 → session.undo 应完整撤回
   const sess = (
@@ -1050,9 +1099,13 @@ test("7. 3-Way Merge Undo + deny_write 保护 + 审计锚点 + 公开分享与�
   });
 
   // 3-Way Merge 撤销 patchA：块 A 回退至 A0，同时必须完整保留人类对块 B 的 B1-human！
-  const undoRes = await execAs<{ ok: boolean; skippedBlocks: string[] }>(ownerId, "change.undo", {
-    changeId: patchA.changeId,
-  });
+  const attempts = await Promise.allSettled([1, 2].map(() =>
+    execAs<{ ok: boolean; skippedBlocks: string[] }>(ownerId, "change.undo", { changeId: patchA.changeId }),
+  ));
+  const [success, duplicate] = attempts.sort((a, b) => Number(a.status === "rejected") - Number(b.status === "rejected"));
+  assert.ok(success?.status === "fulfilled" && duplicate?.status === "rejected");
+  assert.match(String(duplicate.reason), /该变更已被撤销/);
+  const undoRes = success.value;
   assert.equal(undoRes.ok, true);
   assert.deepEqual(undoRes.skippedBlocks, []);
 
@@ -1061,6 +1114,11 @@ test("7. 3-Way Merge Undo + deny_write 保护 + 审计锚点 + 公开分享与�
   }>(ownerId, "node.get", { nodeId: doc });
   assert.equal(afterUndo.doc.blocks["u-a"]?.content[0]?.text, "A0");
   assert.equal(afterUndo.doc.blocks["u-b"]?.content[0]?.text, "B1-human");
+  const missingBaseline = await execAs<{ changeId: string }>(ownerId, "node.patchBlocks", {
+    nodeId: doc, patches: [{ op: "update", blockId: "u-b", text: "B2-human" }],
+  });
+  await pool.query("update changes set after_doc = null where id = $1", [missingBaseline.changeId]);
+  await assert.rejects(execAs(ownerId, "change.undo", { changeId: missingBaseline.changeId }), /缺少可验证的后态快照/);
 
   // session.undo 应识别 payload->>'undoOf' 并跳过已被 change.undo 撤回的 patchA
   const sessUndo = await execAs<{ reverted: number; skipped: number }>(ownerId, "session.undo", {

@@ -10,6 +10,7 @@
  * 变更关联：changes.proposal_id FK（migration 0010）取代之前的时间窗口 hack。
  */
 
+import { EMPTY_TREE, blockText, diffTrees, normalizeTree, patchTree, treeText, type InputBlock, type BlockPatch } from "@syno/blocks";
 import { ulid, AppError } from "@syno/shared";
 import type { PoolClient } from "pg";
 import type { AgentSpaceTrustRow, ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
@@ -20,6 +21,7 @@ import { planProposalExecution, type ProposalSelection } from "./proposal-partia
 import {
   captureProposalBaseSnapshots,
   evaluateProposalChangesStaleness,
+  normalizeBaseSnapshots,
   resolveSnapshotNodeId,
 } from "./proposal-stale.js";
 import {
@@ -97,6 +99,14 @@ export async function createProposal(
   const proposalId = ulid();
   const baseSnapshots = await captureProposalBaseSnapshots(c, ctx.principal.workspace_id, changes);
 
+  for (const change of changes) {
+    const nodeId = resolveSnapshotNodeId(change.nodeId, change.payload);
+    const expected = change.payload.expectedUpdatedAt;
+    if (nodeId && typeof expected === "string" && baseSnapshots?.[nodeId]?.updatedAt !== expected) {
+      throw new AppError("conflict", "提案的文档基线已过期，请检查并重新提交");
+    }
+  }
+
   await c.query(
     `insert into proposals
        (id, workspace_id, session_id, author_id, title, rationale, risk_class, base_risk, risk_reasons, base_snapshots, status)
@@ -120,6 +130,76 @@ export async function createProposal(
     await c.query(
       `update changes set status = 'pending_approval', proposal_id = $2 where id = $1`,
       [change.id, proposalId],
+    );
+  }
+
+  const spaces = await resolveProposalSpaceIds(c, ctx.principal.workspace_id,
+    changes.map((change) => ({ ...change, node_id: change.nodeId })));
+  const guidelines = await c.query<{ id: string; space_id: string; rule_text: string }>(
+    "select id, space_id, rule_text from space_guidelines where workspace_id = $1 and space_id = any($2::text[]) and enabled order by id",
+    [ctx.principal.workspace_id, spaces],
+  );
+  const findings: Array<{ severity: "medium" | "high"; message: string; category: string; changeId: string; blockId?: string }> = [];
+  for (const change of changes) {
+    const nodeId = resolveSnapshotNodeId(change.nodeId, change.payload);
+    const before = (nodeId && baseSnapshots?.[nodeId]?.tree) || EMPTY_TREE;
+    const { blocks, patches } = change.payload;
+    let after;
+    try {
+      if (Array.isArray(blocks)) after = normalizeTree(blocks as InputBlock[], ctx.principal.id);
+      else if (change.op === "node.patchBlocks" && Array.isArray(patches)) {
+        after = patchTree(before, patches as BlockPatch[], ctx.principal.id);
+      }
+    } catch {
+      findings.push({ severity: "high", category: "invalid_edit", message: "正文修改无法应用到提案基线", changeId: change.id });
+    }
+    if (!after) continue;
+    const diff = diffTrees(before, after);
+    if (diff.before >= 3 && diff.removed.length / diff.before >= 0.5) {
+      findings.push({ severity: "high", category: "large_deletion", message: "提案删除了至少一半的原有块", changeId: change.id });
+    }
+    if (!treeText(after).trim() && Object.values(after.blocks).every((block) => block.type === "paragraph")) {
+      findings.push({ severity: "high", category: "empty_document", message: "提案会写入空正文", changeId: change.id });
+    }
+    for (const blockId of [...diff.added, ...diff.changed]) {
+      const block = after.blocks[blockId];
+      if (block && !block.provenance) {
+        findings.push({ severity: "medium", category: "missing_provenance", message: "块缺少 provenance",
+          changeId: change.id, ...(before.blocks[blockId] ? { blockId } : {}) });
+      }
+    }
+    const changeSpaces = await resolveProposalSpaceIds(c, ctx.principal.workspace_id, [{ ...change, node_id: change.nodeId }]);
+    const blockTexts = Object.values(after.blocks).map((block) => ({
+      id: block.id,
+      text: blockText(block).normalize("NFKC").toLowerCase(),
+    }));
+    for (const rule of guidelines.rows) {
+      if (!changeSpaces.includes(rule.space_id)) continue;
+      const prohibited = /(?:禁止|禁用|不得|forbid(?:den)?|ban(?:ned)?)\s*[:：]?\s*["“「]?([^\n。；;"”」]+)/gi;
+      const keywords = [...rule.rule_text.matchAll(prohibited)].map((match) =>
+        match[1]!.trim().normalize("NFKC").toLowerCase(),
+      ).filter(Boolean);
+      for (const { id: blockId, text } of blockTexts) {
+        if (!keywords.some((keyword) => text.includes(keyword))) continue;
+        findings.push({ severity: "high", category: "space_guideline", message: `命中空间准则 ${rule.id}`, changeId: change.id, blockId });
+      }
+    }
+  }
+  await c.query(
+    `insert into proposal_reviews
+       (id, workspace_id, proposal_id, reviewer_kind, verdict, risk_summary, findings, system_preflight)
+     values ($1,$2,$3,'service',$4,$5,$6::jsonb,true) on conflict do nothing`,
+    [ulid(), ctx.principal.workspace_id, proposalId,
+      findings.some((finding) => finding.severity === "high") ? "block_recommended" : findings.length ? "warn" : "pass",
+      findings.length ? `系统预检发现 ${findings.length} 项需复核问题` : "系统预检规则未发现问题",
+      JSON.stringify(findings.slice(0, 50))],
+  );
+  if (changes[0]) {
+    await c.query(
+      `insert into outbox_events (id, workspace_id, change_id, op, change_status, risk_class, actor_id, actor_kind, space_id, payload)
+       values ($1,$2,$3,'proposal.review_requested','pending_approval',$4,$5,$6,$7,$8::jsonb)`,
+      [ulid(), ctx.principal.workspace_id, changes[0].id, riskClass, ctx.principal.id, ctx.principal.kind,
+        spaces.length === 1 ? spaces[0] : null, JSON.stringify({ proposalId })],
     );
   }
 
@@ -232,9 +312,6 @@ export async function approveProposal(
     [proposalId],
   );
 
-  // 细粒度校验：审批人必须对提案涉及的所有空间/节点持有 approver 权限
-  await assertCanApproveProposal(c, ctx, pendingRes.rows);
-
   if (!ctx.runOp) {
     throw new AppError("internal", "approveProposal 需要 ctx.runOp，请通过 OperationRegistry 执行");
   }
@@ -250,6 +327,28 @@ export async function approveProposal(
   const author = authorRes.rows[0];
   if (!author) throw new AppError("not_found", "提案作者不存在");
 
+  if (author.status !== "active") throw new AppError("forbidden", "提案作者已停用");
+  if (author.kind === "agent") {
+    const workspace = await c.query<{ agents_frozen: boolean }>(
+      "select agents_frozen from workspaces where id = $1 for share", [ctx.principal.workspace_id],
+    );
+    if (workspace.rows[0]?.agents_frozen) throw new AppError("forbidden", "工作空间已停用 Agent 写入");
+  }
+  const nodeIds = pendingRes.rows.flatMap((change) => [
+    resolveSnapshotNodeId(change.node_id, change.payload),
+    typeof change.payload.parentId === "string" ? change.payload.parentId : null,
+  ]).filter((id): id is string => id !== null);
+  await c.query("select id from nodes where workspace_id = $1 and id = any($2::text[]) order by id for update",
+    [ctx.principal.workspace_id, nodeIds]);
+  // 细粒度校验：审批人必须对提案涉及的所有空间/节点持有 approver 权限
+  await assertCanApproveProposal(c, ctx, pendingRes.rows);
+
+  if (author.kind === "agent") {
+    for (const spaceId of await resolveProposalSpaceIds(c, ctx.principal.workspace_id, pendingRes.rows)) {
+      await loadEffectiveTrustLevel(c, author, spaceId);
+    }
+  }
+
   // 在重放修改数据库之前规划要执行的变更与载荷（传入审批人主体确保隐藏块不泄漏至 resolution）
   const plan = await planProposalExecution(
     c,
@@ -263,19 +362,14 @@ export async function approveProposal(
   const ignoreStale = options?.force === true || options?.allowStale === true;
   let replayItems = plan.executions;
 
-  if (ignoreStale) {
-    replayItems = plan.executions.map((item) => {
-      if (
-        (item.change.op === "node.setBlocks" || item.change.op === "node.patchBlocks") &&
-        "expectedUpdatedAt" in item.payload
-      ) {
-        const nextPayload = { ...item.payload };
-        delete nextPayload.expectedUpdatedAt;
-        return { change: item.change, payload: nextPayload };
-      }
-      return item;
-    });
-  } else if (proposal.base_snapshots) {
+  const snapshots = normalizeBaseSnapshots(proposal.base_snapshots);
+  for (const { change, payload } of plan.executions) {
+    const nodeId = resolveSnapshotNodeId(change.node_id, payload);
+    if ((change.op === "node.setBlocks" || change.op === "node.patchBlocks") && (!nodeId || !snapshots[nodeId])) {
+      throw new AppError("conflict", "提案缺少正文基线，请检查并重新提交");
+    }
+  }
+  if (!ignoreStale) {
     const staleness = await evaluateProposalChangesStaleness(
       c,
       ctx.principal.workspace_id,
@@ -331,7 +425,17 @@ export async function approveProposal(
 
   // 重放每个被选中的变更（runOp 内部会按作者身份重新做权限与风险判定）
   for (const item of replayItems) {
-    await ctx.runOp(item.change.op, item.payload, replayCtx, c);
+    const payload = { ...item.payload };
+    if (item.change.op === "node.setBlocks" || item.change.op === "node.patchBlocks") {
+      const nodeId = resolveSnapshotNodeId(item.change.node_id, payload);
+      const current = await c.query<{ updated_at: Date }>(
+        "select updated_at from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
+        [nodeId, ctx.principal.workspace_id],
+      );
+      if (!current.rows[0]) throw new AppError("conflict", "提案目标文档已删除");
+      payload.expectedUpdatedAt = current.rows[0].updated_at.toISOString();
+    }
+    await ctx.runOp(item.change.op, payload, replayCtx, c);
   }
 
   const appliedCount = replayItems.length;

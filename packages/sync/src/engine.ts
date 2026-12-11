@@ -3,6 +3,7 @@
  * 因此这里只有读/合并写两个动作，没有 schema 迁移、没有快照版本链——
  * 那些能力属于块树（node.doc + changes）。
  */
+import { withReadClient, setWorkspaceContext, tx } from "@syno/db";
 import type { Pool } from "pg";
 import * as Y from "yjs";
 
@@ -18,10 +19,10 @@ export class CollabStore {
 
   /** 读一个会话的二进制状态；不存在返回 null（新文档） */
   async load(workspaceId: string, nodeId: string): Promise<Uint8Array | null> {
-    const res = await this.pool.query<{ state: Buffer }>(
+    const res = await withReadClient(this.pool, workspaceId, (c) => c.query<{ state: Buffer }>(
       "select state from node_collab where node_id = $1 and workspace_id = $2",
       [nodeId, workspaceId],
-    );
+    ));
     const buf = res.rows[0]?.state;
     return buf ? new Uint8Array(buf) : null;
   }
@@ -40,6 +41,7 @@ export class CollabStore {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
+      await setWorkspaceContext(client, workspaceId);
       const res = await client.query<{ state: Buffer }>(
         "select state from node_collab where node_id = $1 for update",
         [nodeId],
@@ -70,16 +72,16 @@ export class CollabStore {
    * 返回是否命中已有记录（未命中时调用方可回退至完整 store）。
    */
   async touchUpdatedAt(workspaceId: string, nodeId: string): Promise<boolean> {
-    const res = await this.pool.query(
-      "update node_collab set updated_at = now() where node_id = $1 and workspace_id = $2",
-      [nodeId, workspaceId],
-    );
+    const res = await tx(this.pool, async (c) => {
+      await setWorkspaceContext(c, workspaceId);
+      return c.query("update node_collab set updated_at = now() where node_id = $1 and workspace_id = $2", [nodeId, workspaceId]);
+    });
     return (res.rowCount ?? 0) > 0;
   }
 
   /** 只读诊断：某个节点的协作态元信息 */
   async meta(workspaceId: string, nodeId: string): Promise<CollabRow | null> {
-    const res = await this.pool.query<{
+    const res = await withReadClient(this.pool, workspaceId, (c) => c.query<{
       state: Buffer;
       last_editor: string | null;
       last_change_seq: string | null;
@@ -87,7 +89,7 @@ export class CollabStore {
     }>(
       "select state, last_editor, last_change_seq, updated_at from node_collab where node_id = $1 and workspace_id = $2",
       [nodeId, workspaceId],
-    );
+    ));
     const r = res.rows[0];
     if (!r) return null;
     return {

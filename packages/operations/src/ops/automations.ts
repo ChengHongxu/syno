@@ -4,19 +4,19 @@
  * 复用与 Webhook 相同的过滤 DSL（compileWebhookFilter / matchesWebhookFilter），
  * 所有动作通过 OperationRegistry / ctx.runOp 执行，严格遵守 Zanzibar ACL、风险治理与 hash 链审计。
  */
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import type { PrincipalRow } from "@syno/db";
+import { tx, setWorkspaceContext, withReadClient, type PrincipalRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
-import { assertAccess, subjectOf } from "../policy.js";
+import { assertAccess, assertDelegatedAccess, resolveNodeAccessSummary, subjectOf } from "../policy.js";
 import {
   compileWebhookFilter,
   describeWebhookFilter,
   matchesWebhookFilter,
 } from "../webhook-filter.js";
-import { readResponseExcerpt, validateWebhookTargetUrl } from "../webhook-dispatch.js";
+import { validateWebhookTargetUrl } from "../webhook-dispatch.js";
 
 export type AutomationTriggerType = "event" | "schedule" | "manual";
 export type AutomationActionType =
@@ -51,7 +51,7 @@ export interface AutomationRunView {
   ruleId: string;
   ruleName?: string;
   triggerEventId: string | null;
-  status: "success" | "failed" | "skipped";
+  status: "pending" | "success" | "failed" | "skipped";
   summary: string;
   error: string | null;
   createdAt: string;
@@ -70,6 +70,8 @@ interface AutomationRuleRow {
   action_type: AutomationActionType;
   action_config: Record<string, unknown> | null;
   last_run_at: Date | null;
+  next_run_at: Date | null;
+  execution_principal_id: string;
   created_by: string;
   created_at: Date;
   updated_at: Date;
@@ -81,7 +83,7 @@ interface AutomationRunRow {
   rule_id: string;
   rule_name?: string | null;
   trigger_event_id: string | null;
-  status: "success" | "failed" | "skipped";
+  status: "pending" | "success" | "failed" | "skipped";
   summary: string;
   error: string | null;
   created_at: Date;
@@ -121,7 +123,7 @@ const AutomationRunViewSchema = z.object({
   ruleId: z.string(),
   ruleName: z.string().optional(),
   triggerEventId: z.string().nullable(),
-  status: z.enum(["success", "failed", "skipped"]),
+  status: z.enum(["pending", "success", "failed", "skipped"]),
   summary: z.string(),
   error: z.string().nullable(),
   createdAt: z.string(),
@@ -175,14 +177,73 @@ function nonEmptyStr(v: unknown): string | null {
   return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
 }
 
-function validateCronExpr(cronExpr: string | null | undefined): string | null {
-  if (!cronExpr || !cronExpr.trim()) return null;
-  const trimmed = cronExpr.trim();
-  const fields = trimmed.split(/\s+/);
-  if (fields.length !== 5 || fields.some((f) => !/^[0-9*,/-]+$/.test(f))) {
-    throw new AppError("bad_request", `无效的 5 段 Cron 表达式: "${cronExpr}"`);
+export function nextCronRun(expression: string, after = new Date()): Date {
+  const fields = expression.trim().split(/\s+/);
+  const limits = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
+  const invalid = () => new AppError("bad_request", `无效的 5 段 Cron 表达式：${expression}`);
+  if (fields.length !== 5) throw invalid();
+  const [minutes, hours, days, months, weekdays] = limits.map(([min, max], index) => {
+    const values = new Set<number>();
+    const names = index === 3 ? "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(" ")
+      : index === 4 ? "SUN MON TUE WED THU FRI SAT".split(" ") : [];
+    const field = fields[index]!.toUpperCase().replace(/[A-Z]{3}/g, (name) => {
+      const offset = names.indexOf(name);
+      return offset < 0 ? name : String(min + offset);
+    });
+    for (const item of field.split(",")) {
+      const range = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(item);
+      if (!range) throw invalid();
+      const start = range[1] === "*" ? min : Number(range[1]);
+      const end = range[2] ? Number(range[2]) : (range[1] === "*" || range[3] ? max : start);
+      const step = range[3] ? Number(range[3]) : 1;
+      if (start < min || end > max || end < start || step < 1 || (range[1] === "*" && range[2])) throw invalid();
+      for (let value = start; value <= end; value += step) values.add(index === 4 ? value % 7 : value);
+    }
+    return values;
+  });
+  const searchFrom = Math.floor(after.getTime() / 60_000) * 60_000 + 60_000;
+  const day = new Date(searchFrom);
+  day.setUTCHours(0, 0, 0, 0);
+  const allowedHours = [...hours!].sort((a, b) => a - b);
+  const allowedMinutes = [...minutes!].sort((a, b) => a - b);
+  for (let i = 0; i < 366 * 8; i++, day.setUTCDate(day.getUTCDate() + 1)) {
+    if (!months!.has(day.getUTCMonth() + 1)) continue;
+    const dayMatch = days!.has(day.getUTCDate());
+    const weekdayMatch = weekdays!.has(day.getUTCDay());
+    const wildcard = fields[2]!.startsWith("*") || fields[4]!.startsWith("*");
+    if (!(wildcard ? dayMatch && weekdayMatch : dayMatch || weekdayMatch)) continue;
+    for (const hour of allowedHours) {
+      for (const minute of allowedMinutes) {
+        const time = day.getTime() + (hour * 60 + minute) * 60_000;
+        if (time >= searchFrom) return new Date(time);
+      }
+    }
   }
-  return trimmed;
+  throw invalid();
+}
+
+function scheduleNext(trigger: AutomationTriggerType, cron: string | null, enabled: boolean) {
+  if (trigger !== "schedule") return null;
+  if (!cron) throw new AppError("bad_request", "定时规则需要 5 段 Cron 表达式");
+  const next = nextCronRun(cron);
+  return enabled ? next : null;
+}
+
+async function assertActionAccess(
+  c: PoolClient, ctx: OpContext, type: AutomationActionType, config: Record<string, unknown>, scope: string | null,
+) {
+  const nodeId = nonEmptyStr(config.targetNodeId) ?? nonEmptyStr(config.nodeId);
+  const spaceId = nonEmptyStr(config.spaceId) ?? scope;
+  const canEdit = (target: { type: "node" | "space"; id: string }) =>
+    assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", target, ctx.pool);
+  if (nodeId && ["set_prop", "set_review_state", "dispatch_agent"].includes(type)) {
+    await canEdit({ type: "node", id: nodeId });
+  }
+  if (spaceId && (type === "create_from_template" || type === "dispatch_agent")) {
+    await canEdit({ type: "space", id: spaceId });
+  }
+  const parentId = nonEmptyStr(config.parentId);
+  if (type === "create_from_template" && parentId) await canEdit({ type: "node", id: parentId });
 }
 
 async function validateActionConfig(
@@ -282,7 +343,9 @@ export const automationCreate = defineOp({
     const wsId = ctx.principal.workspace_id;
     const trimmedDsl = input.filterDsl.trim();
     compileWebhookFilter(trimmedDsl);
-    const cron = validateCronExpr(input.cronExpr);
+    const cron = input.cronExpr?.trim() || null;
+    const nextRun = scheduleNext(input.triggerType, cron, input.enabled);
+    await assertActionAccess(c, ctx, input.actionType, input.actionConfig, input.spaceId ?? null);
     await validateActionConfig(input.actionType, input.actionConfig);
 
     if (input.spaceId) {
@@ -296,8 +359,8 @@ export const automationCreate = defineOp({
     const id = ulid();
     const res = await c.query<AutomationRuleRow>(
       `insert into automation_rules
-        (id, workspace_id, space_id, name, description, enabled, trigger_type, filter_dsl, cron_expr, action_type, action_config, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12)
+        (id, workspace_id, space_id, name, description, enabled, trigger_type, filter_dsl, cron_expr, action_type, action_config, created_by, execution_principal_id, next_run_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$12,$13)
        returning *`,
       [
         id,
@@ -312,6 +375,7 @@ export const automationCreate = defineOp({
         input.actionType,
         JSON.stringify(input.actionConfig),
         ctx.principal.id,
+        nextRun,
       ],
     );
     const row = res.rows[0]!;
@@ -362,15 +426,16 @@ export const automationUpdate = defineOp({
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
     const curRes = await c.query<AutomationRuleRow>(
-      "select * from automation_rules where id = $1 and workspace_id = $2",
+      "select * from automation_rules where id = $1 and workspace_id = $2 for update",
       [input.ruleId, wsId],
     );
     const cur = curRes.rows[0];
     if (!cur) throw new AppError("not_found", "自动化规则不存在");
 
-    await assertAccess(
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       cur.space_id ? { type: "space", id: cur.space_id } : { type: "workspace", id: wsId },
     );
@@ -380,13 +445,19 @@ export const automationUpdate = defineOp({
       compileWebhookFilter(nextDsl);
     }
     const nextCron =
-      input.cronExpr !== undefined ? validateCronExpr(input.cronExpr) : cur.cron_expr;
+      input.cronExpr !== undefined ? (input.cronExpr?.trim() || null) : cur.cron_expr;
     const nextActionType = input.actionType ?? cur.action_type;
     const nextActionConfig = input.actionConfig ?? cur.action_config ?? {};
-    if (input.actionType !== undefined || input.actionConfig !== undefined) {
+    const executionChanged = input.name !== undefined || input.actionType !== undefined || input.actionConfig !== undefined ||
+      input.filterDsl !== undefined || input.cronExpr !== undefined || input.enabled === true;
+    if (executionChanged) {
+      await assertActionAccess(c, ctx, nextActionType, nextActionConfig, cur.space_id);
       await validateActionConfig(nextActionType, nextActionConfig);
     }
 
+    const enabled = input.enabled ?? cur.enabled;
+    const nextRun = input.enabled !== undefined || input.cronExpr !== undefined
+      ? scheduleNext(cur.trigger_type, nextCron, enabled) : cur.next_run_at;
     const updated = await c.query<AutomationRuleRow>(
       `update automation_rules
           set name = $3,
@@ -396,6 +467,8 @@ export const automationUpdate = defineOp({
               cron_expr = $7,
               action_type = $8,
               action_config = $9::jsonb,
+              execution_principal_id = $10,
+              next_run_at = $11,
               updated_at = now()
         where id = $1 and workspace_id = $2
         returning *`,
@@ -409,6 +482,8 @@ export const automationUpdate = defineOp({
         nextCron,
         nextActionType,
         JSON.stringify(nextActionConfig),
+        executionChanged ? ctx.principal.id : cur.execution_principal_id,
+        nextRun,
       ],
     );
 
@@ -478,16 +553,7 @@ export const automationDelete = defineOp({
   },
 });
 
-interface PendingAutomationWebhook {
-  runId: string;
-  ruleId: string;
-  ruleName: string;
-  targetUrl: string;
-  allowLocal: boolean;
-  payload: Record<string, unknown>;
-}
-
-const pendingWebhookDeliveries = new Map<string, PendingAutomationWebhook>();
+type AutomationExecutionContext = OpContext & { scheduled?: boolean };
 
 export const automationRun = defineOp({
   name: "automation.run",
@@ -510,16 +576,26 @@ export const automationRun = defineOp({
   humanOnly: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
+    const scheduled = (ctx as AutomationExecutionContext).scheduled === true;
+    const automatic = scheduled || ctx.automationDepth !== undefined;
+    if (!automatic && input.triggerEventId) {
+      throw new AppError("bad_request", "触发事件 ID 由 Worker 指定");
+    }
     const ruleRes = await c.query<AutomationRuleRow>(
-      "select * from automation_rules where id = $1 and workspace_id = $2",
+      `select * from automation_rules where id = $1 and workspace_id = $2
+       ${scheduled ? "and enabled and trigger_type = 'schedule' and next_run_at <= now() for update skip locked" : "for update"}`,
       [input.ruleId, wsId],
     );
     const rule = ruleRes.rows[0];
     if (!rule) throw new AppError("not_found", "自动化规则不存在");
 
-    await assertAccess(
+    if (automatic && (!rule.enabled || ctx.principal.id !== rule.execution_principal_id)) {
+      throw new AppError("conflict", "自动化规则的执行身份已变更");
+    }
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       rule.space_id ? { type: "space", id: rule.space_id } : { type: "workspace", id: wsId },
     );
@@ -535,7 +611,18 @@ export const automationRun = defineOp({
     const runId = ulid();
     const triggerEventId = input.triggerEventId ?? null;
 
-    let status: "success" | "failed" | "skipped" = "success";
+    let status: "pending" | "success" | "failed" | "skipped" = "success";
+    let webhook: { targetUrl: string; allowLocal: boolean } | null = null;
+    const existing = input.triggerEventId ? await c.query<AutomationRunRow>(
+      "select * from automation_runs where rule_id = $1 and trigger_event_id = $2", [rule.id, triggerEventId],
+    ) : null;
+    if (existing?.rows[0]?.status === "failed") {
+      await c.query("delete from automation_runs where id = $1", [existing.rows[0].id]);
+    } else if (existing?.rows[0]) {
+      ctx.audit.audited = true;
+      return { run: toRunView({ ...existing.rows[0], rule_name: rule.name }) };
+    }
+
     let summary = "";
     let errorMsg: string | null = null;
 
@@ -662,24 +749,8 @@ export const automationRun = defineOp({
           }
           const allowLocal = Boolean(cfg["allowLocal"]);
           await validateWebhookTargetUrl(targetUrl, allowLocal);
-          pendingWebhookDeliveries.set(runId, {
-            runId,
-            ruleId: rule.id,
-            ruleName: rule.name,
-            targetUrl,
-            allowLocal,
-            payload: {
-              type: "syno.automation",
-              workspaceId: wsId,
-              ruleId: rule.id,
-              ruleName: rule.name,
-              runId,
-              triggerEventId,
-              targetNodeId: input.targetNodeId ?? null,
-              triggeredBy: ctx.principal.id,
-              occurredAt: new Date().toISOString(),
-            },
-          });
+          webhook = { targetUrl, allowLocal };
+          status = "pending";
           summary = `待投递 Webhook 至 ${targetUrl}`;
           break;
         }
@@ -703,11 +774,11 @@ export const automationRun = defineOp({
       [runId, wsId, rule.id, triggerEventId, status, summary, errorMsg],
     );
     await c.query(
-      "update automation_rules set last_run_at = now(), updated_at = now() where id = $1 and workspace_id = $2",
-      [rule.id, wsId],
+      "update automation_rules set last_run_at = now(), next_run_at = $3 where id = $1 and workspace_id = $2",
+      [rule.id, wsId, scheduled ? scheduleNext(rule.trigger_type, rule.cron_expr, true) : rule.next_run_at],
     );
 
-    await recordChange(c, ctx, {
+    const change = await recordChange(c, ctx, {
       op: "automation.run",
       riskClass: 2,
       nodeId: input.targetNodeId ?? null,
@@ -723,62 +794,18 @@ export const automationRun = defineOp({
       inverse: null,
     });
 
-    return {
-      run: toRunView({ ...runRes.rows[0]!, rule_name: rule.name }),
-    };
-  },
-  async afterCommit(_input, txResult, ctx) {
-    const pending = pendingWebhookDeliveries.get(txResult.run.id);
-    if (!pending) return txResult;
-    pendingWebhookDeliveries.delete(txResult.run.id);
-
-    let nextStatus: "success" | "failed" = "success";
-    let nextSummary = "";
-    let nextError: string | null = null;
-    try {
-      await validateWebhookTargetUrl(pending.targetUrl, pending.allowLocal, { resolveDns: true });
-      const res = await fetch(pending.targetUrl, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "user-agent": "Syno-Automation/0.1",
-          "x-syno-automation-rule": pending.ruleId,
-          "x-syno-automation-run": pending.runId,
-        },
-        body: JSON.stringify(pending.payload),
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-      });
-      const excerpt = await readResponseExcerpt(res, 16_384, 200);
-      if (res.status >= 200 && res.status < 300) {
-        nextStatus = "success";
-        nextSummary = `Webhook 投递成功（HTTP ${res.status}）${excerpt ? `：${excerpt.slice(0, 80)}` : ""}`;
-      } else {
-        nextStatus = "failed";
-        nextError = `Webhook 远端返回 HTTP ${res.status}`;
-        nextSummary = nextError;
-      }
-    } catch (err: unknown) {
-      nextStatus = "failed";
-      nextError = err instanceof Error ? err.message : "Webhook 网络投递失败";
-      nextSummary = `Webhook 投递失败：${nextError}`;
+    if (webhook && status === "pending") {
+      await c.query(
+        `insert into outbox_events (id, workspace_id, change_id, op, risk_class, actor_id, actor_kind, payload)
+         values ($1,$2,$3,'automation.webhook.delivery',2,$4,$5,$6::jsonb)`,
+        [ulid(), wsId, change.id, ctx.principal.id, ctx.principal.kind, JSON.stringify({ ...webhook,
+          body: { type: "syno.automation", workspaceId: wsId, ruleId: rule.id, ruleName: rule.name,
+            runId, triggerEventId, targetNodeId: input.targetNodeId ?? null, triggeredBy: ctx.principal.id,
+            occurredAt: new Date().toISOString() },
+        })],
+      );
     }
-
-    await ctx.pool.query(
-      `update automation_runs
-          set status = $2, summary = $3, error = $4
-        where id = $1 and workspace_id = $5`,
-      [pending.runId, nextStatus, nextSummary, nextError, ctx.principal.workspace_id],
-    );
-
-    return {
-      run: {
-        ...txResult.run,
-        status: nextStatus,
-        summary: nextSummary,
-        error: nextError,
-      },
-    };
+    return { run: toRunView({ ...runRes.rows[0]!, rule_name: rule.name }) };
   },
 });
 
@@ -857,146 +884,161 @@ export interface AutomationRegistryExecutor {
 }
 
 const MAX_AUTOMATION_RECURSION_DEPTH = 1;
-const activeEventGuards = new Set<string>();
+async function queueCriticReview(c: PoolClient, pool: Pool, event: OutboxAutomationEvent) {
+  const proposalId = nonEmptyStr(event.payload?.proposalId);
+  if (!proposalId) return;
+  const result = await c.query<PrincipalRow & { critic_owner: string; author_id: string }>(
+    `select agent.*, agent.owner_id as critic_owner, p.author_id from proposals p
+       join workspaces w on w.id = p.workspace_id
+       left join spaces s on s.id = $3 and s.workspace_id = w.id
+       join principals agent on agent.id = coalesce(s.critic_agent_id, w.critic_agent_id)
+      where p.id = $1 and p.workspace_id = $2 and p.status = 'open' and agent.id <> p.author_id
+        and agent.workspace_id = w.id and agent.kind = 'agent' and agent.status = 'active'
+        and agent.agent_kind = 'critic' and agent.owner_id is not null`, [proposalId, event.workspaceId, event.spaceId],
+  );
+  const agent = result.rows[0];
+  if (!agent) return;
+  const targets = await c.query<{ node_id: string | null; payload: Record<string, unknown> }>(
+    "select node_id, payload from changes where proposal_id = $1 and status = 'pending_approval'", [proposalId],
+  );
+  for (const change of targets.rows) {
+    const nodeId = change.node_id ?? nonEmptyStr(change.payload.nodeId) ?? nonEmptyStr(change.payload.recordId) ??
+      nonEmptyStr(change.payload.collectionId) ?? nonEmptyStr(change.payload.parentId);
+    if (nodeId) {
+      const access = await resolveNodeAccessSummary(c, agent, nodeId);
+      if (!access.canView || access.canEdit) return;
+      continue;
+    }
+    const spaceId = nonEmptyStr(change.payload.spaceId) ?? event.spaceId;
+    const target = spaceId ? { type: "space" as const, id: spaceId } : { type: "workspace" as const, id: event.workspaceId };
+    try {
+      await assertAccess(c, agent, "viewer", target);
+    } catch (error) {
+      if (error instanceof AppError && error.code === "forbidden") return;
+      throw error;
+    }
+    try {
+      await assertAccess(c, agent, "editor", target);
+      return;
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code !== "forbidden") throw error;
+    }
+  }
+  const owner = (await c.query<PrincipalRow>(
+    "select * from principals where id = $1 and workspace_id = $2 and status = 'active'",
+    [agent.critic_owner, event.workspaceId],
+  )).rows[0];
+  if (!owner) return;
+  const taskId = ulid();
+  const title = "提案初审";
+  const instruction = `审阅提案 ${proposalId} 并调用 proposal.annotateReview 追加初审意见。`;
+  const scopeGrant = { relation: "viewer", proposalId };
+  const task = await c.query(
+    `insert into agent_tasks
+       (id, workspace_id, assignee_agent_id, delegated_by_principal_id, space_id, title, instructions, scope_grant, review_proposal_id)
+     values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) on conflict do nothing returning id`,
+    [taskId, event.workspaceId, agent.id, owner.id, event.spaceId, title, instruction, JSON.stringify(scopeGrant), proposalId],
+  );
+  if (!task.rowCount) return;
+  await recordChange(c, { principal: owner, credentialId: null, sessionId: null, pool, traceId: ulid(),
+    audit: { audited: false }, automationDepth: 1 }, {
+    op: "agent.dispatchTask", riskClass: 1, nodeId: null,
+    payload: { taskId, agentId: agent.id, agentName: agent.display_name, agentHandle: agent.handle,
+      title, instruction, proposalId, spaceId: event.spaceId, scopeGrant, parentTaskId: null, delegationDepth: 0 },
+    inverse: { kind: "agent.cancelTask", taskId },
+  });
 
-/**
- * Outbox 事件驱动自动化求值器（由服务端 Outbox 刷盘时调用）。
- *
- * 防环保护：
- * 1. 自动跳过 automation.* 与 webhook.* 管理/执行事件；
- * 2. 检查 depth 与 payload.__automationDepth，严格限制最大递归深度；
- * 3. 对同一 (workspaceId, eventId) 去重，防止并发重入。
- */
+}
+
+/** Handles outbox events, or claims due schedules when called without an event. */
 export async function evaluateAutomationsForOutboxEvent(
   pool: Pool,
   registry: AutomationRegistryExecutor,
-  event: OutboxAutomationEvent,
+  event: OutboxAutomationEvent | null,
   depth = 0,
 ): Promise<{ matched: number; executed: number; skipped: number; failed: number }> {
-  if (
-    event.op.startsWith("automation.") ||
-    event.op.startsWith("webhook.") ||
-    depth >= MAX_AUTOMATION_RECURSION_DEPTH
-  ) {
-    return { matched: 0, executed: 0, skipped: 0, failed: 0 };
+  const report = { matched: 0, executed: 0, skipped: 0, failed: 0 };
+  if (event?.op === "proposal.review_requested") {
+    await tx(pool, async (c) => {
+      await setWorkspaceContext(c, event.workspaceId);
+      await queueCriticReview(c, pool, event);
+    });
+    return report;
   }
-
-  const payloadDepth = Number(event.payload?.["__automationDepth"] ?? 0);
-  if (Number.isFinite(payloadDepth) && payloadDepth >= MAX_AUTOMATION_RECURSION_DEPTH) {
-    return { matched: 0, executed: 0, skipped: 0, failed: 0 };
+  if (event && (event.op.startsWith("automation.") || event.op.startsWith("webhook.") ||
+      depth >= MAX_AUTOMATION_RECURSION_DEPTH || Number(event.payload?.__automationDepth ?? 0) >= MAX_AUTOMATION_RECURSION_DEPTH)) {
+    return report;
   }
-
-  const guardKey = `${event.workspaceId}:${event.id}`;
-  if (activeEventGuards.has(guardKey)) {
-    return { matched: 0, executed: 0, skipped: 0, failed: 0 };
-  }
-  activeEventGuards.add(guardKey);
-
-  let matched = 0;
-  let executed = 0;
-  let skipped = 0;
-  let failed = 0;
-
-  try {
-    const rulesRes = await pool.query<AutomationRuleRow>(
-      `select * from automation_rules
-        where workspace_id = $1
-          and enabled = true
-          and trigger_type = 'event'
-        order by created_at asc`,
-      [event.workspaceId],
-    );
-    if (rulesRes.rows.length === 0) {
-      return { matched: 0, executed: 0, skipped: 0, failed: 0 };
-    }
-
-    for (const rule of rulesRes.rows) {
-      if (rule.space_id && rule.space_id !== event.spaceId) {
-        continue;
-      }
-      let hit = false;
-      try {
-        const ast = compileWebhookFilter(rule.filter_dsl || "");
-        hit = matchesWebhookFilter(ast, {
-          op: event.op,
-          changeStatus: event.changeStatus,
-          riskClass: event.riskClass,
-          actorId: event.actorId,
-          actorKind: event.actorKind,
-          spaceId: event.spaceId,
-          nodeId: event.nodeId,
-          nodeType: event.nodeType,
+  const rules = event
+    ? await withReadClient(pool, event.workspaceId, (c) => c.query<AutomationRuleRow>(
+        `select r.* from automation_rules r where r.workspace_id = $1 and r.enabled and r.trigger_type = 'event'
+          and (r.space_id is null or r.space_id = $2)
+          and not exists (select 1 from automation_runs a where a.rule_id = r.id and a.trigger_event_id = $3 and a.status <> 'failed')
+          order by r.created_at, r.id`, [event.workspaceId, event.spaceId, event.id],
+      ))
+    : await tx(pool, async (c) => {
+        await c.query("select set_config('app.rls_bypass', 'on', true)");
+        return c.query<AutomationRuleRow>(
+          `select * from automation_rules where enabled and trigger_type = 'schedule' and next_run_at <= now()
+            order by next_run_at, id limit 50`,
+        );
+      });
+  const failures: unknown[] = [];
+  for (const rule of rules.rows) {
+    if (event && !matchesWebhookFilter(compileWebhookFilter(rule.filter_dsl), event)) continue;
+    report.matched++;
+    const principal = (await withReadClient(pool, rule.workspace_id, (c) => c.query<PrincipalRow>(
+      "select * from principals where id = $1 and workspace_id = $2 and status = 'active' and kind = 'human'",
+      [rule.execution_principal_id, rule.workspace_id],
+    ))).rows[0];
+    if (!principal) {
+      report.skipped++;
+      if (!event) {
+        await tx(pool, async (c) => {
+          await setWorkspaceContext(c, rule.workspace_id);
+          await c.query("update automation_rules set next_run_at = $2 where id = $1 and next_run_at = $3 and execution_principal_id = $4",
+            [rule.id, scheduleNext(rule.trigger_type, rule.cron_expr, true), rule.next_run_at, rule.execution_principal_id]);
         });
-      } catch {
-        continue;
       }
-      if (!hit) continue;
-      matched++;
-
-      // 防止同一规则针对同一 outbox 事件重复触发
-      const dupCheck = await pool.query<{ id: string }>(
-        `select id from automation_runs
-          where workspace_id = $1 and rule_id = $2 and trigger_event_id = $3
-          limit 1`,
-        [event.workspaceId, rule.id, event.id],
-      );
-      if (dupCheck.rows[0]) {
-        skipped++;
-        continue;
-      }
-
-      const creatorRes = await pool.query<PrincipalRow>(
-        "select * from principals where id = $1 and workspace_id = $2 and status = 'active' limit 1",
-        [rule.created_by, event.workspaceId],
-      );
-      const creator = creatorRes.rows[0];
-      if (!creator || creator.kind !== "human") {
-        skipped++;
-        await pool.query(
-          `insert into automation_runs (id, workspace_id, rule_id, trigger_event_id, status, summary, error)
-           values ($1,$2,$3,$4,'skipped','规则创建者已停用或非人类主体，跳过执行',null)`,
-          [ulid(), event.workspaceId, rule.id, event.id],
-        );
-        continue;
-      }
-
-      const ctx: OpContext = {
-        principal: creator,
-        credentialId: null,
-        sessionId: null,
-        pool,
-        traceId: ulid(),
-        audit: { audited: false },
-        automationDepth: depth + 1,
-      };
-      try {
-        const out = (await registry.execute(
-          "automation.run",
-          {
-            ruleId: rule.id,
-            ...(event.nodeId ? { targetNodeId: event.nodeId } : {}),
-            triggerEventId: event.id,
-          },
-          ctx,
-        )) as { run?: { status?: string } };
-        if (out.run?.status === "failed") {
-          failed++;
-        } else {
-          executed++;
-        }
-      } catch (err: unknown) {
-        failed++;
-        const msg = err instanceof Error ? err.message : "自动化触发异常";
-        await pool.query(
-          `insert into automation_runs (id, workspace_id, rule_id, trigger_event_id, status, summary, error)
-           values ($1,$2,$3,$4,'failed',$5,$6)`,
-          [ulid(), event.workspaceId, rule.id, event.id, `触发异常：${msg}`, msg],
-        );
-      }
+      continue;
     }
-  } finally {
-    activeEventGuards.delete(guardKey);
+    const ctx: AutomationExecutionContext = {
+      principal, credentialId: null, sessionId: null, pool, traceId: ulid(), audit: { audited: false },
+      automationDepth: depth + 1, scheduled: event === null,
+    };
+    try {
+      const out = (await registry.execute("automation.run", {
+        ruleId: rule.id, targetNodeId: event?.nodeId ?? undefined, triggerEventId: event?.id,
+      }, ctx)) as { run: AutomationRunView };
+      if (out.run.status === "failed") {
+        if (event) throw new Error(out.run.error ?? "自动化规则执行失败");
+        report.failed++;
+      } else {
+        report.executed++;
+      }
+    } catch (error) {
+      if (!event && error instanceof AppError) {
+        if (error.code === "not_found") continue;
+        if (error.code === "forbidden") {
+          await tx(pool, async (c) => {
+            await setWorkspaceContext(c, rule.workspace_id);
+            const advanced = await c.query(
+              `update automation_rules set last_run_at = now(), next_run_at = $2
+                where id = $1 and enabled and next_run_at = $3 and execution_principal_id = $4 returning id`,
+              [rule.id, scheduleNext(rule.trigger_type, rule.cron_expr, true), rule.next_run_at, rule.execution_principal_id],
+            );
+            if (!advanced.rowCount) return;
+            await c.query(`insert into automation_runs (id,workspace_id,rule_id,status,summary,error)
+              values ($1,$2,$3,'failed',$4,$4)`, [ulid(), rule.workspace_id, rule.id, error.message]);
+          });
+          report.failed++;
+          continue;
+        }
+      }
+      report.failed++;
+      failures.push(error);
+    }
   }
-
-  return { matched, executed, skipped, failed };
+  if (failures.length > 0) throw new AggregateError(failures, "自动化执行失败，保留重试");
+  return report;
 }

@@ -413,9 +413,9 @@ export const agentDispatchTask = defineOp({
     if (node) {
       await c.query(
         `insert into node_mentions
-           (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet)
-         values ($1, $2, $3, $4, $5, $6, $7)
-         on conflict (source_node_id, block_id, target_principal_id) do update
+           (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet, source)
+         values ($1, $2, $3, $4, $5, $6, $7, 'task')
+         on conflict (source_node_id, block_id, target_principal_id, source) do update
            set snippet = excluded.snippet,
                read_at = null,
                updated_at = now()`,

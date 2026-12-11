@@ -1,9 +1,11 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
-import { createPool, migrate, tx, type PrincipalRow } from "@syno/db";
+import { createPool, migrate, setWorkspaceContext, tx, type PrincipalRow } from "@syno/db";
 import {
   createEmbeddingProvider,
+  evaluateAutomationsForOutboxEvent,
+  OperationRegistry,
   processOutboxBatch,
   recordChange,
   syncPendingNodeEmbeddings,
@@ -25,14 +27,17 @@ export interface SweepExpiredResult {
  * - 为每个过期节点记录 `node.expiredStale` 审计变更并写入事务性 `outbox_events`
  */
 export async function sweepAllExpiredNodesWithOutbox(pool: Pool): Promise<SweepExpiredResult> {
-  const wsRes = await pool.query<{ workspace_id: string }>(
-    `select distinct workspace_id
-       from nodes
-      where deleted_at is null
-        and review_state <> 'stale'
-        and review_due_at is not null
-        and review_due_at <= now()`,
-  );
+  const wsRes = await tx(pool, async (c) => {
+    await c.query("select set_config('app.rls_bypass', 'on', true)");
+    return c.query<{ workspace_id: string }>(
+      `select distinct workspace_id
+         from nodes
+        where deleted_at is null
+          and review_state <> 'stale'
+          and review_due_at is not null
+          and review_due_at <= now()`,
+    );
+  });
   if (wsRes.rows.length === 0) {
     return { workspaces: 0, sweptNodes: 0 };
   }
@@ -41,6 +46,7 @@ export async function sweepAllExpiredNodesWithOutbox(pool: Pool): Promise<SweepE
   for (const wsRow of wsRes.rows) {
     const workspaceId = wsRow.workspace_id;
     const count = await tx(pool, async (c) => {
+      await setWorkspaceContext(c, workspaceId);
       const swept = await c.query<{
         id: string;
         space_id: string;
@@ -129,6 +135,7 @@ export async function sweepAllExpiredNodesWithOutbox(pool: Pool): Promise<SweepE
 }
 
 export interface WorkerOptions {
+  registry?: OperationRegistry;
   outboxIntervalMs?: number;
   outboxBatchSize?: number;
   sweepIntervalMs?: number;
@@ -151,6 +158,7 @@ export interface SynoWorker {
  * 可独立运行（`pnpm --filter @syno/server worker`），也可在测试中按需单步触发。
  */
 export function createWorker(pool: Pool, opts: WorkerOptions = {}): SynoWorker {
+  const registry = opts.registry ?? new OperationRegistry();
   const outboxIntervalMs = Math.max(500, opts.outboxIntervalMs ?? 2000);
   const outboxBatchSize = Math.max(1, opts.outboxBatchSize ?? 50);
   const sweepIntervalMs = Math.max(5_000, opts.sweepIntervalMs ?? 10 * 60 * 1000);
@@ -175,9 +183,7 @@ export function createWorker(pool: Pool, opts: WorkerOptions = {}): SynoWorker {
 
   const track = <T>(p: Promise<T>): Promise<T> => {
     inflight.add(p);
-    p.finally(() => {
-      inflight.delete(p);
-    });
+    void p.then(() => inflight.delete(p), () => inflight.delete(p));
     return p;
   };
 
@@ -185,7 +191,11 @@ export function createWorker(pool: Pool, opts: WorkerOptions = {}): SynoWorker {
     if (outboxBusy || stopping) return;
     outboxBusy = true;
     try {
-      await track(processOutboxBatch(pool, outboxBatchSize, { deliverySweepIntervalMs: 15_000 }));
+      await track(processOutboxBatch(pool, outboxBatchSize, {
+        deliverySweepIntervalMs: 15_000,
+        onEvent: async (event) => { await evaluateAutomationsForOutboxEvent(pool, registry, event); },
+      }));
+      await track(evaluateAutomationsForOutboxEvent(pool, registry, null));
     } catch (err) {
       onError("outbox", err);
     } finally {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   SYNC_STATE_FILENAME,
   createHttpSyncTransport,
+  RemoteSyncHttpError,
   parseFrontmatter,
   proposeRemoteSyncChanges,
   pullRemoteSpace,
@@ -130,6 +131,8 @@ test("YAML frontmatter round-trips doc metadata, structured props, arrays, neste
       tags: ["sdk", "remote-sync", "phase:3"],
       pageStyle: { fullWidth: true, font: "serif" },
       emptyList: [],
+      ratio: 1e-7,
+      rows: [{ label: "quote \" and colon: ", settings: [{ enabled: true }] }],
     },
   );
   const full = `${fm}\n# Overview\n\nBody paragraph here.\n`;
@@ -149,6 +152,8 @@ test("YAML frontmatter round-trips doc metadata, structured props, arrays, neste
     tags: ["sdk", "remote-sync", "phase:3"],
     pageStyle: { fullWidth: true, font: "serif" },
     emptyList: [],
+    ratio: 1e-7,
+    rows: [{ label: "quote \" and colon: ", settings: [{ enabled: true }] }],
   });
   assert.equal(parsed.body, "# Overview\n\nBody paragraph here.\n");
 });
@@ -304,16 +309,16 @@ test("pullRemoteSpace initial pull exports docs, nested subpages, and records wi
     assert.equal(stateRaw.files["Roadmap Tasks/Ship SDK.md"]?.type, "record");
     assert.ok(stateRaw.files["Roadmap Tasks/Ship SDK.md"]?.sha256);
 
-    // Second pull with NO new changes -> fast-path skips node.list & node.get completely!
+    // Second pull rechecks node identity and visibility without loading block trees.
     server.calls.length = 0;
     const pull2 = await pullRemoteSpace(server.transport, "sp-1", dir);
     assert.equal(pull2.incremental, true);
     assert.equal(pull2.written, 0);
     assert.equal(pull2.fetchedNodes, 0);
-    assert.equal(pull2.skipped, 3);
+    assert.equal(pull2.skipped, 4);
     assert.deepEqual(
       server.calls.map((c) => c.op),
-      ["change.list"],
+      ["change.list", "node.list"],
     );
 
     // Third pull when ONLY doc-2 changes -> fetches ONLY doc-2, skips doc-1 & rec-1!
@@ -342,6 +347,99 @@ test("pullRemoteSpace initial pull exports docs, nested subpages, and records wi
     assert.match(updatedChild, /Updated nested child body\./);
     const afterDoc1Stat = await stat(join(dir, "Product Spec.md"));
     assert.equal(afterDoc1Stat.mtimeMs, prevDoc1Stat.mtimeMs, "unchanged file must not be rewritten");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch continues after a file conflict and binds an approved creation at its local path", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-remote-watch-"));
+  const server = createMockServer();
+  try {
+    await pullRemoteSpace(server.transport, "sp-1", dir);
+    await writeFile(join(dir, "Blocked.md"), "Local conflict.\n");
+    await writeFile(join(dir, "Approved.md"), "Approved body.\n");
+    const failed: string[] = [];
+    const transport: RemoteSyncTransport = {
+      callOp: async (op, input) => {
+        if (op === "proposal.create" && String(input?.title).includes("Blocked")) {
+          throw new RemoteSyncHttpError({ status: 409, code: "conflict", message: "stale", opName: op });
+        }
+        return server.transport.callOp(op, input);
+      },
+    };
+    const proposals = await proposeRemoteSyncChanges(transport, "sp-1", dir, { onFileError: (path) => failed.push(path) });
+    assert.deepEqual(failed, ["Blocked.md"]);
+    assert.deepEqual(proposals.map(({ relPath }) => relPath), ["Approved.md"]);
+    server.nodes.set("approved-id", {
+      meta: { id: "approved-id", title: "Approved", type: "doc", spaceId: "sp-1", parentId: null,
+        props: {}, reviewState: "draft", updatedAt: "2026-12-01T10:00:00.000Z" },
+      doc: makeTree(["Approved body."]),
+    });
+    const pull = await pullRemoteSpace(transport, "sp-1", dir);
+    assert.deepEqual(pull.files, ["Approved.md"]);
+    assert.equal((await readSyncState(dir, "sp-1"))?.files["Approved.md"]?.nodeId, "approved-id");
+    assert.equal(await readFile(join(dir, "Blocked.md"), "utf8"), "Local conflict.\n");
+    assert.deepEqual((await scanLocalSyncChanges(dir, "sp-1")).map(({ relPath }) => relPath), ["Blocked.md"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pending create binds an approved node without overwriting edits made after submission", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-remote-pending-create-"));
+  const server = createMockServer();
+  try {
+    await pullRemoteSpace(server.transport, "sp-1", dir);
+    const file = join(dir, "Draft.md");
+    await writeFile(file, "Original draft.\n");
+    assert.equal((await proposeRemoteSyncChanges(server.transport, "sp-1", dir)).length, 1);
+    const revised = "Original draft.\n\nEdited before the first pull.\n";
+    await writeFile(file, revised);
+    assert.deepEqual(await proposeRemoteSyncChanges(server.transport, "sp-1", dir), []);
+
+    server.nodes.set("approved-id", {
+      meta: { id: "approved-id", title: "Draft", type: "doc", spaceId: "sp-1", parentId: null,
+        props: {}, reviewState: "draft", updatedAt: "2026-12-01T10:00:00.000Z" },
+      doc: makeTree(["Original draft."]),
+    });
+    const pull = await pullRemoteSpace(server.transport, "sp-1", dir);
+    assert.deepEqual(pull.files, ["Draft.md"]);
+    assert.deepEqual(pull.externalModified, ["Draft.md"]);
+    assert.equal(await readFile(file, "utf8"), revised);
+    const followup = await proposeRemoteSyncChanges(server.transport, "sp-1", dir);
+    assert.deepEqual(followup.map(({ kind, nodeId, ops }) => ({ kind, nodeId, ops })), [
+      { kind: "update", nodeId: "approved-id", ops: ["node.setBlocks"] },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("remote moves and deletions preserve dirty tracked files by node ID", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-remote-conflict-"));
+  const original = {
+    id: "doc-one", title: "Original", type: "doc", spaceId: "sp-1", parentId: null,
+    props: {}, reviewState: "draft", updatedAt: "2026-12-01T10:00:00.000Z",
+  };
+  const server = createMockServer({ nodes: [{ meta: original, doc: makeTree(["Original body."]) }] });
+  try {
+    await pullRemoteSpace(server.transport, "sp-1", dir);
+    const path = join(dir, "Original.md");
+    const dirty = `${await readFile(path, "utf8")}\nLocal edits.\n`;
+    await writeFile(path, dirty);
+    server.nodes.get(original.id)!.meta = { ...original, title: "Renamed", updatedAt: "2026-12-01T11:00:00.000Z" };
+    const renamed = await pullRemoteSpace(server.transport, "sp-1", dir);
+    assert.deepEqual(renamed.externalModified, ["Original.md"]);
+    assert.equal(await readFile(path, "utf8"), dirty);
+    assert.equal((await scanLocalSyncChanges(dir, "sp-1"))[0]?.nodeId, original.id);
+
+    server.nodes.delete(original.id);
+    const deleted = await pullRemoteSpace(server.transport, "sp-1", dir);
+    assert.deepEqual(deleted.externalModified, ["Original.md"]);
+    assert.equal(deleted.removed, 0);
+    assert.equal(await readFile(path, "utf8"), dirty);
+    assert.deepEqual(await scanLocalSyncChanges(dir, "sp-1"), []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -560,6 +658,8 @@ test("recursive scan & proposeRemoteSyncChanges detects modified docs/records an
     const subChanges = subProp.payload["changes"] as Array<{ op: string; input: Record<string, unknown> }>;
     assert.equal(subChanges[0]?.input["parentId"], "doc-1");
     assert.deepEqual(subChanges[0]?.input["props"], { tags: ["design"] });
+
+    assert.deepEqual(await proposeRemoteSyncChanges(server.transport, "sp-1", dir), []);
 
     // New deeply nested doc -> discovered and proposed as node.create
     const deepProp = byPath.get("Architecture/Deep/Nested/Research Notes.md")!;
