@@ -13,13 +13,10 @@ import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-<<<<<<< HEAD
 import { createServer } from "node:http";
-=======
 import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { Readable } from "node:stream";
->>>>>>> chenghongxu/fix-web-sdk-dedup
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";

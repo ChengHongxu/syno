@@ -7,7 +7,7 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import { tx, setWorkspaceContext, withReadClient, type PrincipalRow } from "@syno/db";
+import { withReadClient, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { assertAccess, assertDelegatedAccess, resolveNodeAccessSummary, subjectOf } from "../policy.js";
@@ -959,8 +959,7 @@ export async function evaluateAutomationsForOutboxEvent(
 ): Promise<{ matched: number; executed: number; skipped: number; failed: number }> {
   const report = { matched: 0, executed: 0, skipped: 0, failed: 0 };
   if (event?.op === "proposal.review_requested") {
-    await tx(pool, async (c) => {
-      await setWorkspaceContext(c, event.workspaceId);
+    await withWorkspaceClient(pool, event.workspaceId, async (c) => {
       await queueCriticReview(c, pool, event);
     });
     return report;
@@ -976,13 +975,10 @@ export async function evaluateAutomationsForOutboxEvent(
           and not exists (select 1 from automation_runs a where a.rule_id = r.id and a.trigger_event_id = $3 and a.status <> 'failed')
           order by r.created_at, r.id`, [event.workspaceId, event.spaceId, event.id],
       ))
-    : await tx(pool, async (c) => {
-        await c.query("select set_config('app.rls_bypass', 'on', true)");
-        return c.query<AutomationRuleRow>(
+    : await withSystemRead(pool, (c) => c.query<AutomationRuleRow>(
           `select * from automation_rules where enabled and trigger_type = 'schedule' and next_run_at <= now()
             order by next_run_at, id limit 50`,
-        );
-      });
+      ));
   const failures: unknown[] = [];
   for (const rule of rules.rows) {
     if (event && !matchesWebhookFilter(compileWebhookFilter(rule.filter_dsl), event)) continue;
@@ -994,8 +990,7 @@ export async function evaluateAutomationsForOutboxEvent(
     if (!principal) {
       report.skipped++;
       if (!event) {
-        await tx(pool, async (c) => {
-          await setWorkspaceContext(c, rule.workspace_id);
+        await withWorkspaceClient(pool, rule.workspace_id, async (c) => {
           await c.query("update automation_rules set next_run_at = $2 where id = $1 and next_run_at = $3 and execution_principal_id = $4",
             [rule.id, scheduleNext(rule.trigger_type, rule.cron_expr, true), rule.next_run_at, rule.execution_principal_id]);
         });
@@ -1020,8 +1015,7 @@ export async function evaluateAutomationsForOutboxEvent(
       if (!event && error instanceof AppError) {
         if (error.code === "not_found") continue;
         if (error.code === "forbidden") {
-          await tx(pool, async (c) => {
-            await setWorkspaceContext(c, rule.workspace_id);
+          await withWorkspaceClient(pool, rule.workspace_id, async (c) => {
             const advanced = await c.query(
               `update automation_rules set last_run_at = now(), next_run_at = $2
                 where id = $1 and enabled and next_run_at = $3 and execution_principal_id = $4 returning id`,

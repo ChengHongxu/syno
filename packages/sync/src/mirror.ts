@@ -25,7 +25,7 @@ import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { markdownToInput, treeToMarkdown } from "@syno/editor";
 import { sha256Hex, ulid } from "@syno/shared";
 import { readFileBytes, type OpContext, type OperationRegistry } from "@syno/operations";
-import type { PrincipalRow } from "@syno/db";
+import { withReadClient, withSystemRead, type PrincipalRow } from "@syno/db";
 
 export interface MirrorNode {
   id: string;
@@ -51,6 +51,7 @@ export interface MirrorResult {
 }
 
 export interface MirrorOptions {
+  workspaceId?: string;
   /** 为 true 时，若磁盘文件的 sha256 与上次镜像写出不一致，则跳过覆盖以免冲掉用户的外部编辑 */
   preserveExternalEdits?: boolean;
 }
@@ -89,7 +90,10 @@ export async function mirrorSpace(
   const prevManifest = await readManifest(dir, spaceId);
   const prevEntries = prevManifest?.entries ?? {};
 
-  const nodes = await loadNodes(pool, spaceId);
+  const workspaceId = opts.workspaceId ?? (await withSystemRead(pool, (c) => c.query<{ workspace_id: string }>(
+    "select workspace_id from spaces where id = $1", [spaceId],
+  ))).rows[0]?.workspace_id;
+  const nodes = workspaceId ? await loadNodes(pool, workspaceId, spaceId) : [];
   const files: string[] = [];
   const entries: Record<string, ManifestEntry> = {};
   const externalModified: string[] = [];
@@ -264,13 +268,15 @@ export async function mirrorAttachments(
 ): Promise<{ written: number; files: string[] }> {
   const attDir = join(resolve(vaultRoot), "_attachments");
   await mkdir(attDir, { recursive: true });
-  const res = await pool.query<{ id: string; name: string }>(
+  const res = await withReadClient(pool, workspaceId, (c) => c.query<{ id: string; name: string }>(
     "select id, name from files where workspace_id = $1 and deleted_at is null order by created_at asc",
     [workspaceId],
-  );
+  ));
   const writtenFiles: string[] = [];
   for (const row of res.rows) {
-    const loaded = await readFileBytes(row.id, workspaceId, (sql, params) => pool.query(sql, params));
+    const loaded = await withReadClient(pool, workspaceId, (c) =>
+      readFileBytes(row.id, workspaceId, (sql, params) => c.query(sql, params)),
+    );
     if (!loaded) continue;
     const outName = `${row.id}_${safeName(row.name)}`;
     const outPath = join(attDir, outName);
@@ -445,8 +451,8 @@ function renderNode(node: MirrorNode): string | null {
   return `# ${node.title || "未命名"}\n\n<!-- 类型 ${node.type} 暂未镜像到 Markdown -->\n`;
 }
 
-async function loadNodes(pool: Pool, spaceId: string): Promise<MirrorNode[]> {
-  const res = await pool.query<{
+async function loadNodes(pool: Pool, workspaceId: string, spaceId: string): Promise<MirrorNode[]> {
+  const res = await withReadClient(pool, workspaceId, (c) => c.query<{
     id: string;
     type: string;
     title: string;
@@ -461,10 +467,10 @@ async function loadNodes(pool: Pool, spaceId: string): Promise<MirrorNode[]> {
             s.name as space_name, n.sort_key
        from nodes n
        join spaces s on s.id = n.space_id
-      where n.space_id = $1 and n.deleted_at is null
+      where n.space_id = $1 and n.workspace_id = $2 and n.deleted_at is null
       order by n.sort_key collate "C"`,
-    [spaceId],
-  );
+    [spaceId, workspaceId],
+  ));
   return res.rows.map((r) => ({
     id: r.id,
     type: r.type,

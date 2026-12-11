@@ -1,7 +1,7 @@
 import { loadEnv } from "./env.js";
 loadEnv();
 
-import { createPool, migrate } from "@syno/db";
+import { createPool, migrate, withSystemRead, withWorkspaceClient } from "@syno/db";
 import { OperationRegistry, syncEffectiveAccessForWorkspace } from "@syno/operations";
 import { loadConfig } from "./config.js";
 import { buildServer } from "./http.js";
@@ -9,7 +9,7 @@ import { buildServer } from "./http.js";
 async function main() {
   const cfg = loadConfig();
   if (process.env.SYNO_AUTO_MIGRATE !== "false") {
-    await migrate(cfg.databaseUrl);
+    await migrate(process.env.MIGRATION_DATABASE_URL ?? cfg.databaseUrl);
   }
 
   const pool = createPool(cfg.databaseUrl);
@@ -19,22 +19,14 @@ async function main() {
   // 启动时异步检测：若 principal_effective_access 为空而 grants 已有存量授权，后台补齐全部工作空间物化权限投影
   void (async () => {
     try {
-      const check = await pool.query<{ need_backfill: boolean }>(
-        `select (
-           to_regclass('public.principal_effective_access') is not null
-           and not exists (select 1 from principal_effective_access limit 1)
-           and exists (select 1 from grants limit 1)
-         ) as need_backfill`,
-      );
-      if (!check.rows[0]?.need_backfill) return;
-      const wsRes = await pool.query<{ id: string }>("select id from workspaces order by id asc");
-      const client = await pool.connect();
-      try {
-        for (const ws of wsRes.rows) {
-          await syncEffectiveAccessForWorkspace(client, ws.id, pool);
-        }
-      } finally {
-        client.release();
+      const wsRes = await withSystemRead(pool, (c) => c.query<{ id: string }>(
+        `select id from workspaces
+          where not exists (select 1 from principal_effective_access limit 1)
+            and exists (select 1 from grants limit 1)
+          order by id asc`,
+      ));
+      for (const ws of wsRes.rows) {
+        await withWorkspaceClient(pool, ws.id, (c) => syncEffectiveAccessForWorkspace(c, ws.id, pool));
       }
     } catch (err) {
       console.error("[startup] principal_effective_access backfill failed:", err);

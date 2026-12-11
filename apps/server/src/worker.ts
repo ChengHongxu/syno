@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
-import { createPool, migrate, setWorkspaceContext, tx, type PrincipalRow } from "@syno/db";
+import { createPool, migrate, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import {
   createEmbeddingProvider,
   evaluateAutomationsForOutboxEvent,
@@ -27,17 +27,14 @@ export interface SweepExpiredResult {
  * - 为每个过期节点记录 `node.expiredStale` 审计变更并写入事务性 `outbox_events`
  */
 export async function sweepAllExpiredNodesWithOutbox(pool: Pool): Promise<SweepExpiredResult> {
-  const wsRes = await tx(pool, async (c) => {
-    await c.query("select set_config('app.rls_bypass', 'on', true)");
-    return c.query<{ workspace_id: string }>(
+  const wsRes = await withSystemRead(pool, (c) => c.query<{ workspace_id: string }>(
       `select distinct workspace_id
          from nodes
         where deleted_at is null
           and review_state <> 'stale'
           and review_due_at is not null
           and review_due_at <= now()`,
-    );
-  });
+  ));
   if (wsRes.rows.length === 0) {
     return { workspaces: 0, sweptNodes: 0 };
   }
@@ -45,8 +42,7 @@ export async function sweepAllExpiredNodesWithOutbox(pool: Pool): Promise<SweepE
   let totalSwept = 0;
   for (const wsRow of wsRes.rows) {
     const workspaceId = wsRow.workspace_id;
-    const count = await tx(pool, async (c) => {
-      await setWorkspaceContext(c, workspaceId);
+    const count = await withWorkspaceClient(pool, workspaceId, async (c) => {
       const swept = await c.query<{
         id: string;
         space_id: string;
@@ -293,7 +289,7 @@ export async function startStandaloneWorker(): Promise<void> {
   loadEnv();
   const cfg = loadConfig();
   if (process.env.SYNO_AUTO_MIGRATE === "true") {
-    await migrate(cfg.databaseUrl);
+    await migrate(process.env.MIGRATION_DATABASE_URL ?? cfg.databaseUrl);
   }
 
   const pool = createPool(cfg.databaseUrl);

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { tx, type PrincipalRow } from "@syno/db";
+import { setWorkspaceContext, withSystemClient, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { AppError, keyBetween, sha256Hex, ulid } from "@syno/shared";
 import { recordChange, type OpContext } from "@syno/operations";
 import {
@@ -72,23 +72,18 @@ export function registerPasswordAuthRoutes(
 ) {
   const loginLimiter = createFailureLimiter(LOGIN_RATE_WINDOW_MS, LOGIN_MAX_FAILURES);
   app.get("/api/auth/status", async (req, reply) => {
-    const wsRes = await pool.query<{ id: string; name: string }>(
-      "select id, name from workspaces order by created_at asc limit 1",
-    );
-    const humanCntRes = await pool.query<{ cnt: number }>(
-      "select count(*)::int as cnt from principals where kind = 'human'",
-    );
-    const pwCntRes = await pool.query<{ cnt: number }>(
-      `select count(*)::int as cnt
-         from credentials cr
-         join principals p on p.id = cr.principal_id
-        where cr.kind = 'password' and cr.revoked_at is null and p.kind = 'human' and p.status = 'active'`,
-    );
+    const status = await withSystemRead(pool, async (c) => (await c.query<{
+      initialized: boolean; hasPasswordLogin: boolean; workspaceName: string | null;
+    }>(
+      `select exists (select 1 from principals where kind = 'human') as initialized,
+              exists (select 1 from credentials cr join principals p on p.id = cr.principal_id
+                       where cr.kind = 'password' and cr.revoked_at is null
+                         and p.kind = 'human' and p.status = 'active') as "hasPasswordLogin",
+              (select name from workspaces order by created_at asc limit 1) as "workspaceName"`,
+    )).rows[0]!);
     const auth = await resolveReq(req);
     return reply.send({
-      initialized: (humanCntRes.rows[0]?.cnt ?? 0) > 0,
-      hasPasswordLogin: (pwCntRes.rows[0]?.cnt ?? 0) > 0,
-      workspaceName: wsRes.rows[0]?.name ?? null,
+      ...status,
       session: auth
         ? {
             id: auth.principal.id,
@@ -132,7 +127,8 @@ export function registerPasswordAuthRoutes(
     const ses = mintToken(SESSION_PREFIX);
 
     try {
-      const created = await tx(pool, async (c) => {
+      const created = await withSystemClient(pool, async (c) => {
+        await c.query("select pg_advisory_xact_lock(hashtext('syno:auth.bootstrap'))");
         const existing = await c.query<{ cnt: number }>(
           "select count(*)::int as cnt from principals where kind = 'human'",
         );
@@ -143,9 +139,10 @@ export function registerPasswordAuthRoutes(
         const wsRes = await c.query<{ id: string }>(
           "select id from workspaces order by created_at asc limit 1",
         );
-        let workspaceId = wsRes.rows[0]?.id;
-        if (!workspaceId) {
-          workspaceId = ulid();
+        const existingWorkspaceId = wsRes.rows[0]?.id;
+        const workspaceId = existingWorkspaceId ?? ulid();
+        await setWorkspaceContext(c, workspaceId);
+        if (!existingWorkspaceId) {
           const slug = `ws-${workspaceId.slice(-6).toLowerCase()}`;
           await c.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
             workspaceId,
@@ -264,7 +261,7 @@ export function registerPasswordAuthRoutes(
         .send({ error: { code: "rate_limited", message: "登录失败次数过多，请 5 分钟后再试" } });
     }
 
-    const res = await pool.query<PrincipalRow & { credential_id: string; pw_hash: string }>(
+    const res = await withSystemRead(pool, (c) => c.query<PrincipalRow & { credential_id: string; pw_hash: string }>(
       `select p.*, cr.id as credential_id, cr.token_hash as pw_hash
          from principals p
          join credentials cr on cr.principal_id = p.id
@@ -276,7 +273,7 @@ export function registerPasswordAuthRoutes(
         order by cr.created_at desc
         limit 1`,
       [email],
-    );
+    ));
     const row = res.rows[0];
     if (!row) {
       loginLimiter.recordFailure(rateKey);
@@ -292,7 +289,7 @@ export function registerPasswordAuthRoutes(
     loginLimiter.clear(rateKey);
 
     const ses = mintToken(SESSION_PREFIX);
-    await pool.query(
+    await withWorkspaceClient(pool, row.workspace_id, (c) => c.query(
       `insert into human_sessions (id, credential_id, principal_id, session_token_hash, user_agent, ip_addr, expires_at)
        values ($1, $2, $3, $4, $5, $6, now() + ($7 || ' seconds')::interval)`,
       [
@@ -304,7 +301,7 @@ export function registerPasswordAuthRoutes(
         req.ip ?? null,
         String(SESSION_TTL_SECONDS),
       ],
-    );
+    ));
 
     reply.header(
       "set-cookie",
@@ -353,7 +350,7 @@ export function registerPasswordAuthRoutes(
 
     const pwHash = await hashPassword(password);
     try {
-      await tx(pool, async (c) => {
+      await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
         const existingPw = await c.query<{ id: string; token_hash: string }>(
           `select id, token_hash from credentials
             where principal_id = $1 and kind = 'password' and revoked_at is null
@@ -444,10 +441,16 @@ export function registerPasswordAuthRoutes(
     for (const tok of [cookieToken, bearer]) {
       if (tok && tok.startsWith(SESSION_PREFIX)) {
         const hash = sha256Hex(tok);
-        await pool.query(
-          "update human_sessions set revoked_at = now() where session_token_hash = $1 and revoked_at is null",
-          [hash],
-        );
+        await withSystemClient(pool, async (c) => {
+          const res = await c.query<{ workspace_id: string }>(
+            `select p.workspace_id from human_sessions hs join principals p on p.id = hs.principal_id
+              where hs.session_token_hash = $1 and hs.revoked_at is null`, [hash],
+          );
+          const workspaceId = res.rows[0]?.workspace_id;
+          if (!workspaceId) return;
+          await setWorkspaceContext(c, workspaceId);
+          await c.query("update human_sessions set revoked_at = now() where session_token_hash = $1 and revoked_at is null", [hash]);
+        });
         invalidateAuthCache(hash);
       }
     }

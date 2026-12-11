@@ -12,7 +12,10 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AddressInfo } from "node:net";
+import { HocuspocusProvider, type HocuspocusProviderConfiguration } from "@hocuspocus/provider";
 import pg from "pg";
+import WebSocket from "ws";
 import * as Y from "yjs";
 import { migrate, type PrincipalRow } from "@syno/db";
 import { OperationRegistry, tokenizeQuery } from "@syno/operations";
@@ -50,7 +53,7 @@ before(async () => {
     mcpResource: "http://localhost:8787/mcp",
   };
   app = buildServer(cfg, pool, registry).app;
-  await app.ready();
+  await app.listen({ port: 0, host: "127.0.0.1" });
 });
 
 after(async () => {
@@ -269,7 +272,25 @@ test("2. M2 Agent 配额限流 + MCP 在线状态 + 外部修改同步 node_coll
   const entries = presRes.json().entries as Array<{ principalId: string; activity: string }>;
   assert.ok(entries.some((e) => e.principalId === agentId && e.activity === "editing"));
 
-  // 检查 node_collab 二进制已同步为新正文（无旧版残留、无重复块）
+  // 离线期间以 nodes.doc 为准，下一次可写连接重新对齐 node_collab。
+  const reconnected = new Y.Doc();
+  const options: HocuspocusProviderConfiguration & { WebSocketPolyfill: typeof WebSocket } = {
+    url: `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}/collab`,
+    name: docId,
+    document: reconnected,
+    token: hHeaders.authorization.slice("Bearer ".length),
+    WebSocketPolyfill: WebSocket,
+  };
+  const provider = new HocuspocusProvider(options);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("等待协作重连超时")), 5000);
+      provider.on("synced", () => { clearTimeout(timer); resolve(); });
+    });
+    assert.match(reconnected.getXmlFragment("content").toString(), /Agent 经 MCP 写入的新正文/);
+  } finally {
+    provider.destroy();
+  }
   const syncedBytes = await store.load(humanRow.workspace_id, docId);
   assert.ok(syncedBytes);
   const checkYDoc = new Y.Doc();

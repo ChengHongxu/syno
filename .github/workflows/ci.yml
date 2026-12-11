@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   quality-and-build:
-    name: Typecheck, Lint, Unit Tests & Web Build
+    name: Typecheck, Lint & Web Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,14 +35,11 @@ jobs:
       - name: Migration expand-and-contract lint
         run: pnpm migrate:lint
 
-      - name: Package unit tests
-        run: pnpm test
-
       - name: Web production build & bundle budget
         run: pnpm --filter @syno/web build
 
   server-integration:
-    name: Server Integration Tests (PostgreSQL 18)
+    name: Package and Server Tests (PostgreSQL 18)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -73,6 +70,12 @@ jobs:
 
       - name: Prepare test environment
         run: |
+          docker exec -i ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U syno -d postgres <<'SQL'
+          create role syno_owner login nosuperuser nocreatedb nocreaterole nobypassrls password 'syno-owner-ci';
+          create role syno_app login nosuperuser nocreatedb nocreaterole noinherit nobypassrls password 'syno-app-ci';
+          create database syno_rls owner syno_owner;
+          create database syno_runtime owner syno_owner;
+          SQL
           cat <<'EOF' > .env
           DATABASE_URL=postgres://syno:syno@127.0.0.1:55432/syno_core
           SYNO_SHARE_SECRET=ci-test-share-secret-0123456789abcdef
@@ -81,5 +84,17 @@ jobs:
           PUBLIC_BASE_URL=http://localhost:8787
           EOF
 
+      - name: Apply all migrations to an empty database
+        env:
+          MIGRATION_DATABASE_URL: postgres://syno_owner:syno-owner-ci@127.0.0.1:55432/syno_rls
+        run: pnpm migrate
+
+      - name: Package tests
+        run: pnpm test
+
       - name: Run server integration tests
+        env:
+          SYNO_RLS_TEST_OWNER_URL: postgres://syno_owner:syno-owner-ci@127.0.0.1:55432/syno_rls
+          SYNO_RLS_TEST_APP_URL: postgres://syno_app:syno-app-ci@127.0.0.1:55432/syno_rls
+          SYNO_RLS_TEST_RUNTIME_DB: syno_runtime
         run: pnpm test:server

@@ -10,7 +10,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { tx } from "@syno/db";
+import { setWorkspaceContext, withReadClient, withSystemClient, withSystemRead, withWorkspaceClient } from "@syno/db";
 import type { Pool, PoolClient } from "pg";
 import { AppError, ulid } from "@syno/shared";
 import {
@@ -254,19 +254,17 @@ export async function readResponseExcerpt(
   return buf.toString("utf8").slice(0, maxChars);
 }
 
-async function webhookSystemQuery<T>(pool: Pool, query: (c: PoolClient) => Promise<T>): Promise<T> {
-  return tx(pool, async (c) => {
-    await c.query("select set_config('app.rls_bypass', 'on', true)");
-    return query(c);
-  });
-}
-
 /** 执行单条 webhook_deliveries 的 HTTP 投递并写回结果。 */
 export async function dispatchDelivery(
   pool: Pool,
   deliveryId: string,
+  workspaceId?: string,
 ): Promise<DeliveryExecutionResult> {
-  const res = await webhookSystemQuery(pool, (c) => c.query<{
+  const ws = workspaceId ?? (await withSystemRead(pool, (c) => c.query<{ workspace_id: string }>(
+    "select workspace_id from webhook_deliveries where id = $1", [deliveryId],
+  ))).rows[0]?.workspace_id;
+  if (!ws) throw new AppError("not_found", "投递记录不存在");
+  const res = await withReadClient(pool, ws, (c) => c.query<{
     id: string;
     subscription_id: string;
     event_op: string;
@@ -338,7 +336,7 @@ export async function dispatchDelivery(
     nextRetryAt = new Date(Date.now() + delaySec * 1000);
   }
 
-  await webhookSystemQuery(pool, async (c) => {
+  await withWorkspaceClient(pool, ws, async (c) => {
     await c.query(
       `update webhook_deliveries
           set status = $2,
@@ -405,6 +403,7 @@ export interface ClaimedOutboxEvent {
 }
 
 export interface ProcessOutboxOptions {
+  workspaceId?: string;
   onEvent?: (event: ClaimedOutboxEvent) => Promise<void> | void;
   /**
    * 节流陈旧 pending / 失败重试扫描的最小间隔（ms）。
@@ -464,14 +463,14 @@ export async function processOutboxBatch(
   limit = 50,
   opts?: ProcessOutboxOptions,
 ): Promise<OutboxFlushReport> {
-  const client = await pool.connect();
-  const createdDeliveryIds: string[] = [];
+  const createdDeliveries: { id: string; workspaceId: string }[] = [];
   const claimed: Array<{ event: ClaimedOutboxEvent; attempts: number; internalDelivery: boolean }> = [];
   let claimedEvents = 0;
+  const withQueue = <T>(fn: (c: PoolClient) => Promise<T>) => opts?.workspaceId
+    ? withWorkspaceClient(pool, opts.workspaceId, fn)
+    : withSystemClient(pool, fn);
 
-  try {
-    await client.query("begin");
-    await client.query("select set_config('app.rls_bypass', 'on', true)");
+  await withQueue(async (client) => {
     const pending = await client.query<{
       seq: string;
       id: string;
@@ -533,6 +532,7 @@ export async function processOutboxBatch(
       }
 
       for (const ev of pending.rows) {
+        if (!opts?.workspaceId) await setWorkspaceContext(client, ev.workspace_id);
         const internalDelivery = ev.op === "automation.webhook.delivery";
         const subs = ev.subscriptions_processed_at || internalDelivery ? [] : (subsByWs.get(ev.workspace_id) ?? []);
         for (const sub of subs) {
@@ -573,7 +573,7 @@ export async function processOutboxBatch(
              values ($1,$2,$3,$4,$5,false,'pending',1,3,$6::jsonb, now() + interval '5 minutes')`,
             [deliveryId, ev.workspace_id, sub.id, ev.id, ev.op, JSON.stringify(body)],
           );
-          createdDeliveryIds.push(deliveryId);
+          createdDeliveries.push({ id: deliveryId, workspaceId: ev.workspace_id });
         }
 
         await client.query(`update outbox_events set subscriptions_processed_at = coalesce(subscriptions_processed_at, now()) where id = $1`, [ev.id]);
@@ -599,18 +599,12 @@ export async function processOutboxBatch(
       }
     }
 
-    await client.query("commit");
-  } catch (e) {
-    await client.query("rollback").catch(() => {});
-    throw e;
-  } finally {
-    client.release();
-  }
+  });
 
   for (const { event, attempts, internalDelivery } of claimed) {
     try {
       if (!internalDelivery) await opts?.onEvent?.(event);
-      await webhookSystemQuery(pool, async (c) => {
+      await withWorkspaceClient(pool, event.workspaceId, async (c) => {
         const ack = await c.query(`update outbox_events set status = 'processed', processed_at = now()
           where id = $1 and attempts = $2 and status = 'pending'`, [event.id, attempts + 1]);
         if (internalDelivery && ack.rowCount) {
@@ -620,14 +614,14 @@ export async function processOutboxBatch(
     } catch (error) {
       console.error("[outbox] event failed", event.id, error);
       const delaySeconds = Math.min(300, 2 ** Math.min(attempts, 9));
-      await webhookSystemQuery(pool, (c) => c.query(`update outbox_events
+      await withWorkspaceClient(pool, event.workspaceId, (c) => c.query(`update outbox_events
         set retry_at = now() + $2::integer * interval '1 second'
         where id = $1 and attempts = $3 and status = 'pending'`, [event.id, delaySeconds, attempts + 1]));
     }
   }
 
-  for (const dId of createdDeliveryIds) {
-    await dispatchDelivery(pool, dId).catch(() => {});
+  for (const delivery of createdDeliveries) {
+    await dispatchDelivery(pool, delivery.id, delivery.workspaceId).catch(() => {});
   }
 
   const sweepIntervalMs = opts?.deliverySweepIntervalMs ?? 0;
@@ -642,13 +636,13 @@ export async function processOutboxBatch(
   if (!shouldSweepDeliveries) {
     return {
       claimedEvents,
-      enqueuedDeliveries: createdDeliveryIds.length,
+      enqueuedDeliveries: createdDeliveries.length,
       retriedDeliveries: 0,
     };
   }
-  lastDeliverySweepByPool.set(pool, now);
+  if (!opts?.workspaceId) lastDeliverySweepByPool.set(pool, now);
 
-  const dueRetries = await webhookSystemQuery(pool, async (c) => {
+  const dueRetries = await withQueue(async (c) => {
     // 将租约超时且已达最大尝试次数的陈旧 pending 投递标记为 dead，防止进程崩溃后永久卡死
     await c.query(
       `update webhook_deliveries
@@ -662,7 +656,7 @@ export async function processOutboxBatch(
     );
 
     // 处理到期的失败重试与租约超时的陈旧 pending 投递
-    return c.query<{ id: string }>(
+    return c.query<{ id: string; workspace_id: string }>(
       `update webhook_deliveries
           set attempt = attempt + 1,
               status = 'pending',
@@ -676,16 +670,16 @@ export async function processOutboxBatch(
            limit 20
            for update skip locked
         )
-        returning id`,
+        returning id, workspace_id`,
     );
   });
   for (const r of dueRetries.rows) {
-    await dispatchDelivery(pool, r.id).catch(() => {});
+    await dispatchDelivery(pool, r.id, r.workspace_id).catch(() => {});
   }
 
   return {
     claimedEvents,
-    enqueuedDeliveries: createdDeliveryIds.length,
+    enqueuedDeliveries: createdDeliveries.length,
     retriedDeliveries: dueRetries.rows.length,
   };
 }

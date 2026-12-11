@@ -11,7 +11,7 @@
  */
 import * as Y from "yjs";
 import type { Pool, PoolClient } from "pg";
-import { tx, setWorkspaceContext, withReadClient } from "@syno/db";
+import { withReadClient, withWorkspaceClient } from "@syno/db";
 import type { Schema } from "@tiptap/pm/model";
 import type { BlockTree } from "@syno/blocks";
 import { diffTrees, EMPTY_TREE, isBlockTree, treeToInput } from "@syno/blocks";
@@ -215,8 +215,7 @@ export async function persistDocument(
   assertSameDoc(before);
   const diff = diffTrees(before, projected);
   if (collabDocHash(projected) === expected) {
-    await tx(deps.pool, async (c) => {
-      await setWorkspaceContext(c, workspaceId);
+    await withWorkspaceClient(deps.pool, workspaceId, async (c) => {
       const current = (await readDoc(c, true)).rows[0];
       if (!current) throw new CollabWriterRevoked(currentWriter);
       await revalidate(c);

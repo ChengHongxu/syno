@@ -187,6 +187,24 @@ test("node.query 按委托交集过滤节点并按脱敏后的结果计算总数
   assert.deepEqual(linked, { items: [], total: 0, nextCursor: null });
 });
 
+test("node.get 和 node.list 使用双方的块拒绝规则，并限制为双方可见的节点", { skip }, async () => {
+  const delegated = ctx(agent, invoker);
+  const result = await registry.execute("node.get", { nodeId: first }, delegated) as { text: string; doc: unknown };
+  assert.equal(result.text, "visible needle");
+  assert.doesNotMatch(JSON.stringify(result.doc), /agent-restricted block|invoker-restricted block/);
+
+  await withWorkspaceClient(admin, ws, (c) => c.query(
+    "update nodes set plain_text = case when id = $1 then 'visible needle agent-restricted block invoker-restricted block' else 'visible needle' end where id in ($1, $2)",
+    [first, second],
+  ));
+  const list = await registry.execute("node.list", { includeExcerpt: true, limit: 2 }, ctx(agent, invoker)) as {
+    nodes: { id: string; excerpt: string }[];
+  };
+  assert.deepEqual(list.nodes.map(({ id, excerpt }) => ({ id, excerpt })), [
+    { id: first, excerpt: "" }, { id: second, excerpt: "visible needle" },
+  ]);
+});
+
 test("ZIP 与 context.pack 只读委托交集可访问的空间、准则、节点和边", { skip }, async () => {
   const result = await server.inject("/api/export/workspace.zip");
   assert.equal(result.statusCode, 200);

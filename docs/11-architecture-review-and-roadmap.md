@@ -2,7 +2,7 @@
 
 > **评审基线**：Commit `2acd4fc`（`master` 分支，146,228 LOC across `apps/` & `packages/`，28 个 SQL 迁移，83 个注册操作，56 个 MCP 工具）  
 > **评审方法**：设计论纲（`docs/01`–`10`）× 源码逐行实证 × 2025–2026 行业标杆横评（Linear Agents、Notion 3.0 Custom Agents、GitHub Copilot Coding Agent、Microsoft Entra Agent ID、Slack Agentforce、Obsidian Bases & MCP Apps SEP-1865）  
-> **历史验收**：下文的 2026-12-09 CI 快照对应分阶段里程碑提交。当前实现和后续修复见 §0。
+> **最新验收**为 2026-12-11 三分支合流后的全仓 CI 快照，见 §0。
 
 ---
 
@@ -27,14 +27,17 @@
 | **Phase 2** | 人机同权 2.0 与面向未来 AI 时代的协同内核 | `[x]` | `0311f89` | Migration `0030` + `principal_effective_access` + PG RLS + `Invoker ∩ Agent` + 空间级信任与熔断 + 全局急停 + 受限 A2A 任务 + Critic 初审 + Space Guidelines + 3-way 撤销 + H1/H2 分块 + 认识论检索 + 级联过期 + `context.pack` + MCP 防注入/MRTR/Tasks + 独立 Worker |
 | **Phase 3** | Obsidian 级四层安全扩展生态（Declarative + MCP Apps + SDK + Sync） | `[x]` | `7e3514c` | Migration `0031` + 跨库 `node.query` + 知识图谱 + 自动化引擎 + 模板变量 + 自定义 Prompt/MCP 同步 + `BlockDescriptorRegistry` + `OperationRegistry` 运行时扩展 + MCP Apps SEP-1865 沙箱 iframe + 页面属性栏 + 主题包/快捷键 + `@syno/sdk` + HTTPS/PAT 增量同步 CLI |
 
-> **最终全仓 CI 验收快照（2026-12-09）**：
-> - `pnpm install --frozen-lockfile --offline`：PASS
-> - `pnpm migrate && pnpm migrate:lint`（`0001`–`0031`）：PASS
-> - `pnpm typecheck`（含 `@syno/ui`、`@syno/web`、`@syno/sdk`）：PASS（0 errors）
-> - `pnpm lint:design --strict`（89 个 `.module.css` 模块）：PASS（0 violations）
-> - `pnpm test`（7 个包单测）：PASS（**388/388**）
-> - `pnpm test:server`（PostgreSQL 18 集成测试）：PASS（**132/132**）
-> - `pnpm --filter @syno/web build` + 首屏预算：PASS（`firstScreenJs` **108.3 / 110 KB**、`firstScreenCss` **11.5 / 14 KB**、`openDocJs` **322.9 / 330 KB**）
+#### 最终全仓 CI 验收快照（2026-12-11）
+
+| 门禁 | 验收结果 |
+| :--- | :--- |
+| `pnpm install --frozen-lockfile --offline` | PASS，11 个工作区项目 |
+| `pnpm migrate && pnpm migrate:lint` | PASS，非超级用户 `syno_owner` 在 PostgreSQL 18.7 空库顺序应用 `0001`–`0034`，迁移 lint 无违规 |
+| `pnpm typecheck` | PASS，0 个类型错误 |
+| `pnpm lint:design --strict` | PASS，扫描 90 个 `.module.css` 模块，0 违规 |
+| `pnpm test` | PASS，7 个包共 **414/414**，0 失败、0 跳过 |
+| `pnpm test:server` | PASS，PostgreSQL 18.7 集成测试 **153/153**，0 失败、0 跳过，含 13 条拆角色专项用例 |
+| `pnpm --filter @syno/web build` | PASS，gzip 首屏 JS **108.9 / 110 KB**，首屏 CSS **11.1 / 14 KB**，打开文档增量 JS **326.0 / 330 KB** |
 
 
 ### 当前实现与后续修复
@@ -45,6 +48,8 @@
 - `BlockDescriptorRegistry` 为扩展块提供描述符注册入口，`queryView` 和 `mcpAppWidget` 已接入。核心内置块仍沿用现有 schema、转换和渲染代码，后续按块逐步收敛。
 - 迁移 `0030` 引入物化权限与工作区 RLS。并行的 `0033` 加固使用 `FORCE ROW LEVEL SECURITY`、工作区上下文缺失时默认拒绝和独立应用数据库角色，系统引导与跨工作区任务通过显式上下文执行。
 - 并行的 `0034` 为 Cron 规则持久化 `next_run_at`，由独立 Worker 领取到期规则并重算下一次执行时间。Critic 在提案创建时执行内置确定性预检，并向满足条件的已配置审阅 Agent 自动派发只读任务。Agent 运行时负责领取任务与追加初审意见，批准与驳回由人类执行。
+- 合流验收使用实际 `syno_app` 数据库账号验证首次注册、密码登录和吊销、委托令牌、公开分享与评论、WebSocket 协作和 `node_collab` 写入。独立 Worker 消费 Outbox，执行 Webhook、事件自动化、Cron 与到期巡检，向量同步也在拆角色配置下通过。测试同时确认跨工作区访问和缺少事务上下文的查询按 RLS 拒绝。
+- `node.get` 和 `node.list` 摘要应用双方块级读取拒绝规则。Web 写入成功后清理在途读请求的去重记录，同一游标的后续请求会重新读取。
 
 ---
 

@@ -169,11 +169,13 @@ test("作者被暂停后批准失败，提案保持待审；恢复后可批准�
   const pid = open.proposals[0]!.id;
 
   await asHuman("agent.update", { agentId, status: "suspended" });
-  await assert.rejects(asHuman("proposal.approve", { proposalId: pid }), /暂停/);
-  const still = await pool.query<{ status: string }>("select status from proposals where id = $1", [pid]);
-  assert.equal(still.rows[0]!.status, "open");
-
-  await asHuman("agent.update", { agentId, status: "active" });
+  try {
+    await assert.rejects(asHuman("proposal.approve", { proposalId: pid }), { code: "forbidden", message: /提案作者已停用/ });
+    const still = await pool.query<{ status: string }>("select status from proposals where id = $1", [pid]);
+    assert.equal(still.rows[0]!.status, "open");
+  } finally {
+    await asHuman("agent.update", { agentId, status: "active" });
+  }
   const before = await spaceCount();
   const res = (await asHuman("proposal.approve", { proposalId: pid })) as { appliedCount: number; promoted: Promotion };
   assert.equal(res.appliedCount, 1);

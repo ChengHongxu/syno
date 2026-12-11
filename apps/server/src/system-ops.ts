@@ -9,7 +9,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { getMigrationStatus, lintMigrations, type PrincipalRow } from "@syno/db";
+import { getMigrationStatus, lintMigrations, withReadClient, type PrincipalRow } from "@syno/db";
 import { verifyAuditChain } from "@syno/operations";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,11 +20,11 @@ type ResolveReq = (req: {
 
 async function assertWorkspaceOwner(pool: Pool, principal: PrincipalRow): Promise<boolean> {
   if (principal.kind !== "human") return false;
-  const r = await pool.query<{ id: string }>(
+  const r = await withReadClient(pool, principal.workspace_id, (c) => c.query<{ id: string }>(
     `select id from grants
       where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3`,
     [principal.workspace_id, `principal:${principal.id}`, `workspace:${principal.workspace_id}`],
-  );
+  ));
   return Boolean(r.rows[0]);
 }
 
@@ -161,7 +161,7 @@ export function registerAuditExportRoutes(
           cursorParams.push(lastSeq);
         }
 
-        const res = await pool.query<{
+        const res = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{
           seq: string;
           id: string;
           op: string;
@@ -183,7 +183,7 @@ export function registerAuditExportRoutes(
             order by seq
             limit ${BATCH}`,
           cursorParams,
-        );
+        ));
 
         if (res.rows.length === 0) break;
 
@@ -263,7 +263,7 @@ export function registerSystemOpsRoutes(
       getMigrationStatus(pool),
       lintMigrations(),
       pool.query<{ v: string }>("select current_setting('server_version') as v"),
-      pool.query<{
+      withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{
         docs: string;
         collections: string;
         records: string;
@@ -281,7 +281,7 @@ export function registerSystemOpsRoutes(
            (select coalesce(sum(size), 0) from files where workspace_id = $1)::text as files_bytes,
            (select count(*) from share_links where workspace_id = $1 and revoked_at is null)::text as shares`,
         [auth.principal.workspace_id],
-      ),
+      )),
       listLocalBackups(
         process.env.SYNO_BACKUPS_DIR
           ? resolve(process.env.SYNO_BACKUPS_DIR)
@@ -329,7 +329,9 @@ export function registerSystemOpsRoutes(
         .code(403)
         .send({ error: { code: "forbidden", message: "只有工作空间所有者可执行审计链校验" } });
     }
-    const result = await verifyAuditChain(pool, auth.principal.workspace_id);
+    const result = await withReadClient(pool, auth.principal.workspace_id, (c) =>
+      verifyAuditChain(c, auth.principal.workspace_id),
+    );
     return reply.send(result);
   });
 }

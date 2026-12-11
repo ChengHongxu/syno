@@ -12,7 +12,8 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { withReadClient, withSystemRead, withWorkspaceClient } from "@syno/db";
 import { ulid } from "@syno/shared";
 import {
   blockText,
@@ -309,7 +310,7 @@ function collectCollectionRecordFileIds(
 
 /** 为指定节点集合按需加载 doc 并按匿名只读策略剥离 block_acl deny_read 块 */
 async function loadRedactedDocsByIds(
-  pool: Pool,
+  c: PoolClient,
   workspaceId: string,
   nodeIds: string[],
 ): Promise<Map<string, BlockTree | null>> {
@@ -317,7 +318,7 @@ async function loadRedactedDocsByIds(
   const out = new Map<string, BlockTree | null>();
   if (uniqueIds.length === 0) return out;
 
-  const docRes = await pool.query<{ id: string; doc: BlockTree | null }>(
+  const docRes = await c.query<{ id: string; doc: BlockTree | null }>(
     `select id, doc
        from nodes
       where workspace_id = $1
@@ -326,7 +327,7 @@ async function loadRedactedDocsByIds(
     [workspaceId, uniqueIds],
   );
 
-  const aclRes = await pool.query<{ node_id: string; block_id: string }>(
+  const aclRes = await c.query<{ node_id: string; block_id: string }>(
     `select node_id, block_id
        from block_acl
       where workspace_id = $1
@@ -358,7 +359,7 @@ async function loadRedactedDocsByIds(
 
 /** 解析分享范围内允许公开访问的全部页面/集合节点（默认不加载 doc JSONB，避免大空间侧栏/评论/sitemap 拉取 TOAST 全量正文） */
 async function loadSharedScope(
-  pool: Pool,
+  c: PoolClient,
   share: ShareLinkRow,
   opts?: { includeDoc?: boolean },
 ): Promise<{
@@ -372,7 +373,7 @@ async function loadSharedScope(
   const docCol = includeDoc ? "doc" : "null::jsonb as doc";
   const nDocCol = includeDoc ? "n.doc" : "null::jsonb as doc";
 
-  const spaceRes = await pool.query<{ name: string }>(
+  const spaceRes = await c.query<{ name: string }>(
     "select name from spaces where id = $1 and workspace_id = $2",
     [share.space_id, share.workspace_id],
   );
@@ -381,7 +382,7 @@ async function loadSharedScope(
   let navNodes: SharedNodeRow[] = [];
 
   if (share.target_type === "space") {
-    const res = await pool.query<SharedNodeRow>(
+    const res = await c.query<SharedNodeRow>(
       `select id, parent_id, type, title, ${docCol}, props, sort_key, updated_at, created_at
          from nodes
         where workspace_id = $1
@@ -394,7 +395,7 @@ async function loadSharedScope(
     navNodes = res.rows;
   } else {
     if (!share.include_children) {
-      const res = await pool.query<SharedNodeRow>(
+      const res = await c.query<SharedNodeRow>(
         `select id, parent_id, type, title, ${docCol}, props, sort_key, updated_at, created_at
            from nodes
           where workspace_id = $1
@@ -404,7 +405,7 @@ async function loadSharedScope(
       );
       navNodes = res.rows;
     } else {
-      const res = await pool.query<SharedNodeRow>(
+      const res = await c.query<SharedNodeRow>(
         `with recursive sub as (
            select id, parent_id, type, title, ${docCol}, props, sort_key, updated_at, created_at
              from nodes
@@ -426,7 +427,7 @@ async function loadSharedScope(
 
   // 公开分享为匿名只读访问：加载正文时，任何存在 block_acl deny_read 例外的块（及其子块）一律脱敏剥离
   if (includeDoc && navNodes.length > 0) {
-    const aclRes = await pool.query<{ node_id: string; block_id: string }>(
+    const aclRes = await c.query<{ node_id: string; block_id: string }>(
       `select node_id, block_id
          from block_acl
         where workspace_id = $1
@@ -1053,7 +1054,7 @@ function formatCollectionFieldCell(
 
 /** 渲染单条 record 节点的结构化属性卡片（只读 SSR） */
 async function renderRecordPropsHtml(
-  pool: Pool,
+  c: PoolClient,
   share: ShareLinkRow,
   recordNode: SharedNodeRow,
 ): Promise<{ html: string; summary: string }> {
@@ -1061,7 +1062,7 @@ async function renderRecordPropsHtml(
   let fields: ShareCollectionFieldDef[] = [];
   let hasParentSchema = false;
   if (recordNode.parent_id) {
-    const colRes = await pool.query<{ props: Record<string, unknown> | null }>(
+    const colRes = await c.query<{ props: Record<string, unknown> | null }>(
       "select props from nodes where id = $1 and workspace_id = $2 and type = 'collection' and deleted_at is null",
       [recordNode.parent_id, share.workspace_id],
     );
@@ -1088,7 +1089,7 @@ async function renderRecordPropsHtml(
   }
   const fileMap = new Map<string, { name: string }>();
   if (fileIds.size > 0) {
-    const fRes = await pool.query<{ id: string; name: string }>(
+    const fRes = await c.query<{ id: string; name: string }>(
       "select id, name from files where workspace_id = $1 and id = any($2::text[]) and deleted_at is null",
       [share.workspace_id, Array.from(fileIds)],
     );
@@ -1145,7 +1146,7 @@ async function renderRecordPropsHtml(
 
 /** 扫描文档块树中的 inlineDatabase 块，为分享范围内可见的集合预渲染只读表格预览 */
 async function loadInlineDatabasesPreview(
-  pool: Pool,
+  c: PoolClient,
   share: ShareLinkRow,
   tree: BlockTree | null,
   nodesById: ReadonlyMap<string, SharedNodeRow>,
@@ -1161,7 +1162,7 @@ async function loadInlineDatabasesPreview(
   for (const cid of colIds) {
     const colNode = nodesById.get(cid);
     if (!colNode || colNode.type !== "collection") continue;
-    const rendered = await renderCollectionHtml(pool, share, colNode);
+    const rendered = await renderCollectionHtml(c, share, colNode);
     result.set(cid, {
       title: colNode.title || "未命名数据库",
       html: rendered.html,
@@ -1173,7 +1174,7 @@ async function loadInlineDatabasesPreview(
 
 /** 将集合节点渲染为只读数据表 HTML */
 async function renderCollectionHtml(
-  pool: Pool,
+  c: PoolClient,
   share: ShareLinkRow,
   collectionNode: SharedNodeRow,
 ): Promise<{ html: string; excerpt: string }> {
@@ -1184,7 +1185,7 @@ async function renderCollectionHtml(
     (f) => f.type !== "relation" && f.type !== "rollup" && !f.sensitive && !f.hidden,
   );
 
-  const recRes = await pool.query<SharedNodeRow>(
+  const recRes = await c.query<SharedNodeRow>(
     `select id, parent_id, type, title, doc, props, sort_key, updated_at, created_at
        from nodes
       where workspace_id = $1 and parent_id = $2 and type = 'record' and deleted_at is null
@@ -1211,7 +1212,7 @@ async function renderCollectionHtml(
   }
   const fileMap = new Map<string, { name: string }>();
   if (fileIds.size > 0) {
-    const fRes = await pool.query<{ id: string; name: string }>(
+    const fRes = await c.query<{ id: string; name: string }>(
       "select id, name from files where workspace_id = $1 and id = any($2::text[]) and deleted_at is null",
       [share.workspace_id, Array.from(fileIds)],
     );
@@ -1966,7 +1967,9 @@ function renderSharePageHtml(opts: {
 }
 
 async function resolveShareByToken(pool: Pool, token: string): Promise<ShareLinkRow | null> {
-  const res = await pool.query<ShareLinkRow>("select * from share_links where token = $1", [token]);
+  const res = await withSystemRead(pool, (c) =>
+    c.query<ShareLinkRow>("select * from share_links where token = $1", [token]),
+  );
   return res.rows[0] ?? null;
 }
 
@@ -2079,11 +2082,104 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
         );
     }
 
-    const scope = await loadSharedScope(pool, share, { includeDoc: false });
-    const activeNodeId = requestedNodeId ?? scope.defaultNodeId;
-    const activeNode = activeNodeId ? scope.byId.get(activeNodeId) : undefined;
+    const page = await withReadClient(pool, share.workspace_id, async (c) => {
+      const scope = await loadSharedScope(c, share, { includeDoc: false });
+      const activeNodeId = requestedNodeId ?? scope.defaultNodeId;
+      const activeNode = activeNodeId ? scope.byId.get(activeNodeId) : undefined;
 
-    if (!activeNode) {
+      if (!activeNode) return null;
+
+      // 仅为当前渲染页（及其内联 embedBlock 引用到的分享内目标页）按需加载脱敏后的 doc
+      if (activeNode.type !== "collection") {
+        const loadedActive = await loadRedactedDocsByIds(c, share.workspace_id, [activeNode.id]);
+        activeNode.doc = loadedActive.get(activeNode.id) ?? null;
+        if (activeNode.doc && isBlockTree(activeNode.doc)) {
+          const embedTargetIds: string[] = [];
+          for (const blk of Object.values(activeNode.doc.blocks ?? {})) {
+            if (blk.type === "embedBlock") {
+              const tid = typeof blk.props?.targetNodeId === "string" ? blk.props.targetNodeId.trim() : "";
+              if (tid && tid !== activeNode.id && scope.byId.has(tid)) {
+                embedTargetIds.push(tid);
+              }
+            }
+          }
+          if (embedTargetIds.length > 0) {
+            const embedDocs = await loadRedactedDocsByIds(c, share.workspace_id, embedTargetIds);
+            for (const [tid, doc] of embedDocs) {
+              const target = scope.byId.get(tid);
+              if (target) target.doc = doc;
+            }
+          }
+        }
+      }
+
+      const siteTitle = share.title || (share.target_type === "space" ? scope.spaceName : activeNode.title || "同知分享");
+      const allowedIds = new Set(scope.byId.keys());
+
+      let contentHtml = "";
+      let toc: TocHeading[] = [];
+      let hasInlineToc = false;
+      let excerpt = "";
+
+      if (activeNode.type === "collection") {
+        const rendered = await renderCollectionHtml(c, share, activeNode);
+        contentHtml = rendered.html;
+        excerpt = rendered.excerpt;
+      } else {
+        const inlineDatabases = await loadInlineDatabasesPreview(c, share, activeNode.doc, scope.byId);
+        let propsHtml = "";
+        let propsSummary = "";
+        if (activeNode.type === "record") {
+          const propsRendered = await renderRecordPropsHtml(c, share, activeNode);
+          propsHtml = propsRendered.html;
+          propsSummary = propsRendered.summary;
+        }
+        const hasDocBlocks = Boolean(activeNode.doc && Array.isArray(activeNode.doc.root) && activeNode.doc.root.length > 0);
+        if (hasDocBlocks || !propsHtml) {
+          const rendered = renderBlockTreeHtml(activeNode.doc, {
+            shareToken: share.token,
+            allowedNodeIds: allowedIds,
+            nodesById: scope.byId,
+            inlineDatabases,
+          });
+          contentHtml = propsHtml ? `${propsHtml}\n${rendered.html}` : rendered.html;
+          toc = rendered.toc;
+          hasInlineToc = rendered.hasInlineToc;
+          excerpt = extractExcerpt(activeNode.doc) || propsSummary;
+        } else {
+          contentHtml = propsHtml;
+          excerpt = propsSummary;
+        }
+      }
+
+      const comments: PublicComment[] = share.allow_comments
+        ? (
+            await c.query<{
+              id: string;
+              author_name: string;
+              body: string;
+              block_id: string | null;
+              created_at: Date;
+            }>(
+              `select id, author_name, body, block_id, created_at
+                 from share_comments
+                where share_id = $1 and node_id = $2 and status = 'visible'
+                order by created_at asc
+                limit 200`,
+              [share.id, activeNode.id],
+            )
+          ).rows.map((r) => ({
+            id: r.id,
+            authorName: r.author_name,
+            body: r.body,
+            blockId: r.block_id,
+            createdAt: r.created_at,
+          }))
+        : [];
+
+      return { scope, activeNode, siteTitle, contentHtml, toc, hasInlineToc, excerpt, comments };
+    });
+    if (!page) {
       return reply
         .code(404)
         .header("content-type", "text/html; charset=utf-8")
@@ -2097,101 +2193,13 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
         );
     }
 
-    // 仅为当前渲染页（及其内联 embedBlock 引用到的分享内目标页）按需加载脱敏后的 doc
-    if (activeNode.type !== "collection") {
-      const loadedActive = await loadRedactedDocsByIds(pool, share.workspace_id, [activeNode.id]);
-      activeNode.doc = loadedActive.get(activeNode.id) ?? null;
-      if (activeNode.doc && isBlockTree(activeNode.doc)) {
-        const embedTargetIds: string[] = [];
-        for (const blk of Object.values(activeNode.doc.blocks ?? {})) {
-          if (blk.type === "embedBlock") {
-            const tid = typeof blk.props?.targetNodeId === "string" ? blk.props.targetNodeId.trim() : "";
-            if (tid && tid !== activeNode.id && scope.byId.has(tid)) {
-              embedTargetIds.push(tid);
-            }
-          }
-        }
-        if (embedTargetIds.length > 0) {
-          const embedDocs = await loadRedactedDocsByIds(pool, share.workspace_id, embedTargetIds);
-          for (const [tid, doc] of embedDocs) {
-            const target = scope.byId.get(tid);
-            if (target) target.doc = doc;
-          }
-        }
-      }
-    }
-
-    const siteTitle = share.title || (share.target_type === "space" ? scope.spaceName : activeNode.title || "同知分享");
-    const allowedIds = new Set(scope.byId.keys());
-
-    let contentHtml = "";
-    let toc: TocHeading[] = [];
-    let hasInlineToc = false;
-    let excerpt = "";
-
-    if (activeNode.type === "collection") {
-      const rendered = await renderCollectionHtml(pool, share, activeNode);
-      contentHtml = rendered.html;
-      excerpt = rendered.excerpt;
-    } else {
-      const inlineDatabases = await loadInlineDatabasesPreview(pool, share, activeNode.doc, scope.byId);
-      let propsHtml = "";
-      let propsSummary = "";
-      if (activeNode.type === "record") {
-        const propsRendered = await renderRecordPropsHtml(pool, share, activeNode);
-        propsHtml = propsRendered.html;
-        propsSummary = propsRendered.summary;
-      }
-      const hasDocBlocks = Boolean(activeNode.doc && Array.isArray(activeNode.doc.root) && activeNode.doc.root.length > 0);
-      if (hasDocBlocks || !propsHtml) {
-        const rendered = renderBlockTreeHtml(activeNode.doc, {
-          shareToken: share.token,
-          allowedNodeIds: allowedIds,
-          nodesById: scope.byId,
-          inlineDatabases,
-        });
-        contentHtml = propsHtml ? `${propsHtml}\n${rendered.html}` : rendered.html;
-        toc = rendered.toc;
-        hasInlineToc = rendered.hasInlineToc;
-        excerpt = extractExcerpt(activeNode.doc) || propsSummary;
-      } else {
-        contentHtml = propsHtml;
-        excerpt = propsSummary;
-      }
-    }
-
-    const comments: PublicComment[] = share.allow_comments
-      ? (
-          await pool.query<{
-            id: string;
-            author_name: string;
-            body: string;
-            block_id: string | null;
-            created_at: Date;
-          }>(
-            `select id, author_name, body, block_id, created_at
-               from share_comments
-              where share_id = $1 and node_id = $2 and status = 'visible'
-              order by created_at asc
-              limit 200`,
-            [share.id, activeNode.id],
-          )
-        ).rows.map((r) => ({
-          id: r.id,
-          authorName: r.author_name,
-          body: r.body,
-          blockId: r.block_id,
-          createdAt: r.created_at,
-        }))
-      : [];
+    const { scope, activeNode, siteTitle, contentHtml, toc, hasInlineToc, excerpt, comments } = page;
 
     // 异步递增浏览计数，不阻塞响应体
-    void pool
-      .query(
-        "update share_links set view_count = view_count + 1, last_viewed_at = now() where id = $1",
-        [share.id],
-      )
-      .catch(() => {});
+    void withWorkspaceClient(pool, share.workspace_id, (c) => c.query(
+      "update share_links set view_count = view_count + 1, last_viewed_at = now() where id = $1",
+      [share.id],
+    )).catch(() => {});
 
     const q = (req.query ?? {}) as { comment?: string; msg?: string };
     const commentStatus = q.comment === "ok" ? "ok" : q.comment === "err" ? "err" : undefined;
@@ -2360,7 +2368,9 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       website?: string;
     };
 
-    const scope = await loadSharedScope(pool, share, { includeDoc: false });
+    const scope = await withReadClient(pool, share.workspace_id, (c) =>
+      loadSharedScope(c, share, { includeDoc: false }),
+    );
     const targetNodeId = (body.nodeId ?? "").trim() || scope.defaultNodeId || "";
     const targetNode = scope.byId.get(targetNodeId);
     if (!targetNode) {
@@ -2401,18 +2411,18 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
 
     const ip = (req.ip ?? req.headers["x-forwarded-for"] ?? "unknown").toString();
     const ipHash = createHash("sha256").update(`${shareHmacSecret(cfg)}:${ip}`).digest("hex").slice(0, 32);
-    const rateRes = await pool.query<{ cnt: string }>(
+    const rateRes = await withSystemRead(pool, (c) => c.query<{ cnt: string }>(
       `select count(*)::text as cnt
          from share_comments
         where ip_hash = $1 and created_at > now() - ($2::text || ' minutes')::interval`,
       [ipHash, String(COMMENT_RATE_WINDOW_MIN)],
-    );
+    ));
     if (Number(rateRes.rows[0]?.cnt ?? 0) >= COMMENT_RATE_LIMIT) {
       return fail(429, "评论过于频繁，请稍后再试");
     }
 
     const commentId = ulid();
-    const inserted = await pool.query<{ id: string; created_at: Date }>(
+    const inserted = await withWorkspaceClient(pool, share.workspace_id, (c) => c.query<{ id: string; created_at: Date }>(
       `insert into share_comments (
          id, workspace_id, share_id, node_id, block_id,
          author_name, author_contact, body, ip_hash, status
@@ -2429,7 +2439,7 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
         text,
         ipHash,
       ],
-    );
+    ));
 
     if (wantsJson(req)) {
       return reply.code(201).send({
@@ -2459,86 +2469,90 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       return reply.code(401).send({ error: { code: "unauthorized", message: "需要访问密码" } });
     }
 
-    const scope = await loadSharedScope(pool, share, { includeDoc: false });
-    // 先仅扫描节点 props（封面/图标等）；未命中时再按 fileId 精准定位含该引用的 0-N 个候选节点正文并应用 block_acl 脱敏
-    const allowedFiles = collectReferencedFileIds(scope.navNodes);
-    if (!allowedFiles.has(fileId) && scope.navNodes.length > 0) {
-      const likePattern = `%${fileId.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-      const candRes = await pool.query<{ id: string }>(
-        `select id
-           from nodes
-          where workspace_id = $1
-            and id = any($2::text[])
-            and deleted_at is null
-            and doc is not null
-            and doc::text like $3 escape '\\'`,
-        [share.workspace_id, scope.navNodes.map((n) => n.id), likePattern],
-      );
-      if (candRes.rows.length > 0) {
-        const redactedDocs = await loadRedactedDocsByIds(
-          pool,
-          share.workspace_id,
-          candRes.rows.map((r) => r.id),
+    const result = await withReadClient(pool, share.workspace_id, async (c) => {
+      const scope = await loadSharedScope(c, share, { includeDoc: false });
+      // 先仅扫描节点 props（封面/图标等）；未命中时再按 fileId 精准定位含该引用的 0-N 个候选节点正文并应用 block_acl 脱敏
+      const allowedFiles = collectReferencedFileIds(scope.navNodes);
+      if (!allowedFiles.has(fileId) && scope.navNodes.length > 0) {
+        const likePattern = `%${fileId.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+        const candRes = await c.query<{ id: string }>(
+          `select id
+             from nodes
+            where workspace_id = $1
+              and id = any($2::text[])
+              and deleted_at is null
+              and doc is not null
+              and doc::text like $3 escape '\\'`,
+          [share.workspace_id, scope.navNodes.map((n) => n.id), likePattern],
         );
-        const hydratedNodes: SharedNodeRow[] = [];
-        for (const r of candRes.rows) {
-          const baseNode = scope.byId.get(r.id);
-          if (baseNode) {
-            hydratedNodes.push({ ...baseNode, doc: redactedDocs.get(r.id) ?? null });
+        if (candRes.rows.length > 0) {
+          const redactedDocs = await loadRedactedDocsByIds(
+            c,
+            share.workspace_id,
+            candRes.rows.map((r) => r.id),
+          );
+          const hydratedNodes: SharedNodeRow[] = [];
+          for (const r of candRes.rows) {
+            const baseNode = scope.byId.get(r.id);
+            if (baseNode) {
+              hydratedNodes.push({ ...baseNode, doc: redactedDocs.get(r.id) ?? null });
+            }
+          }
+          for (const fid of collectReferencedFileIds(hydratedNodes)) {
+            allowedFiles.add(fid);
           }
         }
-        for (const fid of collectReferencedFileIds(hydratedNodes)) {
+      }
+      const collections = scope.navNodes.filter((n) => n.type === "collection");
+      const directRecords = scope.navNodes.filter((n) => n.type === "record" && n.parent_id);
+      if (directRecords.length > 0 && !allowedFiles.has(fileId)) {
+        const parentColIds = [...new Set(directRecords.map((r) => r.parent_id!))];
+        const colRes = await c.query<SharedNodeRow>(
+          `select id, parent_id, type, title, null::jsonb as doc, props, sort_key, updated_at, created_at
+             from nodes
+            where workspace_id = $1 and id = any($2::text[]) and type = 'collection' and deleted_at is null`,
+          [share.workspace_id, parentColIds],
+        );
+        const byCol = new Map<string, SharedNodeRow[]>();
+        for (const r of directRecords) {
+          const arr = byCol.get(r.parent_id!) ?? [];
+          arr.push(r);
+          byCol.set(r.parent_id!, arr);
+        }
+        for (const fid of collectCollectionRecordFileIds(colRes.rows, byCol)) {
           allowedFiles.add(fid);
         }
       }
-    }
-    const collections = scope.navNodes.filter((n) => n.type === "collection");
-    const directRecords = scope.navNodes.filter((n) => n.type === "record" && n.parent_id);
-    if (directRecords.length > 0 && !allowedFiles.has(fileId)) {
-      const parentColIds = [...new Set(directRecords.map((r) => r.parent_id!))];
-      const colRes = await pool.query<SharedNodeRow>(
-        `select id, parent_id, type, title, null::jsonb as doc, props, sort_key, updated_at, created_at
-           from nodes
-          where workspace_id = $1 and id = any($2::text[]) and type = 'collection' and deleted_at is null`,
-        [share.workspace_id, parentColIds],
-      );
-      const byCol = new Map<string, SharedNodeRow[]>();
-      for (const r of directRecords) {
-        const arr = byCol.get(r.parent_id!) ?? [];
-        arr.push(r);
-        byCol.set(r.parent_id!, arr);
-      }
-      for (const fid of collectCollectionRecordFileIds(colRes.rows, byCol)) {
-        allowedFiles.add(fid);
-      }
-    }
-    if (collections.length > 0 && !allowedFiles.has(fileId)) {
-      const recRes = await pool.query<SharedNodeRow>(
-        `select id, parent_id, type, title, null::jsonb as doc, props, sort_key, updated_at, created_at
-           from nodes
-          where workspace_id = $1 and parent_id = any($2::text[]) and type = 'record' and deleted_at is null`,
-        [share.workspace_id, collections.map((c) => c.id)],
-      );
-      const byCol = new Map<string, SharedNodeRow[]>();
-      for (const r of recRes.rows) {
-        if (!r.parent_id) continue;
-        let arr = byCol.get(r.parent_id);
-        if (!arr) {
-          arr = [];
-          byCol.set(r.parent_id, arr);
+      if (collections.length > 0 && !allowedFiles.has(fileId)) {
+        const recRes = await c.query<SharedNodeRow>(
+          `select id, parent_id, type, title, null::jsonb as doc, props, sort_key, updated_at, created_at
+             from nodes
+            where workspace_id = $1 and parent_id = any($2::text[]) and type = 'record' and deleted_at is null`,
+          [share.workspace_id, collections.map((c) => c.id)],
+        );
+        const byCol = new Map<string, SharedNodeRow[]>();
+        for (const r of recRes.rows) {
+          if (!r.parent_id) continue;
+          let arr = byCol.get(r.parent_id);
+          if (!arr) {
+            arr = [];
+            byCol.set(r.parent_id, arr);
+          }
+          arr.push(r);
         }
-        arr.push(r);
+        for (const fid of collectCollectionRecordFileIds(collections, byCol)) {
+          allowedFiles.add(fid);
+        }
       }
-      for (const fid of collectCollectionRecordFileIds(collections, byCol)) {
-        allowedFiles.add(fid);
-      }
-    }
 
-    if (!allowedFiles.has(fileId)) {
+      if (!allowedFiles.has(fileId)) return { allowed: false } as const;
+      const file = await readFileBytes(fileId, share.workspace_id, (sql, params) => c.query(sql, params));
+      return { allowed: true, file } as const;
+    });
+    if (!result.allowed) {
       return reply.code(404).send({ error: { code: "not_found", message: "附件不在当前分享范围内" } });
     }
-
-    const file = await readFileBytes(fileId, share.workspace_id, (sql, params) => pool.query(sql, params));
+    const { file } = result;
     if (!file) {
       return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
     }
@@ -2564,7 +2578,9 @@ export function registerPublicShareRoutes(app: FastifyInstance, cfg: Config, poo
       return reply.code(404).header("content-type", "text/plain; charset=utf-8").send("Not Found");
     }
     const share = avail.share;
-    const scope = await loadSharedScope(pool, share, { includeDoc: false });
+    const scope = await withReadClient(pool, share.workspace_id, (c) =>
+      loadSharedScope(c, share, { includeDoc: false }),
+    );
     const base = effectiveBaseUrl(req, cfg);
 
     const urls = scope.navNodes.map((n) => {

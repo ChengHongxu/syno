@@ -242,18 +242,23 @@ function tree(blocks: { type: string; text?: string }[]) {
 /** 假 pool：返回 SQL 形状的行（snake_case），不是镜像用的 camelCase 视图 */
 function fakePool(nodes: MirrorNode[]) {
   return {
-    query: async () => ({
-      rows: nodes.map((n) => ({
-        id: n.id,
-        type: n.type,
-        title: n.title,
-        props: n.props,
-        doc: n.doc,
-        parent_id: n.parentId,
-        space_id: n.spaceId,
-        space_name: n.spaceName,
-        sort_key: n.sortKey,
-      })),
+    connect: async () => ({
+      release() {},
+      async query(sql: string) {
+        if (sql.includes("select workspace_id from spaces")) return { rows: [{ workspace_id: "workspace1" }] };
+        if (!sql.includes("from nodes")) return { rows: [] };
+        return { rows: nodes.map((n) => ({
+          id: n.id,
+          type: n.type,
+          title: n.title,
+          props: n.props,
+          doc: n.doc,
+          parent_id: n.parentId,
+          space_id: n.spaceId,
+          space_name: n.spaceName,
+          sort_key: n.sortKey,
+        })) };
+      },
     }),
   };
 }

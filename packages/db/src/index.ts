@@ -50,10 +50,26 @@ export async function withSystemClient<T>(
   pool: pg.Pool,
   fn: (c: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
+  return systemTransaction(pool, fn, "begin");
+}
+
+/** 跨工作空间只读查询。 */
+export async function withSystemRead<T>(
+  pool: pg.Pool,
+  fn: (c: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  return systemTransaction(pool, fn, "begin isolation level repeatable read read only");
+}
+
+async function systemTransaction<T>(
+  pool: pg.Pool,
+  fn: (c: pg.PoolClient) => Promise<T>,
+  begin: Parameters<typeof tx>[2],
+): Promise<T> {
   return tx(pool, async (c) => {
     await c.query("select set_config('app.rls_bypass', 'on', true)");
     return fn(c);
-  });
+  }, begin);
 }
 
 /** 事务包装。所有写操作都必须走这里——这是「同一个门」的第一层。 */

@@ -15,6 +15,7 @@ import { clearDeletedRecordRelations, restoreRecordRelations } from "./collectio
 import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
+  accessSubjects,
   assertAccess,
   assertDelegatedAccess,
   syncEffectiveAccessForWorkspace,
@@ -533,8 +534,11 @@ export const nodeGet = defineOp({
     const updatedByKind = row.updated_by_kind ?? null;
     const needsBlockCheck = row.review_state === "draft" && updatedByKind !== "agent";
     const denyRead = input.includeDoc || needsBlockCheck
-      ? (await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId)).denyRead : new Set<string>();
-    const doc = input.includeDoc && isBlockTree(row.doc) ? redactBlockTree(row.doc, denyRead) : null;
+      ? (await loadBulkDenyReadByNode(c, ctx.principal, [input.nodeId], ctx.actByPrincipal)).get(input.nodeId)
+      : undefined;
+    const doc = input.includeDoc && isBlockTree(row.doc)
+      ? (denyRead?.size ? redactBlockTree(row.doc, denyRead) : row.doc)
+      : null;
     const hasUnreviewedAgentBlocks = needsBlockCheck && (await c.query<{ found: boolean }>(
       `with recursive document as (
          select doc->'blocks' as blocks from nodes where id = $1 and workspace_id = $2
@@ -548,7 +552,7 @@ export const nodeGet = defineOp({
          select 1 from document d cross join lateral jsonb_each(d.blocks) as block(id, body)
            join principals p on p.id = coalesce(nullif(block.body->>'lastEdit', ''), block.body->>'author')
           where p.workspace_id = $2 and p.kind = 'agent' and not exists (select 1 from hidden h where h.id = block.id)
-       ) as found`, [input.nodeId, row.workspace_id, [...denyRead]],
+       ) as found`, [input.nodeId, row.workspace_id, [...(denyRead ?? [])]],
     )).rows[0]?.found === true;
     const epistemicTier = computeEpistemicTier({
       reviewState: row.review_state,
@@ -623,7 +627,9 @@ export const nodeList = defineOp({
     const excerptSelect = wantExcerpt
       ? `, left(regexp_replace(left(coalesce(n.plain_text, ''), 400), E'[\\r\\n\\t]+', ' ', 'g'), 160) as excerpt`
       : "";
-    const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool);
+    const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool) &&
+      (!ctx.actByPrincipal || await hasWorkspaceRelation(c, ctx.actByPrincipal, "viewer", ctx.pool));
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const res = hasWsViewer
       ? await c.query<NodeMetaRow & { excerpt?: string | null }>(
           `select ${NODE_META_COLS}${excerptSelect} from nodes n
@@ -650,8 +656,8 @@ export const nodeList = defineOp({
               and ($2::text is null or n.space_id = $2)
               and ($3::text is null or n.parent_id = $3)
               and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
-              and ($8::text[] is null or not (n.type = any($8::text[])))
-              and ${nodeViewerAclExistsSql("$7", "n", false, "$1")}
+              and ($7::text[] is null or not (n.type = any($7::text[])))
+              and ${subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 8}`, "n", false, "$1")).join(" and ")}
             order by n.sort_key collate "C", n.id
             limit $6`,
           [
@@ -661,8 +667,8 @@ export const nodeList = defineOp({
             input.after?.sortKey ?? null,
             input.after?.id ?? null,
             input.limit,
-            subjectOf(ctx.principal.id),
             excludeTypes,
+            ...subjects,
           ],
         );
     let denyMap: Map<string, Set<string>> | null = null;
@@ -671,6 +677,7 @@ export const nodeList = defineOp({
         c,
         ctx.principal,
         res.rows.map((r) => r.id),
+        ctx.actByPrincipal,
       );
     }
     const nodes = res.rows.map((r) => {

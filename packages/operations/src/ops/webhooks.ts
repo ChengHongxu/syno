@@ -2,6 +2,7 @@
  * 事件订阅（Webhook）管理与演练操作（docs/02-architecture.md §6.5）。
  */
 import { z } from "zod";
+import { withReadClient, withWorkspaceClient } from "@syno/db";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
@@ -548,16 +549,17 @@ export const webhookTest = defineOp({
   },
   async afterCommit(input, txResult, ctx) {
     const { deliveryId } = txResult;
-    const subRes = await ctx.pool.query<SubscriptionRow>(
-      "select * from webhook_subscriptions where id = $1 and workspace_id = $2",
-      [input.subscriptionId, ctx.principal.workspace_id],
-    );
-    const sub = subRes.rows[0];
-    const delRes = await ctx.pool.query<{ request_body: Record<string, unknown> }>(
-      "select request_body from webhook_deliveries where id = $1",
-      [deliveryId],
-    );
-    const testBody = delRes.rows[0]?.request_body ?? {};
+    const { sub, testBody } = await withReadClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
+      const subRes = await c.query<SubscriptionRow>(
+        "select * from webhook_subscriptions where id = $1 and workspace_id = $2",
+        [input.subscriptionId, ctx.principal.workspace_id],
+      );
+      const delRes = await c.query<{ request_body: Record<string, unknown> }>(
+        "select request_body from webhook_deliveries where id = $1",
+        [deliveryId],
+      );
+      return { sub: subRes.rows[0], testBody: delRes.rows[0]?.request_body ?? {} };
+    });
 
     const startedAt = Date.now();
     let httpStatus: number | null = null;
@@ -601,28 +603,30 @@ export const webhookTest = defineOp({
     const durationMs = Math.max(1, Date.now() - startedAt);
     const finalStatus: "success" | "dead" = ok ? "success" : "dead";
 
-    await ctx.pool.query(
-      `update webhook_deliveries
-          set status = $2,
-              http_status = $3,
-              duration_ms = $4,
-              response_excerpt = $5,
-              error_message = $6,
-              delivered_at = case when $2 = 'success' then now() else null end
-        where id = $1`,
-      [deliveryId, finalStatus, httpStatus, durationMs, responseExcerpt, errorMessage],
-    );
-    if (sub) {
-      await ctx.pool.query(
-        `update webhook_subscriptions
-            set last_triggered_at = now(),
-                last_status_code = $2,
-                failure_count = case when $3 then 0 else failure_count + 1 end,
-                updated_at = now()
+    await withWorkspaceClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
+      await c.query(
+        `update webhook_deliveries
+            set status = $2,
+                http_status = $3,
+                duration_ms = $4,
+                response_excerpt = $5,
+                error_message = $6,
+                delivered_at = case when $2 = 'success' then now() else null end
           where id = $1`,
-        [sub.id, httpStatus, ok],
+        [deliveryId, finalStatus, httpStatus, durationMs, responseExcerpt, errorMessage],
       );
-    }
+      if (sub) {
+        await c.query(
+          `update webhook_subscriptions
+              set last_triggered_at = now(),
+                  last_status_code = $2,
+                  failure_count = case when $3 then 0 else failure_count + 1 end,
+                  updated_at = now()
+            where id = $1`,
+          [sub.id, httpStatus, ok],
+        );
+      }
+    });
 
     return {
       deliveryId,
@@ -652,7 +656,7 @@ export const webhookFlushOutbox = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(_input, ctx) {
-    return processOutboxBatch(ctx.pool, 100, { forceSweep: true });
+    return processOutboxBatch(ctx.pool, 100, { forceSweep: true, workspaceId: ctx.principal.workspace_id });
   },
 });
 

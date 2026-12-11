@@ -9,7 +9,7 @@
  */
 import "dotenv/config";
 import { join } from "node:path";
-import { createPool, type PrincipalRow } from "@syno/db";
+import { createPool, withReadClient, withSystemRead, type PrincipalRow } from "@syno/db";
 import { OperationRegistry } from "@syno/operations";
 import {
   assignSpaceDirs,
@@ -32,15 +32,19 @@ const importMode = args.includes("--import-proposals");
 
 const pool = createPool(url);
 
-async function runOnce(preserveExternalEdits: boolean) {
-  const spaces = spaceArg
-    ? await pool.query<{ id: string; workspace_id: string; name: string }>(
+function listSpaces() {
+  return withSystemRead(pool, (c) => spaceArg
+    ? c.query<{ id: string; workspace_id: string; name: string }>(
         "select id, workspace_id, name from spaces where id = $1",
         [spaceArg],
       )
-    : await pool.query<{ id: string; workspace_id: string; name: string }>(
+    : c.query<{ id: string; workspace_id: string; name: string }>(
         'select id, workspace_id, name from spaces order by sort_key collate "C"',
-      );
+      ));
+}
+
+async function runOnce(preserveExternalEdits: boolean) {
+  const spaces = await listSpaces();
 
   if (spaces.rows.length === 0) {
     console.log("没有可镜像的空间");
@@ -53,7 +57,7 @@ async function runOnce(preserveExternalEdits: boolean) {
   let total = 0;
   for (const s of spaces.rows) {
     const dir = join(outArg, dirs.get(s.id)!);
-    const result = await mirrorSpace(pool, s.id, dir, { preserveExternalEdits });
+    const result = await mirrorSpace(pool, s.id, dir, { workspaceId: s.workspace_id, preserveExternalEdits });
     total += result.written;
     const extHint =
       result.externalModified && result.externalModified.length > 0
@@ -72,14 +76,7 @@ async function runOnce(preserveExternalEdits: boolean) {
 
 async function runImportProposals() {
   const registry = new OperationRegistry();
-  const spaces = spaceArg
-    ? await pool.query<{ id: string; workspace_id: string; name: string }>(
-        "select id, workspace_id, name from spaces where id = $1",
-        [spaceArg],
-      )
-    : await pool.query<{ id: string; workspace_id: string; name: string }>(
-        'select id, workspace_id, name from spaces order by sort_key collate "C"',
-      );
+  const spaces = await listSpaces();
   if (spaces.rows.length === 0) {
     console.log("没有可扫描的空间");
     return;
@@ -87,13 +84,13 @@ async function runImportProposals() {
   const dirs = assignSpaceDirs(spaces.rows);
   let createdTotal = 0;
   for (const s of spaces.rows) {
-    const actorRes = await pool.query<PrincipalRow>(
+    const actorRes = await withReadClient(pool, s.workspace_id, (c) => c.query<PrincipalRow>(
       `select * from principals
         where workspace_id = $1 and status = 'active'
         order by case when kind = 'agent' then 0 else 1 end, created_at asc
         limit 1`,
       [s.workspace_id],
-    );
+    ));
     const actor = actorRes.rows[0];
     if (!actor) continue;
     const dir = join(outArg, dirs.get(s.id)!);
@@ -115,12 +112,13 @@ try {
     console.log(`[mirror:watch] 正在持续监听变更并同步至 ${outArg}（按 Ctrl+C 停止）…`);
     let lastSeq = "0";
     await runOnce(true);
-    const seqRes = await pool.query<{ m: string | null }>("select max(seq)::text as m from changes");
+    const latestSequence = () => withSystemRead(pool, (c) => c.query<{ m: string | null }>("select max(seq)::text as m from changes"));
+    const seqRes = await latestSequence();
     lastSeq = seqRes.rows[0]?.m ?? "0";
     await new Promise<void>((resolveStop) => {
       const timer = setInterval(async () => {
         try {
-          const cur = await pool.query<{ m: string | null }>("select max(seq)::text as m from changes");
+          const cur = await latestSequence();
           const nextSeq = cur.rows[0]?.m ?? "0";
           if (nextSeq !== lastSeq) {
             lastSeq = nextSeq;

@@ -110,3 +110,26 @@ test("a fresh collection query starts independently of a pre-creation request", 
   assert.deepEqual(await beforeCreate, { rows: [] });
   assert.equal(reads, 2);
 });
+
+test("a successful write invalidates in-flight reads of the same cursor", async (t) => {
+  let finishBefore!: (response: Response) => void;
+  let finishAfter!: (response: Response) => void;
+  const before = new Promise<Response>((resolve) => { finishBefore = resolve; });
+  const after = new Promise<Response>((resolve) => { finishAfter = resolve; });
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("record.create")) return Promise.resolve(Response.json({ ok: true }));
+    return ++reads === 1 ? before : after;
+  });
+  const query = { collectionId: "collection-1", after: { sortKey: "A", id: "previous-record" } };
+  const first = callOp("collection.query", query, "test");
+  await callOp("record.create", { collectionId: "collection-1" }, "test");
+  const next = callOp("collection.query", query, "test");
+  assert.notEqual(first, next);
+  finishBefore(Response.json({ rows: [] }));
+  await first;
+  assert.equal(callOp("collection.query", query, "test"), next);
+  finishAfter(Response.json({ rows: [{ id: "new-record" }] }));
+  assert.deepEqual(await next, { rows: [{ id: "new-record" }] });
+  assert.equal(reads, 2);
+});

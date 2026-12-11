@@ -66,13 +66,6 @@ let cacheEpoch = 0;
 export let authEpoch = 0;
 let sessionAbort = new AbortController();
 
-function clearMemCacheOps(ops: readonly string[]): void {
-  cacheEpoch += 1;
-  for (const [key, entry] of memCache) {
-    if (ops.includes(entry.op)) memCache.delete(key);
-  }
-}
-
 async function readOfflineCache<T>(access: CacheAccess, name: string, body: unknown): Promise<T | null> {
   const cached = await getCachedOp<T>(access, name, body);
   if (access.signal.aborted) return null;
@@ -132,8 +125,11 @@ function extractTargetNodeIds(body: unknown): string[] {
   return ids;
 }
 
-function invalidateAfterWrite(access: CacheAccess, name: string, body: unknown): void {
-  if (CACHEABLE_READ_OPS.has(name) || READ_ONLY_OP_RE.test(name)) return;
+function invalidateAfterWrite(access: CacheAccess | null, name: string, body: unknown): void {
+  if (DEDUPE_READ_OPS.has(name) || READ_ONLY_OP_RE.test(name)) return;
+
+  inFlight.clear();
+  cacheEpoch += 1;
 
   const opsToInvalidate: string[] = [];
   const memToInvalidate: string[] = [];
@@ -159,10 +155,12 @@ function invalidateAfterWrite(access: CacheAccess, name: string, body: unknown):
   }
 
   if (memToInvalidate.length > 0) {
-    clearMemCacheOps(memToInvalidate);
+    for (const [key, entry] of memCache) {
+      if (memToInvalidate.includes(entry.op)) memCache.delete(key);
+    }
   }
+  if (!access) return;
   if (opsToInvalidate.length > 0) {
-    if (!memToInvalidate.length) cacheEpoch += 1;
     void invalidateOps(access, opsToInvalidate);
   }
 
@@ -250,11 +248,11 @@ export function callOp<T>(
       if (!isCurrent()) throw new SynoApiError("unauthorized", "登录状态已变更", 401);
       notifyNetworkLive();
       const currentAccess = access ?? getCacheAccess(token);
-      if (currentAccess) {
-        if (ttl > 0 && epoch === cacheEpoch) memCache.set(reqKey, { op: name, data, expiresAt: Date.now() + ttl });
-        if (cacheable && epoch === cacheEpoch) void putCachedOp(currentAccess, name, body, data);
-        else if (!cacheable) invalidateAfterWrite(currentAccess, name, body);
+      if (currentAccess && epoch === cacheEpoch) {
+        if (ttl > 0) memCache.set(reqKey, { op: name, data, expiresAt: Date.now() + ttl });
+        if (cacheable) void putCachedOp(currentAccess, name, body, data);
       }
+      if (!cacheable) invalidateAfterWrite(currentAccess, name, body);
       return data;
     } catch (err) {
       if (cacheable && isNetworkFailure(err)) {

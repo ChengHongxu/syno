@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { ulid, AppError } from "@syno/shared";
 import type { Pool } from "pg";
-import { tx } from "@syno/db";
+import { getMigrationStatus, withReadClient, withWorkspaceClient } from "@syno/db";
 import type { EmbeddingProviderLike, OperationRegistry, OpContext } from "@syno/operations";
 import {
   ACT_SCOPE_PREFIX,
@@ -18,6 +18,7 @@ import {
 } from "./auth.js";
 import {
   assertAccess,
+  assertDelegatedAccess,
   createEmbeddingProvider,
   nodeViewerAclExistsSql,
   readFileBytes,
@@ -34,7 +35,6 @@ import { registerPublicShareRoutes } from "./share.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { registerSystemOpsRoutes, registerStaticWebRoutes, registerAuditExportRoutes } from "./system-ops.js";
 import { registerBookmarkMetaRoutes } from "./bookmark-meta.js";
-import { getMigrationStatus } from "@syno/db";
 import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
 import { getSchema } from "@syno/editor";
@@ -481,12 +481,9 @@ export function buildServer(
           : undefined;
 
     if (typeof nodeId === "string") {
-      const client = await pool.connect();
-      try {
-        await assertAccess(client, auth.principal, "viewer", { type: "node", id: nodeId });
-      } finally {
-        client.release();
-      }
+      await withReadClient(pool, auth.principal.workspace_id, (c) =>
+        assertDelegatedAccess(c, auth.principal, auth.actByPrincipal, "viewer", { type: "node", id: nodeId }, pool),
+      );
     }
 
     if (auth.principal.kind === "human") {
@@ -571,10 +568,10 @@ export function buildServer(
       if (!targetAgentId) {
         return reply.code(400).send({ error: { code: "bad_request", message: "agentId 必填" } });
       }
-      const agentRes = await pool.query<{ id: string; owner_id: string | null; status: string }>(
+      const agentRes = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string; owner_id: string | null; status: string }>(
         "select id, owner_id, status from principals where id = $1 and workspace_id = $2 and kind = 'agent' limit 1",
         [targetAgentId, auth.principal.workspace_id],
-      );
+      ));
       const agentRow = agentRes.rows[0];
       if (!agentRow) {
         return reply.code(404).send({ error: { code: "not_found", message: "Agent 不存在" } });
@@ -583,12 +580,12 @@ export function buildServer(
         return reply.code(403).send({ error: { code: "forbidden", message: "目标 Agent 已被停用或吊销" } });
       }
 
-      const wsOwnerRes = await pool.query<{ id: string }>(
+      const wsOwnerRes = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string }>(
         `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
             and (expires_at is null or expires_at > now())
           limit 1`,
         [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
-      );
+      ));
       const isWsOwner = Boolean(wsOwnerRes.rows[0]);
       const isAgentOwner = agentRow.owner_id === auth.principal.id;
 
@@ -607,10 +604,10 @@ export function buildServer(
               error: { code: "forbidden", message: "只能以自身身份作为 act_by 委托人" },
             });
           }
-          const actHumanRes = await pool.query<{ id: string }>(
+          const actHumanRes = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string }>(
             "select id from principals where id = $1 and workspace_id = $2 and kind = 'human' and status = 'active' limit 1",
             [requestedActBy, auth.principal.workspace_id],
-          );
+          ));
           if (!actHumanRes.rows[0]) {
             return reply.code(404).send({ error: { code: "not_found", message: "指定的 act_by 人类主体不存在或已停用" } });
           }
@@ -621,16 +618,13 @@ export function buildServer(
       }
 
       if (!isAgentOwner && !isWsOwner) {
-        const client = await pool.connect();
-        try {
-          await assertAccess(client, auth.principal, "viewer", {
+        await withReadClient(pool, auth.principal.workspace_id, (c) =>
+          assertAccess(c, auth.principal, "viewer", {
             type: "workspace",
             id: auth.principal.workspace_id,
             anyScope: true,
-          });
-        } finally {
-          client.release();
-        }
+          }),
+        );
       }
       authorizedBy = auth.principal.id;
     } else {
@@ -654,7 +648,7 @@ export function buildServer(
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
     const clientMeta = extractClientMeta(req);
 
-    await tx(pool, async (c) => {
+    await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
       await c.query(
         `insert into oauth_clients
           (client_id, client_name, redirect_uris, grant_types, response_types, token_endpoint_auth_method, registration_kind)
@@ -726,10 +720,10 @@ export function buildServer(
     let sessionId: string | null = null;
     if (typeof rawSessionHeader === "string" && rawSessionHeader.trim()) {
       sessionId = rawSessionHeader.trim();
-      const sRes = await pool.query<{ principal_id: string; status: string }>(
+      const sRes = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ principal_id: string; status: string }>(
         "select principal_id, status from agent_sessions where id = $1 and workspace_id = $2",
         [sessionId, auth.principal.workspace_id],
-      );
+      ));
       const sRow = sRes.rows[0];
       if (!sRow) {
         return reply.code(400).send({ error: { code: "bad_request", message: "无效的 x-syno-session：会话不存在" } });
@@ -805,48 +799,50 @@ export function buildServer(
     const wsId = auth.principal.workspace_id;
     const subject = subjectOf(auth.principal.id);
 
-    const metaRes = await pool.query<{ id: string; uploaded_by: string }>(
-      "select id, uploaded_by from files where id = $1 and workspace_id = $2 and deleted_at is null",
-      [fileId, wsId],
-    );
-    const meta = metaRes.rows[0];
-    if (!meta) return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
+    const file = await withReadClient(pool, wsId, async (c) => {
+      const metaRes = await c.query<{ id: string; uploaded_by: string }>(
+        "select id, uploaded_by from files where id = $1 and workspace_id = $2 and deleted_at is null",
+        [fileId, wsId],
+      );
+      const meta = metaRes.rows[0];
+      if (!meta) throw new AppError("not_found", "文件不存在");
 
-    let allowed = meta.uploaded_by === auth.principal.id;
-    if (!allowed) {
-      const wsGrant = await pool.query<{ relation: string }>(
-        `select relation from grants
-          where workspace_id = $1 and subject = $2 and object = $3
-            and (expires_at is null or expires_at > now())`,
-        [wsId, subject, `workspace:${wsId}`],
-      );
-      const isWsOwner = wsGrant.rows.some((r) => r.relation === "owner");
-      const isWsViewer = wsGrant.rows.some((r) =>
-        ["viewer", "commenter", "approver", "editor", "publisher", "owner"].includes(r.relation),
-      );
-      if (isWsOwner) {
-        allowed = true;
-      } else {
-        const refRes = await pool.query<{ total_refs: number; visible_refs: number }>(
-          `select count(*)::int as total_refs,
-                  count(*) filter (where ${nodeViewerAclExistsSql("$3", "n")})::int as visible_refs
-             from nodes n
-            where n.workspace_id = $1
-              and n.deleted_at is null
-              and (position($2 in coalesce(n.doc::text, '')) > 0 or position($2 in coalesce(n.props::text, '')) > 0)`,
-          [wsId, fileId, subject],
+      let allowed = meta.uploaded_by === auth.principal.id;
+      if (!allowed) {
+        const wsGrant = await c.query<{ relation: string }>(
+          `select relation from grants
+            where workspace_id = $1 and subject = $2 and object = $3
+              and (expires_at is null or expires_at > now())`,
+          [wsId, subject, `workspace:${wsId}`],
         );
-        const totalRefs = refRes.rows[0]?.total_refs ?? 0;
-        const visibleRefs = refRes.rows[0]?.visible_refs ?? 0;
-        allowed = totalRefs > 0 ? visibleRefs > 0 : isWsViewer;
+        const isWsOwner = wsGrant.rows.some((r) => r.relation === "owner");
+        const isWsViewer = wsGrant.rows.some((r) =>
+          ["viewer", "commenter", "approver", "editor", "publisher", "owner"].includes(r.relation),
+        );
+        if (isWsOwner) {
+          allowed = true;
+        } else {
+          const refRes = await c.query<{ total_refs: number; visible_refs: number }>(
+            `select count(*)::int as total_refs,
+                    count(*) filter (where ${nodeViewerAclExistsSql("$3", "n")})::int as visible_refs
+               from nodes n
+              where n.workspace_id = $1
+                and n.deleted_at is null
+                and (position($2 in coalesce(n.doc::text, '')) > 0 or position($2 in coalesce(n.props::text, '')) > 0)`,
+            [wsId, fileId, subject],
+          );
+          const totalRefs = refRes.rows[0]?.total_refs ?? 0;
+          const visibleRefs = refRes.rows[0]?.visible_refs ?? 0;
+          allowed = totalRefs > 0 ? visibleRefs > 0 : isWsViewer;
+        }
       }
-    }
-    if (!allowed) {
-      return reply.code(403).send({ error: { code: "forbidden", message: "无权访问该文件" } });
-    }
+      if (!allowed) {
+        throw new AppError("forbidden", "无权访问该文件");
+      }
 
-    const file = await readFileBytes(fileId, wsId, (sql, params) => pool.query(sql, params));
-    if (!file) return reply.code(404).send({ error: { code: "not_found", message: "文件不存在" } });
+      return readFileBytes(fileId, wsId, (sql, params) => c.query(sql, params));
+    });
+    if (!file) throw new AppError("not_found", "文件不存在");
     const disposition = isSafeInlineMime(file.mime) ? "inline" : "attachment";
     return reply
       .header("content-type", file.mime)
@@ -869,19 +865,19 @@ export function buildServer(
     if (!agentId) {
       return reply.code(400).send({ error: { code: "bad_request", message: "agentId 必填" } });
     }
-    const agentRow = await pool.query<{ id: string; owner_id: string }>(
+    const agentRow = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string; owner_id: string }>(
       "select id, owner_id from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
       [agentId, auth.principal.workspace_id],
-    );
+    ));
     if (!agentRow.rows[0]) {
       return reply.code(404).send({ error: { code: "not_found", message: "Agent 不存在" } });
     }
     if (agentRow.rows[0].owner_id !== auth.principal.id) {
-      const wsOwner = await pool.query<{ id: string }>(
+      const wsOwner = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string }>(
         `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
             and (expires_at is null or expires_at > now())`,
         [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
-      );
+      ));
       if (!wsOwner.rows[0]) {
         return reply.code(403).send({ error: { code: "forbidden", message: "只有 Agent 的 owner 才能创建凭据" } });
       }
@@ -892,7 +888,7 @@ export function buildServer(
     const expiresAt = body.expiresInHours
       ? new Date(Date.now() + body.expiresInHours * 3600_000)
       : null;
-    await tx(pool, async (c) => {
+    await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
       await c.query(
         `insert into credentials (id, principal_id, kind, label, token_hash, expires_at)
          values ($1, $2, 'pat', $3, $4, $5)`,
@@ -937,24 +933,24 @@ export function buildServer(
     }
     const agentId = (req.query as { agentId?: string }).agentId;
     if (!agentId) return reply.code(400).send({ error: { code: "bad_request", message: "agentId 必填" } });
-    const agentRow = await pool.query<{ id: string; owner_id: string }>(
+    const agentRow = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string; owner_id: string }>(
       "select id, owner_id from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
       [agentId, auth.principal.workspace_id],
-    );
+    ));
     if (!agentRow.rows[0]) {
       return reply.code(404).send({ error: { code: "not_found", message: "Agent 不存在" } });
     }
     if (agentRow.rows[0].owner_id !== auth.principal.id) {
-      const wsOwner = await pool.query<{ id: string }>(
+      const wsOwner = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string }>(
         `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
             and (expires_at is null or expires_at > now())`,
         [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
-      );
+      ));
       if (!wsOwner.rows[0]) {
         return reply.code(403).send({ error: { code: "forbidden", message: "只有 Agent 的 owner 才能查看凭据列表" } });
       }
     }
-    const rows = await pool.query<{
+    const rows = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{
       id: string;
       kind: string;
       label: string;
@@ -979,7 +975,7 @@ export function buildServer(
         where cr.principal_id = $1 and p.workspace_id = $2
         order by cr.created_at desc`,
       [agentId, auth.principal.workspace_id],
-    );
+    ));
     return reply.send({
       credentials: rows.rows.map((r) => ({
         id: r.id,
@@ -1008,28 +1004,28 @@ export function buildServer(
       return reply.code(403).send({ error: { code: "forbidden", message: "只有人类可以吊销凭据" } });
     }
     const credId = (req.params as { id: string }).id;
-    const credRow = await pool.query<{ id: string; agent_id: string; owner_id: string }>(
+    const credRow = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string; agent_id: string; owner_id: string }>(
       `select cr.id, p.id as agent_id, p.owner_id
          from credentials cr
          join principals p on p.id = cr.principal_id
         where cr.id = $1 and p.workspace_id = $2 and p.kind = 'agent'`,
       [credId, auth.principal.workspace_id],
-    );
+    ));
     if (!credRow.rows[0]) {
       return reply.code(404).send({ error: { code: "not_found", message: "凭据不存在" } });
     }
     if (credRow.rows[0].owner_id !== auth.principal.id) {
-      const wsOwner = await pool.query<{ id: string }>(
+      const wsOwner = await withReadClient(pool, auth.principal.workspace_id, (c) => c.query<{ id: string }>(
         `select id from grants where workspace_id = $1 and subject = $2 and relation = 'owner' and object = $3
             and (expires_at is null or expires_at > now())`,
         [auth.principal.workspace_id, `principal:${auth.principal.id}`, `workspace:${auth.principal.workspace_id}`],
-      );
+      ));
       if (!wsOwner.rows[0]) {
         return reply.code(403).send({ error: { code: "forbidden", message: "只有 Agent 的 owner 才能吊销凭据" } });
       }
     }
     const agentId = credRow.rows[0].agent_id;
-    await tx(pool, async (c) => {
+    await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
       await c.query("update credentials set revoked_at = now() where id = $1", [credId]);
       await c.query("update oauth_tokens set revoked_at = now() where credential_id = $1", [credId]);
       const auditCtx: OpContext = {

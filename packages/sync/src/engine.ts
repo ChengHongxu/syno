@@ -3,7 +3,8 @@
  * 因此这里只有读/合并写两个动作，没有 schema 迁移、没有快照版本链——
  * 那些能力属于块树（node.doc + changes）。
  */
-import { withReadClient, setWorkspaceContext, tx } from "@syno/db";
+import { withReadClient, withWorkspaceClient } from "@syno/db";
+import { AppError } from "@syno/shared";
 import type { Pool } from "pg";
 import * as Y from "yjs";
 
@@ -38,10 +39,12 @@ export class CollabStore {
     lastEditor: string | null,
     lastChangeSeq: string | null,
   ): Promise<void> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("begin");
-      await setWorkspaceContext(client, workspaceId);
+    await withWorkspaceClient(this.pool, workspaceId, async (client) => {
+      // The node row serializes the first store too, before a node_collab row exists.
+      const node = await client.query(
+        "select id from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update", [nodeId, workspaceId],
+      );
+      if (!node.rowCount) throw new AppError("not_found", "协作节点不存在");
       const res = await client.query<{ state: Buffer }>(
         "select state from node_collab where node_id = $1 for update",
         [nodeId],
@@ -58,13 +61,7 @@ export class CollabStore {
                updated_at = now()`,
         [nodeId, workspaceId, Buffer.from(merged), lastEditor, lastChangeSeq],
       );
-      await client.query("commit");
-    } catch (e) {
-      await client.query("rollback").catch(() => {});
-      throw e;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -72,10 +69,9 @@ export class CollabStore {
    * 返回是否命中已有记录（未命中时调用方可回退至完整 store）。
    */
   async touchUpdatedAt(workspaceId: string, nodeId: string): Promise<boolean> {
-    const res = await tx(this.pool, async (c) => {
-      await setWorkspaceContext(c, workspaceId);
-      return c.query("update node_collab set updated_at = now() where node_id = $1 and workspace_id = $2", [nodeId, workspaceId]);
-    });
+    const res = await withWorkspaceClient(this.pool, workspaceId, (c) =>
+      c.query("update node_collab set updated_at = now() where node_id = $1 and workspace_id = $2", [nodeId, workspaceId]),
+    );
     return (res.rowCount ?? 0) > 0;
   }
 

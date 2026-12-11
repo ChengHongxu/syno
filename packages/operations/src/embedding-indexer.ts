@@ -1,3 +1,4 @@
+import { withReadClient, withSystemRead, withWorkspaceClient } from "@syno/db";
 import type { Pool, PoolClient } from "pg";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { sha256Hex } from "@syno/shared";
@@ -334,8 +335,7 @@ export async function syncPendingNodeEmbeddings(
   const limit = Math.max(1, Math.min(opts?.limit ?? 32, 200));
   const nodeIdsFilter = opts?.nodeIds && opts.nodeIds.length > 0 ? opts.nodeIds : null;
 
-  const client = await pool.connect();
-  let rows: Array<{
+  type Candidate = {
     id: string;
     workspace_id: string;
     space_id: string;
@@ -345,14 +345,14 @@ export async function syncPendingNodeEmbeddings(
     props: Record<string, unknown> | null;
     updated_at: Date;
     prev_hash: string | null;
-  }> = [];
+  };
   let pgVectorReady = false;
   let chunksReady = false;
   const denyMap = new Map<string, Set<string>>();
 
-  try {
+  const readCandidates = async (client: PoolClient): Promise<Candidate[]> => {
     if (!(await hasNodeEmbeddingsTable(client, pool))) {
-      return { indexed: 0, skipped: 0, failed: 0 };
+      return [];
     }
     pgVectorReady = await hasPgVectorColumn(client, pool);
     chunksReady = await hasNodeChunksTable(client, pool);
@@ -365,17 +365,7 @@ export async function syncPendingNodeEmbeddings(
          ))`
       : "";
 
-    const res = await client.query<{
-      id: string;
-      workspace_id: string;
-      space_id: string;
-      type: string;
-      title: string;
-      doc: unknown;
-      props: Record<string, unknown> | null;
-      updated_at: Date;
-      prev_hash: string | null;
-    }>(
+    const { rows } = await client.query<Candidate>(
       `select n.id, n.workspace_id, n.space_id, n.type, n.title, n.doc, n.props, n.updated_at,
               e.content_hash as prev_hash
          from nodes n
@@ -395,7 +385,6 @@ export async function syncPendingNodeEmbeddings(
         limit $4`,
       [opts?.workspaceId ?? null, nodeIdsFilter, provider.model, limit],
     );
-    rows = res.rows;
 
     if (rows.length > 0) {
       const aclRes = await client.query<{ node_id: string; block_id: string }>(
@@ -414,16 +403,17 @@ export async function syncPendingNodeEmbeddings(
         set.add(acl.block_id);
       }
     }
-  } finally {
-    client.release();
-  }
+    return rows;
+  };
+  const rows = opts?.workspaceId
+    ? await withReadClient(pool, opts.workspaceId, readCandidates)
+    : await withSystemRead(pool, readCandidates);
 
   if (rows.length === 0) {
     return { indexed: 0, skipped: 0, failed: 0 };
   }
 
-  const unchangedIds: string[] = [];
-  const emptyNodeIds: string[] = [];
+  const skippedByWorkspace = new Map<string, { empty: string[]; unchanged: string[] }>();
   const toEmbed: Array<{
     row: (typeof rows)[number];
     chunks: SemanticChunk[];
@@ -432,58 +422,51 @@ export async function syncPendingNodeEmbeddings(
   let skipped = 0;
 
   for (const row of rows) {
+    let skippedNodes = skippedByWorkspace.get(row.workspace_id);
+    if (!skippedNodes) {
+      skippedNodes = { empty: [], unchanged: [] };
+      skippedByWorkspace.set(row.workspace_id, skippedNodes);
+    }
     const extraText = recordPropsToPlainText(row.props);
     const chunks = chunkBlockTree(row.title, row.doc, denyMap.get(row.id), {
       extraText: extraText || undefined,
     });
     if (chunks.length === 0) {
       skipped += 1;
-      emptyNodeIds.push(row.id);
+      skippedNodes.empty.push(row.id);
       continue;
     }
     const docHash = computeDocChunksHash(provider.model, chunks);
     if (row.prev_hash && row.prev_hash === docHash) {
       skipped += 1;
-      unchangedIds.push(row.id);
+      skippedNodes.unchanged.push(row.id);
       continue;
     }
     toEmbed.push({ row, chunks, docHash });
   }
 
-  if (emptyNodeIds.length > 0) {
-    await pool
-      .query("delete from node_embeddings where node_id = any($1::text[])", [emptyNodeIds])
-      .catch(() => {});
-    if (chunksReady) {
-      await pool
-        .query("delete from node_chunks where node_id = any($1::text[])", [emptyNodeIds])
-        .catch(() => {});
-    }
-  }
-
-  if (unchangedIds.length > 0) {
-    await pool
-      .query(
-        `update node_embeddings e
-            set updated_at = greatest(now(), coalesce(n.updated_at, now()))
-           from nodes n
-          where e.node_id = n.id
-            and e.node_id = any($1::text[])`,
-        [unchangedIds],
-      )
-      .catch(() => {});
-    if (chunksReady) {
-      await pool
-        .query(
-          `update node_chunks nc
-              set updated_at = greatest(now(), coalesce(n.updated_at, now()))
-             from nodes n
-            where nc.node_id = n.id
-              and nc.node_id = any($1::text[])`,
-          [unchangedIds],
-        )
-        .catch(() => {});
-    }
+  for (const [workspaceId, { empty, unchanged }] of skippedByWorkspace) {
+    if (!empty.length && !unchanged.length) continue;
+    await withWorkspaceClient(pool, workspaceId, async (c) => {
+      if (empty.length) {
+        await c.query("delete from node_embeddings where node_id = any($1::text[])", [empty]);
+        if (chunksReady) await c.query("delete from node_chunks where node_id = any($1::text[])", [empty]);
+      }
+      if (unchanged.length) {
+        await c.query(
+          `update node_embeddings e set updated_at = greatest(now(), n.updated_at)
+             from nodes n where e.node_id = n.id and e.node_id = any($1::text[])`,
+          [unchanged],
+        );
+        if (chunksReady) {
+          await c.query(
+            `update node_chunks nc set updated_at = greatest(now(), n.updated_at)
+               from nodes n where nc.node_id = n.id and nc.node_id = any($1::text[])`,
+            [unchanged],
+          );
+        }
+      }
+    });
   }
 
   if (toEmbed.length === 0) {
@@ -544,19 +527,18 @@ export async function syncPendingNodeEmbeddings(
 
   let indexed = 0;
   let failed = 0;
-  const writeClient = await pool.connect();
-  try {
-    for (let i = 0; i < toEmbed.length; i++) {
-      const item = toEmbed[i]!;
-      const vecs = nodeVectors[i]!;
-      if (failedNodes.has(i) || vecs.some((v) => !v || v.length === 0)) {
-        failed += 1;
-        continue;
-      }
+  for (let i = 0; i < toEmbed.length; i++) {
+    const item = toEmbed[i]!;
+    const vecs = nodeVectors[i]!;
+    if (failedNodes.has(i) || vecs.some((v) => !v || v.length === 0)) {
+      failed += 1;
+      continue;
+    }
 
-      const summaryVec = vecs[0]!;
-      const updatedIso = item.row.updated_at.toISOString();
+    const summaryVec = vecs[0]!;
+    const updatedIso = item.row.updated_at.toISOString();
 
+    await withWorkspaceClient(pool, item.row.workspace_id, async (writeClient) => {
       if (chunksReady) {
         for (let ci = 0; ci < item.chunks.length; ci++) {
           const ch = item.chunks[ci]!;
@@ -658,10 +640,8 @@ export async function syncPendingNodeEmbeddings(
           ],
         );
       }
-      indexed += 1;
-    }
-  } finally {
-    writeClient.release();
+    });
+    indexed += 1;
   }
 
   return { indexed, skipped, failed };
