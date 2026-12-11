@@ -1724,6 +1724,17 @@ function toFilterList(val: unknown): string[] {
 
 const DECIMAL_NUMBER = /^-?[0-9]+(\.[0-9]+)?$/;
 
+function normalizeStoredNumber(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return DECIMAL_NUMBER.test(trimmed) ? Number(trimmed) : trimmed;
+}
+
+function trimmedNumberText(key: string): string {
+  // PostgreSQL btrim defaults to ASCII space. Use the same whitespace set as String.trim().
+  return `btrim(props->>${key}, U&'\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000\\2001\\2002\\2003\\2004\\2005\\2006\\2007\\2008\\2009\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF')`;
+}
+
 /** 在内存里判断一条记录是否命中筛选（支持相对日期值 $today / $past_7_days / $next_7_days / $this_month）。 */
 export function matchesFilter(
   rec: Record<string, unknown>,
@@ -1732,8 +1743,7 @@ export function matchesFilter(
   fieldType?: FieldType,
 ): boolean {
   const rawValue = rec[f.field];
-  const v = fieldType === "number" && typeof rawValue === "string" && DECIMAL_NUMBER.test(rawValue)
-    ? Number(rawValue) : rawValue;
+  const v = fieldType === "number" ? normalizeStoredNumber(rawValue) : rawValue;
   const dateStart = isDateFieldValue(v) ? extractDateStart(v) : null;
   const empty =
     v === undefined ||
@@ -2054,7 +2064,7 @@ function tryBuildLeafSqlFilter(
 
   if (field.type === "number") {
     const keyP = pushParam(field.id);
-    const rawExpr = `(props->>${keyP})`;
+    const rawExpr = trimmedNumberText(keyP);
     const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '${DECIMAL_NUMBER.source}' then (${rawExpr})::double precision end)`;
     switch (f.op) {
       case "empty":
@@ -2206,7 +2216,7 @@ function tryBuildSqlOrderBy(
     const dir = s.dir === "desc" ? "desc" : "asc";
     if (field.type === "number") {
       const keyP = pushParam(field.id);
-      const rawExpr = `(props->>${keyP})`;
+      const rawExpr = trimmedNumberText(keyP);
       const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '${DECIMAL_NUMBER.source}' then (${rawExpr})::double precision end)`;
       clauses.push(`${numExpr} ${dir} nulls last`);
     } else if (SQL_STRING_SCALAR_TYPES.has(field.type)) {
@@ -2516,7 +2526,7 @@ export const collectionQuery = defineOp({
       matched = [...matched].sort((a, b) => {
         for (const s of input.sorts ?? []) {
           const type = fieldById.get(s.field)?.type;
-          const sortValue = (value: unknown) => type === "number" && typeof value === "string" && DECIMAL_NUMBER.test(value) ? Number(value) : value;
+          const sortValue = type === "number" ? normalizeStoredNumber : (value: unknown) => value;
           const lhs = sortValue(a.props[s.field]);
           const rhs = sortValue(b.props[s.field]);
           const empty = (value: unknown) => value == null || value === "" || (isDateFieldValue(value) && !extractDateStart(value));
@@ -2561,6 +2571,7 @@ async function syncBidirectionalRelations(
   c: import("pg").PoolClient,
   ctx: OpContext,
   sourceRecordId: string,
+  sourceCollectionId: string,
   fields: readonly Field[],
   beforeProps: Record<string, unknown>,
   afterProps: Record<string, unknown>,
@@ -2591,7 +2602,8 @@ async function syncBidirectionalRelations(
     }
     const targetFields = SchemaSchema.safeParse(targetCol.props["schema"]).data?.fields ?? [];
     const inverseField = targetFields.find(
-      (tf) => tf.id === f.syncedPropertyId && tf.type === "relation" && tf.bidirectional && tf.syncedPropertyId === f.id,
+      (tf) => tf.id === f.syncedPropertyId && tf.type === "relation" && tf.bidirectional &&
+        tf.relationTarget === sourceCollectionId && tf.syncedPropertyId === f.id,
     );
     if (!inverseField) {
       if (!restoring) throw new AppError("conflict", "双向关联的反向字段不存在或已变更");
@@ -2688,7 +2700,7 @@ export async function restoreRecordRelations(c: import("pg").PoolClient, ctx: Op
   for (const record of records.rows) {
     const fields = SchemaSchema.safeParse(record.collection_props.schema).data?.fields ?? [];
     const props = { ...record.props };
-    await syncBidirectionalRelations(c, ctx, record.id, fields, {}, props, true);
+    await syncBidirectionalRelations(c, ctx, record.id, record.parent_id!, fields, {}, props, true);
     if (JSON.stringify(props) !== JSON.stringify(record.props)) {
       await c.query("update nodes set props = $2::jsonb where id = $1", [record.id, JSON.stringify(props)]);
     }
@@ -2811,6 +2823,7 @@ export const recordCreate = defineOp({
       c,
       ctx,
       created.id,
+      collection.id,
       fields,
       {},
       props,
@@ -2901,6 +2914,7 @@ export const recordUpdate = defineOp({
       c,
       ctx,
       input.recordId,
+      row.parent_id,
       fields,
       before,
       merged,
@@ -3180,9 +3194,12 @@ export const collectionUpdateSchema = defineOp({
       let targetDirty = false;
       if (existingIdx >= 0) {
         const existing = targetFields[existingIdx]!;
+        if (existing.relationTarget !== input.collectionId ||
+            (existing.bidirectional && existing.syncedPropertyId && existing.syncedPropertyId !== f.id)) {
+          throw new AppError("conflict", "该反向关联字段已指向其他集合或字段");
+        }
         inverseId = existing.id;
         if (
-          existing.relationTarget !== input.collectionId ||
           !existing.bidirectional ||
           existing.syncedPropertyId !== f.id
         ) {

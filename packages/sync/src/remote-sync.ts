@@ -13,7 +13,7 @@
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { isBlockTree, normalizeTree, type BlockTree } from "@syno/blocks";
+import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { markdownToInput, treeToMarkdown } from "@syno/editor";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { sha256Hex } from "@syno/shared";
@@ -232,6 +232,7 @@ export interface RemoteSyncState {
   files: Record<string, SyncFileState>;
   dirs?: Record<string, SyncDirState>;
   submitted?: Record<string, string>;
+  pendingCreates?: Record<string, { title: string; parentId: string | null; type: string; digest: string }>;
 }
 
 /* ========================== YAML Frontmatter ========================== */
@@ -412,6 +413,7 @@ export async function readSyncState(
       files: parsed.files as Record<string, SyncFileState>,
       dirs: isPlainObject(parsed.dirs) ? (parsed.dirs as Record<string, SyncDirState>) : {},
       submitted: isPlainObject(parsed.submitted) ? parsed.submitted : {},
+      pendingCreates: isPlainObject(parsed.pendingCreates) ? parsed.pendingCreates : {},
     };
   } catch {
     return null;
@@ -434,6 +436,7 @@ async function writeSyncState(spaceDir: string, state: RemoteSyncState): Promise
     files: sortedFiles,
     dirs: sortedDirs,
     submitted: state.submitted,
+    pendingCreates: state.pendingCreates,
   };
   await writeAtomic(
     join(resolve(spaceDir), SYNC_STATE_FILENAME),
@@ -541,7 +544,8 @@ export async function pullRemoteSpace(
   const prevState = await readSyncState(dir, spaceId);
   const prevFiles = prevState?.files ?? {};
   const submitted = { ...prevState?.submitted };
-  const submittedNewFiles = new Map<string, ParsedFrontmatterDocument>();
+  const pendingCreates = { ...prevState?.pendingCreates };
+  const submittedNewFiles = new Map<string, NonNullable<RemoteSyncState["pendingCreates"]>[string]>();
   const previousByNode = new Map(Object.entries(prevFiles).map(([path, entry]) => [entry.nodeId, { path, entry }]));
 
   // 1. Check incremental change log via `change.list`
@@ -591,10 +595,18 @@ export async function pullRemoteSpace(
     const previous = prevFiles[path];
     if (!previous) {
       usedPaths.add(resolve(dir, path));
-      const digest = submitted[`path:${path}`];
-      if (digest) {
-        const raw = await readFile(resolve(dir, path), "utf8");
-        if (sha256Hex(raw) === digest) submittedNewFiles.set(path, parseFrontmatter(raw));
+      const pending = pendingCreates[path];
+      if (pending) {
+        submittedNewFiles.set(path, pending);
+      } else if (submitted[`path:${path}`]) {
+        const { meta } = parseFrontmatter(await readFile(resolve(dir, path), "utf8"));
+        const parent = resolveParentForNewFile(path, prevState);
+        if (!meta.syno_id) submittedNewFiles.set(path, {
+          title: meta.title?.trim() || basename(path, ".md"),
+          parentId: parent.parentId,
+          type: meta.type ?? (parent.parentType === "collection" ? "record" : "doc"),
+          digest: submitted[`path:${path}`]!,
+        });
       }
     } else if (await hashDiskFile(resolve(dir, path)) !== previous.sha256) {
       usedPaths.add(resolve(dir, path));
@@ -670,56 +682,60 @@ export async function pullRemoteSpace(
         const rendered = renderRemoteNode(fullNode, fetched.doc);
         const contentHash = sha256Hex(rendered.content);
         const bodyHash = sha256Hex(rendered.body);
+        const remoteEntry: SyncFileState = {
+          nodeId: fullNode.id,
+          type: fullNode.type,
+          sha256: contentHash,
+          updatedAt: fullNode.updatedAt || node.updatedAt,
+          title: fullNode.title,
+          parentId: fullNode.parentId,
+          reviewState: fullNode.reviewState,
+          bodySha256: bodyHash,
+          props: rendered.exportedProps,
+        };
         let adoptedDigest: string | undefined;
         if (!previous) {
-          for (const [path, local] of submittedNewFiles) {
-            const localTitle = local.meta.title?.trim() || basename(path, ".md");
-            const parent = resolveParentForNewFile(path, prevState);
-            const type = local.meta.type ?? (parent.parentType === "collection" ? "record" : "doc");
-            if (local.meta.syno_id || localTitle !== fullNode.title || parent.parentId !== fullNode.parentId || type !== fullNode.type) continue;
-            const localBody = treeToMarkdown(normalizeTree(markdownToInput(local.body), "sync"));
-            if (localBody.trim() !== rendered.body.trim() || !stableEquals(local.props, rendered.exportedProps)) continue;
-            adoptedDigest = submitted[`path:${path}`];
+          for (const [path, pending] of submittedNewFiles) {
+            if (pending.title !== fullNode.title || pending.parentId !== fullNode.parentId || pending.type !== fullNode.type) continue;
+            adoptedDigest = pending.digest;
             file = resolve(dir, path);
             rel = path;
-            submittedNewFiles.delete(path);
             break;
           }
         }
 
         let preserved = false;
-        while (preserveExternalEdits) {
+        while (preserveExternalEdits || adoptedDigest) {
           const occupant = prevFiles[rel];
           const diskHash = await hashDiskFile(file);
           if (diskHash === null || diskHash === occupant?.sha256 || diskHash === contentHash ||
               diskHash === adoptedDigest) break;
           externalModified.add(rel);
+          if (adoptedDigest) {
+            nextFiles[rel] = remoteEntry;
+            skipped++;
+            preserved = true;
+            break;
+          }
           if (occupant) nextFiles[rel] = { ...occupant, remoteDeleted: !nodesById.has(occupant.nodeId) };
           if (occupant?.nodeId === node.id) {
             skipped++;
             preserved = true;
             break;
           }
-          adoptedDigest = undefined;
           file = uniquePath(usedPaths, currentDir, `${baseName}.md`);
           rel = toPosix(relative(dir, file));
         }
 
         if (!preserved) {
           await writeAtomic(file, rendered.content);
-          if (adoptedDigest) delete submitted[`path:${rel}`];
           written++;
-          nextFiles[rel] = {
-            nodeId: fullNode.id,
-            type: fullNode.type,
-            sha256: contentHash,
-            updatedAt: fullNode.updatedAt || node.updatedAt,
-            title: fullNode.title,
-            parentId: fullNode.parentId,
-            reviewState: fullNode.reviewState,
-            bodySha256: bodyHash,
-            props: rendered.exportedProps,
-          };
+          nextFiles[rel] = remoteEntry;
+        }
+        if (adoptedDigest) {
+          submittedNewFiles.delete(rel);
+          delete pendingCreates[rel];
+          delete submitted[`path:${rel}`];
         }
       }
 
@@ -749,6 +765,7 @@ export async function pullRemoteSpace(
     files: nextFiles,
     dirs: nextDirs,
     submitted,
+    pendingCreates,
   });
 
   return {
@@ -1066,6 +1083,7 @@ export async function proposeRemoteSyncChanges(
     version: 1 as const, spaceId, lastChangeSeq: null, files: {},
   };
   const digests = state.submitted ??= {};
+  const pendingCreates = state.pendingCreates ??= {};
   const submitted: SubmittedSyncProposal[] = [];
 
   const submitFile = async (path: string, input: Record<string, unknown>): Promise<string | null> => {
@@ -1082,7 +1100,7 @@ export async function proposeRemoteSyncChanges(
   for (const item of detected) {
     const key = item.nodeId ? `node:${item.nodeId}` : `path:${item.relPath}`;
     const digest = sha256Hex(item.rawMarkdown);
-    if (digests[key] === digest) continue;
+    if (digests[key] === digest || (item.kind === "create" && (pendingCreates[item.relPath] || digests[key]))) continue;
     const opChanges: Array<{ op: string; input: Record<string, unknown> }> = [];
 
     if (item.kind === "update" && item.nodeId) {
@@ -1232,7 +1250,7 @@ export async function proposeRemoteSyncChanges(
         changes: opChanges,
       });
       if (!proposalId) continue;
-      digests[key] = digest;
+      pendingCreates[item.relPath] = { title: item.title, parentId: item.parentId, type: item.nodeType, digest };
       await writeSyncState(spaceDir, state);
 
       submitted.push({

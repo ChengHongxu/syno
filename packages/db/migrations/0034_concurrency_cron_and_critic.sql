@@ -13,9 +13,8 @@ $$;
 create trigger changes_capture_after_doc before insert on changes
   for each row execute function capture_change_after_doc();
 
-alter table node_mentions add column source text
+alter table node_mentions add column if not exists source text not null default 'doc'
   check (source in ('doc', 'comment', 'task'));
-alter table node_mentions alter column source set not null;
 alter table node_mentions drop constraint node_mentions_source_node_id_block_id_target_principal_id_key;
 alter table node_mentions add unique (source_node_id, block_id, target_principal_id, source);
 

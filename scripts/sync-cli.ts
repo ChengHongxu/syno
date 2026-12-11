@@ -159,8 +159,8 @@ async function main(): Promise<void> {
     `[sync:watch] 正在通过 HTTPS 持续增量同步至 ${resolve(opts.dir)}（间隔 ${opts.intervalMs}ms，按 Ctrl+C 停止）…`,
   );
   const sync = async () => {
-    if (opts.propose) await runPropose(opts, transport);
     await runPull(opts, transport);
+    if (opts.propose) await runPropose(opts, transport);
   };
   await sync();
 

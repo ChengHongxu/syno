@@ -15,6 +15,8 @@ import type { Server } from "node:http";
 import type { Pool } from "pg";
 import {
   Hocuspocus,
+  IncomingMessage as CollabIncomingMessage,
+  MessageType,
   type Document,
   type connectedPayload,
   type onAuthenticatePayload,
@@ -77,6 +79,12 @@ function readOnlyReasonMessage(reason: CollabReadOnlyReason): string {
   }
 }
 
+class CollabError extends Error {
+  constructor(readonly reason: "syno:acl-denied" | "syno:auth-denied" | "syno:doc-load-error", message: string) {
+    super(message);
+  }
+}
+
 const pendingStoreWaiters = new WeakMap<Hocuspocus<CollabContext>, () => Promise<void>>();
 
 export interface CollabDeps {
@@ -114,7 +122,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         await checkAccess(context);
       } catch (err) {
         if (!(err instanceof AppError) || err.code !== "forbidden") throw err;
-        connection.close({ code: 4403, reason: "collaboration access revoked" });
+        connection.close({ code: 4403, reason: err instanceof CollabWriterRevoked ? err.reason : "syno:acl-denied" });
       }
     }
   }
@@ -153,34 +161,32 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         bearer && bearer !== "cookie" ? `Bearer ${bearer}` : undefined,
         undefined,
         cookie,
-      );
-      if (!auth) throw new Error("unauthorized");
+      ).catch((error: unknown) => {
+        if (error instanceof AppError && error.code === "forbidden") {
+          throw new CollabError("syno:auth-denied", error.message);
+        }
+        throw error;
+      });
+      if (!auth) throw new CollabError("syno:auth-denied", "协作凭据无效");
 
       const nodeId = parseDocName(documentName);
       let readOnly = false;
       let readOnlyReason: CollabReadOnlyReason | null = null;
       const nodeMeta = await withReadClient(deps.pool, auth.principal.workspace_id, async (c) => {
         if (auth.principal.status !== "active") {
-          throw new AppError("forbidden", "主体已被暂停或吊销");
+          throw new CollabError("syno:auth-denied", "主体已被暂停或吊销");
         }
         // 单次 SQL 同时取回节点元数据与 viewer / editor / owner 权限摘要，替代串联 2 次 assertAccess（8+ 查询）
         const summary = await resolveNodeAccessSummary(c, auth.principal, nodeId, deps.pool);
-        if (!summary.exists) throw new AppError("not_found", "节点不存在");
-        if (summary.workspaceId !== auth.principal.workspace_id) {
-          throw new AppError("forbidden", "跨工作空间访问被拒绝");
-        }
-        if (summary.deleted) throw new AppError("not_found", "节点已删除");
-        if (!summary.canView) {
-          throw new AppError("forbidden", "需要 viewer 权限");
+        if (!summary.exists || summary.deleted || summary.workspaceId !== auth.principal.workspace_id || !summary.canView) {
+          throw new CollabError("syno:acl-denied", "需要有效的节点查看权限");
         }
 
         const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, auth.principal, nodeId, {
           knownHumanOwner: auth.principal.kind === "human" && summary.isOwner,
         });
         if (denyRead.size > 0) {
-          throw Object.assign(new Error("block-read-restricted"), {
-            reason: "当前页面包含对您隐藏的受限块，已停用全量协作流以保护块级隐私",
-          });
+          throw new CollabError("syno:acl-denied", "当前页面包含对您隐藏的受限块，已停用全量协作流以保护块级隐私");
         }
         // P0-3：Agent 绝不允许经由 Yjs 通道直接写正文，防止绕过风险引擎、信任阶梯、提案审批与溯源标记。
         if (auth.principal.kind === "agent") {
@@ -238,22 +244,26 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       }
     },
 
-    async beforeHandleMessage({ document, context }) {
+    async beforeHandleMessage({ document, context, update }) {
+      const message = new CollabIncomingMessage(update);
+      message.readVarString();
+      const type = message.readVarUint();
+      if (type === MessageType.Sync || type === MessageType.SyncReply) return;
       await recovering.get(document);
       await checkAccess(context);
     },
 
     async beforeSync({ document, context, type }) {
-      if (type !== 1 && type !== 2) return;
       await recovering.get(document);
-      await evictInvalidConnections(document, context);
+      if (type === 1 || type === 2) await evictInvalidConnections(document, context);
       await recovering.get(document);
+      await checkAccess(context);
     },
 
     async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload<CollabContext>) {
       const nodeId = parseDocName(documentName);
       const principal = context?.principal;
-      if (!principal) throw new Error("unauthorized");
+      if (!principal) throw new CollabError("syno:auth-denied", "协作凭据无效");
       await checkAccess(context);
       document.on("update", (update: Uint8Array, origin: unknown) => {
         const writer = (origin as { source?: string; connection?: { context: CollabContext } } | null);
@@ -272,7 +282,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
             return null;
           }
           if (!summary.canView) {
-            throw new AppError("forbidden", "需要 viewer 权限");
+            throw new CollabError("syno:acl-denied", "需要 viewer 权限");
           }
           return {
             workspaceId: summary.workspaceId,
@@ -283,10 +293,10 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         });
       }
       if (!meta || meta.deletedAt || meta.workspaceId !== principal.workspace_id) {
-        throw new Error("not found");
+        throw new CollabError("syno:acl-denied", "需要有效的节点查看权限");
       }
       if (meta.type !== "doc" && meta.type !== "record") {
-        throw new Error("only documents and records can be edited collaboratively");
+        throw new CollabError("syno:doc-load-error", "该节点类型不支持协作编辑");
       }
 
       const loadDbTree = async (): Promise<BlockTree> => {
@@ -353,13 +363,12 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         }
         return document;
       } catch (e) {
+        if (e instanceof CollabError || e instanceof CollabWriterRevoked) throw e;
         // 只在服务端日志里出现的错误，用户看到的就是一篇空白文档。
         // reason 会随拒绝消息发给客户端（onAuthenticationFailed），编辑器据此显示原因。
         const message = e instanceof Error ? e.message : String(e);
         console.error(`[collab] load failed for ${nodeId}: ${message}`);
-        throw Object.assign(new Error(message), {
-          reason: `文档内容无法在编辑器里打开：${message}。建议删除这篇文档后重新导入`,
-        });
+        throw new CollabError("syno:doc-load-error", message);
       }
     },
 
@@ -429,7 +438,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
               const invalidKey = collabWriterKey(invalid);
               for (const connection of document.getConnections()) {
                 if (collabWriterKey(connection.context as CollabContext) === invalidKey) {
-                  connection.close({ code: 4403, reason: "collaboration access revoked" });
+                  connection.close({ code: 4403, reason: error instanceof CollabWriterRevoked ? error.reason : "syno:acl-denied" });
                 }
               }
               updates = updates.filter(({ writer }) => collabWriterKey(writer) !== invalidKey);
@@ -592,7 +601,7 @@ export function docName(nodeId: string): string {
 }
 
 function parseDocName(name: string): string {
-  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(name)) throw new Error("invalid document name");
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(name)) throw new CollabError("syno:acl-denied", "无效的协作文档 ID");
   return name;
 }
 

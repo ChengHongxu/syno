@@ -386,6 +386,36 @@ test("watch continues after a file conflict and binds an approved creation at it
   }
 });
 
+test("a pending create binds an approved node without overwriting edits made after submission", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-remote-pending-create-"));
+  const server = createMockServer();
+  try {
+    await pullRemoteSpace(server.transport, "sp-1", dir);
+    const file = join(dir, "Draft.md");
+    await writeFile(file, "Original draft.\n");
+    assert.equal((await proposeRemoteSyncChanges(server.transport, "sp-1", dir)).length, 1);
+    const revised = "Original draft.\n\nEdited before the first pull.\n";
+    await writeFile(file, revised);
+    assert.deepEqual(await proposeRemoteSyncChanges(server.transport, "sp-1", dir), []);
+
+    server.nodes.set("approved-id", {
+      meta: { id: "approved-id", title: "Draft", type: "doc", spaceId: "sp-1", parentId: null,
+        props: {}, reviewState: "draft", updatedAt: "2026-12-01T10:00:00.000Z" },
+      doc: makeTree(["Original draft."]),
+    });
+    const pull = await pullRemoteSpace(server.transport, "sp-1", dir);
+    assert.deepEqual(pull.files, ["Draft.md"]);
+    assert.deepEqual(pull.externalModified, ["Draft.md"]);
+    assert.equal(await readFile(file, "utf8"), revised);
+    const followup = await proposeRemoteSyncChanges(server.transport, "sp-1", dir);
+    assert.deepEqual(followup.map(({ kind, nodeId, ops }) => ({ kind, nodeId, ops })), [
+      { kind: "update", nodeId: "approved-id", ops: ["node.setBlocks"] },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("remote moves and deletions preserve dirty tracked files by node ID", async () => {
   const dir = await mkdtemp(join(tmpdir(), "syno-remote-conflict-"));
   const original = {

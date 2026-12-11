@@ -288,6 +288,23 @@ test("Phase 1: 双向关联（bidirectional relation）自动建反向列与记�
   assert.equal(await readMirror(), undefined);
   await runAs(ownerId, "node.restore", { nodeId: p1.record.id });
   assert.equal(await readMirror(), p1.record.id);
+
+  const unrelated = await runAs<{ node: { id: string } }>(ownerId, "node.create", {
+    spaceId, type: "collection", title: "另一个项目集合",
+  });
+  await assert.rejects(runAs(ownerId, "collection.updateSchema", {
+    collectionId: unrelated.node.id,
+    fields: [{ id: "tasks", name: "关联任务", type: "relation", bidirectional: true,
+      relationTarget: tasksCol.node.id, syncedPropertyId: inverseField.id }],
+  }), /该反向关联字段已指向其他集合或字段/);
+
+  await runAs(ownerId, "node.delete", { nodeId: projectsCol.node.id });
+  assert.equal(await readMirror(), undefined);
+  await pool.query(`update nodes set deleted_at = '2026-01-01 00:00:00.123456+00'::timestamptz
+    where id = any($1::text[])`, [[projectsCol.node.id, p1.record.id]]);
+  const restored = await runAs<{ restoredIds: string[] }>(ownerId, "node.restore", { nodeId: projectsCol.node.id });
+  assert.deepEqual(new Set(restored.restoredIds), new Set([projectsCol.node.id, p1.record.id]));
+  assert.equal(await readMirror(), p1.record.id);
 });
 
 test("Phase 1: 超 200 行游标分页、SQL 下推筛选/排序、OR filterGroup、系统字段与公式错误诊断", async () => {
@@ -437,4 +454,18 @@ test("Phase 1: 超 200 行游标分页、SQL 下推筛选/排序、OR filterGrou
     orRes.rows.map((r) => r.props["score"]),
     [1, 2, 244, 245],
   );
+
+  const numberRow = orRes.rows[0]!;
+  await pool.query(`update nodes set props = jsonb_set(props, '{score}', to_jsonb($2::text)) where id = $1`,
+    [numberRow.id, "\t 01\u00a0"]);
+  const numericFilter = { field: "score", op: "eq", value: 1 };
+  const sql = await runAs<{ rows: RecordView[] }>(ownerId, "collection.query", {
+    collectionId: bigCol.node.id, filters: [numericFilter], sorts: [{ field: "score", dir: "asc" }],
+  });
+  const memory = await runAs<{ rows: RecordView[] }>(ownerId, "collection.query", {
+    collectionId: bigCol.node.id, filterGroup: { combinator: "or", rules: [numericFilter, { field: "doubled", op: "eq", value: -1 }] },
+    sorts: [{ field: "score", dir: "asc" }],
+  });
+  assert.deepEqual(sql.rows.map(({ id }) => id), [numberRow.id]);
+  assert.deepEqual(memory.rows.map(({ id }) => id), [numberRow.id]);
 });

@@ -1531,10 +1531,13 @@ export const nodeRestore = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const root = await c.query<NodeRow>("select * from nodes where id = $1", [input.nodeId]);
+    const root = await c.query<NodeRow & { deleted_at_exact: string | null }>(
+      "select *, deleted_at::text as deleted_at_exact from nodes where id = $1 for update",
+      [input.nodeId],
+    );
     const row = root.rows[0];
     if (!row) throw new AppError("not_found", "节点不存在");
-    if (!row.deleted_at) throw new AppError("bad_request", "节点未被删除，无需恢复");
+    if (!row.deleted_at_exact) throw new AppError("bad_request", "节点未被删除，无需恢复");
 
     let promoteToRoot = false;
     if (row.parent_id) {
@@ -1554,7 +1557,7 @@ export const nodeRestore = defineOp({
       `with recursive t as (
          select id from nodes where id = $1
          union all
-         select n.id from nodes n join t on n.parent_id = t.id where n.deleted_at = $2
+         select n.id from nodes n join t on n.parent_id = t.id where n.deleted_at = $2::timestamptz
        )
        update nodes
           set deleted_at = null,
@@ -1564,7 +1567,7 @@ export const nodeRestore = defineOp({
               updated_at = now()
         where id in (select id from t)
         returning *`,
-      [input.nodeId, row.deleted_at, ctx.principal.id, promoteToRoot, newRootSortKey],
+      [input.nodeId, row.deleted_at_exact, ctx.principal.id, promoteToRoot, newRootSortKey],
     );
     const restoredIds = restored.rows.map((r) => r.id);
     const restoredRoot = restored.rows.find((r) => r.id === input.nodeId);

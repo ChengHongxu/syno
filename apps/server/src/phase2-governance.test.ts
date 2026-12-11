@@ -745,6 +745,10 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     })
   ).node.id;
 
+  await pool.query(
+    "insert into space_guidelines (id,workspace_id,space_id,title,rule_text,created_by) values ($1,$2,$3,$4,$5,$6)",
+    [ulid(), wsA, spaceAId, "接口规则", "禁止：破坏性修改", ownerId],
+  );
   const prop = await execAs<{ proposal: { id: string } }>(writerBot.id, "node.patchBlocks", {
     nodeId: doc,
     patches: [{ op: "update", blockId: "api-1", text: "v2 破坏性修改" }],
@@ -805,12 +809,14 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
   assert.equal(targetProp.reviews?.length, 2);
   assert.equal(targetProp.reviews?.find((review) => review.id === rev.review.id)?.verdict, "block_recommended");
 
-  const revList = await execAs<{ reviews: Array<{ id: string }> }>(
+  const revList = await execAs<{ reviews: Array<{ id: string; findings: Array<{ category: string; blockId?: string }> }> }>(
     criticBot.id,
     "proposal.listReviews",
     { proposalId: prop.proposal.id },
   );
   assert.equal(revList.reviews.length, 2);
+  assert.deepEqual(revList.reviews.flatMap(({ findings }) => findings)
+    .filter(({ category }) => category === "space_guideline").map(({ blockId }) => blockId), ["api-1"]);
 
   await execAs(ownerId, "blockAcl.upsert", {
     nodeId: doc, blockId: "api-1", subject: `principal:${limitedHumanId}`, effect: "deny_read",

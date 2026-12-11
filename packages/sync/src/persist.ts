@@ -89,7 +89,10 @@ export function collabDocHash(doc: unknown): string {
 }
 
 export class CollabWriterRevoked extends AppError {
-  constructor(readonly writer: CollabWriter) {
+  constructor(
+    readonly writer: CollabWriter,
+    readonly reason: "syno:auth-denied" | "syno:acl-denied" = "syno:acl-denied",
+  ) {
     super("forbidden", "协作凭据、主体或文档权限已失效");
   }
 }
@@ -110,14 +113,14 @@ export async function revalidateCollabAccess(c: PoolClient, writer: CollabWriter
     [credentialId, principal.id, principal.workspace_id, sessionTokenHash ?? null],
   );
   const fresh = result.rows[0];
-  if (!fresh) throw new CollabWriterRevoked(writer);
+  if (!fresh) throw new CollabWriterRevoked(writer, "syno:auth-denied");
   const principals = [fresh];
   if (actByPrincipal && actByPrincipal.id !== fresh.id) {
     const delegate = await c.query<OpContext["principal"]>(
       "select * from principals where id = $1 and workspace_id = $2 and status = 'active'",
       [actByPrincipal.id, fresh.workspace_id],
     );
-    if (!delegate.rows[0]) throw new CollabWriterRevoked(writer);
+    if (!delegate.rows[0]) throw new CollabWriterRevoked(writer, "syno:auth-denied");
     principals.push(delegate.rows[0]);
   }
   for (const subject of principals) {

@@ -242,8 +242,37 @@ test("没有写权限的 token 连不上", async () => {
       reject(new Error("无权限主体不应同步成功"));
     });
   }));
-  assert.ok(failed.length > 0);
+  assert.equal(failed, "syno:acl-denied");
   provider.destroy();
+});
+
+test("协作握手区分凭据失效与文档加载错误", async () => {
+  const collectionId = ulid();
+  await pool.query(
+    `insert into nodes (id, workspace_id, space_id, type, title, sort_key, created_by, updated_by)
+     values ($1,$2,$3,'collection','协作测试集合','a1',$4,$4)`,
+    [collectionId, workspaceId, spaceId, principalId],
+  );
+
+  for (const [name, credential, expectedReason] of [
+    [nodeId, `syno_pat_${ulid()}${ulid()}`, "syno:auth-denied"],
+    [collectionId, token, "syno:doc-load-error"],
+  ] as const) {
+    const client = connect(name, credential);
+    try {
+      const reason = await muteHookErrors(() => new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("未收到协作拒绝原因")), 5000);
+        client.provider.on("authenticationFailed", (event: { reason: string }) => {
+          clearTimeout(timer);
+          resolve(event.reason);
+        });
+      }));
+      assert.equal(reason, expectedReason);
+    } finally {
+      client.provider.destroy();
+      client.doc.destroy();
+    }
+  }
 });
 
 test("syncExternalDoc 增量合并：不覆写未改动块且通知在线连接", async () => {

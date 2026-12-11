@@ -10,7 +10,7 @@
  * 变更关联：changes.proposal_id FK（migration 0010）取代之前的时间窗口 hack。
  */
 
-import { EMPTY_TREE, diffTrees, normalizeTree, patchTree, treeText, type InputBlock, type BlockPatch } from "@syno/blocks";
+import { EMPTY_TREE, blockText, diffTrees, normalizeTree, patchTree, treeText, type InputBlock, type BlockPatch } from "@syno/blocks";
 import { ulid, AppError } from "@syno/shared";
 import type { PoolClient } from "pg";
 import type { AgentSpaceTrustRow, ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
@@ -169,15 +169,19 @@ export async function createProposal(
       }
     }
     const changeSpaces = await resolveProposalSpaceIds(c, ctx.principal.workspace_id, [{ ...change, node_id: change.nodeId }]);
-    const text = treeText(after).normalize("NFKC").toLowerCase();
+    const blockTexts = Object.values(after.blocks).map((block) => ({
+      id: block.id,
+      text: blockText(block).normalize("NFKC").toLowerCase(),
+    }));
     for (const rule of guidelines.rows) {
       if (!changeSpaces.includes(rule.space_id)) continue;
       const prohibited = /(?:禁止|禁用|不得|forbid(?:den)?|ban(?:ned)?)\s*[:：]?\s*["“「]?([^\n。；;"”」]+)/gi;
-      for (const match of rule.rule_text.matchAll(prohibited)) {
-        const keyword = match[1]?.trim().normalize("NFKC").toLowerCase();
-        if (keyword && text.includes(keyword)) {
-          findings.push({ severity: "high", category: "space_guideline", message: `命中空间准则 ${rule.id}`, changeId: change.id });
-        }
+      const keywords = [...rule.rule_text.matchAll(prohibited)].map((match) =>
+        match[1]!.trim().normalize("NFKC").toLowerCase(),
+      ).filter(Boolean);
+      for (const { id: blockId, text } of blockTexts) {
+        if (!keywords.some((keyword) => text.includes(keyword))) continue;
+        findings.push({ severity: "high", category: "space_guideline", message: `命中空间准则 ${rule.id}`, changeId: change.id, blockId });
       }
     }
   }
