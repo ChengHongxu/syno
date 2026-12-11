@@ -2,19 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { FormulaCellValue, formatDate } from "./PropertyCells.tsx";
-import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
-import { withDefaultSchema } from "./defaultSchema.ts";
+import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
-import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
-  COLLECTION_PAGE_SIZE,
   formatDateValue,
   getPrimaryFieldId,
   isDateObject,
   type NormalizedOption,
-  type SavedViewSpec,
 } from "./optionUtils.ts";
 import styles from "./GalleryView.module.css";
 
@@ -26,16 +22,6 @@ interface Props extends ViewQueryProps {
   onPeekChange?: (open: boolean) => void;
   cardCoverField?: string | null;
   onCardCoverFieldChange?: (fieldId: string | null) => void;
-}
-
-interface GalleryQueryResult {
-  fields: Field[];
-  rows: RecordRow[];
-  nextCursor: string | null;
-  total: number;
-  templates?: RecordTemplateItem[];
-  savedViews?: SavedViewSpec[];
-  relationTitles?: Record<string, string>;
 }
 
 type CardSize = "sm" | "md" | "lg";
@@ -115,15 +101,11 @@ export default function GalleryView({
   cardCoverField = "auto",
   onCardCoverFieldChange,
 }: Props) {
-  const [allFields, setAllFields] = useState<Field[]>([]);
-  const [records, setRecords] = useState<RecordRow[]>([]);
-  const [total, setTotal] = useState(0);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const {
+    fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, loadMore,
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [peekId, setPeekId] = useState<string | null>(null);
   const [cardSize, setCardSize] = useState<CardSize>("md");
   const [localCoverField, setLocalCoverField] = useState<string>(cardCoverField ?? "auto");
@@ -141,92 +123,12 @@ export default function GalleryView({
     closePeek,
   });
 
-  const queryFilters = useQueryFilters(filters, allFields);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<GalleryQueryResult>(
-          "collection.query",
-          {
-            collectionId,
-            limit: COLLECTION_PAGE_SIZE,
-            ...filterParams,
-            ...(sorts.length ? { sorts } : {}),
-          },
-          token,
-        ),
-      );
-      setAllFields(data.fields);
-      onFields(data.fields, {
-        templates: data.templates ?? [],
-        savedViews: data.savedViews,
-        relationTitles: data.relationTitles,
-      });
-      setRecords(data.rows);
-      setNextCursor(data.nextCursor ?? null);
-      setTotal(typeof data.total === "number" ? data.total : data.rows.length);
-      setRelationTitles(data.relationTitles ?? {});
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载画廊失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [collectionId, token, queryFilters, filterCombinator, sorts, onFields]);
-
-  const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await callOp<GalleryQueryResult>(
-        "collection.query",
-        {
-          collectionId,
-          limit: COLLECTION_PAGE_SIZE,
-          cursor: nextCursor,
-          ...filterParams,
-          ...(sorts.length ? { sorts } : {}),
-        },
-        token,
-      );
-      setRecords((prev) => {
-        const seen = new Set(prev.map((r) => r.id));
-        return [...prev, ...data.rows.filter((r) => !seen.has(r.id))];
-      });
-      setNextCursor(data.nextCursor ?? null);
-      if (typeof data.total === "number") setTotal(data.total);
-      if (data.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...data.relationTitles }));
-      }
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载更多失败");
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts]);
-
-  useEffect(() => {
-    void load();
-  }, [load, schemaVersion]);
-
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    if (createdEvent.relationTitles) {
-      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
-    }
-    setRecords((prev) => {
-      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
-      setTotal((t) => t + 1);
-      return [...prev, createdEvent.record];
-    });
+    void refreshAfterCreate();
     setPeekId(createdEvent.record.id);
-  }, [createdEvent]);
+  }, [createdEvent, refreshAfterCreate]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -285,14 +187,7 @@ export default function GalleryView({
         { collectionId, values: {} },
         token,
       );
-      if (res.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...res.relationTitles }));
-      }
-      setRecords((prev) => {
-        if (prev.some((r) => r.id === res.record.id)) return prev;
-        setTotal((t) => t + 1);
-        return [...prev, res.record];
-      });
+      void refreshAfterCreate();
       setPeekId(res.record.id);
       onRecordsChanged?.();
       setError(null);
@@ -442,7 +337,7 @@ export default function GalleryView({
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
-          onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+          onRelationTitles={mergeRelationTitles}
           onUpdateFieldOptions={updateFieldOptions}
           onSchemaChanged={(nextFields) => {
             setAllFields(nextFields);

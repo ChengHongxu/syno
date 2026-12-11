@@ -3,12 +3,10 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
 import { RecordPeek, type Field, type FieldType, type RecordRow } from "./RecordPeek.tsx";
-import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import { StatusPill, Tag } from "./PropertyCells.tsx";
 import { AddFieldPopover, ColumnMenuPopover } from "./AddFieldPopover.tsx";
-import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
-import { withDefaultSchema } from "./defaultSchema.ts";
+import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 import { PaginationFooter } from "./PaginationFooter.tsx";
 import { TableHeaderRow } from "./TableHeaderRow.tsx";
@@ -16,7 +14,6 @@ import { TableBatchBar } from "./TableBatchBar.tsx";
 import { CalcMenuPopover, TableFooterRow } from "./TableFooterRow.tsx";
 import { TableCell, matchPrincipal, type CollectionPrincipal } from "./TableCell.tsx";
 import {
-  COLLECTION_PAGE_SIZE,
   STATUS_GROUPS,
   formatDateValue,
   getPrimaryFieldId,
@@ -25,7 +22,6 @@ import {
   normalizeOptions,
   type CalcType,
   type NormalizedOption,
-  type SavedViewSpec,
 } from "./optionUtils.ts";
 
 export { FieldSettingsModal } from "./TableFieldSettingsModal.tsx";
@@ -112,16 +108,6 @@ interface RowGroup {
   createValues: Record<string, unknown>;
 }
 
-interface TableQueryResult {
-  fields: Field[];
-  rows: RecordRow[];
-  nextCursor: string | null;
-  total: number;
-  templates?: RecordTemplateItem[];
-  savedViews?: SavedViewSpec[];
-  relationTitles?: Record<string, string>;
-}
-
 export default function TableView({
   collectionId,
   token,
@@ -149,7 +135,10 @@ export default function TableView({
   persistedWidths,
   onPersistWidths,
 }: Props) {
-  const [fields, setFields] = useState<Field[]>([]);
+  const {
+    fields, setFields, rows, setRows, total, setTotal, nextCursor,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, loadMore,
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const primaryFieldId = useMemo(() => getPrimaryFieldId(fields), [fields]);
 
   // 主标题列始终强制可见；若当前视图有独立 visibleFields，则按当前视图优先过滤
@@ -162,20 +151,10 @@ export default function TableView({
     return fields.filter((f) => !f.hidden || f.id === primaryFieldId);
   }, [fields, primaryFieldId, visibleFields]);
 
-  const [rows, setRows] = useState<RecordRow[]>([]);
-  const [total, setTotal] = useState(0);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [selectedRecord, setSelectedRecord] = useState<RecordRow | null>(null);
   const selectedRecordIdRef = useRef<string | null>(null);
   selectedRecordIdRef.current = selectedRecord?.id ?? null;
   const closePeek = useCallback(() => setSelectedRecord(null), []);
-
-  const mergeRelationTitles = useCallback((extra?: Record<string, string>) => {
-    if (!extra || Object.keys(extra).length === 0) return;
-    setRelationTitles((prev) => ({ ...prev, ...extra }));
-  }, []);
 
   usePeekExclusion({
     peekOpen: selectedRecord !== null,
@@ -184,9 +163,6 @@ export default function TableView({
     closePeek,
   });
 
-  const queryFilters = useQueryFilters(filters, fields);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
   // 列宽（优先服务端持久化，兜底 localStorage）
@@ -213,93 +189,22 @@ export default function TableView({
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
-  const lastCreatedSeqRef = useRef(0);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<TableQueryResult>(
-          "collection.query",
-          {
-            collectionId,
-            limit: COLLECTION_PAGE_SIZE,
-            sorts: sorts.length ? sorts : undefined,
-            ...filterParams,
-          },
-          token,
-        ),
-      );
-      setFields(data.fields);
-      onFields(data.fields, {
-        templates: data.templates ?? [],
-        savedViews: data.savedViews,
-        relationTitles: data.relationTitles,
-      });
-      setRows(data.rows);
-      setNextCursor(data.nextCursor ?? null);
-      setTotal(typeof data.total === "number" ? data.total : data.rows.length);
-      setRelationTitles(data.relationTitles ?? {});
-      setSelectedIds((prev) => new Set([...prev].filter((id) => data.rows.some((r) => r.id === id))));
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [collectionId, token, sorts, queryFilters, filterCombinator, onFields]);
-
-  const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await callOp<TableQueryResult>(
-        "collection.query",
-        {
-          collectionId,
-          limit: COLLECTION_PAGE_SIZE,
-          cursor: nextCursor,
-          sorts: sorts.length ? sorts : undefined,
-          ...filterParams,
-        },
-        token,
-      );
-      setRows((prev) => {
-        const seen = new Set(prev.map((r) => r.id));
-        const appended = data.rows.filter((r) => !seen.has(r.id));
-        return [...prev, ...appended];
-      });
-      setNextCursor(data.nextCursor ?? null);
-      if (typeof data.total === "number") setTotal(data.total);
-      mergeRelationTitles(data.relationTitles);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载更多失败");
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts, mergeRelationTitles]);
-
   useEffect(() => {
-    void load();
-  }, [load, schemaVersion]);
+    const visible = new Set(rows.map((row) => row.id));
+    setSelectedIds((prev) => prev.size ? new Set([...prev].filter((id) => visible.has(id))) : prev);
+  }, [rows]);
+
+  const lastCreatedSeqRef = useRef(0);
 
   // 响应工具栏「新建 ▾」创建的记录
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    mergeRelationTitles(createdEvent.relationTitles);
-    setRows((prev) => {
-      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
-      setTotal((t) => t + 1);
-      return [...prev, createdEvent.record];
-    });
+    void refreshAfterCreate();
     if (createdEvent.fromTemplate) {
       setSelectedRecord(createdEvent.record);
     }
-  }, [createdEvent, mergeRelationTitles]);
+  }, [createdEvent, refreshAfterCreate]);
 
   // 表内搜索过滤
   const visibleRows = useMemo(() => {
@@ -469,17 +374,12 @@ export default function TableView({
     if (adding) return;
     setAdding(true);
     try {
-      const data = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
+      await callOp(
         "record.create",
         { collectionId, values },
         token,
       );
-      mergeRelationTitles(data.relationTitles);
-      setRows((prev) => {
-        if (prev.some((r) => r.id === data.record.id)) return prev;
-        setTotal((t) => t + 1);
-        return [...prev, data.record];
-      });
+      void refreshAfterCreate();
       onRecordsChanged?.();
       setError(null);
     } catch (e) {

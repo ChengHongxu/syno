@@ -2,7 +2,7 @@
 
 > **评审基线**：Commit `2acd4fc`（`master` 分支，146,228 LOC across `apps/` & `packages/`，28 个 SQL 迁移，83 个注册操作，56 个 MCP 工具）  
 > **评审方法**：设计论纲（`docs/01`–`10`）× 源码逐行实证 × 2025–2026 行业标杆横评（Linear Agents、Notion 3.0 Custom Agents、GitHub Copilot Coding Agent、Microsoft Entra Agent ID、Slack Agentforce、Obsidian Bases & MCP Apps SEP-1865）  
-> **状态**：Phase 0 → Phase 3 全部里程碑已交付并通过全量 CI 门禁（2026-12-09，520/520 项测试全绿，89 个 CSS 模块严格令牌 lint 0 违规，首屏/文档包预算全通过）
+> **历史验收**：下文的 2026-12-09 CI 快照对应分阶段里程碑提交。当前实现和后续修复见 §0。
 
 ---
 
@@ -36,6 +36,16 @@
 > - `pnpm test:server`（PostgreSQL 18 集成测试）：PASS（**132/132**）
 > - `pnpm --filter @syno/web build` + 首屏预算：PASS（`firstScreenJs` **108.3 / 110 KB**、`firstScreenCss` **11.5 / 14 KB**、`openDocJs` **322.9 / 330 KB**）
 
+
+### 当前实现与后续修复
+
+- Web 的六种集合视图共用游标查询。保存后的排序和筛选按内容复用，查询序号阻止旧响应覆盖新条件。IndexedDB 读缓存按已确认的工作区与主体分区，登录纪元变更会阻止旧请求回填。网络故障下离线队列按退避重试，协作服务明确拒绝鉴权时卸载编辑器与本地镜像。
+- 人类编辑器的 `/` 菜单调用 `prompt.list` 加载并检索当前空间与工作区的自定义 Prompt/Skill。选中后按原文插入模板，保留参数占位符。MCP `prompts/list` 读取同一套自定义 Prompt 定义。
+- MCP App 沙箱初始化返回主机版本、操作授权与主题。`syno/callOp` 通过 Syno 操作注册表，`tools/call` 经人工确认后才转发至注册的 MCP Server。宿主先写入 CSP，再解析远端 HTML。SDK 块协议类型来自 `@syno/blocks`，待审批提案单独列出。
+- `BlockDescriptorRegistry` 为扩展块提供描述符注册入口，`queryView` 和 `mcpAppWidget` 已接入。核心内置块仍沿用现有 schema、转换和渲染代码，后续按块逐步收敛。
+- 迁移 `0030` 引入物化权限与工作区 RLS。并行的 `0033` 加固使用 `FORCE ROW LEVEL SECURITY`、工作区上下文缺失时默认拒绝和独立应用数据库角色，系统引导与跨工作区任务通过显式上下文执行。
+- 并行的 `0034` 为 Cron 规则持久化 `next_run_at`，由独立 Worker 领取到期规则并重算下一次执行时间。Critic 在提案创建时执行内置确定性预检，并向满足条件的已配置审阅 Agent 自动派发只读任务。Agent 运行时负责领取任务与追加初审意见，批准与驳回由人类执行。
+
 ---
 
 ## 1. 执行摘要（Executive Summary）
@@ -58,7 +68,7 @@ Syno 的**产品立意与核心数据模型在当前行业极具稀缺性**—�
 | **2. 人机同权（一等公民）** | **7.5 / 10** | 模型先进，存在提权漏洞与能力断点 | 统一 `principals` 表、83 op 统一注册表、OAuth 2.1 PKCE/RFC 9728/8707、`block_acl` 防侧信道 | `space.create` Agent 拿 `owner`、Yjs `/collab` 绕过提案、CIMD 空壳、`agent.create` 默认全空间 `editor`、缺物化 ACL 与 PG RLS |
 | **3. 人机协同新范式** | **7.8 / 10** | 交互创新惊艳，内核闭环与未来抗压有断层 | 四维动态风险引擎、行内建议态 + 2 级部分接受、步骤流 + 8s 撤销、Hash 审计链 | 「标记已复核」不落库、提案无基准锁覆写并发编辑、信任阶梯全局打通且会死锁、MCP 缺 MRTR/Tasks/防注入边界 |
 
-### P0 阻断级源码缺陷清单
+### 评审基线的 P0 阻断级源码缺陷
 
 | 编号 | 缺陷摘要 | 危害 | 精确源码位置 |
 | :---: | :--- | :--- | :--- |
@@ -73,7 +83,7 @@ Syno 的**产品立意与核心数据模型在当前行业极具稀缺性**—�
 
 ## 2. 支柱一评审：人类体验（Notion 级）与扩展性（Obsidian 级）
 
-### 2.1 人类体验（替代 Notion）：源码级硬伤
+### 2.1 人类体验（替代 Notion）的评审基线
 1. **数据库自定义多视图为 `localStorage` 假实现**（`DatabaseToolbar.tsx:13-144`），且四大视图全部硬编码 `limit: 200` 静默截断（`TableView.tsx:268` 等）；后端带筛选/排序时全量拉入 Node 内存。
 2. **实时协作缺多人/Agent 光标**：`collab-field.ts` 未挂载 `CollaborationCursor` / `yCursorPlugin`。
 3. **`@mention` 交互割裂**：`mentionSuggestion.ts:38-74` 只能搜页面，搜不到人类队友与 Agent。
@@ -85,7 +95,7 @@ Syno 的**产品立意与核心数据模型在当前行业极具稀缺性**—�
 - **Layer 1（声明式零代码扩展）**：页面属性/Frontmatter 一等编辑 + 跨库 `node.query`（Syno Bases）+ 持久化多视图 + 页面模板变量 + 站内声明式自动化（Event/Cron → Filter DSL → Action/Dispatch Agent）+ 用户自定义 Prompt/Skill 库（同步驱动人类 `/` 与 MCP `prompts/list`）。
 - **Layer 2（视觉与交互微扩展）**：基于 `tokens.css` 的 Theme Packs & `@layer user-theme` 令牌覆写 + 中央 Command Registry & 可重映射快捷键 + 局部/全局关系图谱。
 - **Layer 3（人机同源协议扩展：MCP + MCP Apps SEP-1865）**：外部 MCP Server 既给 Agent 暴露工具与资源，又通过 `ui://` 沙箱 iframe + 声明式 CSP + JSON-RPC `postMessage` 在 Syno 画布/侧栏渲染自定义块与视图，写回操作 100% 过 `OperationRegistry` 治理。
-- **Layer 4（内核解耦与开发者生态）**：`BlockDescriptorRegistry` 单点注册块 + `OperationRegistry` 运行时 `.register()` / `.use()` 钩子 + `@syno/sdk` + HTTPS/PAT 认证增量本地同步 CLI。
+- **Layer 4（内核解耦与开发者生态）**：`BlockDescriptorRegistry` 注册扩展块 + `OperationRegistry` 运行时 `.register()` / `.use()` 钩子 + `@syno/sdk` + HTTPS/PAT 认证增量本地同步 CLI。
 
 ---
 
@@ -102,7 +112,7 @@ Syno 的**产品立意与核心数据模型在当前行业极具稀缺性**—�
 - **五同**：同主体模型、同操作闸口、同社交语境（正文与评论 `@mention`、双向在场感知、任务委派）、同内容归因、同安全边界。
 - **三不同**：① 责任归属与双主体委托不对称（不可转移人类 `owner`；人类触发共享 Agent 强制 `Invoker ∩ Agent` 权限交集与 `act_by` 双重审计）；② 风险与治理权不对称（Agent 不可为 `owner`、不可自批、不可签 `verified`，写入过 `Risk × Space-Scoped Trust Ladder`）；③ 凭据、配额与熔断不对称（短时效受众绑定凭据 + 多维配额 + 失活冻结 + 异常熔断）。
 
-### 3.3 当前源码偏差清单
+### 3.3 评审基线的源码偏差
 除 P0-2 / P0-3 / P0-5 / P0-6 外，还包括：`principal_effective_access` 物化投影与 PG RLS 未实现；`proposal.approve/reject` 误校验 workspace 级 `approver` 且错误暴露在 MCP 工具中；`node.createRevision` 误标 `reversible: false`；`comment.create` 不触发 `agent.mention`；`portability.ts` 导出 `edges.json` 与 `comment.resolve` 存在 `block_acl` 泄漏；`change.undo` 未校验 `deny_write`；`service` 主体语义不一致与缺 SQL `owner_id` 约束；配额提案双计与并发 TOCTOU。
 
 ---

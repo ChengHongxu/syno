@@ -4,12 +4,10 @@ import { SLASH_GROUP_ORDER, type SlashCommand } from "./SlashMenu.ts";
 import { SLASH_ICONS } from "../../components/icons.tsx";
 import styles from "./SlashMenuList.module.css";
 
-interface Props extends SuggestionProps {
-  items: SlashCommand[];
-}
+type Props = SuggestionProps<SlashCommand>;
 
 export interface SlashMenuListHandle {
-  onKeyDown: (props: SuggestionKeyDownProps) => boolean;
+  onKeyDown: (key: SuggestionKeyDownProps, latest: Props) => boolean;
 }
 
 const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
@@ -26,7 +24,13 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
   }, [selected]);
 
   useImperativeHandle(ref, () => ({
-    onKeyDown({ event }: SuggestionKeyDownProps) {
+    onKeyDown({ event }, latest) {
+      if (event.key === "Enter") {
+        const item = latest.items[props.query === latest.query ? selected : 0] ?? latest.items[0];
+        if (!item) return false;
+        latest.command(item);
+        return true;
+      }
       if (event.key === "ArrowUp") {
         if (!props.items.length) return true;
         setSelected((s) => (s - 1 + props.items.length) % props.items.length);
@@ -37,21 +41,13 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
         setSelected((s) => (s + 1) % props.items.length);
         return true;
       }
-      if (event.key === "Enter") {
-        const item = props.items[selected];
-        if (item) {
-          props.command(item);
-          return true;
-        }
-        return false;
-      }
       return false;
     },
   }));
 
   if (!props.items.length) {
     // 06：无结果时浮层缩到 40px 高
-    return <div className={styles.list} data-empty="true"><p className={styles.empty}>没有匹配的块类型</p></div>;
+    return <div className={styles.list} data-empty="true"><p className={styles.empty}>没有匹配的命令</p></div>;
   }
 
   // 分组只是视觉收拢：选中索引仍然是在整个 items 上的连续下标，
@@ -63,7 +59,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
     .filter((row) => row.rows.length > 0);
 
   return (
-    <div ref={listRef} className={styles.list} role="listbox" aria-label="块类型">
+    <div ref={listRef} className={styles.list} role="listbox" aria-label="插入命令">
       {groups.map(({ g, rows }) => (
         <div key={g} className={styles.group} role="group" aria-label={g}>
           <p className={styles.groupLabel}>{g}</p>
@@ -71,7 +67,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
             const Icon = SLASH_ICONS[item.icon];
             return (
               <button
-                key={item.title}
+                key={item.id ?? item.title}
                 role="option"
                 data-index={i}
                 aria-selected={i === selected}

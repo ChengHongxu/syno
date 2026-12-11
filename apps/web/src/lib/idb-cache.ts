@@ -1,18 +1,24 @@
 /**
  * lib/idb-cache.ts — 只读 RPC 响应与文档元信息的 IndexedDB 持久化缓存（L2）。
  *
- * - 数据库：`syno-rpc-cache`，对象仓库：`ops`（主键 `key = `${opName}:${stableKey}``，索引 `ts`）
+ * - 数据库：`syno-rpc-cache`，对象仓库：`ops`（主键包含 workspaceId、principalId、操作和参数，索引 `ts`）
  * - LRU 容量上限：500 条（超限时按 `ts` 升序淘汰最旧条目）
  * - 零第三方依赖，仅使用原生 IndexedDB API
  * - SSR / Node 测试 / 隐私模式禁用 IndexedDB 时全部静默降级为 noop
  */
 
 const DB_NAME = "syno-rpc-cache";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "ops";
 const MAX_ENTRIES = 500;
 const PRUNE_TARGET = 450;
 const TOUCH_INTERVAL_MS = 60_000;
+
+export interface CacheAccess {
+  workspaceId: string;
+  principalId: string;
+  signal: AbortSignal;
+}
 
 interface CacheRecord {
   key: string;
@@ -41,12 +47,12 @@ export function stableStringify(value: unknown): string {
   return `{${parts.join(",")}}`;
 }
 
-export function makeCacheKey(opName: string, body: unknown): string {
-  try {
-    return `${opName}:${stableStringify(body ?? {})}`;
-  } catch {
-    return `${opName}:{}`;
-  }
+function opPrefix(access: CacheAccess, opName: string): string {
+  return `${JSON.stringify([access.workspaceId, access.principalId, opName])}:`;
+}
+
+export function makeCacheKey(access: CacheAccess, opName: string, body: unknown): string {
+  return `${opPrefix(access, opName)}${stableStringify(body ?? {})}`;
 }
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -58,10 +64,9 @@ function openDb(): Promise<IDBDatabase | null> {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: "key" });
-          store.createIndex("ts", "ts", { unique: false });
-        }
+        if (db.objectStoreNames.contains(STORE_NAME)) db.deleteObjectStore(STORE_NAME);
+        const store = db.createObjectStore(STORE_NAME, { keyPath: "key" });
+        store.createIndex("ts", "ts", { unique: false });
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -112,23 +117,23 @@ function pruneIfNeeded(store: IDBObjectStore): void {
 }
 
 /** 读取缓存项；命中且距上次访问超过阈值时后台刷新时间戳以维持 LRU */
-export async function getCachedOp<T>(opName: string, body: unknown): Promise<T | null> {
+export async function getCachedOp<T>(access: CacheAccess, opName: string, body: unknown): Promise<T | null> {
   const db = await openDb();
-  if (!db) return null;
-  const key = makeCacheKey(opName, body);
+  if (!db || access.signal.aborted) return null;
+  const key = makeCacheKey(access, opName, body);
   return new Promise<T | null>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readonly");
       const req = tx.objectStore(STORE_NAME).get(key);
       req.onsuccess = () => {
         const rec = req.result as CacheRecord | undefined;
-        if (!rec) {
+        if (!rec || access.signal.aborted) {
           resolve(null);
           return;
         }
         const now = Date.now();
         if (now - rec.ts > TOUCH_INTERVAL_MS) {
-          void touchRecord(db, rec.key, rec.data, now);
+          touchRecord(db, access, rec, now);
         }
         resolve(rec.data as T);
       };
@@ -139,115 +144,83 @@ export async function getCachedOp<T>(opName: string, body: unknown): Promise<T |
   });
 }
 
-function touchRecord(db: IDBDatabase, key: string, data: unknown, ts: number): void {
-  try {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put({ key, data, ts } satisfies CacheRecord);
-  } catch {
-    /* ignore */
-  }
-}
-
-/** 写入缓存项并在超限时按 LRU 淘汰最旧记录 */
-export async function putCachedOp(opName: string, body: unknown, data: unknown): Promise<void> {
-  const db = await openDb();
-  if (!db) return;
-  const key = makeCacheKey(opName, body);
+function writeCache(
+  db: IDBDatabase,
+  access: CacheAccess,
+  update: (store: IDBObjectStore) => void,
+): Promise<void> {
+  if (access.signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      store.put({ key, data, ts: Date.now() } satisfies CacheRecord);
-      pruneIfNeeded(store);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
+      const abort = () => {
+        try { tx.abort(); } catch { /* transaction already settled */ }
+      };
+      const finish = () => {
+        access.signal.removeEventListener("abort", abort);
+        resolve();
+      };
+      access.signal.addEventListener("abort", abort, { once: true });
+      tx.oncomplete = tx.onabort = tx.onerror = finish;
+      try { update(tx.objectStore(STORE_NAME)); } catch { abort(); }
     } catch {
       resolve();
     }
   });
 }
 
-/** 批量删除指定操作名的所有缓存项（前缀匹配 `${opName}:`） */
-export async function invalidateOps(opNames: readonly string[]): Promise<void> {
-  if (opNames.length === 0) return;
+function touchRecord(db: IDBDatabase, access: CacheAccess, rec: CacheRecord, ts: number): void {
+  void writeCache(db, access, (store) => {
+    const req = store.get(rec.key);
+    req.onsuccess = () => {
+      if ((req.result as CacheRecord | undefined)?.ts === rec.ts) store.put({ ...rec, ts });
+    };
+  });
+}
+
+export async function putCachedOp(access: CacheAccess, opName: string, body: unknown, data: unknown): Promise<void> {
   const db = await openDb();
-  if (!db) return;
-  return new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      for (const op of opNames) {
-        const range = prefixRange(`${op}:`);
-        if (range) store.delete(range);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
+  if (db) await writeCache(db, access, (store) => {
+    store.put({ key: makeCacheKey(access, opName, body), data, ts: Date.now() } satisfies CacheRecord);
+    pruneIfNeeded(store);
+  });
+}
+
+export async function invalidateOps(access: CacheAccess, opNames: readonly string[]): Promise<void> {
+  if (!opNames.length) return;
+  const db = await openDb();
+  if (db) await writeCache(db, access, (store) => {
+    for (const op of opNames) {
+      const range = prefixRange(opPrefix(access, op));
+      if (range) store.delete(range);
     }
   });
 }
 
-/** 删除指定键列表（用于精确失效单个节点的 node.get / doc.meta 缓存） */
-export async function deleteCachedKeys(keys: readonly string[]): Promise<void> {
-  if (keys.length === 0) return;
+export async function deleteCachedKeys(access: CacheAccess, keys: readonly string[]): Promise<void> {
+  if (!keys.length) return;
   const db = await openDb();
-  if (!db) return;
-  return new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      for (const k of keys) store.delete(k);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
+  if (db) await writeCache(db, access, (store) => {
+    for (const key of keys) store.delete(key);
   });
 }
 
-/** 精确删除单条缓存项 */
-export async function deleteCachedOp(opName: string, body: unknown): Promise<void> {
-  return deleteCachedKeys([makeCacheKey(opName, body)]);
-}
-
-/** 读取某个 op 前缀下的全部缓存条目（供 doc-cache 启动水合 L1 Map 使用） */
-export async function listCachedOps<T>(opName: string): Promise<Array<{ key: string; data: T }>> {
+export async function listCachedOps<T>(access: CacheAccess, opName: string): Promise<T[]> {
   const db = await openDb();
-  if (!db) return [];
-  const range = prefixRange(`${opName}:`);
+  if (!db || access.signal.aborted) return [];
+  const range = prefixRange(opPrefix(access, opName));
   if (!range) return [];
-  return new Promise<Array<{ key: string; data: T }>>((resolve) => {
+  return new Promise<T[]>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readonly");
       const req = tx.objectStore(STORE_NAME).getAll(range);
       req.onsuccess = () => {
-        const rows = Array.isArray(req.result) ? (req.result as CacheRecord[]) : [];
-        resolve(rows.map((r) => ({ key: r.key, data: r.data as T })));
+        const rows = access.signal.aborted ? [] : req.result as CacheRecord[];
+        resolve(rows.map((row) => row.data as T));
       };
       req.onerror = () => resolve([]);
     } catch {
       resolve([]);
-    }
-  });
-}
-
-/** 退出登录时清空全部 IndexedDB RPC 缓存，防止跨账号残留 */
-export async function clearRpcCache(): Promise<void> {
-  const db = await openDb();
-  if (!db) return;
-  return new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
     }
   });
 }

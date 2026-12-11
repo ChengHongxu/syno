@@ -18,10 +18,11 @@ import {
   getPrincipalSelf,
   type PrincipalSelf,
 } from "../lib/api.ts";
-import { getRememberedPrincipalId, rememberPrincipalId } from "../lib/offline-queue.ts";
 import { fetchWorkspacePresence } from "../layout/shell/useShellPresence.ts";
 import {
+  clearLocalMirror,
   getHotYDocState,
+  isCollabAccessDenied,
   openLocalMirror,
   setHotYDocState,
   type LocalMirror,
@@ -183,8 +184,7 @@ export function useEditorCollab({
   const [ydoc] = useState(() => {
     const doc = new Y.Doc();
     const cachedSelf = getCachedPrincipalSelf(token);
-    const remembered = getRememberedPrincipalId();
-    const syncId = cachedSelf?.id || (remembered && remembered !== "anon" ? remembered : "");
+    const syncId = cachedSelf?.id;
     if (syncId) {
       const hot = getHotYDocState(syncId, nodeId);
       if (hot) {
@@ -201,6 +201,9 @@ export function useEditorCollab({
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [localReady, setLocalReady] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
   const [synced, setSynced] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const accessDeniedRef = useRef(false);
+  const pendingMirrorClear = useRef<{ nodeId: string; epoch: number } | null>(null);
   const [serverReadOnly, setServerReadOnly] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [persistedVersion, setPersistedVersion] = useState(0);
@@ -230,6 +233,8 @@ export function useEditorCollab({
     setDocAgents([]);
     setPersistedVersion(0);
     setLoadError(null);
+    setAccessDenied(false);
+    accessDeniedRef.current = false;
     setSynced(ydoc.getXmlFragment(FRAGMENT).length > 0);
   }, [nodeId, ydoc]);
 
@@ -250,13 +255,18 @@ export function useEditorCollab({
         });
 
     const openForPrincipal = (principalId: string) => {
-      if (cancelled) return;
+      const pending = pendingMirrorClear.current;
+      if (pending?.nodeId === nodeId && pending.epoch === authEpoch) {
+        void clearLocalMirror(principalId, nodeId).catch(() => {});
+        return;
+      }
+      if (cancelled || accessDeniedRef.current) return;
       principalIdRef.current = principalId;
       mirror = openLocalMirror(principalId, nodeId, ydoc);
       mirrorRef.current = mirror;
       void mirror.whenSynced.then(() => {
         resolveMirrorGate?.();
-        if (cancelled) return;
+        if (cancelled || accessDeniedRef.current) return;
         setLocalReady(true);
         if (ydoc.getXmlFragment(FRAGMENT).length > 0) {
           setSynced(true);
@@ -266,16 +276,12 @@ export function useEditorCollab({
     };
 
     const cachedSelf = getCachedPrincipalSelf(token);
-    const remembered = getRememberedPrincipalId();
-    const syncId = cachedSelf?.id || (remembered && remembered !== "anon" ? remembered : "");
+    const syncId = cachedSelf?.id;
     if (syncId) {
       openForPrincipal(syncId);
     } else {
       getPrincipalId(token)
-        .then((principalId) => {
-          rememberPrincipalId(principalId);
-          openForPrincipal(principalId);
-        })
+        .then(openForPrincipal)
         .catch(() => {
           resolveMirrorGate?.();
           if (!cancelled) setLocalReady(true);
@@ -285,7 +291,7 @@ export function useEditorCollab({
     return () => {
       cancelled = true;
       resolveMirrorGate?.();
-      if (principalIdRef.current) {
+      if (principalIdRef.current && pendingMirrorClear.current?.nodeId !== nodeId) {
         setHotYDocState(principalIdRef.current, nodeId, ydoc);
       }
       mirrorRef.current = null;
@@ -314,7 +320,7 @@ export function useEditorCollab({
         onSynced({ state }: { state: boolean }) {
           if (state) {
             setSynced(true);
-            if (principalIdRef.current) {
+            if (principalIdRef.current && !accessDeniedRef.current) {
               setHotYDocState(principalIdRef.current, nodeId, ydoc);
             }
           }
@@ -411,8 +417,28 @@ export function useEditorCollab({
         else if (s === "disconnected") setStatus("error");
       },
       onAuthenticationFailed({ reason }: { reason: string }) {
-        setLoadError(reason && reason !== "permission-denied" ? reason : "没有权限打开这篇文档");
+        if (disposed || accessDeniedRef.current) return;
+        const explicitDenial = isCollabAccessDenied(reason);
+        accessDeniedRef.current = true;
+        setAccessDenied(true);
+        setSynced(false);
+        setLocalReady(false);
+        setLoadError(reason && !/^(permission-denied|unauthorized|forbidden)$/i.test(reason)
+          ? reason : explicitDenial ? "没有权限打开这篇文档" : "无法打开文档，请稍后重试");
         setStatus("error");
+        if (explicitDenial) {
+          pendingMirrorClear.current = { nodeId, epoch: authEpoch };
+          const principalId = principalIdRef.current || getCachedPrincipalSelf(token)?.id;
+          mirrorRef.current?.destroy();
+          mirrorRef.current = null;
+          if (principalId) void clearLocalMirror(principalId, nodeId).catch(() => {});
+        }
+        // Detach this document without disconnecting other documents on the shared socket.
+        queueMicrotask(() => {
+          disposed = true;
+          cleanupProvider?.();
+          cleanupProvider = null;
+        });
       },
     };
 
@@ -574,7 +600,7 @@ export function useEditorCollab({
       if (providerAwareness) providerAwareness.off("change", emitPresence);
       ydoc.off("update", markEditing);
       if (editingTimer !== null) window.clearTimeout(editingTimer);
-      if (principalIdRef.current) {
+      if (principalIdRef.current && pendingMirrorClear.current?.nodeId !== nodeId) {
         setHotYDocState(principalIdRef.current, nodeId, ydoc);
       }
       provider.destroy();
@@ -647,6 +673,7 @@ export function useEditorCollab({
     localReady,
     synced,
     serverReadOnly,
+    accessDenied,
     loadError,
     setLoadError,
     persistedVersion,

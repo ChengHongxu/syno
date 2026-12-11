@@ -1,4 +1,3 @@
-import { Extension } from "@tiptap/core";
 import { Collaboration } from "@tiptap/extension-collaboration";
 import {
   yCursorPlugin,
@@ -111,16 +110,6 @@ export function createCollabCursorPlugin(awareness: CollabAwareness) {
         "data-cursor-kind": identity.kind,
         "data-cursor-tone": identity.tone,
       };
-    },
-  });
-}
-
-/** Tiptap Extension 封装，便于测试或声明式挂载协作光标插件 */
-export function collabCursorExtension(awareness: CollabAwareness) {
-  return Extension.create({
-    name: "synoCollabCursor",
-    addProseMirrorPlugins() {
-      return [createCollabCursorPlugin(awareness)];
     },
   });
 }

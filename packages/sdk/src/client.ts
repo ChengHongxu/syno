@@ -1,8 +1,10 @@
 /**
- * @syno/sdk — Zero-dependency TypeScript client for Syno's governed Operation API.
+ * @syno/sdk — TypeScript client for Syno's governed Operation API.
  *
  * Targets Node 22+ and modern browsers using standard Fetch / AbortController APIs.
  */
+
+import type { Block, BlockPatch, BlockTree, InlineNode, InputBlock } from "@syno/blocks";
 
 export type FetchLike = typeof globalThis.fetch;
 
@@ -105,65 +107,11 @@ export interface SynoNodeView {
   updatedAt: string;
 }
 
-export interface SynoInlineNode {
-  type: string;
-  text?: string;
-  marks?: Array<{ type: string; attrs?: Record<string, unknown> }>;
-  attrs?: Record<string, unknown>;
-}
-
-export interface SynoBlock {
-  id: string;
-  type: string;
-  content: SynoInlineNode[];
-  props: Record<string, unknown>;
-  author: string;
-  children: string[];
-  lastEdit?: Record<string, unknown>;
-  provenance?: Record<string, unknown>;
-}
-
-export interface SynoBlockTree {
-  version: number;
-  root: string[];
-  blocks: Record<string, SynoBlock>;
-}
-
-export interface SynoInputBlock {
-  id?: string;
-  type: string;
-  text?: string;
-  content?: SynoInlineNode[];
-  props?: Record<string, unknown>;
-  children?: SynoInputBlock[];
-}
-
-export type SynoBlockPatch =
-  | {
-      op: "insert";
-      parentId?: string | null;
-      afterId?: string | null;
-      block: SynoInputBlock;
-    }
-  | {
-      op: "update";
-      blockId: string;
-      text?: string;
-      content?: SynoInlineNode[];
-      props?: Record<string, unknown>;
-      expectedText?: string;
-    }
-  | {
-      op: "delete";
-      blockId: string;
-    }
-  | {
-      op: "move";
-      blockId: string;
-      parentId?: string | null;
-      afterId?: string | null;
-    }
-  | Record<string, unknown>;
+export type SynoInlineNode = InlineNode;
+export type SynoBlock = Block;
+export type SynoBlockTree = BlockTree;
+export type SynoInputBlock = InputBlock;
+export type SynoBlockPatch = BlockPatch;
 
 export interface BlockDiff {
   added: string[];
@@ -206,11 +154,24 @@ export interface GetNodeResult {
   text: string;
 }
 
-export interface PatchBlocksResult {
+export interface AppliedBlockWrite {
   node: SynoNodeView;
   diff: BlockDiff;
   changeId: string;
 }
+
+export interface PendingBlockWrite {
+  proposal: {
+    id: string;
+    status: "pending_approval";
+    riskClass: number;
+    baseRisk: number;
+    riskReasons: string[];
+    message: string;
+  };
+}
+
+export type PatchBlocksResult = AppliedBlockWrite | PendingBlockWrite;
 
 export interface SearchAndPatchOptions extends SearchOptions, CallOpOptions {
   /** Whether to attach node.updatedAt as expectedUpdatedAt when available (default: true) */
@@ -230,14 +191,15 @@ export interface SearchAndPatchItemResult {
   nodeId: string;
   title: string;
   patchCount: number;
-  changeId?: string;
-  result: PatchBlocksResult;
+  changeId: string;
+  result: AppliedBlockWrite;
 }
 
 export interface SearchAndPatchResult {
   query: string;
   matched: number;
   patched: SearchAndPatchItemResult[];
+  pending: Array<{ nodeId: string; proposal: PendingBlockWrite["proposal"] }>;
   skipped: string[];
 }
 
@@ -914,6 +876,7 @@ export class SynoClient {
     const searchRes = await this.search(query, { limit, spaceId, mode, minTrustTier }, callOpts);
     const patched: SearchAndPatchItemResult[] = [];
     const skipped: string[] = [];
+    const pending: SearchAndPatchResult["pending"] = [];
 
     for (const hit of searchRes.hits) {
       const nodeRes = await this.getNode(hit.nodeId, { includeDoc: true }, callOpts);
@@ -929,6 +892,10 @@ export class SynoClient {
           ? { expectedUpdatedAt: nodeRes.node.updatedAt }
           : {}),
       });
+      if ("proposal" in patchRes) {
+        pending.push({ nodeId: hit.nodeId, proposal: patchRes.proposal });
+        continue;
+      }
       patched.push({
         nodeId: hit.nodeId,
         title: nodeRes.node?.title ?? hit.title,
@@ -942,6 +909,7 @@ export class SynoClient {
       query,
       matched: searchRes.hits.length,
       patched,
+      pending,
       skipped,
     };
   }

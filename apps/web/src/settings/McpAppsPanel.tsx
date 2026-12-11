@@ -302,7 +302,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
 
               <div className={styles.field}>
                 <label className={styles.label} htmlFor="mcp-app-csp-res">
-                  CSP resourceDomains 静态资源白名单（可选）
+                  CSP resourceDomains 图片、字体与样式表域名（可选）
                 </label>
                 <input
                   id="mcp-app-csp-res"

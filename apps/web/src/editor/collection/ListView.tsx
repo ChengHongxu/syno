@@ -2,17 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./ListView.module.css";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { buildFilterQueryParams, useQueryFilters } from "./FilterPanel.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
-import { withDefaultSchema } from "./defaultSchema.ts";
+import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
-import type { RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
-  COLLECTION_PAGE_SIZE,
   normalizeOptions,
   type NormalizedOption,
-  type SavedViewSpec,
 } from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
@@ -24,16 +20,6 @@ interface Props extends ViewQueryProps {
   peekCloseSignal?: number;
   /** Side Peek 开关时通知外层（D-25 反向互斥） */
   onPeekChange?: (open: boolean) => void;
-}
-
-interface QueryResult {
-  fields: Field[];
-  rows: RecordRow[];
-  nextCursor: string | null;
-  total: number;
-  templates?: RecordTemplateItem[];
-  savedViews?: SavedViewSpec[];
-  relationTitles?: Record<string, string>;
 }
 
 /** 删除是软删除，提示条停留这么久，期间可以撤销 */
@@ -60,7 +46,10 @@ export default function ListView({
   schemaVersion,
   onOpenRecordFullPage,
 }: Props) {
-  const [allFields, setAllFields] = useState<Field[]>([]);
+  const {
+    fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, load, loadMore,
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const fields = useMemo(() => {
     if (visibleFields && visibleFields.length > 0) {
       const set = new Set(visibleFields);
@@ -69,13 +58,6 @@ export default function ListView({
     }
     return allFields.filter((f) => !f.hidden);
   }, [allFields, visibleFields]);
-  const [records, setRecords] = useState<RecordRow[]>([]);
-  const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
-  const [total, setTotal] = useState(0);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -83,102 +65,26 @@ export default function ListView({
   // 最近一次批量删除：撤销提示条要用到的 id
   const [undo, setUndo] = useState<{ ids: string[]; busy: boolean } | null>(null);
   const undoTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const visible = new Set(records.map((row) => row.id));
+    setSelected((prev) => prev.size ? new Set([...prev].filter((id) => visible.has(id))) : prev);
+  }, [records]);
+
   const lastCreatedSeqRef = useRef(0);
 
   useEffect(() => () => window.clearTimeout(undoTimer.current), []);
 
-  const queryFilters = useQueryFilters(filters, allFields);
   const filterActive = queryFilters.length > 0;
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await withDefaultSchema(collectionId, token, () =>
-        callOp<QueryResult>(
-          "collection.query",
-          {
-            collectionId,
-            limit: COLLECTION_PAGE_SIZE,
-            ...filterParams,
-            ...(sorts.length ? { sorts } : {}),
-          },
-          token,
-        ),
-      );
-      setAllFields(data.fields);
-      onFields(data.fields, {
-        templates: data.templates ?? [],
-        savedViews: data.savedViews,
-        relationTitles: data.relationTitles,
-      });
-      setRecords(data.rows);
-      setNextCursor(data.nextCursor ?? null);
-      setRelationTitles(data.relationTitles ?? {});
-      setTotal(data.total);
-      setError(null);
-      // 筛选后不可见的行不再算选中，避免批量操作改到看不见的记录
-      setSelected((prev) => new Set([...prev].filter((id) => data.rows.some((r) => r.id === id))));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [collectionId, token, queryFilters, filterCombinator, sorts, onFields]);
-
-  const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const filterParams = buildFilterQueryParams(queryFilters, filterCombinator);
-      const data = await callOp<QueryResult>(
-        "collection.query",
-        {
-          collectionId,
-          limit: COLLECTION_PAGE_SIZE,
-          cursor: nextCursor,
-          ...filterParams,
-          ...(sorts.length ? { sorts } : {}),
-        },
-        token,
-      );
-      setRecords((prev) => {
-        const seen = new Set(prev.map((r) => r.id));
-        return [...prev, ...data.rows.filter((r) => !seen.has(r.id))];
-      });
-      setNextCursor(data.nextCursor ?? null);
-      if (typeof data.total === "number") setTotal(data.total);
-      if (data.relationTitles) {
-        setRelationTitles((prev) => ({ ...prev, ...data.relationTitles }));
-      }
-      setNotice(null);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "加载更多失败");
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [collectionId, token, nextCursor, loadingMore, queryFilters, filterCombinator, sorts]);
-
-  useEffect(() => {
-    void load();
-  }, [load, schemaVersion]);
 
   // 响应统一工具栏「新建 ▾」创建的记录
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    if (createdEvent.relationTitles) {
-      setRelationTitles((prev) => ({ ...prev, ...createdEvent.relationTitles }));
-    }
-    setRecords((prev) => {
-      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
-      setTotal((t) => t + 1);
-      return [...prev, createdEvent.record];
-    });
+    void refreshAfterCreate();
     if (createdEvent.fromTemplate) {
       setPeekId(createdEvent.record.id);
     }
-  }, [createdEvent]);
+  }, [createdEvent, refreshAfterCreate]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -403,7 +309,7 @@ export default function ListView({
         record={records.find((r) => r.id === peekId) ?? null}
         fields={allFields}
         relationTitles={relationTitles}
-        onRelationTitles={(extra) => setRelationTitles((prev) => ({ ...prev, ...extra }))}
+        onRelationTitles={mergeRelationTitles}
         onUpdateFieldOptions={updateFieldOptions}
         onSchemaChanged={(nextFields) => {
           setAllFields(nextFields);

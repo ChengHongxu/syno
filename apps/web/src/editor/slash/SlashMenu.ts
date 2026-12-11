@@ -3,10 +3,13 @@ import { TextSelection } from "@tiptap/pm/state";
 import Suggestion, { type SuggestionProps, type SuggestionKeyDownProps } from "@tiptap/suggestion";
 import { ReactRenderer } from "@tiptap/react";
 import tippy, { type Instance as TippyInstance } from "tippy.js";
-import SlashMenuList from "./SlashMenuList.tsx";
+import { callOp } from "../../lib/api.ts";
+import SlashMenuList, { type SlashMenuListHandle } from "./SlashMenuList.tsx";
+import { matchSlashCommands } from "./match-commands.ts";
 import { requestBlockPicker, requestPagePicker } from "../nodelink/NodeLink.tsx";
 import { requestImagePicker } from "../blocks/imageUpload.ts";
 import {
+  getInlineDbContext,
   requestInlineDatabaseCreate,
   requestLinkedDatabasePicker,
   requestSubpageCreate,
@@ -15,7 +18,7 @@ import {
 import type { SlashIconName } from "../../components/icons.tsx";
 
 /** 菜单分组。顺序即渲染顺序，过滤后空组不显示 */
-export type SlashGroup = "基础块" | "布局" | "媒体" | "高级块" | "数据库";
+export type SlashGroup = "基础块" | "布局" | "媒体" | "高级块" | "数据库" | "Prompt / Skill";
 
 export const SLASH_GROUP_ORDER: readonly SlashGroup[] = [
   "基础块",
@@ -23,6 +26,7 @@ export const SLASH_GROUP_ORDER: readonly SlashGroup[] = [
   "媒体",
   "高级块",
   "数据库",
+  "Prompt / Skill",
 ];
 
 function insertToggleBlock(
@@ -93,6 +97,7 @@ function insertColumnsBlock(
 }
 
 export interface SlashCommand {
+  id?: string;
   title: string;
   description: string;
   /** 英文与常用别名，支持不切输入法盲打 /callout、/todo、/h1 等 */
@@ -511,6 +516,35 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
 ];
 
+interface EditorPrompt {
+  id: string;
+  spaceId: string | null;
+  slug: string;
+  title: string;
+  description: string;
+  template: string;
+}
+
+function promptCommands(prompts: EditorPrompt[], token: string, spaceId: string | null): SlashCommand[] {
+  return prompts.filter((prompt) => prompt.spaceId === null || prompt.spaceId === spaceId).map((prompt) => ({
+    id: prompt.id,
+    title: prompt.title || prompt.slug,
+    description: prompt.description || "插入 Prompt 模板",
+    keywords: [prompt.slug, "prompt", "skill", "提示词"],
+    group: "Prompt / Skill",
+    icon: "template",
+    command: ({ editor, range }) => {
+      const current = getInlineDbContext(editor);
+      if (!editor.isEditable || current.token !== token || current.spaceId !== spaceId) return;
+      const content = prompt.template.split(/\r?\n/).map((line) => ({
+        type: "paragraph",
+        content: line ? [{ type: "text", text: line }] : [],
+      }));
+      editor.chain().focus().insertContentAt(range, content).run();
+    },
+  }));
+}
+
 /**
  * 斜杠菜单 Tiptap Extension。
  * 在空行输入 / 触发菜单，支持过滤、键盘导航、ESC 关闭。
@@ -530,28 +564,34 @@ export const SlashMenu = Extension.create({
   },
 
   addProseMirrorPlugins() {
+    let promptRequest: { token: string; spaceId: string | null; items: Promise<SlashCommand[]> } | undefined;
     return [
       Suggestion({
         editor: this.editor,
         char: "/",
-        items: ({ query }: { query: string }): SlashCommand[] => {
-          const q = query.trim().toLowerCase();
-          if (!q) return SLASH_COMMANDS;
-          return SLASH_COMMANDS.filter(
-            (c) =>
-              c.title.toLowerCase().includes(q) ||
-              c.description.toLowerCase().includes(q) ||
-              c.keywords?.some((k) => k.toLowerCase().includes(q)),
-          );
+        items: async ({ editor, query }): Promise<SlashCommand[]> => {
+          const { token, spaceId } = getInlineDbContext(editor);
+          if (token && (promptRequest?.token !== token || promptRequest.spaceId !== spaceId)) {
+            const items = callOp<{ prompts: EditorPrompt[] }>("prompt.list", spaceId ? { spaceId } : {}, token)
+              .then(({ prompts }) => promptCommands(prompts, token, spaceId))
+              .catch(() => []);
+            promptRequest = { token, spaceId, items };
+          }
+          const commands = token && promptRequest ? [...SLASH_COMMANDS, ...await promptRequest.items] : SLASH_COMMANDS;
+          return matchSlashCommands(commands, query);
         },
         render: () => {
-          let renderer: ReactRenderer<{ onKeyDown: (p: SuggestionKeyDownProps) => boolean }>;
+          let renderer: ReactRenderer<SlashMenuListHandle>;
           let popup: TippyInstance[];
+          let latestProps: SuggestionProps<SlashCommand>;
+          const visibleItems = (props: SuggestionProps<SlashCommand>) =>
+            props.loading ? { ...props, items: matchSlashCommands(SLASH_COMMANDS, props.query) } : props;
 
           return {
-            onStart(props: SuggestionProps) {
+            onStart(props: SuggestionProps<SlashCommand>) {
+              latestProps = visibleItems(props);
               renderer = new ReactRenderer(SlashMenuList, {
-                props,
+                props: latestProps,
                 editor: props.editor,
               });
 
@@ -570,8 +610,9 @@ export const SlashMenu = Extension.create({
                 arrow: false,
               });
             },
-            onUpdate(props: SuggestionProps) {
-              renderer.updateProps(props);
+            onUpdate(props: SuggestionProps<SlashCommand>) {
+              latestProps = visibleItems(props);
+              renderer.updateProps(latestProps);
               popup[0]?.setProps({
                 getReferenceClientRect: props.clientRect as () => DOMRect,
               });
@@ -581,9 +622,14 @@ export const SlashMenu = Extension.create({
                 popup[0]?.hide();
                 return true;
               }
-              return renderer.ref?.onKeyDown(props) ?? false;
+              if (props.event.key === "Enter" && !renderer.ref && latestProps.items[0]) {
+                latestProps.command(latestProps.items[0]);
+                return true;
+              }
+              return renderer.ref?.onKeyDown(props, latestProps) ?? false;
             },
             onExit() {
+              promptRequest = undefined;
               popup[0]?.destroy();
               renderer.destroy();
             },

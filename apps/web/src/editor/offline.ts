@@ -14,7 +14,7 @@
  *    本地副本里的旧增量会在重连时合并回去。这是 Yjs 的合并语义，
  *    不是 bug；需要彻底清空时调 clearLocalMirror。
  */
-import { IndexeddbPersistence } from "y-indexeddb";
+import { clearDocument, IndexeddbPersistence } from "y-indexeddb";
 import { FRAGMENT } from "@syno/editor";
 import * as Y from "yjs";
 
@@ -135,8 +135,13 @@ export function openLocalMirror(principalId: string, nodeId: string, ydoc: Y.Doc
  */
 export async function clearLocalMirror(principalId: string, nodeId: string): Promise<void> {
   hotYDocCache.delete(localMirrorKey(principalId, nodeId));
-  // clearData 是实例方法：需要一个绑定到目标 Doc 的实例才能清掉那个库
-  const scratch = new IndexeddbPersistence(localMirrorKey(principalId, nodeId), new Y.Doc());
-  await scratch.clearData();
-  scratch.destroy();
+  if (typeof indexedDB !== "undefined") await clearDocument(localMirrorKey(principalId, nodeId));
+}
+
+/** Hocuspocus also uses its generic permission-denied fallback for loading errors. */
+export function isCollabAccessDenied(reason: string): boolean {
+  const code = reason.trim().toLowerCase();
+  if (/^syno:doc-load-error(?:$|[:\s])/.test(code)) return false;
+  if (code === "syno:acl-denied" || code === "syno:auth-denied") return true;
+  return /\b(?:forbidden|unauthori[sz]ed|access (?:denied|revoked)|invalid (?:credentials?|token))\b|无权|权限不足|权限已撤销|凭据|需要 viewer 权限|受限块.*块级隐私/i.test(reason);
 }
