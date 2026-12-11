@@ -594,22 +594,29 @@ export const agentUpdateTask = defineOp({
       throw new AppError("not_found", "任务不存在");
     }
 
-    const isAssignee = task.assignee_agent_id === ctx.principal.id;
-    const isDelegator = task.delegated_by_principal_id === ctx.principal.id;
-    if (!isAssignee && !isDelegator) {
-      if (ctx.principal.kind !== "human") {
+    const actors = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id
+      ? [ctx.principal, ctx.actByPrincipal] : [ctx.principal];
+    for (const actor of actors) {
+      if (task.assignee_agent_id === actor.id || task.delegated_by_principal_id === actor.id) continue;
+      if (actor.kind !== "human") {
         throw new AppError("forbidden", "只有受托 Agent、派发者或人类工作空间所有者可以更新任务");
       }
-      await assertAccess(c, ctx.principal, "owner", { type: "workspace", id: wsId });
+      await assertAccess(c, actor, "owner", { type: "workspace", id: wsId });
+    }
+
+    if (task.status === "cancelled" && input.status !== "cancelled") {
+      throw new AppError("conflict", "任务已被取消，无法继续更新状态");
     }
 
     if (input.sessionId) {
-      const sRes = await c.query<{ id: string }>(
-        "select id from agent_sessions where id = $1 and workspace_id = $2",
+      const sRes = await c.query<{ principal_id: string }>(
+        "select principal_id from agent_sessions where id = $1 and workspace_id = $2",
         [input.sessionId, wsId],
       );
-      if (!sRes.rows[0]) {
-        throw new AppError("not_found", "关联会话不存在");
+      const session = sRes.rows[0];
+      if (!session) throw new AppError("not_found", "关联会话不存在");
+      if (session.principal_id !== task.assignee_agent_id && session.principal_id !== ctx.principal.id) {
+        throw new AppError("forbidden", "sessionId 不属于该任务的执行 Agent");
       }
     }
 
@@ -617,7 +624,8 @@ export const agentUpdateTask = defineOp({
     const nextProgress =
       input.progressPercent !== undefined ? input.progressPercent : task.progress_percent;
     const nextProgressMsg =
-      input.progressMessage !== undefined ? input.progressMessage : task.progress_message;
+      input.progressMessage !== undefined ? input.progressMessage
+        : task.progress_message ?? (nextStatus === "cancelled" ? "任务已取消" : null);
     const nextSessionId = input.sessionId !== undefined ? input.sessionId : task.session_id;
     const nextSummary =
       input.resultSummary !== undefined ? input.resultSummary : task.result_summary;

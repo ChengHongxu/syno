@@ -15,8 +15,12 @@ import {
   type BlockIdExport,
 } from "@syno/editor";
 import {
-  assertAccess,
-  expandWithDescendants,
+  accessSubjects,
+  assertDelegatedAccess,
+  expandedHiddenSet,
+  hasWorkspaceRelation,
+  nodeViewerAclExistsSql,
+  visibleSpaceSql,
   formatDateFieldValue,
   isBlockTree,
   isDateFieldValue,
@@ -28,12 +32,13 @@ import {
   type OpContext,
   type OperationRegistry,
 } from "@syno/operations";
-import type { PrincipalRow } from "@syno/db";
+import { withReadClient } from "@syno/db";
+import type { AuthResult } from "./auth.js";
 import { createZip, readZip, type ZipInputEntry, type ZipOutputEntry } from "./zip.js";
 
 type ResolveReq = (req: {
   headers: { authorization?: string; cookie?: string };
-}) => Promise<{ principal: PrincipalRow; credentialId: string | null } | null>;
+}) => Promise<(Omit<AuthResult, "authKind" | "credentialId"> & { credentialId: string | null }) | null>;
 
 interface ExportSpaceRow {
   id: string;
@@ -437,163 +442,96 @@ export function registerPortabilityRoutes(
         ? q.blockIds
         : "referenced";
 
-    const wsRes = await pool.query<{ id: string; slug: string; name: string }>(
-      "select id, slug, name from workspaces where id = $1",
-      [auth.principal.workspace_id],
-    );
-    const ws = wsRes.rows[0];
-    if (!ws) {
-      return reply.code(404).send({ error: { code: "not_found", message: "工作空间不存在" } });
-    }
-
-    // 通过 OperationRegistry 复用完整 ACL 过滤空间与节点
-    const makeCtx = (): OpContext => ({
-      principal: auth.principal,
-      credentialId: auth.credentialId,
-      sessionId: null,
-      pool,
-      traceId: ulid(),
-      audit: { audited: false },
-    });
-
-    const spacesOut = (await registry.execute("space.list", {}, makeCtx())) as {
-      spaces: Array<{ id: string; name: string }>;
-    };
-    const targetSpaces = q.spaceId
-      ? spacesOut.spaces.filter((s) => s.id === q.spaceId)
-      : spacesOut.spaces;
-
-    if (q.spaceId && targetSpaces.length === 0) {
-      return reply.code(404).send({ error: { code: "not_found", message: "空间不存在或无权访问" } });
-    }
-
-    const spaceIds = targetSpaces.map((s) => s.id);
-    const spaceRows =
-      spaceIds.length > 0
-        ? (
-            await pool.query<ExportSpaceRow>(
-              "select id, name, sort_key, created_at from spaces where workspace_id = $1 and id = any($2::text[]) order by sort_key asc",
-              [ws.id, spaceIds],
-            )
-          ).rows
-        : [];
-
-    // 收集每个空间内当前用户有权查看的节点 ID（完整分页，避免 >200 节点被静默截断）
-    const readableIds: string[] = [];
-    for (const sp of spaceRows) {
-      let after: string | undefined;
-      for (;;) {
-        const list = (await registry.execute(
-          "node.list",
-          { spaceId: sp.id, limit: 200, ...(after ? { after } : {}) },
-          makeCtx(),
-        )) as { nodes: Array<{ id: string }>; nextCursor?: string | null };
-        for (const n of list.nodes) readableIds.push(n.id);
-        if (!list.nextCursor || list.nodes.length === 0) break;
-        after = list.nextCursor;
-      }
-    }
-
-    let nodes: ExportNodeRow[] = [];
-    if (readableIds.length > 0) {
-      const nodeRes = await pool.query<ExportNodeRow>(
-        `select id, space_id, parent_id, type, title, props, doc, sort_key, review_state,
-                created_by, updated_by, created_at, updated_at
-           from nodes
-          where workspace_id = $1 and deleted_at is null
-            and (id = any($2::text[]) or (type = 'record' and parent_id = any($2::text[])))
-          order by sort_key asc, created_at asc`,
-        [ws.id, readableIds],
+    const data = await withReadClient(pool, auth.principal.workspace_id, async (c) => {
+      const wsRes = await c.query<{ id: string; slug: string; name: string }>(
+        "select id, slug, name from workspaces where id = $1", [auth.principal.workspace_id],
       );
-      nodes = nodeRes.rows;
-    }
+      const ws = wsRes.rows[0];
+      if (!ws) return null;
+      const subjects = accessSubjects(auth.principal, auth.actByPrincipal);
+      const subjectParams = subjects.map((_, i) => `$${i + 3}`);
+      const delegated = auth.actByPrincipal && auth.actByPrincipal.id !== auth.principal.id;
+      const spaceRows = (await c.query<ExportSpaceRow>(
+        `select s.id, s.name, s.sort_key, s.created_at from spaces s
+          where s.workspace_id = $1 and ($2::text is null or s.id = $2)
+            and ${visibleSpaceSql(subjectParams)}
+          order by s.sort_key collate "C"`,
+        [ws.id, q.spaceId ?? null, ...subjects],
+      )).rows;
+      if (q.spaceId && spaceRows.length === 0) return null;
+      const nodes = (await c.query<ExportNodeRow>(
+        `select n.id, n.space_id, n.parent_id, n.type, n.title, n.props, n.doc, n.sort_key, n.review_state,
+                n.created_by, n.updated_by, n.created_at, n.updated_at
+           from nodes n
+          where n.workspace_id = $1 and n.space_id = any($2::text[]) and n.deleted_at is null
+            and ${subjectParams.map((param) => nodeViewerAclExistsSql(param, "n")).join(" and ")}
+          order by n.sort_key asc, n.created_at asc`,
+        [ws.id, spaceRows.map((space) => space.id), ...subjects],
+      )).rows;
+      const isWsOwner = !delegated && auth.principal.kind === "human"
+        && await hasWorkspaceRelation(c, auth.principal, "owner");
+      const denyMap = isWsOwner ? new Map<string, Set<string>>()
+        : await loadBulkDenyReadByNode(c, auth.principal, nodes.map((n) => n.id), auth.actByPrincipal);
+      const hiddenBlocksByNode = new Map<string, Set<string>>();
+      for (const node of nodes) {
+        const denied = denyMap.get(node.id);
+        if (!denied) continue;
+        hiddenBlocksByNode.set(node.id, expandedHiddenSet(node.doc, denied));
+        if (isBlockTree(node.doc)) node.doc = redactBlockTree(node.doc, denied);
+      }
 
-    // 对非节点人类 owner 主体执行 block_acl deny_read 脱敏（兼容工作空间/空间/节点级 owner 判定），
-    // 并同步收集每个节点展开后代后的完整隐藏块集合，用于过滤 json/edges.json 避免关系侧信道泄露
-    let isWsOwner = false;
-    const hiddenBlocksByNode = new Map<string, Set<string>>();
-    const client = await pool.connect();
-    try {
-      if (auth.principal.kind === "human") {
-        const own = await client.query<{ id: string }>(
-          `select id from grants where workspace_id = $1 and subject = $2 and object = $3 and relation = 'owner'
-             and (expires_at is null or expires_at > now())`,
-          [ws.id, `principal:${auth.principal.id}`, `workspace:${ws.id}`],
-        );
-        isWsOwner = own.rows.length > 0;
-      }
-      if (!isWsOwner && nodes.length > 0) {
-        const denyMap = await loadBulkDenyReadByNode(
-          client,
-          auth.principal,
-          nodes.map((n) => n.id),
-        );
-        if (denyMap.size > 0) {
-          nodes = nodes.map((n) => {
-            const denied = denyMap.get(n.id);
-            if (!denied) return n;
-            const expanded = new Set(denied);
-            if (n.doc && isBlockTree(n.doc)) {
-              for (const bid of expandWithDescendants(n.doc, denied)) {
-                expanded.add(bid);
-              }
-            }
-            hiddenBlocksByNode.set(n.id, expanded);
-            if (!n.doc || !isBlockTree(n.doc)) return n;
-            return { ...n, doc: redactBlockTree(n.doc, denied) };
-          });
-        }
-      }
-    } finally {
-      client.release();
-    }
-
-    const nodeIdList = nodes.map((n) => n.id);
-    const nodeIdSet = new Set(nodeIdList);
-    const rawEdges =
-      nodeIdList.length > 0
-        ? (
-            await pool.query<ExportEdgeRow>(
-              `select src_node, src_block, kind, dst_node, dst_block, dst_text
-                 from edges
-                where workspace_id = $1 and src_node = any($2::text[])`,
-              [ws.id, nodeIdList],
-            )
-          ).rows
-        : [];
-    const edges = rawEdges.filter((e) => {
-      if (!nodeIdSet.has(e.src_node)) return false;
-      if (e.src_block && hiddenBlocksByNode.get(e.src_node)?.has(e.src_block)) {
-        return false;
-      }
-      if (e.dst_node !== null) {
-        if (!nodeIdSet.has(e.dst_node)) return false;
-        if (e.dst_block && hiddenBlocksByNode.get(e.dst_node)?.has(e.dst_block)) {
+      const nodeIdList = nodes.map((n) => n.id);
+      const nodeIdSet = new Set(nodeIdList);
+      const rawEdges =
+        nodeIdList.length > 0
+          ? (
+              await c.query<ExportEdgeRow>(
+                `select src_node, src_block, kind, dst_node, dst_block, dst_text
+                   from edges
+                  where workspace_id = $1 and src_node = any($2::text[])`,
+                [ws.id, nodeIdList],
+              )
+            ).rows
+          : [];
+      const edges = rawEdges.filter((e) => {
+        if (!nodeIdSet.has(e.src_node)) return false;
+        if (e.src_block && hiddenBlocksByNode.get(e.src_node)?.has(e.src_block)) {
           return false;
         }
-      }
-      return true;
-    });
+        if (e.dst_node !== null) {
+          if (!nodeIdSet.has(e.dst_node)) return false;
+          if (e.dst_block && hiddenBlocksByNode.get(e.dst_node)?.has(e.dst_block)) {
+            return false;
+          }
+        }
+        return true;
+      });
 
-    // 收集附件：仅工作空间人类 owner 执行全库导出时包含未引用活文件；其余情况严格按可见节点引用的文件导出
-    const refFileIds = extractWorkspaceFileRefs(nodes);
-    const includeAllWorkspaceFiles = !q.spaceId && isWsOwner;
-    const filesRes = includeAllWorkspaceFiles
-      ? await pool.query<ExportFileRow>(
-          `select id, name, mime, size, sha256, created_at
-             from files
-            where workspace_id = $1 and deleted_at is null
-            order by created_at asc`,
-          [ws.id],
-        )
-      : refFileIds.size > 0
-        ? await pool.query<ExportFileRow>(
+      // 收集附件：仅工作空间人类 owner 执行全库导出时包含未引用活文件；其余情况严格按可见节点引用的文件导出
+      const refFileIds = extractWorkspaceFileRefs(nodes);
+      const includeAllWorkspaceFiles = !q.spaceId && isWsOwner;
+      const filesRes = includeAllWorkspaceFiles
+        ? await c.query<ExportFileRow>(
             `select id, name, mime, size, sha256, created_at
                from files
-              where workspace_id = $1 and id = any($2::text[]) and deleted_at is null`,
-            [ws.id, Array.from(refFileIds)],
+              where workspace_id = $1 and deleted_at is null
+              order by created_at asc`,
+            [ws.id],
           )
-        : { rows: [] as ExportFileRow[] };
+        : refFileIds.size > 0
+          ? await c.query<ExportFileRow>(
+              `select id, name, mime, size, sha256, created_at
+                 from files
+                where workspace_id = $1 and id = any($2::text[]) and deleted_at is null`,
+              [ws.id, Array.from(refFileIds)],
+            )
+          : { rows: [] as ExportFileRow[] };
+      return { ws, spaceRows, nodes, edges, filesRes };
+    });
+    if (!data) {
+      return reply.code(404).send({ error: { code: "not_found", message: "工作空间或所选空间不存在或无权访问" } });
+    }
+    const { ws, spaceRows, nodes, edges, filesRes } = data;
 
     const zipEntries: ZipInputEntry[] = [];
     const fileZipPathMap = new Map<string, string>();
@@ -608,7 +546,7 @@ export function registerPortabilityRoutes(
     }> = [];
 
     for (const f of filesRes.rows) {
-      const loaded = await readFileBytes(f.id, ws.id, (sql, params) => pool.query(sql, params));
+      const loaded = await readFileBytes(f.id, ws.id, (sql, params) => withReadClient(pool, ws.id, (c) => c.query(sql, params)));
       if (!loaded) continue;
       const zipPath = `attachments/${f.id}-${safeSegment(f.name, "file")}`;
       fileZipPathMap.set(f.id, zipPath);
@@ -858,16 +796,14 @@ export function registerPortabilityRoutes(
       }
 
       // 权限校验：需对目标空间具备 editor 权限
-      const client = await pool.connect();
       try {
-        await assertAccess(client, auth.principal, "editor", { type: "space", id: spaceId });
+        await withReadClient(pool, auth.principal.workspace_id, (c) =>
+          assertDelegatedAccess(c, auth.principal, auth.actByPrincipal, "editor", { type: "space", id: spaceId }));
       } catch (err) {
         if (err instanceof AppError) {
           return reply.code(err.httpStatus).send({ error: { code: err.code, message: err.message } });
         }
         throw err;
-      } finally {
-        client.release();
       }
 
       let entries: ZipOutputEntry[];
@@ -894,6 +830,8 @@ export function registerPortabilityRoutes(
           pool,
           traceId: ulid(),
           audit: { audited: false },
+          actByPrincipal: auth.actByPrincipal ?? null,
+          delegationChain: auth.delegationChain,
           onExternalDocChange,
         };
         return (await registry.execute(op, input, ctx)) as T;

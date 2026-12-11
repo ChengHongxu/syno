@@ -8,7 +8,7 @@
 import type { PoolClient } from "pg";
 import { AppError } from "@syno/shared";
 import type { PrincipalRow } from "@syno/db";
-import { blockText, type BlockPatch, type BlockTree } from "@syno/blocks";
+import { blockText, isBlockTree, type BlockPatch, type BlockTree } from "@syno/blocks";
 import { relationImplies, resolveTargetChain, subjectOf } from "./policy.js";
 import type { Relation } from "./types.js";
 
@@ -95,6 +95,7 @@ export async function loadBulkDenyReadByNode(
   c: PoolClient,
   principal: PrincipalRow,
   nodeIds: string[],
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<Map<string, Set<string>>> {
   const map = new Map<string, Set<string>>();
   if (nodeIds.length === 0) return map;
@@ -108,8 +109,6 @@ export async function loadBulkDenyReadByNode(
         and effect = 'deny_read'`,
     [principal.workspace_id, nodeIds, subjects],
   );
-  if (res.rows.length === 0) return map;
-
   for (const r of res.rows) {
     let set = map.get(r.node_id);
     if (!set) {
@@ -124,6 +123,17 @@ export async function loadBulkDenyReadByNode(
     for (const nid of Array.from(map.keys())) {
       if (await isNodeHumanOwner(c, principal, nid)) {
         map.delete(nid);
+      }
+    }
+  }
+  if (actByPrincipal && actByPrincipal.id !== principal.id) {
+    const delegated = await loadBulkDenyReadByNode(c, actByPrincipal, nodeIds);
+    for (const [nodeId, denied] of delegated) {
+      const existing = map.get(nodeId);
+      if (existing) {
+        for (const id of denied) existing.add(id);
+      } else {
+        map.set(nodeId, denied);
       }
     }
   }
@@ -149,6 +159,15 @@ export function expandWithDescendants(tree: BlockTree, rootBlockIds: ReadonlySet
     if (tree.blocks[rawId]) expanded.add(rawId);
   }
   return expanded;
+}
+
+/** Include denied references even when the referenced block is absent from the document. */
+export function expandedHiddenSet(doc: unknown, denied?: ReadonlySet<string>): Set<string> {
+  const hidden = new Set(denied);
+  if (denied?.size && isBlockTree(doc)) {
+    for (const id of expandWithDescendants(doc, denied)) hidden.add(id);
+  }
+  return hidden;
 }
 
 /** 从块树中剥离所有命中 deny_read 的块及其子树，返回干净的新块树（不修改原对象） */

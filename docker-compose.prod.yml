@@ -12,6 +12,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
       POSTGRES_DB: syno
       SYNO_OWNER_PASSWORD: ${SYNO_OWNER_PASSWORD:?请在 .env 设置 SYNO_OWNER_PASSWORD}
+      SYNO_APP_PASSWORD: ${SYNO_APP_PASSWORD:?请在 .env 设置 SYNO_APP_PASSWORD（使用 URL 安全字符）}
       PGDATA: /var/lib/postgresql/data
     # 针对 2C4G VPS 的内存保守调优：留足内存给 Node / Hocuspocus 与 OS 页面缓存
     command:
@@ -28,28 +29,41 @@ services:
       - max_connections=60
     volumes:
       - syno_pg_prod:/var/lib/postgresql/data
-      - ./docker/initdb:/docker-entrypoint-initdb.d
+    configs:
+      - source: init_database_roles
+        target: /docker-entrypoint-initdb.d/01-create-database.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U syno -d syno"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U syno -d syno"]
       interval: 5s
       timeout: 3s
       retries: 20
 
-  syno:
-    build:
+  migrate:
+    image: syno-prod:local
+    build: &syno_build
       context: .
       dockerfile: Dockerfile
-    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno_core
+      MIGRATION_DATABASE_URL: postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno_core
+    entrypoint: ["node", "--import", "tsx", "scripts/migrate.ts"]
+
+  syno:
+    image: syno-prod:local
+    build: *syno_build
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://syno_app:${SYNO_APP_PASSWORD}@postgres:5432/syno_core
       PORT: 8787
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8787}
       SYNO_SHARE_SECRET: ${SYNO_SHARE_SECRET:?请在 .env 设置 SYNO_SHARE_SECRET（建议 openssl rand -hex 32）}
       SYNO_ALLOW_LOCAL_WEBHOOKS: "false"
-      SYNO_AUTO_MIGRATE: ${SYNO_AUTO_MIGRATE:-true}
+      SYNO_AUTO_MIGRATE: "false"
       SYNO_SERVE_WEB: "1"
       SYNO_FILES_DIR: /data/files
       SYNO_BACKUPS_DIR: /data/backups
@@ -66,3 +80,13 @@ services:
 volumes:
   syno_pg_prod:
   syno_data_prod:
+
+configs:
+  init_database_roles:
+    content: |
+      \getenv owner_password SYNO_OWNER_PASSWORD
+      \getenv app_password SYNO_APP_PASSWORD
+      create role syno_owner login nosuperuser nocreatedb nocreaterole nobypassrls password :'owner_password';
+      create role syno_app login nosuperuser nocreatedb nocreaterole noinherit nobypassrls password :'app_password';
+      create database syno_core owner syno_owner;
+      grant connect on database syno_core to syno_app;

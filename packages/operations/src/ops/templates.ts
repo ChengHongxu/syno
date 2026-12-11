@@ -8,7 +8,7 @@ import { AppError, ulid } from "@syno/shared";
 import { markdownToInput } from "@syno/editor";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { assertAccess, subjectOf } from "../policy.js";
+import { assertAccess, accessSubjects, assertDelegatedAccess, spaceViewerAclExistsSql } from "../policy.js";
 import type { NodeView } from "./nodes.js";
 
 export interface TemplateVariableDef {
@@ -192,36 +192,17 @@ export const templateList = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const subject = subjectOf(ctx.principal.id);
-
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     if (input.spaceId) {
-      await assertAccess(c, ctx.principal, "viewer", { type: "space", id: input.spaceId });
-      const res = await c.query<WorkspaceTemplateRow>(
-        `select * from workspace_templates
-          where workspace_id = $1
-            and (space_id is null or space_id = $2)
-          order by case when space_id = $2 then 0 else 1 end, updated_at desc`,
-        [wsId, input.spaceId],
-      );
-      return { templates: res.rows.map(toTemplateView) };
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: input.spaceId });
     }
-
+    const acl = subjects.map((_, i) => spaceViewerAclExistsSql(`$${i + 3}`, "t.space_id", "$1")).join(" and ");
     const res = await c.query<WorkspaceTemplateRow>(
       `select t.* from workspace_templates t
         where t.workspace_id = $1
-          and (
-            t.space_id is null
-            or exists (
-              select 1 from grants g
-               where g.workspace_id = t.workspace_id
-                 and g.subject = $2
-                 and g.object = any(array['workspace:' || t.workspace_id, 'space:' || t.space_id])
-                 and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-                 and (g.expires_at is null or g.expires_at > now())
-            )
-          )
-        order by t.updated_at desc`,
-      [wsId, subject],
+          and (t.space_id is null or (($2::text is null or t.space_id = $2) and ${acl}))
+        order by case when t.space_id = $2 then 0 else 1 end, t.updated_at desc`,
+      [wsId, input.spaceId ?? null, ...subjects],
     );
     return { templates: res.rows.map(toTemplateView) };
   },

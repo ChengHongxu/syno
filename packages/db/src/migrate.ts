@@ -321,6 +321,7 @@ export async function migrate(
       const start = Date.now();
       try {
         await lockClient.query("begin");
+        await lockClient.query("select set_config('app.rls_bypass', 'on', true)");
         await lockClient.query(file.sql);
         const elapsed = Date.now() - start;
         await lockClient.query(

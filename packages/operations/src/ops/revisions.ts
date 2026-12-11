@@ -30,7 +30,6 @@ import {
   redactBlockTree,
 } from "../block-acl.js";
 import { toNodeView, type NodeView } from "./nodes.js";
-import { hasNodesPlainTextColumn } from "../plain-text.js";
 
 export type RevisionReason = "auto" | "manual" | "pre_restore" | "restore";
 
@@ -351,7 +350,7 @@ export const nodeCreateRevision = defineOp({
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
   baseRisk: 1,
-  reversible: true,
+  reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
@@ -474,28 +473,17 @@ export const nodeRestoreRevision = defineOp({
 
     // 2. 写回 nodes（同步维护 plain_text 检索纯文本列）
     const plainText = treeText(restoredTree);
-    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
-      ? await c.query<NodeRow>(
-          `update nodes
-              set title = $2,
-                  doc = $3::jsonb,
-                  plain_text = $4,
-                  updated_by = $5,
-                  updated_at = now()
-            where id = $1
-            returning *`,
-          [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id],
-        )
-      : await c.query<NodeRow>(
-          `update nodes
-              set title = $2,
-                  doc = $3::jsonb,
-                  updated_by = $4,
-                  updated_at = now()
-            where id = $1
-            returning *`,
-          [input.nodeId, targetRev.title, JSON.stringify(restoredTree), ctx.principal.id],
-        );
+    const updated = await c.query<NodeRow>(
+      `update nodes
+          set title = $2,
+              doc = $3::jsonb,
+              plain_text = $4,
+              updated_by = $5,
+              updated_at = now()
+        where id = $1
+        returning *`,
+      [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id],
+    );
 
     // 3. 同步出链、提及与在线 Yjs 房间
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, restoredTree, ctx.principal.id);

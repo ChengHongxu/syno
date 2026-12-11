@@ -20,52 +20,60 @@ export async function setWorkspaceContext(
   c: pg.PoolClient,
   workspaceId: string,
 ): Promise<void> {
-  await c.query("select set_config('syno.workspace_id', $1, true)", [workspaceId]);
+  await c.query("select set_config('app.workspace_id', $1, true), set_config('app.rls_bypass', 'off', true)", [workspaceId]);
 }
 
-const readClientWorkspace = new WeakMap<pg.PoolClient, string>();
-
-/**
- * 轻量只读执行通道：复用连接池上的会话级 RLS 上下文（syno.workspace_id），
- * 仅在连接首次使用或切换工作空间时下发一次 set_config(..., false)，
- * 省去只读请求的 BEGIN / COMMIT 与重复 set_config 往返，同时保持 PostgreSQL RLS 严格隔离。
- */
 export async function withReadClient<T>(
   pool: pg.Pool,
   workspaceId: string,
   fn: (c: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = await pool.connect();
-  try {
-    if (readClientWorkspace.get(client) !== workspaceId) {
-      await client.query("select set_config('syno.workspace_id', $1, false)", [workspaceId]);
-      readClientWorkspace.set(client, workspaceId);
-    }
-    return await fn(client);
-  } catch (e) {
-    readClientWorkspace.delete(client);
-    throw e;
-  } finally {
-    client.release();
-  }
+  return tx(pool, async (c) => {
+    await setWorkspaceContext(c, workspaceId);
+    return fn(c);
+  }, "begin isolation level repeatable read read only");
+}
+
+export async function withWorkspaceClient<T>(
+  pool: pg.Pool,
+  workspaceId: string,
+  fn: (c: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  return tx(pool, async (c) => {
+    await setWorkspaceContext(c, workspaceId);
+    return fn(c);
+  });
+}
+
+/** 仅用于认证或显式跨工作空间操作。 */
+export async function withSystemClient<T>(
+  pool: pg.Pool,
+  fn: (c: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  return tx(pool, async (c) => {
+    await c.query("select set_config('app.rls_bypass', 'on', true)");
+    return fn(c);
+  });
 }
 
 /** 事务包装。所有写操作都必须走这里——这是「同一个门」的第一层。 */
 export async function tx<T>(
   pool: pg.Pool,
   fn: (c: pg.PoolClient) => Promise<T>,
+  begin: "begin" | "begin isolation level repeatable read read only" = "begin",
 ): Promise<T> {
   const client = await pool.connect();
+  let discard = false;
   try {
-    await client.query("begin");
+    await client.query(begin);
     const out = await fn(client);
     await client.query("commit");
     return out;
   } catch (e) {
-    await client.query("rollback").catch(() => {});
+    await client.query("rollback").catch(() => { discard = true; });
     throw e;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 

@@ -15,9 +15,9 @@ if (args.has("--lint")) {
   process.exit(issues.some((i) => i.severity === "error") ? 1 : 0);
 }
 
-const url = process.env.DATABASE_URL;
+const url = process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL;
 if (!url) {
-  console.error("缺少 DATABASE_URL");
+  console.error("缺少 MIGRATION_DATABASE_URL 或 DATABASE_URL");
   process.exit(1);
 }
 

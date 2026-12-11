@@ -417,7 +417,7 @@ test("5. P0-4 (setBlocks 3-Way Merge)：人类并发编辑未触碰块自动合�
   );
 });
 
-test("6. Ops Hygiene：空间级 approver 审批范围、MCP 移除 proposal_approve/reject、node.createRevision 保持 L1", async () => {
+test("6. Ops Hygiene：空间级 approver 审批范围、MCP 移除 proposal_approve/reject、node.createRevision 不可撤销", async () => {
   // 6a. proposal.approve / proposal.reject 不在 MCP 工具目录与 mcpNameMap 中
   const mcpMap = registry.mcpNameMap();
   assert.equal(mcpMap.has("proposal_approve"), false);
@@ -495,18 +495,17 @@ test("6. Ops Hygiene：空间级 approver 审批范围、MCP 移除 proposal_app
     (err: unknown) => err instanceof AppError && err.code === "forbidden",
   );
 
-  // 6c. node.createRevision 为 reversible: true，L0 Agent 直接作为 L1 执行（不再误升为 L3 提案！）
   const revOp = registry.get("node.createRevision");
   assert.equal(revOp.baseRisk, 1);
-  assert.equal(revOp.reversible, true);
+  assert.equal(revOp.reversible, false);
 
-  const revRes = await runAs<{ revision?: { id: string }; proposal?: unknown }>(
+  const revRes = await runAs<{ revision?: { id: string }; proposal?: { id: string } }>(
     l0EditorAgentId,
     "node.createRevision",
     { nodeId: docA, label: "里程碑快照" },
   );
-  assert.ok(revRes.revision?.id, "node.createRevision 应直接落库返回 revision，不应被抬升为 L3 提案");
-  assert.equal(revRes.proposal, undefined);
+  assert.ok(revRes.proposal?.id);
+  assert.equal(revRes.revision, undefined);
 
   // 全流程结束后哈希审计链完整
   const verify = await runAs<{ ok: boolean }>(ownerId, "change.verify", {});

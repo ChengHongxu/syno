@@ -2,6 +2,7 @@ import { ulid, AppError } from "@syno/shared";
 import type { Pool, PoolClient } from "pg";
 import {
   assertAccess,
+  type AgentTaskView,
   nodeViewerAclExistsSql,
   subjectOf,
   type EmbeddingProviderLike,
@@ -10,7 +11,7 @@ import {
 } from "@syno/operations";
 import { isBlockTree } from "@syno/blocks";
 import { treeToMarkdown } from "@syno/editor";
-import type { PrincipalRow, ProposalResolution } from "@syno/db";
+import { withReadClient, type PrincipalRow, type ProposalResolution } from "@syno/db";
 import type {
   AgentActivityTracker,
   AgentPresenceItem,
@@ -173,14 +174,14 @@ export async function queryVisiblePresence(
   if (nodeIds.length === 0) {
     return { agents, humans, all: [...agents, ...humans] };
   }
-  const visRes = await pool.query<{ id: string }>(
+  const visRes = await withReadClient(pool, principal.workspace_id, (c) => c.query<{ id: string }>(
     `select n.id from nodes n
       where n.workspace_id = $1
         and n.id = any($2::text[])
         and n.deleted_at is null
         and ${nodeViewerAclExistsSql("$3", "n")}`,
     [principal.workspace_id, nodeIds, subjectOf(principal.id)],
-  );
+  ));
   const visibleIds = new Set(visRes.rows.map((r) => r.id));
   const visibleAgents = agents.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
   const visibleHumans = humans.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
@@ -214,6 +215,22 @@ function formatTaskRow(row: AgentTaskDbRow) {
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
+}
+
+async function updateMcpTask(auth: McpAuthInfo, deps: McpDeps, input: Record<string, unknown>) {
+  const { task } = await deps.registry.execute("agent.updateTask", input, {
+    principal: auth.principal,
+    credentialId: auth.credentialId,
+    sessionId: null,
+    pool: deps.pool,
+    traceId: ulid(),
+    audit: { audited: false },
+    actByPrincipal: auth.actByPrincipal,
+    signal: deps.requestSignal,
+    clientMeta: deps.clientMeta,
+  }) as { task: AgentTaskView };
+  const { assigneeName: _assigneeName, assigneeHandle: _assigneeHandle, delegatedByName: _delegatedByName, ...view } = task;
+  return { ...view, taskId: task.id, workspaceId: auth.principal.workspace_id };
 }
 
 async function isWorkspaceOwner(client: PoolClient, principal: PrincipalRow): Promise<boolean> {
@@ -297,7 +314,7 @@ async function handleMrtrInputResponse(
   auth: McpAuthInfo,
   deps: McpDeps,
 ) {
-  const res = await deps.pool.query<{
+  const res = await withReadClient(deps.pool, auth.principal.workspace_id, (c) => c.query<{
     id: string;
     workspace_id: string;
     author_id: string;
@@ -316,7 +333,7 @@ async function handleMrtrInputResponse(
       where id = $1 and workspace_id = $2
       limit 1`,
     [proposalId, auth.principal.workspace_id],
-  );
+  ));
   const row = res.rows[0];
   if (!row) {
     throw new AppError("not_found", `提案不存在: ${proposalId}`);
@@ -326,16 +343,13 @@ async function handleMrtrInputResponse(
     if (auth.principal.kind === "agent") {
       throw new AppError("forbidden", "无权查询他人提案的审批状态");
     }
-    const client = await deps.pool.connect();
-    try {
+    await withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
       await assertAccess(client, auth.principal, "viewer", {
         type: "workspace",
         id: auth.principal.workspace_id,
         anyScope: true,
       });
-    } finally {
-      client.release();
-    }
+    });
   }
 
   const base = resolvePublicBaseUrl(deps);
@@ -409,7 +423,7 @@ async function handleMrtrInputResponse(
   }
 
   // approved / applied / partial
-  const changesRes = await deps.pool.query<{
+  const changesRes = await withReadClient(deps.pool, auth.principal.workspace_id, (c) => c.query<{
     id: string;
     op: string;
     node_id: string | null;
@@ -420,7 +434,7 @@ async function handleMrtrInputResponse(
       where proposal_id = $1 and workspace_id = $2
       order by seq asc`,
     [row.id, auth.principal.workspace_id],
-  );
+  ));
   const appliedChanges = changesRes.rows.filter((c) => c.status === "applied");
   const summary =
     row.status === "partial" && row.resolution
@@ -717,12 +731,9 @@ async function dispatch(
         try {
           const rawNodeId = typeof args.nodeId === "string" && args.nodeId.trim() ? args.nodeId.trim() : null;
           if (rawNodeId) {
-            const client = await deps.pool.connect();
-            try {
+            await withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
               await assertAccess(client, auth.principal, "viewer", { type: "node", id: rawNodeId });
-            } finally {
-              client.release();
-            }
+            });
           }
           const visible = await queryVisiblePresence(deps.pool, deps.presence, auth.principal, rawNodeId);
           const payload = {
@@ -759,10 +770,10 @@ async function dispatch(
       let sessionId: string | null = null;
       if (typeof metaObj.sessionId === "string" && metaObj.sessionId.trim()) {
         sessionId = metaObj.sessionId.trim();
-        const sRes = await deps.pool.query<{ principal_id: string; status: string }>(
+        const sRes = await withReadClient(deps.pool, auth.principal.workspace_id, (c) => c.query<{ principal_id: string; status: string }>(
           "select principal_id, status from agent_sessions where id = $1 and workspace_id = $2",
           [sessionId, auth.principal.workspace_id],
-        );
+        ));
         const sRow = sRes.rows[0];
         if (!sRow) throw new AppError("bad_request", "无效的 sessionId：会话不存在");
         if (sRow.principal_id !== auth.principal.id) {
@@ -889,10 +900,10 @@ async function dispatch(
               }).proposal
             : undefined;
         if (maybeProposal && maybeProposal.status === "pending_approval" && maybeProposal.id) {
-          const pRes = await deps.pool.query<{ title: string }>(
+          const pRes = await withReadClient(deps.pool, auth.principal.workspace_id, (c) => c.query<{ title: string }>(
             "select title from proposals where id = $1 and workspace_id = $2 limit 1",
             [maybeProposal.id, auth.principal.workspace_id],
-          );
+          ));
           const proposalTitle = pRes.rows[0]?.title ?? opName;
           const approvalUrl = `${resolvePublicBaseUrl(deps)}/?proposal=${maybeProposal.id}`;
           const summary =
@@ -996,8 +1007,7 @@ async function dispatch(
         conds.push(`node_id = $${params.length}`);
       }
 
-      const client = await deps.pool.connect();
-      try {
+      return withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
         if (auth.principal.kind !== "agent") {
           await assertAccess(client, auth.principal, "viewer", {
             type: "workspace",
@@ -1032,9 +1042,7 @@ async function dispatch(
           }
         }
         return ok(req.id ?? null, { tasks: visibleRows.map(formatTaskRow) });
-      } finally {
-        client.release();
-      }
+      });
     }
     case "tasks/get": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
@@ -1042,8 +1050,7 @@ async function dispatch(
       const taskId = String(req.params?.taskId ?? req.params?.id ?? "").trim();
       if (!taskId) throw new AppError("bad_request", "tasks/get 缺少 taskId 参数");
 
-      const client = await deps.pool.connect();
-      try {
+      return withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
         const res = await client.query<AgentTaskDbRow>(
           "select * from agent_tasks where id = $1 and workspace_id = $2 limit 1",
           [taskId, auth.principal.workspace_id],
@@ -1054,9 +1061,7 @@ async function dispatch(
           throw new AppError("forbidden", "无权访问该任务");
         }
         return ok(req.id ?? null, { task: formatTaskRow(task) });
-      } finally {
-        client.release();
-      }
+      });
     }
     case "tasks/update": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
@@ -1107,95 +1112,24 @@ async function dispatch(
             ? null
             : String(req.params.sessionId).trim();
 
-      const client = await deps.pool.connect();
-      try {
-        const existingRes = await client.query<AgentTaskDbRow>(
-          "select * from agent_tasks where id = $1 and workspace_id = $2 limit 1",
-          [taskId, auth.principal.workspace_id],
-        );
-        const task = existingRes.rows[0];
-        if (!task) throw new AppError("not_found", `任务不存在: ${taskId}`);
-        if (!(await canAccessTask(client, auth.principal, task))) {
-          throw new AppError("forbidden", "无权更新该任务");
-        }
-        if (task.status === "cancelled") {
-          throw new AppError("conflict", "任务已被取消，无法继续更新状态");
-        }
-
-        if (typeof sessionId === "string") {
-          const sRes = await client.query<{ principal_id: string }>(
-            "select principal_id from agent_sessions where id = $1 and workspace_id = $2 limit 1",
-            [sessionId, auth.principal.workspace_id],
-          );
-          const sRow = sRes.rows[0];
-          if (!sRow) throw new AppError("bad_request", "无效的 sessionId：会话不存在");
-          if (sRow.principal_id !== task.assignee_agent_id && sRow.principal_id !== auth.principal.id) {
-            throw new AppError("forbidden", "sessionId 不属于该任务的执行 Agent");
-          }
-        }
-
-        const sets: string[] = ["updated_at = now()"];
-        const params: unknown[] = [];
-        if (status !== undefined) {
-          params.push(status);
-          sets.push(`status = $${params.length}`);
-        }
-        if (progressPercent !== undefined) {
-          params.push(progressPercent);
-          sets.push(`progress_percent = $${params.length}`);
-        }
-        if (progressMessage !== undefined) {
-          params.push(progressMessage);
-          sets.push(`progress_message = $${params.length}`);
-        }
-        if (resultSummary !== undefined) {
-          params.push(resultSummary);
-          sets.push(`result_summary = $${params.length}`);
-        }
-        if (sessionId !== undefined) {
-          params.push(sessionId);
-          sets.push(`session_id = $${params.length}`);
-        }
-
-        params.push(taskId, auth.principal.workspace_id);
-        const updRes = await client.query<AgentTaskDbRow>(
-          `update agent_tasks
-              set ${sets.join(", ")}
-            where id = $${params.length - 1} and workspace_id = $${params.length}
-            returning *`,
-          params,
-        );
-        const updated = updRes.rows[0]!;
-
-        // 同步进度到 AgentActivityTracker，便于人类在编辑器实时观察任务进展
-        if (deps.presence) {
-          let assigneePrincipal: PrincipalRow | null =
-            auth.principal.id === updated.assignee_agent_id ? auth.principal : null;
-          if (!assigneePrincipal) {
-            const pRes = await client.query<PrincipalRow>(
-              "select * from principals where id = $1 and workspace_id = $2 limit 1",
-              [updated.assignee_agent_id, auth.principal.workspace_id],
-            );
-            assigneePrincipal = pRes.rows[0] ?? null;
-          }
-          if (assigneePrincipal && assigneePrincipal.kind === "agent") {
-            const msg =
-              updated.progress_message ||
-              updated.result_summary ||
-              `任务「${updated.title}」状态：${updated.status}`;
-            deps.presence.recordProgress(assigneePrincipal, "tasks.update", msg, {
-              nodeId: updated.node_id,
-              sessionId: updated.session_id,
-              progress: updated.progress_percent ?? undefined,
-              total: updated.progress_percent !== null ? 100 : undefined,
+      const task = await updateMcpTask(auth, deps, { taskId, status, progressPercent, progressMessage, resultSummary, sessionId });
+      if (deps.presence) {
+        const assignee = task.assigneeAgentId === auth.principal.id ? auth.principal
+          : (await withReadClient(deps.pool, auth.principal.workspace_id, (c) => c.query<PrincipalRow>(
+            "select * from principals where id = $1 and workspace_id = $2",
+            [task.assigneeAgentId, auth.principal.workspace_id],
+          ))).rows[0];
+        if (assignee?.kind === "agent") {
+          deps.presence.recordProgress(assignee, "tasks.update",
+            task.progressMessage || task.resultSummary || `任务「${task.title}」状态：${task.status}`, {
+              nodeId: task.nodeId,
+              sessionId: task.sessionId,
+              progress: task.progressPercent ?? undefined,
+              total: task.progressPercent !== null ? 100 : undefined,
             });
-          }
         }
-
-        return ok(req.id ?? null, { task: formatTaskRow(updated) });
-      } finally {
-        client.release();
       }
+      return ok(req.id ?? null, { task });
     }
     case "tasks/cancel": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
@@ -1207,50 +1141,18 @@ async function dispatch(
           ? req.params.reason.trim().slice(0, 500)
           : null;
 
-      const client = await deps.pool.connect();
-      try {
-        const existingRes = await client.query<AgentTaskDbRow>(
-          "select * from agent_tasks where id = $1 and workspace_id = $2 limit 1",
-          [taskId, auth.principal.workspace_id],
-        );
-        const task = existingRes.rows[0];
-        if (!task) throw new AppError("not_found", `任务不存在: ${taskId}`);
-        if (!(await canAccessTask(client, auth.principal, task))) {
-          throw new AppError("forbidden", "无权取消该任务");
-        }
-
-        const updRes = await client.query<AgentTaskDbRow>(
-          `update agent_tasks
-              set status = 'cancelled',
-                  progress_message = coalesce($3, progress_message, '任务已取消'),
-                  updated_at = now()
-            where id = $1 and workspace_id = $2
-            returning *`,
-          [taskId, auth.principal.workspace_id, reason],
-        );
-        const updated = updRes.rows[0]!;
-
-        const cancelledInflight =
-          deps.sessions?.cancelInflightByTaskOrSession({
-            principalId: updated.assignee_agent_id,
-            taskId: updated.id,
-            agentSessionId: updated.session_id,
-            mcpSessionId:
-              deps.sessionId && auth.principal.id === updated.assignee_agent_id
-                ? deps.sessionId
-                : null,
-            reason: reason ?? "任务已取消",
-          }) ?? 0;
-
-        deps.presence?.clear(auth.principal.workspace_id, updated.assignee_agent_id);
-
-        return ok(req.id ?? null, {
-          task: formatTaskRow(updated),
-          cancelledInflight,
-        });
-      } finally {
-        client.release();
-      }
+      const task = await updateMcpTask(auth, deps, {
+        taskId, status: "cancelled", progressMessage: reason ?? undefined,
+      });
+      const cancelledInflight = deps.sessions?.cancelInflightByTaskOrSession({
+        principalId: task.assigneeAgentId,
+        taskId: task.id,
+        agentSessionId: task.sessionId,
+        mcpSessionId: deps.sessionId && auth.principal.id === task.assigneeAgentId ? deps.sessionId : null,
+        reason: reason ?? "任务已取消",
+      }) ?? 0;
+      deps.presence?.clear(auth.principal.workspace_id, task.assigneeAgentId);
+      return ok(req.id ?? null, { task, cancelledInflight });
     }
     case "resources/list": {
       if (!auth) throw new AppError("unauthorized", "需要认证");
@@ -1299,8 +1201,7 @@ async function dispatch(
         throw new AppError("bad_request", `未知或不支持订阅的资源 URI: ${uri}`);
       }
 
-      const client = await deps.pool.connect();
-      try {
+      await withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
         if (parsed.kind === "workspace_tree" || parsed.kind === "workspace_presence") {
           if (parsed.workspaceId !== auth.principal.workspace_id) {
             throw new AppError("forbidden", "禁止跨工作空间订阅资源");
@@ -1321,9 +1222,7 @@ async function dispatch(
             id: parsed.collectionId,
           });
         }
-      } finally {
-        client.release();
-      }
+      });
 
       const session = deps.sessions.createOrGetSession(auth.principal, deps.sessionId);
       deps.onSessionAssigned?.(session.id);

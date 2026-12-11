@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { assertAccess, subjectOf } from "../policy.js";
+import { assertAccess, accessSubjects, assertDelegatedAccess, spaceViewerAclExistsSql } from "../policy.js";
 import { renderTemplateVariables } from "./templates.js";
 
 export interface CustomPromptArgumentDef {
@@ -120,36 +120,17 @@ export const promptList = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const subject = subjectOf(ctx.principal.id);
-
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     if (input.spaceId) {
-      await assertAccess(c, ctx.principal, "viewer", { type: "space", id: input.spaceId });
-      const res = await c.query<CustomPromptRow>(
-        `select * from custom_prompts
-          where workspace_id = $1
-            and (space_id is null or space_id = $2)
-          order by case when space_id = $2 then 0 else 1 end, updated_at desc`,
-        [wsId, input.spaceId],
-      );
-      return { prompts: res.rows.map(toPromptView) };
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: input.spaceId });
     }
-
+    const acl = subjects.map((_, i) => spaceViewerAclExistsSql(`$${i + 3}`, "p.space_id", "$1")).join(" and ");
     const res = await c.query<CustomPromptRow>(
       `select p.* from custom_prompts p
         where p.workspace_id = $1
-          and (
-            p.space_id is null
-            or exists (
-              select 1 from grants g
-               where g.workspace_id = p.workspace_id
-                 and g.subject = $2
-                 and g.object = any(array['workspace:' || p.workspace_id, 'space:' || p.space_id])
-                 and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-                 and (g.expires_at is null or g.expires_at > now())
-            )
-          )
-        order by p.updated_at desc`,
-      [wsId, subject],
+          and (p.space_id is null or (($2::text is null or p.space_id = $2) and ${acl}))
+        order by case when p.space_id = $2 then 0 else 1 end, p.updated_at desc`,
+      [wsId, input.spaceId ?? null, ...subjects],
     );
     return { prompts: res.rows.map(toPromptView) };
   },

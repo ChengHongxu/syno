@@ -14,9 +14,10 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
-import { tx, type PrincipalRow } from "@syno/db";
+import { withReadClient, withSystemClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import {
   assertAccess,
+  syncEffectiveAccessForPrincipal,
   isPrivateOrReservedIp,
   recordChange,
   type OpContext,
@@ -717,26 +718,29 @@ export function registerOAuthRoutes(
       return reply.code(403).send({ error: { code: "forbidden", message: "只有人类成员可以批准安装外部 Agent" } });
     }
 
-    const spaces = await pool.query<{ id: string; name: string }>(
-      "select id, name from spaces where workspace_id = $1 order by sort_key collate \"C\" asc",
-      [auth.principal.workspace_id],
-    );
-    const agents = await pool.query<{
-      id: string;
-      handle: string;
-      display_name: string;
-      trust_level: number;
-    }>(
-      `select id, handle, display_name, trust_level
-         from principals
-        where workspace_id = $1 and kind = 'agent' and status = 'active'
-        order by created_at desc`,
-      [auth.principal.workspace_id],
-    );
-    const ws = await pool.query<{ name: string }>(
-      "select name from workspaces where id = $1",
-      [auth.principal.workspace_id],
-    );
+    const [spaces, agents, ws] = await withReadClient(pool, auth.principal.workspace_id, async (c) => {
+      const spaces = await c.query<{ id: string; name: string }>(
+        "select id, name from spaces where workspace_id = $1 order by sort_key collate \"C\" asc",
+        [auth.principal.workspace_id],
+      );
+      const agents = await c.query<{
+        id: string;
+        handle: string;
+        display_name: string;
+        trust_level: number;
+      }>(
+        `select id, handle, display_name, trust_level
+           from principals
+          where workspace_id = $1 and kind = 'agent' and status = 'active'
+          order by created_at desc`,
+        [auth.principal.workspace_id],
+      );
+      const ws = await c.query<{ name: string }>(
+        "select name from workspaces where id = $1",
+        [auth.principal.workspace_id],
+      );
+      return [spaces, agents, ws] as const;
+    });
 
     return reply.send({
       human: {
@@ -882,7 +886,7 @@ export function registerOAuthRoutes(
     }
 
     if (body.decision === "deny") {
-      await tx(pool, async (c) => {
+      await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
         const auditCtx: OpContext = {
           principal: auth.principal,
           credentialId: auth.credentialId,
@@ -933,7 +937,7 @@ export function registerOAuthRoutes(
     const rawCode = `syno_oac_${randomBytes(32).toString("base64url")}`;
     const codeHash = sha256Hex(rawCode);
 
-    const installedAgent = await tx(pool, async (c) => {
+    const installedAgent = await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
       await assertAccess(c, auth.principal, "owner", {
         type: "workspace",
         id: auth.principal.workspace_id,
@@ -1035,6 +1039,8 @@ export function registerOAuthRoutes(
           ],
         );
       }
+
+      await syncEffectiveAccessForPrincipal(c, auth.principal.workspace_id, agentId);
 
       await c.query(
         `insert into oauth_authorization_codes
@@ -1146,7 +1152,7 @@ export function registerOAuthRoutes(
       }
 
       const codeHash = sha256Hex(code);
-      const codeRes = await pool.query<{
+      const codeRes = await withSystemClient(pool, (c) => c.query<{
         code_hash: string;
         client_id: string;
         workspace_id: string;
@@ -1162,7 +1168,7 @@ export function registerOAuthRoutes(
       }>(
         "select * from oauth_authorization_codes where code_hash = $1",
         [codeHash],
-      );
+      ));
       const authCode = codeRes.rows[0];
       if (!authCode) {
         return reply.code(400).send({
@@ -1174,7 +1180,7 @@ export function registerOAuthRoutes(
       // OAuth 2.1：单次授权码被二次重放时，立即吊销先前签发的关联令牌并写入审计链！
       if (authCode.consumed_at) {
         if (authCode.issued_credential_id) {
-          await tx(pool, async (c) => {
+          await withSystemClient(pool, async (c) => {
             await c.query("update credentials set revoked_at = now() where id = $1", [
               authCode.issued_credential_id,
             ]);
@@ -1239,7 +1245,7 @@ export function registerOAuthRoutes(
       const accessExpiresAt = new Date(Date.now() + ACCESS_TOKEN_TTL_SEC * 1000);
       const refreshExpiresAt = new Date(Date.now() + DEFAULT_REFRESH_DAYS * 86400_000);
 
-      const claimed = await tx(pool, async (c) => {
+      const claimed = await withSystemClient(pool, async (c) => {
         const mark = await c.query<{ code_hash: string }>(
           `update oauth_authorization_codes
               set consumed_at = now()
@@ -1325,7 +1331,7 @@ export function registerOAuthRoutes(
       }
 
       const refreshHash = sha256Hex(rawRefresh);
-      const rotated = await tx(pool, async (c) => {
+      const rotated = await withSystemClient(pool, async (c) => {
         const curRes = await c.query<{
           credential_id: string;
           client_id: string;
@@ -1445,7 +1451,7 @@ export function registerOAuthRoutes(
       const callerAuth = await resolve(req.headers.authorization, undefined, req.headers.cookie);
       const hash = sha256Hex(token);
       let revokedCredId: string | null = null;
-      await tx(pool, async (c) => {
+      await withSystemClient(pool, async (c) => {
         let revoked: {
           credentialId: string;
           principalId: string;

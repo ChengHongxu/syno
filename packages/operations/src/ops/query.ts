@@ -11,19 +11,18 @@ import { z } from "zod";
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, nodeViewerAclExistsSql } from "../policy.js";
 import {
-  expandWithDescendants,
+  expandedHiddenSet,
   loadBulkDenyReadByNode,
   redactBlockTree,
 } from "../block-acl.js";
-import { hasNodesPlainTextColumn, recordPropsToPlainText } from "../plain-text.js";
+import { recordPropsToPlainText } from "../plain-text.js";
 import {
   EPISTEMIC_TIERS,
   computeEpistemicTier,
   detectUnreviewedAgentBlocks,
   loadWorkspaceAgentPrincipalIds,
-  type EpistemicTier,
 } from "../epistemic.js";
 
 const PropFilterSchema = z.object({
@@ -77,17 +76,6 @@ function parseIsoDateOrThrow(raw: string, fieldName: string): string {
   return d.toISOString();
 }
 
-function expandedHiddenSet(doc: unknown, denyRead: ReadonlySet<string> | undefined): Set<string> {
-  if (!denyRead || denyRead.size === 0) return new Set();
-  const hidden = new Set(denyRead);
-  if (isBlockTree(doc)) {
-    for (const id of expandWithDescendants(doc, denyRead)) {
-      hidden.add(id);
-    }
-  }
-  return hidden;
-}
-
 interface NodeQueryDbRow {
   id: string;
   space_id: string;
@@ -101,8 +89,8 @@ interface NodeQueryDbRow {
   updated_by_kind: string | null;
   updated_at: Date;
   created_at: Date;
-  updated_at_exact: string;
-  created_at_exact: string;
+  cursor_value: string;
+  after_cursor: boolean;
 }
 
 export const nodeQuery = defineOp({
@@ -153,15 +141,12 @@ export const nodeQuery = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const subject = subjectOf(ctx.principal.id);
-    const hasPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
-
-    const baseParams: unknown[] = [wsId, subject];
-    const baseConds: string[] = [
-      "n.workspace_id = $1",
-      "n.deleted_at is null",
-      nodeViewerAclExistsSql("$2", "n"),
-    ];
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const canView = (start: number) => subjects
+      .map((_, i) => nodeViewerAclExistsSql(`$${start + i}`, "n"))
+      .join(" and ");
+    const baseParams: unknown[] = [wsId, ...subjects];
+    const baseConds = ["n.workspace_id = $1", "n.deleted_at is null", canView(2)];
 
     // 若指定 linkedToNodeId，先核查当前主体对该目标节点有查看权限，避免探测无权节点
     let linkedTargetDoc: unknown = null;
@@ -172,9 +157,9 @@ export const nodeQuery = defineOp({
           where n.id = $1
             and n.workspace_id = $2
             and n.deleted_at is null
-            and ${nodeViewerAclExistsSql("$3", "n")}
+            and ${canView(3)}
           limit 1`,
-        [input.linkedToNodeId, wsId, subject],
+        [input.linkedToNodeId, wsId, ...subjects],
       );
       if (!targetCheck.rows[0]) {
         return { items: [], total: 0, nextCursor: null };
@@ -338,197 +323,98 @@ export const nodeQuery = defineOp({
       baseConds.push(`n.updated_at <= $${baseParams.length}::timestamptz`);
     }
 
-    const trimmedText = input.text?.trim() ?? "";
-    if (trimmedText) {
-      baseParams.push(escapeLike(trimmedText));
-      const tIdx = baseParams.length;
-      if (hasPlainText) {
-        baseConds.push(
-          `(n.title ilike $${tIdx} escape '\\' or coalesce(n.plain_text, '') ilike $${tIdx} escape '\\' or coalesce(n.props::text, '') ilike $${tIdx} escape '\\')`,
-        );
-      } else {
-        baseConds.push(
-          `(n.title ilike $${tIdx} escape '\\' or coalesce(n.doc::text, '') ilike $${tIdx} escape '\\' or coalesce(n.props::text, '') ilike $${tIdx} escape '\\')`,
-        );
-      }
-    }
-
-    const baseWhereSql = baseConds.join("\n  and ");
-    const countRes = await c.query<{ total: number }>(
-      `select count(*)::int as total
-         from nodes n
-        where ${baseWhereSql}`,
+    const lowerNeedle = input.text?.trim().toLowerCase() ?? "";
+    const linkedTo = input.linkedToNodeId;
+    const needsVisibleFilter = Boolean(lowerNeedle || linkedTo);
+    const baseWhere = baseConds.join(" and ");
+    let total = needsVisibleFilter ? 0 : (await c.query<{ total: number }>(
+      `select count(*)::int as total from nodes n where ${baseWhere}`,
       baseParams,
-    );
-    let total = countRes.rows[0]?.total ?? 0;
+    )).rows[0]!.total;
 
-    const dir = input.sortDir === "asc" ? "asc" : "desc";
-    const cmpOp = input.sortDir === "asc" ? ">" : "<";
-    const sortExpr =
-      input.sortBy === "createdAt"
-        ? "n.created_at"
-        : input.sortBy === "title"
-          ? "lower(n.title)"
-          : "n.updated_at";
-    const pageParams = [...baseParams];
-    const pageConds = [...baseConds];
+    const direction = input.sortDir;
+    const compare = direction === "asc" ? ">" : "<";
+    const sortExpr = input.sortBy === "title" ? "lower(n.title)"
+      : input.sortBy === "createdAt" ? "n.created_at" : "n.updated_at";
+    const sortType = input.sortBy === "title" ? "text" : "timestamptz";
+    const cursorExpr = input.sortBy === "title" ? sortExpr
+      : `to_char(${sortExpr} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+    const requestedCursor = input.cursor ? decodeCursor(input.cursor, input.sortBy, direction) : null;
+    let scanCursor: Pick<QueryCursorPayload, "v" | "id"> | null = needsVisibleFilter ? null : requestedCursor;
+    const batchSize = needsVisibleFilter ? 200 : input.limit + 1;
+    const kept: Array<{ row: NodeQueryDbRow; tree: BlockTree | null; excerpt: string }> = [];
 
-    if (input.cursor) {
-      const cur = decodeCursor(input.cursor, input.sortBy, input.sortDir);
-      pageParams.push(cur.v);
-      const vIdx = pageParams.length;
-      pageParams.push(cur.id);
-      const idIdx = pageParams.length;
-      if (input.sortBy === "title") {
-        pageConds.push(`(lower(n.title), n.id) ${cmpOp} ($${vIdx}::text, $${idIdx}::text)`);
-      } else {
-        pageConds.push(`(${sortExpr}, n.id) ${cmpOp} ($${vIdx}::timestamptz, $${idIdx}::text)`);
-      }
-    }
+    for (;;) {
+      const params = [...baseParams];
+      const addCursor = (cursor: Pick<QueryCursorPayload, "v" | "id">) => {
+        const valueIndex = params.push(cursor.v);
+        const idIndex = params.push(cursor.id);
+        return `(${sortExpr}, n.id) ${compare} ($${valueIndex}::${sortType}, $${idIndex}::text)`;
+      };
+      const scanWhere = scanCursor ? `and ${addCursor(scanCursor)}` : "";
+      const afterCursor = needsVisibleFilter && requestedCursor ? addCursor(requestedCursor) : "true";
+      const rows = (await c.query<NodeQueryDbRow>(
+        `select n.id, n.space_id, sp.name as space_name, n.parent_id, n.type, n.title, n.props,
+                n.doc, n.review_state, up.kind as updated_by_kind, n.updated_at, n.created_at,
+                ${cursorExpr} as cursor_value, (${afterCursor}) as after_cursor
+           from nodes n
+           join spaces sp on sp.id = n.space_id
+           left join principals up on up.id = n.updated_by
+          where ${baseWhere} ${scanWhere}
+          order by ${sortExpr} ${direction}, n.id ${direction}
+          limit $${params.push(batchSize)}`,
+        params,
+      )).rows;
+      if (rows.length === 0) break;
 
-    const fetchLimit = trimmedText || input.linkedToNodeId ? Math.min(input.limit + 25, 250) : input.limit + 1;
-    pageParams.push(fetchLimit);
-    const limitIdx = pageParams.length;
-
-    const rowsRes = await c.query<NodeQueryDbRow>(
-      `select n.id,
-              n.space_id,
-              sp.name as space_name,
-              n.parent_id,
-              n.type,
-              n.title,
-              n.props,
-              n.doc,
-              n.review_state,
-              up.kind as updated_by_kind,
-              n.updated_at,
-              n.created_at,
-              to_char(n.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as updated_at_exact,
-              to_char(n.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_exact
-         from nodes n
-         join spaces sp on sp.id = n.space_id
-         left join principals up on up.id = n.updated_by
-        where ${pageConds.join("\n  and ")}
-        order by ${sortExpr} ${dir}, n.id ${dir}
-        limit $${limitIdx}`,
-      pageParams,
-    );
-
-    const candidateRows = rowsRes.rows;
-    const nodeIdsForAcl = candidateRows.map((r) => r.id);
-    if (input.linkedToNodeId) {
-      nodeIdsForAcl.push(input.linkedToNodeId);
-    }
-    const denyReadMap = await loadBulkDenyReadByNode(c, ctx.principal, [...new Set(nodeIdsForAcl)]);
-    const agentPrincipalIds =
-      candidateRows.length > 0
-        ? await loadWorkspaceAgentPrincipalIds(c, wsId)
-        : new Set<string>();
-
-    // 若指定 linkedToNodeId 且存在 block_acl 限制，剔除仅由 deny_read 块连接的候选节点
-    let visibleLinkedIds: Set<string> | null = null;
-    if (input.linkedToNodeId && candidateRows.length > 0 && denyReadMap.size > 0) {
-      const candidateIdList = candidateRows.map((r) => r.id);
-      const edgeRes = await c.query<{
-        src_node: string;
-        src_block: string | null;
-        dst_node: string | null;
-        dst_block: string | null;
-      }>(
-        `select src_node, src_block, dst_node, dst_block
-           from edges
-          where workspace_id = $1
-            and (
-              (src_node = any($2::text[]) and dst_node = $3)
-              or (src_node = $3 and dst_node = any($2::text[]))
-            )`,
-        [wsId, candidateIdList, input.linkedToNodeId],
-      );
-      const docById = new Map<string, unknown>([[input.linkedToNodeId, linkedTargetDoc]]);
-      for (const r of candidateRows) docById.set(r.id, r.doc);
-      const hiddenByNode = new Map<string, Set<string>>();
-      for (const [nid, denySet] of denyReadMap) {
-        hiddenByNode.set(nid, expandedHiddenSet(docById.get(nid), denySet));
-      }
-      visibleLinkedIds = new Set<string>();
-      for (const e of edgeRes.rows) {
-        if (!e.dst_node) continue;
-        if (e.src_block && hiddenByNode.get(e.src_node)?.has(e.src_block)) continue;
-        if (e.dst_block && hiddenByNode.get(e.dst_node)?.has(e.dst_block)) continue;
-        const other = e.src_node === input.linkedToNodeId ? e.dst_node : e.src_node;
-        visibleLinkedIds.add(other);
-      }
-    }
-
-    const lowerNeedle = trimmedText.toLowerCase();
-    const kept: Array<{
-      row: NodeQueryDbRow;
-      excerpt: string;
-      epistemicTier: EpistemicTier;
-    }> = [];
-    let droppedByRedaction = 0;
-
-    for (const row of candidateRows) {
-      if (visibleLinkedIds && !visibleLinkedIds.has(row.id)) {
-        droppedByRedaction++;
-        continue;
-      }
-
-      const rawTree = isBlockTree(row.doc) ? row.doc : null;
-      const denySet = denyReadMap.get(row.id);
-      const visibleTree: BlockTree | null =
-        rawTree && denySet && denySet.size > 0 ? redactBlockTree(rawTree, denySet) : rawTree;
-
-      const propsObj =
-        row.props && typeof row.props === "object" && !Array.isArray(row.props)
-          ? row.props
-          : {};
-      const visibleBody = visibleTree ? treeText(visibleTree).replace(/\s+/g, " ").trim() : "";
-      const propsPlain = recordPropsToPlainText(propsObj);
-
-      if (lowerNeedle) {
-        const searchable = `${row.title.toLowerCase()}\n${visibleBody.toLowerCase()}\n${propsPlain.toLowerCase()}`;
-        if (!searchable.includes(lowerNeedle)) {
-          droppedByRedaction++;
-          continue;
+      const ids = rows.map((r) => r.id);
+      const denied = await loadBulkDenyReadByNode(c, ctx.principal, linkedTo ? [...ids, linkedTo] : ids, ctx.actByPrincipal);
+      let visibleLinks: Set<string> | undefined;
+      if (linkedTo && denied.size > 0) {
+        const hidden = new Map(rows.map((r) => [r.id, expandedHiddenSet(r.doc, denied.get(r.id))]));
+        hidden.set(linkedTo, expandedHiddenSet(linkedTargetDoc, denied.get(linkedTo)));
+        const edges = await c.query<GraphEdgeRow>(
+          `select src_node, src_block, dst_node, dst_block
+             from edges where workspace_id = $1 and (
+               (src_node = any($2::text[]) and dst_node = $3)
+               or (src_node = $3 and dst_node = any($2::text[])))`,
+          [wsId, ids, linkedTo],
+        );
+        visibleLinks = new Set();
+        for (const edge of edges.rows) {
+          if (edge.src_block && hidden.get(edge.src_node)?.has(edge.src_block)) continue;
+          if (edge.dst_block && hidden.get(edge.dst_node)?.has(edge.dst_block)) continue;
+          visibleLinks.add(edge.src_node === linkedTo ? edge.dst_node : edge.src_node);
         }
       }
 
-      const excerpt = (visibleBody || propsPlain).slice(0, 200);
-      const epistemicTier = computeEpistemicTier({
-        reviewState: row.review_state,
-        updatedByKind: row.updated_by_kind,
-        hasUnreviewedAgentBlocks: detectUnreviewedAgentBlocks(visibleTree, agentPrincipalIds),
-      });
+      for (const row of rows) {
+        if (visibleLinks && !visibleLinks.has(row.id)) continue;
+        const denySet = denied.get(row.id);
+        const tree = isBlockTree(row.doc) ? (denySet ? redactBlockTree(row.doc, denySet) : row.doc) : null;
+        const body = tree ? treeText(tree).replace(/\s+/g, " ").trim() : "";
+        const propsText = recordPropsToPlainText(row.props);
+        if (lowerNeedle && !`${row.title}\n${body}\n${propsText}`.toLowerCase().includes(lowerNeedle)) continue;
+        if (needsVisibleFilter) total++;
+        if (row.after_cursor && kept.length <= input.limit) {
+          kept.push({ row, tree, excerpt: (body || propsText).slice(0, 200) });
+        }
+      }
 
-      kept.push({ row, excerpt, epistemicTier });
+      if (!needsVisibleFilter || rows.length < batchSize) break;
+      const last = rows[rows.length - 1]!;
+      scanCursor = { v: last.cursor_value, id: last.id };
     }
 
-    if (droppedByRedaction > 0) {
-      total = Math.max(kept.length, total - droppedByRedaction);
-    }
-
-    const hasMore = kept.length > input.limit;
     const pageItems = kept.slice(0, input.limit);
-    let nextCursor: string | null = null;
-    if (hasMore && pageItems.length > 0) {
-      const last = pageItems[pageItems.length - 1]!.row;
-      const sortVal =
-        input.sortBy === "createdAt"
-          ? last.created_at_exact
-          : input.sortBy === "title"
-            ? last.title.toLowerCase()
-            : last.updated_at_exact;
-      nextCursor = encodeCursor({
-        sortBy: input.sortBy,
-        sortDir: input.sortDir,
-        v: sortVal,
-        id: last.id,
-      });
-    }
+    const last = pageItems[pageItems.length - 1]?.row;
+    const nextCursor = kept.length > input.limit && last ? encodeCursor({
+      sortBy: input.sortBy, sortDir: direction, v: last.cursor_value, id: last.id,
+    }) : null;
+    const agentPrincipalIds = pageItems.length ? await loadWorkspaceAgentPrincipalIds(c, wsId) : new Set<string>();
 
     return {
-      items: pageItems.map(({ row, excerpt, epistemicTier }) => ({
+      items: pageItems.map(({ row, tree, excerpt }) => ({
         id: row.id,
         spaceId: row.space_id,
         spaceName: row.space_name,
@@ -540,7 +426,11 @@ export const nodeQuery = defineOp({
             ? row.props
             : {},
         reviewState: row.review_state,
-        epistemicTier,
+        epistemicTier: computeEpistemicTier({
+          reviewState: row.review_state,
+          updatedByKind: row.updated_by_kind,
+          hasUnreviewedAgentBlocks: detectUnreviewedAgentBlocks(tree, agentPrincipalIds),
+        }),
         updatedAt: row.updated_at.toISOString(),
         createdAt: row.created_at.toISOString(),
         excerpt,
@@ -573,12 +463,13 @@ async function filterGraphEdgesByBlockAcl(
   principal: Parameters<typeof loadBulkDenyReadByNode>[1],
   edges: GraphEdgeRow[],
   nodeDocs: Map<string, unknown>,
+  actByPrincipal?: Parameters<typeof loadBulkDenyReadByNode>[3],
 ): Promise<GraphEdgeRow[]> {
   if (edges.length === 0) return [];
   const involvedNodeIds = [
     ...new Set(edges.flatMap((e) => [e.src_node, e.dst_node])),
   ];
-  const denyMap = await loadBulkDenyReadByNode(c, principal, involvedNodeIds);
+  const denyMap = await loadBulkDenyReadByNode(c, principal, involvedNodeIds, actByPrincipal);
   if (denyMap.size === 0) return edges;
 
   const hiddenByNode = new Map<string, Set<string>>();
@@ -635,7 +526,9 @@ export const nodeGraph = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const subject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const canView = (first: number, alias: string) => subjects
+      .map((_, index) => nodeViewerAclExistsSql(`$${first + index}`, alias)).join(" and ");
 
     const nodesById = new Map<string, GraphNodeRow>();
     const nodeDocs = new Map<string, unknown>();
@@ -649,9 +542,9 @@ export const nodeGraph = defineOp({
             and n.workspace_id = $2
             and n.deleted_at is null
             and ($3::text is null or n.space_id = $3)
-            and ${nodeViewerAclExistsSql("$4", "n")}
+            and ${canView(4, "n")}
           limit 1`,
-        [input.centerNodeId, wsId, input.spaceId ?? null, subject],
+        [input.centerNodeId, wsId, input.spaceId ?? null, ...subjects],
       );
       const center = centerRes.rows[0];
       if (!center) {
@@ -675,10 +568,10 @@ export const nodeGraph = defineOp({
               and s.deleted_at is null
               and d.deleted_at is null
               and ($3::text is null or (s.space_id = $3 and d.space_id = $3))
-              and ${nodeViewerAclExistsSql("$4", "s")}
-              and ${nodeViewerAclExistsSql("$4", "d")}
+              and ${canView(4, "s")}
+              and ${canView(4, "d")}
             limit 600`,
-          [wsId, frontier, input.spaceId ?? null, subject],
+          [wsId, frontier, input.spaceId ?? null, ...subjects],
         );
 
         if (hopEdgeRes.rows.length === 0) break;
@@ -700,8 +593,8 @@ export const nodeGraph = defineOp({
                 and n.id = any($2::text[])
                 and n.deleted_at is null
                 and ($3::text is null or n.space_id = $3)
-                and ${nodeViewerAclExistsSql("$4", "n")}`,
-            [wsId, missingIds, input.spaceId ?? null, subject],
+                and ${canView(4, "n")}`,
+            [wsId, missingIds, input.spaceId ?? null, ...subjects],
           );
           for (const row of nRes.rows) {
             fetchedNeighbors.set(row.id, row);
@@ -714,6 +607,7 @@ export const nodeGraph = defineOp({
           ctx.principal,
           hopEdgeRes.rows,
           nodeDocs,
+          ctx.actByPrincipal,
         );
 
         const nextFrontier: string[] = [];
@@ -742,7 +636,7 @@ export const nodeGraph = defineOp({
               and e.src_node <> e.dst_node`,
           [wsId, finalIds],
         );
-        rawEdges = await filterGraphEdgesByBlockAcl(c, ctx.principal, subEdgeRes.rows, nodeDocs);
+        rawEdges = await filterGraphEdgesByBlockAcl(c, ctx.principal, subEdgeRes.rows, nodeDocs, ctx.actByPrincipal);
       }
     } else {
       const nodesRes = await c.query<GraphNodeRow>(
@@ -751,10 +645,10 @@ export const nodeGraph = defineOp({
           where n.workspace_id = $1
             and n.deleted_at is null
             and ($2::text is null or n.space_id = $2)
-            and ${nodeViewerAclExistsSql("$3", "n")}
+            and ${canView(4, "n")}
           order by n.updated_at desc, n.id desc
-          limit $4`,
-        [wsId, input.spaceId ?? null, subject, input.limit],
+          limit $3`,
+        [wsId, input.spaceId ?? null, input.limit, ...subjects],
       );
 
       for (const row of nodesRes.rows) {
@@ -773,7 +667,7 @@ export const nodeGraph = defineOp({
               and e.src_node <> e.dst_node`,
           [wsId, ids],
         );
-        rawEdges = await filterGraphEdgesByBlockAcl(c, ctx.principal, edgeRes.rows, nodeDocs);
+        rawEdges = await filterGraphEdgesByBlockAcl(c, ctx.principal, edgeRes.rows, nodeDocs, ctx.actByPrincipal);
       }
     }
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import { setWorkspaceContext, tx, withReadClient } from "@syno/db";
-import type { Pool, PoolClient } from "pg";
+import { withWorkspaceClient, withReadClient } from "@syno/db";
+import type { PoolClient } from "pg";
 import { assertDelegatedAccess } from "./policy.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
 import { assessOpRisk } from "./risk.js";
@@ -211,6 +211,7 @@ export * from "@syno/blocks";
 export {
   assertAccess,
   assertDelegatedAccess,
+  accessSubjects,
   effectiveAccessSatisfies,
   hasWorkspaceRelation,
   resolveNodeAccessSummary,
@@ -223,6 +224,8 @@ export {
   resolveTargetChain,
   nodeAclExistsSql,
   nodeViewerAclExistsSql,
+  spaceViewerAclExistsSql,
+  visibleSpaceSql,
   nodeEditorAclExistsSql,
   ALL_RELATIONS,
   type ChainNodeMeta,
@@ -426,6 +429,7 @@ export {
   loadBulkDenyReadByNode,
   redactBlockTree,
   expandWithDescendants,
+  expandedHiddenSet,
   summarizeTreeBlocks,
   type BlockAclEffect,
 } from "./block-acl.js";
@@ -635,27 +639,15 @@ const ALL: AnyOp[] = [
   appearanceUpdate,
 ];
 
-const poolsWithAgentsFrozenCol = new WeakSet<Pool>();
-const clientsWithAgentsFrozenCol = new WeakSet<PoolClient>();
-
-async function hasWorkspacesAgentsFrozenColumn(c: PoolClient, pool?: Pool): Promise<boolean> {
-  if ((pool && poolsWithAgentsFrozenCol.has(pool)) || clientsWithAgentsFrozenCol.has(c)) {
-    return true;
-  }
-  const freezeCol = await c.query<{ exists: boolean }>(
-    `select exists (
-       select 1 from pg_attribute
-        where attrelid = 'public.workspaces'::regclass
-          and attname = 'agents_frozen'
-          and not attisdropped
-     ) as exists`,
+async function assertWorkspaceAcceptsAgentWrites(c: PoolClient, ctx: OpContext): Promise<void> {
+  if (ctx.principal.kind !== "agent") return;
+  const res = await c.query<{ agents_frozen: boolean }>(
+    "select agents_frozen from workspaces where id = $1 for share",
+    [ctx.principal.workspace_id],
   );
-  const ok = freezeCol.rows[0]?.exists === true;
-  if (ok) {
-    clientsWithAgentsFrozenCol.add(c);
-    if (pool) poolsWithAgentsFrozenCol.add(pool);
+  if (res.rows[0]?.agents_frozen) {
+    throw new AppError("forbidden", "工作区已启用 Agent 全局急停冻结，暂不允许写入");
   }
-  return ok;
 }
 
 /** baseRisk === 0 但会执行写库或状态变更的操作，必须走完整 tx() 事务 */
@@ -668,8 +660,11 @@ const MUTATING_ZERO_RISK_OPS = new Set([
   "webhook.flushOutbox",
 ]);
 
+const READ_ONLY_OPS = new Set(ALL.filter((op) => op.baseRisk === 0 && !MUTATING_ZERO_RISK_OPS.has(op.name)).map((op) => op.name));
+
 export class OperationRegistry {
   private readonly byName = new Map<string, AnyOp>();
+  private readonly readOnlyOps = new Set<string>();
   private readonly middlewares: OpMiddleware[] = [];
   private cachedMcpNameMap: Map<string, string> | null = null;
   private cachedMcpTools: unknown[] | null = null;
@@ -680,6 +675,7 @@ export class OperationRegistry {
       const name = (op as { name: string }).name;
       if (this.byName.has(name)) throw new Error(`重复的操作名: ${name}`);
       this.byName.set(name, op);
+      if (ALL.includes(raw) && READ_ONLY_OPS.has(name)) this.readOnlyOps.add(name);
     }
   }
 
@@ -691,6 +687,7 @@ export class OperationRegistry {
       throw new Error("操作名不能为空");
     }
     this.byName.set(name, op);
+    this.readOnlyOps.delete(name);
     this.cachedMcpNameMap = null;
     this.cachedMcpTools = null;
   }
@@ -699,6 +696,7 @@ export class OperationRegistry {
   unregister(name: string): boolean {
     const removed = this.byName.delete(name);
     if (removed) {
+      this.readOnlyOps.delete(name);
       this.cachedMcpNameMap = null;
       this.cachedMcpTools = null;
     }
@@ -772,6 +770,7 @@ export class OperationRegistry {
         innerOp.target(innerInput, opCtx),
         opCtx.pool,
       );
+      if (!this.readOnlyOps.has(opName)) await assertWorkspaceAcceptsAgentWrites(c, opCtx);
       const innerAssessment = await assessOpRisk(c, innerOp, innerInput, opCtx);
       opCtx.effectiveRisk = innerAssessment.risk;
       opCtx.audit.audited = false;
@@ -795,7 +794,7 @@ export class OperationRegistry {
     ctx.externalProposalUpdates = [];
     let turnedIntoProposal = false;
 
-    const isPureReadOp = op.baseRisk === 0 && !MUTATING_ZERO_RISK_OPS.has(op.name);
+    const isPureReadOp = this.readOnlyOps.has(op.name);
     let result = isPureReadOp
       ? await withReadClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
           try {
@@ -818,26 +817,10 @@ export class OperationRegistry {
             ctx.effectiveRisk = undefined;
           }
         })
-      : await tx(ctx.pool, async (c) => {
+      : await withWorkspaceClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
       try {
-        // Phase 2 PG RLS：在事务起点设置工作空间上下文，让数据库层行级策略主动强制隔离
-        await setWorkspaceContext(c, ctx.principal.workspace_id);
-
-        // Phase 2 D11：强制校验主体权限；若存在 actByPrincipal 则取 Invoker ∩ Agent 权限交集
         await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target, ctx.pool);
-
-        // Phase 2 全局 Agent 急停开关（Kill Switch；兼容升级前旧表缺列场景）
-        if (ctx.principal.kind === "agent" && op.baseRisk >= 1) {
-          if (await hasWorkspacesAgentsFrozenColumn(c, ctx.pool)) {
-            const freezeRes = await c.query<{ agents_frozen: boolean }>(
-              "select agents_frozen from workspaces where id = $1",
-              [ctx.principal.workspace_id],
-            );
-            if (freezeRes.rows[0]?.agents_frozen === true) {
-              throw new AppError("forbidden", "工作区已启用 Agent 全局急停冻结，暂不允许写入");
-            }
-          }
-        }
+        await assertWorkspaceAcceptsAgentWrites(c, ctx);
 
         if (
           ctx.principal.kind === "agent" &&
