@@ -129,3 +129,12 @@ test("setBlocks 3-way merge preserves a human review made after submission", () 
   assert.equal(result.mergedBlocks[0]?.lastEdit, "human:reviewer");
   assert.deepEqual(result.mergedBlocks[0]?.provenance, live.blocks.reviewed!.provenance);
 });
+
+test("setBlocks conflicts when a proposed deletion targets a block moved beneath another parent", () => {
+  const parent = { id: "parent", type: "blockquote", children: [{ id: "child", type: "paragraph", text: "kept" }] };
+  const moved = { id: "moved", type: "paragraph", text: "manually moved" };
+  const baseline = normalizeTree([parent, moved], "human");
+  const live = normalizeTree([{ ...parent, children: [...parent.children, moved] }], "human");
+  const result = mergeSetBlocksThreeWay(snapshotOf("doc", baseline), live, [parent], "human");
+  assert.deepEqual(result.conflicts, ["moved"]);
+});

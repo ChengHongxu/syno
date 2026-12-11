@@ -1,9 +1,10 @@
 import { normalizeBlockProvenance, type Block, type BlockTree } from "@syno/blocks";
 import { canonicalJson, sha256Hex } from "@syno/shared";
 
-export function hashCanonicalBlock(block: Block): string {
+export function hashCanonicalBlock(block: Block, parentId: string | null = null): string {
   return sha256Hex(canonicalJson({
     id: block.id,
+    parentId,
     type: block.type,
     content: block.content,
     props: block.props,
@@ -14,7 +15,11 @@ export function hashCanonicalBlock(block: Block): string {
 }
 
 export function computeBlockHashes(tree: BlockTree): Record<string, string> {
-  return Object.fromEntries(Object.entries(tree.blocks).map(([id, block]) => [id, hashCanonicalBlock(block)]));
+  const parents = new Map<string, string>();
+  for (const block of Object.values(tree.blocks)) {
+    for (const childId of block.children) parents.set(childId, block.id);
+  }
+  return Object.fromEntries(Object.entries(tree.blocks).map(([id, block]) => [id, hashCanonicalBlock(block, parents.get(id))]));
 }
 
 export function mergeBlockTrees(

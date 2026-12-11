@@ -301,7 +301,7 @@ export const changeUndo = defineOp({
     }>(
       `select seq, id, op, principal_id, node_id, status, payload, inverse, created_at
          from changes
-        where id = $1 and workspace_id = $2`,
+        where id = $1 and workspace_id = $2 for update`,
       [input.changeId, ctx.principal.workspace_id],
     );
     const row = rowRes.rows[0];
@@ -320,9 +320,9 @@ export const changeUndo = defineOp({
     const alreadyRes = await c.query<{ id: string }>(
       `select id from changes
         where workspace_id = $1
-          and op = 'change.undo'
           and status = 'applied'
-          and (payload->>'undoOf' = $2 or payload->>'revertedChangeId' = $2)
+          and ((op = 'change.undo' and (payload->>'undoOf' = $2 or payload->>'revertedChangeId' = $2))
+            or (op = 'session.undo' and (payload->'revertedChangeIds') ? $2))
         limit 1`,
       [ctx.principal.workspace_id, row.id],
     );

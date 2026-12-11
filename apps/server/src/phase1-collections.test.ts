@@ -277,6 +277,17 @@ test("Phase 1: 双向关联（bidirectional relation）自动建反向列与记�
   });
   assert.equal(t1AfterUpdate.rows[0]?.props[inverseField.id], p1.record.id);
   assert.equal(t2AfterUpdate.rows[0]?.props[inverseField.id], undefined);
+
+  await assert.rejects(runAs(ownerId, "record.update", {
+    recordId: p1.record.id, values: { tasks: [t1.record.id, ulid()] },
+  }), /新增关联记录不存在或不属于目标集合/);
+  await runAs(ownerId, "node.delete", { nodeId: p1.record.id });
+  const readMirror = async () => (await runAs<{ rows: RecordView[] }>(ownerId, "collection.query", {
+    collectionId: tasksCol.node.id, recordId: t1.record.id,
+  })).rows[0]?.props[inverseField.id];
+  assert.equal(await readMirror(), undefined);
+  await runAs(ownerId, "node.restore", { nodeId: p1.record.id });
+  assert.equal(await readMirror(), p1.record.id);
 });
 
 test("Phase 1: 超 200 行游标分页、SQL 下推筛选/排序、OR filterGroup、系统字段与公式错误诊断", async () => {

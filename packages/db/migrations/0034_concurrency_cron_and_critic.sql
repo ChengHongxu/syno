@@ -13,32 +13,11 @@ $$;
 create trigger changes_capture_after_doc before insert on changes
   for each row execute function capture_change_after_doc();
 
-alter table node_mentions add column source text not null default 'comment'
-  check (source in ('body', 'comment'));
-
--- Comments also use the anchored block ID for inbox ACL checks. A comment
--- takes precedence over a body mention for the same block and recipient.
-create function mark_comment_mention_source() returns trigger language plpgsql as $$
-begin
-  perform set_config('syno.comment_mention_node', new.node_id, true);
-  return new;
-end;
-$$;
-
-create trigger node_comments_mention_source after insert on node_comments
-  for each row execute function mark_comment_mention_source();
-
-create function preserve_comment_mention_source() returns trigger language plpgsql as $$
-begin
-  if current_setting('syno.comment_mention_node', true) = new.source_node_id then
-    new.source := 'comment';
-  end if;
-  return new;
-end;
-$$;
-
-create trigger node_mentions_comment_source before update on node_mentions
-  for each row execute function preserve_comment_mention_source();
+alter table node_mentions add column source text
+  check (source in ('doc', 'comment', 'task'));
+alter table node_mentions alter column source set not null;
+alter table node_mentions drop constraint node_mentions_source_node_id_block_id_target_principal_id_key;
+alter table node_mentions add unique (source_node_id, block_id, target_principal_id, source);
 
 alter table automation_rules add column next_run_at timestamptz;
 alter table automation_rules add column execution_principal_id text references principals(id) on delete cascade;

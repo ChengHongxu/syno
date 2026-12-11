@@ -13,7 +13,7 @@
 import { lstat, mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { isBlockTree, type BlockTree } from "@syno/blocks";
+import { isBlockTree, normalizeTree, type BlockTree } from "@syno/blocks";
 import { markdownToInput, treeToMarkdown } from "@syno/editor";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { sha256Hex } from "@syno/shared";
@@ -540,6 +540,8 @@ export async function pullRemoteSpace(
   const forceFull = opts.forceFull === true;
   const prevState = await readSyncState(dir, spaceId);
   const prevFiles = prevState?.files ?? {};
+  const submitted = { ...prevState?.submitted };
+  const submittedNewFiles = new Map<string, ParsedFrontmatterDocument>();
   const previousByNode = new Map(Object.entries(prevFiles).map(([path, entry]) => [entry.nodeId, { path, entry }]));
 
   // 1. Check incremental change log via `change.list`
@@ -589,6 +591,11 @@ export async function pullRemoteSpace(
     const previous = prevFiles[path];
     if (!previous) {
       usedPaths.add(resolve(dir, path));
+      const digest = submitted[`path:${path}`];
+      if (digest) {
+        const raw = await readFile(resolve(dir, path), "utf8");
+        if (sha256Hex(raw) === digest) submittedNewFiles.set(path, parseFrontmatter(raw));
+      }
     } else if (await hashDiskFile(resolve(dir, path)) !== previous.sha256) {
       usedPaths.add(resolve(dir, path));
       externalModified.add(path);
@@ -663,12 +670,29 @@ export async function pullRemoteSpace(
         const rendered = renderRemoteNode(fullNode, fetched.doc);
         const contentHash = sha256Hex(rendered.content);
         const bodyHash = sha256Hex(rendered.body);
+        let adoptedDigest: string | undefined;
+        if (!previous) {
+          for (const [path, local] of submittedNewFiles) {
+            const localTitle = local.meta.title?.trim() || basename(path, ".md");
+            const parent = resolveParentForNewFile(path, prevState);
+            const type = local.meta.type ?? (parent.parentType === "collection" ? "record" : "doc");
+            if (local.meta.syno_id || localTitle !== fullNode.title || parent.parentId !== fullNode.parentId || type !== fullNode.type) continue;
+            const localBody = treeToMarkdown(normalizeTree(markdownToInput(local.body), "sync"));
+            if (localBody.trim() !== rendered.body.trim() || !stableEquals(local.props, rendered.exportedProps)) continue;
+            adoptedDigest = submitted[`path:${path}`];
+            file = resolve(dir, path);
+            rel = path;
+            submittedNewFiles.delete(path);
+            break;
+          }
+        }
 
         let preserved = false;
         while (preserveExternalEdits) {
           const occupant = prevFiles[rel];
           const diskHash = await hashDiskFile(file);
-          if (diskHash === null || diskHash === occupant?.sha256 || diskHash === contentHash) break;
+          if (diskHash === null || diskHash === occupant?.sha256 || diskHash === contentHash ||
+              diskHash === adoptedDigest) break;
           externalModified.add(rel);
           if (occupant) nextFiles[rel] = { ...occupant, remoteDeleted: !nodesById.has(occupant.nodeId) };
           if (occupant?.nodeId === node.id) {
@@ -676,12 +700,14 @@ export async function pullRemoteSpace(
             preserved = true;
             break;
           }
+          adoptedDigest = undefined;
           file = uniquePath(usedPaths, currentDir, `${baseName}.md`);
           rel = toPosix(relative(dir, file));
         }
 
         if (!preserved) {
           await writeAtomic(file, rendered.content);
+          if (adoptedDigest) delete submitted[`path:${rel}`];
           written++;
           nextFiles[rel] = {
             nodeId: fullNode.id,
@@ -722,7 +748,7 @@ export async function pullRemoteSpace(
     lastChangeSeq: nextChangeSeq,
     files: nextFiles,
     dirs: nextDirs,
-    submitted: prevState?.submitted,
+    submitted,
   });
 
   return {
@@ -934,9 +960,8 @@ export async function scanLocalSyncChanges(
     }
 
     const parsed = parseFrontmatter(raw);
-    const tracked =
-      trackedByPath[relPath] ??
-      (parsed.meta.syno_id ? trackedByNodeId.get(parsed.meta.syno_id) : undefined);
+    const tracked = parsed.meta.syno_id ? trackedByNodeId.get(parsed.meta.syno_id) : trackedByPath[relPath];
+    if (parsed.meta.syno_id && !tracked) continue;
 
     if (tracked) {
       if (tracked.remoteDeleted) continue;
@@ -1026,10 +1051,15 @@ export interface SubmittedSyncProposal {
  * Turns all locally modified & newly added (including deeply nested) `.md` files
  * into governed Syno Proposals via `proposal.create` over HTTPS/PAT.
  */
+interface ProposalFileOptions {
+  onFileError?: (path: string, error: RemoteSyncHttpError) => void;
+}
+
 export async function proposeRemoteSyncChanges(
   transport: RemoteSyncTransport,
   spaceId: string,
   spaceDir: string,
+  opts: ProposalFileOptions = {},
 ): Promise<SubmittedSyncProposal[]> {
   const detected = await scanLocalSyncChanges(spaceDir, spaceId);
   const state = await readSyncState(spaceDir, spaceId) ?? {
@@ -1037,6 +1067,17 @@ export async function proposeRemoteSyncChanges(
   };
   const digests = state.submitted ??= {};
   const submitted: SubmittedSyncProposal[] = [];
+
+  const submitFile = async (path: string, input: Record<string, unknown>): Promise<string | null> => {
+    try {
+      const result = await transport.callOp<{ proposal: { id: string } }>("proposal.create", input);
+      return result.proposal.id;
+    } catch (error) {
+      if (!(error instanceof RemoteSyncHttpError) || ![404, 409].includes(error.status) || !opts.onFileError) throw error;
+      opts.onFileError(path, error);
+      return null;
+    }
+  };
 
   for (const item of detected) {
     const key = item.nodeId ? `node:${item.nodeId}` : `path:${item.relPath}`;
@@ -1129,16 +1170,17 @@ export async function proposeRemoteSyncChanges(
 
       if (opChanges.length === 0) continue;
 
-      const res = await transport.callOp<{ proposal: { id: string } }>("proposal.create", {
+      const proposalId = await submitFile(item.relPath, {
         title: `导入本地改动：《${item.title}》`,
         rationale: `检测到本地同步文件 ${item.relPath} 被修改，提交受治理提案供人工审阅。`,
         changes: opChanges,
       });
+      if (!proposalId) continue;
       digests[key] = digest;
       await writeSyncState(spaceDir, state);
 
       submitted.push({
-        proposalId: res.proposal.id,
+        proposalId,
         relPath: item.relPath,
         kind: "update",
         nodeType: item.nodeType,
@@ -1184,16 +1226,17 @@ export async function proposeRemoteSyncChanges(
         });
       }
 
-      const res = await transport.callOp<{ proposal: { id: string } }>("proposal.create", {
+      const proposalId = await submitFile(item.relPath, {
         title: `从本地同步导入新${item.nodeType === "record" ? "记录" : "文档"}：《${item.title}》`,
         rationale: `检测到本地同步目录新增文件 ${item.relPath}，提交导入提案创建对应节点。`,
         changes: opChanges,
       });
+      if (!proposalId) continue;
       digests[key] = digest;
       await writeSyncState(spaceDir, state);
 
       submitted.push({
-        proposalId: res.proposal.id,
+        proposalId,
         relPath: item.relPath,
         kind: "create",
         nodeType: item.nodeType,
@@ -1202,6 +1245,7 @@ export async function proposeRemoteSyncChanges(
         ops: opChanges.map((c) => c.op),
       });
     }
+
   }
 
   return submitted;
@@ -1210,7 +1254,7 @@ export async function proposeRemoteSyncChanges(
 export async function proposeRemoteWorkspaceChanges(
   transport: RemoteSyncTransport,
   rootDir: string,
-  opts: { spaceId?: string } = {},
+  opts: ProposalFileOptions & { spaceId?: string } = {},
 ): Promise<Array<{ spaceId: string; spaceName: string; proposals: SubmittedSyncProposal[] }>> {
   const root = resolve(rootDir);
   const spaceRes = await transport.callOp<{ spaces: RemoteSpaceView[] }>("space.list", {});
@@ -1223,7 +1267,7 @@ export async function proposeRemoteWorkspaceChanges(
   const out: Array<{ spaceId: string; spaceName: string; proposals: SubmittedSyncProposal[] }> = [];
   for (const space of selected) {
     const spaceDir = join(root, dirNames.get(space.id)!);
-    const proposals = await proposeRemoteSyncChanges(transport, space.id, spaceDir);
+    const proposals = await proposeRemoteSyncChanges(transport, space.id, spaceDir, opts);
     out.push({
       spaceId: space.id,
       spaceName: space.name,

@@ -383,7 +383,7 @@ test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库
   await assert.rejects(persistDocument(
     { pool, registry, schema },
     { nodeId: proposalNodeId, ydoc: agentYDoc, principal: agentPrincipal, credentialId: agentCredential },
-  ), /协作权限已失效/);
+  ), /文档权限已失效/);
 
   // 数据库真相未被动过
   assert.match(treeAllText(await readNodeDoc(proposalNodeId)), /原稿内容/);
@@ -407,8 +407,9 @@ test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库
   const remainingClient = connectCollab(midNodeId, ownerToken);
   await waitSynced(remainingClient.provider);
   editParagraph(editorClient.doc, 1, "绝不能写进node_collab的投毒文本");
+  editParagraph(remainingClient.doc, 0, "管理员独立编辑");
   const dirtyLiveDoc = collab.hocuspocus.documents.get(midNodeId)!;
-  for (let i = 0; i < 40 && !dirtyLiveDoc.getXmlFragment("content").toString().includes("投毒文本"); i++) {
+  for (let i = 0; i < 40 && !(/投毒文本/.test(dirtyLiveDoc.getXmlFragment("content").toString()) && /管理员独立编辑/.test(dirtyLiveDoc.getXmlFragment("content").toString())); i++) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.match(dirtyLiveDoc.getXmlFragment("content").toString(), /投毒文本/);
@@ -424,6 +425,7 @@ test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库
   // 验证 nodes.doc 保持基线
   const afterFailDb = treeAllText(await readNodeDoc(midNodeId));
   assert.match(afterFailDb, /基线已保存段落/);
+  assert.match(afterFailDb, /管理员独立编辑/);
   assert.doesNotMatch(afterFailDb, /绝不能写进node_collab的投毒文本/);
 
   // 验证 node_collab 二进制未被投毒覆盖！
@@ -434,6 +436,7 @@ test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库
   Y.applyUpdate(decodedCollab, collabBin);
   const collabText = treeAllText(yDocToTree(decodedCollab, schema, { authorFallback: ownerId }));
   assert.match(collabText, /基线已保存段落/);
+  assert.match(collabText, /管理员独立编辑/);
   assert.doesNotMatch(collabText, /绝不能写进node_collab的投毒文本/);
 
   // 验证服务端活体 Y.Doc 已回滚，后续管理员编辑不会洗白投毒文本
@@ -445,6 +448,27 @@ test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库
 
   editorClient.provider.destroy();
   remainingClient.provider.destroy();
+});
+
+test("Bearer session saves collaborative text after a concurrent title change", async () => {
+  const { nodeId } = await createTestDoc("会话编辑", "第一段", "第二段");
+  const token = `syno_ses_${ulid()}${ulid()}`;
+  const credentialId = ulid();
+  await pool.query("insert into credentials (id,principal_id,kind,token_hash) values ($1,$2,'password',$1)", [credentialId, ownerId]);
+  await pool.query(`insert into human_sessions (id,credential_id,principal_id,session_token_hash,expires_at)
+    values ($1,$2,$3,$4,now()+interval '1 day')`, [ulid(), credentialId, ownerId, sha256Hex(token)]);
+  const client = connectCollab(nodeId, token);
+  try {
+    await waitSynced(client.provider);
+    await execAs(ownerId, "node.updateTitle", { nodeId, title: "新标题" });
+    editParagraph(client.doc, 1, "正文与标题并发");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await flushCollab({ hocuspocus: collab.hocuspocus });
+    assert.match(treeAllText(await readNodeDoc(nodeId)), /正文与标题并发/);
+    assert.equal((await pool.query("select title from nodes where id=$1", [nodeId])).rows[0]?.title, "新标题");
+  } finally {
+    client.provider.destroy();
+  }
 });
 
 test("P0-3.4: persistDocument 与 diffTrees 联动：仅变更 lastEdit 或 provenance（含清除）也会真实落库", async () => {

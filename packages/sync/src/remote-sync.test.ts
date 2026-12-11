@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   SYNC_STATE_FILENAME,
   createHttpSyncTransport,
+  RemoteSyncHttpError,
   parseFrontmatter,
   proposeRemoteSyncChanges,
   pullRemoteSpace,
@@ -346,6 +347,40 @@ test("pullRemoteSpace initial pull exports docs, nested subpages, and records wi
     assert.match(updatedChild, /Updated nested child body\./);
     const afterDoc1Stat = await stat(join(dir, "Product Spec.md"));
     assert.equal(afterDoc1Stat.mtimeMs, prevDoc1Stat.mtimeMs, "unchanged file must not be rewritten");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("watch continues after a file conflict and binds an approved creation at its local path", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "syno-remote-watch-"));
+  const server = createMockServer();
+  try {
+    await pullRemoteSpace(server.transport, "sp-1", dir);
+    await writeFile(join(dir, "Blocked.md"), "Local conflict.\n");
+    await writeFile(join(dir, "Approved.md"), "Approved body.\n");
+    const failed: string[] = [];
+    const transport: RemoteSyncTransport = {
+      callOp: async (op, input) => {
+        if (op === "proposal.create" && String(input?.title).includes("Blocked")) {
+          throw new RemoteSyncHttpError({ status: 409, code: "conflict", message: "stale", opName: op });
+        }
+        return server.transport.callOp(op, input);
+      },
+    };
+    const proposals = await proposeRemoteSyncChanges(transport, "sp-1", dir, { onFileError: (path) => failed.push(path) });
+    assert.deepEqual(failed, ["Blocked.md"]);
+    assert.deepEqual(proposals.map(({ relPath }) => relPath), ["Approved.md"]);
+    server.nodes.set("approved-id", {
+      meta: { id: "approved-id", title: "Approved", type: "doc", spaceId: "sp-1", parentId: null,
+        props: {}, reviewState: "draft", updatedAt: "2026-12-01T10:00:00.000Z" },
+      doc: makeTree(["Approved body."]),
+    });
+    const pull = await pullRemoteSpace(transport, "sp-1", dir);
+    assert.deepEqual(pull.files, ["Approved.md"]);
+    assert.equal((await readSyncState(dir, "sp-1"))?.files["Approved.md"]?.nodeId, "approved-id");
+    assert.equal(await readFile(join(dir, "Blocked.md"), "utf8"), "Local conflict.\n");
+    assert.deepEqual((await scanLocalSyncChanges(dir, "sp-1")).map(({ relPath }) => relPath), ["Blocked.md"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

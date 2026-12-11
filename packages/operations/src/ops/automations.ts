@@ -448,7 +448,7 @@ export const automationUpdate = defineOp({
       input.cronExpr !== undefined ? (input.cronExpr?.trim() || null) : cur.cron_expr;
     const nextActionType = input.actionType ?? cur.action_type;
     const nextActionConfig = input.actionConfig ?? cur.action_config ?? {};
-    const executionChanged = input.actionType !== undefined || input.actionConfig !== undefined ||
+    const executionChanged = input.name !== undefined || input.actionType !== undefined || input.actionConfig !== undefined ||
       input.filterDsl !== undefined || input.cronExpr !== undefined || input.enabled === true;
     if (executionChanged) {
       await assertActionAccess(c, ctx, nextActionType, nextActionConfig, cur.space_id);
@@ -619,6 +619,7 @@ export const automationRun = defineOp({
     if (existing?.rows[0]?.status === "failed") {
       await c.query("delete from automation_runs where id = $1", [existing.rows[0].id]);
     } else if (existing?.rows[0]) {
+      ctx.audit.audited = true;
       return { run: toRunView({ ...existing.rows[0], rule_name: rule.name }) };
     }
 
@@ -765,7 +766,6 @@ export const automationRun = defineOp({
       ctx.automationDepth = prevDepth;
     }
 
-    if (scheduled && status === "failed") throw new AppError("conflict", errorMsg ?? "定时自动化执行失败");
     const runRes = await c.query<AutomationRunRow>(
       `insert into automation_runs
         (id, workspace_id, rule_id, trigger_event_id, status, summary, error)
@@ -884,7 +884,7 @@ export interface AutomationRegistryExecutor {
 }
 
 const MAX_AUTOMATION_RECURSION_DEPTH = 1;
-async function queueCriticReview(c: PoolClient, event: OutboxAutomationEvent) {
+async function queueCriticReview(c: PoolClient, pool: Pool, event: OutboxAutomationEvent) {
   const proposalId = nonEmptyStr(event.payload?.proposalId);
   if (!proposalId) return;
   const result = await c.query<PrincipalRow & { critic_owner: string; author_id: string }>(
@@ -924,14 +924,30 @@ async function queueCriticReview(c: PoolClient, event: OutboxAutomationEvent) {
       if (!(error instanceof AppError) || error.code !== "forbidden") throw error;
     }
   }
-  await c.query(
+  const owner = (await c.query<PrincipalRow>(
+    "select * from principals where id = $1 and workspace_id = $2 and status = 'active'",
+    [agent.critic_owner, event.workspaceId],
+  )).rows[0];
+  if (!owner) return;
+  const taskId = ulid();
+  const title = "提案初审";
+  const instruction = `审阅提案 ${proposalId} 并调用 proposal.annotateReview 追加初审意见。`;
+  const scopeGrant = { relation: "viewer", proposalId };
+  const task = await c.query(
     `insert into agent_tasks
        (id, workspace_id, assignee_agent_id, delegated_by_principal_id, space_id, title, instructions, scope_grant, review_proposal_id)
-     values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) on conflict do nothing`,
-    [ulid(), event.workspaceId, agent.id, agent.critic_owner, event.spaceId, "提案初审",
-      `审阅提案 ${proposalId} 并调用 proposal.annotateReview 追加初审意见。`,
-      JSON.stringify({ relation: "viewer", proposalId }), proposalId],
+     values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) on conflict do nothing returning id`,
+    [taskId, event.workspaceId, agent.id, owner.id, event.spaceId, title, instruction, JSON.stringify(scopeGrant), proposalId],
   );
+  if (!task.rowCount) return;
+  await recordChange(c, { principal: owner, credentialId: null, sessionId: null, pool, traceId: ulid(),
+    audit: { audited: false }, automationDepth: 1 }, {
+    op: "agent.dispatchTask", riskClass: 1, nodeId: null,
+    payload: { taskId, agentId: agent.id, agentName: agent.display_name, agentHandle: agent.handle,
+      title, instruction, proposalId, spaceId: event.spaceId, scopeGrant, parentTaskId: null, delegationDepth: 0 },
+    inverse: { kind: "agent.cancelTask", taskId },
+  });
+
 }
 
 /** Handles outbox events, or claims due schedules when called without an event. */
@@ -945,7 +961,7 @@ export async function evaluateAutomationsForOutboxEvent(
   if (event?.op === "proposal.review_requested") {
     await tx(pool, async (c) => {
       await setWorkspaceContext(c, event.workspaceId);
-      await queueCriticReview(c, event);
+      await queueCriticReview(c, pool, event);
     });
     return report;
   }
@@ -955,8 +971,10 @@ export async function evaluateAutomationsForOutboxEvent(
   }
   const rules = event
     ? await withReadClient(pool, event.workspaceId, (c) => c.query<AutomationRuleRow>(
-        `select * from automation_rules where workspace_id = $1 and enabled and trigger_type = 'event'
-          and (space_id is null or space_id = $2) order by created_at, id`, [event.workspaceId, event.spaceId],
+        `select r.* from automation_rules r where r.workspace_id = $1 and r.enabled and r.trigger_type = 'event'
+          and (r.space_id is null or r.space_id = $2)
+          and not exists (select 1 from automation_runs a where a.rule_id = r.id and a.trigger_event_id = $3 and a.status <> 'failed')
+          order by r.created_at, r.id`, [event.workspaceId, event.spaceId, event.id],
       ))
     : await tx(pool, async (c) => {
         await c.query("select set_config('app.rls_bypass', 'on', true)");
@@ -992,10 +1010,31 @@ export async function evaluateAutomationsForOutboxEvent(
       const out = (await registry.execute("automation.run", {
         ruleId: rule.id, targetNodeId: event?.nodeId ?? undefined, triggerEventId: event?.id,
       }, ctx)) as { run: AutomationRunView };
-      if (out.run.status === "failed") throw new Error(out.run.error ?? "自动化规则执行失败");
-      report.executed++;
+      if (out.run.status === "failed") {
+        if (event) throw new Error(out.run.error ?? "自动化规则执行失败");
+        report.failed++;
+      } else {
+        report.executed++;
+      }
     } catch (error) {
-      if (!event && error instanceof AppError && error.code === "not_found") continue;
+      if (!event && error instanceof AppError) {
+        if (error.code === "not_found") continue;
+        if (error.code === "forbidden") {
+          await tx(pool, async (c) => {
+            await setWorkspaceContext(c, rule.workspace_id);
+            const advanced = await c.query(
+              `update automation_rules set last_run_at = now(), next_run_at = $2
+                where id = $1 and enabled and next_run_at = $3 and execution_principal_id = $4 returning id`,
+              [rule.id, scheduleNext(rule.trigger_type, rule.cron_expr, true), rule.next_run_at, rule.execution_principal_id],
+            );
+            if (!advanced.rowCount) return;
+            await c.query(`insert into automation_runs (id,workspace_id,rule_id,status,summary,error)
+              values ($1,$2,$3,'failed',$4,$4)`, [ulid(), rule.workspace_id, rule.id, error.message]);
+          });
+          report.failed++;
+          continue;
+        }
+      }
       report.failed++;
       failures.push(error);
     }

@@ -308,9 +308,6 @@ export async function approveProposal(
     [proposalId],
   );
 
-  // 细粒度校验：审批人必须对提案涉及的所有空间/节点持有 approver 权限
-  await assertCanApproveProposal(c, ctx, pendingRes.rows);
-
   if (!ctx.runOp) {
     throw new AppError("internal", "approveProposal 需要 ctx.runOp，请通过 OperationRegistry 执行");
   }
@@ -339,6 +336,9 @@ export async function approveProposal(
   ]).filter((id): id is string => id !== null);
   await c.query("select id from nodes where workspace_id = $1 and id = any($2::text[]) order by id for update",
     [ctx.principal.workspace_id, nodeIds]);
+  // 细粒度校验：审批人必须对提案涉及的所有空间/节点持有 approver 权限
+  await assertCanApproveProposal(c, ctx, pendingRes.rows);
+
   if (author.kind === "agent") {
     for (const spaceId of await resolveProposalSpaceIds(c, ctx.principal.workspace_id, pendingRes.rows)) {
       await loadEffectiveTrustLevel(c, author, spaceId);

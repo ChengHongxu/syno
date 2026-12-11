@@ -108,6 +108,9 @@ async function runPropose(
 ): Promise<void> {
   const res = await proposeRemoteWorkspaceChanges(transport, opts.dir, {
     spaceId: opts.space,
+    ...(opts.watch ? { onFileError: (path: string, error: Error) => {
+      console.error(`[sync:watch] 跳过 ${path} 的提案提交，保留本地文件。${error.message}`);
+    } } : {}),
   });
 
   let total = 0;

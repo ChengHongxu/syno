@@ -40,9 +40,9 @@ import {
   yDocToTree,
 } from "@syno/editor";
 import { diffTrees, isBlockTree, type BlockTree } from "@syno/blocks";
-import { CollabStore, persistDocument, revalidateCollabAccess } from "@syno/sync";
+import { CollabStore, CollabWriterRevoked, collabDocHash, collabWriterKey, persistDocument, revalidateCollabAccess } from "@syno/sync";
 import type { Config } from "./config.js";
-import { parseCookieValue, resolveBearer, SESSION_COOKIE_NAME } from "./auth.js";
+import { parseCookieValue, resolveBearer, SESSION_COOKIE_NAME, SESSION_PREFIX } from "./auth.js";
 
 export type CollabReadOnlyReason =
   | "viewer-only"
@@ -52,6 +52,7 @@ export type CollabReadOnlyReason =
 export interface CollabContext {
   principal: import("@syno/db").PrincipalRow;
   credentialId: string;
+  actByPrincipal?: CollabContext["principal"] | null;
   sessionTokenHash?: string;
   nodeId: string;
   workspaceId: string;
@@ -94,19 +95,23 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     if (cfg.collabVerbose) console.log("[collab]", ...msg);
   };
 
-  const pendingWriters = new WeakMap<Y.Doc, Set<CollabContext>>();
+  type ClientUpdate = { writer: CollabContext; update: Uint8Array };
+  const pendingUpdates = new WeakMap<Y.Doc, ClientUpdate[]>();
   const recovering = new WeakMap<Y.Doc, Promise<void>>();
-  const documentVersions = new WeakMap<Y.Doc, string>();
+  const documentHashes = new WeakMap<Y.Doc, string>();
+  const checkpoints = new WeakMap<Y.Doc, Uint8Array>();
 
   const checkAccess = (context: CollabContext, write = !context.readOnly) =>
     withReadClient(deps.pool, context.workspaceId, (client) =>
       revalidateCollabAccess(client, context, context.nodeId, write),
     );
 
-  async function evictInvalidConnections(document: Document) {
+  async function evictInvalidConnections(document: Document, validated?: CollabContext) {
     for (const connection of document.getConnections()) {
+      const context = connection.context as CollabContext;
+      if (context === validated) continue;
       try {
-        await checkAccess(connection.context as CollabContext);
+        await checkAccess(context);
       } catch (err) {
         if (!(err instanceof AppError) || err.code !== "forbidden") throw err;
         connection.close({ code: 4403, reason: "collaboration access revoked" });
@@ -114,31 +119,20 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     }
   }
 
-  function recoverDocument(document: Document, context: CollabContext): Promise<void> {
-    const previous = recovering.get(document);
-    if (previous) return previous;
-    const recovery = (async () => {
-      await evictInvalidConnections(document);
-      await resyncLiveDocFromDb(context.workspaceId, context.nodeId, document);
-      pendingWriters.delete(document);
-    })().finally(() => recovering.delete(document));
-    recovering.set(document, recovery);
-    return recovery;
-  }
-
   async function resyncLiveDocFromDb(
     workspaceId: string,
     nodeId: string,
     liveDoc: Y.Doc,
   ): Promise<void> {
-    const res = await withReadClient(deps.pool, workspaceId, (c) => c.query<{ doc: unknown; deleted_at: Date | null; updated_at: Date }>(
-      "select doc, deleted_at, updated_at from nodes where id = $1 and workspace_id = $2",
+    const res = await withReadClient(deps.pool, workspaceId, (c) => c.query<{ doc: unknown; deleted_at: Date | null }>(
+      "select doc, deleted_at from nodes where id = $1 and workspace_id = $2",
       [nodeId, workspaceId],
     ));
     const row = res.rows[0];
     const dbTree: BlockTree = row && !row.deleted_at && isBlockTree(row.doc) ? row.doc : { version: 1, root: [], blocks: {} };
     patchYDocIncremental(dbTree, deps.schema, liveDoc);
-    if (row) documentVersions.set(liveDoc, row.updated_at.toISOString());
+    documentHashes.set(liveDoc, collabDocHash(dbTree));
+    checkpoints.set(liveDoc, Y.encodeStateAsUpdate(liveDoc));
   }
 
   const hocuspocus = new Hocuspocus<CollabContext>({
@@ -153,7 +147,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     async onAuthenticate({ documentName, token, requestHeaders, requestParameters, connectionConfig }: onAuthenticatePayload<CollabContext>) {
       const header = requestHeaders.get("authorization") ?? undefined;
       const cookie = requestHeaders.get("cookie") ?? undefined;
-      const bearer = token || requestParameters.get("token") || header?.replace(/^Bearer\s+/i, "");
+      const bearer = (token || requestParameters.get("token") || header?.replace(/^Bearer\s+/i, ""))?.trim();
       const auth = await resolveBearer(
         deps.pool,
         bearer && bearer !== "cookie" ? `Bearer ${bearer}` : undefined,
@@ -213,9 +207,12 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         connectionConfig.readOnly = true;
       }
 
-      const sessionToken = auth.authKind === "session" ? parseCookieValue(cookie, SESSION_COOKIE_NAME) : undefined;
+      const sessionToken = auth.authKind === "session"
+        ? (bearer?.startsWith(SESSION_PREFIX) ? bearer : parseCookieValue(cookie, SESSION_COOKIE_NAME))
+        : undefined;
       const context = {
         principal: auth.principal,
+        actByPrincipal: auth.actByPrincipal,
         credentialId: auth.credentialId,
         nodeId,
         workspaceId: auth.principal.workspace_id,
@@ -243,20 +240,14 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
 
     async beforeHandleMessage({ document, context }) {
       await recovering.get(document);
-      try {
-        await checkAccess(context);
-      } catch (error) {
-        if (pendingWriters.get(document)?.has(context)) await recoverDocument(document, context);
-        throw error;
-      }
+      await checkAccess(context);
     },
 
     async beforeSync({ document, context, type }) {
-      // Sync step 2 and update both carry client mutations.
       if (type !== 1 && type !== 2) return;
       await recovering.get(document);
-      await evictInvalidConnections(document);
-      await checkAccess(context);
+      await evictInvalidConnections(document, context);
+      await recovering.get(document);
     },
 
     async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload<CollabContext>) {
@@ -264,12 +255,12 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       const principal = context?.principal;
       if (!principal) throw new Error("unauthorized");
       await checkAccess(context);
-      document.on("update", (_update: Uint8Array, origin: unknown) => {
+      document.on("update", (update: Uint8Array, origin: unknown) => {
         const writer = (origin as { source?: string; connection?: { context: CollabContext } } | null);
         if (writer?.source !== "connection" || !writer.connection) return;
-        const writers = pendingWriters.get(document) ?? new Set<CollabContext>();
-        writers.add(writer.connection.context);
-        pendingWriters.set(document, writers);
+        const updates = pendingUpdates.get(document) ?? [];
+        updates.push({ writer: writer.connection.context, update });
+        pendingUpdates.set(document, updates);
       });
 
       // 优先复用 onAuthenticate 阶段已校验的节点元数据，避免第 3 次 assertAccess 与提前 detoast 450KB nodes.doc
@@ -297,17 +288,16 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       if (meta.type !== "doc" && meta.type !== "record") {
         throw new Error("only documents and records can be edited collaboratively");
       }
-      documentVersions.set(document, meta.updatedAt.toISOString());
 
       const loadDbTree = async (): Promise<BlockTree> => {
-        const res = await withReadClient(deps.pool, principal.workspace_id, (c) => c.query<{ doc: unknown; updated_at: Date }>(
-          "select doc, updated_at from nodes where id = $1 and workspace_id = $2",
+        const res = await withReadClient(deps.pool, principal.workspace_id, (c) => c.query<{ doc: unknown }>(
+          "select doc from nodes where id = $1 and workspace_id = $2",
           [nodeId, principal.workspace_id],
         ));
-        const row = res.rows[0];
-        if (row) documentVersions.set(document, row.updated_at.toISOString());
-        const raw = row?.doc;
-        return isBlockTree(raw) ? raw : { version: 1, root: [], blocks: {} };
+        const raw = res.rows[0]?.doc;
+        const tree = isBlockTree(raw) ? raw : { version: 1 as const, root: [], blocks: {} };
+        documentHashes.set(document, collabDocHash(tree));
+        return tree;
       };
 
       try {
@@ -373,51 +363,89 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       }
     },
 
+    async afterLoadDocument({ document }) {
+      checkpoints.set(document, Y.encodeStateAsUpdate(document));
+    },
+
     async onStoreDocument({ document, documentName }: onStoreDocumentPayload<CollabContext>) {
-      const writers = [...(pendingWriters.get(document) ?? [])];
-      const writer = writers.at(-1);
-      if (!writer || recovering.has(document)) return;
-      pendingWriters.delete(document);
+      let updates = pendingUpdates.get(document) ?? [];
+      const initialWriter = updates.at(-1)?.writer;
+      const base = checkpoints.get(document);
+      if (!initialWriter || !base) return;
+      await recovering.get(document);
       const nodeId = parseDocName(documentName);
-      dedupeTopLevelBlocks(document);
-      const snapshotUpdate = Y.encodeStateAsUpdate(document);
-      const expectedUpdatedAt = documentVersions.get(document);
-      const snapshotDoc = new Y.Doc();
-      Y.applyUpdate(snapshotDoc, snapshotUpdate);
+      pendingUpdates.delete(document);
+      const expectedDocHash = documentHashes.get(document);
       const task = (async () => {
+        let filtered = false;
         try {
-          await evictInvalidConnections(document);
-          const result = await persistDocument(
-            { pool: deps.pool, registry: deps.registry, schema: deps.schema },
-            { ...writer, nodeId, ydoc: snapshotDoc, snapshotUpdate, writers, expectedUpdatedAt },
-          );
-          if (result && !result.persisted) {
-            await recoverDocument(document, writer);
-            document.broadcastStateless(JSON.stringify({
-              type: "persist-failed", nodeId, reason: "proposal_required", proposalId: result.proposal.id,
-              message: result.proposal.message ?? "修改已送审，画布已恢复至已保存版本",
-            }));
-            return;
+          for (;;) {
+            const writer = updates.at(-1)?.writer;
+            if (!writer) {
+              await resyncLiveDocFromDb(initialWriter.workspaceId, nodeId, document);
+              return;
+            }
+            if (filtered) {
+              const replay = new Y.Doc();
+              try {
+                Y.applyUpdate(replay, base);
+                for (const { update } of updates) Y.applyUpdate(replay, update);
+                // Independent updates integrate in the checkpoint even if another
+                // writer was revoked. Unresolved dependencies stay out of the projection.
+                const tree = yDocToTree(replay, deps.schema, { authorFallback: writer.principal.id });
+                patchYDocIncremental(tree, deps.schema, document);
+              } finally {
+                replay.destroy();
+              }
+            }
+            dedupeTopLevelBlocks(document);
+            const snapshotUpdate = Y.encodeStateAsUpdate(document);
+            const snapshotDoc = new Y.Doc();
+            Y.applyUpdate(snapshotDoc, snapshotUpdate);
+            try {
+              const result = await persistDocument(
+                { pool: deps.pool, registry: deps.registry, schema: deps.schema },
+                { ...writer, nodeId, ydoc: snapshotDoc, snapshotUpdate, writers: updates.map((item) => item.writer), expectedDocHash },
+              );
+              if (result && !result.persisted) throw new AppError("conflict", result.proposal.message ?? "修改已送审");
+              checkpoints.set(document, snapshotUpdate);
+              if (result?.persisted) {
+                documentHashes.set(document, result.docHash);
+                deps.onDocPersisted?.(writer.workspaceId, nodeId);
+              }
+              document.broadcastStateless(JSON.stringify({ type: "persisted", nodeId, changeId: result?.changeId ?? null }));
+              return;
+            } catch (error) {
+              let invalid = error instanceof CollabWriterRevoked ? error.writer : null;
+              if (!invalid && error instanceof AppError && error.code === "forbidden") {
+                try {
+                  await checkAccess(writer);
+                } catch (authError) {
+                  if (!(authError instanceof CollabWriterRevoked)) throw authError;
+                  invalid = authError.writer;
+                }
+              }
+              if (!invalid) throw error;
+              const invalidKey = collabWriterKey(invalid);
+              for (const connection of document.getConnections()) {
+                if (collabWriterKey(connection.context as CollabContext) === invalidKey) {
+                  connection.close({ code: 4403, reason: "collaboration access revoked" });
+                }
+              }
+              updates = updates.filter(({ writer }) => collabWriterKey(writer) !== invalidKey);
+              filtered = true;
+            } finally {
+              snapshotDoc.destroy();
+            }
           }
-          if (result?.persisted) {
-            documentVersions.set(document, result.updatedAt);
-            deps.onDocPersisted?.(writer.workspaceId, nodeId);
-          }
-          document.broadcastStateless(JSON.stringify({ type: "persisted", nodeId, changeId: result?.changeId ?? null }));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           log(`persist failed for ${nodeId}: ${message}`);
-          try {
-            await recoverDocument(document, writer);
-          } catch (recoveryError) {
-            for (const connection of document.getConnections()) connection.close();
-            log(`recovery failed for ${nodeId}`, recoveryError);
-          }
+          await resyncLiveDocFromDb(initialWriter.workspaceId, nodeId, document);
           document.broadcastStateless(JSON.stringify({ type: "persist-failed", nodeId, message }));
-        } finally {
-          snapshotDoc.destroy();
         }
-      })();
+      })().finally(() => recovering.delete(document));
+      recovering.set(document, task);
 
       activeStores.add(task);
       try {
@@ -485,9 +513,14 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
   ): Promise<void> {
     const liveDoc = hocuspocus.documents.get(nodeId);
     if (liveDoc) {
-      await evictInvalidConnections(liveDoc);
-      await resyncLiveDocFromDb(workspaceId, nodeId, liveDoc);
-      pendingWriters.delete(liveDoc);
+      await recovering.get(liveDoc);
+      const refresh = (async () => {
+        await evictInvalidConnections(liveDoc);
+        await resyncLiveDocFromDb(workspaceId, nodeId, liveDoc);
+        pendingUpdates.delete(liveDoc);
+      })().finally(() => recovering.delete(liveDoc));
+      recovering.set(liveDoc, refresh);
+      await refresh;
       liveDoc.broadcastStateless(
         JSON.stringify({
           type: "external-doc-updated",
@@ -517,7 +550,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
   const revokeTimer = setInterval(() => {
     if (checking) return;
     checking = true;
-    void Promise.all([...hocuspocus.documents.values()].map(evictInvalidConnections))
+    void Promise.all([...hocuspocus.documents.values()].map((document) => evictInvalidConnections(document)))
       .catch((error) => log("collaboration access refresh failed", error))
       .finally(() => { checking = false; });
   }, 1000);

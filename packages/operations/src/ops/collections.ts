@@ -1722,6 +1722,8 @@ function toFilterList(val: unknown): string[] {
   return [String(val)];
 }
 
+const DECIMAL_NUMBER = /^-?[0-9]+(\.[0-9]+)?$/;
+
 /** 在内存里判断一条记录是否命中筛选（支持相对日期值 $today / $past_7_days / $next_7_days / $this_month）。 */
 export function matchesFilter(
   rec: Record<string, unknown>,
@@ -1729,7 +1731,9 @@ export function matchesFilter(
   now: Date = new Date(),
   fieldType?: FieldType,
 ): boolean {
-  const v = rec[f.field];
+  const rawValue = rec[f.field];
+  const v = fieldType === "number" && typeof rawValue === "string" && DECIMAL_NUMBER.test(rawValue)
+    ? Number(rawValue) : rawValue;
   const dateStart = isDateFieldValue(v) ? extractDateStart(v) : null;
   const empty =
     v === undefined ||
@@ -2051,7 +2055,7 @@ function tryBuildLeafSqlFilter(
   if (field.type === "number") {
     const keyP = pushParam(field.id);
     const rawExpr = `(props->>${keyP})`;
-    const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '^-?[0-9]+(\\.[0-9]+)?$' then (${rawExpr})::double precision end)`;
+    const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '${DECIMAL_NUMBER.source}' then (${rawExpr})::double precision end)`;
     switch (f.op) {
       case "empty":
       case "is_empty":
@@ -2203,7 +2207,7 @@ function tryBuildSqlOrderBy(
     if (field.type === "number") {
       const keyP = pushParam(field.id);
       const rawExpr = `(props->>${keyP})`;
-      const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '^-?[0-9]+(\\.[0-9]+)?$' then (${rawExpr})::double precision end)`;
+      const numExpr = `(case when jsonb_typeof(props->${keyP}) = 'number' then (${rawExpr})::double precision when ${rawExpr} ~ '${DECIMAL_NUMBER.source}' then (${rawExpr})::double precision end)`;
       clauses.push(`${numExpr} ${dir} nulls last`);
     } else if (SQL_STRING_SCALAR_TYPES.has(field.type)) {
       const keyP = pushParam(field.id);
@@ -2511,13 +2515,14 @@ export const collectionQuery = defineOp({
     if (hasSorts) {
       matched = [...matched].sort((a, b) => {
         for (const s of input.sorts ?? []) {
-          const lhs = a.props[s.field];
-          const rhs = b.props[s.field];
+          const type = fieldById.get(s.field)?.type;
+          const sortValue = (value: unknown) => type === "number" && typeof value === "string" && DECIMAL_NUMBER.test(value) ? Number(value) : value;
+          const lhs = sortValue(a.props[s.field]);
+          const rhs = sortValue(b.props[s.field]);
           const empty = (value: unknown) => value == null || value === "" || (isDateFieldValue(value) && !extractDateStart(value));
           if (empty(lhs) && empty(rhs)) continue;
           if (empty(lhs)) return 1;
           if (empty(rhs)) return -1;
-          const type = fieldById.get(s.field)?.type;
           const text = type && (SQL_STRING_SCALAR_TYPES.has(type) || type === "createdBy" || type === "lastEditedBy");
           const comparison = text ? Buffer.compare(Buffer.from(String(lhs)), Buffer.from(String(rhs))) : compareValues(lhs, rhs);
           if (comparison !== 0) return s.dir === "asc" ? comparison : -comparison;
@@ -2547,6 +2552,11 @@ export const collectionQuery = defineOp({
 
 /* ---------------------------- 双向关联同步辅助 ---------------------------- */
 
+function setRelationIds(props: Record<string, unknown>, fieldId: string, ids: string[]): void {
+  if (ids.length === 0) delete props[fieldId];
+  else props[fieldId] = ids.length === 1 ? ids[0] : ids;
+}
+
 async function syncBidirectionalRelations(
   c: import("pg").PoolClient,
   ctx: OpContext,
@@ -2554,6 +2564,7 @@ async function syncBidirectionalRelations(
   fields: readonly Field[],
   beforeProps: Record<string, unknown>,
   afterProps: Record<string, unknown>,
+  restoring = false,
 ): Promise<void> {
   const { id: actorId, workspace_id: workspaceId } = ctx.principal;
   const biFields = fields.filter(
@@ -2564,7 +2575,7 @@ async function syncBidirectionalRelations(
   for (const f of biFields) {
     const beforeSet = new Set(extractRelationIds(beforeProps[f.id]));
     const afterSet = new Set(extractRelationIds(afterProps[f.id]));
-    const added = [...afterSet].filter((id) => !beforeSet.has(id) && id !== sourceRecordId);
+    const added = [...afterSet].filter((id) => !beforeSet.has(id));
     const removed = [...beforeSet].filter((id) => !afterSet.has(id) && id !== sourceRecordId);
     if (added.length === 0 && removed.length === 0) continue;
 
@@ -2573,12 +2584,20 @@ async function syncBidirectionalRelations(
       [f.relationTarget, workspaceId],
     );
     const targetCol = targetColRes.rows[0];
-    if (!targetCol) continue;
+    if (!targetCol) {
+      if (!restoring) throw new AppError("bad_request", "双向关联的目标集合不存在");
+      delete afterProps[f.id];
+      continue;
+    }
     const targetFields = SchemaSchema.safeParse(targetCol.props["schema"]).data?.fields ?? [];
     const inverseField = targetFields.find(
-      (tf) => tf.id === f.syncedPropertyId && tf.type === "relation",
+      (tf) => tf.id === f.syncedPropertyId && tf.type === "relation" && tf.bidirectional && tf.syncedPropertyId === f.id,
     );
-    if (!inverseField) continue;
+    if (!inverseField) {
+      if (!restoring) throw new AppError("conflict", "双向关联的反向字段不存在或已变更");
+      delete afterProps[f.id];
+      continue;
+    }
     await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: targetCol.id }, ctx.pool);
 
     const affectedIds = [...new Set([...added, ...removed])];
@@ -2588,10 +2607,16 @@ async function syncBidirectionalRelations(
           and id = any($3::text[]) order by id for update`,
       [workspaceId, f.relationTarget, affectedIds],
     );
+    const found = new Set(targetRecRes.rows.map((record) => record.id));
+    if (added.some((id) => !found.has(id))) {
+      if (!restoring) throw new AppError("bad_request", "新增关联记录不存在或不属于目标集合");
+      setRelationIds(afterProps, f.id, [...afterSet].filter((id) => found.has(id)));
+    }
     const addedSet = new Set(added);
     const removedSet = new Set(removed);
 
     for (const tr of targetRecRes.rows) {
+      if (tr.id === sourceRecordId) continue;
       await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: tr.id }, ctx.pool);
       const curIds = extractRelationIds(tr.props[inverseField.id]);
       const nextList = [...curIds];
@@ -2610,13 +2635,7 @@ async function syncBidirectionalRelations(
       if (!changed) continue;
 
       const nextProps: Record<string, unknown> = { ...tr.props };
-      if (nextList.length === 0) {
-        delete nextProps[inverseField.id];
-      } else if (nextList.length === 1) {
-        nextProps[inverseField.id] = nextList[0];
-      } else {
-        nextProps[inverseField.id] = nextList;
-      }
+      setRelationIds(nextProps, inverseField.id, nextList);
 
       await c.query(
         "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
@@ -2648,12 +2667,31 @@ export async function clearDeletedRecordRelations(c: import("pg").PoolClient, ct
       const next = previous.filter((id) => !deleted.has(id));
       if (next.length === previous.length) continue;
       changed = true;
-      if (next.length === 0) delete props[field.id];
-      else props[field.id] = next.length === 1 ? next[0] : next;
+      setRelationIds(props, field.id, next);
     }
     if (!changed) continue;
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: record.parent_id! }, ctx.pool);
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: record.id }, ctx.pool);
     await c.query("update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",
       [record.id, JSON.stringify(props), ctx.principal.id]);
+    await syncRecordRelationEdges(c, ctx.principal.workspace_id, record.id, fields, props, ctx.principal.id);
+  }
+}
+
+export async function restoreRecordRelations(c: import("pg").PoolClient, ctx: OpContext, restoredIds: string[]) {
+  const records = await c.query<NodeRow & { collection_props: Record<string, unknown> }>(
+    `select n.*, collection.props as collection_props from nodes n
+       join nodes collection on collection.id = n.parent_id and collection.deleted_at is null
+      where n.workspace_id = $1 and n.id = any($2::text[]) and n.type = 'record' and n.deleted_at is null
+      order by n.id for update of n`, [ctx.principal.workspace_id, restoredIds],
+  );
+  for (const record of records.rows) {
+    const fields = SchemaSchema.safeParse(record.collection_props.schema).data?.fields ?? [];
+    const props = { ...record.props };
+    await syncBidirectionalRelations(c, ctx, record.id, fields, {}, props, true);
+    if (JSON.stringify(props) !== JSON.stringify(record.props)) {
+      await c.query("update nodes set props = $2::jsonb where id = $1", [record.id, JSON.stringify(props)]);
+    }
     await syncRecordRelationEdges(c, ctx.principal.workspace_id, record.id, fields, props, ctx.principal.id);
   }
 }
@@ -3114,7 +3152,8 @@ export const collectionUpdateSchema = defineOp({
     // 双向关联：自动在目标集合创建或绑定反向 relation 列，并把 syncedPropertyId 写回双方 schema
     for (let i = 0; i < normalizedFields.length; i++) {
       const f = normalizedFields[i]!;
-      if (f.type !== "relation" || !f.bidirectional || !f.relationTarget) continue;
+      if (f.type !== "relation" || !f.bidirectional) continue;
+      if (!f.relationTarget) throw new AppError("bad_request", "双向关联必须指定目标集合");
 
       if (f.relationTarget === input.collectionId) {
         // 自关联：未指定反向列时默认对称指向自身
@@ -3129,7 +3168,8 @@ export const collectionUpdateSchema = defineOp({
         [f.relationTarget, ctx.principal.workspace_id],
       );
       const targetCol = targetRes.rows[0];
-      if (!targetCol) continue;
+      if (!targetCol) throw new AppError("bad_request", "双向关联的目标集合不存在");
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: targetCol.id }, ctx.pool);
 
       const targetFields = [...(SchemaSchema.safeParse(targetCol.props["schema"]).data?.fields ?? [])];
       const existingIdx = f.syncedPropertyId
@@ -3176,7 +3216,6 @@ export const collectionUpdateSchema = defineOp({
       normalizedFields[i] = { ...f, syncedPropertyId: inverseId };
 
       if (targetDirty) {
-        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: targetCol.id }, ctx.pool);
         const nextTargetProps = { ...targetCol.props, schema: { fields: targetFields } };
         await c.query(
           "update nodes set props = $2::jsonb, updated_by = $3, updated_at = now() where id = $1",

@@ -11,7 +11,7 @@ import {
   syncNodeLinks,
 } from "../links.js";
 import { emitAgentMentionOutboxEvents, syncNodeMentions, type NewlyMentionedAgent } from "../mentions.js";
-import { clearDeletedRecordRelations } from "./collections.js";
+import { clearDeletedRecordRelations, restoreRecordRelations } from "./collections.js";
 import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
@@ -688,8 +688,8 @@ export const nodeList = defineOp({
 });
 
 type CollabWriteContext = OpContext & {
-  beforeCollabWrite?: (c: import("pg").PoolClient) => Promise<void>;
-  afterCollabWrite?: (c: import("pg").PoolClient) => Promise<void>;
+  beforeCollabWrite?: (c: import("pg").PoolClient, doc: unknown) => Promise<void>;
+  afterCollabWrite?: (c: import("pg").PoolClient, doc: BlockTree) => Promise<void>;
 };
 
 async function writeNodeBlocks(
@@ -742,7 +742,7 @@ async function writeNodeBlocks(
     inverse: { kind: "node.restoreDoc", nodeId: row.id, doc: before },
   });
 
-  await ctx.afterCollabWrite?.(c);
+  await ctx.afterCollabWrite?.(c, after);
 
   if (mentionRes.newlyMentionedAgents.length > 0) {
     await emitAgentMentionOutboxEvents(c, {
@@ -841,7 +841,7 @@ export const nodeSetBlocks = defineOp({
       });
     }
 
-    await (ctx as CollabWriteContext).beforeCollabWrite?.(c);
+    await (ctx as CollabWriteContext).beforeCollabWrite?.(c, row.doc);
     const before: BlockTree = isBlockTree(row.doc) ? row.doc : EMPTY_TREE;
     const after = preserveUnchangedBlockMetadata(
       before,
@@ -1575,6 +1575,12 @@ export const nodeRestore = defineOp({
         await syncNodeLinks(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
         await syncNodeMentions(c, ctx.principal.workspace_id, r.id, r.doc, ctx.principal.id);
       }
+    }
+    await restoreRecordRelations(c, ctx, restoredIds);
+    if (restoredRoot.type === "record") {
+      restoredRoot.props = (await c.query<{ props: Record<string, unknown> }>(
+        "select props from nodes where id = $1", [restoredRoot.id],
+      )).rows[0]!.props;
     }
     await recordChange(c, ctx, {
       op: "node.restore",

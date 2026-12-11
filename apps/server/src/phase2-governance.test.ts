@@ -759,6 +759,11 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     [prop.proposal.id, criticBot.id],
   );
   assert.deepEqual(tasks.rows.map((task) => task.scope_grant.relation), ["viewer"]);
+  const dispatch = await pool.query<{ task_id: string }>(
+    `select payload->>'taskId' as task_id from outbox_events
+      where op = 'agent.dispatchTask' and payload->>'proposalId' = $1`, [prop.proposal.id],
+  );
+  assert.equal(dispatch.rows.length, 1);
 
   // 禁止自审
   await assert.rejects(
@@ -806,6 +811,15 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     { proposalId: prop.proposal.id },
   );
   assert.equal(revList.reviews.length, 2);
+
+  await execAs(ownerId, "blockAcl.upsert", {
+    nodeId: doc, blockId: "api-1", subject: `principal:${limitedHumanId}`, effect: "deny_read",
+  });
+  const limitedReviews = await execAs<{ reviews: Array<{ findings: Array<{ blockId?: string }> }> }>(
+    limitedHumanId, "proposal.listReviews", { proposalId: prop.proposal.id },
+  );
+  assert.equal(limitedReviews.reviews.length, 2);
+  assert.ok(limitedReviews.reviews.every(({ findings }) => findings.every(({ blockId }) => blockId !== "api-1")));
 
   // 人类驳回提案并勾选 saveAsGuideline → 自动沉淀到 space_guidelines
   const rejRes = await execAs<{ ok: boolean; guidelineIds?: string[] }>(ownerId, "proposal.reject", {
@@ -925,6 +939,9 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   );
 
   // 在公开块发表评论并 @comment-bot → 应写入 node_mentions 与 agent.mention outbox
+  await execAs(ownerId, "node.patchBlocks", {
+    nodeId: docA, patches: [{ op: "update", blockId: "vis-1", text: "正文 @comment-bot" }],
+  });
   const cmMention = await execAs<{ comment: { id: string } }>(ownerId, "comment.create", {
     nodeId: docA,
     blockId: "vis-1",
@@ -938,6 +955,11 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   );
   assert.equal(outboxEv.rows.length, 1);
   assert.equal(outboxEv.rows[0]!.payload["agentId"], mentionBot.id);
+  const bothSources = await pool.query<{ source: string }>(
+    `select source from node_mentions where source_node_id = $1 and target_principal_id = $2 and block_id = 'vis-1'
+     order by source`, [docA, mentionBot.id],
+  );
+  assert.deepEqual(bothSources.rows, [{ source: "comment" }, { source: "doc" }]);
   await execAs(ownerId, "node.patchBlocks", {
     nodeId: docA, patches: [{ op: "update", blockId: "vis-1", text: "正文重新索引" }],
   });
@@ -1097,9 +1119,13 @@ test("7. 3-Way Merge Undo + deny_write 保护 + 审计锚点 + 公开分享与�
   });
 
   // 3-Way Merge 撤销 patchA：块 A 回退至 A0，同时必须完整保留人类对块 B 的 B1-human！
-  const undoRes = await execAs<{ ok: boolean; skippedBlocks: string[] }>(ownerId, "change.undo", {
-    changeId: patchA.changeId,
-  });
+  const attempts = await Promise.allSettled([1, 2].map(() =>
+    execAs<{ ok: boolean; skippedBlocks: string[] }>(ownerId, "change.undo", { changeId: patchA.changeId }),
+  ));
+  const [success, duplicate] = attempts.sort((a, b) => Number(a.status === "rejected") - Number(b.status === "rejected"));
+  assert.ok(success?.status === "fulfilled" && duplicate?.status === "rejected");
+  assert.match(String(duplicate.reason), /该变更已被撤销/);
+  const undoRes = success.value;
   assert.equal(undoRes.ok, true);
   assert.deepEqual(undoRes.skippedBlocks, []);
 

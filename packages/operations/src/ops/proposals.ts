@@ -1,6 +1,9 @@
+import type { PoolClient } from "pg";
+import { isBlockTree } from "@syno/blocks";
+import { expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import { defineOp, type RiskClass } from "../types.js";
+import { defineOp, type RiskClass, type OpContext } from "../types.js";
 import { createProposal, listProposals, approveProposal, rejectProposal } from "../proposal.js";
 import { describeProposal, resolveTargetNodeId } from "../proposal-describe.js";
 import { evaluateProposalChangesStaleness, type ProposalStaleConflict } from "../proposal-stale.js";
@@ -17,6 +20,7 @@ const ReviewFindingSchema = z.object({
   severity: z.enum(["info", "low", "medium", "high", "critical"]).default("medium"),
   category: z.string().trim().min(1).max(80),
   blockId: z.string().max(64).optional(),
+  nodeId: z.string().max(64).optional(),
   message: z.string().trim().min(1).max(1000),
 });
 
@@ -33,6 +37,63 @@ const ProposalReviewSchema = z.object({
 });
 
 export type ProposalReviewView = z.output<typeof ProposalReviewSchema>;
+
+type ReviewChangeTarget = { id: string; node_id: string | null; payload: Record<string, unknown> | null };
+type ReviewRow = ProposalReviewRow & { reviewer_name: string | null };
+
+async function loadReviewVisibility(c: PoolClient, ctx: OpContext, changes: ReviewChangeTarget[]) {
+  const targets = new Map(changes.map((change) => [change.id, change.node_id ?? resolveTargetNodeId(change.payload ?? {})]));
+  const nodeIds = [...new Set([...targets.values()].filter((id): id is string => Boolean(id)))];
+  const hidden = await loadBulkDenyReadByNode(c, ctx.principal, nodeIds);
+  if (ctx.actByPrincipal) {
+    const delegated = await loadBulkDenyReadByNode(c, ctx.actByPrincipal, nodeIds);
+    for (const [id, denied] of delegated) hidden.set(id, new Set([...(hidden.get(id) ?? []), ...denied]));
+  }
+  if (hidden.size > 0) {
+    const docs = await c.query<{ id: string; doc: unknown }>(
+      "select id, doc from nodes where id = any($1::text[]) and workspace_id = $2",
+      [[...hidden.keys()], ctx.principal.workspace_id],
+    );
+    for (const { id, doc } of docs.rows) {
+      const denied = hidden.get(id)!;
+      if (isBlockTree(doc)) hidden.set(id, new Set([...denied, ...expandWithDescendants(doc, denied)]));
+    }
+  }
+  return { targets, nodeIds, hidden };
+}
+
+function reviewView(
+  row: ReviewRow,
+  visibility: Awaited<ReturnType<typeof loadReviewVisibility>>,
+  nodeId?: string,
+): ProposalReviewView {
+  const findings = (Array.isArray(row.findings) ? row.findings : []).flatMap((finding) => {
+    const { changeId, nodeId: referencedNode } = finding as typeof finding & { changeId?: string; nodeId?: string };
+    const target = changeId ? visibility.targets.get(changeId)
+      : referencedNode ?? (visibility.nodeIds.length === 1 ? visibility.nodeIds[0] : undefined);
+    if (nodeId && target !== nodeId) return [];
+    if (target && !visibility.nodeIds.includes(target)) return [];
+    const candidates = target ? [target] : visibility.nodeIds;
+    if (finding.blockId && candidates.some((id) => visibility.hidden.get(id)?.has(finding.blockId!))) return [];
+    const parsed = ReviewFindingSchema.safeParse({
+      ...finding,
+      ...(target ? { nodeId: target } : {}),
+      severity: ["info", "low", "medium", "high", "critical"].includes(finding.severity) ? finding.severity : "medium",
+    });
+    return parsed.success ? [parsed.data] : [];
+  });
+  return {
+    id: row.id,
+    proposalId: row.proposal_id,
+    reviewerPrincipalId: row.reviewer_principal_id ?? "system",
+    reviewerName: row.reviewer_name ?? "未知审阅者",
+    reviewerKind: row.reviewer_kind,
+    verdict: row.verdict,
+    riskSummary: row.risk_summary,
+    findings,
+    createdAt: row.created_at.toISOString(),
+  };
+}
 
 const ProposalResolutionSchema = z.object({
   acceptedCount: z.number(),
@@ -349,6 +410,7 @@ export const proposalList = defineOp({
     const allNodeIds = new Set<string>();
     const allDirectSpaceIds = new Set<string>();
 
+    const changesByProposal = new Map<string, ChangeRow[]>();
     const pendingChangesByProposal = new Map<string, ChangeRow[]>();
     if (allProposalIds.length > 0) {
       const changeRows = await c.query<ChangeRow>(
@@ -360,6 +422,9 @@ export const proposalList = defineOp({
       );
       for (const row of changeRows.rows) {
         const pid = row.proposal_id!;
+        const records = changesByProposal.get(pid) ?? [];
+        records.push(row);
+        changesByProposal.set(pid, records);
         if (row.status === "pending_approval") {
           const plist = pendingChangesByProposal.get(pid) ?? [];
           plist.push(row);
@@ -470,28 +535,15 @@ export const proposalList = defineOp({
           order by pr.created_at desc`,
         [ctx.principal.workspace_id, allProposalIds],
       );
+      const visibilityByProposal = new Map<string, Awaited<ReturnType<typeof loadReviewVisibility>>>();
       for (const rv of revRows.rows) {
+        let visibility = visibilityByProposal.get(rv.proposal_id);
+        if (!visibility) {
+          visibility = await loadReviewVisibility(c, ctx, changesByProposal.get(rv.proposal_id) ?? []);
+          visibilityByProposal.set(rv.proposal_id, visibility);
+        }
         const list = reviewsByProposal.get(rv.proposal_id) ?? [];
-        list.push({
-          id: rv.id,
-          proposalId: rv.proposal_id,
-          reviewerPrincipalId: rv.reviewer_principal_id ?? "system",
-          reviewerName: rv.reviewer_name ?? "未知审阅者",
-          reviewerKind: rv.reviewer_kind,
-          verdict: rv.verdict,
-          riskSummary: rv.risk_summary,
-          findings: Array.isArray(rv.findings)
-            ? rv.findings.map((f) => ({
-                severity: (["info", "low", "medium", "high", "critical"].includes(f.severity)
-                  ? f.severity
-                  : "medium") as "info" | "low" | "medium" | "high" | "critical",
-                category: f.category,
-                ...(f.blockId ? { blockId: f.blockId } : {}),
-                message: f.message,
-              }))
-            : [],
-          createdAt: rv.created_at.toISOString(),
-        });
+        list.push(reviewView(rv, visibility, input.nodeId));
         reviewsByProposal.set(rv.proposal_id, list);
       }
     }
@@ -870,27 +922,10 @@ export const proposalListReviews = defineOp({
         order by pr.created_at desc`,
       [ctx.principal.workspace_id, proposal.id],
     );
-    return {
-      reviews: revRows.rows.map((rv) => ({
-        id: rv.id,
-        proposalId: rv.proposal_id,
-        reviewerPrincipalId: rv.reviewer_principal_id ?? "system",
-        reviewerName: rv.reviewer_name ?? "未知审阅者",
-        reviewerKind: rv.reviewer_kind,
-        verdict: rv.verdict,
-        riskSummary: rv.risk_summary,
-        findings: Array.isArray(rv.findings)
-          ? rv.findings.map((f) => ({
-              severity: (["info", "low", "medium", "high", "critical"].includes(f.severity)
-                ? f.severity
-                : "medium") as "info" | "low" | "medium" | "high" | "critical",
-              category: f.category,
-              ...(f.blockId ? { blockId: f.blockId } : {}),
-              message: f.message,
-            }))
-          : [],
-        createdAt: rv.created_at.toISOString(),
-      })),
-    };
+    const changes = await c.query<ReviewChangeTarget>(
+      "select id, node_id, payload from changes where proposal_id = $1", [proposal.id],
+    );
+    const visibility = await loadReviewVisibility(c, ctx, changes.rows);
+    return { reviews: revRows.rows.map((row) => reviewView(row, visibility)) };
   },
 });
