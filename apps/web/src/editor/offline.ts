@@ -137,3 +137,8 @@ export async function clearLocalMirror(principalId: string, nodeId: string): Pro
   hotYDocCache.delete(localMirrorKey(principalId, nodeId));
   if (typeof indexedDB !== "undefined") await clearDocument(localMirrorKey(principalId, nodeId));
 }
+
+/** Hocuspocus also uses its generic permission-denied fallback for loading errors. */
+export function isCollabAccessDenied(reason: string): boolean {
+  return /\b(?:forbidden|unauthori[sz]ed|access (?:denied|revoked)|invalid (?:credentials?|token))\b|无权|权限不足|权限已撤销|凭据|需要 viewer 权限|受限块.*块级隐私/i.test(reason);
+}

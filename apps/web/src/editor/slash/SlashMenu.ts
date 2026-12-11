@@ -4,7 +4,8 @@ import Suggestion, { type SuggestionProps, type SuggestionKeyDownProps } from "@
 import { ReactRenderer } from "@tiptap/react";
 import tippy, { type Instance as TippyInstance } from "tippy.js";
 import { callOp } from "../../lib/api.ts";
-import SlashMenuList from "./SlashMenuList.tsx";
+import SlashMenuList, { type SlashMenuListHandle } from "./SlashMenuList.tsx";
+import { matchSlashCommands } from "./match-commands.ts";
 import { requestBlockPicker, requestPagePicker } from "../nodelink/NodeLink.tsx";
 import { requestImagePicker } from "../blocks/imageUpload.ts";
 import {
@@ -568,7 +569,6 @@ export const SlashMenu = Extension.create({
       Suggestion({
         editor: this.editor,
         char: "/",
-        initialItems: SLASH_COMMANDS,
         items: async ({ editor, query }): Promise<SlashCommand[]> => {
           const { token, spaceId } = getInlineDbContext(editor);
           if (token && (promptRequest?.token !== token || promptRequest.spaceId !== spaceId)) {
@@ -578,21 +578,20 @@ export const SlashMenu = Extension.create({
             promptRequest = { token, spaceId, items };
           }
           const commands = token && promptRequest ? [...SLASH_COMMANDS, ...await promptRequest.items] : SLASH_COMMANDS;
-          const q = query.trim().toLowerCase();
-          if (!q) return commands;
-          return commands.filter((cmd) =>
-            cmd.title.toLowerCase().includes(q) || cmd.description.toLowerCase().includes(q) ||
-            cmd.keywords?.some((keyword) => keyword.toLowerCase().includes(q)),
-          );
+          return matchSlashCommands(commands, query);
         },
         render: () => {
-          let renderer: ReactRenderer<{ onKeyDown: (p: SuggestionKeyDownProps) => boolean }>;
+          let renderer: ReactRenderer<SlashMenuListHandle>;
           let popup: TippyInstance[];
+          let latestProps: SuggestionProps<SlashCommand>;
+          const visibleItems = (props: SuggestionProps<SlashCommand>) =>
+            props.loading ? { ...props, items: matchSlashCommands(SLASH_COMMANDS, props.query) } : props;
 
           return {
-            onStart(props: SuggestionProps) {
+            onStart(props: SuggestionProps<SlashCommand>) {
+              latestProps = visibleItems(props);
               renderer = new ReactRenderer(SlashMenuList, {
-                props,
+                props: latestProps,
                 editor: props.editor,
               });
 
@@ -611,8 +610,9 @@ export const SlashMenu = Extension.create({
                 arrow: false,
               });
             },
-            onUpdate(props: SuggestionProps) {
-              renderer.updateProps(props);
+            onUpdate(props: SuggestionProps<SlashCommand>) {
+              latestProps = visibleItems(props);
+              renderer.updateProps(latestProps);
               popup[0]?.setProps({
                 getReferenceClientRect: props.clientRect as () => DOMRect,
               });
@@ -622,7 +622,11 @@ export const SlashMenu = Extension.create({
                 popup[0]?.hide();
                 return true;
               }
-              return renderer.ref?.onKeyDown(props) ?? false;
+              if (props.event.key === "Enter" && !renderer.ref && latestProps.items[0]) {
+                latestProps.command(latestProps.items[0]);
+                return true;
+              }
+              return renderer.ref?.onKeyDown(props, latestProps) ?? false;
             },
             onExit() {
               promptRequest = undefined;

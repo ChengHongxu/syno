@@ -48,6 +48,7 @@ export function useShellOfflineSync({
   const [principalId, setPrincipalId] = useState(() => getCacheAccess(token)?.principalId ?? "");
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>([]);
   const [syncingQueue, setSyncingQueue] = useState(false);
+  const [lockRetryAt, setLockRetryAt] = useState(0);
   const [storageError, setStorageError] = useState(false);
   const flushing = useRef(false);
   const [isOffline, setIsOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
@@ -120,9 +121,15 @@ export function useShellOfflineSync({
     setSyncingQueue(true);
     if (force) setStorageError(false);
     try {
-      const { flushOfflineQueue } = await import("../../lib/offline-queue-flush.ts");
-      const res = await flushOfflineQueue({ principalId, token, callOpFn: callOp, force, signal: access.signal });
+      if (await getPrincipalId(token) !== principalId || access.signal.aborted) return;
+      const { tryFlushOfflineQueue } = await import("../../lib/offline-queue-flush.ts");
+      const res = await tryFlushOfflineQueue({ principalId, token, callOpFn: callOp, force, signal: access.signal });
       if (access.signal.aborted) return;
+      if (!res) {
+        setLockRetryAt(Date.now() + 1_000);
+        return;
+      }
+      setLockRetryAt(0);
       if (res.syncedCount > 0) {
         callbacks.current.onSyncedNodes();
         callbacks.current.onNotice({
@@ -138,7 +145,7 @@ export function useShellOfflineSync({
     }
   }, [principalId, token, reportQueueError]);
 
-  const retryAt = offlineQueueRetryAt(offlineQueue);
+  const retryAt = Math.max(lockRetryAt, offlineQueueRetryAt(offlineQueue));
   useEffect(() => {
     if (isOffline || storageError || syncingQueue || !Number.isFinite(retryAt)) return;
     const timer = window.setTimeout(() => void flush(false), Math.max(0, retryAt - Date.now()));

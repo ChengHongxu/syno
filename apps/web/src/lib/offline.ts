@@ -24,14 +24,6 @@ export async function getCacheStatus(): Promise<CacheStatus | null> {
   });
 }
 
-/** 登出时通知 Service Worker 清理私有 API 缓存 */
-export function clearApiCache(): void {
-  if (!("serviceWorker" in navigator)) return;
-  navigator.serviceWorker.getRegistration().then((reg) => {
-    reg?.active?.postMessage({ type: "CLEAR_API_CACHE" });
-  }).catch(() => {});
-}
-
 /** 监听浏览器网络在线/离线状态变化，返回取消监听函数 */
 export function onNetworkChange(cb: (online: boolean) => void): () => void {
   const onOnline = () => cb(true);

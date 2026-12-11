@@ -116,7 +116,7 @@ export default function CalendarView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const today = useMemo(() => new Date(), []);
   const todayYmd = useMemo(() => toLocalYmd(today), [today]);
@@ -151,12 +151,9 @@ export default function CalendarView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    mergeRelationTitles(createdEvent.relationTitles);
-    setRecords((prev) =>
-      prev.some((r) => r.id === createdEvent.record.id) ? prev : [...prev, createdEvent.record],
-    );
+    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
     setPeekId(createdEvent.record.id);
-  }, [createdEvent, mergeRelationTitles]);
+  }, [createdEvent, addCreatedRecord]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -266,12 +263,7 @@ export default function CalendarView({
         },
         token,
       );
-      mergeRelationTitles(res.relationTitles);
-      setRecords((prev) => {
-        if (prev.some((r) => r.id === res.record.id)) return prev;
-        setTotal((t) => t + 1);
-        return [...prev, res.record];
-      });
+      addCreatedRecord(res.record, res.relationTitles);
       setPeekId(res.record.id);
       onRecordsChanged?.();
       setError(null);

@@ -22,6 +22,7 @@ import { fetchWorkspacePresence } from "../layout/shell/useShellPresence.ts";
 import {
   clearLocalMirror,
   getHotYDocState,
+  isCollabAccessDenied,
   openLocalMirror,
   setHotYDocState,
   type LocalMirror,
@@ -202,6 +203,7 @@ export function useEditorCollab({
   const [synced, setSynced] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
   const [accessDenied, setAccessDenied] = useState(false);
   const accessDeniedRef = useRef(false);
+  const pendingMirrorClear = useRef<{ nodeId: string; epoch: number } | null>(null);
   const [serverReadOnly, setServerReadOnly] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [persistedVersion, setPersistedVersion] = useState(0);
@@ -253,6 +255,11 @@ export function useEditorCollab({
         });
 
     const openForPrincipal = (principalId: string) => {
+      const pending = pendingMirrorClear.current;
+      if (pending?.nodeId === nodeId && pending.epoch === authEpoch) {
+        void clearLocalMirror(principalId, nodeId).catch(() => {});
+        return;
+      }
       if (cancelled || accessDeniedRef.current) return;
       principalIdRef.current = principalId;
       mirror = openLocalMirror(principalId, nodeId, ydoc);
@@ -284,7 +291,7 @@ export function useEditorCollab({
     return () => {
       cancelled = true;
       resolveMirrorGate?.();
-      if (principalIdRef.current && !accessDeniedRef.current) {
+      if (principalIdRef.current && pendingMirrorClear.current?.nodeId !== nodeId) {
         setHotYDocState(principalIdRef.current, nodeId, ydoc);
       }
       mirrorRef.current = null;
@@ -411,18 +418,21 @@ export function useEditorCollab({
       },
       onAuthenticationFailed({ reason }: { reason: string }) {
         if (disposed || accessDeniedRef.current) return;
-        // Hocuspocus delivers this callback only for an explicit server denial.
+        const explicitDenial = isCollabAccessDenied(reason);
         accessDeniedRef.current = true;
         setAccessDenied(true);
         setSynced(false);
         setLocalReady(false);
         setLoadError(reason && !/^(permission-denied|unauthorized|forbidden)$/i.test(reason)
-          ? reason : "没有权限打开这篇文档");
+          ? reason : explicitDenial ? "没有权限打开这篇文档" : "无法打开文档，请稍后重试");
         setStatus("error");
-        const principalId = principalIdRef.current;
-        mirrorRef.current?.destroy();
-        mirrorRef.current = null;
-        if (principalId) void clearLocalMirror(principalId, nodeId).catch(() => {});
+        if (explicitDenial) {
+          pendingMirrorClear.current = { nodeId, epoch: authEpoch };
+          const principalId = principalIdRef.current || getCachedPrincipalSelf(token)?.id;
+          mirrorRef.current?.destroy();
+          mirrorRef.current = null;
+          if (principalId) void clearLocalMirror(principalId, nodeId).catch(() => {});
+        }
         // Detach this document without disconnecting other documents on the shared socket.
         queueMicrotask(() => {
           disposed = true;
@@ -590,7 +600,7 @@ export function useEditorCollab({
       if (providerAwareness) providerAwareness.off("change", emitPresence);
       ydoc.off("update", markEditing);
       if (editingTimer !== null) window.clearTimeout(editingTimer);
-      if (principalIdRef.current && !accessDeniedRef.current) {
+      if (principalIdRef.current && pendingMirrorClear.current?.nodeId !== nodeId) {
         setHotYDocState(principalIdRef.current, nodeId, ydoc);
       }
       provider.destroy();

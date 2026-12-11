@@ -4,12 +4,10 @@ import { SLASH_GROUP_ORDER, type SlashCommand } from "./SlashMenu.ts";
 import { SLASH_ICONS } from "../../components/icons.tsx";
 import styles from "./SlashMenuList.module.css";
 
-interface Props extends SuggestionProps {
-  items: SlashCommand[];
-}
+type Props = SuggestionProps<SlashCommand>;
 
 export interface SlashMenuListHandle {
-  onKeyDown: (props: SuggestionKeyDownProps) => boolean;
+  onKeyDown: (key: SuggestionKeyDownProps, latest: Props) => boolean;
 }
 
 const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
@@ -26,7 +24,13 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
   }, [selected]);
 
   useImperativeHandle(ref, () => ({
-    onKeyDown({ event }: SuggestionKeyDownProps) {
+    onKeyDown({ event }, latest) {
+      if (event.key === "Enter") {
+        const item = latest.items[props.query === latest.query ? selected : 0] ?? latest.items[0];
+        if (!item) return false;
+        latest.command(item);
+        return true;
+      }
       if (event.key === "ArrowUp") {
         if (!props.items.length) return true;
         setSelected((s) => (s - 1 + props.items.length) % props.items.length);
@@ -36,14 +40,6 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
         if (!props.items.length) return true;
         setSelected((s) => (s + 1) % props.items.length);
         return true;
-      }
-      if (event.key === "Enter") {
-        const item = props.items[selected];
-        if (item) {
-          props.command(item);
-          return true;
-        }
-        return false;
       }
       return false;
     },

@@ -11,7 +11,11 @@
  */
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import https from "node:https";
+import { syncBuiltinESMExports } from "node:module";
+import { Readable } from "node:stream";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -740,7 +744,7 @@ test("5. prompt.create 动态出现在 MCP prompts/list，并可通过 prompts/g
   assert.ok(msgText.includes("Phase 3"));
 });
 
-test("6. MCP Apps SEP-1865：注册校验、fetchUi（builtin 与 mocked remote + CSP）及 invokeOp 白名单/确认门禁", async () => {
+test("6. MCP Apps SEP-1865：注册校验、fetchUi（builtin 与 mocked remote + CSP）及 invokeOp 白名单/确认门禁", async (t) => {
   // 6a. 校验 ui:// 与 SSRF 拦截
   await assert.rejects(
     registry.execute(
@@ -792,7 +796,7 @@ test("6. MCP Apps SEP-1865：注册校验、fetchUi（builtin 与 mocked remote 
   assert.ok(builtinUi.cspHeader.includes("connect-src https://api.example.com"));
   assert.deepEqual(builtinUi.allowedOps, ["node.query", "node.updateProps"]);
 
-  // 6c. 注册远端公网 IP MCP App，使用 mocked fetch 校验 JSON-RPC resources/read 与严格 CSP
+  // 6c. 注册远端公网 IP MCP App，使用模拟 MCP 服务校验 JSON-RPC resources/read 与严格 CSP
   const { app: remoteApp } = (await registry.execute(
     "mcpApp.register",
     {
@@ -804,37 +808,27 @@ test("6. MCP Apps SEP-1865：注册校验、fetchUi（builtin 与 mocked remote 
     makeCtx(ownerRow),
   )) as { app: { id: string } };
 
-  const origFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url === "https://93.184.216.34/mcp") {
-        const reqJson = JSON.parse(String(init?.body ?? "{}")) as {
-          method: string;
-          params?: { uri?: string };
-        };
-        assert.equal(reqJson.method, "resources/read");
-        assert.equal(reqJson.params?.uri, "ui://reports/summary");
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: "mock",
-            result: {
-              contents: [
-                {
-                  uri: "ui://reports/summary",
-                  mimeType: "text/html",
-                  text: "<!doctype html><html><body><h1>Remote SEP-1865 Widget</h1></body></html>",
-                },
-              ],
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
+  t.mock.method(https, "request", (url: URL, _options: unknown, onResponse: (response: unknown) => void) => {
+    assert.equal(url.href, "https://93.184.216.34/mcp");
+    return Object.assign(new EventEmitter(), { end(body: string) {
+      const request = JSON.parse(body);
+      let result: unknown;
+      if (request.method === "initialize") {
+        result = { protocolVersion: request.params.protocolVersion };
+      } else if (request.method === "resources/read") {
+        assert.equal(request.params.uri, "ui://reports/summary");
+        result = { contents: [{ text: "<h1>Remote SEP-1865 Widget</h1>" }] };
+      } else {
+        assert.equal(request.method, "notifications/initialized");
       }
-      return origFetch(input, init);
-    }) as typeof fetch;
-
+      onResponse(Object.assign(Readable.from(request.id ? [JSON.stringify({ jsonrpc: "2.0", id: request.id, result })] : []), {
+        statusCode: request.id ? 200 : 202,
+        headers: { "content-type": "application/json" },
+      }));
+    } });
+  });
+  syncBuiltinESMExports();
+  try {
     const remoteUi = (await registry.execute(
       "mcpApp.fetchUi",
       { appId: remoteApp.id },
@@ -843,7 +837,8 @@ test("6. MCP Apps SEP-1865：注册校验、fetchUi（builtin 与 mocked remote 
     assert.ok(remoteUi.html.includes("Remote SEP-1865 Widget"));
     assert.ok(remoteUi.cspHeader.includes("connect-src 'none'"));
   } finally {
-    globalThis.fetch = origFetch;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
   }
 
   // 6d. mcpApp.invokeOp：allowed_ops 白名单拦截 + userConfirmed 门禁 + 成功执行

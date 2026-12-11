@@ -137,7 +137,7 @@ export default function TableView({
 }: Props) {
   const {
     fields, setFields, rows, setRows, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, queryFilters, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, queryFilters, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const primaryFieldId = useMemo(() => getPrimaryFieldId(fields), [fields]);
 
@@ -200,16 +200,11 @@ export default function TableView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    mergeRelationTitles(createdEvent.relationTitles);
-    setRows((prev) => {
-      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
-      setTotal((t) => t + 1);
-      return [...prev, createdEvent.record];
-    });
+    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
     if (createdEvent.fromTemplate) {
       setSelectedRecord(createdEvent.record);
     }
-  }, [createdEvent, mergeRelationTitles]);
+  }, [createdEvent, addCreatedRecord]);
 
   // 表内搜索过滤
   const visibleRows = useMemo(() => {
@@ -384,12 +379,7 @@ export default function TableView({
         { collectionId, values },
         token,
       );
-      mergeRelationTitles(data.relationTitles);
-      setRows((prev) => {
-        if (prev.some((r) => r.id === data.record.id)) return prev;
-        setTotal((t) => t + 1);
-        return [...prev, data.record];
-      });
+      addCreatedRecord(data.record, data.relationTitles);
       onRecordsChanged?.();
       setError(null);
     } catch (e) {

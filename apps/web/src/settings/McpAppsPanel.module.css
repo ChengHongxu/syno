@@ -127,12 +127,6 @@
   font-size: var(--text-2xs);
 }
 
-@media (max-width: 680px) {
-  .formGrid {
-    grid-template-columns: 1fr;
-  }
-}
-
 .panel { composes: panel from "./SettingsPanelShared.module.css"; }
 
 .body { composes: body from "./SettingsPanelShared.module.css"; }

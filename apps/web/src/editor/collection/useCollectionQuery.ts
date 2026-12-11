@@ -41,6 +41,8 @@ export function useCollectionQuery({ collectionId, token, filters, filterCombina
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const request = useRef({ seq: 0, busy: false, cursor: null as string | null });
+  type CreatedRecord = { row: RecordRow; titles?: Record<string, string> };
+  const creatingDuringLoad = useRef<CreatedRecord[] | null>(null);
   const onFieldsRef = useRef(onFields);
   useLayoutEffect(() => { onFieldsRef.current = onFields; }, [onFields]);
   const queryFilters = useQueryFilters(filters, fields);
@@ -49,24 +51,25 @@ export function useCollectionQuery({ collectionId, token, filters, filterCombina
     if (extra) setRelationTitles((prev) => ({ ...prev, ...extra }));
   }, []);
 
-  const query = useCallback((cursor?: string) => callOp<CollectionQueryResult>("collection.query", {
+  const query = useCallback((cursor?: string, fresh = false) => callOp<CollectionQueryResult>("collection.query", {
     collectionId,
     limit: COLLECTION_PAGE_SIZE,
     cursor,
     sorts: sorts.length ? sorts : undefined,
     ...buildFilterQueryParams(queryFilters, filterCombinator),
-  }, token), [collectionId, token, sorts, queryFilters, filterCombinator]);
+  }, token, { fresh }), [collectionId, token, sorts, queryFilters, filterCombinator]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (created: CreatedRecord[] = []) => {
     const requestedAt = performance.now();
     const seq = ++request.current.seq;
+    creatingDuringLoad.current = created;
     Object.assign(request.current, { busy: true, cursor: null });
     setLoading(true);
     setLoadingMore(false);
     setNextCursor(null);
     setError(null);
     try {
-      const data = await withDefaultSchema(collectionId, token, query);
+      const data = await withDefaultSchema(collectionId, token, () => query(undefined, created.length > 0));
       if (request.current.seq !== seq) return;
       onFieldsRef.current(data.fields, {
         templates: data.templates ?? [],
@@ -75,9 +78,10 @@ export function useCollectionQuery({ collectionId, token, filters, filterCombina
         requestedAt,
       });
       setFields(data.fields);
-      setRows(appendRows([], data.rows));
-      setTotal(data.total ?? data.rows.length);
-      setRelationTitles(data.relationTitles ?? {});
+      const page = appendRows(appendRows([], data.rows), created.map(({ row }) => row));
+      setRows(page);
+      setTotal(Math.max(data.total ?? 0, page.length));
+      setRelationTitles(Object.assign({}, data.relationTitles, ...created.map(({ titles }) => titles)));
       request.current.cursor = data.nextCursor ?? null;
       setNextCursor(request.current.cursor);
     } catch (err) {
@@ -85,10 +89,18 @@ export function useCollectionQuery({ collectionId, token, filters, filterCombina
     } finally {
       if (request.current.seq === seq) {
         request.current.busy = false;
+        creatingDuringLoad.current = null;
         setLoading(false);
       }
     }
   }, [collectionId, token, query]);
+
+  const addCreatedRecord = useCallback((row: RecordRow, titles?: Record<string, string>) => {
+    setRows((prev) => appendRows(prev, [row]));
+    setTotal((prev) => prev + 1);
+    mergeRelationTitles(titles);
+    if (creatingDuringLoad.current) void load([...creatingDuringLoad.current, { row, titles }]);
+  }, [load, mergeRelationTitles]);
 
   const loadMore = useCallback(async () => {
     const { cursor, busy } = request.current;
@@ -122,6 +134,6 @@ export function useCollectionQuery({ collectionId, token, filters, filterCombina
 
   return {
     fields, setFields, rows, setRows, total, setTotal, nextCursor, queryFilters,
-    relationTitles, mergeRelationTitles, error, setError, loading, loadingMore, load, loadMore,
+    relationTitles, mergeRelationTitles, addCreatedRecord, error, setError, loading, loadingMore, load, loadMore,
   };
 }

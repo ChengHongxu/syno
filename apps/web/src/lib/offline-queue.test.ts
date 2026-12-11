@@ -396,3 +396,31 @@ test("完成旧标题的同步后仍保留发送期间的新标题", async () =>
   assert.equal(result.syncedCount, 1);
   assert.equal(listOfflineQueue(principalId, storage).map((item) => item.kind === "update_title" && item.title).join(), "Latest");
 });
+
+test("queue replay waits for the cross-tab lock and reads the queue after acquiring it", async () => {
+  const { tryFlushOfflineQueue } = await import("./offline-queue-flush.ts");
+  const storage = new MemoryStorage();
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+  const item = enqueueOfflineItem("p", { kind: "update_title", nodeId: "n", title: "Old" }, storage);
+  let available = false;
+  let calls = 0;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    onLine: true, locks: { request(name: string, options: LockOptions, callback: (lock: Lock | null) => unknown) {
+      assert.equal(name, "syno-offline-queue-flush");
+      assert.equal(options.ifAvailable, true);
+      if (!available) return callback(null);
+      storage.removeItem(queueStorageKey("p"));
+      return callback({ name, mode: "exclusive" });
+    } },
+  } });
+  try {
+    const opts = { principalId: "p", token: "tok", storage, callOpFn: async () => { calls++; return {} as never; } };
+    assert.equal(await tryFlushOfflineQueue(opts), null);
+    assert.equal(listOfflineQueue("p", storage)[0]?.id, item.id);
+    available = true;
+    assert.equal((await tryFlushOfflineQueue(opts))?.syncedCount, 0);
+    assert.equal(calls, 0);
+  } finally {
+    Object.defineProperty(globalThis, "navigator", descriptor);
+  }
+});

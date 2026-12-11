@@ -48,7 +48,7 @@ export default function ListView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, queryFilters, load, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, queryFilters, load, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const fields = useMemo(() => {
     if (visibleFields && visibleFields.length > 0) {
@@ -80,16 +80,11 @@ export default function ListView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    mergeRelationTitles(createdEvent.relationTitles);
-    setRecords((prev) => {
-      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
-      setTotal((t) => t + 1);
-      return [...prev, createdEvent.record];
-    });
+    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
     if (createdEvent.fromTemplate) {
       setPeekId(createdEvent.record.id);
     }
-  }, [createdEvent, mergeRelationTitles]);
+  }, [createdEvent, addCreatedRecord]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {

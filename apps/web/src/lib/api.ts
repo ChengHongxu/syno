@@ -13,6 +13,8 @@ import {
   putCachedOp,
 } from "./idb-cache.ts";
 
+import { readCookieGeneration, readSession, writeSession } from "./app-session.ts";
+
 export interface ApiError {
   code: string;
   message: string;
@@ -160,6 +162,7 @@ function invalidateAfterWrite(access: CacheAccess, name: string, body: unknown):
     clearMemCacheOps(memToInvalidate);
   }
   if (opsToInvalidate.length > 0) {
+    if (!memToInvalidate.length) cacheEpoch += 1;
     void invalidateOps(access, opsToInvalidate);
   }
 
@@ -186,12 +189,13 @@ export function callOp<T>(
   name: string,
   body: unknown,
   token: string,
+  options?: { fresh: boolean },
 ): Promise<T> {
   const cacheable = CACHEABLE_READ_OPS.has(name);
-  const dedupe = DEDUPE_READ_OPS.has(name);
+  const dedupe = !options?.fresh && DEDUPE_READ_OPS.has(name);
   const requestAuthEpoch = authEpoch;
   const access = getCacheAccess(token);
-  const ttl = access ? MEM_TTL_MS[name] ?? 0 : 0;
+  const ttl = access && dedupe ? MEM_TTL_MS[name] ?? 0 : 0;
   const reqKey = dedupe ? stableStringify([requestAuthEpoch, token, name, body ?? {}]) : "";
 
   if (ttl > 0) {
@@ -208,9 +212,16 @@ export function callOp<T>(
   }
 
   const epoch = cacheEpoch;
+  const cookieGeneration = token === "cookie" ? readCookieGeneration() : null;
+  const isCurrent = () => requestAuthEpoch === authEpoch &&
+    (token !== "cookie" || cookieGeneration === readCookieGeneration());
+  const readFallback = (): Promise<T | null> => {
+    const scope = isCurrent() ? access ?? restorePrincipal(token)?.access : null;
+    return scope ? readOfflineCache<T>(scope, name, body).then((data) => isCurrent() ? data : null) : Promise.resolve(null);
+  };
   const run = async (): Promise<T> => {
-    if (access && cacheable && typeof navigator !== "undefined" && navigator.onLine === false) {
-      const cached = await readOfflineCache<T>(access, name, body);
+    if (cacheable && globalThis.navigator?.onLine === false) {
+      const cached = await readFallback();
       if (cached !== null) return cached;
     }
 
@@ -226,8 +237,8 @@ export function callOp<T>(
         const raw = (await res.json().catch(() => null)) as { error?: ApiError } | null;
         const apiErr = raw?.error;
         if (!apiErr && (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504)) {
-          if (access && cacheable) {
-            const cached = await readOfflineCache<T>(access, name, body);
+          if (cacheable) {
+            const cached = await readFallback();
             if (cached !== null) return cached;
           }
           throw new SynoApiError("backend_unavailable", "后端服务暂不可用（请确认服务端已启动）", res.status);
@@ -236,7 +247,7 @@ export function callOp<T>(
       }
 
       const data = (await res.json()) as T;
-      if (requestAuthEpoch !== authEpoch) throw new SynoApiError("unauthorized", "登录状态已变更", 401);
+      if (!isCurrent()) throw new SynoApiError("unauthorized", "登录状态已变更", 401);
       notifyNetworkLive();
       const currentAccess = access ?? getCacheAccess(token);
       if (currentAccess) {
@@ -246,8 +257,8 @@ export function callOp<T>(
       }
       return data;
     } catch (err) {
-      if (access && cacheable && isNetworkFailure(err)) {
-        const cached = await readOfflineCache<T>(access, name, body);
+      if (cacheable && isNetworkFailure(err)) {
+        const cached = await readFallback();
         if (cached !== null) return cached;
       }
       throw err;
@@ -275,16 +286,44 @@ export interface PrincipalSelf {
   email?: string | null;
 }
 
-let principalCache: { token: string; self: PrincipalSelf; access: CacheAccess } | null = null;
-
-export function getCacheAccess(token?: string): CacheAccess | null {
-  return principalCache && (token === undefined || token === principalCache.token) ? principalCache.access : null;
+interface CachedPrincipal {
+  token: string;
+  self: PrincipalSelf;
+  access: CacheAccess;
+  cookieGeneration: string | null;
+  verifiedOnline: boolean;
 }
+
+let principalCache: CachedPrincipal | null = null;
 let principalPromise: { token: string; promise: Promise<PrincipalSelf> } | null = null;
 
-/** 同步读取已缓存的自身主体信息（未命中返回 null） */
+function currentPrincipal(token?: string): CachedPrincipal | null {
+  const cached = principalCache;
+  if (!cached || (token !== undefined && token !== cached.token)) return null;
+  return cached.token !== "cookie" || cached.cookieGeneration === readCookieGeneration() ? cached : null;
+}
+
+function restorePrincipal(token: string): CachedPrincipal | null {
+  const current = currentPrincipal(token);
+  if (current) return current;
+  const stored = readSession();
+  const identity = stored?.identity;
+  if (stored?.token !== token || !identity?.principal?.id || !identity.workspaceId) return null;
+  const cookieGeneration = token === "cookie" ? readCookieGeneration() : null;
+  if (token === "cookie" && (!cookieGeneration || identity.cookieGeneration !== cookieGeneration)) return null;
+  principalCache = {
+    token, self: identity.principal, cookieGeneration, verifiedOnline: false,
+    access: { principalId: identity.principal.id, workspaceId: identity.workspaceId, signal: sessionAbort.signal },
+  };
+  return principalCache;
+}
+
+export function getCacheAccess(token?: string): CacheAccess | null {
+  return currentPrincipal(token)?.access ?? null;
+}
+
 export function getCachedPrincipalSelf(token: string): PrincipalSelf | null {
-  return principalCache?.token === token ? principalCache.self : null;
+  return (currentPrincipal(token) ?? (globalThis.navigator?.onLine === false ? restorePrincipal(token) : null))?.self ?? null;
 }
 
 /**
@@ -299,21 +338,44 @@ export async function getPrincipalId(token: string): Promise<string> {
 
 /** 完整的自身主体信息。同一个 token 只打一次网络请求（并发调用共享同一在途 Promise）。 */
 export function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
-  if (principalCache?.token === token) return Promise.resolve(principalCache.self);
+  const cached = currentPrincipal(token);
+  if (cached?.verifiedOnline) return Promise.resolve(cached.self);
+  if (globalThis.navigator?.onLine === false) {
+    const offline = restorePrincipal(token);
+    if (offline) return Promise.resolve(offline.self);
+  }
   if (principalPromise?.token === token) return principalPromise.promise;
   const epoch = authEpoch;
+  const cookieGeneration = token === "cookie" ? readCookieGeneration() : null;
   const promise = Promise.all([
     callOp<{ principal: PrincipalSelf }>("principal.whoami", {}, token),
     callOp<{ workspaceId: string }>("workspace.getAgentsFrozen", {}, token),
   ])
     .then(([{ principal }, { workspaceId }]) => {
-      if (epoch !== authEpoch || !principal.id || !workspaceId) {
+      if (epoch !== authEpoch || (token === "cookie" && cookieGeneration !== readCookieGeneration()) ||
+          !principal.id || !workspaceId) {
         throw new SynoApiError("unauthorized", "无法确认工作区登录身份", 401);
       }
       principalCache = {
-        token, self: principal, access: { principalId: principal.id, workspaceId, signal: sessionAbort.signal },
+        token, self: principal, cookieGeneration, verifiedOnline: true,
+        access: { principalId: principal.id, workspaceId, signal: sessionAbort.signal },
       };
+      if (readSession()?.token === token && (token !== "cookie" || cookieGeneration)) {
+        const { id, kind, handle, displayName } = principal;
+        writeSession({ token, identity: { workspaceId, principal: { id, kind, handle, displayName }, cookieGeneration: cookieGeneration ?? undefined } });
+      }
       return principal;
+    })
+    .catch((error: unknown) => {
+      if (epoch === authEpoch && (token !== "cookie" || cookieGeneration === readCookieGeneration())) {
+        if (isNetworkFailure(error) || (error instanceof SynoApiError && error.code === "backend_unavailable")) {
+          const offline = restorePrincipal(token);
+          if (offline) return offline.self;
+        } else if (error instanceof SynoApiError && [401, 403].includes(error.status) && readSession()?.token === token) {
+          resetPrincipalCache();
+        }
+      }
+      throw error;
     })
     .finally(() => {
       if (principalPromise?.promise === promise) principalPromise = null;
@@ -324,6 +386,8 @@ export function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
 
 /** 退出登录时调用，避免下一个账号复用上一个账号的缓存键与离线缓存 */
 export function resetPrincipalCache(): void {
+  const session = readSession();
+  if (session?.identity) writeSession({ token: session.token });
   principalCache = null;
   principalPromise = null;
   memCache.clear();

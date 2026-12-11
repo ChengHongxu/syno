@@ -103,7 +103,7 @@ export default function GalleryView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, queryFilters, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, queryFilters, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const [creating, setCreating] = useState(false);
   const [peekId, setPeekId] = useState<string | null>(null);
@@ -126,14 +126,9 @@ export default function GalleryView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    mergeRelationTitles(createdEvent.relationTitles);
-    setRecords((prev) => {
-      if (prev.some((r) => r.id === createdEvent.record.id)) return prev;
-      setTotal((t) => t + 1);
-      return [...prev, createdEvent.record];
-    });
+    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
     setPeekId(createdEvent.record.id);
-  }, [createdEvent, mergeRelationTitles]);
+  }, [createdEvent, addCreatedRecord]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -192,12 +187,7 @@ export default function GalleryView({
         { collectionId, values: {} },
         token,
       );
-      mergeRelationTitles(res.relationTitles);
-      setRecords((prev) => {
-        if (prev.some((r) => r.id === res.record.id)) return prev;
-        setTotal((t) => t + 1);
-        return [...prev, res.record];
-      });
+      addCreatedRecord(res.record, res.relationTitles);
       setPeekId(res.record.id);
       onRecordsChanged?.();
       setError(null);

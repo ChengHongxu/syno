@@ -61,14 +61,24 @@ function pushUnique(arr: string[], id: string | null | undefined): void {
   if (id && !arr.includes(id)) arr.push(id);
 }
 
-export async function flushOfflineQueue(opts: {
+interface FlushOptions {
   principalId: string;
   token: string;
   callOpFn: QueueCallOp;
   storage?: StorageLike;
   force?: boolean;
   signal?: AbortSignal;
-}): Promise<FlushOfflineResult> {
+}
+
+export async function tryFlushOfflineQueue(opts: FlushOptions): Promise<FlushOfflineResult | null> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks?.request) return flushOfflineQueue(opts);
+  return await locks.request("syno-offline-queue-flush", { ifAvailable: true }, (lock) =>
+    lock ? flushOfflineQueue(opts) : null,
+  );
+}
+
+export async function flushOfflineQueue(opts: FlushOptions): Promise<FlushOfflineResult> {
   const key = opts.principalId;
   const running = inflightFlush.get(key);
   if (running) return running;

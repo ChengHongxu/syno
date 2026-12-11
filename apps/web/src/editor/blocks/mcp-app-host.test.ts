@@ -90,3 +90,37 @@ test("widget CSP is in the host head before any remote HTML", () => {
   const src = buildWidgetDocument(remote, "default-src 'none'");
   assert.equal(src.slice(0, src.indexOf(remote)), `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`);
 });
+
+test("iframe reload rejects old confirmations and replies while the new guest can initialize", async () => {
+  const replies: Array<{ id: string }> = [];
+  let confirm: WidgetConfirmation | undefined;
+  let resolveRead!: (value: unknown) => void;
+  let invocations = 0;
+  const source = { postMessage: (message: { id: string }) => replies.push(message) };
+  const host = createMcpAppHost({
+    window: source, allowedOps: ["node.get"], appId: "app", remoteTools: true,
+    context: () => ({ theme: "light", locale: "zh" }), resize() {},
+    requiresConfirmation: () => false,
+    confirm: (request) => { confirm = request; },
+    invoke: () => {
+      invocations++;
+      return new Promise((resolve) => { resolveRead = resolve; });
+    },
+  });
+  const send = (id: string, method: string, params?: object) => host.receive({
+    source, origin: "null", data: { jsonrpc: "2.0", id, method, params },
+  });
+  await send("init-first", "ui/initialize");
+  assert.equal(host.onLoad(), false);
+  const read = send("read-first", "syno/callOp", { op: "node.get" });
+  const tool = send("tool-first", "tools/call", { name: "summary" });
+  assert.ok(confirm);
+  assert.equal(host.onLoad(), true);
+  confirm.resolve(true);
+  resolveRead({ private: "first" });
+  await Promise.all([read, tool]);
+  assert.equal(invocations, 1);
+  assert.deepEqual(replies.map(({ id }) => id), ["init-first"]);
+  await send("init-second", "ui/initialize");
+  assert.equal(replies.at(-1)?.id, "init-second");
+});

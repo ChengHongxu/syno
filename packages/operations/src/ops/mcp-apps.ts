@@ -160,7 +160,7 @@ export function buildMcpAppCsp(policy: McpAppCspPolicy | null | undefined): stri
   return [
     "default-src 'none'",
     "script-src 'unsafe-inline'",
-    "style-src 'unsafe-inline'",
+    `style-src 'unsafe-inline'${resourceExtra}`,
     `img-src data:${resourceExtra}`,
     `font-src data:${resourceExtra}`,
     `connect-src ${connectSrc}`,
@@ -203,40 +203,6 @@ function toAppView(r: McpAppExtensionRow): McpAppExtensionView {
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
   };
-}
-
-async function readBoundedResponseUtf8(response: Response, maxBytes: number): Promise<string> {
-  const contentLength = Number(response.headers.get("content-length") ?? "0");
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    throw new AppError("bad_request", `MCP App UI 响应体超过 ${maxBytes} 字节上限`);
-  }
-  const body = response.body;
-  if (!body) {
-    const txt = await response.text();
-    if (Buffer.byteLength(txt, "utf8") > maxBytes) {
-      throw new AppError("bad_request", `MCP App UI 响应体超过 ${maxBytes} 字节上限`);
-    }
-    return txt;
-  }
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new AppError("bad_request", `MCP App UI 响应体超过 ${maxBytes} 字节上限`);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
 }
 
 async function renderBuiltinWidgetHtml(
@@ -647,53 +613,13 @@ export const mcpAppFetchUi = defineOp({
     };
   },
   async afterCommit(input, txResult, ctx) {
-    const { app, cspHeader, allowedOps } = txResult;
-    if (app.serverUrl.startsWith("builtin://")) {
-      return txResult;
-    }
+    const { app } = txResult;
+    if (app.serverUrl.startsWith("builtin://")) return txResult;
 
     const endpoint = await validateWebhookTargetUrl(app.serverUrl, false);
     const params = { uri: app.uiResourceUri, arguments: input.params };
-    const hostname = endpoint.hostname.replace(/^\[|\]$/g, "");
-    if (!isIP(hostname)) {
-      const result = await callRemoteMcp(endpoint, "resources/read", params, ctx.signal);
-      return { ...txResult, html: remoteResourceHtml(result) };
-    }
-
-    const rpcBody = JSON.stringify({
-      jsonrpc: "2.0",
-      id: `syno-ui-${ulid()}`,
-      method: "resources/read",
-      params,
-    });
-
-    const response = await fetch(app.serverUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        accept: "application/json",
-        "user-agent": "Syno-MCP-Apps/0.1",
-      },
-      body: rpcBody,
-      redirect: "error",
-      signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000),
-    });
-
-    if (response.status < 200 || response.status >= 300) {
-      throw new AppError("bad_request", `远端 MCP App 返回 HTTP ${response.status}`);
-    }
-
-    const rawText = await readBoundedResponseUtf8(response, MAX_UI_HTML_BYTES);
-    let parsed: { error?: { message?: string }; result?: unknown };
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      throw new AppError("bad_request", "远端 MCP App 返回了无效的 JSON-RPC 响应");
-    }
-    if (parsed?.error) {
-      throw new AppError("bad_request", `远端 MCP App resources/read 失败: ${parsed.error.message ?? "未知错误"}`);
-    }
-    return { app, html: remoteResourceHtml(parsed?.result), cspHeader, allowedOps };
+    const result = await callRemoteMcp(endpoint, "resources/read", params, ctx.signal);
+    return { ...txResult, html: remoteResourceHtml(result) };
   },
 });
 

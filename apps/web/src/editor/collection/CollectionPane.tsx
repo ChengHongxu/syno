@@ -230,6 +230,7 @@ export default function CollectionPane({
   );
   const savedViewsRef = useRef<SavedViewSpec[]>(savedViews);
   const viewsDirtyRef = useRef(false);
+  const confirmedViewsRef = useRef(savedViews);
   const lastSavedAt = useRef(0);
   const saveQueue = useRef(Promise.resolve());
   const saveTimerRef = useRef<number | undefined>(undefined);
@@ -257,8 +258,10 @@ export default function CollectionPane({
   }, [initialView, activeViewId]);
 
   const syncSavedViews = useCallback((incoming: SavedViewSpec[]) => {
+    if (!incoming.length) return;
+    confirmedViewsRef.current = incoming;
     const current = savedViewsRef.current;
-    if (!incoming.length || stableStringify(incoming) === stableStringify(current)) return;
+    if (stableStringify(incoming) === stableStringify(current)) return;
     savedViewsRef.current = incoming;
     setSavedViews(incoming);
     setActiveViewId((cur) => (incoming.some((v) => v.id === cur) ? cur : incoming[0]!.id));
@@ -355,6 +358,7 @@ export default function CollectionPane({
           "collection.saveViews", { collectionId, savedViews: viewsToSave }, token,
         );
         lastSavedAt.current = performance.now();
+        confirmedViewsRef.current = confirmed;
         if (savedViewsRef.current === viewsToSave) {
           viewsDirtyRef.current = false;
           syncSavedViews(confirmed);
@@ -362,6 +366,9 @@ export default function CollectionPane({
         }
       })
         .catch((err) => {
+          if (savedViewsRef.current !== viewsToSave) return;
+          viewsDirtyRef.current = false;
+          syncSavedViews(confirmedViewsRef.current);
           setToolbarError(err instanceof Error ? err.message : "保存视图配置失败");
         });
     },

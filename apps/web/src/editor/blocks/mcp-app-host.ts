@@ -42,6 +42,8 @@ interface HostOptions {
 export function createMcpAppHost(options: HostOptions) {
   let active = true;
   let initialized = false;
+  let loadGeneration = 0;
+  let initialLoad = true;
   let confirming: WidgetConfirmation | null = null;
   let opaqueOrigin: { isSameOrigin(other: unknown): boolean } | undefined;
   const originApi = (globalThis as { Origin?: { from(event: unknown): typeof opaqueOrigin } }).Origin;
@@ -61,8 +63,10 @@ export function createMcpAppHost(options: HostOptions) {
         if (isInit) opaqueOrigin = sender;
       } catch { return; }
     }
+    const generation = loadGeneration;
+    const isCurrent = () => active && generation === loadGeneration;
     const send = (payload: { result: unknown } | { error: JsonRpcErrorObject }) => {
-      if (active && id !== null) options.window.postMessage({ jsonrpc: JSONRPC_VERSION, id, ...payload }, "*");
+      if (isCurrent() && id !== null) options.window.postMessage({ jsonrpc: JSONRPC_VERSION, id, ...payload }, "*");
     };
     const fail = (code: number, text: string) => send({ error: { code, message: text } });
     if (isInit) {
@@ -111,14 +115,14 @@ export function createMcpAppHost(options: HostOptions) {
       return;
     }
     const ask = async (): Promise<void> => {
-      if (!active) return;
+      if (!isCurrent()) return;
       if (confirming) { fail(-32002, "已有操作等待确认"); return; }
       const approved = await new Promise<boolean>((resolve) => {
         confirming = { request, resolve };
         options.confirm(confirming);
       });
+      if (!isCurrent()) return;
       confirming = null;
-      if (!active) return;
       if (!approved) { fail(-32001, "用户已拒绝执行操作"); return; }
       send({ result: await options.invoke(request, true) });
     };
@@ -138,6 +142,19 @@ export function createMcpAppHost(options: HostOptions) {
 
   return {
     receive,
+    onLoad() {
+      // The first document may initialize from a script before its load event.
+      if (initialLoad) {
+        initialLoad = false;
+        return false;
+      }
+      loadGeneration += 1;
+      initialized = false;
+      opaqueOrigin = undefined;
+      confirming?.resolve(false);
+      confirming = null;
+      return true;
+    },
     dispose() {
       active = false;
       confirming?.resolve(false);

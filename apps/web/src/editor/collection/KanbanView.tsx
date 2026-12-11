@@ -137,7 +137,7 @@ export default function KanbanView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, queryFilters, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, queryFilters, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const fields = useMemo(() => {
     if (visibleFields && visibleFields.length > 0) {
@@ -201,14 +201,11 @@ export default function KanbanView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    mergeRelationTitles(createdEvent.relationTitles);
-    setRecords((prev) =>
-      prev.some((r) => r.id === createdEvent.record.id) ? prev : [...prev, createdEvent.record],
-    );
+    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
     if (createdEvent.fromTemplate) {
       setPeekId(createdEvent.record.id);
     }
-  }, [createdEvent, mergeRelationTitles]);
+  }, [createdEvent, addCreatedRecord]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -472,8 +469,7 @@ export default function KanbanView({
         { collectionId, values },
         token,
       );
-      setRecords((prev) => [...prev, data.record]);
-      setTotal((t) => t + 1);
+      addCreatedRecord(data.record);
       setCollapsedColumns((prev) => {
         if (!prev.has(colId)) return prev;
         const next = new Set(prev);

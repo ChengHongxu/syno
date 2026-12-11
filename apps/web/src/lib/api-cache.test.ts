@@ -36,3 +36,59 @@ test("RPC reads require confirmed identity and responses from a prior login cann
   assert.deepEqual(await callOp("space.list", {}, "cookie"), { spaces: ["bob"] });
   assert.equal(reads, 2);
 });
+
+test("offline reload restores only the verified partition for the same saved token or Cookie generation", async (t) => {
+  const storage = () => {
+    const entries = new Map<string, string>();
+    return { getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => entries.set(key, value), removeItem: (key: string) => entries.delete(key) };
+  };
+  t.mock.method(globalThis, "fetch", async (url: string) => url.endsWith("principal.whoami")
+    ? Response.json({ principal: { id: "alice", kind: "human", handle: "alice", displayName: "Alice", email: "private@example.com" } })
+    : Response.json({ workspaceId: "workspace-a" }));
+  const properties = ["sessionStorage", "localStorage", "navigator"] as const;
+  const descriptors = properties.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
+  const online = { onLine: true };
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: online });
+  t.after(() => {
+    resetPrincipalCache();
+    properties.forEach((name, i) => {
+      const descriptor = descriptors[i];
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  });
+  const { notifyCookieSessionChanged, readSession, writeSession } = await import("./app-session.ts");
+  writeSession({ token: "cookie" });
+  await getPrincipalSelf("cookie");
+  const stored = readSession()!;
+  assert.equal(stored.identity?.workspaceId, "workspace-a");
+  assert.equal(stored.identity?.principal.email, undefined);
+  resetPrincipalCache();
+  assert.equal(readSession()?.identity, undefined);
+  writeSession(stored);
+  online.onLine = false;
+  assert.equal((await getPrincipalSelf("cookie")).id, "alice");
+  assert.equal(getCacheAccess("cookie")?.workspaceId, "workspace-a");
+  assert.equal(getCacheAccess("another-token"), null);
+  notifyCookieSessionChanged();
+  assert.equal(getCacheAccess("cookie"), null);
+});
+
+test("a fresh collection query starts independently of a pre-creation request", async (t) => {
+  let finishOld!: (response: Response) => void;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", () => {
+    reads++;
+    if (reads === 1) return new Promise<Response>((resolve) => { finishOld = resolve; });
+    return Promise.resolve(Response.json({ rows: [{ id: "new-record" }] }));
+  });
+  const query = { collectionId: "collection-1" };
+  const beforeCreate = callOp("collection.query", query, "test");
+  const afterCreate = await callOp("collection.query", query, "test", { fresh: true });
+  assert.deepEqual(afterCreate, { rows: [{ id: "new-record" }] });
+  finishOld(Response.json({ rows: [] }));
+  assert.deepEqual(await beforeCreate, { rows: [] });
+  assert.equal(reads, 2);
+});
