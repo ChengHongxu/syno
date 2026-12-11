@@ -26,11 +26,10 @@ import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import {
   assertSetBlocksAllowed,
-  loadEffectiveBlockRestrictions,
+  loadBulkDenyReadByNode,
   redactBlockTree,
 } from "../block-acl.js";
 import { toNodeView, type NodeView } from "./nodes.js";
-import { hasNodesPlainTextColumn } from "../plain-text.js";
 
 export type RevisionReason = "auto" | "manual" | "pre_restore" | "restore";
 
@@ -261,7 +260,7 @@ export const nodeListRevisions = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
-    const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
+    const denyRead = (await loadBulkDenyReadByNode(c, ctx.principal, [input.nodeId], ctx.actByPrincipal)).get(input.nodeId);
 
     const res = await c.query<RevisionQueryRow>(
       `select r.id,
@@ -283,7 +282,7 @@ export const nodeListRevisions = defineOp({
 
     return {
       revisions: res.rows.map((r) =>
-        toSummaryView(denyRead.size > 0 ? { ...r, doc: redactRevisionDoc(r.doc, denyRead) } : r),
+        toSummaryView(denyRead?.size ? { ...r, doc: redactRevisionDoc(r.doc, denyRead) } : r),
       ),
     };
   },
@@ -307,7 +306,7 @@ export const nodeGetRevision = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
-    const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
+    const denyRead = (await loadBulkDenyReadByNode(c, ctx.principal, [input.nodeId], ctx.actByPrincipal)).get(input.nodeId);
 
     const res = await c.query<RevisionQueryRow>(
       `select r.id,
@@ -331,7 +330,7 @@ export const nodeGetRevision = defineOp({
 
     return {
       revision: toDetailView(
-        denyRead.size > 0 ? { ...row, doc: redactRevisionDoc(row.doc, denyRead) } : row,
+        denyRead?.size ? { ...row, doc: redactRevisionDoc(row.doc, denyRead) } : row,
       ),
     };
   },
@@ -351,7 +350,7 @@ export const nodeCreateRevision = defineOp({
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
   baseRisk: 1,
-  reversible: true,
+  reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
@@ -398,11 +397,11 @@ export const nodeCreateRevision = defineOp({
       [revId],
     );
 
-    const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
+    const denyRead = (await loadBulkDenyReadByNode(c, ctx.principal, [input.nodeId], ctx.actByPrincipal)).get(input.nodeId);
     const loadedRow = loaded.rows[0]!;
     return {
       revision: toSummaryView(
-        denyRead.size > 0 ? { ...loadedRow, doc: redactRevisionDoc(loadedRow.doc, denyRead) } : loadedRow,
+        denyRead?.size ? { ...loadedRow, doc: redactRevisionDoc(loadedRow.doc, denyRead) } : loadedRow,
       ),
     };
   },
@@ -456,7 +455,10 @@ export const nodeRestoreRevision = defineOp({
     validateTree(restoredTree, getSchema());
 
     const diff = diffTrees(before, restoredTree);
-    await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff);
+    await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff, restoredTree);
+    if (ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id) {
+      await assertSetBlocksAllowed(c, ctx.actByPrincipal, input.nodeId, before, diff, restoredTree);
+    }
 
     // 1. 恢复前先留 pre_restore 快照（与 restore 共享单调递增时间戳，确保倒序列表中 restore 恒在 pre_restore 之前）
     const restoreTs = new Date();
@@ -474,28 +476,17 @@ export const nodeRestoreRevision = defineOp({
 
     // 2. 写回 nodes（同步维护 plain_text 检索纯文本列）
     const plainText = treeText(restoredTree);
-    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
-      ? await c.query<NodeRow>(
-          `update nodes
-              set title = $2,
-                  doc = $3::jsonb,
-                  plain_text = $4,
-                  updated_by = $5,
-                  updated_at = now()
-            where id = $1
-            returning *`,
-          [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id],
-        )
-      : await c.query<NodeRow>(
-          `update nodes
-              set title = $2,
-                  doc = $3::jsonb,
-                  updated_by = $4,
-                  updated_at = now()
-            where id = $1
-            returning *`,
-          [input.nodeId, targetRev.title, JSON.stringify(restoredTree), ctx.principal.id],
-        );
+    const updated = await c.query<NodeRow>(
+      `update nodes
+          set title = $2,
+              doc = $3::jsonb,
+              plain_text = $4,
+              updated_by = $5,
+              updated_at = now()
+        where id = $1
+        returning *`,
+      [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id],
+    );
 
     // 3. 同步出链、提及与在线 Yjs 房间
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, restoredTree, ctx.principal.id);

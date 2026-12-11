@@ -284,6 +284,10 @@ export async function assessOpRisk(
   if (op.baseRisk === 0) {
     return { risk: 0, baseRisk: 0, elevated: false, reasons: [] };
   }
+  // 快照只追加历史记录，以 L1 审计，既有页面内容及其版本保持原样。
+  if (op.name === "node.createRevision" && op.baseRisk === 1) {
+    return { risk: 1, baseRisk: 1, elevated: false, reasons: [] };
+  }
 
   const input = (rawInput ?? {}) as Record<string, unknown>;
   const signals: RiskSignals = {

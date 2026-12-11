@@ -137,25 +137,15 @@ export async function resolveTargetChain(
     space_name: string;
     workspace_name: string;
   }>(
-    `with recursive anc as (
-       select n.id, n.parent_id, n.space_id, n.workspace_id, n.type, n.title,
-              n.review_state, n.deleted_at, 0 as depth, array[n.id] as visited
-         from nodes n
-        where n.id = $1
-       union all
-       select p.id, p.parent_id, p.space_id, p.workspace_id, p.type, p.title,
-              p.review_state, p.deleted_at, anc.depth + 1, anc.visited || p.id
-         from nodes p
-         join anc on p.id = anc.parent_id
-        where anc.depth < 16
-          and not (p.id = any(anc.visited))
-     )
-     select anc.id, anc.parent_id, anc.space_id, anc.workspace_id, anc.type, anc.title,
-            anc.review_state, anc.deleted_at, anc.depth,
+    `select n.id, n.parent_id, n.space_id, n.workspace_id, n.type, n.title,
+            n.review_state, n.deleted_at, anc.depth,
             s.name as space_name, w.name as workspace_name
-       from anc
-       join spaces s on s.id = anc.space_id
-       join workspaces w on w.id = anc.workspace_id
+       from nodes leaf
+       cross join lateral node_acl_ancestors(leaf.workspace_id, leaf.space_id, leaf.id, leaf.parent_id) anc
+       join nodes n on n.id = anc.id
+       join spaces s on s.id = leaf.space_id
+       join workspaces w on w.id = leaf.workspace_id
+      where leaf.id = $1
       order by anc.depth asc`,
     [target.id],
   );
@@ -171,7 +161,6 @@ export async function resolveTargetChain(
 
   const chain: ChainNodeMeta[] = [];
   for (const r of res.rows) {
-    if (r.depth > 0 && r.deleted_at && !target.includeDeleted) continue;
     chain.push({
       object: `node:${r.id}`,
       type: "node",
@@ -200,24 +189,6 @@ export async function resolveTargetChain(
   return chain;
 }
 
-/** 计算一组授予关系对应的物化权限摘要（rank + 正交 commenter/approver 标记） */
-function summarizeEffectiveRelations(rels: Iterable<Relation>): {
-  rank: number;
-  hasCommenter: boolean;
-  hasApprover: boolean;
-} {
-  let rank = 0;
-  let hasCommenter = false;
-  let hasApprover = false;
-  for (const r of rels) {
-    const rr = RELATION_RANK[r];
-    if (rr > rank) rank = rr;
-    if (r === "commenter" || rr >= RELATION_RANK.editor) hasCommenter = true;
-    if (r === "approver" || rr >= RELATION_RANK.editor) hasApprover = true;
-  }
-  return { rank, hasCommenter, hasApprover };
-}
-
 /** 判定一行 principal_effective_access 物化投影是否满足所需关系 */
 export function effectiveAccessSatisfies(
   row: { relation_rank: number; has_commenter: boolean; has_approver: boolean },
@@ -233,232 +204,18 @@ export function effectiveAccessSatisfies(
   return row.relation_rank >= RELATION_RANK[needed];
 }
 
-function buildPeaRelationPredicate(allowedRelations: readonly Relation[], alias = "pea"): string {
-  const relSet = new Set(allowedRelations);
-  const clauses: string[] = [];
-  if (relSet.has("viewer")) {
-    clauses.push(`${alias}.relation_rank >= 1`);
-  } else {
-    if (relSet.has("commenter")) {
-      clauses.push(
-        relSet.has("editor")
-          ? `${alias}.has_commenter = true`
-          : `(${alias}.has_commenter = true and ${alias}.relation_rank = 2)`,
-      );
-    }
-    if (relSet.has("approver")) {
-      clauses.push(
-        relSet.has("editor")
-          ? `${alias}.has_approver = true`
-          : `(${alias}.has_approver = true and ${alias}.relation_rank = 2)`,
-      );
-    }
-    if (relSet.has("editor")) {
-      clauses.push(`${alias}.relation_rank >= 3`);
-    } else if (relSet.has("publisher")) {
-      clauses.push(`${alias}.relation_rank >= 4`);
-    } else if (relSet.has("owner")) {
-      clauses.push(`${alias}.relation_rank >= 5`);
-    }
-  }
-  return clauses.length > 0 ? `(${clauses.join(" or ")})` : "false";
-}
-
-const poolsWithPeaTable = new WeakSet<Pool>();
-const clientsWithPeaTable = new WeakSet<PoolClient>();
-
-async function hasPrincipalEffectiveAccessTable(c: PoolClient, pool?: Pool): Promise<boolean> {
-  if ((pool && poolsWithPeaTable.has(pool)) || clientsWithPeaTable.has(c)) {
-    return true;
-  }
-  const res = await c.query<{ exists: boolean }>(
-    "select to_regclass('public.principal_effective_access') is not null as exists",
-  );
-  const ok = res.rows[0]?.exists === true;
-  if (ok) {
-    clientsWithPeaTable.add(c);
-    if (pool) poolsWithPeaTable.add(pool);
-  }
-  return ok;
-}
-
-/**
- * 同步单个主体在工作空间内的物化权限投影（principal_effective_access）。
- * 覆盖：workspace 根对象、所有可访问 space 对象（含工作空间继承下推）、所有显式授权 node 对象（含祖先链聚合）。
- */
+/** 刷新授权投影。所有授权写入口均在数据库变更的同一事务内调用。 */
 export async function syncEffectiveAccessForPrincipal(
   c: PoolClient,
   workspaceId: string,
   principalId: string,
-  pool?: Pool,
+  _pool?: Pool,
 ): Promise<number> {
-  if (!(await hasPrincipalEffectiveAccessTable(c, pool))) return 0;
-  await c.query("select pg_advisory_xact_lock(hashtext($1))", [
-    `pea:${workspaceId}:${principalId}`,
-  ]);
-
-  const pRes = await c.query<{ id: string }>(
-    "select id from principals where id = $1 and workspace_id = $2",
-    [principalId, workspaceId],
-  );
-  if (!pRes.rows[0]) {
-    await c.query(
-      "delete from principal_effective_access where workspace_id = $1 and principal_id = $2",
-      [workspaceId, principalId],
-    );
-    return 0;
-  }
-
-  const grantRes = await c.query<{ relation: Relation; object: string }>(
-    `select relation, object
-       from grants
-      where workspace_id = $1
-        and subject = $2
-        and (expires_at is null or expires_at > now())`,
-    [workspaceId, subjectOf(principalId)],
-  );
-
-  const wsGrants: Relation[] = [];
-  const spaceGrants = new Map<string, Relation[]>();
-  const nodeGrants = new Map<string, Relation[]>();
-
-  for (const g of grantRes.rows) {
-    if (g.object === `workspace:${workspaceId}`) {
-      wsGrants.push(g.relation);
-    } else if (g.object.startsWith("space:")) {
-      const sid = g.object.slice("space:".length);
-      const list = spaceGrants.get(sid) ?? [];
-      list.push(g.relation);
-      spaceGrants.set(sid, list);
-    } else if (g.object.startsWith("node:")) {
-      const nid = g.object.slice("node:".length);
-      const list = nodeGrants.get(nid) ?? [];
-      list.push(g.relation);
-      nodeGrants.set(nid, list);
-    }
-  }
-
-  const rowsToWrite: Array<{
-    objectType: TargetType;
-    objectId: string;
-    rank: number;
-    hasCommenter: boolean;
-    hasApprover: boolean;
-  }> = [];
-
-  if (wsGrants.length > 0) {
-    const s = summarizeEffectiveRelations(wsGrants);
-    rowsToWrite.push({
-      objectType: "workspace",
-      objectId: workspaceId,
-      ...s,
-    });
-  }
-
-  // 空间层投影：若持有工作空间授权则展开至所有空间；否则仅展开显式授权且存在的空间
-  if (wsGrants.length > 0) {
-    const spacesRes = await c.query<{ id: string }>(
-      "select id from spaces where workspace_id = $1",
-      [workspaceId],
-    );
-    for (const sp of spacesRes.rows) {
-      const combined = [...wsGrants, ...(spaceGrants.get(sp.id) ?? [])];
-      const s = summarizeEffectiveRelations(combined);
-      if (s.rank > 0) {
-        rowsToWrite.push({ objectType: "space", objectId: sp.id, ...s });
-      }
-    }
-  } else if (spaceGrants.size > 0) {
-    const validSpaces = await c.query<{ id: string }>(
-      "select id from spaces where workspace_id = $1 and id = any($2::text[])",
-      [workspaceId, [...spaceGrants.keys()]],
-    );
-    for (const sp of validSpaces.rows) {
-      const rels = spaceGrants.get(sp.id);
-      if (!rels || rels.length === 0) continue;
-      const s = summarizeEffectiveRelations(rels);
-      if (s.rank > 0) {
-        rowsToWrite.push({ objectType: "space", objectId: sp.id, ...s });
-      }
-    }
-  }
-
-  // 节点层投影：针对所有显式授权节点，向上聚合祖先节点 + 所在空间 + 工作空间授权
-  if (nodeGrants.size > 0) {
-    const grantedNodeIds = [...nodeGrants.keys()];
-    const ancRes = await c.query<{
-      seed_id: string;
-      anc_id: string;
-      space_id: string;
-    }>(
-      `with recursive anc(seed_id, anc_id, parent_id, space_id, depth, visited) as (
-         select n.id, n.id, n.parent_id, n.space_id, 0, array[n.id]
-           from nodes n
-          where n.workspace_id = $1
-            and n.id = any($2::text[])
-         union all
-         select anc.seed_id, p.id, p.parent_id, anc.space_id, anc.depth + 1, anc.visited || p.id
-           from nodes p
-           join anc on p.id = anc.parent_id
-          where p.workspace_id = $1
-            and anc.depth < 16
-            and not (p.id = any(anc.visited))
-       )
-       select seed_id, anc_id, space_id from anc`,
-      [workspaceId, grantedNodeIds],
-    );
-
-    const bySeed = new Map<string, { spaceId: string; ancIds: Set<string> }>();
-    for (const r of ancRes.rows) {
-      let entry = bySeed.get(r.seed_id);
-      if (!entry) {
-        entry = { spaceId: r.space_id, ancIds: new Set() };
-        bySeed.set(r.seed_id, entry);
-      }
-      entry.ancIds.add(r.anc_id);
-    }
-
-    for (const [nid, info] of bySeed) {
-      const combined: Relation[] = [...wsGrants, ...(spaceGrants.get(info.spaceId) ?? [])];
-      for (const aid of info.ancIds) {
-        const ng = nodeGrants.get(aid);
-        if (ng) combined.push(...ng);
-      }
-      const s = summarizeEffectiveRelations(combined);
-      if (s.rank > 0) {
-        rowsToWrite.push({ objectType: "node", objectId: nid, ...s });
-      }
-    }
-  }
-
-  await c.query(
-    "delete from principal_effective_access where workspace_id = $1 and principal_id = $2",
+  const res = await c.query<{ count: number }>(
+    "select refresh_principal_effective_access($1, $2) as count",
     [workspaceId, principalId],
   );
-
-  for (const row of rowsToWrite) {
-    await c.query(
-      `insert into principal_effective_access
-         (workspace_id, principal_id, object_type, object_id, relation_rank, has_commenter, has_approver, updated_at)
-       values ($1, $2, $3, $4, $5, $6, $7, now())
-       on conflict (workspace_id, principal_id, object_type, object_id) do update
-         set relation_rank = excluded.relation_rank,
-             has_commenter = excluded.has_commenter,
-             has_approver = excluded.has_approver,
-             updated_at = now()`,
-      [
-        workspaceId,
-        principalId,
-        row.objectType,
-        row.objectId,
-        row.rank,
-        row.hasCommenter,
-        row.hasApprover,
-      ],
-    );
-  }
-
-  return rowsToWrite.length;
+  return res.rows[0]?.count ?? 0;
 }
 
 /** 同步工作空间内所有主体的物化权限投影（适用于新增空间或冷启动重建）。 */
@@ -478,72 +235,70 @@ export async function syncEffectiveAccessForWorkspace(
   return total;
 }
 
-/**
- * 列表/检索/反链/收件箱/回收站通用的行级节点权限 SQL 谓词：
- * 1. 优先走 principal_effective_access 物化投影 O(1) 主键短路（自动规避已过期授权）；
- * 2. 其次走非递归的 workspace:/space: 直接 grants 短路（避免工作空间/空间级授权者触发每行递归 CTE）；
- * 3. 最后回退至递归祖先 node: 授权校验。
- * 可选传入已绑定的工作空间参数占位符（如 "$1"）消除相关子查询，使过期授权检查退化为单次 InitPlan。
- */
+function grantExistsSql(
+  subjectParam: string,
+  allowedRelations: readonly Relation[],
+  workspace: string,
+  objectPredicate: string,
+): string {
+  const relations = allowedRelations.map((r) => `'${r}'`).join(",");
+  if (!relations) return "false";
+  return `exists (
+    select 1 from grants g
+     where g.workspace_id = ${workspace} and g.subject = ${subjectParam}
+       and (${objectPredicate}) and g.relation in (${relations})
+       and (g.expires_at is null or g.expires_at > now())
+  )`;
+}
+
+export function spaceViewerAclExistsSql(
+  subjectParam: string,
+  spaceExpr: string,
+  workspaceExpr: string,
+): string {
+  return grantExistsSql(subjectParam, ALL_RELATIONS, workspaceExpr,
+    `g.object in ('workspace:' || ${workspaceExpr}, 'space:' || ${spaceExpr})`);
+}
+
+export function accessSubjects(
+  principal: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
+): string[] {
+  return actByPrincipal && actByPrincipal.id !== principal.id
+    ? [subjectOf(principal.id), subjectOf(actByPrincipal.id)]
+    : [subjectOf(principal.id)];
+}
+
+/** Spaces are discoverable through a space grant or a node visible to every actor. */
+export function visibleSpaceSql(subjectParams: string[], spaceAlias = "s"): string {
+  const direct = subjectParams.map((param) =>
+    spaceViewerAclExistsSql(param, `${spaceAlias}.id`, `${spaceAlias}.workspace_id`),
+  ).join(" and ");
+  const nodes = subjectParams.map((param) => nodeViewerAclExistsSql(param, "visible_node")).join(" and ");
+  return `((${direct}) or exists (
+    select 1 from nodes visible_node
+     where visible_node.workspace_id = ${spaceAlias}.workspace_id
+       and visible_node.space_id = ${spaceAlias}.id and visible_node.deleted_at is null
+       and ${nodes}
+  ))`;
+}
+
+/** 实时授权沿当前祖先链计算，避免投影因节点移动、删除或授权过期而产生陈旧权限。 */
 export function nodeAclExistsSql(
   subjectParam: string,
   allowedRelations: readonly Relation[],
   nodeAlias = "n",
-  includeDeleted = false,
+  _includeDeleted = false,
   workspaceParam?: string,
 ): string {
-  const deletedFilter = includeDeleted ? "" : "p.deleted_at is null\n         and ";
-  const relList = allowedRelations.map((r) => `'${r}'`).join(",");
-  const peaRelPredicate = buildPeaRelationPredicate(allowedRelations, "pea");
-  const wsExpr = workspaceParam ?? `${nodeAlias}.workspace_id`;
-  return `(
-    exists (
-      select 1 from principal_effective_access pea
-       where pea.workspace_id = ${wsExpr}
-         and pea.principal_id = replace(${subjectParam}, 'principal:', '')
-         and (
-           (pea.object_type = 'workspace' and pea.object_id = ${wsExpr})
-           or (pea.object_type = 'space' and pea.object_id = ${nodeAlias}.space_id)
-           or (pea.object_type = 'node' and pea.object_id = ${nodeAlias}.id)
-         )
-         and ${peaRelPredicate}
-         and not exists (
-           select 1 from grants eg
-            where eg.workspace_id = ${wsExpr}
-              and eg.subject = ${subjectParam}
-              and eg.expires_at is not null
-              and eg.expires_at <= now()
-         )
-    )
-    or exists (
-      select 1 from grants g
-       where g.workspace_id = ${wsExpr}
-         and g.subject = ${subjectParam}
-         and (
-           g.object = 'workspace:' || ${wsExpr}
-           or g.object = 'space:' || ${nodeAlias}.space_id
-         )
-         and g.relation = any(array[${relList}])
-         and (g.expires_at is null or g.expires_at > now())
-    )
-    or exists (
-      with recursive anc(id, parent_id, depth, visited) as (
-        select ${nodeAlias}.id, ${nodeAlias}.parent_id, 0, array[${nodeAlias}.id]
-        union all
-        select p.id, p.parent_id, anc.depth + 1, anc.visited || p.id
-          from nodes p
-          join anc on p.id = anc.parent_id
-         where ${deletedFilter}anc.depth < 16
-           and not (p.id = any(anc.visited))
-      )
-      select 1 from grants g
-       where g.workspace_id = ${wsExpr}
-         and g.subject = ${subjectParam}
-         and g.object in (select 'node:' || anc.id from anc)
-         and g.relation = any(array[${relList}])
-         and (g.expires_at is null or g.expires_at > now())
-    )
-  )`;
+  const workspace = workspaceParam ?? `${nodeAlias}.workspace_id`;
+  const space = `${nodeAlias}.space_id`;
+  const direct = grantExistsSql(subjectParam, allowedRelations, workspace,
+    `g.object in ('workspace:' || ${workspace}, 'space:' || ${space})`);
+  const inherited = grantExistsSql(subjectParam, allowedRelations, workspace,
+    `g.object in (select 'node:' || a.id from node_acl_ancestors(
+      ${workspace}, ${space}, ${nodeAlias}.id, ${nodeAlias}.parent_id) a)`);
+  return `(${direct} or ${inherited})`;
 }
 
 export function nodeViewerAclExistsSql(
@@ -584,39 +339,11 @@ export async function hasWorkspaceRelation(
   c: PoolClient,
   principal: PrincipalRow,
   needed: Relation,
-  pool?: Pool,
+  _pool?: Pool,
 ): Promise<boolean> {
   if (principal.status !== "active") return false;
   const wsId = principal.workspace_id;
   const subject = subjectOf(principal.id);
-
-  if (await hasPrincipalEffectiveAccessTable(c, pool)) {
-    const peaRes = await c.query<{
-      relation_rank: number;
-      has_commenter: boolean;
-      has_approver: boolean;
-    }>(
-      `select pea.relation_rank, pea.has_commenter, pea.has_approver
-         from principal_effective_access pea
-        where pea.workspace_id = $1
-          and pea.principal_id = $2
-          and pea.object_type = 'workspace'
-          and pea.object_id = $1
-          and not exists (
-            select 1 from grants eg
-             where eg.workspace_id = $1
-               and eg.subject = $3
-               and eg.expires_at is not null
-               and eg.expires_at <= now()
-          )
-        limit 1`,
-      [wsId, principal.id, subject],
-    );
-    const peaRow = peaRes.rows[0];
-    if (peaRow && effectiveAccessSatisfies(peaRow, needed)) {
-      return true;
-    }
-  }
 
   const res = await c.query<{ relation: Relation }>(
     `select relation from grants
@@ -662,59 +389,11 @@ export async function resolveNodeAccessSummary(
     can_edit: boolean;
     is_owner: boolean;
   }>(
-    `with recursive anc as (
-       select n.id, n.parent_id, n.space_id, n.workspace_id, n.type, n.deleted_at, n.updated_at,
-              0 as depth, array[n.id] as visited
-         from nodes n
-        where n.id = $1
-       union all
-       select p.id, p.parent_id, p.space_id, p.workspace_id, p.type, p.deleted_at, p.updated_at,
-              anc.depth + 1, anc.visited || p.id
-         from nodes p
-         join anc on p.id = anc.parent_id
-        where anc.depth < 16
-          and not (p.id = any(anc.visited))
-     ),
-     leaf as (
-       select id, space_id, workspace_id, type, deleted_at, updated_at
-         from anc
-        where depth = 0
-        limit 1
-     ),
-     chain_objects as (
-       select 'workspace:' || workspace_id as obj from leaf
-       union all
-       select 'space:' || space_id as obj from leaf
-       union all
-       select 'node:' || id as obj from anc where depth = 0 or deleted_at is null
-     ),
-     matched_grants as (
-       select g.relation
-         from grants g
-         join leaf l on g.workspace_id = l.workspace_id
-        where g.workspace_id = $2
-          and g.subject = $3
-          and g.object in (select obj from chain_objects)
-          and (g.expires_at is null or g.expires_at > now())
-     )
-     select l.workspace_id,
-            l.space_id,
-            l.type,
-            l.deleted_at,
-            l.updated_at,
-            exists (
-              select 1 from matched_grants
-               where relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-            ) as can_view,
-            exists (
-              select 1 from matched_grants
-               where relation = any(array['editor','publisher','owner'])
-            ) as can_edit,
-            exists (
-              select 1 from matched_grants
-               where relation = 'owner'
-            ) as is_owner
-       from leaf l`,
+    `select n.workspace_id, n.space_id, n.type, n.deleted_at, n.updated_at,
+            ${nodeViewerAclExistsSql("$3", "n", false, "$2")} as can_view,
+            ${nodeEditorAclExistsSql("$3", "n", false, "$2")} as can_edit,
+            ${nodeAclExistsSql("$3", ["owner"], "n", false, "$2")} as is_owner
+       from nodes n where n.id = $1 and n.workspace_id = $2`,
     [nodeId, principal.workspace_id, subject],
   );
 
@@ -748,16 +427,13 @@ export async function resolveNodeAccessSummary(
   };
 }
 
-/**
- * 权限判定：优先检查物化投影 principal_effective_access（自动校验过期授权），
- * 未命中或尚未物化时沿 node → parent_node... → space → workspace 实时查询 grants。
- */
+/** 根据目标的当前继承链查询生效授权。 */
 export async function assertAccess(
   c: PoolClient,
   principal: PrincipalRow,
   needed: Relation,
   target: Target,
-  pool?: Pool,
+  _pool?: Pool,
 ): Promise<void> {
   if (principal.status !== "active") {
     throw new AppError("forbidden", "主体已被暂停或吊销");
@@ -769,30 +445,6 @@ export async function assertAccess(
     if (target.id !== principal.workspace_id) {
       throw new AppError("forbidden", "跨工作空间访问被拒绝");
     }
-    if (await hasPrincipalEffectiveAccessTable(c, pool)) {
-      const peaRes = await c.query<{
-        relation_rank: number;
-        has_commenter: boolean;
-        has_approver: boolean;
-      }>(
-        `select pea.relation_rank, pea.has_commenter, pea.has_approver
-           from principal_effective_access pea
-          where pea.workspace_id = $1
-            and pea.principal_id = $2
-            and not exists (
-              select 1 from grants eg
-               where eg.workspace_id = $1
-                 and eg.subject = $3
-                 and eg.expires_at is not null
-                 and eg.expires_at <= now()
-            )`,
-        [principal.workspace_id, principal.id, subject],
-      );
-      if (peaRes.rows.some((r) => effectiveAccessSatisfies(r, needed))) {
-        return;
-      }
-    }
-
     const res = await c.query<{ relation: Relation }>(
       `select relation from grants
         where workspace_id = $1 and subject = $2
@@ -812,37 +464,6 @@ export async function assertAccess(
 
   const chainMeta = await resolveTargetChain(c, principal.workspace_id, target);
   const chain = chainMeta.map((m) => m.object);
-
-  const spaceItem = chainMeta.find((m) => m.type === "space");
-  const nodeIds = chainMeta.filter((m) => m.type === "node").map((m) => m.id);
-  if (await hasPrincipalEffectiveAccessTable(c, pool)) {
-    const peaRes = await c.query<{
-      relation_rank: number;
-      has_commenter: boolean;
-      has_approver: boolean;
-    }>(
-      `select pea.relation_rank, pea.has_commenter, pea.has_approver
-         from principal_effective_access pea
-        where pea.workspace_id = $1
-          and pea.principal_id = $2
-          and (
-            (pea.object_type = 'workspace' and pea.object_id = $1)
-            or ($3::text is not null and pea.object_type = 'space' and pea.object_id = $3)
-            or (array_length($4::text[], 1) is not null and pea.object_type = 'node' and pea.object_id = any($4::text[]))
-          )
-          and not exists (
-            select 1 from grants eg
-             where eg.workspace_id = $1
-               and eg.subject = $5
-               and eg.expires_at is not null
-               and eg.expires_at <= now()
-          )`,
-      [principal.workspace_id, principal.id, spaceItem?.id ?? null, nodeIds, subject],
-    );
-    if (peaRes.rows.some((r) => effectiveAccessSatisfies(r, needed))) {
-      return;
-    }
-  }
 
   const res = await c.query<{ relation: Relation }>(
     `select relation from grants

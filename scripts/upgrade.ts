@@ -1,9 +1,9 @@
 import "dotenv/config";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createPool, getMigrationStatus, lintMigrations, migrate } from "@syno/db";
+import { createPool, getMigrationStatus, lintMigrations, migrate, withSystemClient } from "@syno/db";
 import { verifyAuditChain } from "@syno/operations";
-import { createBackup } from "./lib/ops-backup.js";
+import { createBackup, maintenanceDatabaseUrl } from "./lib/ops-backup.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -58,7 +58,7 @@ if (isDocker) {
   if (hasRunningSyno) {
     await runCmd(
       "docker",
-      [...composeBase, "exec", "-T", "syno", "pnpm", "migrate:status"],
+      [...composeBase, "run", "--rm", "--no-deps", "--entrypoint", "pnpm", "migrate", "migrate:status"],
       "检查生产容器内数据库迁移状态",
     );
   } else {
@@ -74,7 +74,7 @@ if (isDocker) {
   if (hasRunningSyno && !flags.has("--skip-backup")) {
     await runCmd(
       "docker",
-      [...composeBase, "exec", "-T", "syno", "pnpm", "backup", "--label", "pre-upgrade", "--retain", "10"],
+      [...composeBase, "run", "--rm", "--no-deps", "--entrypoint", "pnpm", "migrate", "backup", "--label", "pre-upgrade", "--retain", "10"],
       "在生产容器内创建升级前自动备份（/data/backups）",
     );
     preBackupNote = true;
@@ -89,31 +89,24 @@ if (isDocker) {
 
     await runCmd(
       "docker",
-      [...composeBase, "exec", "-T", "syno", "pnpm", "migrate"],
-      "确认容器内增量迁移已全部应用",
-    );
-
-    await runCmd(
-      "docker",
       [
         ...composeBase,
-        "exec",
-        "-T",
-        "syno",
-        "node",
+        "run", "--rm", "--no-deps", "--entrypoint", "node", "migrate",
         "--import",
         "tsx",
         "-e",
-        `import { createPool } from "@syno/db";
+        `import { createPool, withSystemClient } from "@syno/db";
          import { verifyAuditChain } from "@syno/operations";
-         const pool = createPool(process.env.DATABASE_URL);
+         const pool = createPool(process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL);
          try {
-           const ws = (await pool.query("select id from workspaces")).rows;
-           for (const w of ws) {
-             const r = await verifyAuditChain(pool, w.id);
-             if (!r.ok) throw new Error("audit chain broken: " + w.id + " at seq=" + r.brokenAt);
-           }
-           console.log("✓ 升级后审计哈希链完整（已校验 " + ws.length + " 个工作空间）");
+           await withSystemClient(pool, async (c) => {
+             const ws = (await c.query("select id from workspaces")).rows;
+             for (const w of ws) {
+               const r = await verifyAuditChain(c, w.id);
+               if (!r.ok) throw new Error("audit chain broken: " + w.id + " at seq=" + r.brokenAt);
+             }
+             console.log("✓ 升级后审计哈希链完整（已校验 " + ws.length + " 个工作空间）");
+           });
          } finally { await pool.end(); }`,
       ],
       "在生产容器内校验全部工作空间审计哈希链",
@@ -125,7 +118,7 @@ if (isDocker) {
     if (preBackupNote) {
       console.error(
         "\n回滚提示：最新升级前备份已保存在生产卷 /data/backups，可通过以下方式恢复：\n" +
-          "  docker compose -f docker-compose.prod.yml exec -T syno pnpm restore /data/backups/<文件名>.tar.gz --yes\n",
+          "  docker compose -f docker-compose.prod.yml run --rm --no-deps --entrypoint pnpm migrate restore /data/backups/<文件名>.tar.gz --yes\n",
       );
     }
     process.exit(1);
@@ -133,9 +126,9 @@ if (isDocker) {
   process.exit(0);
 }
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = maintenanceDatabaseUrl();
 if (!databaseUrl) {
-  console.error("缺少 DATABASE_URL（本机升级模式需要 DATABASE_URL；Docker 生产部署请使用 --docker）");
+  console.error("缺少 MIGRATION_DATABASE_URL 或 DATABASE_URL（Docker 部署使用 --docker）");
   process.exit(1);
 }
 
@@ -179,14 +172,16 @@ try {
   // 7. 升级后校验所有工作空间审计哈希链
   const pool = createPool(databaseUrl);
   try {
-    const workspaces = (await pool.query<{ id: string }>("select id from workspaces")).rows;
-    for (const ws of workspaces) {
-      const check = await verifyAuditChain(pool, ws.id);
-      if (!check.ok) {
-        throw new Error(`工作空间 ${ws.id} 审计链异常（seq=${check.brokenAt ?? "?"}）`);
+    await withSystemClient(pool, async (c) => {
+      const workspaces = (await c.query<{ id: string }>("select id from workspaces")).rows;
+      for (const ws of workspaces) {
+        const check = await verifyAuditChain(c, ws.id);
+        if (!check.ok) {
+          throw new Error(`工作空间 ${ws.id} 审计链异常（seq=${check.brokenAt ?? "?"}）`);
+        }
       }
-    }
-    console.log(`✓ 升级后审计哈希链完整（已校验 ${workspaces.length} 个工作空间）`);
+      console.log(`✓ 升级后审计哈希链完整（已校验 ${workspaces.length} 个工作空间）`);
+    });
   } finally {
     await pool.end();
   }

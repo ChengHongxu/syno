@@ -5,7 +5,6 @@ services:
     image: paradedb/paradedb:0.26.6-pg17
     volumes:
       - syno_pg_paradedb:/var/lib/postgresql/data
-      - ./docker/initdb:/docker-entrypoint-initdb.d
 
 volumes:
   syno_pg_paradedb:

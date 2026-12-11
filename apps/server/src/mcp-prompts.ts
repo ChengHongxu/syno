@@ -1,13 +1,18 @@
 import { isBlockTree, type BlockTree } from "@syno/blocks";
 import { treeToMarkdown } from "@syno/editor";
 import {
-  assertAccess,
+  accessSubjects,
+  assertDelegatedAccess,
+  loadBulkDenyReadByNode,
+  queryBacklinks,
+  redactBlockTree,
+  spaceViewerAclExistsSql,
   renderTemplateVariables,
   subjectOf,
   type OpContext,
   type OperationRegistry,
 } from "@syno/operations";
-import type { PrincipalRow } from "@syno/db";
+import { withReadClient, type PrincipalRow } from "@syno/db";
 import { AppError, ulid } from "@syno/shared";
 import type { Pool } from "pg";
 import type { McpAuthInfo } from "./mcp.js";
@@ -120,53 +125,33 @@ export async function listMcpPrompts(
   pool?: Pool,
   workspaceId?: string,
   principal?: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<McpPromptInfo[]> {
   const merged: McpPromptInfo[] = [...PROMPTS];
-  if (!pool || !workspaceId) return merged;
+  if (!pool || !workspaceId || !principal) return merged;
 
   const seen = new Set(merged.map((p) => p.name));
-  try {
-    const res = principal
-      ? await pool.query<CustomPromptDbRow>(
-          `select p.id, p.space_id, p.slug, p.title, p.description, p.template, p.arguments
-             from custom_prompts p
-            where p.workspace_id = $1
-              and (
-                p.space_id is null
-                or exists (
-                  select 1 from grants g
-                   where g.workspace_id = p.workspace_id
-                     and g.subject = $2
-                     and g.object = any(array['workspace:' || p.workspace_id, 'space:' || p.space_id])
-                     and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-                     and (g.expires_at is null or g.expires_at > now())
-                )
-              )
-            order by p.updated_at desc`,
-          [workspaceId, subjectOf(principal.id)],
-        )
-      : await pool.query<CustomPromptDbRow>(
-          `select id, space_id, slug, title, description, template, arguments
-             from custom_prompts
-            where workspace_id = $1
-            order by updated_at desc`,
-          [workspaceId],
-        );
-
-    for (const row of res.rows) {
-      if (seen.has(row.slug)) continue;
-      seen.add(row.slug);
-      merged.push({
-        name: row.slug,
-        title: row.title,
-        description: row.description || row.title,
-        arguments: normalizeCustomArguments(row.arguments),
-      });
-    }
-  } catch (err: unknown) {
-    // 兼容未应用 0031 迁移前的旧库，静默回退至 4 套内置 Prompt
-    const pgCode = (err as { code?: string })?.code;
-    if (pgCode !== "42P01") throw err;
+  const subjects = accessSubjects(principal, actByPrincipal);
+  const canView = subjects.map((_, i) => spaceViewerAclExistsSql(`$${i + 2}`, "p.space_id", "$1")).join(" and ");
+  const res = await withReadClient(pool, workspaceId, async (c) => {
+    await assertDelegatedAccess(c, principal, actByPrincipal, "viewer", { type: "workspace", id: workspaceId, anyScope: true });
+    return c.query<Pick<CustomPromptDbRow, "slug" | "title" | "description" | "arguments">>(
+      `select p.slug, p.title, p.description, p.arguments
+         from custom_prompts p where p.workspace_id = $1
+           and (p.space_id is null or (${canView}))
+        order by p.updated_at desc`,
+      [workspaceId, ...subjects],
+    );
+  });
+  for (const row of res.rows) {
+    if (seen.has(row.slug)) continue;
+    seen.add(row.slug);
+    merged.push({
+      name: row.slug,
+      title: row.title,
+      description: row.description || row.title,
+      arguments: normalizeCustomArguments(row.arguments),
+    });
   }
 
   return merged;
@@ -175,6 +160,7 @@ export async function listMcpPrompts(
 function makeReadCtx(auth: McpAuthInfo, pool: Pool): OpContext {
   return {
     principal: auth.principal,
+    actByPrincipal: auth.actByPrincipal,
     credentialId: auth.credentialId,
     sessionId: null,
     pool,
@@ -197,28 +183,19 @@ export async function getMcpPrompt(
 
   if (!def) {
     // 动态查找工作空间用户自定义 Prompt（custom_prompts）
-    const customRes = await deps.pool.query<CustomPromptDbRow>(
-      `select id, space_id, slug, title, description, template, arguments
-         from custom_prompts
-        where workspace_id = $1 and slug = $2
-        limit 1`,
-      [auth.principal.workspace_id, name],
-    );
-    const custom = customRes.rows[0];
-    if (!custom) {
-      throw new AppError("not_found", `未知 Prompt 模板: ${name}`);
-    }
-    if (custom.space_id) {
-      const client = await deps.pool.connect();
-      try {
-        await assertAccess(client, auth.principal, "viewer", {
-          type: "space",
-          id: custom.space_id,
-        });
-      } finally {
-        client.release();
-      }
-    }
+    const custom = await withReadClient(deps.pool, auth.principal.workspace_id, async (c) => {
+      const result = await c.query<CustomPromptDbRow>(
+        `select id, space_id, slug, title, description, template, arguments
+           from custom_prompts where workspace_id = $1 and slug = $2`,
+        [auth.principal.workspace_id, name],
+      );
+      const row = result.rows[0];
+      if (!row) throw new AppError("not_found", `未知 Prompt 模板: ${name}`);
+      await assertDelegatedAccess(c, auth.principal, auth.actByPrincipal, "viewer", row.space_id
+        ? { type: "space", id: row.space_id }
+        : { type: "workspace", id: auth.principal.workspace_id, anyScope: true });
+      return row;
+    });
 
     const argDefs = normalizeCustomArguments(custom.arguments);
     const stringArgs: Record<string, string> = {
@@ -248,7 +225,7 @@ export async function getMcpPrompt(
     const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
     const rawDays = Number(args.days ?? 7);
     const days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(Math.floor(rawDays), 30) : 7;
-    const cutoff = Date.now() - days * 86_400_000;
+    const updatedAfter = new Date(Date.now() - days * 86_400_000).toISOString();
 
     const spacesRes = (await deps.registry.execute("space.list", {}, ctx)) as {
       spaces: Array<{ id: string; name: string }>;
@@ -257,29 +234,10 @@ export async function getMcpPrompt(
       ? spacesRes.spaces.filter((s) => s.id === spaceId)
       : spacesRes.spaces;
 
-    const recentDocs: Array<{ id: string; title: string; spaceName: string; updatedAt: string; excerpt?: string | null }> = [];
-    for (const sp of targetSpaces.slice(0, 8)) {
-      const nodesRes = (await deps.registry.execute(
-        "node.list",
-        { spaceId: sp.id, limit: 60, includeExcerpt: true },
-        ctx,
-      )) as {
-        nodes: Array<{ id: string; type: string; title: string; updatedAt: string; excerpt?: string | null }>;
-      };
-      for (const n of nodesRes.nodes) {
-        if (n.type !== "doc") continue;
-        if (new Date(n.updatedAt).getTime() >= cutoff) {
-          recentDocs.push({
-            id: n.id,
-            title: n.title || "无标题",
-            spaceName: sp.name,
-            updatedAt: n.updatedAt,
-            excerpt: n.excerpt,
-          });
-        }
-      }
-    }
-    recentDocs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const spaceIds = targetSpaces.slice(0, 8).map((space) => space.id);
+    const recentDocs = spaceIds.length > 0 ? (await deps.registry.execute(
+      "node.query", { spaceIds, types: ["doc"], updatedAfter, sortBy: "updatedAt", sortDir: "desc", limit: 20 }, ctx,
+    ) as { items: Array<{ id: string; title: string; spaceName: string; updatedAt: string; excerpt: string }> }).items : [];
 
     const inboxRes = (await deps.registry.execute(
       "inbox.list",
@@ -291,8 +249,8 @@ export async function getMcpPrompt(
     };
 
     const docLines =
-      recentDocs.slice(0, 20).map((d) =>
-        `- [${d.spaceName}] 《${d.title}》(nodeId=${d.id}, 更新=${d.updatedAt})${d.excerpt ? `\n  摘要：${d.excerpt.slice(0, 100)}` : ""}`,
+      recentDocs.map((d) =>
+        `- [${d.spaceName}] 《${d.title || "无标题"}》(nodeId=${d.id}, 更新=${d.updatedAt})${d.excerpt ? `\n  摘要：${d.excerpt.slice(0, 100)}` : ""}`,
       ).join("\n") || "（近周期内暂无已更新文档）";
 
     const mentionLines =
@@ -377,15 +335,25 @@ export async function getMcpPrompt(
     node: { id: string; title: string; spaceId: string; reviewState?: string };
     doc: unknown;
   };
-  const tree: BlockTree | null = isBlockTree(docRes.doc) ? docRes.doc : null;
+  let tree: BlockTree | null = isBlockTree(docRes.doc) ? docRes.doc : null;
+  const delegated = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id;
+  if (tree && delegated) {
+    const denied = await withReadClient(deps.pool, ctx.principal.workspace_id, async (c) => {
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: nodeId });
+      return loadBulkDenyReadByNode(c, ctx.principal, [nodeId], ctx.actByPrincipal);
+    });
+    const blocks = denied.get(nodeId);
+    if (blocks?.size) tree = redactBlockTree(tree, blocks);
+  }
   const markdown = tree ? treeToMarkdown(tree) : "";
 
   if (name === "meeting_notes_distill") {
-    const backlinksRes = (await deps.registry.execute("node.backlinks", { nodeId }, ctx)) as {
-      backlinks: Array<{ sourceNodeId: string; title: string; snippet: string }>;
-    };
+    const backlinks = await withReadClient(deps.pool, ctx.principal.workspace_id, async (c) => {
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: nodeId });
+      return queryBacklinks(c, ctx.principal.workspace_id, nodeId, subjectOf(ctx.principal.id), 30, ctx.principal, ctx.actByPrincipal);
+    });
     const backlinkText =
-      backlinksRes.backlinks.slice(0, 12).map((b) => `- 《${b.title}》(nodeId=${b.sourceNodeId})：${b.snippet}`).join("\n") ||
+      backlinks.slice(0, 12).map((b) => `- 《${b.title}》(nodeId=${b.sourceNodeId})：${b.snippet}`).join("\n") ||
       "（暂无反向链接）";
 
     const text = [

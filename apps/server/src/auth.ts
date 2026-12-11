@@ -2,7 +2,7 @@ import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { AppError, sha256Hex } from "@syno/shared";
 import type { Pool } from "pg";
-import type { PrincipalRow } from "@syno/db";
+import { withReadClient, withSystemClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 
 const argon2Async = promisify(argon2);
 
@@ -107,6 +107,7 @@ export interface AuthResult {
   resource?: string;
   scope?: string;
   actByPrincipal?: PrincipalRow | null;
+  delegationChain?: Array<{ principalId: string; taskId?: string; depth: number }>;
 }
 
 export const ACT_SCOPE_PREFIX = "act:";
@@ -156,12 +157,14 @@ interface CachedAuthEntry {
 }
 
 const authCache = new Map<string, CachedAuthEntry>();
+let revocationEpoch = 0;
 
 /**
  * 主动失效内存鉴权缓存（支持按 tokenHash、principalId 或 credentialId 失效；不传参数清空全部）。
  * 在登出、吊销凭据/OAuth 令牌、改密、暂停或重置 Agent 状态时调用。
  */
 export function invalidateAuthCache(tokenHashOrPrincipalId?: string): void {
+  revocationEpoch++;
   if (!tokenHashOrPrincipalId) {
     authCache.clear();
     return;
@@ -178,10 +181,10 @@ export function invalidateAuthCache(tokenHashOrPrincipalId?: string): void {
   }
 }
 
-function storeAuthCache(entry: CachedAuthEntry): void {
+function storeAuthCache(entry: CachedAuthEntry, epoch: number): void {
   // 仅缓存人类主体凭据（浏览器页面加载并发突发 10+ 请求 100% 命中）；
   // Agent 主体保持直连 DB 读取最新 trust_level / quota / inactivity_freeze_days，避免治理状态滞后。
-  if (entry.row.kind !== "human") return;
+  if (entry.row.kind !== "human" || epoch !== revocationEpoch) return;
   if (authCache.size >= AUTH_CACHE_MAX) {
     const firstKey = authCache.keys().next().value;
     if (firstKey) authCache.delete(firstKey);
@@ -235,6 +238,7 @@ function touchCredentialAndPrincipal(
   pool: Pool,
   credentialId: string,
   principalId: string,
+  workspaceId: string,
   clientMeta?: ClientMeta,
 ): Promise<void> | void {
   const ip = normalizeMetaText(clientMeta?.ip, 128);
@@ -260,8 +264,7 @@ function touchCredentialAndPrincipal(
   });
 
   // 单条 CTE 合并更新 credentials 与 principals，仅占用 1 个连接池槽位
-  const q = pool
-    .query(
+  const q = withWorkspaceClient(pool, workspaceId, (c) => c.query(
       `with c_upd as (
          update credentials
             set last_used_at = now(),
@@ -273,7 +276,7 @@ function touchCredentialAndPrincipal(
           set last_active_at = now()
         where id = $4`,
       [credentialId, ip, ua, principalId],
-    )
+    ))
     .then(() => undefined)
     .catch(() => undefined);
 
@@ -320,16 +323,14 @@ async function resolveFromCache(
     authCache.delete(tokenHash);
     return undefined;
   }
-  if (expectedKind === "session" && expectedResource) {
-    return null;
-  }
   if (expectedKind === "oauth" && entry.oauthResource) {
     if (!oauthAudienceMatches(entry.oauthResource, expectedResource)) {
       return null;
     }
   }
   assertNotInactiveFrozen(entry.row, now);
-  await touchCredentialAndPrincipal(pool, entry.credentialId, entry.principalId, clientMeta);
+  await touchCredentialAndPrincipal(pool, entry.credentialId, entry.principalId, entry.row.workspace_id, clientMeta);
+  if (authCache.get(tokenHash) !== entry) return undefined;
   if (entry.authKind === "oauth") {
     return {
       principal: entry.row,
@@ -357,7 +358,8 @@ async function resolveSessionToken(
   const cached = await resolveFromCache(pool, hash, "session", undefined, clientMeta);
   if (cached !== undefined) return cached;
 
-  const res = await pool.query<PrincipalAuthRow>(
+  const epoch = revocationEpoch;
+  const res = await withSystemClient(pool, (c) => c.query<PrincipalAuthRow>(
     `select p.*, hs.credential_id,
             hs.expires_at as cred_expires_at,
             cr.inactivity_days as cred_inactivity_days,
@@ -373,12 +375,12 @@ async function resolveSessionToken(
         and p.status = 'active'
       limit 1`,
     [hash],
-  );
+  ));
   const row = res.rows[0];
   if (!row) return null;
 
   assertNotInactiveFrozen(row);
-  await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
+  await touchCredentialAndPrincipal(pool, row.credential_id, row.id, row.workspace_id, clientMeta);
 
   storeAuthCache({
     pool,
@@ -390,7 +392,7 @@ async function resolveSessionToken(
     row,
     credExpiresAtMs: parseOptionalMs(row.cred_expires_at),
     expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-  });
+  }, epoch);
 
   return { principal: row, credentialId: row.credential_id, authKind: "session" };
 }
@@ -414,7 +416,8 @@ export async function resolveBearer(
       const cached = await resolveFromCache(pool, hash, "pat", expectedResource, clientMeta);
       if (cached !== undefined) return cached;
 
-      const res = await pool.query<PrincipalAuthRow>(
+      const epoch = revocationEpoch;
+      const res = await withSystemClient(pool, (c) => c.query<PrincipalAuthRow>(
         `select p.*, cr.id as credential_id,
                 cr.expires_at as cred_expires_at,
                 cr.inactivity_days as cred_inactivity_days,
@@ -429,12 +432,12 @@ export async function resolveBearer(
             and p.status = 'active'
           limit 1`,
         [hash],
-      );
+      ));
       const row = res.rows[0];
       if (!row) return null;
 
       assertNotInactiveFrozen(row);
-      await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
+      await touchCredentialAndPrincipal(pool, row.credential_id, row.id, row.workspace_id, clientMeta);
 
       storeAuthCache({
         pool,
@@ -446,7 +449,7 @@ export async function resolveBearer(
         row,
         credExpiresAtMs: parseOptionalMs(row.cred_expires_at),
         expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-      });
+      }, epoch);
 
       return { principal: row, credentialId: row.credential_id, authKind: "pat" };
     }
@@ -461,7 +464,8 @@ export async function resolveBearer(
       const cached = await resolveFromCache(pool, hash, "oauth", expectedResource, clientMeta);
       if (cached !== undefined) return cached;
 
-      const res = await pool.query<
+      const epoch = revocationEpoch;
+      const res = await withSystemClient(pool, (c) => c.query<
         PrincipalAuthRow & { oauth_resource: string; oauth_scope: string }
       >(
         `select p.*, cr.id as credential_id,
@@ -482,7 +486,7 @@ export async function resolveBearer(
             and p.status = 'active'
           limit 1`,
         [hash],
-      );
+      ));
       const row = res.rows[0];
       if (!row) return null;
 
@@ -495,12 +499,12 @@ export async function resolveBearer(
       let actByPrincipal: PrincipalRow | null = null;
       const actById = extractActByPrincipalId(row.oauth_scope);
       if (actById) {
-        const actRes = await pool.query<PrincipalRow>(
+        const actRes = await withReadClient(pool, row.workspace_id, (c) => c.query<PrincipalRow>(
           `select * from principals
             where id = $1 and workspace_id = $2 and status = 'active'
             limit 1`,
           [actById, row.workspace_id],
-        );
+        ));
         actByPrincipal = actRes.rows[0] ?? null;
         if (!actByPrincipal) {
           // 委托人已停用或不存在，fail-closed 拒绝该委托令牌
@@ -508,7 +512,7 @@ export async function resolveBearer(
         }
       }
 
-      await touchCredentialAndPrincipal(pool, row.credential_id, row.id, clientMeta);
+      await touchCredentialAndPrincipal(pool, row.credential_id, row.id, row.workspace_id, clientMeta);
 
       storeAuthCache({
         pool,
@@ -523,7 +527,7 @@ export async function resolveBearer(
         actByPrincipal,
         credExpiresAtMs: parseOptionalMs(row.cred_expires_at),
         expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-      });
+      }, epoch);
 
       return {
         principal: row,

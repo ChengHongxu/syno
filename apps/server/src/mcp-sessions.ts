@@ -1,7 +1,7 @@
 import type { ServerResponse } from "node:http";
 import type { Pool } from "pg";
-import type { PrincipalRow } from "@syno/db";
-import { assertAccess } from "@syno/operations";
+import { withReadClient, type PrincipalRow } from "@syno/db";
+import { assertDelegatedAccess } from "@syno/operations";
 import { AppError, ulid } from "@syno/shared";
 
 const MAX_SESSIONS = 256;
@@ -38,7 +38,7 @@ interface McpSessionState {
   id: string;
   principalId: string;
   workspaceId: string;
-  subscriptions: Set<string>;
+  subscriptions: Map<string, string | null>;
   streams: Set<ServerResponse>;
   backlog: Array<{ eventId: string; frame: string }>;
   lastActiveAt: number;
@@ -134,7 +134,7 @@ export class McpSessionHub {
       id,
       principalId: principal.id,
       workspaceId: principal.workspace_id,
-      subscriptions: new Set(),
+      subscriptions: new Map(),
       streams: new Set(),
       backlog: [],
       lastActiveAt: Date.now(),
@@ -171,9 +171,9 @@ export class McpSessionHub {
     return true;
   }
 
-  subscribe(sessionId: string, principalId: string, uri: string): void {
+  subscribe(sessionId: string, principalId: string, uri: string, actByPrincipalId?: string | null): void {
     const session = this.getSessionForOwner(sessionId, principalId);
-    session.subscriptions.add(uri);
+    session.subscriptions.set(uri, actByPrincipalId ?? null);
   }
 
   unsubscribe(sessionId: string, principalId: string, uri: string): void {
@@ -346,10 +346,12 @@ export class McpSessionHub {
 
     if (candidates.length === 0) return 0;
 
-    let sent = 0;
-    const client = await pool.connect();
-    try {
-      const principalIds = [...new Set(candidates.map((c) => c.session.principalId))];
+    return withReadClient(pool, workspaceId, async (client) => {
+      let sent = 0;
+      const principalIds = [...new Set(candidates.flatMap(({ session, uri }) => {
+        const actBy = session.subscriptions.get(uri);
+        return actBy ? [session.principalId, actBy] : [session.principalId];
+      }))];
       const principalRes = await client.query<PrincipalRow>(
         "select * from principals where id = any($1::text[]) and workspace_id = $2",
         [principalIds, workspaceId],
@@ -362,7 +364,10 @@ export class McpSessionHub {
       const accessCache = new Map<string, boolean>();
       for (const { session, uri } of candidates) {
         const principal = principalById.get(session.principalId);
-        if (!principal || principal.status !== "active") {
+        const actById = session.subscriptions.get(uri);
+        if (actById === undefined) continue;
+        const actBy = actById ? principalById.get(actById) : null;
+        if (!principal || principal.status !== "active" || (actById && actBy?.status !== "active")) {
           session.subscriptions.delete(uri);
           continue;
         }
@@ -371,7 +376,9 @@ export class McpSessionHub {
           session.subscriptions.delete(uri);
           continue;
         }
-        const cacheKey = `${principal.id}:${parsed.kind === "workspace_tree" ? `ws:${parsed.workspaceId}` : `node:${nodeId}`}`;
+        const tree = parsed.kind === "workspace_tree";
+        const actorKey = `${principal.id}:${actById ?? ""}`;
+        const cacheKey = `${actorKey}:${tree ? `ws:${parsed.workspaceId}` : `node:${nodeId}`}`;
         let allowed = accessCache.get(cacheKey);
         if (allowed === undefined) {
           try {
@@ -379,7 +386,7 @@ export class McpSessionHub {
               parsed.kind === "workspace_tree"
                 ? ({ type: "workspace", id: workspaceId, anyScope: true } as const)
                 : ({ type: "node", id: nodeId } as const);
-            await assertAccess(client, principal, "viewer", target);
+            await assertDelegatedAccess(client, principal, actBy, "viewer", target);
             allowed = true;
           } catch {
             allowed = false;
@@ -387,9 +394,25 @@ export class McpSessionHub {
           accessCache.set(cacheKey, allowed);
         }
 
+        if (session.subscriptions.get(uri) !== actById) continue;
         if (!allowed) {
           session.subscriptions.delete(uri);
           continue;
+        }
+        if (tree && actBy) {
+          const eventKey = `${actorKey}:tree-node:${nodeId}`;
+          let canViewNode = accessCache.get(eventKey);
+          if (canViewNode === undefined) {
+            try {
+              await assertDelegatedAccess(client, principal, actBy, "viewer", { type: "node", id: nodeId, includeDeleted: true });
+              canViewNode = true;
+            } catch (err) {
+              if (!(err instanceof AppError)) throw err;
+              canViewNode = false;
+            }
+            accessCache.set(eventKey, canViewNode);
+          }
+          if (!canViewNode || session.subscriptions.get(uri) !== actById) continue;
         }
 
         this.pushSessionEvent(session, {
@@ -399,11 +422,8 @@ export class McpSessionHub {
         });
         sent += 1;
       }
-    } finally {
-      client.release();
-    }
-
-    return sent;
+      return sent;
+    });
   }
 
   closeAll(): void {

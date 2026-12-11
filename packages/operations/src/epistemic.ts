@@ -7,7 +7,7 @@ import { z } from "zod";
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "./types.js";
-import { nodeViewerAclExistsSql, subjectOf } from "./policy.js";
+import { accessSubjects, nodeViewerAclExistsSql, spaceViewerAclExistsSql } from "./policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "./block-acl.js";
 import { recordPropsToPlainText } from "./plain-text.js";
 import { queryOneHopNeighborNodeIds } from "./links.js";
@@ -144,35 +144,8 @@ export async function loadWorkspaceAgentPrincipalIds(
   return new Set(res.rows.map((r) => r.id));
 }
 
-/* ---------------- Expand-and-Contract 运行期 Schema 探测 ---------------- */
-
-const poolsWithEpistemicCols = new WeakSet<Pool>();
-const poolsWithGuidelinesTable = new WeakSet<Pool>();
-
-/** 运行期探测 nodes.stale_reason / nodes.tainted_by_node_id（由 0030 引入）是否存在 */
-export async function hasNodesEpistemicColumns(c: PoolClient, pool?: Pool): Promise<boolean> {
-  if (pool && poolsWithEpistemicCols.has(pool)) return true;
-  const res = await c.query<{ cnt: string }>(
-    `select count(*)::text as cnt
-       from pg_attribute
-      where attrelid = 'nodes'::regclass
-        and attname in ('stale_reason', 'tainted_by_node_id')
-        and not attisdropped`,
-  );
-  const ok = Number(res.rows[0]?.cnt ?? 0) === 2;
-  if (ok && pool) poolsWithEpistemicCols.add(pool);
-  return ok;
-}
-
-/** 运行期探测 space_guidelines 表（由 0030 引入）是否存在 */
-export async function hasSpaceGuidelinesTable(c: PoolClient, pool?: Pool): Promise<boolean> {
-  if (pool && poolsWithGuidelinesTable.has(pool)) return true;
-  const res = await c.query<{ ok: boolean }>(
-    "select to_regclass('space_guidelines') is not null as ok",
-  );
-  const ok = Boolean(res.rows[0]?.ok);
-  if (ok && pool) poolsWithGuidelinesTable.add(pool);
-  return ok;
+export async function hasNodesEpistemicColumns(_c: PoolClient, _pool?: Pool): Promise<boolean> {
+  return true;
 }
 
 /* --------------- 2. Dependency Cascade Staleness Propagation --------------- */
@@ -276,33 +249,18 @@ export async function propagateDependencyStaleness(
 
   const dependents = [...dependentMap.values()];
   const targetIds = dependents.map((d) => d.id);
-  const hasEpistemicCols = await hasNodesEpistemicColumns(c, opts?.pool);
-
-  if (hasEpistemicCols) {
-    await c.query(
-      `update nodes
-          set review_state = 'stale',
-              stale_reason = $3,
-              tainted_by_node_id = $4,
-              updated_at = now()
-        where workspace_id = $1
-          and id = any($2::text[])
-          and deleted_at is null
-          and review_state in ('verified', 'reviewed')`,
-      [workspaceId, targetIds, effectiveReason, sourceNodeId],
-    );
-  } else {
-    await c.query(
-      `update nodes
-          set review_state = 'stale',
-              updated_at = now()
-        where workspace_id = $1
-          and id = any($2::text[])
-          and deleted_at is null
-          and review_state in ('verified', 'reviewed')`,
-      [workspaceId, targetIds],
-    );
-  }
+  await c.query(
+    `update nodes
+        set review_state = 'stale',
+            stale_reason = $3,
+            tainted_by_node_id = $4,
+            updated_at = now()
+      where workspace_id = $1
+        and id = any($2::text[])
+        and deleted_at is null
+        and review_state in ('verified', 'reviewed')`,
+    [workspaceId, targetIds, effectiveReason, sourceNodeId],
+  );
 
   // 关联父 changeId 写入轻量 outbox_events，便于 Webhook / 订阅器监听知识污染事件
   if (opts?.changeId && opts?.actorId) {
@@ -444,7 +402,9 @@ export const contextPack = defineOp({
     }
 
     const wsId = ctx.principal.workspace_id;
-    const subject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const canViewNode = subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 3}`, "n")).join(" and ");
+    const canViewSpace = subjects.map((_, i) => spaceViewerAclExistsSql(`$${i + 3}`, "sg.space_id", "$1")).join(" and ");
     const candidates = new Map<string, ContextCandidateMeta>();
 
     const registerCandidate = (
@@ -472,9 +432,10 @@ export const contextPack = defineOp({
         c,
         wsId,
         input.nodeId,
-        subject,
+        subjects[0]!,
         20,
         ctx.principal,
+        ctx.actByPrincipal,
       );
       for (let i = 0; i < neighborIds.length; i++) {
         registerCandidate(neighborIds[i]!, "neighbor", i + 1);
@@ -508,7 +469,7 @@ export const contextPack = defineOp({
             and n.deleted_at is null
             and n.type in ('doc', 'record')
             and ($2::text is null or n.space_id = $2)
-            and ${nodeViewerAclExistsSql("$3", "n")}
+            and ${canViewNode}
           order by case n.review_state
                      when 'verified' then 0
                      when 'reviewed' then 1
@@ -517,7 +478,7 @@ export const contextPack = defineOp({
                    end,
                    n.updated_at desc
           limit 20`,
-        [wsId, input.spaceId ?? null, subject],
+        [wsId, input.spaceId ?? null, ...subjects],
       );
       for (let i = 0; i < fallbackRes.rows.length; i++) {
         registerCandidate(fallbackRes.rows[i]!.id, "search", i);
@@ -526,14 +487,12 @@ export const contextPack = defineOp({
 
     // 3. 批量加载候选节点完整数据（再次以行级 ACL 兜底 + 批量 block_acl 脱敏）
     const candidateIds = [...candidates.keys()];
-    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
-    const staleColSql = hasEpistemicCols ? "n.stale_reason" : "null::text as stale_reason";
 
     let hydratedRows: HydratedContextRow[] = [];
     if (candidateIds.length > 0) {
       const res = await c.query<HydratedContextRow>(
         `select n.id, n.title, n.space_id, n.doc, n.props,
-                n.review_state, ${staleColSql},
+                n.review_state, n.stale_reason,
                 up.kind as updated_by_kind,
                 n.updated_at
            from nodes n
@@ -541,8 +500,8 @@ export const contextPack = defineOp({
           where n.workspace_id = $1
             and n.id = any($2::text[])
             and n.deleted_at is null
-            and ${nodeViewerAclExistsSql("$3", "n")}`,
-        [wsId, candidateIds, subject],
+            and ${canViewNode}`,
+        [wsId, candidateIds, ...subjects],
       );
       hydratedRows = res.rows;
     }
@@ -561,6 +520,7 @@ export const contextPack = defineOp({
       c,
       ctx.principal,
       hydratedRows.map((r) => r.id),
+      ctx.actByPrincipal,
     );
 
     // 4. 加载相关空间已启用的协作准则（space_guidelines）
@@ -575,11 +535,7 @@ export const contextPack = defineOp({
       ruleText: string;
     }> = [];
 
-    if (
-      input.includeGuidelines &&
-      targetSpaceIds.size > 0 &&
-      (await hasSpaceGuidelinesTable(c, ctx.pool))
-    ) {
+    if (input.includeGuidelines && targetSpaceIds.size > 0) {
       const gRes = await c.query<{
         id: string;
         space_id: string;
@@ -587,13 +543,14 @@ export const contextPack = defineOp({
         rule_text: string;
       }>(
         `select id, space_id, title, rule_text
-           from space_guidelines
+           from space_guidelines sg
           where workspace_id = $1
             and space_id = any($2::text[])
             and enabled = true
+            and ${canViewSpace}
           order by created_at asc
           limit 30`,
-        [wsId, [...targetSpaceIds]],
+        [wsId, [...targetSpaceIds], ...subjects],
       );
       for (const g of gRes.rows) {
         const gTokens = estimateTokenCount(`${g.title}\n${g.rule_text}`);

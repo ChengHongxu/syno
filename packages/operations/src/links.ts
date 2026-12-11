@@ -17,11 +17,10 @@ import {
   type BlockEdgeKind,
   type BlockTree,
 } from "@syno/blocks";
-import { hasWorkspaceRelation, nodeViewerAclExistsSql } from "./policy.js";
+import { hasWorkspaceRelation, nodeViewerAclExistsSql, subjectOf } from "./policy.js";
 import {
-  expandWithDescendants,
+  expandedHiddenSet,
   loadBulkDenyReadByNode,
-  loadEffectiveBlockRestrictions,
 } from "./block-acl.js";
 
 export type MaterializedEdgeKind = BlockEdgeKind | "rel_field";
@@ -301,17 +300,6 @@ export interface BacklinkRow {
   spaceId: string;
 }
 
-function expandedHiddenSet(doc: unknown, denyRead: ReadonlySet<string> | undefined): Set<string> {
-  if (!denyRead || denyRead.size === 0) return new Set();
-  const hidden = new Set(denyRead);
-  if (isBlockTree(doc)) {
-    for (const id of expandWithDescendants(doc, denyRead)) {
-      hidden.add(id);
-    }
-  }
-  return hidden;
-}
-
 async function loadDocsByIds(
   c: PoolClient,
   workspaceId: string,
@@ -344,65 +332,45 @@ async function queryBacklinksInternal(
   principal?: PrincipalRow,
   opts?: {
     hasWsViewer?: boolean;
-    preloadedTargetAcl?: { denyRead: Set<string>; denyWrite: Set<string> };
+    targetDenied?: Set<string>;
+    actByPrincipal?: PrincipalRow | null;
   },
 ): Promise<BacklinksInternalResult> {
   const hasWsViewer =
     opts?.hasWsViewer ?? (principal ? await hasWorkspaceRelation(c, principal, "viewer") : false);
+  const aclSubjects = hasWsViewer ? [] : [subject];
+  if (opts?.actByPrincipal && opts.actByPrincipal.id !== principal?.id) {
+    aclSubjects.push(subjectOf(opts.actByPrincipal.id));
+  }
+  const canViewSource = aclSubjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 4}`, "n", false, "$1")).join(" and ");
 
-  const res = hasWsViewer
-    ? await c.query<{
-        src_node: string;
-        src_block: string | null;
-        dst_block: string | null;
-        kind: MaterializedEdgeKind;
-        props: Record<string, unknown> | null;
-        title: string;
-        type: string;
-        parent_id: string | null;
-        updated_at: Date;
-        space_id: string;
-      }>(
-        `select distinct on (e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''))
-                e.src_node, e.src_block, e.dst_block, e.kind, e.props,
-                n.title, n.type, n.parent_id, n.updated_at, n.space_id
-           from edges e
-           join nodes n on n.id = e.src_node
-          where e.workspace_id = $1
-            and e.dst_node = $2
-            and e.src_node <> $2
-            and n.deleted_at is null
-          order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
-          limit $3`,
-        [workspaceId, targetNodeId, limit],
-      )
-    : await c.query<{
-        src_node: string;
-        src_block: string | null;
-        dst_block: string | null;
-        kind: MaterializedEdgeKind;
-        props: Record<string, unknown> | null;
-        title: string;
-        type: string;
-        parent_id: string | null;
-        updated_at: Date;
-        space_id: string;
-      }>(
-        `select distinct on (e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''))
-                e.src_node, e.src_block, e.dst_block, e.kind, e.props,
-                n.title, n.type, n.parent_id, n.updated_at, n.space_id
-           from edges e
-           join nodes n on n.id = e.src_node
-          where e.workspace_id = $1
-            and e.dst_node = $2
-            and e.src_node <> $2
-            and n.deleted_at is null
-            -- 引用了你不代表你有权看：来源节点单独过一遍 ACL
-            and ${nodeViewerAclExistsSql("$3", "n", false, "$1")}
-          order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
-          limit $4`,
-        [workspaceId, targetNodeId, subject, limit],
-      );
+  const res = await c.query<{
+    src_node: string;
+    src_block: string | null;
+    dst_block: string | null;
+    kind: MaterializedEdgeKind;
+    props: Record<string, unknown> | null;
+    title: string;
+    type: string;
+    parent_id: string | null;
+    updated_at: Date;
+    space_id: string;
+  }>(
+    `select distinct on (e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''))
+            e.src_node, e.src_block, e.dst_block, e.kind, e.props,
+            n.title, n.type, n.parent_id, n.updated_at, n.space_id
+       from edges e
+       join nodes n on n.id = e.src_node
+      where e.workspace_id = $1
+        and e.dst_node = $2
+        and e.src_node <> $2
+        and n.deleted_at is null
+        -- 引用了你不代表你有权看：来源节点单独过一遍 ACL
+        and ${canViewSource || "true"}
+      order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
+      limit $3`,
+    [workspaceId, targetNodeId, limit, ...aclSubjects],
+  );
 
   if (res.rows.length === 0) {
     return { rows: [], targetDocLoaded: false, targetDoc: null };
@@ -427,16 +395,14 @@ async function queryBacklinksInternal(
   let srcDenyMap = new Map<string, Set<string>>();
 
   if (principal) {
-    const targetAcl =
-      opts?.preloadedTargetAcl ??
-      (res.rows.some((r) => Boolean(r.dst_block))
-        ? await loadEffectiveBlockRestrictions(c, principal, targetNodeId)
-        : { denyRead: new Set<string>(), denyWrite: new Set<string>() });
-    if (targetAcl.denyRead.size > 0) {
-      hiddenTarget = expandedHiddenSet(await ensureTargetDoc(), targetAcl.denyRead);
+    const targetDenied = opts?.targetDenied ?? (res.rows.some((r) => Boolean(r.dst_block))
+      ? (await loadBulkDenyReadByNode(c, principal, [targetNodeId], opts?.actByPrincipal)).get(targetNodeId)
+      : undefined);
+    if (targetDenied?.size) {
+      hiddenTarget = expandedHiddenSet(await ensureTargetDoc(), targetDenied);
     }
     const srcIds = [...new Set(res.rows.map((r) => r.src_node))];
-    srcDenyMap = await loadBulkDenyReadByNode(c, principal, srcIds);
+    srcDenyMap = await loadBulkDenyReadByNode(c, principal, srcIds, opts?.actByPrincipal);
   }
 
   // 仅当存在同步嵌入块（需要目标块文案）或来源节点命中 deny_read / 缺失 props.snippet 时才按需加载大 JSONB doc
@@ -512,8 +478,9 @@ export async function queryBacklinks(
   subject: string,
   limit: number,
   principal?: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<BacklinkRow[]> {
-  const res = await queryBacklinksInternal(c, workspaceId, targetNodeId, subject, limit, principal);
+  const res = await queryBacklinksInternal(c, workspaceId, targetNodeId, subject, limit, principal, { actByPrincipal });
   return res.rows;
 }
 
@@ -538,10 +505,14 @@ export async function queryNodeEdges(
   subject: string,
   limit: number,
   principal?: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<MaterializedEdgeItem[]> {
   const hasWsViewer = principal ? await hasWorkspaceRelation(c, principal, "viewer") : false;
-  const targetAcl = principal
-    ? await loadEffectiveBlockRestrictions(c, principal, nodeId)
+  const aclSubjects = hasWsViewer ? [] : [subject];
+  if (actByPrincipal && actByPrincipal.id !== principal?.id) aclSubjects.push(subjectOf(actByPrincipal.id));
+  const canViewTarget = aclSubjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 4}`, "d", false, "$1")).join(" and ");
+  const targetDenied = principal
+    ? (await loadBulkDenyReadByNode(c, principal, [nodeId], actByPrincipal)).get(nodeId) ?? new Set<string>()
     : undefined;
 
   const incomingRes = await queryBacklinksInternal(
@@ -551,66 +522,40 @@ export async function queryNodeEdges(
     subject,
     limit,
     principal,
-    { hasWsViewer, preloadedTargetAcl: targetAcl },
+    { hasWsViewer, targetDenied, actByPrincipal },
   );
   const incoming = incomingRes.rows;
 
-  const outRes = hasWsViewer
-    ? await c.query<{
-        src_block: string | null;
-        dst_node: string | null;
-        dst_block: string | null;
-        dst_text: string | null;
-        kind: MaterializedEdgeKind;
-        props: Record<string, unknown> | null;
-        dst_title: string | null;
-        dst_type: string | null;
-        dst_parent_id: string | null;
-      }>(
-        `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
-                d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id
-           from edges e
-           left join nodes d on d.id = e.dst_node and d.deleted_at is null
-          where e.workspace_id = $1
-            and e.src_node = $2
-            and (
-              (e.kind = 'uncreated' and e.dst_node is null)
-              or d.id is not null
-            )
-          order by e.id asc
-          limit $3`,
-        [workspaceId, nodeId, limit],
-      )
-    : await c.query<{
-        src_block: string | null;
-        dst_node: string | null;
-        dst_block: string | null;
-        dst_text: string | null;
-        kind: MaterializedEdgeKind;
-        props: Record<string, unknown> | null;
-        dst_title: string | null;
-        dst_type: string | null;
-        dst_parent_id: string | null;
-      }>(
-        `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
-                d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id
-           from edges e
-           left join nodes d on d.id = e.dst_node and d.deleted_at is null
-          where e.workspace_id = $1
-            and e.src_node = $2
-            and (
-              (e.kind = 'uncreated' and e.dst_node is null)
-              or (d.id is not null and ${nodeViewerAclExistsSql("$3", "d", false, "$1")})
-            )
-          order by e.id asc
-          limit $4`,
-        [workspaceId, nodeId, subject, limit],
-      );
+  const outRes = await c.query<{
+    src_block: string | null;
+    dst_node: string | null;
+    dst_block: string | null;
+    dst_text: string | null;
+    kind: MaterializedEdgeKind;
+    props: Record<string, unknown> | null;
+    dst_title: string | null;
+    dst_type: string | null;
+    dst_parent_id: string | null;
+  }>(
+    `select e.src_block, e.dst_node, e.dst_block, e.dst_text, e.kind, e.props,
+            d.title as dst_title, d.type as dst_type, d.parent_id as dst_parent_id
+       from edges e
+       left join nodes d on d.id = e.dst_node and d.deleted_at is null
+      where e.workspace_id = $1
+        and e.src_node = $2
+        and (
+          (e.kind = 'uncreated' and e.dst_node is null)
+          or (d.id is not null and ${canViewTarget || "true"})
+        )
+      order by e.id asc
+      limit $3`,
+    [workspaceId, nodeId, limit, ...aclSubjects],
+  );
 
   let hiddenSrc = new Set<string>();
   const hiddenDstByNode = new Map<string, Set<string>>();
   if (principal && outRes.rows.length > 0) {
-    if (targetAcl && targetAcl.denyRead.size > 0 && outRes.rows.some((r) => Boolean(r.src_block))) {
+    if (targetDenied?.size && outRes.rows.some((r) => Boolean(r.src_block))) {
       let srcDoc = incomingRes.targetDoc;
       if (!incomingRes.targetDocLoaded) {
         const srcDocRes = await c.query<{ doc: unknown }>(
@@ -619,10 +564,10 @@ export async function queryNodeEdges(
         );
         srcDoc = srcDocRes.rows[0]?.doc ?? null;
       }
-      hiddenSrc = expandedHiddenSet(srcDoc, targetAcl.denyRead);
+      hiddenSrc = expandedHiddenSet(srcDoc, targetDenied);
     }
     const dstIds = [...new Set(outRes.rows.map((r) => r.dst_node).filter((x): x is string => Boolean(x)))];
-    const dstDenyMap = await loadBulkDenyReadByNode(c, principal, dstIds);
+    const dstDenyMap = await loadBulkDenyReadByNode(c, principal, dstIds, actByPrincipal);
     if (dstDenyMap.size > 0) {
       const docByDst = await loadDocsByIds(c, workspaceId, [...dstDenyMap.keys()]);
       for (const [nid, denySet] of dstDenyMap) {
@@ -677,8 +622,9 @@ export async function queryOneHopNeighborNodeIds(
   subject: string,
   limit = 20,
   principal?: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<string[]> {
-  const edges = await queryNodeEdges(c, workspaceId, nodeId, subject, limit, principal);
+  const edges = await queryNodeEdges(c, workspaceId, nodeId, subject, limit, principal, actByPrincipal);
   const out: string[] = [];
   const seen = new Set<string>([nodeId]);
   for (const e of edges) {

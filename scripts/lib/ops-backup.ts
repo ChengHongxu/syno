@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { createPool, getMigrationStatus, migrate, SYNO_SCHEMA_APP_VERSION, type Sql } from "@syno/db";
+import { createPool, getMigrationStatus, migrate, withSystemClient, SYNO_SCHEMA_APP_VERSION, type Sql } from "@syno/db";
 import { verifyAuditChain } from "@syno/operations";
 
 const execFileAsync = promisify(execFile);
@@ -87,6 +87,10 @@ interface PgToolEnv {
   user: string;
   password: string;
   database: string;
+}
+
+export function maintenanceDatabaseUrl(explicit?: string): string | undefined {
+  return explicit ?? process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL;
 }
 
 export function defaultFilesDir(): string {
@@ -198,9 +202,9 @@ async function dirTotalSize(dir: string): Promise<number> {
 async function runPgDump(env: PgToolEnv, destDumpPath: string): Promise<void> {
   const dumpArgs = [
     "--format=custom",
+    "--enable-row-security",
     "--compress=6",
     "--no-owner",
-    "--no-privileges",
     "-U",
     env.user,
     "-d",
@@ -215,6 +219,8 @@ async function runPgDump(env: PgToolEnv, destDumpPath: string): Promise<void> {
           "-i",
           "-e",
           "PGPASSWORD",
+          "-e",
+          "PGOPTIONS",
           env.container!,
           "pg_dump",
           "-h",
@@ -226,7 +232,7 @@ async function runPgDump(env: PgToolEnv, destDumpPath: string): Promise<void> {
 
   await new Promise<void>((res, rej) => {
     const child = spawn(cmd, args, {
-      env: { ...process.env, PGPASSWORD: env.password },
+      env: { ...process.env, PGPASSWORD: env.password, PGOPTIONS: "-c app.rls_bypass=on" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const out = createWriteStream(destDumpPath);
@@ -249,7 +255,6 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
     "--clean",
     "--if-exists",
     "--no-owner",
-    "--no-privileges",
     "--single-transaction",
     "-U",
     env.user,
@@ -265,6 +270,8 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
           "-i",
           "-e",
           "PGPASSWORD",
+          "-e",
+          "PGOPTIONS",
           env.container!,
           "pg_restore",
           "-h",
@@ -276,7 +283,7 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
 
   await new Promise<void>((res, rej) => {
     const child = spawn(cmd, args, {
-      env: { ...process.env, PGPASSWORD: env.password },
+      env: { ...process.env, PGPASSWORD: env.password, PGOPTIONS: "-c app.rls_bypass=on" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     const input = createReadStream(srcDumpPath);
@@ -292,7 +299,7 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
   });
 }
 
-async function queryCounts(pool: Sql): Promise<BackupManifest["counts"]> {
+async function queryCounts(pool: Pick<Sql, "query">): Promise<BackupManifest["counts"]> {
   const safeCount = async (table: string): Promise<number> => {
     const exists = (
       await pool.query<{ ok: string | null }>("select to_regclass($1)::text as ok", [`public.${table}`])
@@ -334,20 +341,14 @@ export async function createBackup(opts: CreateBackupOptions): Promise<CreateBac
       (await pool.query<{ v: string }>("select current_setting('server_version') as v")).rows[0]
         ?.v ?? "unknown";
     const status = await getMigrationStatus(pool);
-    const counts = await queryCounts(pool);
-
-    const hasChanges = (
-      await pool.query<{ ok: string | null }>("select to_regclass('public.changes')::text as ok")
-    ).rows[0]?.ok;
-    const auditHeads = hasChanges
-      ? (
-          await pool.query<{ workspace_id: string; seq: string; hash: string }>(
-            `select distinct on (workspace_id) workspace_id, seq::text as seq, hash
-               from changes
-              order by workspace_id, seq desc`,
-          )
-        ).rows.map((r) => ({ workspaceId: r.workspace_id, seq: r.seq, hash: r.hash }))
-      : [];
+    const { counts, auditHeads } = await withSystemClient(pool, async (c) => {
+      const counts = await queryCounts(c);
+      const auditHeads = (await c.query<BackupManifest["auditHeads"][number]>(
+        `select distinct on (workspace_id) workspace_id as "workspaceId", seq::text, hash
+           from changes order by workspace_id, seq desc`,
+      )).rows;
+      return { counts, auditHeads };
+    });
 
     const dumpPath = join(stageDir, "database.dump");
     log("正在导出 PostgreSQL 自定义格式快照（database.dump）...");
@@ -554,39 +555,41 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
     // 恢复后核对行数与审计哈希链
     const pool = createPool(opts.databaseUrl);
     try {
-      const restoredCounts = await queryCounts(pool);
-      const countsMatch =
-        restoredCounts.workspaces === manifest.counts.workspaces &&
-        restoredCounts.spaces === manifest.counts.spaces &&
-        restoredCounts.nodes === manifest.counts.nodes &&
-        restoredCounts.changes === manifest.counts.changes &&
-        restoredCounts.files === manifest.counts.files &&
-        restoredCounts.shareLinks === manifest.counts.shareLinks;
+      return await withSystemClient(pool, async (c) => {
+        const restoredCounts = await queryCounts(c);
+        const countsMatch =
+          restoredCounts.workspaces === manifest.counts.workspaces &&
+          restoredCounts.spaces === manifest.counts.spaces &&
+          restoredCounts.nodes === manifest.counts.nodes &&
+          restoredCounts.changes === manifest.counts.changes &&
+          restoredCounts.files === manifest.counts.files &&
+          restoredCounts.shareLinks === manifest.counts.shareLinks;
 
-      const workspaces = (
-        await pool.query<{ id: string }>("select id from workspaces order by id asc")
-      ).rows;
-      const auditChecks: Array<{ workspaceId: string; ok: boolean; checked: number }> = [];
-      for (const ws of workspaces) {
-        const check = await verifyAuditChain(pool, ws.id);
-        auditChecks.push({ workspaceId: ws.id, ok: check.ok, checked: check.checked });
-      }
-      const broken = auditChecks.filter((a) => !a.ok);
-      if (broken.length > 0) {
-        throw new Error(`恢复后审计链校验失败：${broken.map((b) => b.workspaceId).join(", ")}`);
-      }
-      log(
-        `✓ 恢复与校验完成（表行数${countsMatch ? "完全一致" : "已升级兼容"}，审计链 ${auditChecks.length} 个工作空间全部完整）`,
-      );
-      return {
-        verified: true,
-        restored: true,
-        manifest,
-        appliedMigrations,
-        countsMatch,
-        restoredCounts,
-        auditChecks,
-      };
+        const workspaces = (
+          await c.query<{ id: string }>("select id from workspaces order by id asc")
+        ).rows;
+        const auditChecks: Array<{ workspaceId: string; ok: boolean; checked: number }> = [];
+        for (const ws of workspaces) {
+          const check = await verifyAuditChain(c, ws.id);
+          auditChecks.push({ workspaceId: ws.id, ok: check.ok, checked: check.checked });
+        }
+        const broken = auditChecks.filter((a) => !a.ok);
+        if (broken.length > 0) {
+          throw new Error(`恢复后审计链校验失败：${broken.map((b) => b.workspaceId).join(", ")}`);
+        }
+        log(
+          `✓ 恢复与校验完成（表行数${countsMatch ? "完全一致" : "已升级兼容"}，审计链 ${auditChecks.length} 个工作空间全部完整）`,
+        );
+        return {
+          verified: true,
+          restored: true,
+          manifest,
+          appliedMigrations,
+          countsMatch,
+          restoredCounts,
+          auditChecks,
+        };
+      });
     } finally {
       await pool.end();
     }

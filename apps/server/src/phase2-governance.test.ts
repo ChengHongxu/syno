@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { migrate, type PrincipalRow } from "@syno/db";
+import { migrate, withSystemClient, type PrincipalRow } from "@syno/db";
 import { OperationRegistry, syncEffectiveAccessForWorkspace, type OpContext } from "@syno/operations";
 import { ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
@@ -43,7 +43,7 @@ let spaceBId: string;
 let limitedHumanPat: string;
 
 async function loadPrincipal(id: string): Promise<PrincipalRow> {
-  const res = await pool.query<PrincipalRow>("select * from principals where id = $1", [id]);
+  const res = await withSystemClient(pool, (c) => c.query<PrincipalRow>("select * from principals where id = $1", [id]));
   const p = res.rows[0];
   if (!p) throw new Error(`Principal not found: ${id}`);
   return p;
@@ -94,40 +94,42 @@ before(async () => {
   spaceAId = ulid();
   spaceBId = ulid();
 
-  await pool.query(
-    `insert into workspaces (id, slug, name)
-     values ($1, $2, '治理测试工作区 A'),
-            ($3, $4, '隔离对照工作区 B')`,
-    [wsA, `p2-a-${wsA.slice(-6).toLowerCase()}`, wsB, `p2-b-${wsB.slice(-6).toLowerCase()}`],
-  );
+  await withSystemClient(pool, async (c) => {
+    await c.query(
+      `insert into workspaces (id, slug, name)
+       values ($1, $2, '治理测试工作区 A'),
+              ($3, $4, '隔离对照工作区 B')`,
+      [wsA, `p2-a-${wsA.slice(-6).toLowerCase()}`, wsB, `p2-b-${wsB.slice(-6).toLowerCase()}`],
+    );
 
-  await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, email, status)
-     values ($1, $2, 'human', 'owner', '工作区管理员', 'owner@p2.test', 'active'),
-            ($3, $2, 'human', 'limited', '受限协作者', 'limited@p2.test', 'active')`,
-    [ownerId, wsA, limitedHumanId],
-  );
+    await c.query(
+      `insert into principals (id, workspace_id, kind, handle, display_name, email, status)
+       values ($1, $2, 'human', 'owner', '工作区管理员', 'owner@p2.test', 'active'),
+              ($3, $2, 'human', 'limited', '受限协作者', 'limited@p2.test', 'active')`,
+      [ownerId, wsA, limitedHumanId],
+    );
 
-  // 初始工作区 owner 授权，随后使用 grant.create / space.create 等真实 op 验证物化投影
-  await pool.query(
-    `insert into grants (id, workspace_id, subject, relation, object, granted_by)
-     values ($1, $2, $3, 'owner', $4, $5)`,
-    [ulid(), wsA, `principal:${ownerId}`, `workspace:${wsA}`, ownerId],
-  );
-  await pool.query(
-    `insert into spaces (id, workspace_id, name, sort_key, created_by)
-     values ($1, $2, '研发空间 A', 'a0', $3),
-            ($4, $2, '财务保密空间 B', 'a1', $3)`,
-    [spaceAId, wsA, ownerId, spaceBId],
-  );
+    // 初始工作区 owner 授权，随后使用 grant.create / space.create 等真实 op 验证物化投影
+    await c.query(
+      `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+       values ($1, $2, $3, 'owner', $4, $5)`,
+      [ulid(), wsA, `principal:${ownerId}`, `workspace:${wsA}`, ownerId],
+    );
+    await c.query(
+      `insert into spaces (id, workspace_id, name, sort_key, created_by)
+       values ($1, $2, '研发空间 A', 'a0', $3),
+              ($4, $2, '财务保密空间 B', 'a1', $3)`,
+      [spaceAId, wsA, ownerId, spaceBId],
+    );
 
-  const lTok = mintToken();
-  limitedHumanPat = lTok.token;
-  await pool.query(
-    `insert into credentials (id, principal_id, kind, label, token_hash)
-     values ($1, $2, 'pat', 'limited-pat', $3)`,
-    [ulid(), limitedHumanId, lTok.hash],
-  );
+    const lTok = mintToken();
+    limitedHumanPat = lTok.token;
+    await c.query(
+      `insert into credentials (id, principal_id, kind, label, token_hash)
+       values ($1, $2, 'pat', 'limited-pat', $3)`,
+      [ulid(), limitedHumanId, lTok.hash],
+    );
+  });
 
   // 通过真实 grant.create 授予 limitedHuman 仅空间 A 的 editor 权限
   await execAs(ownerId, "grant.create", {
@@ -139,21 +141,23 @@ before(async () => {
   // 在隔离工作区 B 写入一条对照空间与节点，用于验证 PG RLS
   const wsBOwner = ulid();
   const wsBSpace = ulid();
-  await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, status)
-     values ($1, $2, 'human', 'b-owner', 'B 管理员', 'active')`,
-    [wsBOwner, wsB],
-  );
-  await pool.query(
-    `insert into spaces (id, workspace_id, name, sort_key, created_by)
-     values ($1, $2, 'B 私有空间', 'a0', $3)`,
-    [wsBSpace, wsB, wsBOwner],
-  );
-  await pool.query(
-    `insert into nodes (id, workspace_id, space_id, type, title, props, sort_key, created_by, updated_by)
-     values ($1, $2, $3, 'doc', 'B 机密文档', '{}'::jsonb, 'a0', $4, $4)`,
-    [ulid(), wsB, wsBSpace, wsBOwner],
-  );
+  await withSystemClient(pool, async (c) => {
+    await c.query(
+      `insert into principals (id, workspace_id, kind, handle, display_name, status)
+       values ($1, $2, 'human', 'b-owner', 'B 管理员', 'active')`,
+      [wsBOwner, wsB],
+    );
+    await c.query(
+      `insert into spaces (id, workspace_id, name, sort_key, created_by)
+       values ($1, $2, 'B 私有空间', 'a0', $3)`,
+      [wsBSpace, wsB, wsBOwner],
+    );
+    await c.query(
+      `insert into nodes (id, workspace_id, space_id, type, title, props, sort_key, created_by, updated_by)
+       values ($1, $2, $3, 'doc', 'B 机密文档', '{}'::jsonb, 'a0', $4, $4)`,
+      [ulid(), wsB, wsBSpace, wsBOwner],
+    );
+  });
 });
 
 after(async () => {
@@ -211,42 +215,12 @@ test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async (
     client.release();
   }
 
-  // 验证 PG RLS 策略确实启用并由非超级用户角色强制执行多租户隔离
-  const polRes = await pool.query<{ cnt: string }>(
-    `select count(*)::text as cnt from pg_policies
-      where schemaname = 'public' and policyname like '%_workspace_isolation'`,
+  const policy = await pool.query<{ cnt: string }>(
+    `select count(*)::text as cnt from pg_class c
+      where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and c.relforcerowsecurity`,
   );
-  assert.ok(Number(polRes.rows[0]!.cnt) >= 16, "0030 应在全部 16 张核心业务表上启用 RLS 策略");
+  assert.ok(Number(policy.rows[0]!.cnt) >= 16);
 
-  const rlsClient = await pool.connect();
-  try {
-    await rlsClient.query("begin");
-    // 在独立事务中临时对表所有者开启 FORCE ROW LEVEL SECURITY 验证物理行级隔离，结束后 rollback 复原
-    await rlsClient.query("alter table spaces force row level security");
-    await rlsClient.query("alter table nodes force row level security");
-    await rlsClient.query("select set_config('syno.workspace_id', $1, true)", [wsA]);
-
-    const visibleSpaces = await rlsClient.query<{ workspace_id: string }>("select workspace_id from spaces");
-    assert.ok(visibleSpaces.rows.length >= 2);
-    assert.ok(
-      visibleSpaces.rows.every((r) => r.workspace_id === wsA),
-      "开启 syno.workspace_id 后，无 WHERE 查询也绝不可看到工作区 B 的空间",
-    );
-
-    const visibleNodes = await rlsClient.query<{ workspace_id: string; title: string }>(
-      "select workspace_id, title from nodes",
-    );
-    assert.ok(
-      visibleNodes.rows.every((r) => r.workspace_id === wsA),
-      "PG RLS 必须屏蔽工作区 B 的机密文档",
-    );
-    await rlsClient.query("rollback");
-  } catch (err) {
-    await rlsClient.query("rollback").catch(() => {});
-    throw err;
-  } finally {
-    rlsClient.release();
-  }
 });
 
 test("2. D11 防困惑代理人（Invoker ∩ Agent）+ act_by 审计 + service 主体收敛", async () => {

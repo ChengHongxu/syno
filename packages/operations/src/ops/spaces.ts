@@ -2,7 +2,7 @@ import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { subjectOf, syncEffectiveAccessForWorkspace } from "../policy.js";
+import { accessSubjects, syncEffectiveAccessForWorkspace, visibleSpaceSql } from "../policy.js";
 
 export interface SpaceView {
   id: string;
@@ -37,31 +37,14 @@ export const spaceList = defineOp({
   reversible: false,
   mcp: true,
   async execute(_input, ctx, c) {
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const res = await c.query<{ id: string; name: string; sort_key: string; created_at: Date }>(
       `select s.id, s.name, s.sort_key, s.created_at
          from spaces s
         where s.workspace_id = $1
-          and (
-            exists (
-              select 1 from grants g
-               where g.workspace_id = s.workspace_id
-                 and g.subject = $2
-                 and g.object = any(array['workspace:' || s.workspace_id, 'space:' || s.id])
-                 and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-                 and (g.expires_at is null or g.expires_at > now())
-            )
-            or exists (
-              select 1 from nodes n
-                join grants g on g.workspace_id = n.workspace_id and g.object = 'node:' || n.id
-               where n.space_id = s.id
-                 and n.deleted_at is null
-                 and g.subject = $2
-                 and g.relation = any(array['viewer','commenter','approver','editor','publisher','owner'])
-                 and (g.expires_at is null or g.expires_at > now())
-            )
-          )
+          and ${visibleSpaceSql(subjects.map((_, i) => `$${i + 2}`))}
         order by s.sort_key collate "C"`,
-      [ctx.principal.workspace_id, subjectOf(ctx.principal.id)],
+      [ctx.principal.workspace_id, ...subjects],
     );
     return {
       spaces: res.rows.map((r) => ({
