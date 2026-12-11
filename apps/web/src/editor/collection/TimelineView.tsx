@@ -94,7 +94,7 @@ export default function TimelineView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const todayYmd = useMemo(() => toLocalYmd(new Date()), []);
   const todayMs = useMemo(() => ymdToUtcMs(todayYmd), [todayYmd]);
@@ -133,9 +133,9 @@ export default function TimelineView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
+    void refreshAfterCreate();
     setPeekId(createdEvent.record.id);
-  }, [createdEvent, addCreatedRecord]);
+  }, [createdEvent, refreshAfterCreate]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -361,7 +361,7 @@ export default function TimelineView({
         },
         token,
       );
-      addCreatedRecord(res.record, res.relationTitles);
+      void refreshAfterCreate();
       setPeekId(res.record.id);
       onRecordsChanged?.();
       setError(null);

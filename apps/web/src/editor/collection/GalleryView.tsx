@@ -103,7 +103,7 @@ export default function GalleryView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, queryFilters, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const [creating, setCreating] = useState(false);
   const [peekId, setPeekId] = useState<string | null>(null);
@@ -126,9 +126,9 @@ export default function GalleryView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
+    void refreshAfterCreate();
     setPeekId(createdEvent.record.id);
-  }, [createdEvent, addCreatedRecord]);
+  }, [createdEvent, refreshAfterCreate]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -187,7 +187,7 @@ export default function GalleryView({
         { collectionId, values: {} },
         token,
       );
-      addCreatedRecord(res.record, res.relationTitles);
+      void refreshAfterCreate();
       setPeekId(res.record.id);
       onRecordsChanged?.();
       setError(null);

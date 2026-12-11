@@ -60,8 +60,23 @@ test("offline reload restores only the verified partition for the same saved tok
     });
   });
   const { notifyCookieSessionChanged, readSession, writeSession } = await import("./app-session.ts");
+  const bearer = "syno_pat_example";
+  writeSession({ token: bearer });
+  assert.equal(sessionStorage.getItem("syno_token"), bearer);
+  await getPrincipalSelf(bearer);
+  assert.equal(sessionStorage.getItem("syno_token"), bearer);
+  const scope = sessionStorage.getItem("syno_session_scope");
+  assert.ok(scope);
+  assert.ok(!scope.includes(bearer));
+  // The OAuth consent page can independently replace the raw token.
+  const replacement = "syno_pat_replacement";
+  sessionStorage.setItem("syno_token", replacement);
+  assert.deepEqual(readSession(), { token: replacement });
+  assert.equal(sessionStorage.getItem("syno_session_scope"), null);
+  resetPrincipalCache();
   writeSession({ token: "cookie" });
   await getPrincipalSelf("cookie");
+  assert.equal(sessionStorage.getItem("syno_token"), "cookie");
   const stored = readSession()!;
   assert.equal(stored.identity?.workspaceId, "workspace-a");
   assert.equal(stored.identity?.principal.email, undefined);
@@ -74,6 +89,9 @@ test("offline reload restores only the verified partition for the same saved tok
   assert.equal(getCacheAccess("another-token"), null);
   notifyCookieSessionChanged();
   assert.equal(getCacheAccess("cookie"), null);
+  writeSession(null);
+  assert.equal(sessionStorage.getItem("syno_token"), null);
+  assert.equal(sessionStorage.getItem("syno_session_scope"), null);
 });
 
 test("a fresh collection query starts independently of a pre-creation request", async (t) => {

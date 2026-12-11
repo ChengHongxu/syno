@@ -12,7 +12,7 @@ function connect(allowedOps: string[]) {
   const calls: Array<{ invocation: WidgetInvocation; confirmed: boolean }> = [];
   const heights: number[] = [];
   let host: ReturnType<typeof createMcpAppHost>;
-  let confirm: WidgetConfirmation | undefined;
+  let confirm: WidgetConfirmation | null = null;
   const guestWindow = {
     postMessage: (data: unknown) => {
       for (const handle of listeners) handle({ data, origin: "https://syno.example", source: parent });
@@ -91,15 +91,17 @@ test("widget CSP is in the host head before any remote HTML", () => {
   assert.equal(src.slice(0, src.indexOf(remote)), `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`);
 });
 
-test("iframe reload rejects old confirmations and replies while the new guest can initialize", async () => {
-  const replies: Array<{ id: string }> = [];
-  let confirm: WidgetConfirmation | undefined;
+test("reloaded guest can initialize before load and keep its resize and confirmation after load", async () => {
+  const replies: Array<{ id: string; error?: unknown; result?: unknown }> = [];
+  const heights: number[] = [];
+  let confirm: WidgetConfirmation | null = null;
   let resolveRead!: (value: unknown) => void;
   let invocations = 0;
-  const source = { postMessage: (message: { id: string }) => replies.push(message) };
+  const frame = new EventTarget();
+  const source = { postMessage: (message: typeof replies[number]) => replies.push(message) };
   const host = createMcpAppHost({
     window: source, allowedOps: ["node.get"], appId: "app", remoteTools: true,
-    context: () => ({ theme: "light", locale: "zh" }), resize() {},
+    context: () => ({ theme: "light", locale: "zh" }), resize: (height) => heights.push(height),
     requiresConfirmation: () => false,
     confirm: (request) => { confirm = request; },
     invoke: () => {
@@ -110,17 +112,31 @@ test("iframe reload rejects old confirmations and replies while the new guest ca
   const send = (id: string, method: string, params?: object) => host.receive({
     source, origin: "null", data: { jsonrpc: "2.0", id, method, params },
   });
+  const pendingConfirmation = () => confirm;
   await send("init-first", "ui/initialize");
-  assert.equal(host.onLoad(), false);
+  frame.dispatchEvent(new Event("load"));
   const read = send("read-first", "syno/callOp", { op: "node.get" });
   const tool = send("tool-first", "tools/call", { name: "summary" });
-  assert.ok(confirm);
-  assert.equal(host.onLoad(), true);
-  confirm.resolve(true);
+  const oldConfirm = pendingConfirmation();
+  assert.ok(oldConfirm);
+
+  await send("init-second", "syno/init");
+  assert.equal(pendingConfirmation(), null);
+  oldConfirm.resolve(true);
   resolveRead({ private: "first" });
   await Promise.all([read, tool]);
   assert.equal(invocations, 1);
-  assert.deepEqual(replies.map(({ id }) => id), ["init-first"]);
-  await send("init-second", "ui/initialize");
-  assert.equal(replies.at(-1)?.id, "init-second");
+
+  const newTool = send("tool-second", "tools/call", { name: "summary" });
+  const newConfirm = pendingConfirmation();
+  assert.ok(newConfirm);
+  frame.dispatchEvent(new Event("load"));
+  await send("resize-second", "syno/resize", { height: 360 });
+  assert.deepEqual(heights, [360]);
+  assert.equal(pendingConfirmation(), newConfirm);
+  assert.deepEqual(replies.map(({ id }) => id), ["init-first", "init-second", "resize-second"]);
+  assert.deepEqual(replies.at(-1), { jsonrpc: "2.0", id: "resize-second", result: { height: 360 } });
+  newConfirm.resolve(false);
+  await newTool;
+  host.dispose();
 });

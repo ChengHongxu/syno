@@ -140,5 +140,8 @@ export async function clearLocalMirror(principalId: string, nodeId: string): Pro
 
 /** Hocuspocus also uses its generic permission-denied fallback for loading errors. */
 export function isCollabAccessDenied(reason: string): boolean {
+  const code = reason.trim().toLowerCase();
+  if (/^syno:doc-load-error(?:$|[:\s])/.test(code)) return false;
+  if (code === "syno:acl-denied" || code === "syno:auth-denied") return true;
   return /\b(?:forbidden|unauthori[sz]ed|access (?:denied|revoked)|invalid (?:credentials?|token))\b|无权|权限不足|权限已撤销|凭据|需要 viewer 权限|受限块.*块级隐私/i.test(reason);
 }

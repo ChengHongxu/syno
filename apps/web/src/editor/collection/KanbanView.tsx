@@ -137,7 +137,7 @@ export default function KanbanView({
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
-    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, addCreatedRecord, queryFilters, loadMore,
+    loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, loadMore,
   } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
   const fields = useMemo(() => {
     if (visibleFields && visibleFields.length > 0) {
@@ -201,11 +201,11 @@ export default function KanbanView({
   useEffect(() => {
     if (!createdEvent || createdEvent.seq === lastCreatedSeqRef.current) return;
     lastCreatedSeqRef.current = createdEvent.seq;
-    addCreatedRecord(createdEvent.record, createdEvent.relationTitles);
+    void refreshAfterCreate();
     if (createdEvent.fromTemplate) {
       setPeekId(createdEvent.record.id);
     }
-  }, [createdEvent, addCreatedRecord]);
+  }, [createdEvent, refreshAfterCreate]);
 
   const updateFieldOptions = useCallback(
     async (fieldId: string, nextOptions: NormalizedOption[]) => {
@@ -469,7 +469,7 @@ export default function KanbanView({
         { collectionId, values },
         token,
       );
-      addCreatedRecord(data.record);
+      void refreshAfterCreate();
       setCollapsedColumns((prev) => {
         if (!prev.has(colId)) return prev;
         const next = new Set(prev);

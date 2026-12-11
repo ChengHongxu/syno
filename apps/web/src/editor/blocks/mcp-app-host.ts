@@ -36,14 +36,13 @@ interface HostOptions {
   resize(height: number): void;
   invoke(request: WidgetInvocation, confirmed: boolean): Promise<unknown>;
   requiresConfirmation(error: unknown): boolean;
-  confirm(confirmation: WidgetConfirmation): void;
+  confirm(confirmation: WidgetConfirmation | null): void;
 }
 
 export function createMcpAppHost(options: HostOptions) {
   let active = true;
   let initialized = false;
   let loadGeneration = 0;
-  let initialLoad = true;
   let confirming: WidgetConfirmation | null = null;
   let opaqueOrigin: { isSameOrigin(other: unknown): boolean } | undefined;
   const originApi = (globalThis as { Origin?: { from(event: unknown): typeof opaqueOrigin } }).Origin;
@@ -56,12 +55,24 @@ export function createMcpAppHost(options: HostOptions) {
     const id = typeof message.id === "string" || (typeof message.id === "number" && Number.isFinite(message.id)) ? message.id : null;
     const params = asObject(message.params) ?? {};
     const isInit = method === "syno/init" || method === "ui/initialize";
+    if (isInit && id === null) return;
     if (originApi) {
       try {
         const sender = originApi.from(event);
-        if (opaqueOrigin && !opaqueOrigin.isSameOrigin(sender)) return;
         if (isInit) opaqueOrigin = sender;
+        else if (opaqueOrigin && !opaqueOrigin.isSameOrigin(sender)) return;
       } catch { return; }
+    }
+    // A document can initialize before its iframe load event. The protocol handshake
+    // defines the generation for this already-verified iframe window.
+    if (isInit) {
+      loadGeneration += 1;
+      initialized = true;
+      if (confirming) {
+        confirming.resolve(false);
+        confirming = null;
+        options.confirm(null);
+      }
     }
     const generation = loadGeneration;
     const isCurrent = () => active && generation === loadGeneration;
@@ -70,8 +81,6 @@ export function createMcpAppHost(options: HostOptions) {
     };
     const fail = (code: number, text: string) => send({ error: { code, message: text } });
     if (isInit) {
-      if (id === null) return;
-      initialized = true;
       const hostContext = options.context();
       send({ result: {
         ...hostContext,
@@ -142,19 +151,6 @@ export function createMcpAppHost(options: HostOptions) {
 
   return {
     receive,
-    onLoad() {
-      // The first document may initialize from a script before its load event.
-      if (initialLoad) {
-        initialLoad = false;
-        return false;
-      }
-      loadGeneration += 1;
-      initialized = false;
-      opaqueOrigin = undefined;
-      confirming?.resolve(false);
-      confirming = null;
-      return true;
-    },
     dispose() {
       active = false;
       confirming?.resolve(false);

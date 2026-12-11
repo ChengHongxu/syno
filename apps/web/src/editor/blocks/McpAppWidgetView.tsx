@@ -90,7 +90,6 @@ export default function McpAppWidgetView({
   };
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const hostRef = useRef<ReturnType<typeof createMcpAppHost> | null>(null);
 
   useEffect(() => {
     setFrameHeight(heightAttr);
@@ -191,15 +190,14 @@ export default function McpAppWidgetView({
         (error.details as { requiresConfirmation?: boolean } | null)?.requiresConfirmation === true,
       confirm: setPendingConfirm,
     });
-    hostRef.current = host;
+    setPendingConfirm(null);
     const onMessage = (event: MessageEvent) => void host.receive(event);
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
       host.dispose();
-      hostRef.current = null;
     };
-  }, [appId, ctx.token, currentUi, loadingUi, error]);
+  }, [appId, ctx.token, currentUi, srcDoc, loadingUi, error]);
 
   const resolveConfirmation = (approved: boolean) => {
     pendingConfirm?.resolve(approved);
@@ -400,7 +398,6 @@ export default function McpAppWidgetView({
           <iframe
             key={loadKey}
             ref={iframeRef}
-            onLoad={() => { if (hostRef.current?.onLoad()) setPendingConfirm(null); }}
             title={displayName}
             className={styles.iframe}
             style={{ height: `${frameHeight}px` }}
