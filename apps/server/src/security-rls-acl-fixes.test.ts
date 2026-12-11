@@ -9,6 +9,7 @@ import { mintToken, resolveBearer, type AuthResult } from "./auth.js";
 import { loadConfig } from "./config.js";
 import { handleMcp } from "./mcp.js";
 import { McpSessionHub } from "./mcp-sessions.js";
+import { AgentActivityTracker } from "./presence.js";
 import { registerOAuthRoutes } from "./oauth.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { readZip } from "./zip.js";
@@ -304,6 +305,95 @@ test("委托修订、收件箱和 MCP 读取共享块拒绝规则", { skip }, as
     await setInvokerStatus("active");
     sessions.closeAll();
   }
+});
+
+test("委托树订阅跳过不可见节点后仍推送可见节点", { skip }, async () => {
+  const sessions = new McpSessionHub();
+  try {
+    const uri = `syno://workspace/${ws}/tree`;
+    const { body } = await handleMcp({ jsonrpc: "2.0", id: 1, method: "resources/subscribe", params: { uri } }, undefined, {
+      pool, registry, sessions, mcpResource: "http://localhost:8787/mcp", resolve: async () => auth(agent, invoker),
+    });
+    assert.deepEqual((body as { result: unknown }).result, {});
+    assert.equal(await sessions.notifyNodeUpdated(pool, ws, secretNode, { treeChanged: true }), 0);
+    assert.equal(await sessions.notifyNodeUpdated(pool, ws, first, { treeChanged: true }), 1);
+  } finally {
+    sessions.closeAll();
+  }
+});
+
+test("MCP 工作区列表需要授权，内置 Prompt 正文和周报服从双方的块拒绝", { skip }, async () => {
+  await withWorkspaceClient(admin, ws, async (c) => {
+    await c.query(
+      `insert into custom_prompts (id, workspace_id, slug, title, template, created_by)
+       values ($1,$2,'workspace-prompt','Workspace prompt','Workspace content',$3)`, [ulid(), ws, owner],
+    );
+    await c.query("update nodes set plain_text = $2, updated_at = now() where id = $1",
+      [first, "visible needle agent-restricted block invoker-restricted block"]);
+  });
+  const presence = new AgentActivityTracker();
+  presence.record(auth(agent).principal, "search", {});
+  const mcp = (actor: AuthResult | null, method: string, params: Record<string, unknown> = {}) =>
+    handleMcp({ jsonrpc: "2.0", id: 1, method, params }, undefined, {
+      pool, registry, presence, mcpResource: "http://localhost:8787/mcp", resolve: async () => actor,
+    }).then(({ body }) => body as { error?: { message: string }; result?: { isError?: boolean; content?: unknown } });
+  assert.doesNotMatch(JSON.stringify(await mcp(null, "prompts/list")), /workspace-prompt/);
+  for (const actor of [auth(noGrants), auth(agent, noGrants)]) {
+    const prompts = await mcp(actor, "prompts/list");
+    assert.ok(prompts.error);
+    assert.doesNotMatch(JSON.stringify(prompts), /workspace-prompt/);
+    const online = await mcp(actor, "tools/call", { name: "syno_presence_list" });
+    assert.equal(online.result?.isError, true);
+    assert.doesNotMatch(JSON.stringify(online), /"agents"/);
+  }
+  assert.match(JSON.stringify(await mcp(auth(agent, invoker), "prompts/list")), /workspace-prompt/);
+  const online = await mcp(auth(agent, invoker), "tools/call", { name: "syno_presence_list" });
+  assert.equal(online.result?.isError, false);
+  assert.ok(JSON.stringify(online).includes(agent));
+
+  for (const [name, args] of [
+    ["doc_evidence_review", { nodeId: first }],
+    ["meeting_notes_distill", { nodeId: second }],
+    ["weekly_todo_triage", {}],
+  ] as const) {
+    const prompt = await mcp(auth(agent, invoker), "prompts/get", { name, arguments: args });
+    assert.match(JSON.stringify(prompt), /visible needle/);
+    assert.doesNotMatch(JSON.stringify(prompt), /agent-restricted block|invoker-restricted block|Private needle|Restricted mention/);
+    assert.ok(!JSON.stringify(prompt).includes(invokerBlockId));
+  }
+});
+
+test("委托提及列表跳过隐藏行且单条和批量更新只修改可见提及", { skip }, async () => {
+  const visible = `${ws}-mention-a`;
+  const deniedInvoker = `${ws}-mention-z`;
+  const deniedAgent = `${ws}-mention-y`;
+  const privateMention = `${ws}-mention-private`;
+  await withWorkspaceClient(admin, ws, async (c) => {
+    const ids = [deniedInvoker, deniedAgent, privateMention, visible];
+    await c.query("delete from node_mentions where workspace_id = $1 and target_principal_id = $2", [ws, agent]);
+    await c.query(
+      `insert into node_mentions (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet, updated_at)
+       select m.id, $2, n.id, coalesce(m.block_id, n.doc->'root'->>0), $3, $4, m.id, date_trunc('second', now()) + interval '123456 microseconds'
+         from unnest($1::text[], $5::text[], $6::text[]) as m(id, node_id, block_id) join nodes n on n.id = m.node_id`,
+      [ids, ws, agent, owner, [first, first, secretNode, first], [invokerBlockId, blockId, null, null]],
+    );
+  });
+
+  const list = await registry.execute("inbox.list", { limit: 1, includeReadMentions: false }, ctx(agent, invoker)) as {
+    counts: { mentions: number }; mentions: { id: string }[];
+  };
+  assert.equal(list.counts.mentions, 1);
+  assert.deepEqual(list.mentions.map((m) => m.id), [visible]);
+  const mark = (args: Record<string, unknown>) => registry.execute("inbox.markMentionRead", args, ctx(agent, invoker));
+  assert.deepEqual(await mark({ mentionIds: [deniedInvoker] }), { updated: 0 });
+  assert.deepEqual(await mark({ mentionIds: [deniedInvoker, deniedAgent, privateMention, visible] }), { updated: 1 });
+  assert.deepEqual(await mark({ all: true }), { updated: 0 });
+  assert.deepEqual(await mark({ all: true, unread: true }), { updated: 1 });
+  assert.deepEqual(await mark({ all: true }), { updated: 1 });
+  const read = await withReadClient(pool, ws, (c) => c.query<{ id: string }>(
+    "select id from node_mentions where target_principal_id = $1 and read_at is not null", [agent],
+  ));
+  assert.deepEqual(read.rows, [{ id: visible }]);
 });
 
 test("MCP Tasks 写入需要分配关系或人类 owner，审计和急停覆盖两个入口", { skip }, async () => {

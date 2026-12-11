@@ -244,6 +244,7 @@ export {
   type ActionDecision,
 } from "./access-matrix.js";
 export { recordChange } from "./audit.js";
+export { queryBacklinks } from "./links.js";
 export { readFileBytes, filesDir } from "./ops/files.js";
 export {
   createProposal,

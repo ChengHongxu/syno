@@ -166,38 +166,45 @@ export async function queryVisiblePresence(
   humans: HumanPresenceItem[];
   all: PresenceItem[];
 }> {
-  if (!presence) {
-    return { agents: [], humans: [], all: [] };
-  }
-  const { agents, humans } = presence.listAll(principal.workspace_id, nodeId ?? null);
-  const nodeIds = [
-    ...new Set(
-      [...agents, ...humans]
-        .map((e) => e.nodeId)
-        .filter((x): x is string => Boolean(x)),
-    ),
-  ];
-  if (nodeIds.length === 0) {
-    return { agents, humans, all: [...agents, ...humans] };
-  }
-  const subjects = accessSubjects(principal, actByPrincipal);
-  const canView = subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 3}`, "n")).join(" and ");
-  const visRes = await withReadClient(pool, principal.workspace_id, (c) => c.query<{ id: string }>(
-    `select n.id from nodes n
-      where n.workspace_id = $1
-        and n.id = any($2::text[])
-        and n.deleted_at is null
-        and ${canView}`,
-    [principal.workspace_id, nodeIds, ...subjects],
-  ));
-  const visibleIds = new Set(visRes.rows.map((r) => r.id));
-  const visibleAgents = agents.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
-  const visibleHumans = humans.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
-  return {
-    agents: visibleAgents,
-    humans: visibleHumans,
-    all: [...visibleAgents, ...visibleHumans],
-  };
+  return withReadClient(pool, principal.workspace_id, async (c) => {
+    if (!nodeId) {
+      await assertDelegatedAccess(c, principal, actByPrincipal, "viewer", {
+        type: "workspace", id: principal.workspace_id, anyScope: true,
+      });
+    }
+    if (!presence) {
+      return { agents: [], humans: [], all: [] };
+    }
+    const { agents, humans } = presence.listAll(principal.workspace_id, nodeId ?? null);
+    const nodeIds = [
+      ...new Set(
+        [...agents, ...humans]
+          .map((e) => e.nodeId)
+          .filter((x): x is string => Boolean(x)),
+      ),
+    ];
+    if (nodeIds.length === 0) {
+      return { agents, humans, all: [...agents, ...humans] };
+    }
+    const subjects = accessSubjects(principal, actByPrincipal);
+    const canView = subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 3}`, "n")).join(" and ");
+    const visRes = await c.query<{ id: string }>(
+      `select n.id from nodes n
+        where n.workspace_id = $1
+          and n.id = any($2::text[])
+          and n.deleted_at is null
+          and ${canView}`,
+      [principal.workspace_id, nodeIds, ...subjects],
+    );
+    const visibleIds = new Set(visRes.rows.map((r) => r.id));
+    const visibleAgents = agents.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
+    const visibleHumans = humans.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
+    return {
+      agents: visibleAgents,
+      humans: visibleHumans,
+      all: [...visibleAgents, ...visibleHumans],
+    };
+  });
 }
 
 function formatTaskRow(row: AgentTaskDbRow) {
@@ -1300,8 +1307,6 @@ async function dispatch(
         if (parsed.workspaceId !== auth.principal.workspace_id) {
           throw new AppError("forbidden", "禁止跨工作空间读取在线态");
         }
-        await withReadClient(deps.pool, auth.principal.workspace_id, (c) =>
-          assertDelegatedAccess(c, auth.principal, auth.actByPrincipal, "viewer", { type: "workspace", id: parsed.workspaceId, anyScope: true }));
         const visible = await queryVisiblePresence(deps.pool, deps.presence, auth.principal, null, auth.actByPrincipal);
         return ok(req.id ?? null, {
           contents: [

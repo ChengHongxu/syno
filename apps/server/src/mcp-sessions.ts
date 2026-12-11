@@ -376,7 +376,9 @@ export class McpSessionHub {
           session.subscriptions.delete(uri);
           continue;
         }
-        const cacheKey = `${principal.id}:${actById ?? ""}:${parsed.kind === "workspace_tree" ? `ws:${parsed.workspaceId}` : `node:${nodeId}`}`;
+        const tree = parsed.kind === "workspace_tree";
+        const actorKey = `${principal.id}:${actById ?? ""}`;
+        const cacheKey = `${actorKey}:${tree ? `ws:${parsed.workspaceId}` : `node:${nodeId}`}`;
         let allowed = accessCache.get(cacheKey);
         if (allowed === undefined) {
           try {
@@ -385,9 +387,6 @@ export class McpSessionHub {
                 ? ({ type: "workspace", id: workspaceId, anyScope: true } as const)
                 : ({ type: "node", id: nodeId } as const);
             await assertDelegatedAccess(client, principal, actBy, "viewer", target);
-            if (actBy && parsed.kind === "workspace_tree") {
-              await assertDelegatedAccess(client, principal, actBy, "viewer", { type: "node", id: nodeId, includeDeleted: true });
-            }
             allowed = true;
           } catch {
             allowed = false;
@@ -399,6 +398,21 @@ export class McpSessionHub {
         if (!allowed) {
           session.subscriptions.delete(uri);
           continue;
+        }
+        if (tree && actBy) {
+          const eventKey = `${actorKey}:tree-node:${nodeId}`;
+          let canViewNode = accessCache.get(eventKey);
+          if (canViewNode === undefined) {
+            try {
+              await assertDelegatedAccess(client, principal, actBy, "viewer", { type: "node", id: nodeId, includeDeleted: true });
+              canViewNode = true;
+            } catch (err) {
+              if (!(err instanceof AppError)) throw err;
+              canViewNode = false;
+            }
+            accessCache.set(eventKey, canViewNode);
+          }
+          if (!canViewNode || session.subscriptions.get(uri) !== actById) continue;
         }
 
         this.pushSessionEvent(session, {

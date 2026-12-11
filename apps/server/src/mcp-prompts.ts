@@ -3,8 +3,12 @@ import { treeToMarkdown } from "@syno/editor";
 import {
   accessSubjects,
   assertDelegatedAccess,
+  loadBulkDenyReadByNode,
+  queryBacklinks,
+  redactBlockTree,
   spaceViewerAclExistsSql,
   renderTemplateVariables,
+  subjectOf,
   type OpContext,
   type OperationRegistry,
 } from "@syno/operations";
@@ -124,18 +128,21 @@ export async function listMcpPrompts(
   actByPrincipal?: PrincipalRow | null,
 ): Promise<McpPromptInfo[]> {
   const merged: McpPromptInfo[] = [...PROMPTS];
-  if (!pool || !workspaceId) return merged;
+  if (!pool || !workspaceId || !principal) return merged;
 
   const seen = new Set(merged.map((p) => p.name));
-  const subjects = principal ? accessSubjects(principal, actByPrincipal) : [];
+  const subjects = accessSubjects(principal, actByPrincipal);
   const canView = subjects.map((_, i) => spaceViewerAclExistsSql(`$${i + 2}`, "p.space_id", "$1")).join(" and ");
-  const res = await withReadClient(pool, workspaceId, (c) => c.query<CustomPromptDbRow>(
-    `select p.id, p.space_id, p.slug, p.title, p.description, p.template, p.arguments
-       from custom_prompts p where p.workspace_id = $1
-         and (p.space_id is null or (${canView || "true"}))
-      order by p.updated_at desc`,
-    [workspaceId, ...subjects],
-  ));
+  const res = await withReadClient(pool, workspaceId, async (c) => {
+    await assertDelegatedAccess(c, principal, actByPrincipal, "viewer", { type: "workspace", id: workspaceId, anyScope: true });
+    return c.query<Pick<CustomPromptDbRow, "slug" | "title" | "description" | "arguments">>(
+      `select p.slug, p.title, p.description, p.arguments
+         from custom_prompts p where p.workspace_id = $1
+           and (p.space_id is null or (${canView}))
+        order by p.updated_at desc`,
+      [workspaceId, ...subjects],
+    );
+  });
   for (const row of res.rows) {
     if (seen.has(row.slug)) continue;
     seen.add(row.slug);
@@ -218,7 +225,7 @@ export async function getMcpPrompt(
     const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
     const rawDays = Number(args.days ?? 7);
     const days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(Math.floor(rawDays), 30) : 7;
-    const cutoff = Date.now() - days * 86_400_000;
+    const updatedAfter = new Date(Date.now() - days * 86_400_000).toISOString();
 
     const spacesRes = (await deps.registry.execute("space.list", {}, ctx)) as {
       spaces: Array<{ id: string; name: string }>;
@@ -227,29 +234,10 @@ export async function getMcpPrompt(
       ? spacesRes.spaces.filter((s) => s.id === spaceId)
       : spacesRes.spaces;
 
-    const recentDocs: Array<{ id: string; title: string; spaceName: string; updatedAt: string; excerpt?: string | null }> = [];
-    for (const sp of targetSpaces.slice(0, 8)) {
-      const nodesRes = (await deps.registry.execute(
-        "node.list",
-        { spaceId: sp.id, limit: 60, includeExcerpt: true },
-        ctx,
-      )) as {
-        nodes: Array<{ id: string; type: string; title: string; updatedAt: string; excerpt?: string | null }>;
-      };
-      for (const n of nodesRes.nodes) {
-        if (n.type !== "doc") continue;
-        if (new Date(n.updatedAt).getTime() >= cutoff) {
-          recentDocs.push({
-            id: n.id,
-            title: n.title || "无标题",
-            spaceName: sp.name,
-            updatedAt: n.updatedAt,
-            excerpt: n.excerpt,
-          });
-        }
-      }
-    }
-    recentDocs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const spaceIds = targetSpaces.slice(0, 8).map((space) => space.id);
+    const recentDocs = spaceIds.length > 0 ? (await deps.registry.execute(
+      "node.query", { spaceIds, types: ["doc"], updatedAfter, sortBy: "updatedAt", sortDir: "desc", limit: 20 }, ctx,
+    ) as { items: Array<{ id: string; title: string; spaceName: string; updatedAt: string; excerpt: string }> }).items : [];
 
     const inboxRes = (await deps.registry.execute(
       "inbox.list",
@@ -261,8 +249,8 @@ export async function getMcpPrompt(
     };
 
     const docLines =
-      recentDocs.slice(0, 20).map((d) =>
-        `- [${d.spaceName}] 《${d.title}》(nodeId=${d.id}, 更新=${d.updatedAt})${d.excerpt ? `\n  摘要：${d.excerpt.slice(0, 100)}` : ""}`,
+      recentDocs.map((d) =>
+        `- [${d.spaceName}] 《${d.title || "无标题"}》(nodeId=${d.id}, 更新=${d.updatedAt})${d.excerpt ? `\n  摘要：${d.excerpt.slice(0, 100)}` : ""}`,
       ).join("\n") || "（近周期内暂无已更新文档）";
 
     const mentionLines =
@@ -347,15 +335,25 @@ export async function getMcpPrompt(
     node: { id: string; title: string; spaceId: string; reviewState?: string };
     doc: unknown;
   };
-  const tree: BlockTree | null = isBlockTree(docRes.doc) ? docRes.doc : null;
+  let tree: BlockTree | null = isBlockTree(docRes.doc) ? docRes.doc : null;
+  const delegated = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id;
+  if (tree && delegated) {
+    const denied = await withReadClient(deps.pool, ctx.principal.workspace_id, async (c) => {
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: nodeId });
+      return loadBulkDenyReadByNode(c, ctx.principal, [nodeId], ctx.actByPrincipal);
+    });
+    const blocks = denied.get(nodeId);
+    if (blocks?.size) tree = redactBlockTree(tree, blocks);
+  }
   const markdown = tree ? treeToMarkdown(tree) : "";
 
   if (name === "meeting_notes_distill") {
-    const backlinksRes = (await deps.registry.execute("node.backlinks", { nodeId }, ctx)) as {
-      backlinks: Array<{ sourceNodeId: string; title: string; snippet: string }>;
-    };
+    const backlinks = await withReadClient(deps.pool, ctx.principal.workspace_id, async (c) => {
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: nodeId });
+      return queryBacklinks(c, ctx.principal.workspace_id, nodeId, subjectOf(ctx.principal.id), 30, ctx.principal, ctx.actByPrincipal);
+    });
     const backlinkText =
-      backlinksRes.backlinks.slice(0, 12).map((b) => `- 《${b.title}》(nodeId=${b.sourceNodeId})：${b.snippet}`).join("\n") ||
+      backlinks.slice(0, 12).map((b) => `- 《${b.title}》(nodeId=${b.sourceNodeId})：${b.snippet}`).join("\n") ||
       "（暂无反向链接）";
 
     const text = [

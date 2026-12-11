@@ -299,7 +299,7 @@ export const inboxList = defineOp({
     const staleAccess = inboxVisibility(scope.scoped, 3);
     const failedAccess = inboxVisibility(scope.scoped, 4);
 
-    const mentionRows = await c.query<{
+    type MentionRow = {
       id: string;
       source_node_id: string;
       source_title: string;
@@ -314,37 +314,55 @@ export const inboxList = defineOp({
       read_at: Date | null;
       created_at: Date;
       updated_at: Date;
-    }>(
-      `select m.id,
-              m.source_node_id,
-              n.title as source_title,
-              n.type as source_type,
-              n.space_id as space_id,
-              sp.name as space_name,
-              m.block_id,
-              m.snippet,
-              m.author_principal_id as author_id,
-              ap.display_name as author_name,
-              ap.kind as author_kind,
-              m.read_at,
-              m.created_at,
-              m.updated_at
-         from node_mentions m
-         join nodes n on n.id = m.source_node_id
-         join spaces sp on sp.id = n.space_id
-         join principals ap on ap.id = m.author_principal_id
-        where m.workspace_id = $1
-          and m.target_principal_id = $2
-          and ($3::boolean = true or m.read_at is null)
-          and n.deleted_at is null
-          and ${mentionAccess.node("n")}
-        order by (m.read_at is not null) asc, m.updated_at desc
-        limit $4`,
-      [wsId, ctx.principal.id, input.includeReadMentions, input.limit, ...scope.scoped],
-    );
+      updated_at_cursor: string;
+    };
+    const visibleMentionRows: MentionRow[] = [];
+    let cursor: MentionRow | undefined;
+    while (visibleMentionRows.length < input.limit) {
+      const params: unknown[] = [wsId, ctx.principal.id, input.includeReadMentions, input.limit, ...scope.scoped];
+      let seek = "";
+      if (cursor) {
+        const unreadParam = params.push(cursor.read_at === null);
+        const updatedAtParam = params.push(cursor.updated_at_cursor);
+        const idParam = params.push(cursor.id);
+        seek = `and ((m.read_at is null), m.updated_at, m.id) < ($${unreadParam}::boolean, $${updatedAtParam}::timestamptz, $${idParam}::text)`;
+      }
+      const batch = await c.query<MentionRow>(
+        `select m.id,
+                m.source_node_id,
+                n.title as source_title,
+                n.type as source_type,
+                n.space_id as space_id,
+                sp.name as space_name,
+                m.block_id,
+                m.snippet,
+                m.author_principal_id as author_id,
+                ap.display_name as author_name,
+                ap.kind as author_kind,
+                m.read_at,
+                m.created_at,
+                m.updated_at, m.updated_at::text as updated_at_cursor
+           from node_mentions m
+           join nodes n on n.id = m.source_node_id
+           join spaces sp on sp.id = n.space_id
+           join principals ap on ap.id = m.author_principal_id
+          where m.workspace_id = $1
+            and m.target_principal_id = $2
+            and ($3::boolean = true or m.read_at is null)
+            and n.deleted_at is null
+            and ${mentionAccess.node("n")}
+            ${seek}
+          order by (m.read_at is null) desc, m.updated_at desc, m.id desc
+          limit $4`,
+        params,
+      );
+      if (batch.rows.length === 0) break;
+      visibleMentionRows.push(...await filterVisibleBlockRows(c, ctx, batch.rows));
+      if (batch.rows.length < input.limit) break;
+      cursor = batch.rows[batch.rows.length - 1];
+    }
 
-    const visibleMentionRows = await filterVisibleBlockRows(c, ctx, mentionRows.rows);
-    const mentions: MentionInboxItem[] = visibleMentionRows.map((r) => ({
+    const mentions: MentionInboxItem[] = visibleMentionRows.slice(0, input.limit).map((r) => ({
       id: r.id,
       sourceNodeId: r.source_node_id,
       sourceTitle: r.source_title || "无标题",
@@ -540,36 +558,24 @@ export const inboxMarkMentionRead = defineOp({
       throw new AppError("bad_request", "请指定 mentionIds 或设置 all: true");
     }
     const wsId = ctx.principal.workspace_id;
-    const viewerSubject = subjectOf(ctx.principal.id);
-    const pid = ctx.principal.id;
-
-    if (input.all) {
-      const res = await c.query(
-        `update node_mentions m
-            set read_at = case when $4::boolean then null else now() end
-           from nodes n
-          where m.workspace_id = $1
-            and m.target_principal_id = $3
-            and n.id = m.source_node_id
-            and n.deleted_at is null
-            and ${nodeViewerAclExistsSql("$2", "n", false, "$1")}
-            and ($4::boolean = true and m.read_at is not null or $4::boolean = false and m.read_at is null)`,
-        [wsId, viewerSubject, pid, Boolean(input.unread)],
-      );
-      return { updated: res.rowCount ?? 0 };
-    }
-
+    const { scoped } = await inboxScope(c, ctx);
+    const access = inboxVisibility(scoped, 5);
+    const unread = Boolean(input.unread);
+    const candidates = await c.query<{ id: string; source_node_id: string; block_id: string }>(
+      `select m.id, m.source_node_id, m.block_id
+         from node_mentions m join nodes n on n.id = m.source_node_id
+        where m.workspace_id = $1 and m.target_principal_id = $2
+          and n.deleted_at is null and ${access.node("n")}
+          and (m.id = any($3::text[]) or ($3::text[] is null and (m.read_at is not null) = $4))
+        order by m.id for update of m`,
+      [wsId, ctx.principal.id, input.all ? null : input.mentionIds, unread, ...scoped],
+    );
+    const visible = await filterVisibleBlockRows(c, ctx, candidates.rows);
+    if (visible.length === 0) return { updated: 0 };
     const res = await c.query(
-      `update node_mentions m
-          set read_at = case when $5::boolean then null else now() end
-         from nodes n
-        where m.workspace_id = $1
-          and m.target_principal_id = $3
-          and m.id = any($4::text[])
-          and n.id = m.source_node_id
-          and n.deleted_at is null
-          and ${nodeViewerAclExistsSql("$2", "n", false, "$1")}`,
-      [wsId, viewerSubject, pid, input.mentionIds!, Boolean(input.unread)],
+      `update node_mentions set read_at = case when $3::boolean then null else now() end
+        where workspace_id = $1 and id = any($2::text[])`,
+      [wsId, visible.map((mention) => mention.id), unread],
     );
     return { updated: res.rowCount ?? 0 };
   },

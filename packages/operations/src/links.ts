@@ -478,8 +478,9 @@ export async function queryBacklinks(
   subject: string,
   limit: number,
   principal?: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<BacklinkRow[]> {
-  const res = await queryBacklinksInternal(c, workspaceId, targetNodeId, subject, limit, principal);
+  const res = await queryBacklinksInternal(c, workspaceId, targetNodeId, subject, limit, principal, { actByPrincipal });
   return res.rows;
 }
 
