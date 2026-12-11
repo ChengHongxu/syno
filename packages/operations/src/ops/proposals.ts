@@ -462,7 +462,7 @@ export const proposalList = defineOp({
       const revRows = await c.query<
         ProposalReviewRow & { reviewer_name: string | null }
       >(
-        `select pr.*, coalesce(p.display_name, '未知审阅者') as reviewer_name
+        `select pr.*, coalesce(p.display_name, case when pr.system_preflight then '系统预检' else '未知审阅者' end) as reviewer_name
            from proposal_reviews pr
            left join principals p on p.id = pr.reviewer_principal_id
           where pr.workspace_id = $1
@@ -475,7 +475,7 @@ export const proposalList = defineOp({
         list.push({
           id: rv.id,
           proposalId: rv.proposal_id,
-          reviewerPrincipalId: rv.reviewer_principal_id,
+          reviewerPrincipalId: rv.reviewer_principal_id ?? "system",
           reviewerName: rv.reviewer_name ?? "未知审阅者",
           reviewerKind: rv.reviewer_kind,
           verdict: rv.verdict,
@@ -863,7 +863,7 @@ export const proposalListReviews = defineOp({
     const revRows = await c.query<
       ProposalReviewRow & { reviewer_name: string | null }
     >(
-      `select pr.*, coalesce(p.display_name, '未知审阅者') as reviewer_name
+      `select pr.*, coalesce(p.display_name, case when pr.system_preflight then '系统预检' else '未知审阅者' end) as reviewer_name
          from proposal_reviews pr
          left join principals p on p.id = pr.reviewer_principal_id
         where pr.workspace_id = $1 and pr.proposal_id = $2
@@ -874,7 +874,7 @@ export const proposalListReviews = defineOp({
       reviews: revRows.rows.map((rv) => ({
         id: rv.id,
         proposalId: rv.proposal_id,
-        reviewerPrincipalId: rv.reviewer_principal_id,
+        reviewerPrincipalId: rv.reviewer_principal_id ?? "system",
         reviewerName: rv.reviewer_name ?? "未知审阅者",
         reviewerKind: rv.reviewer_kind,
         verdict: rv.verdict,

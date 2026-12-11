@@ -19,16 +19,14 @@ import {
 import {
   assertAccess,
   createEmbeddingProvider,
-  evaluateAutomationsForOutboxEvent,
   nodeViewerAclExistsSql,
-  processOutboxBatch,
   readFileBytes,
   recordChange,
   subjectOf,
   syncPendingNodeEmbeddings,
 } from "@syno/operations";
 import { handleMcp, queryVisiblePresence } from "./mcp.js";
-import { sweepAllExpiredNodesWithOutbox } from "./worker.js";
+import { createWorker } from "./worker.js";
 import { McpSessionHub } from "./mcp-sessions.js";
 import { allowedMcpResources, effectiveBaseUrl, registerOAuthRoutes } from "./oauth.js";
 import { registerPasswordAuthRoutes } from "./password-auth.js";
@@ -320,43 +318,17 @@ export function buildServer(
       collab.broadcastNodeStateless(nodeId, { type: "agent-presence-cleared", principalId });
     },
   );
-  let outboxBusy = false;
-  const triggerOutboxFlush = () => {
-    if (disableInProcessWorker || outboxBusy) return;
-    outboxBusy = true;
-    void processOutboxBatch(pool, 50, {
-      deliverySweepIntervalMs: 15_000,
-      onEvent: async (ev) => {
-        await evaluateAutomationsForOutboxEvent(pool, registry, ev);
-      },
-    })
-      .catch(() => {})
-      .finally(() => {
-        outboxBusy = false;
-      });
-  };
-  const outboxTimer = !disableInProcessWorker ? setInterval(triggerOutboxFlush, 2000) : null;
-  outboxTimer?.unref();
-
-  // Phase 2：定时巡检全部非 stale 且 review_due_at 到期节点，并写入 node.expiredStale 审计与 outbox 事件
-  const sweepIntervalMs = Number(process.env.SYNO_SWEEP_INTERVAL_MS ?? 10 * 60 * 1000);
-  const sweepTimer = !disableInProcessWorker
-    ? setInterval(() => {
-        void sweepAllExpiredNodesWithOutbox(pool)
-          .then((res) => {
-            if (res.sweptNodes > 0) {
-              setImmediate(triggerOutboxFlush);
-            }
-          })
-          .catch(() => {});
-      }, sweepIntervalMs)
-    : null;
-  sweepTimer?.unref();
+  const worker = disableInProcessWorker ? null : createWorker(pool, {
+    registry,
+    sweepIntervalMs: Number(process.env.SYNO_SWEEP_INTERVAL_MS ?? 10 * 60 * 1000),
+    onError: (task, error) => app.log.error({ task, err: error }, "background worker failed"),
+  });
+  const triggerOutboxFlush = () => { void worker?.runOutboxOnce(); };
+  worker?.start();
 
   app.addHook("onReady", async () => collab.attach(app.server));
   app.addHook("onClose", async () => {
-    if (outboxTimer) clearInterval(outboxTimer);
-    if (sweepTimer) clearInterval(sweepTimer);
+    await worker?.stop();
     if (embedTimer) clearInterval(embedTimer);
     mcpHub.closeAll();
     await collab.close();

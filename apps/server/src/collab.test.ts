@@ -289,6 +289,10 @@ test("syncExternalDoc 增量合并：不覆写未改动块且通知在线连接"
     });
   });
 
+  await pool.query("update nodes set doc = $2::jsonb, updated_at = clock_timestamp() where id = $1", [
+    nodeId,
+    JSON.stringify(externalTree),
+  ]);
   await collab.syncExternalDoc(workspaceId, nodeId, externalTree, principalId);
   assert.equal(await notified, true, "在线连接应收到 external-doc-updated 通知");
 

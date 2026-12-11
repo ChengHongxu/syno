@@ -10,12 +10,13 @@
  *    「这块是谁敲的」，落库时不能被会话主体整体覆盖。
  */
 import * as Y from "yjs";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { tx, setWorkspaceContext } from "@syno/db";
 import type { Schema } from "@tiptap/pm/model";
 import type { BlockTree } from "@syno/blocks";
 import { diffTrees, treeToInput } from "@syno/blocks";
 import { yDocToTree } from "@syno/editor";
-import type { OpContext, OperationRegistry } from "@syno/operations";
+import { loadEffectiveBlockRestrictions, resolveNodeAccessSummary, type OpContext, type OperationRegistry } from "@syno/operations";
 import { AppError } from "@syno/shared";
 import { EmptyDocError } from "./errors.js";
 
@@ -66,8 +67,47 @@ export interface PersistOptions {
   principal: OpContext["principal"];
   /** 触发协作连接的凭据 ID（可选，用于审计溯源） */
   credentialId?: string | null;
+  sessionTokenHash?: string;
+  writers?: CollabWriter[];
+  snapshotUpdate?: Uint8Array;
+  expectedUpdatedAt?: string;
   /** 写入 changes 的说明，默认「协作编辑」 */
   rationale?: string;
+}
+
+export interface CollabWriter {
+  principal: OpContext["principal"];
+  credentialId: string;
+  sessionTokenHash?: string;
+}
+
+export async function revalidateCollabAccess(c: PoolClient, writer: CollabWriter, nodeId: string, write: boolean) {
+  const { principal, credentialId, sessionTokenHash } = writer;
+  const result = await c.query<OpContext["principal"]>(
+    `select p.* from credentials cr join principals p on p.id = cr.principal_id
+      where cr.id = $1 and p.id = $2 and p.workspace_id = $3 and p.status = 'active'
+        and cr.revoked_at is null and (cr.expires_at is null or cr.expires_at > clock_timestamp())
+        and (coalesce(cr.inactivity_days, 0) <= 0 or coalesce(cr.last_used_at, cr.created_at) +
+             cr.inactivity_days * interval '1 day' > clock_timestamp())
+        and (cr.kind <> 'oauth' or exists (select 1 from oauth_tokens ot
+             where ot.credential_id = cr.id and ot.revoked_at is null))
+        and (cr.kind not in ('password', 'sso') or exists (select 1 from human_sessions hs
+             where hs.credential_id = cr.id and hs.principal_id = p.id and hs.session_token_hash = $4
+               and hs.revoked_at is null and hs.expires_at > clock_timestamp()))`,
+    [credentialId, principal.id, principal.workspace_id, sessionTokenHash ?? null],
+  );
+  const fresh = result.rows[0];
+  if (!fresh) throw new AppError("forbidden", "协作凭据或主体已失效");
+  const access = await resolveNodeAccessSummary(c, fresh, nodeId);
+  if (!access.canView || access.deleted || (write && (!access.canEdit || fresh.kind !== "human"))) {
+    throw new AppError("forbidden", "当前协作权限已失效");
+  }
+  const restrictions = await loadEffectiveBlockRestrictions(c, fresh, nodeId, {
+    knownHumanOwner: fresh.kind === "human" && access.isOwner,
+  });
+  if (restrictions.denyRead.size || (write && restrictions.denyWrite.size)) {
+    throw new AppError("forbidden", "当前节点包含受限块，协作权限已失效");
+  }
 }
 
 function isProposalOutput(val: unknown): val is { proposal: PersistProposalSummary } {
@@ -110,14 +150,56 @@ export async function persistDocument(
   }
 
   const ctx = makeContext(deps.pool, opts.principal, opts.credentialId ?? null);
+  if (!opts.credentialId) throw new AppError("forbidden", "协作写入需要有效凭据");
+  const writers = opts.writers ?? [];
+  const revalidate = async (c: PoolClient) => {
+    await revalidateCollabAccess(c, {
+      principal: opts.principal, credentialId: opts.credentialId!, sessionTokenHash: opts.sessionTokenHash,
+    }, opts.nodeId, true);
+    for (const writer of writers) {
+      if (writer.credentialId === opts.credentialId && writer.sessionTokenHash === opts.sessionTokenHash) continue;
+      await revalidateCollabAccess(c, writer, opts.nodeId, true);
+    }
+  };
+  // The node write uses these callbacks inside its own row-locked transaction.
+  const writeSnapshot = async (c: PoolClient) => {
+    await revalidate(c);
+    if (!opts.snapshotUpdate) return;
+    await c.query(
+      `insert into node_collab (node_id, workspace_id, state, last_editor, updated_at)
+       values ($1, $2, $3, $4, clock_timestamp()) on conflict (node_id) do update
+       set state = excluded.state, last_editor = excluded.last_editor, updated_at = excluded.updated_at`,
+      [opts.nodeId, opts.principal.workspace_id, Buffer.from(opts.snapshotUpdate), opts.principal.id],
+    );
+  };
+  await tx(deps.pool, async (c) => {
+    await setWorkspaceContext(c, opts.principal.workspace_id);
+    await revalidate(c);
+  });
   const loaded = (await deps.registry.execute("node.get", { nodeId: opts.nodeId, includeDoc: true }, ctx)) as {
     node: { updatedAt: string };
     doc: BlockTree | null;
   };
+  if (opts.expectedUpdatedAt && loaded.node.updatedAt !== opts.expectedUpdatedAt) {
+    throw new AppError("conflict", "协作基线已变更，文档需要重新同步");
+  }
 
   const before: BlockTree = loaded.doc ?? { version: 1, root: [], blocks: {} };
   const diff = diffTrees(before, projected);
   if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
+    if (opts.snapshotUpdate) {
+      await tx(deps.pool, async (c) => {
+        await setWorkspaceContext(c, opts.principal.workspace_id);
+        const version = await c.query<{ updated_at: Date }>(
+          "select updated_at from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update",
+          [opts.nodeId, opts.principal.workspace_id],
+        );
+        if (version.rows[0]?.updated_at.toISOString() !== loaded.node.updatedAt) {
+          throw new AppError("conflict", "文档已在其他会话修改");
+        }
+        await writeSnapshot(c);
+      });
+    }
     return null;
   }
 
@@ -126,9 +208,10 @@ export async function persistDocument(
     {
       nodeId: opts.nodeId,
       blocks: treeToInput(projected),
+      expectedUpdatedAt: loaded.node.updatedAt,
       rationale: opts.rationale ?? "协作编辑",
     },
-    ctx,
+    Object.assign(ctx, { beforeCollabWrite: revalidate, afterCollabWrite: writeSnapshot }),
   );
 
   if (isProposalOutput(rawOut)) {

@@ -91,6 +91,7 @@ async function runPull(
   for (const s of res.spaces) {
     const r = s.result;
     const modeTag = r.incremental ? "增量" : "全量";
+    for (const path of r.externalModified) console.log(`[${s.spaceName}] 已保留本地修改 ${path}`);
     const extHint =
       r.externalModified.length > 0
         ? `，保留 ${r.externalModified.length} 个本地修改（运行 --propose 提交提案）`
@@ -154,10 +155,11 @@ async function main(): Promise<void> {
   console.log(
     `[sync:watch] 正在通过 HTTPS 持续增量同步至 ${resolve(opts.dir)}（间隔 ${opts.intervalMs}ms，按 Ctrl+C 停止）…`,
   );
-  await runPull(opts, transport);
-  if (opts.propose) {
-    await runPropose(opts, transport);
-  }
+  const sync = async () => {
+    if (opts.propose) await runPropose(opts, transport);
+    await runPull(opts, transport);
+  };
+  await sync();
 
   let running = false;
   await new Promise<void>((resolveStop) => {
@@ -165,10 +167,7 @@ async function main(): Promise<void> {
       if (running) return;
       running = true;
       try {
-        await runPull(opts, transport);
-        if (opts.propose) {
-          await runPropose(opts, transport);
-        }
+        await sync();
       } catch (err) {
         console.error("[sync:watch] 同步出错:", err instanceof Error ? err.message : err);
       } finally {

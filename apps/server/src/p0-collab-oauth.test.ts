@@ -370,8 +370,8 @@ test("P0-3.2: 含 block_acl deny_write 的人类在 /collab 强制 readOnly，�
   restrictedClient.provider.destroy();
 });
 
-test("P0-3.3: persistDocument 安全处理提案分流不崩溃；persistDocument 失败时绝不覆盖 node_collab 并回滚活体 Y.Doc", async () => {
-  // Part A：node.setBlocks 返回 { proposal } 时，persistDocument 不崩溃并返回 discriminated result
+test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库的更新", async () => {
+  // Part A：即使 Agent 具有编辑权限，也无法调用协作落库管线
   const { nodeId: proposalNodeId } = await createTestDoc("提案分流测试", "原稿内容", "第二段");
   const baseTree = await readNodeDoc(proposalNodeId);
   const schema = getSchema();
@@ -379,16 +379,11 @@ test("P0-3.3: persistDocument 安全处理提案分流不崩溃；persistDocumen
   editParagraph(agentYDoc, 1, "Agent 提议的修改内容");
 
   const agentPrincipal = await loadPrincipal(agentId);
-  const diverted = await persistDocument(
+  const agentCredential = (await pool.query<{ id: string }>("select id from credentials where principal_id = $1", [agentId])).rows[0]!.id;
+  await assert.rejects(persistDocument(
     { pool, registry, schema },
-    { nodeId: proposalNodeId, ydoc: agentYDoc, principal: agentPrincipal, rationale: "测试提案分流" },
-  );
-  assert.ok(diverted, "应返回分流结果而非 null");
-  assert.equal(diverted.persisted, false, "分流提案不应标记 persisted=true");
-  assert.equal(diverted.rejected, true);
-  assert.ok(diverted.proposal.id, "应携带生成的 proposal.id");
-  assert.equal(diverted.changeId, null);
-  assert.equal(diverted.updatedAt, null);
+    { nodeId: proposalNodeId, ydoc: agentYDoc, principal: agentPrincipal, credentialId: agentCredential },
+  ), /协作权限已失效/);
 
   // 数据库真相未被动过
   assert.match(treeAllText(await readNodeDoc(proposalNodeId)), /原稿内容/);
@@ -408,34 +403,23 @@ test("P0-3.3: persistDocument 安全处理提案分流不崩溃；persistDocumen
   await flushCollab({ hocuspocus: collab.hocuspocus });
   assert.match(treeAllText(await readNodeDoc(midNodeId)), /基线已保存段落/);
 
-  // 2) 会话中途管理员给该编辑者加上该块的 deny_write
+  // The writer submits an update, then loses access inside the debounce window.
+  const remainingClient = connectCollab(midNodeId, ownerToken);
+  await waitSynced(remainingClient.provider);
+  editParagraph(editorClient.doc, 1, "绝不能写进node_collab的投毒文本");
+  const dirtyLiveDoc = collab.hocuspocus.documents.get(midNodeId)!;
+  for (let i = 0; i < 40 && !dirtyLiveDoc.getXmlFragment("content").toString().includes("投毒文本"); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.match(dirtyLiveDoc.getXmlFragment("content").toString(), /投毒文本/);
   await execAs(ownerId, "blockAcl.upsert", {
     nodeId: midNodeId,
     blockId: targetBlockId,
     subject: `principal:${midSessionHumanId}`,
     effect: "deny_write",
   });
-
-  const persistFailedPromise = new Promise<Record<string, unknown>>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("未收到 persist-failed 通知")), 4000);
-    editorClient.provider.on("stateless", ({ payload }: { payload: string }) => {
-      try {
-        const msg = JSON.parse(payload) as Record<string, unknown>;
-        if (msg.type === "persist-failed") {
-          clearTimeout(timer);
-          resolve(msg);
-        }
-      } catch {
-        /* ignore */
-      }
-    });
-  });
-
-  // 3) 此时编辑者继续修改被锁定的块 → onStoreDocument 应先跑 persistDocument 并失败
-  editParagraph(editorClient.doc, 1, "绝不能写进node_collab的投毒文本");
-  const failMsg = await persistFailedPromise;
   await flushCollab({ hocuspocus: collab.hocuspocus });
-  assert.equal(failMsg.type, "persist-failed");
+  assert.equal(dirtyLiveDoc.getConnections().some((connection) => connection.context.principal.id === midSessionHumanId), false);
 
   // 验证 nodes.doc 保持基线
   const afterFailDb = treeAllText(await readNodeDoc(midNodeId));
@@ -460,6 +444,7 @@ test("P0-3.3: persistDocument 安全处理提案分流不崩溃；persistDocumen
   assert.doesNotMatch(liveText, /绝不能写进node_collab的投毒文本/);
 
   editorClient.provider.destroy();
+  remainingClient.provider.destroy();
 });
 
 test("P0-3.4: persistDocument 与 diffTrees 联动：仅变更 lastEdit 或 provenance（含清除）也会真实落库", async () => {
@@ -482,9 +467,10 @@ test("P0-3.4: persistDocument 与 diffTrees 联动：仅变更 lastEdit 或 prov
     });
   });
 
+  const ownerCredential = (await pool.query<{ id: string }>("select id from credentials where principal_id = $1 and kind = 'pat'", [ownerId])).rows[0]!.id;
   const first = await persistDocument(
     { pool, registry, schema },
-    { nodeId, ydoc, principal: ownerPrincipal, rationale: "仅更新元数据" },
+    { nodeId, ydoc, principal: ownerPrincipal, credentialId: ownerCredential, rationale: "仅更新元数据" },
   );
   assert.ok(first && first.persisted, "仅修改 lastEdit/provenance 时必须落库");
   assert.equal(first.changed, 1);
@@ -501,7 +487,7 @@ test("P0-3.4: persistDocument 与 diffTrees 联动：仅变更 lastEdit 或 prov
 
   const second = await persistDocument(
     { pool, registry, schema },
-    { nodeId, ydoc, principal: ownerPrincipal, rationale: "清除证据来源" },
+    { nodeId, ydoc, principal: ownerPrincipal, credentialId: ownerCredential, rationale: "清除证据来源" },
   );
   assert.ok(second && second.persisted, "清除 provenance 时也必须落库");
   const afterSecond = await readNodeDoc(nodeId);

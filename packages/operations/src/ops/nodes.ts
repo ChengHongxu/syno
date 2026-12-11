@@ -11,10 +11,13 @@ import {
   syncNodeLinks,
 } from "../links.js";
 import { emitAgentMentionOutboxEvents, syncNodeMentions, type NewlyMentionedAgent } from "../mentions.js";
+import { clearDeletedRecordRelations } from "./collections.js";
 import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
   assertAccess,
+  assertDelegatedAccess,
+  syncEffectiveAccessForWorkspace,
   hasWorkspaceRelation,
   nodeEditorAclExistsSql,
   nodeViewerAclExistsSql,
@@ -45,9 +48,7 @@ import { getSchema, validateTree } from "@syno/editor";
 import { buildNodePlainText, hasNodesPlainTextColumn } from "../plain-text.js";
 import {
   computeEpistemicTier,
-  detectUnreviewedAgentBlocks,
   hasNodesEpistemicColumns,
-  loadWorkspaceAgentPrincipalIds,
   propagateDependencyStaleness,
   type EpistemicTier,
 } from "../epistemic.js";
@@ -358,8 +359,8 @@ async function nextSortKey(
   return keyBetween(res.rows[0]?.sort_key ?? null, null);
 }
 
-async function loadNode(c: import("pg").PoolClient, nodeId: string): Promise<NodeRowWithEpistemic> {
-  const res = await c.query<NodeRowWithEpistemic>("select * from nodes where id = $1 and deleted_at is null", [
+async function loadNode(c: import("pg").PoolClient, nodeId: string, lock = false): Promise<NodeRowWithEpistemic> {
+  const res = await c.query<NodeRowWithEpistemic>(`select * from nodes where id = $1 and deleted_at is null ${lock ? "for update" : ""}`, [
     nodeId,
   ]);
   const row = res.rows[0];
@@ -529,18 +530,26 @@ export const nodeGet = defineOp({
     const row = res.rows[0];
     if (!row) throw new AppError("not_found", "节点不存在");
 
-    let doc: BlockTree | null = null;
-    if (input.includeDoc && isBlockTree(row.doc)) {
-      const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId);
-      doc = redactBlockTree(row.doc, denyRead);
-    }
-
     const updatedByKind = row.updated_by_kind ?? null;
-    let hasUnreviewedAgentBlocks = false;
-    if (row.review_state === "draft" && updatedByKind !== "agent" && doc) {
-      const agentIds = await loadWorkspaceAgentPrincipalIds(c, row.workspace_id);
-      hasUnreviewedAgentBlocks = detectUnreviewedAgentBlocks(doc, agentIds);
-    }
+    const needsBlockCheck = row.review_state === "draft" && updatedByKind !== "agent";
+    const denyRead = input.includeDoc || needsBlockCheck
+      ? (await loadEffectiveBlockRestrictions(c, ctx.principal, input.nodeId)).denyRead : new Set<string>();
+    const doc = input.includeDoc && isBlockTree(row.doc) ? redactBlockTree(row.doc, denyRead) : null;
+    const hasUnreviewedAgentBlocks = needsBlockCheck && (await c.query<{ found: boolean }>(
+      `with recursive document as (
+         select doc->'blocks' as blocks from nodes where id = $1 and workspace_id = $2
+       ), hidden(id) as (
+         select unnest($3::text[])
+         union
+         select child.id from hidden h cross join document d
+           cross join lateral jsonb_array_elements_text(d.blocks->h.id->'children') child(id)
+       )
+       select exists (
+         select 1 from document d cross join lateral jsonb_each(d.blocks) as block(id, body)
+           join principals p on p.id = coalesce(nullif(block.body->>'lastEdit', ''), block.body->>'author')
+          where p.workspace_id = $2 and p.kind = 'agent' and not exists (select 1 from hidden h where h.id = block.id)
+       ) as found`, [input.nodeId, row.workspace_id, [...denyRead]],
+    )).rows[0]?.found === true;
     const epistemicTier = computeEpistemicTier({
       reviewState: row.review_state,
       updatedByKind,
@@ -678,6 +687,115 @@ export const nodeList = defineOp({
   },
 });
 
+type CollabWriteContext = OpContext & {
+  beforeCollabWrite?: (c: import("pg").PoolClient) => Promise<void>;
+  afterCollabWrite?: (c: import("pg").PoolClient) => Promise<void>;
+};
+
+async function writeNodeBlocks(
+  c: import("pg").PoolClient,
+  ctx: CollabWriteContext,
+  row: NodeRow,
+  before: BlockTree,
+  after: BlockTree,
+  diff: ReturnType<typeof diffTrees>,
+  op: "node.setBlocks" | "node.patchBlocks",
+  rationale?: string,
+  operationPayload: Record<string, unknown> = {},
+) {
+  await ensureBaselineRevisionBeforeEdit(c, row);
+
+  const plainText = buildNodePlainText(after, row.props);
+  const updated = await c.query<NodeRow>(
+    `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4,
+       updated_at = greatest(clock_timestamp(), date_trunc('milliseconds', updated_at) + interval '1 millisecond')
+      where id = $1 returning *`,
+    [row.id, JSON.stringify(after), plainText, ctx.principal.id],
+  );
+
+  await captureNodeRevision(c, {
+    workspaceId: ctx.principal.workspace_id,
+    nodeId: row.id,
+    title: row.title,
+    doc: after,
+    props: row.props ?? {},
+    authorId: ctx.principal.id,
+    reason: "auto",
+    minIntervalMs: ctx.fromCollab ? 30_000 : 0,
+  });
+
+  // 出链与提及索引跟着正文一起重建
+  await syncNodeLinks(c, ctx.principal.workspace_id, row.id, after, ctx.principal.id);
+  const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, row.id, after, ctx.principal.id);
+
+  const change = await recordChange(c, ctx, {
+    op,
+    riskClass: 2,
+    nodeId: row.id,
+    payload: {
+      nodeId: row.id,
+      rationale: rationale ?? null,
+      ...operationPayload,
+      diff,
+    },
+    // 逆操作存整棵树：撤销是一次新的写入，历史永不删
+    inverse: { kind: "node.restoreDoc", nodeId: row.id, doc: before },
+  });
+
+  await ctx.afterCollabWrite?.(c);
+
+  if (mentionRes.newlyMentionedAgents.length > 0) {
+    await emitAgentMentionOutboxEvents(c, {
+      workspaceId: ctx.principal.workspace_id,
+      changeId: change.id,
+      nodeId: row.id,
+      actorId: ctx.principal.id,
+      actorKind: ctx.principal.kind,
+      mentions: mentionRes.newlyMentionedAgents,
+    });
+  }
+
+  if (
+    (row.review_state === "verified" || row.review_state === "reviewed") &&
+    (diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0)
+  ) {
+    await propagateDependencyStaleness(
+      c,
+      ctx.principal.workspace_id,
+      row.id,
+      row.title,
+      `引用源「${row.title || "未命名文档"}」已变更，需复核`,
+      {
+        changeId: change.id,
+        actorId: ctx.principal.id,
+        actorKind: ctx.principal.kind,
+        pool: ctx.pool,
+      },
+    );
+  }
+
+  if (!ctx.fromCollab) {
+    (ctx.externalDocUpdates ??= []).push({
+      workspaceId: ctx.principal.workspace_id,
+      nodeId: row.id,
+      doc: after,
+      editorId: ctx.principal.id,
+      editorKind: ctx.principal.kind,
+      editorName: ctx.principal.display_name,
+      changeId: change.id,
+      sessionId: ctx.sessionId,
+      touchedBlocks: diff.added.length + diff.removed.length + diff.changed.length,
+      rationale: rationale ?? null,
+    });
+  }
+
+  return {
+    node: toNodeView(updated.rows[0]!),
+    diff,
+    changeId: change.id,
+  };
+}
+
 export const nodeSetBlocks = defineOp({
   name: "node.setBlocks",
   title: "替换文档正文",
@@ -712,7 +830,7 @@ export const nodeSetBlocks = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const row = await loadNode(c, input.nodeId);
+    const row = await loadNode(c, input.nodeId, true);
     if (row.type !== "doc" && row.type !== "record") {
       throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
     }
@@ -723,6 +841,7 @@ export const nodeSetBlocks = defineOp({
       });
     }
 
+    await (ctx as CollabWriteContext).beforeCollabWrite?.(c);
     const before: BlockTree = isBlockTree(row.doc) ? row.doc : EMPTY_TREE;
     const after = preserveUnchangedBlockMetadata(
       before,
@@ -739,105 +858,7 @@ export const nodeSetBlocks = defineOp({
     }
     stampAgentProvenance(after, touchedIds, ctx, "node.setBlocks", input.rationale);
 
-    await ensureBaselineRevisionBeforeEdit(c, row);
-
-    const plainText = buildNodePlainText(after, row.props);
-    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
-      ? await c.query<NodeRow>(
-          `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, JSON.stringify(after), plainText, ctx.principal.id],
-        )
-      : await c.query<NodeRow>(
-          `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, JSON.stringify(after), ctx.principal.id],
-        );
-
-    await captureNodeRevision(c, {
-      workspaceId: ctx.principal.workspace_id,
-      nodeId: input.nodeId,
-      title: row.title,
-      doc: after,
-      props: row.props ?? {},
-      authorId: ctx.principal.id,
-      reason: "auto",
-      minIntervalMs: ctx.fromCollab ? 30_000 : 0,
-    });
-
-    // 出链与提及索引跟着正文一起重建
-    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-    const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-
-    const change = await recordChange(c, ctx, {
-      op: "node.setBlocks",
-      riskClass: 2,
-      nodeId: input.nodeId,
-      payload: {
-        nodeId: input.nodeId,
-        rationale: input.rationale ?? null,
-        diff: {
-          added: diff.added,
-          removed: diff.removed,
-          changed: diff.changed,
-          before: diff.before,
-          after: diff.after,
-        },
-      },
-      // 逆操作存整棵树：撤销是一次新的写入，历史永不删
-      inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
-    });
-
-    if (mentionRes.newlyMentionedAgents.length > 0) {
-      await emitAgentMentionOutboxEvents(c, {
-        workspaceId: ctx.principal.workspace_id,
-        changeId: change.id,
-        nodeId: input.nodeId,
-        actorId: ctx.principal.id,
-        actorKind: ctx.principal.kind,
-        mentions: mentionRes.newlyMentionedAgents,
-      });
-    }
-
-    if (
-      (row.review_state === "verified" || row.review_state === "reviewed") &&
-      (diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0)
-    ) {
-      await propagateDependencyStaleness(
-        c,
-        ctx.principal.workspace_id,
-        input.nodeId,
-        row.title,
-        `引用源「${row.title || "未命名文档"}」已变更，需复核`,
-        {
-          changeId: change.id,
-          actorId: ctx.principal.id,
-          actorKind: ctx.principal.kind,
-          pool: ctx.pool,
-        },
-      );
-    }
-
-    if (!ctx.fromCollab) {
-      (ctx.externalDocUpdates ??= []).push({
-        workspaceId: ctx.principal.workspace_id,
-        nodeId: input.nodeId,
-        doc: after,
-        editorId: ctx.principal.id,
-        editorKind: ctx.principal.kind,
-        editorName: ctx.principal.display_name,
-        changeId: change.id,
-        sessionId: ctx.sessionId,
-        touchedBlocks: diff.added.length + diff.removed.length + diff.changed.length,
-        rationale: input.rationale ?? null,
-      });
-    }
-
-    return {
-      node: toNodeView(updated.rows[0]!),
-      diff,
-      changeId: change.id,
-    };
+    return writeNodeBlocks(c, ctx, row, before, after, diff, "node.setBlocks", input.rationale);
   },
 });
 
@@ -882,7 +903,7 @@ export const nodePatchBlocks = defineOp({
     }
     ctx.reportProgress?.(1, 3, `校验 ${input.patches.length} 条块级补丁`);
 
-    const row = await loadNode(c, input.nodeId);
+    const row = await loadNode(c, input.nodeId, true);
     if (row.type !== "doc" && row.type !== "record") {
       throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
     }
@@ -907,101 +928,7 @@ export const nodePatchBlocks = defineOp({
     ctx.reportProgress?.(2, 3, "写入块树并更新链接索引");
     stampAgentProvenance(after, [...diff.added, ...diff.changed], ctx, "node.patchBlocks", input.rationale);
 
-    await ensureBaselineRevisionBeforeEdit(c, row);
-
-    const plainText = buildNodePlainText(after, row.props);
-    const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
-      ? await c.query<NodeRow>(
-          `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, JSON.stringify(after), plainText, ctx.principal.id],
-        )
-      : await c.query<NodeRow>(
-          `update nodes set doc = $2::jsonb, updated_by = $3, updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, JSON.stringify(after), ctx.principal.id],
-        );
-
-    await captureNodeRevision(c, {
-      workspaceId: ctx.principal.workspace_id,
-      nodeId: input.nodeId,
-      title: row.title,
-      doc: after,
-      props: row.props ?? {},
-      authorId: ctx.principal.id,
-      reason: "auto",
-      minIntervalMs: ctx.fromCollab ? 30_000 : 0,
-    });
-
-    await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-    const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, input.nodeId, after, ctx.principal.id);
-
-    const change = await recordChange(c, ctx, {
-      op: "node.patchBlocks",
-      riskClass: 2,
-      nodeId: input.nodeId,
-      payload: {
-        nodeId: input.nodeId,
-        rationale: input.rationale ?? null,
-        patches: input.patches,
-        diff: {
-          added: diff.added,
-          removed: diff.removed,
-          changed: diff.changed,
-          before: diff.before,
-          after: diff.after,
-        },
-      },
-      inverse: { kind: "node.restoreDoc", nodeId: input.nodeId, doc: before },
-    });
-
-    if (mentionRes.newlyMentionedAgents.length > 0) {
-      await emitAgentMentionOutboxEvents(c, {
-        workspaceId: ctx.principal.workspace_id,
-        changeId: change.id,
-        nodeId: input.nodeId,
-        actorId: ctx.principal.id,
-        actorKind: ctx.principal.kind,
-        mentions: mentionRes.newlyMentionedAgents,
-      });
-    }
-
-    if (row.review_state === "verified" || row.review_state === "reviewed") {
-      await propagateDependencyStaleness(
-        c,
-        ctx.principal.workspace_id,
-        input.nodeId,
-        row.title,
-        `引用源「${row.title || "未命名文档"}」已变更，需复核`,
-        {
-          changeId: change.id,
-          actorId: ctx.principal.id,
-          actorKind: ctx.principal.kind,
-          pool: ctx.pool,
-        },
-      );
-    }
-
-    if (!ctx.fromCollab) {
-      (ctx.externalDocUpdates ??= []).push({
-        workspaceId: ctx.principal.workspace_id,
-        nodeId: input.nodeId,
-        doc: after,
-        editorId: ctx.principal.id,
-        editorKind: ctx.principal.kind,
-        editorName: ctx.principal.display_name,
-        changeId: change.id,
-        sessionId: ctx.sessionId,
-        touchedBlocks: diff.added.length + diff.removed.length + diff.changed.length,
-        rationale: input.rationale ?? null,
-      });
-    }
-
-    return {
-      node: toNodeView(updated.rows[0]!),
-      diff,
-      changeId: change.id,
-    };
+    return writeNodeBlocks(c, ctx, row, before, after, diff, "node.patchBlocks", input.rationale, { patches: input.patches });
   },
 });
 
@@ -1044,9 +971,10 @@ export const nodeMove = defineOp({
     }
 
     if (spaceChanged || parentId !== row.parent_id) {
-      await assertAccess(
+      await assertDelegatedAccess(
         c,
         ctx.principal,
+        ctx.actByPrincipal,
         "editor",
         parentId ? { type: "node", id: parentId } : { type: "space", id: spaceId },
       );
@@ -1104,6 +1032,10 @@ export const nodeMove = defineOp({
           where id in (select id from d)`,
         [input.nodeId, spaceId, ctx.principal.id],
       );
+    }
+
+    if (spaceChanged || parentId !== row.parent_id) {
+      await syncEffectiveAccessForWorkspace(c, ctx.principal.workspace_id, ctx.pool);
     }
 
     await recordChange(c, ctx, {
@@ -1501,6 +1433,7 @@ export const nodeDelete = defineOp({
     );
     const deletedIds = deleted.rows.map((r) => r.id);
     // 出链索引同步清理；入链（别人指向这些节点）保留，恢复后自动生效
+    await clearDeletedRecordRelations(c, ctx, deletedIds);
     await clearOutgoingLinks(c, deletedIds);
     await recordChange(c, ctx, {
       op: "node.delete",

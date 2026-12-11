@@ -19,6 +19,7 @@ import { OperationRegistry, syncEffectiveAccessForWorkspace, type OpContext } fr
 import { ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
 import { buildServer } from "./http.js";
+import { createWorker } from "./worker.js";
 import type { Config } from "./config.js";
 import { readZip } from "./zip.js";
 
@@ -728,10 +729,13 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
       handle: "critic-bot",
       displayName: "审校 Critic",
       trustLevel: 0,
+      agentKind: "critic",
       initialRelation: "viewer",
       spaceIds: [spaceAId],
     })
   ).agent;
+
+  await pool.query("update spaces set critic_agent_id = $2 where id = $1", [spaceAId, criticBot.id]);
 
   const doc = (
     await execAs<{ node: { id: string } }>(ownerId, "node.create", {
@@ -746,6 +750,15 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     patches: [{ op: "update", blockId: "api-1", text: "v2 破坏性修改" }],
     rationale: "更新接口字段",
   });
+
+  const worker = createWorker(pool, { outboxBatchSize: 500 });
+  await worker.runOutboxOnce();
+  await worker.runOutboxOnce();
+  const tasks = await pool.query<{ scope_grant: { relation: string } }>(
+    "select scope_grant from agent_tasks where review_proposal_id = $1 and assignee_agent_id = $2",
+    [prop.proposal.id, criticBot.id],
+  );
+  assert.deepEqual(tasks.rows.map((task) => task.scope_grant.relation), ["viewer"]);
 
   // 禁止自审
   await assert.rejects(
@@ -784,15 +797,15 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
   const targetProp = listed.proposals.find((p) => p.id === prop.proposal.id);
   assert.ok(targetProp);
   assert.equal(targetProp.status, "open", "Critic 初审不得改变提案 open 状态");
-  assert.equal(targetProp.reviews?.length, 1);
-  assert.equal(targetProp.reviews?.[0]?.verdict, "block_recommended");
+  assert.equal(targetProp.reviews?.length, 2);
+  assert.equal(targetProp.reviews?.find((review) => review.id === rev.review.id)?.verdict, "block_recommended");
 
   const revList = await execAs<{ reviews: Array<{ id: string }> }>(
     criticBot.id,
     "proposal.listReviews",
     { proposalId: prop.proposal.id },
   );
-  assert.equal(revList.reviews.length, 1);
+  assert.equal(revList.reviews.length, 2);
 
   // 人类驳回提案并勾选 saveAsGuideline → 自动沉淀到 space_guidelines
   const rejRes = await execAs<{ ok: boolean; guidelineIds?: string[] }>(ownerId, "proposal.reject", {
@@ -925,6 +938,14 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   );
   assert.equal(outboxEv.rows.length, 1);
   assert.equal(outboxEv.rows[0]!.payload["agentId"], mentionBot.id);
+  await execAs(ownerId, "node.patchBlocks", {
+    nodeId: docA, patches: [{ op: "update", blockId: "vis-1", text: "正文重新索引" }],
+  });
+  const mention = await pool.query<{ source: string }>(
+    "select source from node_mentions where source_node_id = $1 and target_principal_id = $2 and block_id = 'vis-1'",
+    [docA, mentionBot.id],
+  );
+  assert.deepEqual(mention.rows, [{ source: "comment" }]);
 
   // Agent 在会话内发表评论并解决 owner 的评论 → session.undo 应完整撤回
   const sess = (
@@ -1087,6 +1108,11 @@ test("7. 3-Way Merge Undo + deny_write 保护 + 审计锚点 + 公开分享与�
   }>(ownerId, "node.get", { nodeId: doc });
   assert.equal(afterUndo.doc.blocks["u-a"]?.content[0]?.text, "A0");
   assert.equal(afterUndo.doc.blocks["u-b"]?.content[0]?.text, "B1-human");
+  const missingBaseline = await execAs<{ changeId: string }>(ownerId, "node.patchBlocks", {
+    nodeId: doc, patches: [{ op: "update", blockId: "u-b", text: "B2-human" }],
+  });
+  await pool.query("update changes set after_doc = null where id = $1", [missingBaseline.changeId]);
+  await assert.rejects(execAs(ownerId, "change.undo", { changeId: missingBaseline.changeId }), /缺少可验证的后态快照/);
 
   // session.undo 应识别 payload->>'undoOf' 并跳过已被 change.undo 撤回的 patchA
   const sessUndo = await execAs<{ reverted: number; skipped: number }>(ownerId, "session.undo", {

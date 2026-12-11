@@ -35,7 +35,7 @@ export async function syncNodeMentions(
 ): Promise<SyncNodeMentionsResult> {
   if (!isBlockTree(tree)) {
     await c.query(
-      "delete from node_mentions where source_node_id = $1 and block_id not like 'task:%'",
+      "delete from node_mentions where source_node_id = $1 and source = 'body'",
       [sourceNodeId],
     );
     return { count: 0, newlyMentionedAgents: [] };
@@ -44,7 +44,7 @@ export async function syncNodeMentions(
   const raw = extractPrincipalMentions(tree);
   if (raw.length === 0) {
     await c.query(
-      "delete from node_mentions where source_node_id = $1 and block_id not like 'task:%'",
+      "delete from node_mentions where source_node_id = $1 and source = 'body'",
       [sourceNodeId],
     );
     return { count: 0, newlyMentionedAgents: [] };
@@ -106,7 +106,7 @@ export async function syncNodeMentions(
 
   if (resolved.size === 0) {
     await c.query(
-      "delete from node_mentions where source_node_id = $1 and block_id not like 'task:%'",
+      "delete from node_mentions where source_node_id = $1 and source = 'body'",
       [sourceNodeId],
     );
     return { count: 0, newlyMentionedAgents: [] };
@@ -117,7 +117,7 @@ export async function syncNodeMentions(
     `select id, block_id, target_principal_id
        from node_mentions
       where source_node_id = $1
-        and block_id not like 'task:%'`,
+        and source = 'body'`,
     [sourceNodeId],
   );
   const obsoleteIds = existing.rows
@@ -131,12 +131,13 @@ export async function syncNodeMentions(
   for (const item of resolved.values()) {
     const upsertRes = await c.query<{ inserted: boolean }>(
       `insert into node_mentions
-         (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet)
-       values ($1, $2, $3, $4, $5, $6, $7)
+         (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet, source)
+       values ($1, $2, $3, $4, $5, $6, $7, 'body')
        on conflict (source_node_id, block_id, target_principal_id) do update
          set author_principal_id = excluded.author_principal_id,
              snippet = excluded.snippet,
              updated_at = now()
+       where node_mentions.source = 'body'
        returning (xmax = 0) as inserted`,
       [
         ulid(),

@@ -230,7 +230,7 @@ export const sessionUndo = defineOp({
         let finalDoc: unknown = inv.doc;
         if (isBlockTree(inv.doc)) {
           const liveNodeRes = await c.query<{ doc: unknown }>(
-            "select doc from nodes where id = $1 and workspace_id = $2",
+            "select doc from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update",
             [inv.nodeId, ctx.principal.workspace_id],
           );
           const liveDoc: BlockTree = isBlockTree(liveNodeRes.rows[0]?.doc)
@@ -239,14 +239,7 @@ export const sessionUndo = defineOp({
           const merged = await computeThreeWayUndoDoc(
             c,
             ctx.principal.workspace_id,
-            {
-              seq: ch.seq,
-              op: ch.op,
-              nodeId: inv.nodeId,
-              principalId: ch.principal_id,
-              payload: ch.payload ?? {},
-              createdAt: ch.created_at,
-            },
+            ch.seq,
             inv.doc,
             liveDoc,
             input.force === true,

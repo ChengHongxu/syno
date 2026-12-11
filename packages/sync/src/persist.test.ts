@@ -28,6 +28,7 @@ let registry: OperationRegistry;
 let workspaceId: string;
 let spaceId: string;
 let humanId: string;
+let credentialId: string;
 
 before(async () => {
   await admin.connect();
@@ -73,6 +74,8 @@ before(async () => {
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
+  credentialId = ulid();
+  await pool.query("insert into credentials (id, principal_id, kind, token_hash) values ($1,$2,'pat',$1)", [credentialId, humanId]);
   registry = new OperationRegistry();
 });
 
@@ -122,7 +125,7 @@ test("改变协作态 → 落库 → changes 里出现一条带块的 node.setBl
 
   const r = await persistDocument(
     { pool, registry, schema },
-    { nodeId, ydoc: edited, principal: principal(), rationale: "测试落库" },
+    { nodeId, ydoc: edited, principal: principal(), credentialId, rationale: "测试落库" },
   );
   assert.ok(r, "应产生一次写入");
   assert.equal(r!.after, 2);
@@ -144,10 +147,10 @@ test("协作态与已存块树一致 → 不写入（空 diff 不产生审计噪
   const schema = getSchema();
 
   // ydoc 是从存储里的块树构造的：ID 相同、内容相同，投影回来应逐块相等
-  const first = await persistDocument({ pool, registry, schema }, { nodeId, ydoc, principal: principal() });
+  const first = await persistDocument({ pool, registry, schema }, { nodeId, ydoc, principal: principal(), credentialId });
   assert.equal(first, null, "未改动时不应写入");
 
-  const again = await persistDocument({ pool, registry, schema }, { nodeId, ydoc, principal: principal() });
+  const again = await persistDocument({ pool, registry, schema }, { nodeId, ydoc, principal: principal(), credentialId });
   assert.equal(again, null, "重复落库仍然不写");
 });
 

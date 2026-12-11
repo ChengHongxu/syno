@@ -12,6 +12,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -28,6 +29,7 @@ import { AppError, ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
 import type { Config } from "./config.js";
 import { buildServer } from "./http.js";
+import { createWorker } from "./worker.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const envText = readFileSync(join(here, "..", "..", "..", ".env"), "utf8");
@@ -575,6 +577,81 @@ test("3. automation.create / run（set_prop & dispatch_agent）/ listRuns 与 Ou
     makeCtx(ownerRow),
   )) as { node: { props: Record<string, unknown> } };
   assert.equal(gammaAfter.node.props["triaged"], true);
+});
+
+test("Worker claims an authorized cron rule once across instances", async () => {
+  const editorId = ulid();
+  const editor = (await pool.query<PrincipalRow>(
+    `insert into principals (id, workspace_id, kind, handle, display_name, status)
+     values ($1,$2,'human','cron-editor','Cron editor','active') returning *`, [editorId, wsId],
+  )).rows[0]!;
+  await pool.query(
+    `insert into grants (id,workspace_id,subject,relation,object,granted_by)
+     values ($1,$2,$3,'editor',$4,$5)`, [ulid(), wsId, `principal:${editorId}`, `space:${spacePublicId}`, ownerId],
+  );
+  const cron = await registry.execute("automation.create", {
+    name: "cron test", spaceId: spacePublicId, triggerType: "schedule", cronExpr: "*/5 * * * *",
+    actionType: "set_prop", actionConfig: { nodeId: docSecretId, key: "cron", value: "owner" },
+  }, makeCtx(ownerRow)) as { rule: { id: string } };
+  await assert.rejects(registry.execute("automation.update", {
+    ruleId: cron.rule.id, actionConfig: { nodeId: docSecretId, key: "cron", value: "editor" },
+  }, makeCtx(editor)), (error: unknown) => error instanceof AppError && error.code === "forbidden");
+  await registry.execute("automation.update", {
+    ruleId: cron.rule.id, actionConfig: { nodeId: docBetaId, key: "cron", value: "editor" },
+  }, makeCtx(editor));
+  await pool.query("update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [cron.rule.id]);
+  const first = createWorker(pool);
+  const second = createWorker(pool);
+  await Promise.all([first.runOutboxOnce(), second.runOutboxOnce()]);
+  const result = await pool.query<{ future: boolean; execution_principal_id: string; runs: number }>(
+    `select next_run_at > now() as future, execution_principal_id,
+      (select count(*)::int from automation_runs where rule_id = r.id and status = 'success') as runs
+     from automation_rules r where id = $1`, [cron.rule.id],
+  );
+  assert.deepEqual(result.rows[0], { future: true, execution_principal_id: editorId, runs: 1 });
+  const doc = await registry.execute("node.get", { nodeId: docBetaId, includeDoc: false }, makeCtx(ownerRow)) as {
+    node: { props: Record<string, unknown> };
+  };
+  assert.equal(doc.node.props.cron, "editor");
+});
+
+test("Worker retries a durable automation webhook using the same run ID", async () => {
+  const allowLocal = process.env.SYNO_ALLOW_LOCAL_WEBHOOKS;
+  process.env.SYNO_ALLOW_LOCAL_WEBHOOKS = "true";
+  const deliveries: string[] = [];
+  const endpoint = createServer((request, response) => {
+    request.resume();
+    deliveries.push(String(request.headers["x-syno-automation-run"]));
+    response.writeHead(deliveries.length === 1 ? 503 : 204).end();
+  });
+  await new Promise<void>((resolve) => { endpoint.listen(0, "127.0.0.1", resolve); });
+  try {
+    const address = endpoint.address();
+    assert.ok(address && typeof address !== "string");
+    const { rule } = await registry.execute("automation.create", {
+      name: "durable test", triggerType: "manual", actionType: "webhook",
+      actionConfig: { targetUrl: `http://127.0.0.1:${address.port}/`, allowLocal: true },
+    }, makeCtx(ownerRow)) as { rule: { id: string } };
+    const { run } = await registry.execute("automation.run", { ruleId: rule.id }, makeCtx(ownerRow)) as {
+      run: { id: string; status: string };
+    };
+    assert.equal(run.status, "pending");
+    const worker = createWorker(pool);
+    await worker.runOutboxOnce();
+    const event = await pool.query<{ status: string; attempts: number }>(
+      `update outbox_events set retry_at = now() where op = 'automation.webhook.delivery' and payload->'body'->>'runId' = $1
+       returning status, attempts`, [run.id],
+    );
+    assert.deepEqual(event.rows[0], { status: "pending", attempts: 1 });
+    await createWorker(pool).runOutboxOnce();
+    const final = await pool.query<{ status: string }>("select status from automation_runs where id = $1", [run.id]);
+    assert.equal(final.rows[0]?.status, "success");
+    assert.deepEqual(deliveries, [run.id, run.id]);
+  } finally {
+    await new Promise<void>((resolve) => { endpoint.close(() => resolve()); });
+    if (allowLocal === undefined) delete process.env.SYNO_ALLOW_LOCAL_WEBHOOKS;
+    else process.env.SYNO_ALLOW_LOCAL_WEBHOOKS = allowLocal;
+  }
 });
 
 test("4. template.create / instantiate 与 {{date}}/{{title}}/{{custom}} 变量插值", async () => {

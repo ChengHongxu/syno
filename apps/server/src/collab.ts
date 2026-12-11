@@ -15,6 +15,7 @@ import type { Server } from "node:http";
 import type { Pool } from "pg";
 import {
   Hocuspocus,
+  type Document,
   type connectedPayload,
   type onAuthenticatePayload,
   type onLoadDocumentPayload,
@@ -28,7 +29,7 @@ import {
   type ExternalDocUpdateMeta,
   type OperationRegistry,
 } from "@syno/operations";
-import { AppError } from "@syno/shared";
+import { AppError, sha256Hex } from "@syno/shared";
 import { withReadClient } from "@syno/db";
 import {
   dedupeTopLevelBlocks,
@@ -39,9 +40,9 @@ import {
   yDocToTree,
 } from "@syno/editor";
 import { diffTrees, isBlockTree, type BlockTree } from "@syno/blocks";
-import { CollabStore, persistDocument } from "@syno/sync";
+import { CollabStore, persistDocument, revalidateCollabAccess } from "@syno/sync";
 import type { Config } from "./config.js";
-import { resolveBearer } from "./auth.js";
+import { parseCookieValue, resolveBearer, SESSION_COOKIE_NAME } from "./auth.js";
 
 export type CollabReadOnlyReason =
   | "viewer-only"
@@ -51,6 +52,7 @@ export type CollabReadOnlyReason =
 export interface CollabContext {
   principal: import("@syno/db").PrincipalRow;
   credentialId: string;
+  sessionTokenHash?: string;
   nodeId: string;
   workspaceId: string;
   readOnly: boolean;
@@ -92,23 +94,36 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     if (cfg.collabVerbose) console.log("[collab]", ...msg);
   };
 
-  async function canWriteCollabBinary(
-    principal: CollabContext["principal"],
-    nodeId: string,
-  ): Promise<boolean> {
-    if (principal.kind === "agent") return false;
-    try {
-      return await withReadClient(deps.pool, principal.workspace_id, async (c) => {
-        const summary = await resolveNodeAccessSummary(c, principal, nodeId, deps.pool);
-        if (!summary.canEdit) return false;
-        const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, principal, nodeId, {
-          knownHumanOwner: principal.kind === "human" && summary.isOwner,
-        });
-        return denyRead.size === 0 && denyWrite.size === 0;
-      });
-    } catch {
-      return false;
+  const pendingWriters = new WeakMap<Y.Doc, Set<CollabContext>>();
+  const recovering = new WeakMap<Y.Doc, Promise<void>>();
+  const documentVersions = new WeakMap<Y.Doc, string>();
+
+  const checkAccess = (context: CollabContext, write = !context.readOnly) =>
+    withReadClient(deps.pool, context.workspaceId, (client) =>
+      revalidateCollabAccess(client, context, context.nodeId, write),
+    );
+
+  async function evictInvalidConnections(document: Document) {
+    for (const connection of document.getConnections()) {
+      try {
+        await checkAccess(connection.context as CollabContext);
+      } catch (err) {
+        if (!(err instanceof AppError) || err.code !== "forbidden") throw err;
+        connection.close({ code: 4403, reason: "collaboration access revoked" });
+      }
     }
+  }
+
+  function recoverDocument(document: Document, context: CollabContext): Promise<void> {
+    const previous = recovering.get(document);
+    if (previous) return previous;
+    const recovery = (async () => {
+      await evictInvalidConnections(document);
+      await resyncLiveDocFromDb(context.workspaceId, context.nodeId, document);
+      pendingWriters.delete(document);
+    })().finally(() => recovering.delete(document));
+    recovering.set(document, recovery);
+    return recovery;
   }
 
   async function resyncLiveDocFromDb(
@@ -116,15 +131,14 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     nodeId: string,
     liveDoc: Y.Doc,
   ): Promise<void> {
-    const res = await deps.pool.query<{ doc: unknown; deleted_at: Date | null }>(
-      "select doc, deleted_at from nodes where id = $1 and workspace_id = $2",
+    const res = await withReadClient(deps.pool, workspaceId, (c) => c.query<{ doc: unknown; deleted_at: Date | null; updated_at: Date }>(
+      "select doc, deleted_at, updated_at from nodes where id = $1 and workspace_id = $2",
       [nodeId, workspaceId],
-    );
+    ));
     const row = res.rows[0];
-    if (!row || row.deleted_at) return;
-    const dbTree: BlockTree = isBlockTree(row.doc) ? row.doc : { version: 1, root: [], blocks: {} };
-    if (dbTree.root.length === 0) return;
+    const dbTree: BlockTree = row && !row.deleted_at && isBlockTree(row.doc) ? row.doc : { version: 1, root: [], blocks: {} };
     patchYDocIncremental(dbTree, deps.schema, liveDoc);
+    if (row) documentVersions.set(liveDoc, row.updated_at.toISOString());
   }
 
   const hocuspocus = new Hocuspocus<CollabContext>({
@@ -199,7 +213,8 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         connectionConfig.readOnly = true;
       }
 
-      return {
+      const sessionToken = auth.authKind === "session" ? parseCookieValue(cookie, SESSION_COOKIE_NAME) : undefined;
+      const context = {
         principal: auth.principal,
         credentialId: auth.credentialId,
         nodeId,
@@ -207,7 +222,10 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         readOnly,
         readOnlyReason,
         nodeMeta,
-      } as Partial<CollabContext>;
+        ...(sessionToken ? { sessionTokenHash: sha256Hex(sessionToken) } : {}),
+      };
+      await checkAccess(context);
+      return context;
     },
 
     async connected({ connection, context }: connectedPayload<CollabContext>) {
@@ -223,10 +241,36 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       }
     },
 
+    async beforeHandleMessage({ document, context }) {
+      await recovering.get(document);
+      try {
+        await checkAccess(context);
+      } catch (error) {
+        if (pendingWriters.get(document)?.has(context)) await recoverDocument(document, context);
+        throw error;
+      }
+    },
+
+    async beforeSync({ document, context, type }) {
+      // Sync step 2 and update both carry client mutations.
+      if (type !== 1 && type !== 2) return;
+      await recovering.get(document);
+      await evictInvalidConnections(document);
+      await checkAccess(context);
+    },
+
     async onLoadDocument({ document, documentName, context }: onLoadDocumentPayload<CollabContext>) {
       const nodeId = parseDocName(documentName);
       const principal = context?.principal;
       if (!principal) throw new Error("unauthorized");
+      await checkAccess(context);
+      document.on("update", (_update: Uint8Array, origin: unknown) => {
+        const writer = (origin as { source?: string; connection?: { context: CollabContext } } | null);
+        if (writer?.source !== "connection" || !writer.connection) return;
+        const writers = pendingWriters.get(document) ?? new Set<CollabContext>();
+        writers.add(writer.connection.context);
+        pendingWriters.set(document, writers);
+      });
 
       // 优先复用 onAuthenticate 阶段已校验的节点元数据，避免第 3 次 assertAccess 与提前 detoast 450KB nodes.doc
       let meta = context.nodeMeta ?? null;
@@ -253,13 +297,16 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       if (meta.type !== "doc" && meta.type !== "record") {
         throw new Error("only documents and records can be edited collaboratively");
       }
+      documentVersions.set(document, meta.updatedAt.toISOString());
 
       const loadDbTree = async (): Promise<BlockTree> => {
-        const res = await deps.pool.query<{ doc: unknown }>(
-          "select doc from nodes where id = $1 and workspace_id = $2",
+        const res = await withReadClient(deps.pool, principal.workspace_id, (c) => c.query<{ doc: unknown; updated_at: Date }>(
+          "select doc, updated_at from nodes where id = $1 and workspace_id = $2",
           [nodeId, principal.workspace_id],
-        );
-        const raw = res.rows[0]?.doc;
+        ));
+        const row = res.rows[0];
+        if (row) documentVersions.set(document, row.updated_at.toISOString());
+        const raw = row?.doc;
         return isBlockTree(raw) ? raw : { version: 1, root: [], blocks: {} };
       };
 
@@ -276,18 +323,18 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
                 "客户端镜像里的旧副本会随删除集一起失效",
             );
           }
-          // 若 nodes.doc 在协作会话外（如 MCP / REST / 会话回滚）发生过更新，
-          // 此时才按需拉取 nodes.doc 并按块 ID 增量同步进既有 Y.Doc，稳态打开零 JSONB detoast。
-          if (meta.updatedAt.getTime() > collabMeta.updatedAt.getTime() + 50) {
-            const dbTree = await loadDbTree();
-            const currentTree = yDocToTree(document, deps.schema, { authorFallback: principal.id });
-            const drift = diffTrees(currentTree, dbTree);
-            if (drift.added.length > 0 || drift.removed.length > 0 || drift.changed.length > 0) {
-              patchYDocIncremental(dbTree, deps.schema, document);
-              needStore = true;
-            }
+          // The CRDT state carries synchronization history. The persisted tree
+          // determines the visible contents, including after an external edit.
+          const dbTree = await loadDbTree();
+          const currentTree = yDocToTree(document, deps.schema, { authorFallback: principal.id });
+          const drift = diffTrees(currentTree, dbTree);
+          if (drift.added.length > 0 || drift.removed.length > 0 || drift.changed.length > 0 ||
+              currentTree.root.some((id, index) => dbTree.root[index] !== id)) {
+            patchYDocIncremental(dbTree, deps.schema, document);
+            needStore = true;
           }
-          if (needStore && !context?.readOnly) {
+          if (needStore && !context.readOnly) {
+            await checkAccess(context);
             await store.store(
               principal.workspace_id,
               nodeId,
@@ -304,7 +351,8 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
         const seed = treeToYDoc(dbTree, deps.schema, { clientId: seedClientId(nodeId) });
         Y.applyUpdate(document, Y.encodeStateAsUpdate(seed));
         // 仅可写连接落首次播种快照；只读连接（Agent / viewer / deny_write 受限者）不对 node_collab 产生写副作用
-        if (!context?.readOnly) {
+        if (!context.readOnly) {
+          await checkAccess(context);
           await store.store(
             principal.workspace_id,
             nodeId,
@@ -325,102 +373,49 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       }
     },
 
-    async onStoreDocument({ document, documentName, lastContext }: onStoreDocumentPayload<CollabContext>) {
+    async onStoreDocument({ document, documentName }: onStoreDocumentPayload<CollabContext>) {
+      const writers = [...(pendingWriters.get(document) ?? [])];
+      const writer = writers.at(-1);
+      if (!writer || recovering.has(document)) return;
+      pendingWriters.delete(document);
       const nodeId = parseDocName(documentName);
-      const principal = lastContext?.principal;
-      if (!principal || lastContext?.readOnly || principal.kind === "agent") return;
-
+      dedupeTopLevelBlocks(document);
+      const snapshotUpdate = Y.encodeStateAsUpdate(document);
+      const expectedUpdatedAt = documentVersions.get(document);
+      const snapshotDoc = new Y.Doc();
+      Y.applyUpdate(snapshotDoc, snapshotUpdate);
       const task = (async () => {
-        // 0) 内存里的这份可能已经被客户端镜像的旧副本污染过
-        //    （见 dedupeTopLevelBlocks 的说明）。落库前先清掉，否则投影必抛
-        const dropped = dedupeTopLevelBlocks(document);
-        if (dropped.length > 0) {
-          log(`dropped ${dropped.length} duplicate blocks in ${nodeId}`);
-        }
-
-        // 1) 真相先行：先投影回块树并经由 OperationRegistry（ACL / deny_write / 风险引擎）校验落库，
-        //    严禁在 persistDocument 成功前把未经校验的 Y.Doc 写入 node_collab。
         try {
-          const r = await persistDocument(
+          await evictInvalidConnections(document);
+          const result = await persistDocument(
             { pool: deps.pool, registry: deps.registry, schema: deps.schema },
-            {
-              nodeId,
-              ydoc: document,
-              principal,
-              credentialId: lastContext?.credentialId ?? null,
-              rationale: "协作编辑",
-            },
+            { ...writer, nodeId, ydoc: snapshotDoc, snapshotUpdate, writers, expectedUpdatedAt },
           );
-
-          if (r && !r.persisted) {
-            // 写入被风险引擎分流为待审批提案：绝不写入 node_collab，并将活体 Y.Doc 回滚到库内真相
-            log(`persist diverted to proposal ${r.proposal.id} for ${nodeId}`);
-            await resyncLiveDocFromDb(principal.workspace_id, nodeId, document).catch((err) => {
-              log(`resync after proposal diversion failed for ${nodeId}: ${(err as Error).message}`);
-            });
-            document.broadcastStateless(
-              JSON.stringify({
-                type: "persist-failed",
-                nodeId,
-                reason: "proposal_required",
-                proposalId: r.proposal.id,
-                message: r.proposal.message ?? "当前修改需要人工审批，已生成待审提案，画布已恢复至已保存版本",
-              }),
-            );
+          if (result && !result.persisted) {
+            await recoverDocument(document, writer);
+            document.broadcastStateless(JSON.stringify({
+              type: "persist-failed", nodeId, reason: "proposal_required", proposalId: result.proposal.id,
+              message: result.proposal.message ?? "修改已送审，画布已恢复至已保存版本",
+            }));
             return;
           }
-
-          if (r && r.persisted) {
-            log(`persisted ${nodeId} +${r.added} -${r.removed} ~${r.changed} change=${r.changeId}`);
-            // 2) 二进制后落：仅在真相已成功落库后更新 node_collab，保证 updated_at 自然晚于 nodes.updated_at
-            await store.store(
-              principal.workspace_id,
-              nodeId,
-              Y.encodeStateAsUpdate(document),
-              principal.id,
-              null,
-            );
-            deps.onDocPersisted?.(principal.workspace_id, nodeId);
-            document.broadcastStateless(
-              JSON.stringify({ type: "persisted", nodeId, changeId: r.changeId }),
-            );
-            return;
+          if (result?.persisted) {
+            documentVersions.set(document, result.updatedAt);
+            deps.onDocPersisted?.(writer.workspaceId, nodeId);
           }
-
-          // r === null 表示投影结果与库里的块树逐块一致（无内容/元数据变更）：
-          // 仅在写者仍具备有效可写权限且无 deny_write 约束时推进 updated_at（免去重读重写 375KB 二进制）并回执 persisted。
-          const authorized = await canWriteCollabBinary(principal, nodeId);
-          if (!authorized) {
-            log(`writer ${principal.id} not authorized to persist collab binary for ${nodeId}`);
-            return;
-          }
-          const touched =
-            dropped.length === 0
-              ? await store.touchUpdatedAt(principal.workspace_id, nodeId)
-              : false;
-          if (!touched) {
-            await store.store(
-              principal.workspace_id,
-              nodeId,
-              Y.encodeStateAsUpdate(document),
-              principal.id,
-              null,
-            );
-          }
-          document.broadcastStateless(
-            JSON.stringify({ type: "persisted", nodeId, changeId: null }),
-          );
-        } catch (e) {
-          // 落库失败（ACL 拒绝 / deny_write 拦截 / 空文档 / 结构非法等）：
-          // 严禁覆盖 node_collab，将活体 Y.Doc 回滚至数据库真相，并通知客户端 persist-failed。
-          const message = e instanceof Error ? e.message : String(e);
+          document.broadcastStateless(JSON.stringify({ type: "persisted", nodeId, changeId: result?.changeId ?? null }));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
           log(`persist failed for ${nodeId}: ${message}`);
-          await resyncLiveDocFromDb(principal.workspace_id, nodeId, document).catch((err) => {
-            log(`resync after persist failure failed for ${nodeId}: ${(err as Error).message}`);
-          });
-          document.broadcastStateless(
-            JSON.stringify({ type: "persist-failed", nodeId, message }),
-          );
+          try {
+            await recoverDocument(document, writer);
+          } catch (recoveryError) {
+            for (const connection of document.getConnections()) connection.close();
+            log(`recovery failed for ${nodeId}`, recoveryError);
+          }
+          document.broadcastStateless(JSON.stringify({ type: "persist-failed", nodeId, message }));
+        } finally {
+          snapshotDoc.destroy();
         }
       })();
 
@@ -479,20 +474,20 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
 
   /**
    * 当 REST / MCP / 提案重放 / 会话回滚在协作通道外修改了 nodes.doc 时，
-   * 立即把新块树合并进在线 Hocuspocus 房间或 node_collab，生成 Yjs 删除墓碑。
+   * 广播当前库内块树。没有在线连接时，下次加载会按库内块树修正二进制状态。
    */
   async function syncExternalDoc(
     workspaceId: string,
     nodeId: string,
-    rawDoc: unknown,
+    _rawDoc: unknown,
     editorId: string,
     meta?: ExternalDocUpdateMeta,
   ): Promise<void> {
-    const tree: BlockTree = isBlockTree(rawDoc) ? rawDoc : { version: 1, root: [], blocks: {} };
     const liveDoc = hocuspocus.documents.get(nodeId);
     if (liveDoc) {
-      patchYDocIncremental(tree, deps.schema, liveDoc);
-      await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(liveDoc), editorId, null);
+      await evictInvalidConnections(liveDoc);
+      await resyncLiveDocFromDb(workspaceId, nodeId, liveDoc);
+      pendingWriters.delete(liveDoc);
       liveDoc.broadcastStateless(
         JSON.stringify({
           type: "external-doc-updated",
@@ -508,13 +503,7 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
       );
       return;
     }
-    const existing = await store.load(workspaceId, nodeId);
-    if (existing) {
-      const ydoc = new Y.Doc();
-      Y.applyUpdate(ydoc, existing);
-      patchYDocIncremental(tree, deps.schema, ydoc);
-      await store.store(workspaceId, nodeId, Y.encodeStateAsUpdate(ydoc), editorId, null);
-    }
+
   }
 
   function broadcastNodeStateless(nodeId: string, payload: unknown): void {
@@ -524,7 +513,18 @@ export function createCollab(cfg: Config, deps: CollabDeps) {
     }
   }
 
+  let checking = false;
+  const revokeTimer = setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void Promise.all([...hocuspocus.documents.values()].map(evictInvalidConnections))
+      .catch((error) => log("collaboration access refresh failed", error))
+      .finally(() => { checking = false; });
+  }, 1000);
+  revokeTimer.unref();
+
   async function close() {
+    clearInterval(revokeTimer);
     await waitForPendingStores();
     for (const client of wss.clients) client.close(1001, "server shutting down");
     await new Promise<void>((resolve) => wss.close(() => resolve()));
