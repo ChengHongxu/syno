@@ -1,12 +1,14 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import Fastify from "fastify";
+import { z } from "zod";
 import { createPool, migrate, withReadClient, withSystemClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
-import { assertAccess, nodeEditorAclExistsSql, normalizeTree, OperationRegistry, syncEffectiveAccessForPrincipal, type OpContext } from "@syno/operations";
-import { ulid } from "@syno/shared";
+import { assertAccess, defineOp, nodeEditorAclExistsSql, normalizeTree, OperationRegistry, syncEffectiveAccessForPrincipal, type OpContext } from "@syno/operations";
+import { AppError, ulid } from "@syno/shared";
 import { mintToken, resolveBearer, type AuthResult } from "./auth.js";
 import { loadConfig } from "./config.js";
 import { handleMcp } from "./mcp.js";
+import { McpSessionHub } from "./mcp-sessions.js";
 import { registerOAuthRoutes } from "./oauth.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { readZip } from "./zip.js";
@@ -18,6 +20,7 @@ const ws = ulid();
 const otherWs = ulid();
 const owner = ulid();
 const invoker = ulid();
+const noGrants = ulid();
 const agent = ulid();
 const shared = ulid();
 const privateSpace = ulid();
@@ -28,6 +31,7 @@ const taskId = ulid();
 const blockId = ulid();
 const invokerBlockId = ulid();
 const ownerToken = mintToken();
+const invokerToken = mintToken();
 const credentials = new Map([[owner, ulid()], [invoker, ulid()], [agent, ulid()]]);
 const registry = new OperationRegistry();
 const server = Fastify();
@@ -46,7 +50,8 @@ before(async () => {
     const p = await c.query<PrincipalRow>(
       `insert into principals (id, workspace_id, kind, handle, display_name, owner_id)
        values ($1,$4,'human','owner','Owner',null), ($2,$4,'human','invoker','Invoker',null),
-              ($3,$4,'agent','agent','Agent',$1) returning *`, [owner, invoker, agent, ws],
+              ($3,$4,'agent','agent','Agent',$1), ($5,$4,'human','ungranted','Ungranted',null)
+       returning *`, [owner, invoker, agent, ws, noGrants],
     );
     principals = new Map(p.rows.map((row) => [row.id, row]));
     await c.query("insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$3,'Shared','A',$4), ($2,$3,'Private','B',$4)", [shared, privateSpace, ws, owner]);
@@ -60,7 +65,7 @@ before(async () => {
     await syncEffectiveAccessForPrincipal(c, ws, agent);
     for (const [principalId, credentialId] of credentials) {
       await c.query("insert into credentials (id, principal_id, kind, label, token_hash) values ($1,$2,'pat','test',$3)",
-        [credentialId, principalId, principalId === owner ? ownerToken.hash : mintToken().hash]);
+        [credentialId, principalId, principalId === owner ? ownerToken.hash : principalId === invoker ? invokerToken.hash : mintToken().hash]);
     }
 
     const visibleDoc = normalizeTree([
@@ -108,8 +113,12 @@ before(async () => {
   });
 
   const cfg = loadConfig({ DATABASE_URL: appUrl, PUBLIC_BASE_URL: "http://localhost:8787" });
+  server.setErrorHandler((err, _req, reply) => {
+    reply.code(err instanceof AppError ? err.httpStatus : 500).send(err);
+  });
   registerOAuthRoutes(server, cfg, pool, registry, (header, resource, cookie) => resolveBearer(pool, header, resource, cookie));
-  registerPortabilityRoutes(server, pool, registry, async () => auth(agent, invoker));
+  registerPortabilityRoutes(server, pool, registry, async (req) =>
+    req.headers.authorization === "Bearer ungranted" ? auth(agent, noGrants) : auth(agent, invoker));
 });
 
 after(async () => {
@@ -141,7 +150,7 @@ test("非 owner 角色在缺失上下文时默认拒绝，并在事务结束后�
     const backend = (await pooledClient.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
     pooledClient.release();
     const visible = (c: Parameters<Parameters<typeof withReadClient>[2]>[0]) =>
-      c.query<{ id: string }>("select id from workspaces order by id");
+      c.query<{ id: string }>("select id from workspaces where id = any($1::text[]) order by id", [[ws, otherWs]]);
     assert.deepEqual((await scopedPool.query("select id from workspaces")).rows, []);
     assert.deepEqual((await withReadClient(scopedPool, ws, visible)).rows.map((row) => row.id), [ws]);
     assert.deepEqual((await withReadClient(scopedPool, otherWs, visible)).rows.map((row) => row.id), [otherWs]);
@@ -190,6 +199,111 @@ test("ZIP 与 context.pack 只读委托交集可访问的空间、准则、节�
     guidelines: { ruleText: string }[];
   };
   assert.deepEqual(pack.guidelines.map((rule) => rule.ruleText), ["shared rule"]);
+  const ungranted = await server.inject({ url: "/api/export/workspace.zip", headers: { authorization: "Bearer ungranted" } });
+  assert.equal(ungranted.statusCode, 403);
+});
+
+test("搜索在同一只读事务内降级并扫描隐藏候选之后的可见文档", { skip }, async () => {
+  const bm25Pool = createPool(appUrl!);
+  let attempted = false;
+  try {
+    const result = await withReadClient(bm25Pool, ws, async (client) => {
+      const c = new Proxy(client, {
+        get(target, key) {
+          if (key !== "query") return Reflect.get(target, key, target);
+          return async (sql: string, params?: unknown[]) => {
+            if (sql.includes("from pg_extension where extname = 'pg_search'")) return { rows: [{ ok: true }] };
+            if (sql.includes("paradedb.score")) {
+              attempted = true;
+              return target.query("select 1 / 0");
+            }
+            return target.query(sql, params);
+          };
+        },
+      });
+      return registry.get("search").execute({ query: "needle", mode: "keyword", limit: 2 }, { ...ctx(agent, invoker), pool: bm25Pool }, c) as Promise<{
+        engine: string; hits: { nodeId: string }[];
+      }>;
+    });
+    assert.equal(attempted, true);
+    assert.equal(result.engine, "trgm");
+    assert.deepEqual(new Set(result.hits.map((row) => row.nodeId)), new Set([first, second]));
+    const context = await registry.execute("context.pack", { query: "invoker-restricted" }, ctx(agent, invoker)) as { items: unknown[] };
+    assert.deepEqual(context.items, []);
+  } finally {
+    await bm25Pool.end();
+  }
+});
+
+test("委托修订、收件箱和 MCP 读取共享块拒绝规则", { skip }, async () => {
+  const revisionId = ulid();
+  const privateTaskId = ulid();
+  const privateTemplateId = ulid();
+  await withWorkspaceClient(admin, ws, async (c) => {
+    await c.query(
+      `insert into node_revisions (id, workspace_id, node_id, title, doc, author_id, reason)
+       select $1, workspace_id, id, title, doc, created_by, 'manual' from nodes where id = $2`, [revisionId, first],
+    );
+    await c.query(
+      `insert into node_mentions (id, workspace_id, source_node_id, block_id, target_principal_id, author_principal_id, snippet)
+       values ($1,$2,$3,$4,$5,$6,'Restricted mention')`, [ulid(), ws, first, invokerBlockId, agent, owner],
+    );
+    await c.query(
+      `insert into agent_tasks (id, workspace_id, assignee_agent_id, delegated_by_principal_id, node_id, space_id, title, instructions)
+       values ($1,$2,$3,$4,$5,$6,'Private task','Restricted instructions')`, [privateTaskId, ws, agent, owner, secretNode, privateSpace],
+    );
+    await c.query(
+      `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+       values ($1,$2,$3,'editor',$4,$5)`, [ulid(), ws, `principal:${invoker}`, `space:${shared}`, owner],
+    );
+    await c.query(
+      `insert into custom_prompts (id, workspace_id, space_id, slug, title, template, created_by)
+       values ($1,$2,$3,'private-prompt','Private prompt','Restricted prompt',$4)`, [ulid(), ws, privateSpace, owner],
+    );
+    await c.query(
+      `insert into workspace_templates (id, workspace_id, space_id, name, content_md, created_by)
+       values ($1,$2,$3,'Private template','Restricted template',$4)`, [privateTemplateId, ws, privateSpace, owner],
+    );
+  });
+  const rev = await registry.execute("node.getRevision", { nodeId: first, revisionId }, ctx(agent, invoker));
+  assert.doesNotMatch(JSON.stringify(rev), /invoker-restricted block|agent-restricted block/);
+  await assert.rejects(registry.execute("node.restoreRevision", { nodeId: first, revisionId }, ctx(owner, invoker)), /受保护块/);
+  await assert.rejects(registry.execute("prompt.render", { slug: "private-prompt" }, ctx(agent, invoker)), /委托权限不足/);
+  await assert.rejects(registry.execute("template.instantiate", { templateId: privateTemplateId, spaceId: shared }, ctx(owner, invoker)), /委托权限不足/);
+  const inbox = await registry.execute("inbox.list", {}, ctx(agent, invoker)) as { counts: { mentions: number }; mentions: unknown[] };
+  assert.equal(inbox.counts.mentions, 0);
+  assert.deepEqual(inbox.mentions, []);
+
+  const sessions = new McpSessionHub();
+  const mcp = (method: string, params: Record<string, unknown>) => handleMcp({ jsonrpc: "2.0", id: 1, method, params }, undefined, {
+    pool, registry, sessions, mcpResource: "http://localhost:8787/mcp", resolve: async () => auth(agent, invoker),
+  });
+  const listed = await mcp("tasks/list", {});
+  assert.match(JSON.stringify(listed.body), new RegExp(taskId));
+  assert.doesNotMatch(JSON.stringify(listed.body), new RegExp(privateTaskId));
+  const loaded = await mcp("tasks/get", { taskId: privateTaskId });
+  assert.ok((loaded.body as { error?: unknown }).error);
+  const subscribed = await mcp("resources/subscribe", { uri: `syno://node/${secretNode}/json` });
+  assert.ok((subscribed.body as { error?: unknown }).error);
+  const resource = await mcp("resources/read", { uri: `syno://node/${first}/json` });
+  assert.match(JSON.stringify(resource.body), /visible needle/);
+  assert.doesNotMatch(JSON.stringify(resource.body), /invoker-restricted block|agent-restricted block/);
+  assert.doesNotMatch(JSON.stringify((await mcp("prompts/list", {})).body), /private-prompt/);
+  const prompt = await mcp("prompts/get", { name: "private-prompt" });
+  assert.ok((prompt.body as { error?: unknown }).error);
+
+  await mcp("resources/subscribe", { uri: `syno://node/${first}/json` });
+  assert.equal(await sessions.notifyNodeUpdated(pool, ws, first), 1);
+  const setInvokerStatus = (status: "active" | "suspended") => withWorkspaceClient(admin, ws, (c) => c.query(
+    "update principals set status = $2 where id = $1", [invoker, status],
+  ));
+  await setInvokerStatus("suspended");
+  try {
+    assert.equal(await sessions.notifyNodeUpdated(pool, ws, first), 0);
+  } finally {
+    await setInvokerStatus("active");
+    sessions.closeAll();
+  }
 });
 
 test("MCP Tasks 写入需要分配关系或人类 owner，审计和急停覆盖两个入口", { skip }, async () => {
@@ -207,7 +321,19 @@ test("MCP Tasks 写入需要分配关系或人类 owner，审计和急停覆盖�
     for (const method of ["tasks/update", "tasks/cancel"]) assert.match((await mcp(agent, method)).error?.message ?? "", /急停/);
     await assert.rejects(registry.execute("session.create", { title: "Frozen" }, ctx(agent)), /急停/);
     assert.ok((await mcp(agent, "tasks/get")).result);
+    registry.register(defineOp({
+      name: "ext.echo", title: "Echo", description: "Echo input", relation: "viewer",
+      baseRisk: 0, readOnly: true, reversible: false, mcp: false,
+      target: () => ({ type: "workspace", id: ws, anyScope: true }),
+      input: z.object({ message: z.string() }), output: z.string(),
+      async execute(input, _ctx, c) {
+        assert.equal((await c.query("show transaction_read_only")).rows[0].transaction_read_only, "on");
+        return input.message;
+      },
+    }));
+    assert.equal(await registry.execute("ext.echo", { message: "read enabled" }, ctx(agent)), "read enabled");
   } finally {
+    registry.unregister("ext.echo");
     await freeze(false);
   }
   assert.equal((await mcp(agent, "tasks/update")).result?.task.status, "running");
@@ -218,21 +344,25 @@ test("MCP Tasks 写入需要分配关系或人类 owner，审计和急停覆盖�
   assert.equal(changes.rowCount, 2);
 });
 
-test("OAuth 替换既有 Agent 授权时同步刷新 PEA", { skip }, async () => {
+test("OAuth 同意页仅向 owner 开放并将既有 Agent 权限收敛到勾选空间", { skip }, async () => {
   const redirectUri = "http://127.0.0.1:9988/callback";
   const registration = await server.inject({ method: "POST", url: "/oauth/register", payload: { redirect_uris: [redirectUri] } });
   assert.equal(registration.statusCode, 201);
   const clientId = registration.json().client_id;
-  const deployment = await server.inject({ method: "POST", url: "/oauth/authorize/decision",
+  const install = (spaceIds: string[]) => server.inject({ method: "POST", url: "/oauth/authorize/decision",
     headers: { authorization: `Bearer ${ownerToken.token}` },
     payload: { decision: "approve", clientId, redirectUri, resource: "http://localhost:8787/mcp", codeChallenge: "a".repeat(43),
-      codeChallengeMethod: "S256", installMode: "existing", existingAgentId: agent, scopeMode: "workspace", presetRelation: "viewer" },
+      codeChallengeMethod: "S256", installMode: "existing", existingAgentId: agent, scopeMode: "spaces", spaceIds, presetRelation: "viewer" },
   });
+  const consent = await server.inject({ url: "/api/oauth/consent-context", headers: { authorization: `Bearer ${invokerToken.token}` } });
+  assert.equal(consent.statusCode, 403);
+  assert.equal((await install([])).statusCode, 400);
+  const deployment = await install([shared]);
   assert.equal(deployment.statusCode, 200, deployment.body);
   const projected = await withReadClient(pool, ws, (c) => c.query(
-    "select relation_rank from principal_effective_access where principal_id = $1 and object_type = 'workspace'", [agent],
+    "select object_type, object_id, relation_rank from principal_effective_access where principal_id = $1", [agent],
   ));
-  assert.deepEqual(projected.rows, [{ relation_rank: 1 }]);
+  assert.deepEqual(projected.rows, [{ object_type: "space", object_id: shared, relation_rank: 1 }]);
 });
 
 test("已删除祖先截断实时继承和 PEA 投影", { skip }, async () => {

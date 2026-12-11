@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { createBackup } from "./lib/ops-backup.js";
+import { createBackup, maintenanceDatabaseUrl } from "./lib/ops-backup.js";
 
 function parseArgs(argv: string[]) {
   const out: {
@@ -34,14 +34,14 @@ if (args.help) {
   --label <标签>           备份文件名附加标签（如 pre-upgrade）
   --retain <数量>          仅保留最近 N 份自动命名的备份，其余自动清理
   --files-dir <目录>       附件目录（默认 SYNO_FILES_DIR 或 .data/files）
-  --database-url <URL>     覆盖 DATABASE_URL
+  --database-url <URL>     覆盖 MIGRATION_DATABASE_URL / DATABASE_URL
   --pg-container <名称>    显式指定 Postgres Docker 容器名`);
   process.exit(0);
 }
 
-const databaseUrl = args.databaseUrl ?? process.env.DATABASE_URL;
+const databaseUrl = maintenanceDatabaseUrl(args.databaseUrl);
 if (!databaseUrl) {
-  console.error("缺少 DATABASE_URL，请检查 .env 或传入 --database-url");
+  console.error("缺少 MIGRATION_DATABASE_URL 或 DATABASE_URL，请检查 .env 或传入 --database-url");
   process.exit(1);
 }
 

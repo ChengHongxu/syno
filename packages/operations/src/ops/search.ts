@@ -3,9 +3,9 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { hasWorkspaceRelation, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
-import { loadBulkDenyReadByNode, redactBlockTree } from "../block-acl.js";
-import { hasNodesPlainTextColumn, recordPropsToPlainText } from "../plain-text.js";
+import { hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { loadBulkDenyReadByNode, redactBlockTree, subjectsForPrincipal } from "../block-acl.js";
+import { recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
 import {
   hasNodeChunksTable,
@@ -18,7 +18,6 @@ import {
   computeEpistemicTier,
   detectUnreviewedAgentBlocks,
   epistemicWeight,
-  hasNodesEpistemicColumns,
   loadWorkspaceAgentPrincipalIds,
   meetsMinTrustTier,
   type EpistemicTier,
@@ -45,8 +44,7 @@ async function hasParadeDbBm25(c: PoolClient, pool?: Pool): Promise<boolean> {
          )
        ) as ok`,
     )
-    .then((r) => Boolean(r.rows[0]?.ok))
-    .catch(() => false);
+    .then((r) => Boolean(r.rows[0]?.ok));
   if (pool) poolsWithBm25.set(pool, ok);
   return ok;
 }
@@ -155,13 +153,11 @@ export const search = defineOp({
     const minTrustTier: MinTrustTier = input.minTrustTier ?? "any";
     const terms = tokenizeQuery(input.query);
     const whole = input.query.trim().toLowerCase();
-    const subject = subjectOf(ctx.principal.id);
-    const candidateLimit = Math.min(input.limit * 10, 200);
+    const actors = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id
+      ? [ctx.principal, ctx.actByPrincipal] : [ctx.principal];
+    let candidateLimit = Math.min(input.limit * 10, 200);
 
-    const hasPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
-    const bm25Ready = hasPlainText && (await hasParadeDbBm25(c, ctx.pool));
-    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
-    const staleColSql = hasEpistemicCols ? "n.stale_reason" : "null::text as stale_reason";
+    const bm25Ready = await hasParadeDbBm25(c, ctx.pool);
     const trustFilterSql = buildTrustPushdownSql(minTrustTier, "n");
 
     let queryVec: number[] | null = null;
@@ -205,16 +201,19 @@ export const search = defineOp({
       };
     }
 
-    const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool);
+    const scopedActors: typeof actors = [];
+    for (const actor of actors) {
+      if (!(await hasWorkspaceRelation(c, actor, "viewer"))) scopedActors.push(actor);
+    }
 
     const runCandidatesQuery = async (allowBm25: boolean): Promise<{
       rows: SearchCandidateRow[];
       engine: SearchEngine;
     }> => {
-      const params: unknown[] = hasWsViewer
-        ? [ctx.principal.workspace_id, input.spaceId ?? null]
-        : [ctx.principal.workspace_id, input.spaceId ?? null, subject];
-      const aclSql = hasWsViewer ? "true" : nodeViewerAclExistsSql("$3", "n", false, "$1");
+      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
+      const aclSql = scopedActors.map((actor) =>
+        nodeViewerAclExistsSql(`$${params.push(subjectOf(actor.id))}`, "n", false, "$1"),
+      ).join(" and ") || "true";
       const ctes: string[] = [];
 
       if (useLexical) {
@@ -224,7 +223,7 @@ export const search = defineOp({
           ctes.push(
             `lex_raw as (
               select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
+                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
                      coalesce(paradedb.score(n.id), 0)::double precision as rank_score
                 from nodes n
                 left join principals up on up.id = n.updated_by
@@ -249,20 +248,15 @@ export const search = defineOp({
           const termPreds = terms.map((t) => {
             params.push(esc(t));
             const idx = params.length;
-            return hasPlainText
-              ? `(n.title ilike $${idx} escape '\\' or n.plain_text ilike $${idx} escape '\\' or (n.type = 'record' and n.props is not null and n.props::text ilike $${idx} escape '\\') or (n.plain_text is null and n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`
-              : `(n.title ilike $${idx} escape '\\' or (n.type = 'record' and n.props is not null and n.props::text ilike $${idx} escape '\\') or (n.doc is not null and n.doc::text ilike $${idx} escape '\\'))`;
+            return `(n.title ilike $${idx} escape '\\' or n.plain_text ilike $${idx} escape '\\' or (n.type = 'record' and n.props::text ilike $${idx} escape '\\') or (n.plain_text is null and n.doc::text ilike $${idx} escape '\\'))`;
           });
-          params.push(whole);
-          const wholeIdx = params.length;
-          const rankExpr = hasPlainText
-            ? `greatest(similarity(n.title, $${wholeIdx}), similarity(coalesce(n.plain_text, ''), $${wholeIdx}))::double precision`
-            : `similarity(n.title, $${wholeIdx})::double precision`;
+          const wholeIdx = params.push(whole);
+          const rankExpr = `greatest(similarity(n.title, $${wholeIdx}), similarity(coalesce(n.plain_text, ''), $${wholeIdx}))::double precision`;
 
           ctes.push(
             `lex_raw as (
               select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
+                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
                      ${rankExpr} as rank_score
                 from nodes n
                 left join principals up on up.id = n.updated_by
@@ -286,6 +280,15 @@ export const search = defineOp({
       }
 
       if (useSemantic) {
+        // Embeddings encode the full document. Exclude restricted nodes before ranking them.
+        const semanticAcl = actors.map((actor) => {
+          const subjectSet = `$${params.push(subjectsForPrincipal(actor))}`;
+          const unrestricted = `not exists (select 1 from block_acl b where b.workspace_id = $1
+            and b.node_id = n.id and b.effect = 'deny_read' and b.subject = any(${subjectSet}::text[]))`;
+          if (actor.kind !== "human") return unrestricted;
+          const subject = `$${params.push(subjectOf(actor.id))}`;
+          return `(${unrestricted} or ${nodeAclExistsSql(subject, ["owner"], "n", false, "$1")})`;
+        }).join(" and ");
         params.push(provider!.model);
         const modelIdx = params.length;
 
@@ -323,6 +326,7 @@ export const search = defineOp({
                  ${trustFilterSql}
                  and nc.model = $${modelIdx}
                  and ${aclSql}
+                 and ${semanticAcl}
                  and ${chunkSimExpr} >= ${MIN_SEMANTIC_SIMILARITY}
                order by nc.node_id, sim_score desc, nc.chunk_index asc
             )`,
@@ -340,6 +344,7 @@ export const search = defineOp({
                  and e.model = $${modelIdx}
                  ${vecReadyCond}
                  and ${aclSql}
+                 and ${semanticAcl}
                  and not exists (
                    select 1 from node_chunks nc2
                     where nc2.node_id = e.node_id
@@ -354,7 +359,7 @@ export const search = defineOp({
             )`,
             `sem_raw as (
               select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
+                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
                      u.sim_score,
                      u.heading_path as matched_heading_path,
                      u.chunk_content as matched_chunk_content
@@ -376,7 +381,7 @@ export const search = defineOp({
           ctes.push(
             `sem_raw as (
               select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, ${staleColSql}, up.kind as updated_by_kind,
+                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
                      ${embSimExpr} as sim_score,
                      null::text as matched_heading_path,
                      null::text as matched_chunk_content
@@ -390,6 +395,7 @@ export const search = defineOp({
                  and e.model = $${modelIdx}
                  ${vecReadyCond}
                  and ${aclSql}
+                 and ${semanticAcl}
                  and ${embSimExpr} >= ${MIN_SEMANTIC_SIMILARITY}
                order by sim_score desc, n.updated_at desc
                limit ${candidateLimit}
@@ -467,133 +473,141 @@ export const search = defineOp({
       return { rows: res.rows, engine };
     };
 
-    let rows: SearchCandidateRow[];
-    let engine: SearchEngine;
-    if (bm25Ready && useLexical) {
+    let allowBm25 = bm25Ready && useLexical;
+    const fetchCandidates = async () => {
+      if (!allowBm25) return runCandidatesQuery(false);
+      await c.query("savepoint search_bm25");
       try {
-        ({ rows, engine } = await runCandidatesQuery(true));
-      } catch {
-        // ParadeDB 查询遇到特殊语法字符时静默回退至 pg_trgm + vector RRF
-        ({ rows, engine } = await runCandidatesQuery(false));
+        const result = await runCandidatesQuery(true);
+        await c.query("release savepoint search_bm25");
+        return result;
+      } catch (err) {
+        await c.query("rollback to savepoint search_bm25");
+        await c.query("release savepoint search_bm25");
+        if (ctx.signal?.aborted) throw err;
+        allowBm25 = false;
+        return runCandidatesQuery(false);
       }
-    } else {
-      ({ rows, engine } = await runCandidatesQuery(false));
-    }
+    };
 
     ctx.reportProgress?.(2, 3, "正在进行块级权限脱敏与可信层级加权排序");
-    const denyReadMap = await loadBulkDenyReadByNode(
-      c,
-      ctx.principal,
-      rows.map((r) => r.id),
-    );
-    const agentPrincipalIds =
-      rows.length > 0
-        ? await loadWorkspaceAgentPrincipalIds(c, ctx.principal.workspace_id)
-        : new Set<string>();
+    const agentPrincipalIds = await loadWorkspaceAgentPrincipalIds(c, ctx.principal.workspace_id);
+    const scoreCandidates = (rows: SearchCandidateRow[], engine: SearchEngine, denyReadMap: Map<string, Set<string>>) => {
+      const isHybridOrVector =
+        engine === "bm25+vector-rrf" || engine === "trgm+vector-rrf" || engine === "vector";
 
-    const isHybridOrVector =
-      engine === "bm25+vector-rrf" || engine === "trgm+vector-rrf" || engine === "vector";
+      return rows.flatMap((r) => {
+        const title = r.title.toLowerCase();
+        const rawTree = isBlockTree(r.doc) ? r.doc : null;
+        const denySet = denyReadMap.get(r.id);
+        const hasDenyRead = Boolean(denySet && denySet.size > 0);
+        const tree = rawTree && hasDenyRead ? redactBlockTree(rawTree, denySet!) : rawTree;
 
-    const scored = rows.flatMap((r) => {
-      const title = r.title.toLowerCase();
-      const rawTree = isBlockTree(r.doc) ? r.doc : null;
-      const denySet = denyReadMap.get(r.id);
-      const hasDenyRead = Boolean(denySet && denySet.size > 0);
-      const tree = rawTree && hasDenyRead ? redactBlockTree(rawTree, denySet!) : rawTree;
-
-      const epistemicTier: EpistemicTier = computeEpistemicTier({
-        reviewState: r.review_state,
-        updatedByKind: r.updated_by_kind,
-        hasUnreviewedAgentBlocks: detectUnreviewedAgentBlocks(tree, agentPrincipalIds),
-      });
-      if (!meetsMinTrustTier(epistemicTier, minTrustTier)) {
-        return [];
-      }
-
-      const propsText = recordPropsToPlainText(r.props);
-      const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}\n${propsText.toLowerCase()}`;
-      const lexicalVerified =
-        terms.length > 0 && terms.every((t) => visibleText.includes(t.toLowerCase()));
-      const hasSemantic = r.vec_rank !== null;
-      const hasLexicalHit = useLexical && r.lex_rank !== null && lexicalVerified;
-
-      if (!hasLexicalHit && !hasSemantic) {
-        return [];
-      }
-
-      let hit: { blockId: string | null; snippet: string } | null = null;
-      let matchIn: "title" | "body" = "body";
-      let lexicalScore = 0;
-      let titleRrfBoost = 0;
-
-      if (hasLexicalHit) {
-        const blockHit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
-        const propsSnippet = !blockHit ? findPropsSnippet(propsText, whole, terms) : null;
-        hit = blockHit ?? (propsSnippet ? { blockId: null, snippet: propsSnippet } : null);
-
-        const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
-        if (title === whole) {
-          lexicalScore = 100;
-          titleRrfBoost = 0.05;
-          matchIn = "title";
-        } else if (title.startsWith(whole)) {
-          lexicalScore = 60;
-          titleRrfBoost = 0.015;
-          matchIn = "title";
-        } else if (title.includes(whole)) {
-          lexicalScore = 45;
-          titleRrfBoost = 0.008;
-          matchIn = "title";
-        } else if (allTermsInTitle) {
-          lexicalScore = 35;
-          titleRrfBoost = 0.004;
-          matchIn = "title";
-        } else if (hit) {
-          lexicalScore = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
+        const epistemicTier: EpistemicTier = computeEpistemicTier({
+          reviewState: r.review_state,
+          updatedByKind: r.updated_by_kind,
+          hasUnreviewedAgentBlocks: detectUnreviewedAgentBlocks(tree, agentPrincipalIds),
+        });
+        if (!meetsMinTrustTier(epistemicTier, minTrustTier)) {
+          return [];
         }
-      } else {
-        // 纯语义召回：优先提取匹配词元或语义分块对应的正文片段，其次回退到首个可见块
-        const chunkBody = r.matched_chunk_content
-          ? stripChunkPrefix(r.title, r.matched_heading_path ?? "", r.matched_chunk_content)
-          : "";
-        hit =
-          (lexicalVerified ? (findBlock(tree, whole) ?? findBlockByTerms(tree, terms)) : null) ??
-          (chunkBody ? findBlockMatchingChunk(tree, chunkBody, hasDenyRead) : null) ??
-          findFirstVisibleBlock(tree) ??
-          (propsText ? { blockId: null, snippet: propsText.slice(0, 140) } : null);
-      }
 
-      const matchSource: "keyword" | "semantic" | "hybrid" =
-        hasLexicalHit && hasSemantic
-          ? "hybrid"
-          : hasLexicalHit
-            ? "keyword"
-            : "semantic";
+        const propsText = recordPropsToPlainText(r.props);
+        const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}\n${propsText.toLowerCase()}`;
+        const lexicalVerified =
+          terms.length > 0 && terms.every((t) => visibleText.includes(t.toLowerCase()));
+        const hasSemantic = r.vec_rank !== null;
+        const hasLexicalHit = useLexical && r.lex_rank !== null && lexicalVerified;
 
-      // 若原关键词仅命中了 deny_read 块（lexicalVerified 为 false），清空其词法 RRF 加成，消除侧信道
-      const baseScore = isHybridOrVector
-        ? computeRrfScore(hasLexicalHit ? r.lex_rank : null, r.vec_rank) + titleRrfBoost
-        : lexicalScore + (Number.isFinite(r.rank_score) ? Math.min(r.rank_score * 5, 5) : 0);
+        if (!hasLexicalHit && !hasSemantic) {
+          return [];
+        }
 
-      // 施加可信层级权重：verified(1.35) > reviewed(1.15) > human_draft(1.0) > agent_unreviewed(0.72) > stale(0.55)
-      const score = baseScore * epistemicWeight(epistemicTier);
+        let hit: { blockId: string | null; snippet: string } | null = null;
+        let matchIn: "title" | "body" = "body";
+        let lexicalScore = 0;
+        let titleRrfBoost = 0;
 
-      const matchedHeadingPath =
-        (r.matched_heading_path && r.matched_heading_path.trim()) ||
-        findHeadingPathForBlock(tree, hit?.blockId ?? null) ||
-        null;
+        if (hasLexicalHit) {
+          const blockHit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
+          const propsSnippet = !blockHit ? findPropsSnippet(propsText, whole, terms) : null;
+          hit = blockHit ?? (propsSnippet ? { blockId: null, snippet: propsSnippet } : null);
 
-      return [{
-        r,
-        hit,
-        score,
-        matchIn,
-        matchSource,
-        epistemicTier,
-        matchedHeadingPath,
-      }];
-    });
+          const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
+          if (title === whole) {
+            lexicalScore = 100;
+            titleRrfBoost = 0.05;
+            matchIn = "title";
+          } else if (title.startsWith(whole)) {
+            lexicalScore = 60;
+            titleRrfBoost = 0.015;
+            matchIn = "title";
+          } else if (title.includes(whole)) {
+            lexicalScore = 45;
+            titleRrfBoost = 0.008;
+            matchIn = "title";
+          } else if (allTermsInTitle) {
+            lexicalScore = 35;
+            titleRrfBoost = 0.004;
+            matchIn = "title";
+          } else if (hit) {
+            lexicalScore = hit.snippet.toLowerCase().includes(whole) ? 18 : 10;
+          }
+        } else {
+          // 纯语义召回：优先提取匹配词元或语义分块对应的正文片段，其次回退到首个可见块
+          const chunkBody = r.matched_chunk_content
+            ? stripChunkPrefix(r.title, r.matched_heading_path ?? "", r.matched_chunk_content)
+            : "";
+          hit =
+            (lexicalVerified ? (findBlock(tree, whole) ?? findBlockByTerms(tree, terms)) : null) ??
+            (chunkBody ? findBlockMatchingChunk(tree, chunkBody, hasDenyRead) : null) ??
+            findFirstVisibleBlock(tree) ??
+            (propsText ? { blockId: null, snippet: propsText.slice(0, 140) } : null);
+        }
 
+        const matchSource: "keyword" | "semantic" | "hybrid" =
+          hasLexicalHit && hasSemantic
+            ? "hybrid"
+            : hasLexicalHit
+              ? "keyword"
+              : "semantic";
+
+        // 若原关键词仅命中了 deny_read 块（lexicalVerified 为 false），清空其词法 RRF 加成，消除侧信道
+        const baseScore = isHybridOrVector
+          ? computeRrfScore(hasLexicalHit ? r.lex_rank : null, r.vec_rank) + titleRrfBoost
+          : lexicalScore + (!hasDenyRead && Number.isFinite(r.rank_score) ? Math.min(r.rank_score * 5, 5) : 0);
+
+        // 施加可信层级权重：verified(1.35) > reviewed(1.15) > human_draft(1.0) > agent_unreviewed(0.72) > stale(0.55)
+        const score = baseScore * epistemicWeight(epistemicTier);
+
+        const matchedHeadingPath =
+          (r.matched_heading_path && r.matched_heading_path.trim()) ||
+          findHeadingPathForBlock(tree, hit?.blockId ?? null) ||
+          null;
+
+        return [{
+          r,
+          hit,
+          score,
+          matchIn,
+          matchSource,
+          epistemicTier,
+          matchedHeadingPath,
+        }];
+      });
+
+    };
+
+    let result = await fetchCandidates();
+    let scored;
+    for (;;) {
+      const denied = await loadBulkDenyReadByNode(c, ctx.principal, result.rows.map((r) => r.id), ctx.actByPrincipal);
+      scored = scoreCandidates(result.rows, result.engine, denied);
+      if (scored.length >= input.limit || result.rows.length < candidateLimit || denied.size === 0) break;
+      candidateLimit *= 2;
+      result = await fetchCandidates();
+    }
+    const engine = result.engine;
     scored.sort((a, b) => b.score - a.score || b.r.updated_at.getTime() - a.r.updated_at.getTime());
     ctx.reportProgress?.(3, 3, "检索完成");
 

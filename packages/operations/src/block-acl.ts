@@ -198,13 +198,14 @@ export async function assertSetBlocksAllowed(
   nodeId: string,
   before: BlockTree,
   diff: { removed: string[]; changed: string[] },
+  restored?: BlockTree,
 ): Promise<void> {
   const { denyRead, denyWrite } = await loadEffectiveBlockRestrictions(c, principal, nodeId);
   if (denyRead.size === 0 && denyWrite.size === 0) return;
 
   // 若文档内存在对该主体隐藏且实际存在于当前文档中的块，禁止整篇覆盖（否则隐藏块会被静默抹除）
   const activeDenyRead = expandWithDescendants(before, denyRead);
-  if (activeDenyRead.size > 0) {
+  if (activeDenyRead.size > 0 || (restored && expandWithDescendants(restored, denyRead).size > 0)) {
     throw new AppError(
       "forbidden",
       "当前文档包含对您隐藏的受保护块，禁止使用 node.setBlocks 整篇覆盖；请改用 node.patchBlocks 修改允许访问的块",
@@ -212,6 +213,13 @@ export async function assertSetBlocksAllowed(
   }
 
   const locked = expandWithDescendants(before, denyWrite);
+  if (restored) {
+    for (const id of expandWithDescendants(restored, denyWrite)) {
+      if (!before.blocks[id]) {
+        throw new AppError("forbidden", `块级权限例外限制：块 #${id.slice(-6)} 已被锁定，禁止恢复`);
+      }
+    }
+  }
   if (locked.size === 0) return;
   for (const id of [...diff.removed, ...diff.changed]) {
     if (locked.has(id)) {

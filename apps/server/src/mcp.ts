@@ -1,7 +1,12 @@
 import { ulid, AppError } from "@syno/shared";
 import type { Pool, PoolClient } from "pg";
 import {
+  accessSubjects,
   assertAccess,
+  assertDelegatedAccess,
+  loadBulkDenyReadByNode,
+  redactBlockTree,
+  spaceViewerAclExistsSql,
   type AgentTaskView,
   nodeViewerAclExistsSql,
   subjectOf,
@@ -9,7 +14,7 @@ import {
   type OpContext,
   type OperationRegistry,
 } from "@syno/operations";
-import { isBlockTree } from "@syno/blocks";
+import { isBlockTree, treeText } from "@syno/blocks";
 import { treeToMarkdown } from "@syno/editor";
 import { withReadClient, type PrincipalRow, type ProposalResolution } from "@syno/db";
 import type {
@@ -155,6 +160,7 @@ export async function queryVisiblePresence(
   presence: AgentActivityTracker | undefined,
   principal: PrincipalRow,
   nodeId?: string | null,
+  actByPrincipal?: PrincipalRow | null,
 ): Promise<{
   agents: AgentPresenceItem[];
   humans: HumanPresenceItem[];
@@ -174,13 +180,15 @@ export async function queryVisiblePresence(
   if (nodeIds.length === 0) {
     return { agents, humans, all: [...agents, ...humans] };
   }
+  const subjects = accessSubjects(principal, actByPrincipal);
+  const canView = subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 3}`, "n")).join(" and ");
   const visRes = await withReadClient(pool, principal.workspace_id, (c) => c.query<{ id: string }>(
     `select n.id from nodes n
       where n.workspace_id = $1
         and n.id = any($2::text[])
         and n.deleted_at is null
-        and ${nodeViewerAclExistsSql("$3", "n")}`,
-    [principal.workspace_id, nodeIds, subjectOf(principal.id)],
+        and ${canView}`,
+    [principal.workspace_id, nodeIds, ...subjects],
   ));
   const visibleIds = new Set(visRes.rows.map((r) => r.id));
   const visibleAgents = agents.filter((e) => !e.nodeId || visibleIds.has(e.nodeId));
@@ -287,6 +295,18 @@ async function canAccessTask(
   } catch {
     return false;
   }
+}
+
+function delegatedTaskVisibility(auth: McpAuthInfo, params: unknown[]): string {
+  const subjects = accessSubjects(auth.principal, auth.actByPrincipal);
+  if (subjects.length === 1) return "true";
+  return subjects.map((subject) => {
+    const param = `$${params.push(subject)}`;
+    return `(case when t.node_id is not null then exists (
+      select 1 from nodes n where n.id = t.node_id and n.workspace_id = t.workspace_id
+        and n.deleted_at is null and ${nodeViewerAclExistsSql(param, "n")}
+    ) else ${spaceViewerAclExistsSql(param, "t.space_id", "t.workspace_id")} end)`;
+  }).join(" and ");
 }
 
 function extractInputResponseProposalId(params: Record<string, unknown> | undefined): string | null {
@@ -686,7 +706,7 @@ async function dispatch(
     }
     case "prompts/list": {
       const prompts = auth
-        ? await listMcpPrompts(deps.pool, auth.principal.workspace_id, auth.principal)
+        ? await listMcpPrompts(deps.pool, auth.principal.workspace_id, auth.principal, auth.actByPrincipal)
         : await listMcpPrompts();
       return ok(req.id ?? null, { prompts });
     }
@@ -732,10 +752,10 @@ async function dispatch(
           const rawNodeId = typeof args.nodeId === "string" && args.nodeId.trim() ? args.nodeId.trim() : null;
           if (rawNodeId) {
             await withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
-              await assertAccess(client, auth.principal, "viewer", { type: "node", id: rawNodeId });
+              await assertDelegatedAccess(client, auth.principal, auth.actByPrincipal, "viewer", { type: "node", id: rawNodeId });
             });
           }
-          const visible = await queryVisiblePresence(deps.pool, deps.presence, auth.principal, rawNodeId);
+          const visible = await queryVisiblePresence(deps.pool, deps.presence, auth.principal, rawNodeId, auth.actByPrincipal);
           const payload = {
             workspaceId: auth.principal.workspace_id,
             nodeId: rawNodeId,
@@ -1015,10 +1035,11 @@ async function dispatch(
             anyScope: true,
           });
         }
+        conds.push(delegatedTaskVisibility(auth, params));
         const queryLimit = auth.principal.kind === "agent" ? limit : Math.min(200, limit * 2);
         params.push(queryLimit);
         const res = await client.query<AgentTaskDbRow>(
-          `select * from agent_tasks
+          `select t.* from agent_tasks t
             where ${conds.join(" and ")}
             order by updated_at desc, created_at desc
             limit $${params.length}`,
@@ -1051,9 +1072,9 @@ async function dispatch(
       if (!taskId) throw new AppError("bad_request", "tasks/get 缺少 taskId 参数");
 
       return withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
+        const params: unknown[] = [taskId, auth.principal.workspace_id];
         const res = await client.query<AgentTaskDbRow>(
-          "select * from agent_tasks where id = $1 and workspace_id = $2 limit 1",
-          [taskId, auth.principal.workspace_id],
+          `select t.* from agent_tasks t where t.id = $1 and t.workspace_id = $2 and ${delegatedTaskVisibility(auth, params)}`, params,
         );
         const task = res.rows[0];
         if (!task) throw new AppError("not_found", `任务不存在: ${taskId}`);
@@ -1206,18 +1227,18 @@ async function dispatch(
           if (parsed.workspaceId !== auth.principal.workspace_id) {
             throw new AppError("forbidden", "禁止跨工作空间订阅资源");
           }
-          await assertAccess(client, auth.principal, "viewer", {
+          await assertDelegatedAccess(client, auth.principal, auth.actByPrincipal, "viewer", {
             type: "workspace",
             id: parsed.workspaceId,
             anyScope: true,
           });
         } else if (parsed.kind === "node") {
-          await assertAccess(client, auth.principal, "viewer", {
+          await assertDelegatedAccess(client, auth.principal, auth.actByPrincipal, "viewer", {
             type: "node",
             id: parsed.nodeId,
           });
         } else {
-          await assertAccess(client, auth.principal, "viewer", {
+          await assertDelegatedAccess(client, auth.principal, auth.actByPrincipal, "viewer", {
             type: "node",
             id: parsed.collectionId,
           });
@@ -1226,7 +1247,7 @@ async function dispatch(
 
       const session = deps.sessions.createOrGetSession(auth.principal, deps.sessionId);
       deps.onSessionAssigned?.(session.id);
-      deps.sessions.subscribe(session.id, auth.principal.id, uri);
+      deps.sessions.subscribe(session.id, auth.principal.id, uri, auth.actByPrincipal?.id);
       return ok(req.id ?? null, {});
     }
     case "resources/unsubscribe": {
@@ -1279,7 +1300,9 @@ async function dispatch(
         if (parsed.workspaceId !== auth.principal.workspace_id) {
           throw new AppError("forbidden", "禁止跨工作空间读取在线态");
         }
-        const visible = await queryVisiblePresence(deps.pool, deps.presence, auth.principal, null);
+        await withReadClient(deps.pool, auth.principal.workspace_id, (c) =>
+          assertDelegatedAccess(c, auth.principal, auth.actByPrincipal, "viewer", { type: "workspace", id: parsed.workspaceId, anyScope: true }));
+        const visible = await queryVisiblePresence(deps.pool, deps.presence, auth.principal, null, auth.actByPrincipal);
         return ok(req.id ?? null, {
           contents: [
             {
@@ -1296,53 +1319,37 @@ async function dispatch(
         });
       }
 
-      if (parsed?.kind === "node" && parsed.format === "md") {
-        const data = (await deps.registry.execute(
-          "node.get",
-          { nodeId: parsed.nodeId, includeDoc: true },
-          ctx,
-        )) as { node: { title: string }; doc: unknown };
+      if (parsed?.kind === "node") {
+        const data = await deps.registry.execute("node.get", { nodeId: parsed.nodeId, includeDoc: true }, ctx) as {
+          node: { title: string }; doc: unknown; text: string;
+        };
+        if (ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id && isBlockTree(data.doc)) {
+          const doc = data.doc;
+          const denied = await withReadClient(deps.pool, ctx.principal.workspace_id, async (c) => {
+            await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: parsed.nodeId });
+            return loadBulkDenyReadByNode(c, ctx.principal, [parsed.nodeId], ctx.actByPrincipal);
+          });
+          const denySet = denied.get(parsed.nodeId);
+          if (denySet?.size) {
+            const visible = redactBlockTree(doc, denySet);
+            data.doc = visible;
+            data.text = treeText(visible);
+          }
+        }
         if (auth.principal.kind === "agent") {
           deps.presence?.record(auth.principal, "node.get", { nodeId: parsed.nodeId });
         } else if (auth.principal.kind === "human") {
           deps.presence?.recordHumanOp(auth.principal, "node.get", { nodeId: parsed.nodeId });
         }
-        const md = isBlockTree(data.doc) ? treeToMarkdown(data.doc) : "";
+        const md = parsed.format === "md";
         const untrustedMeta = buildUntrustedMeta();
         return ok(req.id ?? null, {
-          contents: [
-            {
-              uri,
-              mimeType: "text/markdown",
-              text: wrapUntrustedMarkdown(`# ${data.node.title}\n\n${md}`),
-              _meta: untrustedMeta,
-            },
-          ],
-          _meta: untrustedMeta,
-        });
-      }
-
-      if (parsed?.kind === "node" && parsed.format === "json") {
-        const data = await deps.registry.execute(
-          "node.get",
-          { nodeId: parsed.nodeId, includeDoc: true },
-          ctx,
-        );
-        if (auth.principal.kind === "agent") {
-          deps.presence?.record(auth.principal, "node.get", { nodeId: parsed.nodeId });
-        } else if (auth.principal.kind === "human") {
-          deps.presence?.recordHumanOp(auth.principal, "node.get", { nodeId: parsed.nodeId });
-        }
-        const untrustedMeta = buildUntrustedMeta();
-        return ok(req.id ?? null, {
-          contents: [
-            {
-              uri,
-              mimeType: "application/json",
-              text: JSON.stringify(data),
-              _meta: untrustedMeta,
-            },
-          ],
+          contents: [{
+            uri,
+            mimeType: md ? "text/markdown" : "application/json",
+            text: md ? wrapUntrustedMarkdown(`# ${data.node.title}\n\n${isBlockTree(data.doc) ? treeToMarkdown(data.doc) : ""}`) : JSON.stringify(data),
+            _meta: untrustedMeta,
+          }],
           _meta: untrustedMeta,
         });
       }

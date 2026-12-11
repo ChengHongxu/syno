@@ -719,6 +719,7 @@ export function registerOAuthRoutes(
     }
 
     const [spaces, agents, ws] = await withReadClient(pool, auth.principal.workspace_id, async (c) => {
+      await assertAccess(c, auth.principal, "owner", { type: "workspace", id: auth.principal.workspace_id });
       const spaces = await c.query<{ id: string; name: string }>(
         "select id, name from spaces where workspace_id = $1 order by sort_key collate \"C\" asc",
         [auth.principal.workspace_id],
@@ -937,6 +938,10 @@ export function registerOAuthRoutes(
     const rawCode = `syno_oac_${randomBytes(32).toString("base64url")}`;
     const codeHash = sha256Hex(rawCode);
 
+    if (body.scopeMode === "spaces" && (!Array.isArray(body.spaceIds) || body.spaceIds.length === 0)) {
+      throw new AppError("bad_request", "请至少勾选一个有效空间");
+    }
+
     const installedAgent = await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
       await assertAccess(c, auth.principal, "owner", {
         type: "workspace",
@@ -959,7 +964,7 @@ export function registerOAuthRoutes(
       if (body.installMode === "existing" && body.existingAgentId) {
         const existing = await c.query<{ id: string; handle: string; display_name: string }>(
           `select id, handle, display_name from principals
-            where id = $1 and workspace_id = $2 and kind = 'agent' and status = 'active'`,
+            where id = $1 and workspace_id = $2 and kind = 'agent' and status = 'active' for update`,
           [body.existingAgentId, auth.principal.workspace_id],
         );
         if (!existing.rows[0]) throw new AppError("not_found", "所选 Agent 不存在或已停用");
@@ -1005,12 +1010,12 @@ export function registerOAuthRoutes(
 
       // 授予最小权限（指定空间或整工作空间，附可选过期时间）
       const grantObjects: string[] = [];
-      if (body.scopeMode === "spaces" && Array.isArray(body.spaceIds) && body.spaceIds.length > 0) {
+      if (body.scopeMode === "spaces") {
         const validSpaces = await c.query<{ id: string }>(
           "select id from spaces where workspace_id = $1 and id = any($2::text[])",
           [auth.principal.workspace_id, body.spaceIds],
         );
-        if (validSpaces.rows.length === 0) {
+        if (validSpaces.rows.length !== new Set(body.spaceIds).size) {
           throw new AppError("bad_request", "请至少勾选一个有效空间");
         }
         for (const sp of validSpaces.rows) {
@@ -1020,11 +1025,11 @@ export function registerOAuthRoutes(
         grantObjects.push(`workspace:${auth.principal.workspace_id}`);
       }
 
+      if (body.installMode === "existing" && body.existingAgentId) {
+        await c.query("delete from grants where workspace_id = $1 and subject = $2",
+          [auth.principal.workspace_id, `principal:${agentId}`]);
+      }
       for (const obj of grantObjects) {
-        await c.query(
-          `delete from grants where workspace_id = $1 and subject = $2 and object = $3`,
-          [auth.principal.workspace_id, `principal:${agentId}`, obj],
-        );
         await c.query(
           `insert into grants (id, workspace_id, subject, relation, object, expires_at, granted_by)
            values ($1,$2,$3,$4,$5,$6,$7)`,

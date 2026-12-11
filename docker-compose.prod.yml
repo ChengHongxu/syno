@@ -47,7 +47,11 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      MIGRATION_DATABASE_URL: postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno_core
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgres://syno_owner:${SYNO_OWNER_PASSWORD}@postgres:5432/syno_core}
+      SYNO_FILES_DIR: /data/files
+      SYNO_BACKUPS_DIR: /data/backups
+    volumes:
+      - syno_data_prod:/data
     entrypoint: ["node", "--import", "tsx", "scripts/migrate.ts"]
 
   syno:
@@ -83,10 +87,4 @@ volumes:
 
 configs:
   init_database_roles:
-    content: |
-      \getenv owner_password SYNO_OWNER_PASSWORD
-      \getenv app_password SYNO_APP_PASSWORD
-      create role syno_owner login nosuperuser nocreatedb nocreaterole nobypassrls password :'owner_password';
-      create role syno_app login nosuperuser nocreatedb nocreaterole noinherit nobypassrls password :'app_password';
-      create database syno_core owner syno_owner;
-      grant connect on database syno_core to syno_app;
+    file: ./docker/initdb/01-create-database.sql

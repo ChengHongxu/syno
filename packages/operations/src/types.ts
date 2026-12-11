@@ -176,6 +176,8 @@ export interface OpDef<
   target: (input: z.output<I>, ctx: OpContext) => Target;
   baseRisk: RiskClass;
   reversible: boolean;
+  /** 运行时注册的只读操作可显式使用只读事务。 */
+  readOnly?: boolean;
   /** 是否暴露为 MCP 工具 */
   mcp: boolean;
   /**

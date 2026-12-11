@@ -7,7 +7,7 @@ import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { assertAccess, accessSubjects, assertDelegatedAccess, spaceViewerAclExistsSql } from "../policy.js";
+import { accessSubjects, assertDelegatedAccess, spaceViewerAclExistsSql } from "../policy.js";
 import { renderTemplateVariables } from "./templates.js";
 
 export interface CustomPromptArgumentDef {
@@ -261,9 +261,10 @@ export const promptUpdate = defineOp({
     const cur = curRes.rows[0];
     if (!cur) throw new AppError("not_found", "自定义 Prompt 不存在");
 
-    await assertAccess(
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       cur.space_id ? { type: "space", id: cur.space_id } : { type: "workspace", id: wsId },
     );
@@ -340,9 +341,10 @@ export const promptDelete = defineOp({
     const cur = curRes.rows[0];
     if (!cur) throw new AppError("not_found", "自定义 Prompt 不存在");
 
-    await assertAccess(
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       cur.space_id ? { type: "space", id: cur.space_id } : { type: "workspace", id: wsId },
     );
@@ -400,7 +402,7 @@ export const promptRender = defineOp({
     if (!row) throw new AppError("not_found", "自定义 Prompt 不存在");
 
     if (row.space_id) {
-      await assertAccess(c, ctx.principal, "viewer", { type: "space", id: row.space_id });
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: row.space_id });
     }
 
     const view = toPromptView(row);

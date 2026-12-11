@@ -20,8 +20,6 @@ begin
   end if;
 end $$;
 
-select set_config('app.rls_bypass', 'on', true);
-
 create function workspace_in_context(workspace text) returns boolean
 language sql stable parallel safe as $$
   select nullif(current_setting('app.workspace_id', true), '') = workspace

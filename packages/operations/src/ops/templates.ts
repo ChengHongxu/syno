@@ -8,7 +8,7 @@ import { AppError, ulid } from "@syno/shared";
 import { markdownToInput } from "@syno/editor";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { assertAccess, accessSubjects, assertDelegatedAccess, spaceViewerAclExistsSql } from "../policy.js";
+import { accessSubjects, assertDelegatedAccess, spaceViewerAclExistsSql } from "../policy.js";
 import type { NodeView } from "./nodes.js";
 
 export interface TemplateVariableDef {
@@ -315,9 +315,10 @@ export const templateUpdate = defineOp({
     const cur = curRes.rows[0];
     if (!cur) throw new AppError("not_found", "页面模板不存在");
 
-    await assertAccess(
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       cur.space_id ? { type: "space", id: cur.space_id } : { type: "workspace", id: wsId },
     );
@@ -391,9 +392,10 @@ export const templateDelete = defineOp({
     const cur = curRes.rows[0];
     if (!cur) throw new AppError("not_found", "页面模板不存在");
 
-    await assertAccess(
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       cur.space_id ? { type: "space", id: cur.space_id } : { type: "workspace", id: wsId },
     );
@@ -446,7 +448,7 @@ export const templateInstantiate = defineOp({
     if (!tpl) throw new AppError("not_found", "页面模板不存在");
 
     if (tpl.space_id) {
-      await assertAccess(c, ctx.principal, "viewer", { type: "space", id: tpl.space_id });
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: tpl.space_id });
     }
 
     const spRes = await c.query<{ id: string; name: string }>(

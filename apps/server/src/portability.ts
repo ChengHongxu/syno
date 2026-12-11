@@ -443,6 +443,11 @@ export function registerPortabilityRoutes(
         : "referenced";
 
     const data = await withReadClient(pool, auth.principal.workspace_id, async (c) => {
+      if (!q.spaceId) {
+        await assertDelegatedAccess(c, auth.principal, auth.actByPrincipal, "viewer", {
+          type: "workspace", id: auth.principal.workspace_id, anyScope: true,
+        });
+      }
       const wsRes = await c.query<{ id: string; slug: string; name: string }>(
         "select id, slug, name from workspaces where id = $1", [auth.principal.workspace_id],
       );
@@ -494,7 +499,6 @@ export function registerPortabilityRoutes(
             ).rows
           : [];
       const edges = rawEdges.filter((e) => {
-        if (!nodeIdSet.has(e.src_node)) return false;
         if (e.src_block && hiddenBlocksByNode.get(e.src_node)?.has(e.src_block)) {
           return false;
         }

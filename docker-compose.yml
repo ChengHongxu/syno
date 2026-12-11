@@ -17,7 +17,7 @@ services:
     volumes:
       - syno_pg:/var/lib/postgresql/data
     configs:
-      - source: init_dev_database
+      - source: init_database_roles
         target: /docker-entrypoint-initdb.d/01-create-database.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U syno -d syno"]
@@ -29,8 +29,5 @@ volumes:
   syno_pg:
 
 configs:
-  init_dev_database:
-    content: |
-      \getenv owner_password SYNO_OWNER_PASSWORD
-      create role syno_owner login nosuperuser createdb nocreaterole nobypassrls password :'owner_password';
-      create database syno_core owner syno_owner;
+  init_database_roles:
+    file: ./docker/initdb/01-create-database.sql

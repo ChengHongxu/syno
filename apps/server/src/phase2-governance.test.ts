@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { migrate, type PrincipalRow } from "@syno/db";
+import { migrate, withSystemClient, type PrincipalRow } from "@syno/db";
 import { OperationRegistry, syncEffectiveAccessForWorkspace, type OpContext } from "@syno/operations";
 import { ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
@@ -43,7 +43,7 @@ let spaceBId: string;
 let limitedHumanPat: string;
 
 async function loadPrincipal(id: string): Promise<PrincipalRow> {
-  const res = await pool.query<PrincipalRow>("select * from principals where id = $1", [id]);
+  const res = await withSystemClient(pool, (c) => c.query<PrincipalRow>("select * from principals where id = $1", [id]));
   const p = res.rows[0];
   if (!p) throw new Error(`Principal not found: ${id}`);
   return p;
@@ -94,40 +94,42 @@ before(async () => {
   spaceAId = ulid();
   spaceBId = ulid();
 
-  await pool.query(
-    `insert into workspaces (id, slug, name)
-     values ($1, $2, '治理测试工作区 A'),
-            ($3, $4, '隔离对照工作区 B')`,
-    [wsA, `p2-a-${wsA.slice(-6).toLowerCase()}`, wsB, `p2-b-${wsB.slice(-6).toLowerCase()}`],
-  );
+  await withSystemClient(pool, async (c) => {
+    await c.query(
+      `insert into workspaces (id, slug, name)
+       values ($1, $2, '治理测试工作区 A'),
+              ($3, $4, '隔离对照工作区 B')`,
+      [wsA, `p2-a-${wsA.slice(-6).toLowerCase()}`, wsB, `p2-b-${wsB.slice(-6).toLowerCase()}`],
+    );
 
-  await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, email, status)
-     values ($1, $2, 'human', 'owner', '工作区管理员', 'owner@p2.test', 'active'),
-            ($3, $2, 'human', 'limited', '受限协作者', 'limited@p2.test', 'active')`,
-    [ownerId, wsA, limitedHumanId],
-  );
+    await c.query(
+      `insert into principals (id, workspace_id, kind, handle, display_name, email, status)
+       values ($1, $2, 'human', 'owner', '工作区管理员', 'owner@p2.test', 'active'),
+              ($3, $2, 'human', 'limited', '受限协作者', 'limited@p2.test', 'active')`,
+      [ownerId, wsA, limitedHumanId],
+    );
 
-  // 初始工作区 owner 授权，随后使用 grant.create / space.create 等真实 op 验证物化投影
-  await pool.query(
-    `insert into grants (id, workspace_id, subject, relation, object, granted_by)
-     values ($1, $2, $3, 'owner', $4, $5)`,
-    [ulid(), wsA, `principal:${ownerId}`, `workspace:${wsA}`, ownerId],
-  );
-  await pool.query(
-    `insert into spaces (id, workspace_id, name, sort_key, created_by)
-     values ($1, $2, '研发空间 A', 'a0', $3),
-            ($4, $2, '财务保密空间 B', 'a1', $3)`,
-    [spaceAId, wsA, ownerId, spaceBId],
-  );
+    // 初始工作区 owner 授权，随后使用 grant.create / space.create 等真实 op 验证物化投影
+    await c.query(
+      `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+       values ($1, $2, $3, 'owner', $4, $5)`,
+      [ulid(), wsA, `principal:${ownerId}`, `workspace:${wsA}`, ownerId],
+    );
+    await c.query(
+      `insert into spaces (id, workspace_id, name, sort_key, created_by)
+       values ($1, $2, '研发空间 A', 'a0', $3),
+              ($4, $2, '财务保密空间 B', 'a1', $3)`,
+      [spaceAId, wsA, ownerId, spaceBId],
+    );
 
-  const lTok = mintToken();
-  limitedHumanPat = lTok.token;
-  await pool.query(
-    `insert into credentials (id, principal_id, kind, label, token_hash)
-     values ($1, $2, 'pat', 'limited-pat', $3)`,
-    [ulid(), limitedHumanId, lTok.hash],
-  );
+    const lTok = mintToken();
+    limitedHumanPat = lTok.token;
+    await c.query(
+      `insert into credentials (id, principal_id, kind, label, token_hash)
+       values ($1, $2, 'pat', 'limited-pat', $3)`,
+      [ulid(), limitedHumanId, lTok.hash],
+    );
+  });
 
   // 通过真实 grant.create 授予 limitedHuman 仅空间 A 的 editor 权限
   await execAs(ownerId, "grant.create", {
@@ -139,21 +141,23 @@ before(async () => {
   // 在隔离工作区 B 写入一条对照空间与节点，用于验证 PG RLS
   const wsBOwner = ulid();
   const wsBSpace = ulid();
-  await pool.query(
-    `insert into principals (id, workspace_id, kind, handle, display_name, status)
-     values ($1, $2, 'human', 'b-owner', 'B 管理员', 'active')`,
-    [wsBOwner, wsB],
-  );
-  await pool.query(
-    `insert into spaces (id, workspace_id, name, sort_key, created_by)
-     values ($1, $2, 'B 私有空间', 'a0', $3)`,
-    [wsBSpace, wsB, wsBOwner],
-  );
-  await pool.query(
-    `insert into nodes (id, workspace_id, space_id, type, title, props, sort_key, created_by, updated_by)
-     values ($1, $2, $3, 'doc', 'B 机密文档', '{}'::jsonb, 'a0', $4, $4)`,
-    [ulid(), wsB, wsBSpace, wsBOwner],
-  );
+  await withSystemClient(pool, async (c) => {
+    await c.query(
+      `insert into principals (id, workspace_id, kind, handle, display_name, status)
+       values ($1, $2, 'human', 'b-owner', 'B 管理员', 'active')`,
+      [wsBOwner, wsB],
+    );
+    await c.query(
+      `insert into spaces (id, workspace_id, name, sort_key, created_by)
+       values ($1, $2, 'B 私有空间', 'a0', $3)`,
+      [wsBSpace, wsB, wsBOwner],
+    );
+    await c.query(
+      `insert into nodes (id, workspace_id, space_id, type, title, props, sort_key, created_by, updated_by)
+       values ($1, $2, $3, 'doc', 'B 机密文档', '{}'::jsonb, 'a0', $4, $4)`,
+      [ulid(), wsB, wsBSpace, wsBOwner],
+    );
+  });
 });
 
 after(async () => {

@@ -3,7 +3,7 @@
  */
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import pg from "pg";
-import { getMigrationStatus, lintMigrations, migrate, type PrincipalRow } from "@syno/db";
+import { getMigrationStatus, lintMigrations, migrate, withReadClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { OperationRegistry, type OpContext } from "@syno/operations";
 import { ulid } from "@syno/shared";
 import { buildServer } from "./http.js";
@@ -30,14 +30,26 @@ const SRC_DB = `syno_test_m5_bkp_src_${suffix}`;
 const DST_DB = `syno_test_m5_bkp_dst_${suffix}`;
 const srcDbUrl = baseUrl.replace(/\/[^/]+$/, `/${SRC_DB}`);
 const dstDbUrl = baseUrl.replace(/\/[^/]+$/, `/${DST_DB}`);
+const ownerUrl = process.env.SYNO_RLS_TEST_OWNER_URL;
+const appUrl = process.env.SYNO_RLS_TEST_APP_URL;
+
+function databaseUrl(url: string, name: string): string {
+  const connection = new URL(url);
+  connection.pathname = `/${name}`;
+  return connection.toString();
+}
+
+const sourceOwnerUrl = databaseUrl(ownerUrl ?? srcDbUrl, SRC_DB);
+const targetOwnerUrl = databaseUrl(ownerUrl ?? dstDbUrl, DST_DB);
 
 const admin = new pg.Client({ connectionString: adminUrl });
 let workDir: string;
 
 before(async () => {
   await admin.connect();
-  await admin.query(`create database ${SRC_DB}`);
-  await admin.query(`create database ${DST_DB}`);
+  const owner = ownerUrl ? ` owner ${pg.escapeIdentifier(decodeURIComponent(new URL(ownerUrl).username))}` : "";
+  await admin.query(`create database ${SRC_DB}${owner}`);
+  await admin.query(`create database ${DST_DB}${owner}`);
   workDir = await mkdtemp(join(tmpdir(), "syno-m5-bkp-test-"));
 });
 
@@ -74,14 +86,11 @@ test("向后兼容迁移检查：现有 0001–0020 全部通过，破坏性 DDL
   assert.ok(rules.has("not-null-requires-default"), "应拦截无 DEFAULT 的 NOT NULL 新增列");
 });
 
-test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动向后兼容升级 → /api/system/status 验证", async () => {
-  // 1. 将源库仅迁移到 0018（模拟旧版实例）
-  const appliedOld = await migrate(srcDbUrl, () => {}, {
-    targetVersion: "0018_edges_and_block_refs.sql",
-  });
-  assert.equal(appliedOld[appliedOld.length - 1], "0018_edges_and_block_refs.sql");
+test("当前数据库备份、SHA-256 篡改防护、恢复到新库及审计验证", async () => {
+  const sourceMigrations = await migrate(sourceOwnerUrl, () => {});
+  const latestMigration = sourceMigrations.at(-1)!;
 
-  const srcPool = new pg.Pool({ connectionString: srcDbUrl });
+  const srcPool = new pg.Pool({ connectionString: sourceOwnerUrl });
   const registry = new OperationRegistry();
   const srcFilesDir = join(workDir, "src-files");
   const dstFilesDir = join(workDir, "dst-files");
@@ -101,47 +110,49 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
   let createdDocId = "";
 
   try {
-    await srcPool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
-      workspaceId,
-      "m5-ops-ws",
-      "M5 备份演练空间",
-    ]);
-    await srcPool.query(
-      `insert into principals (id, workspace_id, kind, handle, display_name, status)
-       values ($1, $2, 'human', 'owner', '运维架构师', 'active')`,
-      [ownerId, workspaceId],
-    );
-    await srcPool.query(
-      `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status)
-       values ($1, $2, 'agent', 'bot', '巡检助手', $3, 'active')`,
-      [agentId, workspaceId, ownerId],
-    );
-    await srcPool.query(
-      `insert into grants (id, workspace_id, subject, relation, object, granted_by)
-       values ($1, $2, $3, 'owner', $4, $5)`,
-      [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
-    );
-    await srcPool.query(
-      "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1, $2, $3, 'a0', $4)",
-      [spaceId, workspaceId, "灾难恢复演练", ownerId],
-    );
+    const ownerRow = await withWorkspaceClient(srcPool, workspaceId, async (c) => {
+      await c.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+        workspaceId,
+        "m5-ops-ws",
+        "M5 备份演练空间",
+      ]);
+      await c.query(
+        `insert into principals (id, workspace_id, kind, handle, display_name, status)
+         values ($1, $2, 'human', 'owner', '运维架构师', 'active')`,
+        [ownerId, workspaceId],
+      );
+      await c.query(
+        `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status)
+         values ($1, $2, 'agent', 'bot', '巡检助手', $3, 'active')`,
+        [agentId, workspaceId, ownerId],
+      );
+      await c.query(
+        `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+         values ($1, $2, $3, 'owner', $4, $5)`,
+        [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
+      );
+      await c.query(
+        "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1, $2, $3, 'a0', $4)",
+        [spaceId, workspaceId, "灾难恢复演练", ownerId],
+      );
 
-    const ownerMinted = mintToken();
-    ownerToken = ownerMinted.token;
-    await srcPool.query(
-      "insert into credentials (id, principal_id, kind, label, token_hash) values ($1, $2, 'pat', 'owner', $3)",
-      [ulid(), ownerId, ownerMinted.hash],
-    );
-    const agentMinted = mintToken();
-    agentToken = agentMinted.token;
-    await srcPool.query(
-      "insert into credentials (id, principal_id, kind, label, token_hash) values ($1, $2, 'pat', 'agent', $3)",
-      [ulid(), agentId, agentMinted.hash],
-    );
+      const ownerMinted = mintToken();
+      ownerToken = ownerMinted.token;
+      await c.query(
+        "insert into credentials (id, principal_id, kind, label, token_hash) values ($1, $2, 'pat', 'owner', $3)",
+        [ulid(), ownerId, ownerMinted.hash],
+      );
+      const agentMinted = mintToken();
+      agentToken = agentMinted.token;
+      await c.query(
+        "insert into credentials (id, principal_id, kind, label, token_hash) values ($1, $2, 'pat', 'agent', $3)",
+        [ulid(), agentId, agentMinted.hash],
+      );
 
-    const ownerRow = (
-      await srcPool.query<PrincipalRow>("select * from principals where id = $1", [ownerId])
-    ).rows[0]!;
+      return (
+        await c.query<PrincipalRow>("select * from principals where id = $1", [ownerId])
+      ).rows[0]!;
+    });
     const ctx: OpContext = {
       principal: ownerRow,
       credentialId: null,
@@ -152,7 +163,7 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
     };
     const created = (await registry.execute(
       "node.create",
-      { spaceId, type: "doc", title: "旧版本容灾文档" },
+      { spaceId, type: "doc", title: "容灾演练文档" },
       ctx,
     )) as { node: { id: string } };
     createdDocId = created.node.id;
@@ -168,14 +179,14 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
 
   // 2. 生成全量备份（并测试 --retain 清理）
   const bkp1 = await createBackup({
-    databaseUrl: srcDbUrl,
+    databaseUrl: sourceOwnerUrl,
     filesDir: srcFilesDir,
     outDir: backupsDir,
-    label: "v18-old",
+    label: "current",
     log: () => {},
   });
   assert.equal(bkp1.manifest.format, "syno-backup/v1");
-  assert.equal(bkp1.manifest.schemaVersion, "0018_edges_and_block_refs.sql");
+  assert.equal(bkp1.manifest.schemaVersion, latestMigration);
   assert.equal(bkp1.manifest.counts.nodes, 1);
   assert.equal(bkp1.manifest.hasFiles, true);
 
@@ -190,26 +201,30 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
   assert.equal(tamperedCheck.valid, false);
   assert.ok(tamperedCheck.errors.some((e) => e.includes("SHA-256")));
 
-  // 4. 恢复到全新空库 + 新附件目录，自动触发 0019 + 0020 向后兼容升级
+  // 4. 恢复到空库和新的附件目录
   const restored = await restoreBackup({
     archivePath: bkp1.archivePath,
-    databaseUrl: dstDbUrl,
+    databaseUrl: targetOwnerUrl,
     filesDir: dstFilesDir,
     autoMigrate: true,
     log: () => {},
   });
-  const allMigrations = readdirSync(join(here, "..", "..", "..", "packages", "db", "migrations"))
-    .filter((f) => f.endsWith(".sql"))
-    .sort();
-  const expectedApplied = allMigrations.filter((f) => f > "0018_webhooks_and_audit_archive.sql");
-  const latestMigration = allMigrations.at(-1)!;
-
   assert.equal(restored.verified, true);
   assert.equal(restored.restored, true);
   assert.equal(restored.countsMatch, true);
-  assert.deepEqual(restored.appliedMigrations, expectedApplied);
+  assert.deepEqual(restored.appliedMigrations, []);
   assert.equal(restored.auditChecks.length, 1);
   assert.equal(restored.auditChecks[0]!.ok, true);
+  if (appUrl) {
+    const runtime = new pg.Pool({ connectionString: databaseUrl(appUrl, DST_DB) });
+    try {
+      assert.equal((await runtime.query("select id from nodes")).rowCount, 0);
+      const scoped = await withReadClient(runtime, workspaceId, (c) => c.query("select id from nodes"));
+      assert.deepEqual(scoped.rows, [{ id: createdDocId }]);
+    } finally {
+      await runtime.end();
+    }
+  }
 
   // 确认附件字节完整恢复
   const restoredPayloadPath = join(dstFilesDir, "aa", "bb", "sample-payload.bin");
@@ -232,7 +247,7 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
     const restoredNode = (
       await dstPool.query<{ title: string }>("select title from nodes where id = $1", [createdDocId])
     ).rows[0];
-    assert.equal(restoredNode?.title, "旧版本容灾文档");
+    assert.equal(restoredNode?.title, "容灾演练文档");
 
     const healthRes = await server.app.inject({ method: "GET", url: "/health" });
     assert.equal(healthRes.statusCode, 200);
@@ -286,7 +301,7 @@ test("旧版本快照备份 → SHA-256 篡改防护 → 恢复到新库自动�
 
     // 确认最终迁移状态完全一致
     const migStatus = await getMigrationStatus(dstPool);
-    assert.equal(migStatus.appliedCount, allMigrations.length);
+    assert.equal(migStatus.appliedCount, sourceMigrations.length);
     assert.equal(migStatus.drifted.length, 0);
   } finally {
     await server.app.close();

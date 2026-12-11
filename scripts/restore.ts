@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { restoreBackup } from "./lib/ops-backup.js";
+import { restoreBackup, maintenanceDatabaseUrl } from "./lib/ops-backup.js";
 
 function parseArgs(argv: string[]) {
   const out: {
@@ -32,15 +32,15 @@ if (args.help || !args.archivePath) {
   --verify-only            仅校验归档结构与 SHA-256 校验和，不改动数据库与附件
   --yes, -y                确认覆盖目标数据库（非演练模式必须显式传入）
   --no-migrate             恢复后不自动执行向后兼容增量迁移
-  --database-url <URL>     覆盖目标 DATABASE_URL
+  --database-url <URL>     覆盖目标 MIGRATION_DATABASE_URL / DATABASE_URL
   --files-dir <目录>       覆盖附件恢复目录（默认 SYNO_FILES_DIR 或 .data/files）
   --pg-container <名称>    显式指定 Postgres Docker 容器名`);
   process.exit(args.help ? 0 : 1);
 }
 
-const databaseUrl = args.databaseUrl ?? process.env.DATABASE_URL;
+const databaseUrl = maintenanceDatabaseUrl(args.databaseUrl);
 if (!databaseUrl && !args.verifyOnly) {
-  console.error("缺少 DATABASE_URL，请检查 .env 或传入 --database-url");
+  console.error("缺少 MIGRATION_DATABASE_URL 或 DATABASE_URL，请检查 .env 或传入 --database-url");
   process.exit(1);
 }
 

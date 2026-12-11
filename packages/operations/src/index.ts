@@ -660,22 +660,20 @@ const MUTATING_ZERO_RISK_OPS = new Set([
   "webhook.flushOutbox",
 ]);
 
-const READ_ONLY_OPS = new Set(ALL.filter((op) => op.baseRisk === 0 && !MUTATING_ZERO_RISK_OPS.has(op.name)).map((op) => op.name));
+const READ_ONLY_OPS = new Set(ALL.filter((op) => op.baseRisk === 0 && !MUTATING_ZERO_RISK_OPS.has(op.name)));
 
 export class OperationRegistry {
   private readonly byName = new Map<string, AnyOp>();
-  private readonly readOnlyOps = new Set<string>();
   private readonly middlewares: OpMiddleware[] = [];
   private cachedMcpNameMap: Map<string, string> | null = null;
   private cachedMcpTools: unknown[] | null = null;
 
   constructor(ops: AnyOp[] = ALL) {
     for (const raw of ops) {
-      const op = withRationale(raw);
+      const op = withRationale({ ...raw, readOnly: raw.baseRisk === 0 && (raw.readOnly ?? READ_ONLY_OPS.has(raw)) });
       const name = (op as { name: string }).name;
       if (this.byName.has(name)) throw new Error(`重复的操作名: ${name}`);
       this.byName.set(name, op);
-      if (ALL.includes(raw) && READ_ONLY_OPS.has(name)) this.readOnlyOps.add(name);
     }
   }
 
@@ -687,7 +685,6 @@ export class OperationRegistry {
       throw new Error("操作名不能为空");
     }
     this.byName.set(name, op);
-    this.readOnlyOps.delete(name);
     this.cachedMcpNameMap = null;
     this.cachedMcpTools = null;
   }
@@ -696,7 +693,6 @@ export class OperationRegistry {
   unregister(name: string): boolean {
     const removed = this.byName.delete(name);
     if (removed) {
-      this.readOnlyOps.delete(name);
       this.cachedMcpNameMap = null;
       this.cachedMcpTools = null;
     }
@@ -770,7 +766,7 @@ export class OperationRegistry {
         innerOp.target(innerInput, opCtx),
         opCtx.pool,
       );
-      if (!this.readOnlyOps.has(opName)) await assertWorkspaceAcceptsAgentWrites(c, opCtx);
+      if (innerOp.baseRisk !== 0 || !innerOp.readOnly) await assertWorkspaceAcceptsAgentWrites(c, opCtx);
       const innerAssessment = await assessOpRisk(c, innerOp, innerInput, opCtx);
       opCtx.effectiveRisk = innerAssessment.risk;
       opCtx.audit.audited = false;
@@ -794,7 +790,7 @@ export class OperationRegistry {
     ctx.externalProposalUpdates = [];
     let turnedIntoProposal = false;
 
-    const isPureReadOp = this.readOnlyOps.has(op.name);
+    const isPureReadOp = op.baseRisk === 0 && op.readOnly === true;
     let result = isPureReadOp
       ? await withReadClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
           try {
