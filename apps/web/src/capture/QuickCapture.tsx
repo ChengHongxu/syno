@@ -86,8 +86,8 @@ export default function QuickCapture({
         onClose();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
   const draft: CaptureDraft = { kind, text, sourceUrl, sourceTitle };

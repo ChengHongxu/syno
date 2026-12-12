@@ -1977,7 +1977,6 @@ export default function ProposalInbox({
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             maxLength={500}
-            autoFocus
           />
           <label className={styles.guidelineCheckRow}>
             <input

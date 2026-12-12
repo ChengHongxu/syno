@@ -30,6 +30,7 @@ interface Props {
   favoriteNodes: NavNode[];
   inboxCounts: InboxCounts;
   presence: PresenceEntry[];
+  agentRefreshKey: number;
   creating: boolean;
   canCreate: boolean;
   busyImport: boolean;
@@ -178,6 +179,7 @@ export default function HomePane({
   favoriteNodes,
   inboxCounts,
   presence,
+  agentRefreshKey,
   creating,
   canCreate,
   busyImport,
@@ -209,7 +211,7 @@ export default function HomePane({
       if (!cancelled) setTasks(tasks);
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [token]);
+  }, [token, agentRefreshKey]);
 
   useEffect(() => {
     if (!spaceId) return;

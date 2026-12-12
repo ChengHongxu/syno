@@ -1,5 +1,5 @@
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
-import { lazy, Suspense, useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -116,12 +116,15 @@ interface Props {
   embedded?: boolean;
   page?: boolean;
   presence?: PresenceEntry[];
+  agentRefreshKey?: number;
 }
 
 type View = "list" | "create" | "detail";
 type ListTab = "agents" | "tasks";
 
-export default function AgentPage({ token, onClose, onOpenPermissions, embedded = false, page = false, presence }: Props) {
+export default function AgentPage({
+  token, onClose, onOpenPermissions, embedded = false, page = false, presence, agentRefreshKey = 0,
+}: Props) {
   const [view, setView] = useState<View>("list");
   const [listTab, setListTab] = useState<ListTab>("agents");
   const [agents, setAgents] = useState<AgentView[]>([]);
@@ -140,8 +143,12 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
   const [tasksError, setTasksError] = useState<string | null>(null);
   const [taskStatusFilter, setTaskStatusFilter] = useState<AgentTaskStatus | "all">("all");
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
+  const agentsRequest = useRef(0);
+  const tasksRequest = useRef(0);
+  const previousRefreshKey = useRef(agentRefreshKey);
 
   const loadAgents = useCallback(async () => {
+    const request = ++agentsRequest.current;
     setLoading(true);
     setError(null);
     try {
@@ -150,11 +157,11 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
         { kind: "agent" },
         token,
       );
-      setAgents(data.principals);
+      if (request === agentsRequest.current) setAgents(data.principals);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (request === agentsRequest.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (request === agentsRequest.current) setLoading(false);
     }
   }, [token]);
 
@@ -168,6 +175,7 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
   }, [token]);
 
   const loadTasks = useCallback(async (statusFilter: AgentTaskStatus | "all" = taskStatusFilter) => {
+    const request = ++tasksRequest.current;
     setTasksLoading(true);
     setTasksError(null);
     try {
@@ -179,24 +187,29 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
         },
         token,
       );
-      setTasks(Array.isArray(data.tasks) ? data.tasks : []);
+      if (request === tasksRequest.current) setTasks(Array.isArray(data.tasks) ? data.tasks : []);
     } catch (e) {
-      setTasksError(e instanceof Error ? e.message : "加载任务队列失败");
+      if (request === tasksRequest.current) setTasksError(e instanceof Error ? e.message : "加载任务队列失败");
     } finally {
-      setTasksLoading(false);
+      if (request === tasksRequest.current) setTasksLoading(false);
     }
   }, [token, taskStatusFilter]);
 
   useEffect(() => {
     void loadAgents();
-    void loadFreezeState();
-  }, [loadAgents, loadFreezeState]);
+  }, [loadAgents, agentRefreshKey]);
 
   useEffect(() => {
-    if (view === "list" && listTab === "tasks") {
+    void loadFreezeState();
+  }, [loadFreezeState]);
+
+  useEffect(() => {
+    const shouldRefresh = previousRefreshKey.current !== agentRefreshKey;
+    previousRefreshKey.current = agentRefreshKey;
+    if (shouldRefresh || (view === "list" && listTab === "tasks")) {
       void loadTasks(taskStatusFilter);
     }
-  }, [view, listTab, taskStatusFilter, loadTasks]);
+  }, [view, listTab, taskStatusFilter, loadTasks, agentRefreshKey]);
 
   async function applyGlobalFreeze(frozen: boolean, reason?: string) {
     if (freezeBusy) return;

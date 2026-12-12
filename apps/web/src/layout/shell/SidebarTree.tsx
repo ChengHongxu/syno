@@ -405,7 +405,11 @@ const TreeRow = memo(function TreeRow({
     const close = (e: MouseEvent) => {
       if (rowRef.current && !rowRef.current.contains(e.target as Node)) onRowMenu(null);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onRowMenu(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      onRowMenu(null);
+    };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -560,7 +564,6 @@ const TreeRow = memo(function TreeRow({
               e.stopPropagation();
               onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
             }}
-            onKeyDown={(e) => e.stopPropagation()}
           >
             <MoreIcon />
           </button>
@@ -581,8 +584,10 @@ const TreeRow = memo(function TreeRow({
                 defaultValue={node.title}
                 aria-label="新标题"
                 onKeyDown={(e) => {
+                  const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+                  if (e.key === "Escape" && !composing) return;
                   e.stopPropagation();
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (composing) return;
                   if (e.key === "Enter") {
                     onRename(node, e.currentTarget.value);
                     onRowMenu(null);

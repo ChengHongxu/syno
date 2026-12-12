@@ -1,5 +1,5 @@
 import { Suspense, useMemo } from "react";
-import type { RefObject } from "react";
+import type { ComponentType, RefObject } from "react";
 import type { BlockIdExport } from "@syno/editor";
 import type { CaptureDraft } from "../../capture/capture-blocks.ts";
 import {
@@ -28,20 +28,30 @@ import type {
   SpaceRow,
 } from "./types.ts";
 
-const QuickCapture = lazyPanel(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
-const SearchPalette = lazyPanel(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
-const AllPagesModal = lazyPanel(() => import("../AllPagesModal.tsx"), (m) => m.default);
-const ProposalInbox = lazyPanel(() => import("../../proposals/ProposalInbox.tsx"), (m) => m.default);
-const NodePermissionsModal = lazyPanel(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
-const ShareModal = lazyPanel(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
-const WorkspaceSettingsModal = lazyPanel(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
-const TrashModal = lazyPanel(() => import("../TrashModal.tsx"), (m) => m.default);
-const MoveNodeModal = lazyPanel(() => import("../MoveNodeModal.tsx"), (m) => m.default);
-const SinglePageExportModal = lazyPanel(() => import("../SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
-const WorkspaceAccountMenu = lazyPanel(() => import("../WorkspaceAccountMenu.tsx"), (m) => m.default);
-const AgentQuickStartModal = lazyPanel(() => import("../../agents/AgentQuickStartModal.tsx"), (m) => m.default);
-const AgentTaskDispatchModal = lazyPanel(() => import("../../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
-const GraphViewModal = lazyPanel(() => import("../../editor/nodelink/GraphViewModal.tsx"), (m) => m.default);
+function lazyModal<M, P extends object>(load: () => Promise<M>, pick: (module: M) => ComponentType<P>) {
+  const Panel = lazyPanel(load, pick);
+  const Modal = (props: P) => (
+    <Suspense fallback={null}>
+      <Panel {...props} />
+    </Suspense>
+  );
+  return Object.assign(Modal, { preload: Panel.preload });
+}
+
+const QuickCapture = lazyModal(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
+const SearchPalette = lazyModal(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
+const AllPagesModal = lazyModal(() => import("../AllPagesModal.tsx"), (m) => m.default);
+const ProposalInbox = lazyModal(() => import("../../proposals/ProposalInbox.tsx"), (m) => m.default);
+const NodePermissionsModal = lazyModal(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
+const ShareModal = lazyModal(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
+const WorkspaceSettingsModal = lazyModal(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
+const TrashModal = lazyModal(() => import("../TrashModal.tsx"), (m) => m.default);
+const MoveNodeModal = lazyModal(() => import("../MoveNodeModal.tsx"), (m) => m.default);
+const SinglePageExportModal = lazyModal(() => import("../SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
+const WorkspaceAccountMenu = lazyModal(() => import("../WorkspaceAccountMenu.tsx"), (m) => m.default);
+const AgentQuickStartModal = lazyModal(() => import("../../agents/AgentQuickStartModal.tsx"), (m) => m.default);
+const AgentTaskDispatchModal = lazyModal(() => import("../../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
+const GraphViewModal = lazyModal(() => import("../../editor/nodelink/GraphViewModal.tsx"), (m) => m.default);
 
 export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
@@ -170,6 +180,7 @@ export interface ShellModalsProps {
   agentDispatchOpen: boolean;
   onOpenAgentDispatch: () => void;
   onCloseAgentDispatch: () => void;
+  onRefreshAgents: () => void;
 
   moveTargetNode: NavNode | null;
   onMoveNode: (
@@ -258,6 +269,7 @@ export default function ShellModals(props: ShellModalsProps) {
     agentDispatchOpen,
     onOpenAgentDispatch,
     onCloseAgentDispatch,
+    onRefreshAgents,
     moveTargetNode,
     onMoveNode,
     onCloseMoveTarget,
@@ -420,7 +432,7 @@ export default function ShellModals(props: ShellModalsProps) {
   };
 
   return (
-    <Suspense fallback={null}>
+    <>
       {accountMenuOpen && !collapsed && (
         <WorkspaceAccountMenu
           token={token}
@@ -487,7 +499,7 @@ export default function ShellModals(props: ShellModalsProps) {
             onRefreshInboxCount();
           }}
           onNavigateNode={(nodeId, blockId) => {
-            onCloseInboxState();
+            onCloseInbox();
             navigateWithOptionalBlock(nodeId, blockId);
           }}
           onCountsChange={onInboxCountsChange}
@@ -589,39 +601,37 @@ export default function ShellModals(props: ShellModalsProps) {
       )}
 
       {agentQuickStartOpen && (
-        <Suspense fallback={null}>
-          <AgentQuickStartModal
-            open={agentQuickStartOpen}
-            token={token}
-            onClose={onCloseAgentQuickStart}
-          />
-        </Suspense>
+        <AgentQuickStartModal
+          open={agentQuickStartOpen}
+          token={token}
+          onClose={onCloseAgentQuickStart}
+          onAgentCreated={onRefreshAgents}
+        />
       )}
 
       {agentDispatchOpen && (
-        <Suspense fallback={null}>
-          <AgentTaskDispatchModal
-            open={agentDispatchOpen}
-            token={token}
-            nodeId={activeNode?.id ?? null}
-            nodeTitle={activeNode ? (docTitle || activeNode.title || "无标题") : null}
-            spaceId={activeNode?.spaceId ?? defaultSpaceId}
-            spaceName={spaceName}
-            onClose={onCloseAgentDispatch}
-            onConnectAgent={onOpenAgentQuickStart}
-            onDispatched={(res) => {
-              onNotice({
-                title: `已向 ${res.agentName} 创建任务 #${res.taskId.slice(-6)}`,
-                hint:
-                  res.matchedWebhooks > 0
-                    ? `已写入任务队列并触发 ${res.matchedWebhooks} 个 Webhook`
-                    : res.nodeId
-                      ? "已写入任务队列、审计链与文档待办提及"
-                      : "已写入 Agent 任务队列与审计链",
-              });
-            }}
-          />
-        </Suspense>
+        <AgentTaskDispatchModal
+          open={agentDispatchOpen}
+          token={token}
+          nodeId={activeNode?.id ?? null}
+          nodeTitle={activeNode ? (docTitle || activeNode.title || "无标题") : null}
+          spaceId={activeNode?.spaceId ?? defaultSpaceId}
+          spaceName={spaceName}
+          onClose={onCloseAgentDispatch}
+          onConnectAgent={onOpenAgentQuickStart}
+          onDispatched={(res) => {
+            onRefreshAgents();
+            onNotice({
+              title: `已向 ${res.agentName} 创建任务 #${res.taskId.slice(-6)}`,
+              hint:
+                res.matchedWebhooks > 0
+                  ? `已写入任务队列并触发 ${res.matchedWebhooks} 个 Webhook`
+                  : res.nodeId
+                    ? "已写入任务队列、审计链与文档待办提及"
+                    : "已写入 Agent 任务队列与审计链",
+            });
+          }}
+        />
       )}
 
       {moveTargetNode && (
@@ -669,6 +679,6 @@ export default function ShellModals(props: ShellModalsProps) {
           onClose={onCloseGraph}
         />
       )}
-    </Suspense>
+    </>
   );
 }

@@ -1135,75 +1135,6 @@ button.navItem:focus-visible,
   50%      { opacity: 0.45; }
 }
 
-.emptyState {
-  margin: 120px auto 0;
-  max-width: 400px;
-  text-align: center;
-}
-
-.emptyTitle {
-  font-family: var(--font-prose);
-  font-size: 20px;
-  color: var(--ink);
-  margin-bottom: 8px;
-}
-
-.emptyBody {
-  font-size: 13px;
-  color: var(--ink-3);
-  line-height: 1.7;
-}
-
-/* 空状态的三个入口：并排，窄屏自动折行 */
-.emptyActions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 24px;
-}
-
-.emptyAction {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 0 var(--space-md);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background var(--dur-hover) ease, border-color var(--dur-hover) ease, color var(--dur-hover) ease, transform var(--dur-fast) ease;
-}
-
-.emptyAction:hover:not(:disabled) {
-  color: var(--ink);
-  border-color: var(--hairline-strong);
-  background: var(--hover);
-}
-
-.emptyAction:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.emptyAction:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.emptyAction svg { flex: none; }
-
-.emptyHint {
-  margin-top: var(--space-lg);
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
 /* 顶栏快捷操作按钮（权限、分享等） */
 .topbarActionBtn {
   display: inline-flex;
@@ -1751,9 +1682,6 @@ button.navItem:focus-visible,
 
 /* ── R4 (#13 / D-R7)：窄屏（≤ 640px）顶栏与触控目标，放在文件末尾以确保覆盖基础规则 ── */
 @media (max-width: 640px) {
-  /* 窄屏遮罩一开就是抽屉，空状态在正文里，上面那段 120px 会把入口挤出首屏 */
-  .emptyState { margin-top: 56px; padding: 0 var(--space-xs); }
-  .emptyAction { flex: 1 1 140px; justify-content: center; }
   .topbar {
     min-height: 48px;
     height: 48px;

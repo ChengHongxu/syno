@@ -276,6 +276,8 @@ export default function Shell({ token, onLogout }: Props) {
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
   const [agentDispatchOpen, setAgentDispatchOpen] = useState(false);
+  const [agentRefreshKey, setAgentRefreshKey] = useState(0);
+  const refreshAgents = useCallback(() => setAgentRefreshKey((key) => key + 1), []);
   const [graphState, setGraphState] = useState<{ open: boolean; mode: "global" | "local" }>({
     open: false,
     mode: "global",
@@ -1134,7 +1136,7 @@ export default function Shell({ token, onLogout }: Props) {
       />
 
       {/* ── Main ── */}
-      <div className={styles.main} data-panel-open={String(panelOpen)}>
+      <div className={styles.main} data-panel-open={String(panelOpen)} inert={inboxOpen && !narrow}>
         <div className={styles.canvas}>
           <input
             id="syno-import-md-input"
@@ -1322,6 +1324,7 @@ export default function Shell({ token, onLogout }: Props) {
                   embedded
                   page
                   presence={presence}
+                  agentRefreshKey={agentRefreshKey}
                   onClose={goHome}
                   onOpenPermissions={(principalId) => setSettingsState({ open: true, tab: "permissions", object: null, principalId })}
                 />
@@ -1335,6 +1338,7 @@ export default function Shell({ token, onLogout }: Props) {
                   favoriteNodes={favoriteNodes}
                   inboxCounts={inboxCounts}
                   presence={presence}
+                  agentRefreshKey={agentRefreshKey}
                   creating={creating}
                   canCreate={Boolean(defaultSpaceId)}
                   busyImport={busy !== null}
@@ -1458,9 +1462,9 @@ export default function Shell({ token, onLogout }: Props) {
             offlinePendingCount={offlinePendingItems.length}
             inboxCounts={inboxCounts}
             onGoHome={goHome}
-            onOpenSearch={() => openSearchPalette("all")}
+            onOpenSearch={onOpenSearchAll}
             onOpenCapture={() => setCapture({})}
-            onOpenInbox={() => openInbox("proposals")}
+            onOpenInbox={onOpenInboxProp}
           />
         )}
 
@@ -1533,6 +1537,7 @@ export default function Shell({ token, onLogout }: Props) {
             agentDispatchOpen={agentDispatchOpen}
             onOpenAgentDispatch={() => setAgentDispatchOpen(true)}
             onCloseAgentDispatch={() => setAgentDispatchOpen(false)}
+            onRefreshAgents={refreshAgents}
             moveTargetNode={moveTargetNode}
             onMoveNode={moveNode}
             onCloseMoveTarget={() => setMoveTargetNode(null)}
