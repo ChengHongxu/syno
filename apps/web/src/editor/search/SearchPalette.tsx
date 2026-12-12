@@ -51,6 +51,7 @@ export interface PaletteCommand {
   id: string;
   label: string;
   hint: string;
+  group?: string;
   icon: React.ReactNode;
   keywords: string;
   run: () => void;
@@ -283,11 +284,14 @@ export default function SearchPalette({
 
   const rows = useMemo<PaletteRow[]>(() => {
     const out: PaletteRow[] = [];
+    const addCommands = (items: PaletteCommand[]) => {
+      for (const command of items) {
+        out.push({ kind: "command", group: command.group ?? "快捷命令", command });
+      }
+    };
 
     if (effectiveMode === "commands") {
-      for (const cmd of matchedCommands) {
-        out.push({ kind: "command", group: "快捷命令", command: cmd });
-      }
+      addCommands(matchedCommands);
       return out;
     }
 
@@ -295,11 +299,7 @@ export default function SearchPalette({
       for (const h of recents) {
         out.push({ kind: "hit", group: "最近编辑", hit: h });
       }
-      if (effectiveMode === "all") {
-        for (const cmd of commands) {
-          out.push({ kind: "command", group: "快捷命令", command: cmd });
-        }
-      }
+      if (effectiveMode === "all") addCommands(commands);
       return out;
     }
 
@@ -314,11 +314,7 @@ export default function SearchPalette({
       });
     }
 
-    if (effectiveMode === "all" && matchedCommands.length > 0) {
-      for (const cmd of matchedCommands) {
-        out.push({ kind: "command", group: "快捷命令", command: cmd });
-      }
-    }
+    if (effectiveMode === "all") addCommands(matchedCommands);
 
     return out;
   }, [effectiveMode, effectiveQuery, recents, hits, commands, matchedCommands]);
@@ -632,7 +628,7 @@ export default function SearchPalette({
             role="listbox"
             aria-label="检索与命令结果"
           >
-            {error ? (
+            {error && rows.length === 0 ? (
               <p className={styles.hint}>{error}</p>
             ) : rows.length === 0 ? (
               <EmptyState>

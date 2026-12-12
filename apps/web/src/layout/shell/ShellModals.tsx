@@ -16,7 +16,7 @@ import type {
 } from "../../editor/search/SearchPalette.tsx";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
-import type { CategoryTab as InboxCategoryTab } from "../../proposals/ProposalInbox.tsx";
+import type { CategoryTab as InboxCategoryTab, InboxCounts } from "../../proposals/ProposalInbox.tsx";
 import { filterNodesBySpace } from "../space-scope.ts";
 import { lazyPanel } from "./lazyPanels.ts";
 import type {
@@ -140,7 +140,7 @@ export interface ShellModalsProps {
   inboxOpen: boolean;
   inboxTabRequest: { tab: InboxCategoryTab; version: number } | null;
   onCloseInbox: () => void;
-  onInboxCountsChange: (total: number) => void;
+  onInboxCountsChange: (counts: InboxCounts) => void;
 
   capture: Partial<CaptureDraft> | null;
   onCloseCapture: () => void;
@@ -276,6 +276,12 @@ export default function ShellModals(props: ShellModalsProps) {
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const effectiveTheme = resolveEffectiveTheme(themePref);
+    const openSettings = (tab: SettingsState["tab"], object: string | null = null) => {
+      onCloseInboxState();
+      onCloseTrash();
+      onCloseDrawer();
+      onSetSettingsState({ open: true, tab, object, principalId: null });
+    };
     const list: PaletteCommand[] = [
       {
         id: "new-doc",
@@ -309,16 +315,7 @@ export default function ShellModals(props: ShellModalsProps) {
         hint: "成员、Agent、权限与导入导出",
         icon: <SettingsIcon size={16} />,
         keywords: "settings workspace shezhi 设置 工作区",
-        run: () => {
-          onCloseInboxState();
-          onCloseTrash();
-          onSetSettingsState({
-            open: true,
-            tab: "general",
-            object: activeNode ? `node:${activeNode.id}` : null,
-            principalId: null,
-          });
-        },
+        run: () => openSettings("general", activeNode ? `node:${activeNode.id}` : null),
       },
       {
         id: "connect-agent",
@@ -374,6 +371,22 @@ export default function ShellModals(props: ShellModalsProps) {
       run: onGoHome,
     });
 
+    for (const [tab, label, hint, keywords] of [
+      ["automations", "自动化规则", "设置工作区触发条件与操作", "automation rules 自动化 规则"],
+      ["templates", "模板与 Prompt", "管理工作区模板与提示词", "template prompt 模板 提示词"],
+      ["mcpApps", "MCP Apps", "管理工作区的 MCP 应用", "mcp apps 应用"],
+    ] as const) {
+      list.push({
+        id: tab,
+        label,
+        hint,
+        group: "扩展与自动化",
+        icon: <SettingsIcon size={16} />,
+        keywords: `extension plugin 扩展 插件 ${keywords}`,
+        run: () => openSettings(tab),
+      });
+    }
+
     return list;
   }, [
     themePref,
@@ -383,6 +396,7 @@ export default function ShellModals(props: ShellModalsProps) {
     onCreateCollection,
     onChangeTheme,
     onCloseInboxState,
+    onCloseDrawer,
     onCloseTrash,
     onSetSettingsState,
     onOpenAgentQuickStart,

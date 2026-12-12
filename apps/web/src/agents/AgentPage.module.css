@@ -20,6 +20,17 @@
   box-shadow: none;
 }
 
+.panelPage {
+  max-width: 1040px;
+  min-height: 360px;
+  margin-inline: auto;
+  background: var(--paper);
+}
+
+.panelPage .header {
+  background: transparent;
+}
+
 /* ── Header ───────────────────────────────────────────────────── */
 
 .header {
@@ -128,12 +139,26 @@
   display: flex;
   align-items: center;
   gap: var(--space-md);
+  width: 100%;
+  min-height: 44px;
   padding: var(--space-sm) var(--space-sm);
   border-radius: var(--radius-sm);
+  text-align: left;
   cursor: pointer;
   transition: background var(--dur-hover) ease-in;
 }
 .agentItem:hover { background: var(--surface-sunk); }
+
+.agentItem:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.agentPresence {
+  color: var(--agent-ink);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
 
 .agentAvatar {
   width: 28px;

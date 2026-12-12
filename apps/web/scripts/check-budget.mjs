@@ -27,7 +27,7 @@ export const BUDGET = {
 };
 
 /** 这些 chunk 出现在首屏图里就是回归：它们只该在打开文档或点开面板时加载 */
-const FORBIDDEN_FIRST_SCREEN = [/^editor-/, /^EditorPane-/, /^zod-/, /^edit-stamp-/];
+const FORBIDDEN_FIRST_SCREEN = [/^editor-/, /^EditorPane-/, /^zod-/, /^edit-stamp-/, /^AgentPage-/];
 
 const kb = (n) => n / 1024;
 const gz = (file) => gzipSync(readFileSync(join(DIST, file)), { level: 9 }).length;

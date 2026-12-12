@@ -23,6 +23,8 @@ export interface ModalProps {
   'aria-label'?: string;
   drawer?: boolean;
   inline?: boolean;
+  /** 桌面侧栏等区域可继续操作时，使用非模态面板 */
+  modal?: boolean;
 }
 
 /**
@@ -60,7 +62,7 @@ export const Modal: React.FC<ModalProps> = ({
   size = 'md',
   closeOnOverlayClick = true,
   showCloseButton = true,
-  transparent, className, 'aria-label': label, drawer, inline,
+  transparent, className, 'aria-label': label, drawer, inline, modal = true,
 }) => {
   const contentRef = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -72,6 +74,7 @@ export const Modal: React.FC<ModalProps> = ({
     // 关闭后把焦点还回去。不还的话，焦点随 portal 一起丢掉，键盘用户
     // 会落回 document.body，接着按 Tab 是从页面最开头走
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const content = contentRef.current;
 
     const focusables = (): HTMLElement[] => {
       const root = contentRef.current;
@@ -86,11 +89,12 @@ export const Modal: React.FC<ModalProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (!modal && e.defaultPrevented) return;
         e.preventDefault();
         close.current();
         return;
       }
-      if (e.key !== 'Tab') return;
+      if (!modal || e.key !== 'Tab') return;
 
       // 焦点陷阱：弹层里没有可聚焦元素时，Tab 原地吃掉，别漏到后面的页面
       const items = focusables();
@@ -119,9 +123,13 @@ export const Modal: React.FC<ModalProps> = ({
       }
     };
 
-    document.addEventListener('keydown', handleKeyDown);
     const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (modal) {
+      document.addEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = 'hidden';
+    } else {
+      window.addEventListener('keydown', handleKeyDown);
+    }
 
     // 打开时先把焦点送进弹层，否则第一次 Tab 是从页面起点走的
     const raf = requestAnimationFrame(() => {
@@ -130,12 +138,17 @@ export const Modal: React.FC<ModalProps> = ({
     });
 
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = previousOverflow;
+      if (modal) {
+        document.removeEventListener('keydown', handleKeyDown);
+        document.body.style.overflow = previousOverflow;
+      } else {
+        window.removeEventListener('keydown', handleKeyDown);
+      }
       cancelAnimationFrame(raf);
-      previouslyFocused?.focus?.();
+      const active = document.activeElement;
+      if (modal || active === document.body || content?.contains(active)) previouslyFocused?.focus?.();
     };
-  }, [open]);
+  }, [open, modal]);
 
   if (!open) return null;
 
@@ -147,10 +160,10 @@ export const Modal: React.FC<ModalProps> = ({
   };
 
   const dialog = (
-    <div className="modal-overlay" data-transparent={transparent || undefined} data-drawer={drawer || undefined} onMouseDown={handleOverlayClick}>
+    <div className="modal-overlay" data-transparent={transparent || undefined} data-drawer={drawer || undefined} data-nonmodal={!modal || undefined} onMouseDown={handleOverlayClick}>
       <div
         ref={contentRef}
-        className={className ?? `modal-content modal-content-${size}`} role="dialog" aria-modal="true" aria-label={label ?? title}
+        className={className ?? `modal-content modal-content-${size}`} role="dialog" aria-modal={modal || undefined} aria-label={label ?? title}
         tabIndex={-1}
       >
         {(title || showCloseButton) && (

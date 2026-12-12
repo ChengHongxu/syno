@@ -26,7 +26,7 @@
 
 .railHandle:hover,
 .railHandle[data-dragging="true"] {
-  background: var(--agent);
+  background: var(--accent);
 }
 
 /* ── Rail ── */
@@ -501,14 +501,22 @@ button.navItem:focus-visible,
   flex-shrink: 0;
 }
 
-.collapsedInboxDot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+.navStatusDot {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: var(--radius-pill);
-  background: var(--danger);
+  background: var(--accent);
+}
+
+.navStatusDot[data-agent] {
+  background: var(--agent);
+}
+
+.shell[data-rail-collapsed="true"] .navStatusDot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
   box-shadow: 0 0 0 2px var(--surface-sunk);
   pointer-events: none;
 }
@@ -793,51 +801,6 @@ button.navItem:focus-visible,
   width: 16px;
   height: 16px;
 }
-
-.agentStatus {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  margin: 0 var(--space-sm) var(--space-xs);
-  padding: var(--space-6) var(--space-sm);
-  border-radius: var(--radius-md);
-  background: var(--agent-wash);
-  border: none;
-  width: calc(100% - var(--space-sm) * 2);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
-}
-
-.agentStatus:hover {
-  background: color-mix(in srgb, var(--agent-wash) 80%, var(--hover));
-}
-
-.agentStatus:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-.agentDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--agent);
-  flex-shrink: 0;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--agent) 20%, transparent);
-}
-
-.agentLabel {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--agent-ink);
-}
-.agentCount { margin-left: auto; flex-shrink: 0; font-size: var(--text-2xs); color: var(--agent); }
 
 /* ── Main ── */
 .main {
@@ -1219,12 +1182,12 @@ button.navItem:focus-visible,
 
 .emptyAction:hover:not(:disabled) {
   color: var(--ink);
-  border-color: var(--agent);
-  background: var(--agent-wash);
+  border-color: var(--hairline-strong);
+  background: var(--hover);
 }
 
 .emptyAction:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -1345,7 +1308,7 @@ button.navItem:focus-visible,
 }
 
 .menuItem:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
 
@@ -1905,8 +1868,8 @@ button.navItem:focus-visible,
     height: 16px;
     padding: 0 var(--space-xs);
     border-radius: var(--radius-pill);
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--tag-blue-bg);
+    color: var(--tag-blue-ink);
     font-size: var(--text-2xs);
     font-weight: 600;
     line-height: 1;

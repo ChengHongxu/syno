@@ -118,12 +118,12 @@
 .input:focus,
 .inputSans:focus {
   outline: none;
-  border-color: var(--agent);
+  border-color: var(--focus);
 }
 
 .input:focus-visible,
 .inputSans:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -138,16 +138,16 @@
 .btn {
   margin-top: 4px;
   padding: var(--space-sm);
-  background: var(--agent);
-  color: var(--on-accent);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
   font-weight: 500;
   font-size: 14px;
   border-radius: var(--radius);
-  transition: opacity 100ms ease, transform 50ms ease;
+  transition: background 100ms ease, transform 50ms ease;
 }
 
 .btn:hover:not(:disabled) {
-  opacity: 0.88;
+  background: var(--btn-primary-bg-hover);
 }
 
 .btn:disabled {

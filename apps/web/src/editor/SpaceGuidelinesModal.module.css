@@ -117,8 +117,8 @@
   font-weight: 500;
   padding: var(--space-2xs) var(--space-6);
   border-radius: var(--radius-pill);
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
   white-space: nowrap;
 }
 

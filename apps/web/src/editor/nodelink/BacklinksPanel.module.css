@@ -90,7 +90,7 @@
 }
 
 .item:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -123,8 +123,8 @@
 
 .kindBadge[data-kind="block_ref"],
 .kindBadge[data-kind="embeds"] {
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
 }
 
 .subSection {

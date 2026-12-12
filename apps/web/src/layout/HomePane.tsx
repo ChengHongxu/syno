@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { EmptyState } from "@syno/ui";
 import { callOp, getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
-import { formatShortcut } from "../lib/shortcuts.ts";
+import { TASK_STATUS_LABEL, type AgentTaskView } from "../agents/agent-tasks.ts";
 import {
   formatRelativeTimeZh,
   readPageCover,
@@ -19,20 +18,18 @@ import {
   StarIcon,
   TableIcon,
 } from "../components/icons.tsx";
+import type { PresenceEntry } from "../editor/EditorPane.tsx";
+import type { CategoryTab, InboxCounts } from "../proposals/ProposalInbox.tsx";
 import type { NavNode } from "./shell/types.ts";
 import styles from "./HomePane.module.css";
 
-export type HomeInboxTab = "proposals" | "mentions" | "stale" | "failedTasks";
-
 interface Props {
   token: string;
-  spaceId?: string | null;
-  spaceName: string;
-  spaceCount?: number;
+  spaceId: string | null;
   nodes: NavNode[];
   favoriteNodes: NavNode[];
-  inboxTotal: number;
-  inboxStaleCount: number;
+  inboxCounts: InboxCounts;
+  presence: PresenceEntry[];
   creating: boolean;
   canCreate: boolean;
   busyImport: boolean;
@@ -42,13 +39,20 @@ interface Props {
   onCreateCollection: () => void;
   onOpenCapture: () => void;
   onOpenSearch: () => void;
-  onOpenInbox: (tab?: HomeInboxTab) => void;
+  onOpenInbox: (tab: CategoryTab) => void;
   onImportMarkdown: () => void;
-  onConnectAgent?: () => void;
+  onConnectAgent: () => void;
+  onOpenAgents: () => void;
 }
 
 const MAX_EXCERPT_LEN = 120;
-const excerptCache = new Map<string, { updatedAt: string; text: string }>();
+const RECENT_LIMIT = 8;
+const INBOX_QUEUE = [
+  { tab: "proposals", label: "待批提案", detail: "审核 Agent 提交的修改" },
+  { tab: "mentions", label: "未读提及", detail: "查看提到你的内容" },
+  { tab: "stale", label: "过期知识", detail: "复盘待验证的页面" },
+  { tab: "failedTasks", label: "失败任务", detail: "查看任务失败原因" },
+] as const;
 
 function normalizeExcerpt(raw: string): string {
   const collapsed = raw.replace(/\s+/g, " ").trim();
@@ -113,32 +117,21 @@ function greetingPrefix(): string {
   return "晚上好";
 }
 
-function formatTodayZh(): string {
-  try {
-    return new Intl.DateTimeFormat("zh-CN", {
-      month: "long",
-      day: "numeric",
-      weekday: "long",
-    }).format(new Date());
-  } catch {
-    return "";
-  }
-}
-
 function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
   const [resolvedUrl, setResolvedUrl] = useState("");
+  const { type, value, positionY } = cover;
 
   useEffect(() => {
-    if (cover.type !== "url") {
+    if (type !== "url") {
       setResolvedUrl("");
       return;
     }
-    if (!isProtectedFileUrl(cover.value)) {
-      setResolvedUrl(cover.value);
+    if (!isProtectedFileUrl(value)) {
+      setResolvedUrl(value);
       return;
     }
     let cancelled = false;
-    const { promise, release } = acquireProtectedImageUrl(cover.value, token);
+    const { promise, release } = acquireProtectedImageUrl(value, token);
     promise
       .then((blobUrl) => {
         if (!cancelled) setResolvedUrl(blobUrl);
@@ -150,9 +143,9 @@ function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
       cancelled = true;
       release();
     };
-  }, [cover, token]);
+  }, [type, value, token]);
 
-  if (cover.type === "url") {
+  if (type === "url") {
     return (
       <div className={styles.cardCover}>
         {resolvedUrl ? (
@@ -160,7 +153,7 @@ function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
             src={resolvedUrl}
             alt=""
             className={styles.cardCoverImg}
-            style={{ objectPosition: `50% ${cover.positionY}%` }}
+            style={{ objectPosition: `50% ${positionY}%` }}
             loading="lazy"
           />
         ) : (
@@ -172,7 +165,7 @@ function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
   return (
     <div
       className={styles.cardCover}
-      style={{ background: cover.value }}
+      style={{ background: value }}
       aria-hidden
     />
   );
@@ -181,12 +174,10 @@ function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
 export default function HomePane({
   token,
   spaceId,
-  spaceName,
-  spaceCount = 1,
   nodes,
   favoriteNodes,
-  inboxTotal,
-  inboxStaleCount,
+  inboxCounts,
+  presence,
   creating,
   canCreate,
   busyImport,
@@ -199,465 +190,219 @@ export default function HomePane({
   onOpenInbox,
   onImportMarkdown,
   onConnectAgent,
+  onOpenAgents,
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
+  const [recent, setRecent] = useState<{ spaceId: string; nodes: NavNode[] } | null>(null);
+  const [agentCount, setAgentCount] = useState<number | null>(null);
+  const [tasks, setTasks] = useState<AgentTaskView[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    getPrincipalSelf(token)
-      .then((p) => {
-        if (!cancelled) setSelf(p);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    void getPrincipalSelf(token).then((principal) => {
+      if (!cancelled) setSelf(principal);
+    }).catch(() => {});
+    void callOp<{ principals: PrincipalSelf[] }>("principal.list", { kind: "agent" }, token).then(({ principals }) => {
+      if (!cancelled) setAgentCount(principals.length);
+    }).catch(() => {});
+    void callOp<{ tasks: AgentTaskView[] }>("agent.listTasks", { limit: 5 }, token).then(({ tasks }) => {
+      if (!cancelled) setTasks(tasks);
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [token]);
 
-  const recentNodes = useMemo(() => {
-    return [...nodes]
-      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-      .slice(0, 8);
-  }, [nodes]);
-
-  const [docExcerpts, setDocExcerpts] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const [id, entry] of excerptCache.entries()) {
-      init[id] = entry.text;
-    }
-    return init;
-  });
-
-  const effectiveSpaceId = spaceId ?? recentNodes[0]?.spaceId ?? null;
-
   useEffect(() => {
-    const cachedSync: Record<string, string> = {};
-    let hasCachedSync = false;
-    let missingCount = 0;
-
-    for (const node of recentNodes) {
-      if (node.type === "collection") continue;
-      if (readPageCover(node.props)) continue;
-      if (extractStaticExcerpt(node) !== null) continue;
-      const stamp = node.updatedAt ?? "";
-      if (typeof node.excerpt === "string") {
-        const text = normalizeExcerpt(node.excerpt);
-        excerptCache.set(node.id, { updatedAt: stamp, text });
-        cachedSync[node.id] = text;
-        hasCachedSync = true;
-        continue;
-      }
-      const cached = excerptCache.get(node.id);
-      if (cached && cached.updatedAt === stamp) {
-        cachedSync[node.id] = cached.text;
-        hasCachedSync = true;
-      } else {
-        missingCount += 1;
-      }
-    }
-
-    if (hasCachedSync) {
-      setDocExcerpts((prev) => {
-        for (const [id, text] of Object.entries(cachedSync)) {
-          if (prev[id] !== text) return { ...prev, ...cachedSync };
-        }
-        return prev;
-      });
-    }
-
-    if (missingCount === 0 || !effectiveSpaceId) return;
-
+    if (!spaceId) return;
     let cancelled = false;
-    void callOp<{ nodes: NavNode[] }>(
-      "node.list",
-      { spaceId: effectiveSpaceId, limit: 8, excludeTypes: ["record"], includeExcerpt: true },
-      token,
-    )
-      .then((res) => {
-        if (cancelled || !Array.isArray(res.nodes)) return;
-        const fetched: Record<string, string> = {};
-        for (const item of res.nodes) {
-          if (typeof item.excerpt !== "string") continue;
-          const text = normalizeExcerpt(item.excerpt);
-          excerptCache.set(item.id, { updatedAt: item.updatedAt ?? "", text });
-          fetched[item.id] = text;
-        }
-        if (Object.keys(fetched).length === 0) return;
-        setDocExcerpts((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const [id, text] of Object.entries(fetched)) {
-            if (next[id] !== text) {
-              next[id] = text;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      })
-      .catch(() => {});
+    void callOp<{ nodes: NavNode[] }>("node.list", {
+      spaceId,
+      sortBy: "updatedAt",
+      limit: RECENT_LIMIT,
+      excludeTypes: ["record"],
+      includeExcerpt: true,
+    }, token).then(({ nodes }) => {
+      if (!cancelled) setRecent({ spaceId, nodes });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [spaceId, token, nodes]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [recentNodes, effectiveSpaceId, token]);
-
-  const stats = useMemo(() => {
-    let docs = 0;
-    let collections = 0;
-    let verified = 0;
-    for (const n of nodes) {
-      if (n.type === "collection") collections += 1;
-      else docs += 1;
-      if (n.reviewState === "verified") verified += 1;
-    }
-    return { docs, collections, verified };
-  }, [nodes]);
-
-  const userName = self?.displayName || self?.handle || "";
-  const greetingText = userName ? `${greetingPrefix()}，${userName}` : greetingPrefix();
+  const localRecents = useMemo(() => [...nodes]
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+    .slice(0, RECENT_LIMIT), [nodes]);
+  const recentNodes = recent?.spaceId === spaceId ? recent.nodes : localRecents;
+  const onlineAgents = presence.filter((entry) => entry.kind === "agent");
+  const userName = self?.displayName || self?.handle;
+  const openPage = (event: React.MouseEvent<HTMLAnchorElement>, id: string) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onOpenNode(id);
+  };
 
   return (
     <div className={styles.home} data-testid="home-pane">
-      {/* 顶部问候与日期 */}
       <header className={styles.hero}>
-        <p className={styles.dateLine}>
-          {spaceName} · {formatTodayZh()}
-        </p>
         <h1 className={styles.greeting} data-testid="home-greeting">
-          {greetingText}
+          {greetingPrefix()}{userName ? `，${userName}` : ""}
         </h1>
+        <div className={styles.quickBar} role="group" aria-label="工作台操作">
+          <button type="button" className={styles.quickBtn} data-primary="true"
+            data-testid="home-new-doc" onClick={onCreateDoc} disabled={creating || !canCreate}>
+            <span aria-hidden>+</span> 新建文档
+          </button>
+          <button type="button" className={styles.quickBtn} data-testid="home-new-collection"
+            onClick={onCreateCollection} disabled={creating || !canCreate}>
+            <TableIcon size={16} /> 新建数据库
+          </button>
+          <button type="button" className={styles.quickBtn} data-testid="home-quick-capture" onClick={onOpenCapture}>
+            <BoltIcon size={16} /> 快速捕获
+          </button>
+          <button type="button" className={styles.quickBtn} data-testid="home-open-search" onClick={onOpenSearch}>
+            命令面板
+          </button>
+          <button type="button" className={styles.quickBtn} data-testid="home-import-markdown"
+            onClick={onImportMarkdown} disabled={!canCreate || busyImport}>
+            <ImportMdIcon /> 导入 Markdown
+          </button>
+        </div>
       </header>
 
-      {/* 快捷新建条 */}
-      <section className={styles.quickBar} aria-label="快捷操作">
-        <button
-          type="button"
-          className={styles.quickBtn}
-          data-primary="true"
-          onClick={onCreateDoc}
-          disabled={creating || !canCreate}
-          data-testid="home-new-doc"
-        >
-          <span className={styles.quickGlyph} aria-hidden>＋</span>
-          <span>新建文档</span>
-        </button>
-        <button
-          type="button"
-          className={styles.quickBtn}
-          onClick={onCreateCollection}
-          disabled={creating || !canCreate}
-          data-testid="home-new-collection"
-        >
-          <TableIcon size={16} className={styles.quickIcon} />
-          <span>新建数据库</span>
-        </button>
-        <button
-          type="button"
-          className={styles.quickBtn}
-          onClick={onImportMarkdown}
-          disabled={!canCreate || busyImport}
-          data-testid="home-import-markdown"
-        >
-          <ImportMdIcon className={styles.quickIcon} />
-          <span>{busyImport ? "导入中…" : "导入 Markdown"}</span>
-        </button>
-        <button
-          type="button"
-          className={styles.quickBtn}
-          onClick={onOpenCapture}
-          data-testid="home-quick-capture"
-        >
-          <BoltIcon size={16} className={styles.quickIcon} />
-          <span>快速捕获</span>
-          <kbd className={styles.kbd}>{formatShortcut("Alt+N")}</kbd>
-        </button>
-        <button
-          type="button"
-          className={styles.quickBtn}
-          onClick={onOpenSearch}
-          data-testid="home-open-search"
-        >
-          <span className={styles.quickGlyph} aria-hidden>⌘</span>
-          <span>命令面板</span>
-          <kbd className={styles.kbd}>{formatShortcut("Mod+K")}</kbd>
-        </button>
-        {onConnectAgent && (
-          <button
-            type="button"
-            className={styles.quickBtn}
-            onClick={onConnectAgent}
-            data-testid="home-connect-agent"
-          >
-            <AgentIcon size={16} className={styles.quickIcon} />
-            <span>接入 Agent</span>
-          </button>
-        )}
-      </section>
-
-      {/* 最近访问 / 近期修改 */}
       <section className={styles.section} data-testid="home-recent">
         <div className={styles.sectionHeader}>
-          <h2 className={styles.sectionTitle}>最近编辑</h2>
+          <h2 className={styles.sectionTitle}>继续编辑</h2>
           {nodes.length > 0 && (
             <div className={styles.sectionActions}>
               <span className={styles.sectionMeta}>共 {nodes.length} 个页面</span>
-              <button
-                type="button"
-                className={styles.sectionLink}
-                onClick={onOpenAllPages}
-                data-testid="home-open-all-pages"
-              >
-                查看全部
-                <span aria-hidden> →</span>
+              <button type="button" className={styles.sectionLink} onClick={onOpenAllPages} data-testid="home-open-all-pages">
+                查看全部 <span aria-hidden>→</span>
               </button>
             </div>
           )}
         </div>
         {recentNodes.length === 0 ? (
-          <EmptyState className={styles.emptyCard}>
-            <p className={styles.emptyTitle}>当前空间还没有页面</p>
-            <p className={styles.emptyDesc}>
-              新建第一篇文档写起来，或将现有的 Markdown 笔记导入「{spaceName}」。
-            </p>
-            <div className={styles.emptyActions}>
-              <button
-                type="button"
-                className={styles.quickBtn}
-                onClick={onCreateDoc}
-                disabled={creating || !canCreate}
-              >
-                新建文档
-              </button>
-              <button
-                type="button"
-                className={styles.quickBtn}
-                onClick={onImportMarkdown}
-                disabled={!canCreate || busyImport}
-              >
-                导入 Markdown
-              </button>
-              {onConnectAgent && (
-                <button
-                  type="button"
-                  className={styles.quickBtn}
-                  onClick={onConnectAgent}
-                >
-                  接入第一个 Agent
-                </button>
-              )}
-            </div>
-          </EmptyState>
+          <p className={styles.emptyLine}>当前空间还没有页面</p>
         ) : (
           <div className={styles.cardGrid}>
             {recentNodes.map((node) => {
               const icon = readPageIcon(node.props);
               const cover = readPageCover(node.props);
-              const isCollection = node.type === "collection";
-              const typeLabel = isCollection ? "数据库" : "文档";
-              const staticExcerpt = extractStaticExcerpt(node);
-              const hasFetchedExcerpt = Object.prototype.hasOwnProperty.call(docExcerpts, node.id);
-              const excerptText = staticExcerpt ?? (hasFetchedExcerpt ? docExcerpts[node.id] : null);
-              const timeText = formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新";
-
+              const typeLabel = node.type === "collection" ? "数据库" : "文档";
+              const pageIcon = icon ? <span className={styles.cardEmoji}>{icon}</span>
+                : node.type === "collection" ? <TableIcon size={16} /> : <FileDocIcon size={16} />;
+              const excerpt = extractStaticExcerpt(node)
+                ?? (typeof node.excerpt === "string" ? normalizeExcerpt(node.excerpt) : null);
               return (
-                <a
-                  key={node.id}
-                  href={`?n=${encodeURIComponent(node.id)}`}
-                  className={styles.docCard}
-                  data-home-node-id={node.id}
-                  data-has-cover={cover ? "true" : "false"}
-                  onClick={(event) => {
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    onOpenNode(node.id);
-                  }}
-                >
-                  {cover ? (
-                    <>
-                      <CoverThumb cover={cover} token={token} />
-                      <div className={styles.cardBody}>
-                        <div className={styles.cardIconWrap} aria-hidden>
-                          {icon ? (
-                            <span className={styles.cardEmoji}>{icon}</span>
-                          ) : isCollection ? (
-                            <TableIcon size={16} className={styles.quickIcon} />
-                          ) : (
-                            <FileDocIcon size={16} className={styles.quickIcon} />
-                          )}
-                        </div>
-                        <div className={styles.cardTitle}>{node.title || "无标题"}</div>
-                        <div className={styles.cardFooter}>
-                          <span className={styles.cardTime}>{timeText}</span>
-                          <span className={styles.cardTypeBadge}>{typeLabel}</span>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className={styles.cardCompactHeader}>
-                        <div className={styles.cardCompactIcon} aria-hidden>
-                          {icon ? (
-                            <span className={styles.cardEmoji}>{icon}</span>
-                          ) : isCollection ? (
-                            <TableIcon size={16} className={styles.quickIcon} />
-                          ) : (
-                            <FileDocIcon size={16} className={styles.quickIcon} />
-                          )}
-                        </div>
-                        <span className={styles.cardTypeBadge}>{typeLabel}</span>
-                      </div>
-                      <div className={styles.cardBodyNoCover}>
-                        <div className={styles.cardTitle}>{node.title || "无标题"}</div>
-                        {excerptText !== null && (
-                          <p
-                            className={
-                              excerptText
-                                ? styles.cardExcerpt
-                                : `${styles.cardExcerpt} ${styles.cardExcerptEmpty}`
-                            }
-                          >
-                            {excerptText || "空白文档"}
-                          </p>
-                        )}
-                        <div className={styles.cardFooter}>
-                          <span className={styles.cardTime}>{timeText}</span>
-                        </div>
-                      </div>
-                    </>
+                <a key={node.id} href={`?n=${encodeURIComponent(node.id)}`} className={styles.docCard}
+                  data-home-node-id={node.id} data-has-cover={String(Boolean(cover))}
+                  onClick={(event) => openPage(event, node.id)}>
+                  {cover ? <CoverThumb cover={cover} token={token} /> : (
+                    <div className={styles.cardCompactHeader}>
+                      <div className={styles.cardCompactIcon} aria-hidden>{pageIcon}</div>
+                      <span className={styles.cardTypeBadge}>{typeLabel}</span>
+                    </div>
                   )}
-                </a>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* 收藏夹快捷卡片区 */}
-      {favoriteNodes.length > 0 && (
-        <section className={styles.section} data-testid="home-favorites">
-          <div className={styles.sectionHeader}>
-            <h2 className={styles.sectionTitle}>
-              <StarIcon filled size={16} className={styles.starIcon} />
-              <span>收藏夹</span>
-            </h2>
-            <span className={styles.sectionMeta}>{favoriteNodes.length} 个常用页面</span>
-          </div>
-          <div className={styles.favGrid}>
-            {favoriteNodes.map((fav) => {
-              const icon = readPageIcon(fav.props);
-              return (
-                <a
-                  key={fav.id}
-                  href={`?n=${encodeURIComponent(fav.id)}`}
-                  className={styles.favCard}
-                  data-home-fav-id={fav.id}
-                  onClick={(event) => {
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    onOpenNode(fav.id);
-                  }}
-                >
-                  <span className={styles.favIcon} aria-hidden>
-                    {icon ? (
-                      icon
-                    ) : fav.type === "collection" ? (
-                      <TableIcon size={16} className={styles.quickIcon} />
-                    ) : (
-                      <FileDocIcon size={16} className={styles.quickIcon} />
+                  <div className={cover ? styles.cardBody : styles.cardBodyNoCover}>
+                    {cover && <div className={styles.cardIconWrap} aria-hidden>{pageIcon}</div>}
+                    <div className={styles.cardTitle}>{node.title || "无标题"}</div>
+                    {excerpt !== null && (
+                      <p className={styles.cardExcerpt} data-empty={excerpt === "" ? true : undefined}>
+                        {excerpt || "空白文档"}
+                      </p>
                     )}
-                  </span>
-                  <div className={styles.favMeta}>
-                    <span className={styles.favTitle}>{fav.title || "无标题"}</span>
-                    <span className={styles.favSub}>
-                      {fav.type === "collection" ? "数据库" : "文档"}
-                      {fav.updatedAt ? ` · ${formatRelativeTimeZh(fav.updatedAt)}` : ""}
-                    </span>
+                    <div className={styles.cardFooter}>
+                      <span className={styles.cardTime}>{formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}</span>
+                      {cover && <span className={styles.cardTypeBadge}>{typeLabel}</span>}
+                    </div>
                   </div>
                 </a>
               );
             })}
           </div>
-        </section>
-      )}
+        )}
 
-      {/* 待办与治理概览 */}
-      <section className={styles.section} data-testid="home-governance">
+        {favoriteNodes.length > 0 && (
+          <div className={styles.favorites} role="group" aria-label="收藏夹" data-testid="home-favorites">
+            <span className={styles.favoriteLabel}><StarIcon filled size={16} /> 收藏夹</span>
+            <ul className={styles.favoriteList}>
+              {favoriteNodes.map((page) => (
+                <li key={page.id}>
+                  <a href={`?n=${encodeURIComponent(page.id)}`} className={styles.sectionLink}
+                    data-home-fav-id={page.id} onClick={(event) => openPage(event, page.id)}>
+                    {page.title || "无标题"}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      <section className={styles.section} data-testid="home-action-queue">
+        <h2 className={styles.sectionTitle}>待我处理</h2>
+        {inboxCounts.total === 0 ? <p className={styles.emptyLine}>没有待处理事项</p> : (
+          <ul className={styles.queue}>
+            {INBOX_QUEUE.map(({ tab, label, detail }) => (
+              <li key={tab}>
+                <button type="button" className={styles.queueRow} data-testid={`home-open-inbox-${tab}`}
+                  onClick={() => onOpenInbox(tab)}>
+                  <strong>{label}</strong>
+                  <span className={styles.sectionMeta}>{detail}</span>
+                  <span className={styles.queueCount} data-kind={tab} data-empty={inboxCounts[tab] === 0 || undefined}>
+                    {inboxCounts[tab]}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className={styles.section} data-testid="home-agent-activity">
         <div className={styles.sectionHeader}>
-          <h2 className={styles.sectionTitle}>待办与治理概览</h2>
-        </div>
-        <div className={styles.govGrid}>
-          <div className={styles.govCard}>
-            <div className={styles.govTop}>
-              <span className={styles.govLabel}>
-                {spaceCount > 1 ? "收件箱待审 · 全部空间" : "收件箱待审"}
-              </span>
-              <span
-                className={styles.govValue}
-                data-accent={inboxTotal > 0 ? "true" : undefined}
-              >
-                {inboxTotal}
-              </span>
-            </div>
-            <p className={styles.govHint}>
-              {inboxTotal > 0
-                ? `${spaceCount > 1 ? "全工作空间共有" : "当前有"} ${inboxTotal} 条 Agent 提案或待复核条目等待处理`
-                : "暂无待审提案，工作区运转顺畅"}
-            </p>
-            <button
-              type="button"
-              className={styles.govLinkBtn}
-              data-testid="home-open-inbox-proposals"
-              onClick={() => onOpenInbox("proposals")}
-            >
-              进入收件箱 →
-            </button>
-          </div>
-
-          <div className={styles.govCard}>
-            <div className={styles.govTop}>
-              <span className={styles.govLabel}>
-                {spaceCount > 1 ? "过期知识提醒 · 全部空间" : "过期知识提醒"}
-              </span>
-              <span
-                className={styles.govValue}
-                data-warn={inboxStaleCount > 0 ? "true" : undefined}
-              >
-                {inboxStaleCount}
-              </span>
-            </div>
-            <p className={styles.govHint}>
-              {inboxStaleCount > 0
-                ? `${spaceCount > 1 ? "全工作空间有 " : ""}${inboxStaleCount} 篇已验证知识到达复盘周期`
-                : "所有已验证文档均在有效期内"}
-            </p>
-            <button
-              type="button"
-              className={styles.govLinkBtn}
-              data-testid="home-open-inbox-stale"
-              onClick={() => onOpenInbox("stale")}
-            >
-              查看复盘清单 →
-            </button>
-          </div>
-
-          <div className={styles.govCard}>
-            <div className={styles.govTop}>
-              <span className={styles.govLabel}>空间知识资产</span>
-              <span className={styles.govValue}>{nodes.length}</span>
-            </div>
-            <p className={styles.govHint}>
-              {stats.docs} 篇文档 · {stats.collections} 个数据库 · {stats.verified} 篇已验证
-            </p>
-            <button
-              type="button"
-              className={styles.govLinkBtn}
-              onClick={onOpenSearch}
-            >
-              检索全部内容 →
-            </button>
+          <h2 className={styles.sectionTitle}><AgentIcon size={16} /> Agent 动态</h2>
+          <div className={styles.sectionActions}>
+            <button type="button" className={styles.sectionLink} onClick={onConnectAgent}
+              data-testid="home-connect-agent">接入 Agent</button>
+            <button type="button" className={styles.sectionLink} onClick={onOpenAgents}
+              data-testid="home-open-agents">查看 Agents <span aria-hidden>→</span></button>
           </div>
         </div>
+        <div className={styles.agentActivity}>
+          <div>
+            <h3 className={styles.subheading}>在线 Agent{agentCount === null ? "" : `（${onlineAgents.length}/${agentCount}）`}</h3>
+            {onlineAgents.length === 0 ? <p className={styles.emptyLine}>当前没有 Agent 在线</p> : (
+              <ul className={styles.activityList}>
+                {onlineAgents.map((agent) => (
+                  <li key={agent.principalId}>
+                    <span className={styles.onlineDot} aria-hidden />
+                    <strong>{agent.displayName}</strong>
+                    <span className={styles.sectionMeta}>
+                      {agent.activity === "editing" ? "写入中" : "在线"}
+                      {agent.summary ? ` · ${agent.summary}` : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <h3 className={styles.subheading}>最近任务</h3>
+            {tasks?.length ? (
+              <ul className={styles.activityList}>
+                {tasks.map((task) => (
+                  <li key={task.id}>
+                    <strong>{task.title}</strong>
+                    <span className={styles.sectionMeta}>{task.assigneeName} · {TASK_STATUS_LABEL[task.status]}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className={styles.emptyLine}>{tasks ? "暂无近期任务" : "暂无任务数据"}</p>}
+          </div>
+        </div>
+        {inboxCounts.proposals > 0 && (
+          <button type="button" className={styles.proposalLink} onClick={() => onOpenInbox("proposals")}>
+            {inboxCounts.proposals} 条待审提案 <span aria-hidden>→</span>
+          </button>
+        )}
       </section>
     </div>
   );

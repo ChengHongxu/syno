@@ -18,6 +18,7 @@
     "@types/pg": "^8.23.1"
   },
   "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test src/*.test.ts"
   }
 }

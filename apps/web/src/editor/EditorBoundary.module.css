@@ -38,8 +38,8 @@
 }
 
 .retry:hover {
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--hover);
+  color: var(--ink);
 }
 
 /* 原始错误只在排查时需要，压到最小但不藏起来 */

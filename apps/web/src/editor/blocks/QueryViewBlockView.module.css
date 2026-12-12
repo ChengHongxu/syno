@@ -39,8 +39,8 @@
   flex-shrink: 0;
   padding: 2px var(--space-6);
   border-radius: var(--radius-sm);
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
   font-size: var(--text-2xs);
   font-weight: 600;
 }

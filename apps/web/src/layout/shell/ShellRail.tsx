@@ -2,9 +2,10 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { IconButton, Menu, MenuItem, Tag } from "@syno/ui";
-import { BoltIcon, TrashIcon as LucideTrashIcon } from "../../components/icons.tsx";
+import { AgentIcon, BoltIcon, TrashIcon as LucideTrashIcon } from "../../components/icons.tsx";
 import type { PresenceEntry } from "../../editor/EditorPane.tsx";
 import { formatShortcut } from "../../lib/shortcuts.ts";
+import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
 import styles from "../Shell.module.css";
 import {
   CollapseIcon,
@@ -25,7 +26,6 @@ import {
 } from "./types.ts";
 
 export interface ShellRailProps {
-  onOpenAgentsSettings?: () => void;
   narrow: boolean;
   collapsed: boolean;
   railWidth: number;
@@ -46,11 +46,13 @@ export interface ShellRailProps {
   onImportMarkdown: () => void;
   onOpenCapture: () => void;
   onGoHome: () => void;
+  onOpenAgents: () => void;
   onOpenInbox: () => void;
   onOpenTrash: () => void;
   activeNodeId: string | null;
   inboxOpen: boolean;
-  inboxTotal: number;
+  inboxCounts: InboxCounts;
+  agentsOpen: boolean;
   creating: boolean;
   busy: "export" | "import" | null;
   sidebarNodes: NavNode[];
@@ -104,11 +106,13 @@ const ShellRail = memo(function ShellRail({
   onImportMarkdown,
   onOpenCapture,
   onGoHome,
+  onOpenAgents,
   onOpenInbox,
   onOpenTrash,
   activeNodeId,
   inboxOpen,
-  inboxTotal,
+  inboxCounts,
+  agentsOpen,
   creating,
   busy,
   sidebarNodes,
@@ -131,7 +135,6 @@ const ShellRail = memo(function ShellRail({
   onNavHoverPrefetch,
   onCancelNavHoverPrefetch,
   presence,
-  onOpenAgentsSettings,
 }: ShellRailProps) {
   const createBtnRef = useRef<HTMLButtonElement>(null);
   const createMenuRef = useRef<HTMLDivElement>(null);
@@ -178,7 +181,10 @@ const ShellRail = memo(function ShellRail({
   }, [createOpen, updateCreateMenuPos, onSetCreateOpen]);
 
   const agents = presence.filter((p) => p.kind === "agent");
-  const editingAgents = agents.filter((p) => p.activity === "editing");
+  const online = agents.length > 0;
+  const agentStatus = `${agents.length} 在线${agents.some((p) => p.activity === "editing") ? " · 写入中" : ""}`;
+  const { total: inboxTotal, failedTasks } = inboxCounts;
+  const inboxLabel = `${spaces.length > 1 ? "全局收件箱（全部空间）" : "收件箱"}，${inboxTotal} 条待处理${failedTasks ? `，含 ${failedTasks} 条失败任务` : ""}`;
 
   return (
     <>
@@ -347,7 +353,7 @@ const ShellRail = memo(function ShellRail({
           <div className={styles.navSection} data-testid="sidebar-top-nav">
             <button
               className={styles.navItem}
-              aria-current={!activeNodeId && !inboxOpen ? "page" : undefined}
+              aria-current={!activeNodeId && !inboxOpen && !agentsOpen ? "page" : undefined}
               data-testid="sidebar-home"
               aria-label="首页"
               title="首页"
@@ -360,16 +366,8 @@ const ShellRail = memo(function ShellRail({
               className={styles.navItem}
               aria-current={inboxOpen ? "page" : undefined}
               data-testid="sidebar-inbox"
-              aria-label={
-                spaces.length > 1
-                  ? `全局收件箱（全部空间），${inboxTotal} 条待处理`
-                  : `收件箱，${inboxTotal} 条待处理`
-              }
-              title={
-                spaces.length > 1
-                  ? `全局收件箱（跨全部空间汇总），${inboxTotal} 条待处理`
-                  : `收件箱，${inboxTotal} 条待处理`
-              }
+              aria-label={inboxLabel}
+              title={inboxLabel}
               onClick={onOpenInbox}
             >
               <InboxIcon />
@@ -377,8 +375,28 @@ const ShellRail = memo(function ShellRail({
               {!collapsed && spaces.length > 1 && (
                 <span className={styles.navScopeHint} data-testid="sidebar-inbox-scope">全部</span>
               )}
-              {!collapsed && inboxTotal > 0 && <Tag color="red" size="sm">{inboxTotal}</Tag>}
-              {collapsed && inboxTotal > 0 && <span className={styles.collapsedInboxDot} aria-hidden="true" />}
+              {!collapsed && inboxTotal > 0 && <Tag color="blue" size="sm">{inboxTotal}</Tag>}
+              {collapsed && inboxTotal > 0 && <span className={styles.navStatusDot} aria-hidden />}
+            </button>
+            <button
+              type="button"
+              className={styles.navItem}
+              aria-current={agentsOpen ? "page" : undefined}
+              data-testid="sidebar-agents"
+              aria-label={online ? `Agents，${agentStatus}` : "Agents"}
+              title={online
+                ? agents.map((p) => `${p.displayName}（${p.summary || (p.activity === "editing" ? "写入中" : "在线")}）`).join("、")
+                : "Agents"}
+              onClick={onOpenAgents}
+            >
+              <AgentIcon className={styles.navIcon} />
+              {!collapsed && <span className={styles.navText}>Agents</span>}
+              {online && (
+                <>
+                  <span className={styles.navStatusDot} data-agent aria-hidden />
+                  {!collapsed && <span className={styles.navScopeHint}>{agentStatus}</span>}
+                </>
+              )}
             </button>
           </div>
 
@@ -411,37 +429,6 @@ const ShellRail = memo(function ShellRail({
             onCancelNavHoverPrefetch={onCancelNavHoverPrefetch}
           />
         </div>
-
-        {!collapsed && agents.length > 0 && (() => {
-          const primary = editingAgents[0] ?? agents[0]!;
-          const label =
-            agents.length === 1 || editingAgents.length > 0
-              ? primary.summary
-                ? `${primary.displayName} · ${primary.summary}`
-                : editingAgents.length > 0
-                  ? `${primary.displayName}…`
-                  : primary.displayName
-              : `${agents.length} 个 Agent`;
-          const title = agents
-            .map((a) => `${a.displayName}（${a.summary || (a.activity === "editing" ? "正在写入" : "正在查看")}）`)
-            .join("、");
-          return (
-            <button
-              type="button"
-              className={styles.agentStatus}
-              title={title}
-              aria-label={`${label}，${editingAgents.length > 0 ? "写入中" : "在线"}，点击查看 Agent 设置`}
-              data-testid="sidebar-agent-status"
-              onClick={onOpenAgentsSettings}
-            >
-              <span className={styles.agentDot} aria-hidden />
-              <span className={styles.agentLabel}>{label}</span>
-              <span className={styles.agentCount}>
-                {editingAgents.length > 0 ? "写入中" : "在线"}
-              </span>
-            </button>
-          );
-        })()}
 
         <div className={styles.railFooter}>
           <button

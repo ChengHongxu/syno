@@ -18,6 +18,7 @@ export function lazyPanel<M, P>(load: () => Promise<M>, pick: (m: M) => Componen
 }
 
 export const HomePane = lazyPanel(() => import("../HomePane.tsx"), (m) => m.default);
+export const AgentPage = lazyPanel(() => import("../../agents/AgentPage.tsx"), (m) => m.default);
 export const CollectionPane = lazyPanel(() => import("../../editor/collection/CollectionPane.tsx"), (m) => m.default);
 export const RecordFullPage = lazyPanel(() => import("../../editor/collection/RecordFullPage.tsx"), (m) => m.default);
 export const AuditPanel = lazyPanel(() => import("../AuditPanel.tsx"), (m) => m.default);

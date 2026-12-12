@@ -21,6 +21,8 @@
   }
 }
 .modal-overlay[data-transparent] { background: transparent; }
+.modal-overlay[data-nonmodal] { pointer-events: none; }
+.modal-overlay[data-nonmodal] > * { pointer-events: auto; }
 .modal-overlay[data-drawer] { justify-content: flex-end; padding: 0; }
 .modal-overlay[data-drawer] > .modal-content { height: 100%; max-height: 100%; }
 

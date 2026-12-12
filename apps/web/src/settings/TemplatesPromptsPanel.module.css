@@ -36,8 +36,8 @@
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--surface-sunk);
+  color: var(--ink-2);
   font-size: var(--text-xs);
   line-height: 1.5;
 }

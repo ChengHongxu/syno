@@ -76,7 +76,7 @@ interface Proposal {
   reviews?: ProposalReview[];
 }
 
-interface InboxCounts {
+export interface InboxCounts {
   proposals: number;
   mentions: number;
   stale: number;
@@ -145,7 +145,7 @@ export interface ProposalInboxProps {
   onClose: () => void;
   onApplied?: () => void;
   onNavigateNode?: (nodeId: string, blockId?: string | null) => void;
-  onCountsChange?: (total: number) => void;
+  onCountsChange?: (counts: InboxCounts) => void;
 }
 
 export type CategoryTab = "proposals" | "mentions" | "stale" | "failedTasks";
@@ -320,7 +320,7 @@ export default function ProposalInbox({
       ]);
 
       setCounts(inboxData.counts);
-      onCountsChange?.(inboxData.counts.total);
+      onCountsChange?.(inboxData.counts);
       setMentions(inboxData.mentions);
       setStaleNodes(inboxData.staleNodes);
       setFailedTasks(inboxData.failedTasks);
@@ -805,7 +805,7 @@ export default function ProposalInbox({
   const hasMultipleSpaces = spaces.length > 1;
 
   return (
-    <Drawer open onClose={onClose} transparent showCloseButton={false} className={styles.container} aria-label="收件箱">
+    <Drawer open onClose={onClose} transparent modal={leftOffset === 0} showCloseButton={false} className={styles.container} aria-label="收件箱">
       <header ref={headerRef} className={styles.header}>
         <div className={styles.headerLeft}>
           <h2>收件箱</h2>

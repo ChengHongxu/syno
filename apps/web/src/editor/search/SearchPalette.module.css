@@ -387,8 +387,8 @@
   flex-shrink: 0;
   padding: 0 var(--space-xs);
   border-radius: var(--radius-pill);
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
   font-size: var(--text-2xs);
   font-weight: 600;
   line-height: 16px;

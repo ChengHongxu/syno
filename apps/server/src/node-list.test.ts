@@ -12,11 +12,12 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrate } from "@syno/db";
 import { OperationRegistry, type OpContext } from "@syno/operations";
-import { ulid, sha256Hex } from "@syno/shared";
+import { ulid } from "@syno/shared";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const envText = readFileSync(join(here, "..", "..", "..", ".env"), "utf8");
-const baseUrl = /^DATABASE_URL=(.*)$/m.exec(envText)![1]!.trim();
+const baseUrl = process.env.DATABASE_URL ?? /^DATABASE_URL=(.*)$/m.exec(
+  readFileSync(join(here, "..", "..", "..", ".env"), "utf8"),
+)![1]!.trim();
 const TEST_DB = `syno_test_list_${Date.now().toString(36)}`;
 const adminUrl = baseUrl.replace(/\/[^/]+$/, "/postgres");
 const dbUrl = baseUrl.replace(/\/[^/]+$/, `/${TEST_DB}`);
@@ -86,7 +87,7 @@ after(async () => {
 });
 
 interface Page {
-  nodes: { id: string }[];
+  nodes: { id: string; excerpt?: string }[];
   nextCursor: { sortKey: string; id: string } | null;
 }
 
@@ -109,4 +110,46 @@ test("不带游标时第一页仍是 sort_key 顺序的开头", async () => {
   const page = (await registry.execute("node.list", { limit: 2 }, ctx)) as Page;
   assert.equal(page.nodes.length, 2);
   assert.ok(page.nextCursor, "排满的一页必须给出下一页起点");
+});
+
+test("最近更新按时间和节点 ID 倒序返回摘要，忽略目录游标", async () => {
+  const { rows } = await pool.query<{ id: string; space_id: string }>("select id, space_id from nodes order by id");
+  const [first, second, third] = rows;
+  assert.ok(first && second && third);
+  await pool.query(
+    "update nodes set updated_at = case when id = $1 then '2026-01-01'::timestamptz else '2026-02-01'::timestamptz end, plain_text = id",
+    [first.id],
+  );
+
+  const page = await registry.execute("node.list", {
+    limit: 2,
+    sortBy: "updatedAt",
+    includeExcerpt: true,
+    after: { sortKey: "z", id: "past-all-nodes" },
+  }, ctx) as Page;
+  assert.deepEqual(page.nodes.map(({ id, excerpt }) => [id, excerpt]), [[third.id, third.id], [second.id, second.id]]);
+  assert.equal(page.nextCursor, null);
+
+  const viewerId = ulid();
+  const { workspace_id: workspaceId, id: ownerId } = ctx.principal;
+  await pool.query(
+    "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','reader','读者','active')",
+    [viewerId, workspaceId],
+  );
+  await pool.query(
+    "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
+    [ulid(), workspaceId, `principal:${viewerId}`, `space:${third.space_id}`, ownerId],
+  );
+  await pool.query(
+    "insert into block_acl (id, workspace_id, node_id, block_id, subject, effect, created_by) values ($1,$2,$3,$4,$5,'deny_read',$6)",
+    [ulid(), workspaceId, third.id, ulid(), `principal:${viewerId}`, ownerId],
+  );
+  const scopedPage = await registry.execute("node.list", {
+    spaceId: third.space_id,
+    limit: 2,
+    sortBy: "updatedAt",
+    includeExcerpt: true,
+  }, { ...ctx, principal: { ...ctx.principal, id: viewerId } }) as Page;
+  assert.deepEqual(scopedPage.nodes.map(({ id, excerpt }) => [id, excerpt]), [[third.id, ""], [second.id, second.id]]);
+  assert.equal(scopedPage.nextCursor, null);
 });

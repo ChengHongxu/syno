@@ -1,11 +1,12 @@
 import { BoltIcon } from "../../components/icons.tsx";
+import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
 import styles from "../Shell.module.css";
 import { HomeIcon, InboxIcon, SearchIcon } from "./icons.tsx";
 
 export interface MobileBottomBarProps {
-  hasActiveNode: boolean;
+  isHome: boolean;
   offlinePendingCount: number;
-  inboxTotal: number;
+  inboxCounts: InboxCounts;
   onGoHome: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
@@ -13,9 +14,9 @@ export interface MobileBottomBarProps {
 }
 
 export default function MobileBottomBar({
-  hasActiveNode,
+  isHome,
   offlinePendingCount,
-  inboxTotal,
+  inboxCounts: { total: inboxTotal, failedTasks },
   onGoHome,
   onOpenSearch,
   onOpenCapture,
@@ -30,7 +31,7 @@ export default function MobileBottomBar({
       <button
         type="button"
         className={styles.mobileBottomBtn}
-        data-active={!hasActiveNode ? "true" : undefined}
+        data-active={isHome ? "true" : undefined}
         onClick={onGoHome}
       >
         <HomeIcon />
@@ -60,6 +61,7 @@ export default function MobileBottomBar({
         type="button"
         className={styles.mobileBottomBtn}
         data-testid="mobile-bottom-inbox"
+        aria-label={failedTasks ? `收件箱，${inboxTotal} 条待处理，含 ${failedTasks} 条失败任务` : undefined}
         onClick={onOpenInbox}
       >
         <InboxIcon />

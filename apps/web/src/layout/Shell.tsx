@@ -5,7 +5,7 @@ import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type P
 import { enqueueOfflineItem, isLikelyNetworkError } from "../lib/offline-queue.ts";
 import { XIcon } from "../components/icons.tsx";
 import type { PendingInlineComment } from "./CommentsDrawer.tsx";
-import type { CategoryTab as InboxCategoryTab } from "../proposals/ProposalInbox.tsx";
+import type { CategoryTab as InboxCategoryTab, InboxCounts } from "../proposals/ProposalInbox.tsx";
 import {
   applyThemePref,
   readThemePref,
@@ -26,6 +26,7 @@ import type { FilterMode as SearchFilterMode } from "../editor/search/SearchPale
 import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
 import {
+  AgentPage,
   AuditPanel,
   CollectionPane,
   CommentsDrawer,
@@ -256,13 +257,13 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
   const [allPagesOpen, setAllPagesOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxTabRequest, setInboxTabRequest] = useState<{
     tab: InboxCategoryTab;
     version: number;
   } | null>(null);
-  const [inboxTotal, setInboxTotal] = useState(0);
-  const [inboxStaleCount, setInboxStaleCount] = useState(0);
+  const [inboxCounts, setInboxCounts] = useState<InboxCounts>({ proposals: 0, mentions: 0, stale: 0, failedTasks: 0, total: 0 });
   const [verifyDueDays, setVerifyDueDays] = useState(90);
 
   const [settingsState, setSettingsState] = useState<SettingsState>({
@@ -297,7 +298,12 @@ export default function Shell({ token, onLogout }: Props) {
       .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
   }, [token]);
 
+  const closeInbox = useCallback(() => {
+    setInboxOpen(false);
+    setInboxTabRequest(null);
+  }, []);
   const openInbox = useCallback((tab?: InboxCategoryTab) => {
+    setAgentsOpen(false);
     setSettingsState((prev) => ({ ...prev, open: false }));
     setAccountMenuOpen(false);
     setCreateOpen(false);
@@ -343,11 +349,8 @@ export default function Shell({ token, onLogout }: Props) {
   }, [token]);
 
   const refreshInboxCount = useCallback(() => {
-    callOp<{ counts: { total: number; stale: number } }>("inbox.summary", {}, token)
-      .then((data) => {
-        setInboxTotal(data.counts.total);
-        setInboxStaleCount(data.counts.stale);
-      })
+    callOp<{ counts: InboxCounts }>("inbox.summary", {}, token)
+      .then(({ counts }) => setInboxCounts(counts))
       .catch(() => {});
   }, [token]);
 
@@ -503,6 +506,8 @@ export default function Shell({ token, onLogout }: Props) {
       expandFolders(getAncestorIds(sidebarNodesById, node.id));
     }
     setActiveNode(node);
+    setAgentsOpen(false);
+    closeInbox();
     setLiveTitle(null);
     setAutoFocusNodeId((cur) => (cur === node.id ? cur : null));
     setDrawerOpen(false);
@@ -514,6 +519,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
     setActiveNode(null);
+    setAgentsOpen(false);
     setLiveTitle(null);
     setAutoFocusNodeId(null);
     if (historyMode !== "none") syncUrlNodeId(null, historyMode);
@@ -771,8 +777,8 @@ export default function Shell({ token, onLogout }: Props) {
   const docTitle = liveTitle ?? (activeNode?.title || activeNodeRecord?.title || "");
 
   useEffect(() => {
-    document.title = activeNode ? `${docTitle.trim() || "无标题"} — 同知 Syno` : "首页 — 同知 Syno";
-  }, [activeNode, docTitle]);
+    document.title = `${activeNode ? docTitle.trim() || "无标题" : agentsOpen ? "Agents" : "首页"} — 同知 Syno`;
+  }, [activeNode, agentsOpen, docTitle]);
 
   const currentReviewState = useMemo(() => {
     if (!activeNode) return "draft";
@@ -975,12 +981,16 @@ export default function Shell({ token, onLogout }: Props) {
   const onOpenSearchAll = useCallback(() => openSearchPalette("all"), [openSearchPalette]);
   const onImportMdRail = useCallback(() => { setDrawerOpen(false); fileInputRef.current?.click(); }, []);
   const onOpenCaptureRail = useCallback(() => { setCapture({}); setDrawerOpen(false); }, []);
-  const onGoHomeRail = useCallback(() => {
-    setInboxOpen(false);
-    setInboxTabRequest(null);
-    clearActiveNode("push");
+  const goHome = useCallback(() => {
+    closeInbox();
+    clearActiveNode();
     setDrawerOpen(false);
-  }, [clearActiveNode]);
+  }, [clearActiveNode, closeInbox]);
+  const openAgents = useCallback(() => {
+    goHome();
+    setRightPanel(null);
+    setAgentsOpen(true);
+  }, [goHome]);
   const onOpenInboxAll = useCallback(() => openInbox(), [openInbox]);
   const onOpenInboxProp = useCallback(() => openInbox("proposals"), [openInbox]);
   const onOpenLocalGraph = useCallback(() => openGraphModal("local"), [openGraphModal]);
@@ -1091,12 +1101,14 @@ export default function Shell({ token, onLogout }: Props) {
         onCreateCollection={createCollection}
         onImportMarkdown={onImportMdRail}
         onOpenCapture={onOpenCaptureRail}
-        onGoHome={onGoHomeRail}
+        onGoHome={goHome}
+        onOpenAgents={openAgents}
         onOpenInbox={onOpenInboxAll}
         onOpenTrash={onOpenTrashRail}
         activeNodeId={activeNode?.id ?? null}
         inboxOpen={inboxOpen}
-        inboxTotal={inboxTotal}
+        inboxCounts={inboxCounts}
+        agentsOpen={agentsOpen}
         creating={creating}
         busy={busy}
         sidebarNodes={sidebarNodes}
@@ -1119,7 +1131,6 @@ export default function Shell({ token, onLogout }: Props) {
         onNavHoverPrefetch={onNavHoverPrefetch}
         onCancelNavHoverPrefetch={cancelNavHoverPrefetch}
         presence={presence}
-        onOpenAgentsSettings={() => setSettingsState({ open: true, tab: "agents", object: null, principalId: null })}
       />
 
       {/* ── Main ── */}
@@ -1304,17 +1315,26 @@ export default function Shell({ token, onLogout }: Props) {
                   )}
                 </EditorBoundary>
               )
+            ) : agentsOpen ? (
+              <Suspense fallback={<PaneSkeleton label="正在载入 Agents" widths={[72, 85, 72]} />}>
+                <AgentPage
+                  token={token}
+                  embedded
+                  page
+                  presence={presence}
+                  onClose={goHome}
+                  onOpenPermissions={(principalId) => setSettingsState({ open: true, tab: "permissions", object: null, principalId })}
+                />
+              </Suspense>
             ) : (
               <Suspense fallback={<PaneSkeleton label="正在载入首页" widths={[90, 75, 82, 60]} />}>
                 <HomePane
                   token={token}
                   spaceId={defaultSpaceId}
-                  spaceName={spaceName}
-                  spaceCount={spaces.length}
                   nodes={sidebarNodes}
                   favoriteNodes={favoriteNodes}
-                  inboxTotal={inboxTotal}
-                  inboxStaleCount={inboxStaleCount}
+                  inboxCounts={inboxCounts}
+                  presence={presence}
                   creating={creating}
                   canCreate={Boolean(defaultSpaceId)}
                   busyImport={busy !== null}
@@ -1323,10 +1343,11 @@ export default function Shell({ token, onLogout }: Props) {
                   onCreateDoc={() => void createDoc()}
                   onCreateCollection={() => void createCollection()}
                   onOpenCapture={() => setCapture({})}
-                  onOpenSearch={() => openSearchPalette("all")}
+                  onOpenSearch={() => openSearchPalette("commands")}
                   onOpenInbox={openInbox}
                   onImportMarkdown={() => fileInputRef.current?.click()}
                   onConnectAgent={() => setAgentQuickStartOpen(true)}
+                  onOpenAgents={openAgents}
                 />
               </Suspense>
             )}
@@ -1433,10 +1454,10 @@ export default function Shell({ token, onLogout }: Props) {
         !trashOpen &&
         !settingsState.open && (
           <MobileBottomBar
-            hasActiveNode={Boolean(activeNode)}
+            isHome={!activeNode && !agentsOpen}
             offlinePendingCount={offlinePendingItems.length}
-            inboxTotal={inboxTotal}
-            onGoHome={() => clearActiveNode("push")}
+            inboxCounts={inboxCounts}
+            onGoHome={goHome}
             onOpenSearch={() => openSearchPalette("all")}
             onOpenCapture={() => setCapture({})}
             onOpenInbox={() => openInbox("proposals")}
@@ -1482,15 +1503,14 @@ export default function Shell({ token, onLogout }: Props) {
             onCreateDoc={() => void createDoc()}
             onCreateCollection={() => void createCollection()}
             onToggleFullWidth={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}
-            onGoHome={() => clearActiveNode("push")}
+            onGoHome={goHome}
             inboxOpen={inboxOpen}
             inboxTabRequest={inboxTabRequest}
             onCloseInbox={() => {
-              setInboxOpen(false);
-              setInboxTabRequest(null);
+              closeInbox();
               refreshInboxCount();
             }}
-            onInboxCountsChange={setInboxTotal}
+            onInboxCountsChange={setInboxCounts}
             capture={capture}
             onCloseCapture={() => setCapture(null)}
             onCaptureQueued={refreshOfflineQueue}
@@ -1501,10 +1521,7 @@ export default function Shell({ token, onLogout }: Props) {
             settingsState={settingsState}
             onSetSettingsState={setSettingsState}
             onCloseDrawer={() => setDrawerOpen(false)}
-            onCloseInboxState={() => {
-              setInboxOpen(false);
-              setInboxTabRequest(null);
-            }}
+            onCloseInboxState={closeInbox}
             onRefreshSpaces={refreshSpaces}
             onPickVault={() => vaultInputRef.current?.click()}
             trashOpen={trashOpen}

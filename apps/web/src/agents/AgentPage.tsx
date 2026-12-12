@@ -3,6 +3,8 @@ import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import type { PresenceEntry } from "../editor/EditorPane.tsx";
+import { TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView } from "./agent-tasks.ts";
 import styles from "./AgentPage.module.css";
 
 const AgentQuickStartModal = lazy(() => import("./AgentQuickStartModal.tsx"));
@@ -100,31 +102,6 @@ interface SpaceSummary {
   name: string;
 }
 
-type AgentTaskStatus = "queued" | "running" | "input_required" | "completed" | "failed" | "cancelled";
-
-interface AgentTaskView {
-  id: string;
-  assigneeAgentId: string;
-  assigneeName: string;
-  assigneeHandle: string;
-  delegatedByPrincipalId: string;
-  delegatedByName: string;
-  invokerHumanId: string | null;
-  delegationDepth: number;
-  parentTaskId: string | null;
-  nodeId: string | null;
-  spaceId: string | null;
-  title: string;
-  instructions: string;
-  status: AgentTaskStatus;
-  progressPercent: number | null;
-  progressMessage: string | null;
-  sessionId: string | null;
-  resultSummary: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 /** 信任等级对应的审批行为说明（与 packages/operations/src/trust.ts 一致） */
 function trustHint(level: number, threshold = 3): string {
   return level < threshold
@@ -137,12 +114,14 @@ interface Props {
   onClose: () => void;
   onOpenPermissions?: (agentId: string) => void;
   embedded?: boolean;
+  page?: boolean;
+  presence?: PresenceEntry[];
 }
 
 type View = "list" | "create" | "detail";
 type ListTab = "agents" | "tasks";
 
-export default function AgentPage({ token, onClose, onOpenPermissions, embedded = false }: Props) {
+export default function AgentPage({ token, onClose, onOpenPermissions, embedded = false, page = false, presence }: Props) {
   const [view, setView] = useState<View>("list");
   const [listTab, setListTab] = useState<ListTab>("agents");
   const [agents, setAgents] = useState<AgentView[]>([]);
@@ -261,11 +240,11 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
   }
 
   return (
-    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label="Agent 管理"
-      className={embedded ? `${styles.panel} ${styles.panelEmbedded}` : styles.panel}>
+    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label={page ? "Agents" : "Agent 管理"}
+      className={[styles.panel, embedded && styles.panelEmbedded, page && styles.panelPage].filter(Boolean).join(" ")}>
       <header className={styles.header}>
         <h2 className={styles.title}>
-          {view === "list" && "Agent 管理"}
+          {view === "list" && (page ? "Agents" : "Agent 管理")}
           {view === "create" && "新建 Agent"}
           {view === "detail" && (selected?.displayName ?? "Agent 详情")}
         </h2>
@@ -373,6 +352,7 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
         {view === "list" && listTab === "agents" && (
           <AgentList
             agents={agents}
+            presence={presence}
             loading={loading}
             error={error}
             onRetry={loadAgents}
@@ -448,9 +428,10 @@ export default function AgentPage({ token, onClose, onOpenPermissions, embedded 
 /* ── List ─────────────────────────────────────────────────────── */
 
 function AgentList({
-  agents, loading, error, onRetry, onSelect,
+  agents, presence, loading, error, onRetry, onSelect,
 }: {
   agents: AgentView[];
+  presence?: PresenceEntry[];
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -495,18 +476,28 @@ function AgentList({
       )}
       {!loading && !error && agents.length > 0 && (
         <ul className={styles.agentList}>
-          {agents.map((a) => (
-            <li key={a.id} className={styles.agentItem} onClick={() => onSelect(a)}>
-              <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
-              <div className={styles.agentMeta}>
-                <span className={styles.agentName}>{a.displayName}</span>
-                <span className={styles.agentHandle}>@{a.handle}</span>
-              </div>
-              <TrustBadge level={a.trustLevel} />
-              <StatusBadge status={a.status} />
-              <span className={styles.chevron}>›</span>
-            </li>
-          ))}
+          {agents.map((a) => {
+            const online = presence?.find((entry) => entry.kind === "agent" && entry.principalId === a.id);
+            return (
+              <li key={a.id}>
+                <button type="button" className={styles.agentItem} onClick={() => onSelect(a)}>
+                  <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
+                  <span className={styles.agentMeta}>
+                    <span className={styles.agentName}>{a.displayName}</span>
+                    <span className={styles.agentHandle}>@{a.handle}</span>
+                  </span>
+                  {online && (
+                    <span className={styles.agentPresence} title={online.summary}>
+                      {online.activity === "editing" ? "写入中" : "在线"}
+                    </span>
+                  )}
+                  <TrustBadge level={a.trustLevel} />
+                  <StatusBadge status={a.status} />
+                  <span className={styles.chevron} aria-hidden>›</span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -535,15 +526,6 @@ function AgentList({
 }
 
 /* ── Task Queue ───────────────────────────────────────────────── */
-
-const TASK_STATUS_LABEL: Record<AgentTaskStatus, string> = {
-  queued: "排队中",
-  running: "执行中",
-  input_required: "待人工输入",
-  completed: "已完成",
-  failed: "已失败",
-  cancelled: "已取消",
-};
 
 const TASK_FILTER_OPTIONS: ReadonlyArray<{ value: AgentTaskStatus | "all"; label: string }> = [
   { value: "all", label: "全部" },

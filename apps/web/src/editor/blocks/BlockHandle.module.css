@@ -72,8 +72,8 @@
 
 .handle[data-dragging="true"] {
   cursor: grabbing;
-  background: var(--agent-wash);
-  color: var(--agent-ink);
+  background: var(--selection);
+  color: var(--accent);
   opacity: 0.9;
 }
 
@@ -124,8 +124,8 @@
   margin-top: var(--space-xs);
   padding: var(--space-2xs) var(--space-sm);
   border-radius: var(--radius-pill);
-  background: var(--agent);
-  color: var(--paper);
+  background: var(--btn-primary-bg);
+  color: var(--on-accent);
   font-family: var(--font-ui);
   font-size: 11px;
   font-weight: 600;

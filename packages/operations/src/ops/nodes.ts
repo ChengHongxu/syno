@@ -585,6 +585,7 @@ export const nodeList = defineOp({
     excludeTypes: z.array(z.string()).max(16).optional(),
     /** 可选：从 plain_text 返回最多 160 字的纯文本摘要（受 block_acl deny_read 脱敏保护） */
     includeExcerpt: z.boolean().optional(),
+    sortBy: z.enum(["sortKey", "updatedAt"]).default("sortKey").describe("按目录顺序分页，或返回最近更新的一页"),
     limit: z.number().int().min(1).max(200).default(50),
     // 上一页最后一条的 sortKey。sort_key 只在同级内唯一，所以必须成对带上 id，
     // 否则跨父节点的全空间列表会漏掉同键的节点。
@@ -609,7 +610,10 @@ export const nodeList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    if (!input.after) {
+    const recent = input.sortBy === "updatedAt";
+    const after = recent ? undefined : input.after;
+    const orderBy = recent ? "n.updated_at desc, n.id desc" : 'n.sort_key collate "C", n.id';
+    if (!after) {
       let wsSweeps = lastNodeListSweepByPool.get(ctx.pool);
       if (!wsSweeps) {
         wsSweeps = new Map();
@@ -638,14 +642,14 @@ export const nodeList = defineOp({
               and ($3::text is null or n.parent_id = $3)
               and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
               and ($7::text[] is null or not (n.type = any($7::text[])))
-            order by n.sort_key collate "C", n.id
+            order by ${orderBy}
             limit $6`,
           [
             ctx.principal.workspace_id,
             input.spaceId ?? null,
             input.parentId ?? null,
-            input.after?.sortKey ?? null,
-            input.after?.id ?? null,
+            after?.sortKey ?? null,
+            after?.id ?? null,
             input.limit,
             excludeTypes,
           ],
@@ -658,14 +662,14 @@ export const nodeList = defineOp({
               and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
               and ($7::text[] is null or not (n.type = any($7::text[])))
               and ${subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 8}`, "n", false, "$1")).join(" and ")}
-            order by n.sort_key collate "C", n.id
+            order by ${orderBy}
             limit $6`,
           [
             ctx.principal.workspace_id,
             input.spaceId ?? null,
             input.parentId ?? null,
-            input.after?.sortKey ?? null,
-            input.after?.id ?? null,
+            after?.sortKey ?? null,
+            after?.id ?? null,
             input.limit,
             excludeTypes,
             ...subjects,
@@ -689,7 +693,7 @@ export const nodeList = defineOp({
     const last = res.rows.at(-1);
     return {
       nodes,
-      nextCursor: res.rows.length === input.limit && last ? { sortKey: last.sort_key, id: last.id } : null,
+      nextCursor: !recent && res.rows.length === input.limit && last ? { sortKey: last.sort_key, id: last.id } : null,
     };
   },
 });

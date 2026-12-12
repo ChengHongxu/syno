@@ -42,7 +42,7 @@
 .modeTab[data-active="true"] {
   background: var(--surface);
   border-color: var(--hairline);
-  color: var(--agent-ink);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -85,7 +85,7 @@
 
 /* 搜索框本身没有边框容器，键盘聚焦时补一个环 */
 .input:focus-visible {
-  outline: 2px solid var(--agent);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -121,7 +121,7 @@
 }
 
 .item.selected {
-  background: var(--agent-wash);
+  background: var(--hover);
 }
 
 .title {
@@ -130,7 +130,7 @@
 }
 
 .item.selected .title {
-  color: var(--agent-ink);
+  color: var(--ink);
   font-weight: 600;
 }
 
