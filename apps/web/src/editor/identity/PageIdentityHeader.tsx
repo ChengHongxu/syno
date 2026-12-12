@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   acquireProtectedImageUrl,
   isProtectedFileUrl,
@@ -32,15 +32,40 @@ export function PageCoverBanner({
 }: CoverBannerProps) {
   const [resolvedUrl, setResolvedUrl] = useState<string>("");
   const [imgState, setImgState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [repositioning, setRepositioning] = useState(false);
   const [draftPosY, setDraftPosY] = useState<number>(cover?.positionY ?? 50);
   const dragRef = useRef<{ startY: number; startPos: number; height: number } | null>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
 
   useEffect(() => {
     setDraftPosY(cover?.positionY ?? 50);
     setRepositioning(false);
+    setMenuOpen(false);
   }, [cover?.value, cover?.type, cover?.positionY]);
+
+  useEffect(() => {
+    if (!menuOpen || readOnly) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenuOpen(false);
+      menuTriggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen, readOnly]);
 
   useEffect(() => {
     if (!cover || cover.type !== "url") {
@@ -76,6 +101,24 @@ export function PageCoverBanner({
   if (!cover) return null;
 
   const activePosY = repositioning ? draftPosY : cover.positionY;
+
+  const toggleCoverPicker = () => {
+    setMenuOpen(false);
+    onPickerOpenChange(!pickerOpen);
+  };
+
+  const startRepositioning = () => {
+    setMenuOpen(false);
+    onPickerOpenChange(false);
+    setDraftPosY(cover.positionY);
+    setRepositioning(true);
+  };
+
+  const removeCover = () => {
+    setMenuOpen(false);
+    onPickerOpenChange(false);
+    onUpdateCover(null);
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!repositioning) return;
@@ -152,46 +195,35 @@ export function PageCoverBanner({
       {!readOnly && (
         <div className={styles.coverActionsWrap}>
           {!repositioning && (
-            <details className={styles.coverMenu} data-testid="cover-menu">
-              <summary className={styles.coverMenuSummary} aria-label="封面操作">
+            <div className={styles.coverMenu} ref={menuRef} data-testid="cover-menu">
+              <button
+                type="button"
+                className={styles.coverMenuSummary}
+                ref={menuTriggerRef}
+                aria-label="封面操作"
+                aria-controls={menuOpen ? menuId : undefined}
+                aria-expanded={menuOpen}
+                onClick={() => {
+                  onPickerOpenChange(false);
+                  setMenuOpen((open) => !open);
+                }}
+              >
                 封面
-              </summary>
-              <div className={styles.coverMenuList}>
-                <button
-                  type="button"
-                  className={styles.coverMenuItem}
-                  onClick={(event) => {
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                    onPickerOpenChange(!pickerOpen);
-                  }}
-                >
-                  更换封面
-                </button>
-                <button
-                  type="button"
-                  className={styles.coverMenuItem}
-                  onClick={(event) => {
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                    onPickerOpenChange(false);
-                    setDraftPosY(cover.positionY);
-                    setRepositioning(true);
-                  }}
-                >
-                  调整位置
-                </button>
-                <button
-                  type="button"
-                  className={styles.coverMenuItem}
-                  onClick={(event) => {
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                    onPickerOpenChange(false);
-                    onUpdateCover(null);
-                  }}
-                >
-                  移除封面
-                </button>
-              </div>
-            </details>
+              </button>
+              {menuOpen && (
+                <div className={styles.coverMenuList} id={menuId}>
+                  <button type="button" className={styles.coverMenuItem} onClick={toggleCoverPicker}>
+                    更换封面
+                  </button>
+                  <button type="button" className={styles.coverMenuItem} onClick={startRepositioning}>
+                    调整位置
+                  </button>
+                  <button type="button" className={styles.coverMenuItem} onClick={removeCover}>
+                    移除封面
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           {repositioning ? (
             <div className={styles.coverActions} data-visible="true">
@@ -224,7 +256,7 @@ export function PageCoverBanner({
                 type="button"
                 className={styles.coverActionBtn}
                 data-testid="cover-change-btn"
-                onClick={() => onPickerOpenChange(!pickerOpen)}
+                onClick={toggleCoverPicker}
               >
                 更换封面
               </button>
@@ -232,11 +264,7 @@ export function PageCoverBanner({
                 type="button"
                 className={styles.coverActionBtn}
                 data-testid="cover-reposition-btn"
-                onClick={() => {
-                  onPickerOpenChange(false);
-                  setDraftPosY(cover.positionY);
-                  setRepositioning(true);
-                }}
+                onClick={startRepositioning}
               >
                 调整位置
               </button>
@@ -244,10 +272,7 @@ export function PageCoverBanner({
                 type="button"
                 className={styles.coverActionBtn}
                 data-testid="cover-remove-btn"
-                onClick={() => {
-                  onPickerOpenChange(false);
-                  onUpdateCover(null);
-                }}
+                onClick={removeCover}
               >
                 移除
               </button>

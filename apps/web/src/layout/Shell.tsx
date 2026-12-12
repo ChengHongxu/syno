@@ -55,6 +55,7 @@ import {
   errText,
   formatEditedFull,
   formatEditedRelative,
+  getAncestorIds,
   readUrlNodeId,
   syncUrlNodeId,
   type NavNode,
@@ -194,6 +195,11 @@ export default function Shell({ token, onLogout }: Props) {
     () => spaces.find((s) => s.id === activeSpaceId)?.name ?? spaces[0]?.name ?? "工作空间",
     [spaces, activeSpaceId],
   );
+  const sidebarNodes = useMemo(
+    () => filterNodesBySpace(nodes, defaultSpaceId).filter((node) => node.type !== "record"),
+    [nodes, defaultSpaceId],
+  );
+  const sidebarNodesById = useMemo(() => new Map(sidebarNodes.map((node) => [node.id, node])), [sidebarNodes]);
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -244,7 +250,11 @@ export default function Shell({ token, onLogout }: Props) {
   const moreButton = useRef<HTMLButtonElement>(null);
   const commentsButton = useRef<HTMLButtonElement>(null);
   const editedButton = useRef<HTMLButtonElement>(null);
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+  const expandFolders = useCallback((ids: string[]) => {
+    setExpandedFolders((prev) => ids.every((id) => prev.has(id)) ? prev : new Set([...prev, ...ids]));
+  }, []);
+  const [allPagesOpen, setAllPagesOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxTabRequest, setInboxTabRequest] = useState<{
@@ -457,7 +467,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const openQuickCapture = useCallback(() => { setCapture((v) => v ?? {}); }, []);
   useShellShortcuts({
-    overlayOpen,
+    overlayOpen: overlayOpen && !allPagesOpen,
     closeOverlays,
     toggleRail,
     togglePanel,
@@ -488,7 +498,10 @@ export default function Shell({ token, onLogout }: Props) {
     [],
   );
 
-  const selectNode = useCallback((node: NavNode, historyMode: "push" | "replace" | "none" = "push") => {
+  const selectNode = useStable((node: NavNode, historyMode: "push" | "replace" | "none" = "push") => {
+    if (node.id === activeNodeIdRef.current) {
+      expandFolders(getAncestorIds(sidebarNodesById, node.id));
+    }
     setActiveNode(node);
     setLiveTitle(null);
     setAutoFocusNodeId((cur) => (cur === node.id ? cur : null));
@@ -497,7 +510,7 @@ export default function Shell({ token, onLogout }: Props) {
       setActiveSpaceId(node.spaceId);
     }
     if (historyMode !== "none") syncUrlNodeId(node.id, historyMode);
-  }, []);
+  });
 
   const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
     setActiveNode(null);
@@ -655,12 +668,6 @@ export default function Shell({ token, onLogout }: Props) {
         putCachedDocMeta({ ...createdNode, spaceId: createdNode.spaceId });
       }
       setNodes((prev) => (prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode]));
-      setCollapsedFolders((prev) => {
-        if (!prev.has(parent.id)) return prev;
-        const next = new Set(prev);
-        next.delete(parent.id);
-        return next;
-      });
       setAutoFocusNodeId(createdNode.id);
       selectNode(createdNode, "push");
       refreshNodes();
@@ -722,6 +729,22 @@ export default function Shell({ token, onLogout }: Props) {
     }
   });
 
+  const sidebarFocusId =
+    activeNode?.type === "record" ? (activeNode.parentId ?? activeNode.id) : (activeNode?.id ?? null);
+  const sidebarFocusPath = useMemo(
+    () => new Set(sidebarFocusId ? [sidebarFocusId, ...getAncestorIds(sidebarNodesById, sidebarFocusId)] : []),
+    [sidebarFocusId, sidebarNodesById],
+  );
+  const lastFocusPath = useRef(sidebarFocusPath);
+
+  useEffect(() => {
+    const previous = lastFocusPath.current;
+    lastFocusPath.current = sidebarFocusPath;
+    // 编辑标题或刷新列表时，保留用户手动折叠的目录。
+    if (previous.size === sidebarFocusPath.size && [...previous].every((id) => sidebarFocusPath.has(id))) return;
+    expandFolders([...sidebarFocusPath].slice(1));
+  }, [expandFolders, sidebarFocusPath]);
+
   const moveNode = useStable(
     async (
       nodeId: string,
@@ -729,24 +752,15 @@ export default function Shell({ token, onLogout }: Props) {
     ) => {
       try {
         const res = await callOp<{ node: NavNode }>("node.move", { nodeId, ...opts }, token);
-        if (opts.parentId) {
-          setCollapsedFolders((prev) => {
-            if (!prev.has(opts.parentId!)) return prev;
-            const next = new Set(prev);
-            next.delete(opts.parentId!);
-            return next;
-          });
+        const { parentId, spaceId, updatedAt } = res.node;
+        if (parentId) {
+          expandFolders([parentId, ...getAncestorIds(sidebarNodesById, parentId)]);
         }
-        setActiveNode((cur) =>
-          cur && cur.id === nodeId
-            ? {
-                ...cur,
-                parentId: res.node.parentId ?? null,
-                spaceId: res.node.spaceId ?? cur.spaceId,
-                updatedAt: res.node.updatedAt ?? cur.updatedAt,
-              }
-            : cur,
-        );
+        const updateMovedNode = (node: NavNode): NavNode => node.id === nodeId
+          ? { ...node, parentId: parentId ?? null, spaceId: spaceId ?? node.spaceId, updatedAt: updatedAt ?? node.updatedAt }
+          : node;
+        setNodes((prev) => prev.map(updateMovedNode));
+        setActiveNode((cur) => cur && updateMovedNode(cur));
         refreshNodes();
       } catch (e) {
         setNotice({ title: `移动页面失败：${errText(e)}` });
@@ -754,9 +768,6 @@ export default function Shell({ token, onLogout }: Props) {
     },
   );
 
-  const sidebarNodes = useMemo(() => filterNodesBySpace(nodes, defaultSpaceId), [nodes, defaultSpaceId]);
-  const sidebarFocusId =
-    activeNode?.type === "record" ? (activeNode.parentId ?? activeNode.id) : (activeNode?.id ?? null);
   const docTitle = liveTitle ?? (activeNode?.title || activeNodeRecord?.title || "");
 
   useEffect(() => {
@@ -951,7 +962,7 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
 
   const handleToggleFolder = useCallback((id: string) => {
-    setCollapsedFolders((prev) => {
+    setExpandedFolders((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -959,6 +970,7 @@ export default function Shell({ token, onLogout }: Props) {
     });
   }, []);
 
+  const openAllPages = useCallback(() => setAllPagesOpen(true), []);
   const noop = useCallback(() => {}, []);
   const onOpenSearchAll = useCallback(() => openSearchPalette("all"), [openSearchPalette]);
   const onImportMdRail = useCallback(() => { setDrawerOpen(false); fileInputRef.current?.click(); }, []);
@@ -1033,6 +1045,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const anyModalOpen =
     (accountMenuOpen && !collapsed) ||
+    allPagesOpen ||
     searchMounted ||
     inboxOpen ||
     capture !== null ||
@@ -1073,6 +1086,7 @@ export default function Shell({ token, onLogout }: Props) {
         onSetCreateOpen={setCreateOpen}
         onToggleRail={toggleRail}
         onOpenSearch={onOpenSearchAll}
+        onOpenAllPages={openAllPages}
         onCreateDoc={createDoc}
         onCreateCollection={createCollection}
         onImportMarkdown={onImportMdRail}
@@ -1085,11 +1099,11 @@ export default function Shell({ token, onLogout }: Props) {
         inboxTotal={inboxTotal}
         creating={creating}
         busy={busy}
-        allNodes={nodes}
         sidebarNodes={sidebarNodes}
+        sidebarNodesById={sidebarNodesById}
         favoriteNodes={favoriteNodes}
-        sidebarFocusId={sidebarFocusId}
-        collapsedFolders={collapsedFolders}
+        sidebarFocusPath={sidebarFocusPath}
+        expandedFolders={expandedFolders}
         rowMenu={rowMenu}
         onRowMenu={setRowMenu}
         onToggleFolder={handleToggleFolder}
@@ -1305,6 +1319,7 @@ export default function Shell({ token, onLogout }: Props) {
                   canCreate={Boolean(defaultSpaceId)}
                   busyImport={busy !== null}
                   onOpenNode={(id) => openById(id)}
+                  onOpenAllPages={openAllPages}
                   onCreateDoc={() => void createDoc()}
                   onCreateCollection={() => void createCollection()}
                   onOpenCapture={() => setCapture({})}
@@ -1457,6 +1472,9 @@ export default function Shell({ token, onLogout }: Props) {
             onChangeTheme={handleChangeTheme}
             onLogout={onLogout}
             searchMounted={searchMounted}
+            allPagesOpen={allPagesOpen}
+            allPagesNodes={sidebarNodes}
+            onCloseAllPages={() => setAllPagesOpen(false)}
             searchOpen={searchOpen}
             searchInitialMode={searchInitialMode}
             searchOpenSeq={searchOpenSeq}

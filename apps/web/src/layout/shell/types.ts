@@ -158,13 +158,12 @@ export function syncUrlNodeId(nodeId: string | null, mode: "push" | "replace" = 
   else window.history.pushState(null, "", next);
 }
 
-/** 按 parentId 组树。排除数据库 record 行（在集合视图内管理）；父节点不在列表里的当作根，避免整棵子树消失。 */
+/** 按 parentId 组树。父节点不在页面列表里的当作根。 */
 export function buildTree(nodes: NavNode[]): TreeEntry[] {
-  const visible = nodes.filter((n) => n.type !== "record");
-  const byId = new Map(visible.map((n) => [n.id, n]));
+  const ids = new Set(nodes.map((node) => node.id));
   const children = new Map<string | null, NavNode[]>();
-  for (const n of visible) {
-    const parent = n.parentId && byId.has(n.parentId) ? n.parentId : null;
+  for (const n of nodes) {
+    const parent = n.parentId && ids.has(n.parentId) ? n.parentId : null;
     const list = children.get(parent) ?? [];
     list.push(n);
     children.set(parent, list);
@@ -174,25 +173,42 @@ export function buildTree(nodes: NavNode[]): TreeEntry[] {
   return walk(null);
 }
 
-export function treeEntryContains(entry: TreeEntry, targetId: string): boolean {
-  if (entry.node.id === targetId) return true;
-  for (const child of entry.children) {
-    if (treeEntryContains(child, targetId)) return true;
+/** 由近至远收集树内祖先。不可见的父节点会在组树时被视为根节点边界。 */
+export function getAncestorIds(nodesById: ReadonlyMap<string, NavNode>, nodeId: string): string[] {
+  const ancestors: string[] = [];
+  const seen = new Set([nodeId]);
+  let parentId = nodesById.get(nodeId)?.parentId;
+  while (parentId && nodesById.has(parentId) && !seen.has(parentId)) {
+    ancestors.push(parentId);
+    seen.add(parentId);
+    parentId = nodesById.get(parentId)?.parentId;
   }
-  return false;
+  return ancestors;
 }
 
-export function isDescendant(nodes: NavNode[], ancestorId: string, targetId: string): boolean {
-  if (ancestorId === targetId) return true;
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  let cur = byId.get(targetId)?.parentId ?? null;
-  const seen = new Set<string>([targetId]);
-  while (cur && !seen.has(cur)) {
-    if (cur === ancestorId) return true;
-    seen.add(cur);
-    cur = byId.get(cur)?.parentId ?? null;
+export function filterSidebarNodes(
+  nodes: NavNode[],
+  nodesById: ReadonlyMap<string, NavNode>,
+  normalizedFilter: string,
+): NavNode[] {
+  if (!normalizedFilter) return nodes;
+  const keep = new Set<string>();
+  for (const node of nodes) {
+    if (!(node.title || "无标题").toLocaleLowerCase().includes(normalizedFilter)) continue;
+    keep.add(node.id);
+    for (const id of getAncestorIds(nodesById, node.id)) keep.add(id);
   }
-  return false;
+  return nodes.filter((node) => keep.has(node.id));
+}
+
+export function limitTreeEntries(
+  entries: TreeEntry[],
+  limit: number,
+  focusPath: ReadonlySet<string>,
+  showAll: boolean,
+): TreeEntry[] {
+  if (showAll || entries.length <= limit) return entries;
+  return entries.filter((entry, index) => index < limit || focusPath.has(entry.node.id));
 }
 
 /** 深度优先收集指定节点在当前空间下的所有子文档，供「包含子页面」单文件导出串联 */

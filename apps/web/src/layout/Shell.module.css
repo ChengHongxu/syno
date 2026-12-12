@@ -328,7 +328,8 @@
 
 .treeFilterClear {
   flex-shrink: 0;
-  height: 22px;
+  min-width: 24px;
+  height: 24px;
   padding: 0 var(--space-2xs);
   border-radius: var(--radius-sm);
   color: var(--ink-3);
@@ -412,11 +413,19 @@
   background: var(--hover);
 }
 
-/* S-02：选中态与 hover 同底，字色提到正文色，无左线、字重不变。
-   --agent 只留给 Agent 写入（拍板#2） */
-.navItem[aria-current="page"] {
+button.navItem {
+  cursor: pointer;
+}
+
+button.navItem[aria-current="page"] {
   background: var(--hover);
   color: var(--ink);
+}
+
+li.navItem[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-sunk));
+  color: var(--ink);
+  box-shadow: inset 2px 0 var(--accent);
 }
 
 /* navRowBtn：li 内的选择触发区，承接键盘焦点和点击 */
@@ -439,6 +448,11 @@
   overflow: hidden;
 }
 
+.navRowBtn[aria-current="page"] {
+  font-weight: 600;
+}
+
+button.navItem:focus-visible,
 .navRowBtn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
@@ -1488,6 +1502,31 @@
     inset: -8px -4px;
   }
 
+  .navLabelRow,
+  .treeFilterRow {
+    min-height: 44px;
+  }
+
+  .navLabelActions {
+    gap: 20px;
+  }
+
+  .navLabelAction,
+  .treeFilterClear {
+    position: relative;
+  }
+
+  .navLabelAction::after,
+  .treeFilterClear::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+
   .navItem {
     height: auto;
     min-height: 44px;
@@ -1535,7 +1574,7 @@
     opacity: 0.45;
   }
 
-  .navItem[aria-current="page"] .rowActionMore,
+  .navItem[data-active="true"] .rowActionMore,
   .navItem[data-menu-open="true"] .rowActionMore,
   .rowActionMore:focus-visible {
     opacity: 1;

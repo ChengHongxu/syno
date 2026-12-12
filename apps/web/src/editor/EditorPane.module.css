@@ -127,25 +127,18 @@
   letter-spacing: normal;
 }
 
-/* 文档标题（E-05）：字重 700，40 / 48，同步响应页面字体与小字号 */
+/* 文档标题随屏幕宽度和页面字号设置调整 */
 .wrap [data-title-editor="true"] textarea {
   font-family: var(--page-font);
-  font-size: 40px;
+  font-size: clamp(24px, 5vw, 40px);
   font-weight: 700;
-  line-height: 48px;
+  line-height: 1.2;
   letter-spacing: normal;
 }
 
-@media (max-width: 640px) {
-  .wrap [data-title-editor="true"] textarea {
-    font-size: var(--text-2xl);
-    line-height: 32px;
-  }
-}
-
 .wrap[data-small-text="true"] [data-title-editor="true"] textarea {
-  font-size: var(--text-3xl);
-  line-height: 42px;
+  font-size: clamp(21px, 4.2vw, 30px);
+  line-height: 1.25;
 }
 
 /* 目录跳转短暂高亮反馈（暖黄高亮，不使用 Agent 色） */

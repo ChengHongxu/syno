@@ -728,6 +728,25 @@
   }
 }
 
+@media (hover: none), (pointer: coarse) {
+  .esc,
+  .footerItem,
+  .footerDot,
+  .footerKbd,
+  .footerBar:not(:has(.footerEngine)) {
+    display: none;
+  }
+
+  .footerBar {
+    height: 28px;
+    min-height: 28px;
+  }
+
+  .footerEngine {
+    display: inline;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .panel {
     animation: none;

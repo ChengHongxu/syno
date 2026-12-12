@@ -16,8 +16,9 @@ import {
   SIDEBAR_CHILD_LIMIT,
   SIDEBAR_ROOT_LIMIT,
   buildTree,
-  isDescendant,
-  treeEntryContains,
+  filterSidebarNodes,
+  getAncestorIds,
+  limitTreeEntries,
   type DropTarget,
   type DropZone,
   type NavNode,
@@ -25,22 +26,21 @@ import {
   type TreeEntry,
 } from "./types.ts";
 
-const EMPTY_FOLDERS = new Set<string>();
-
-export interface SidebarTreeProps {  collapsed: boolean;
-  activeSpaceKey: string | null;
-  allNodes: NavNode[];
+export interface SidebarTreeProps {
+  collapsed: boolean;
   sidebarNodes: NavNode[];
+  sidebarNodesById: ReadonlyMap<string, NavNode>;
   favoriteNodes: NavNode[];
   activeId: string | null;
-  sidebarFocusId: string | null;
+  sidebarFocusPath: ReadonlySet<string>;
   creating: boolean;
   canCreate: boolean;
-  collapsedFolders: Set<string>;
+  expandedFolders: ReadonlySet<string>;
   rowMenu: RowMenuState | null;
   onRowMenu: (menu: RowMenuState | null) => void;
   onToggleFolder: (id: string) => void;
   onOpenById: (id: string) => void;
+  onOpenAllPages: () => void;
   onCreateDoc: () => void;
   onCreateChild: (node: NavNode) => void;
   onToggleFavorite: (nodeId: string) => void;
@@ -64,19 +64,19 @@ export interface SidebarTreeProps {  collapsed: boolean;
 
 const SidebarTree = memo(function SidebarTree({
   collapsed,
-  activeSpaceKey,
-  allNodes,
   sidebarNodes,
+  sidebarNodesById,
   favoriteNodes,
   activeId,
-  sidebarFocusId,
+  sidebarFocusPath,
   creating,
   canCreate,
-  collapsedFolders,
+  expandedFolders,
   rowMenu,
   onRowMenu,
   onToggleFolder,
   onOpenById,
+  onOpenAllPages,
   onCreateDoc,
   onCreateChild,
   onToggleFavorite,
@@ -89,19 +89,12 @@ const SidebarTree = memo(function SidebarTree({
   onNavHoverPrefetch,
   onCancelNavHoverPrefetch,
 }: SidebarTreeProps) {
-  const [showAllRootPages, setShowAllRootPages] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const previousActiveId = useRef(activeId);
   const [dragNodeId, setDragNodeId] = useState<string | null>(null);
   const dragNodeIdRef = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-  const allNodesRef = useRef(allNodes);
-  allNodesRef.current = allNodes;
-
-  useEffect(() => {
-    setShowAllRootPages(false);
-  }, [activeSpaceKey]);
-
   const onDragStart = useCallback((id: string) => { dragNodeIdRef.current = id; setDragNodeId(id); onRowMenu(null); }, [onRowMenu]);
   const onDragOver = useCallback((id: string, zone: DropZone) => {
     setDropTarget((prev) => (prev?.nodeId === id && prev.zone === zone ? prev : { nodeId: id, zone }));
@@ -112,7 +105,6 @@ const SidebarTree = memo(function SidebarTree({
       dragNodeIdRef.current = null;
       setDragNodeId(null);
       setDropTarget(null);
-      if (draggedId === target.id || isDescendant(allNodesRef.current, draggedId, target.id)) return;
       onMoveNode(
         draggedId,
         zone === "inside"
@@ -129,39 +121,23 @@ const SidebarTree = memo(function SidebarTree({
   const onDupRow = useCallback((n: NavNode) => onDuplicate(n.id), [onDuplicate]);
 
   const normalizedFilter = filterQuery.trim().toLocaleLowerCase();
-  const filteredNodes = useMemo(() => {
-    if (!normalizedFilter) return sidebarNodes;
-    const byId = new Map(sidebarNodes.map((node) => [node.id, node]));
-    const keep = new Set<string>();
-    for (const node of sidebarNodes) {
-      if (!(node.title || "无标题").toLocaleLowerCase().includes(normalizedFilter)) continue;
-      let current: NavNode | undefined = node;
-      while (current) {
-        keep.add(current.id);
-        current = current.parentId ? byId.get(current.parentId) : undefined;
-      }
-    }
-    return sidebarNodes.filter((node) => keep.has(node.id));
-  }, [sidebarNodes, normalizedFilter]);
-
+  const isFiltering = Boolean(normalizedFilter);
+  const filteredNodes = useMemo(
+    () => filterSidebarNodes(sidebarNodes, sidebarNodesById, normalizedFilter),
+    [sidebarNodes, sidebarNodesById, normalizedFilter],
+  );
   const tree = useMemo(() => buildTree(filteredNodes), [filteredNodes]);
+  const visibleRootTree = limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, sidebarFocusPath, isFiltering);
 
-  const { visibleRootTree, hiddenRootCount } = useMemo(() => {
-    if (showAllRootPages || normalizedFilter || tree.length <= SIDEBAR_ROOT_LIMIT) {
-      return { visibleRootTree: tree, hiddenRootCount: 0 };
+  useEffect(() => {
+    const activeChanged = previousActiveId.current !== activeId;
+    previousActiveId.current = activeId;
+    // 从搜索跳转或新建子页时，让被筛选隐藏的当前页重新可见。
+    if (activeChanged && activeId && isFiltering && !filteredNodes.some((node) => node.id === activeId)) {
+      setFilterQuery("");
+      setFilterOpen(false);
     }
-    const head = tree.slice(0, SIDEBAR_ROOT_LIMIT);
-    const activeOutside = sidebarFocusId
-      ? tree.slice(SIDEBAR_ROOT_LIMIT).find((entry) => treeEntryContains(entry, sidebarFocusId))
-      : undefined;
-    const visible = activeOutside ? [...head, activeOutside] : head;
-    return {
-      visibleRootTree: visible,
-      hiddenRootCount: Math.max(0, tree.length - visible.length),
-    };
-  }, [tree, showAllRootPages, normalizedFilter, sidebarFocusId]);
-
-  const effectiveCollapsedFolders = normalizedFilter ? EMPTY_FOLDERS : collapsedFolders;
+  }, [activeId, filteredNodes, isFiltering]);
 
   if (collapsed) return null;
 
@@ -177,13 +153,14 @@ const SidebarTree = memo(function SidebarTree({
                 <li
                   key={fav.id}
                   className={styles.navItem}
-                  aria-current={activeId === fav.id ? "page" : undefined}
+                  data-active={activeId === fav.id ? "true" : undefined}
                   title={fav.title || "无标题"}
                   data-fav-node-id={fav.id}
                 >
                   <button
                     type="button"
                     className={styles.navRowBtn}
+                    aria-current={activeId === fav.id ? "page" : undefined}
                     onClick={() => onOpenById(fav.id)}
                     aria-label={fav.title || "无标题"}
                   >
@@ -291,11 +268,11 @@ const SidebarTree = memo(function SidebarTree({
                 key={entry.node.id}
                 entry={entry}
                 depth={0}
-                collapsed={collapsed}
-                collapsedFolders={effectiveCollapsedFolders}
+                expandedFolders={expandedFolders}
+                isFiltering={isFiltering}
                 activeId={activeId}
-                sidebarFocusId={sidebarFocusId}
-                allNodes={allNodes}
+                sidebarFocusPath={sidebarFocusPath}
+                sidebarNodesById={sidebarNodesById}
                 dragNodeId={dragNodeId}
                 dragNodeIdRef={dragNodeIdRef}
                 dropTarget={dropTarget}
@@ -319,15 +296,15 @@ const SidebarTree = memo(function SidebarTree({
             ))
           )}
         </ul>
-        {(hiddenRootCount > 0 || (showAllRootPages && tree.length > SIDEBAR_ROOT_LIMIT)) && (
+        {visibleRootTree.length < tree.length && (
           <button
             type="button"
             className={styles.treeMoreBtn}
-            data-testid="sidebar-root-toggle"
-            onClick={() => setShowAllRootPages((v) => !v)}
+            data-testid="sidebar-open-all-pages"
+            onClick={onOpenAllPages}
           >
             <MoreIcon />
-            <span>{showAllRootPages ? "收起列表" : `展开其余 ${hiddenRootCount} 项`}</span>
+            <span>查看全部 {sidebarNodes.length} 个页面…</span>
           </button>
         )}
       </div>
@@ -340,11 +317,11 @@ export default SidebarTree;
 interface TreeRowProps {
   entry: TreeEntry;
   depth: number;
-  collapsed: boolean;
-  collapsedFolders: Set<string>;
+  expandedFolders: ReadonlySet<string>;
+  isFiltering: boolean;
   activeId: string | null;
-  sidebarFocusId: string | null;
-  allNodes: NavNode[];
+  sidebarFocusPath: ReadonlySet<string>;
+  sidebarNodesById: ReadonlyMap<string, NavNode>;
   dragNodeId: string | null;
   dragNodeIdRef: MutableRefObject<string | null>;
   dropTarget: DropTarget | null;
@@ -369,11 +346,11 @@ interface TreeRowProps {
 const TreeRow = memo(function TreeRow({
   entry,
   depth,
-  collapsed,
-  collapsedFolders,
+  expandedFolders,
+  isFiltering,
   activeId,
-  sidebarFocusId,
-  allNodes,
+  sidebarFocusPath,
+  sidebarNodesById,
   dragNodeId,
   dragNodeIdRef,
   dropTarget,
@@ -396,22 +373,12 @@ const TreeRow = memo(function TreeRow({
 }: TreeRowProps) {
   const { node, children } = entry;
   const hasChildren = children.length > 0;
-  const folded = collapsedFolders.has(node.id);
+  const folded = hasChildren && !isFiltering && !expandedFolders.has(node.id);
   const [showAllChildren, setShowAllChildren] = useState(false);
-  const { visibleChildren, hiddenChildCount } = useMemo(() => {
-    if (showAllChildren || children.length <= SIDEBAR_CHILD_LIMIT) {
-      return { visibleChildren: children, hiddenChildCount: 0 };
-    }
-    const head = children.slice(0, SIDEBAR_CHILD_LIMIT);
-    const activeOutside = sidebarFocusId
-      ? children.slice(SIDEBAR_CHILD_LIMIT).find((c) => treeEntryContains(c, sidebarFocusId))
-      : undefined;
-    const visible = activeOutside ? [...head, activeOutside] : head;
-    return {
-      visibleChildren: visible,
-      hiddenChildCount: Math.max(0, children.length - visible.length),
-    };
-  }, [children, showAllChildren, sidebarFocusId]);
+  const visibleChildren = limitTreeEntries(children, SIDEBAR_CHILD_LIMIT, sidebarFocusPath, isFiltering || showAllChildren);
+  const hiddenChildCount = children.length - visibleChildren.length;
+  const canDrop = (draggedId: string) =>
+    draggedId !== node.id && !getAncestorIds(sidebarNodesById, node.id).includes(draggedId);
   const menuOpen = rowMenu?.nodeId === node.id;
   const rowRef = useRef<HTMLLIElement>(null);
   const [menuPlaceTop, setMenuPlaceTop] = useState(false);
@@ -470,16 +437,16 @@ const TreeRow = memo(function TreeRow({
     <>
       <li
         ref={rowRef}
-        aria-current={activeId === node.id ? "page" : undefined}
+        data-active={isActive ? "true" : undefined}
         className={`${styles.navItem} ${styles.treeRow}`}
-        style={collapsed ? { position: "relative" } : ({ "--tree-depth": depth, position: "relative" } as CSSProperties)}
-        draggable={!collapsed && !(menuOpen && rowMenu?.renaming)}
+        style={{ "--tree-depth": depth, position: "relative" } as CSSProperties}
+        draggable={!(menuOpen && rowMenu?.renaming)}
         data-dragging={dragNodeId === node.id ? "true" : undefined}
         data-drop-zone={activeDropZone}
         data-depth={depth}
         data-parent-id={node.parentId ?? ""}
         data-has-children={hasChildren ? "true" : undefined}
-        data-folded={hasChildren && folded ? "true" : undefined}
+        data-folded={folded ? "true" : undefined}
         data-menu-open={menuOpen ? "true" : undefined}
         onDragStart={(e) => {
           e.stopPropagation();
@@ -489,7 +456,7 @@ const TreeRow = memo(function TreeRow({
         }}
         onDragOver={(e) => {
           const draggedId = dragNodeIdRef.current || e.dataTransfer.getData("text/plain");
-          if (!draggedId || draggedId === node.id || isDescendant(allNodes, draggedId, node.id)) {
+          if (!draggedId || !canDrop(draggedId)) {
             return;
           }
           e.preventDefault();
@@ -503,7 +470,7 @@ const TreeRow = memo(function TreeRow({
         }}
         onDrop={(e) => {
           const draggedId = dragNodeIdRef.current || e.dataTransfer.getData("text/plain");
-          if (!draggedId || draggedId === node.id || isDescendant(allNodes, draggedId, node.id)) {
+          if (!draggedId || !canDrop(draggedId)) {
             onDragEndNode();
             return;
           }
@@ -517,32 +484,33 @@ const TreeRow = memo(function TreeRow({
         data-node-id={node.id}
         data-node-type={node.type ?? "doc"}
       >
-        {!collapsed &&
-          (hasChildren ? (
-            <button
-              type="button"
-              className={styles.chevron}
-              aria-expanded={!folded}
-              aria-label={folded ? `展开「${node.title || "无标题"}」` : `折叠「${node.title || "无标题"}」`}
-              data-folded={folded ? "true" : undefined}
-              data-testid={`tree-toggle-${node.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggle(node.id);
-              }}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <ChevronIcon open={!folded} />
-            </button>
-          ) : (
-            <span className={styles.chevronSpacer} aria-hidden="true" />
-          ))}
+        {hasChildren ? (
+          <button
+            type="button"
+            className={styles.chevron}
+            aria-expanded={!folded}
+            disabled={isFiltering}
+            aria-label={folded ? `展开「${node.title || "无标题"}」` : `折叠「${node.title || "无标题"}」`}
+            data-folded={folded ? "true" : undefined}
+            data-testid={`tree-toggle-${node.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle(node.id);
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <ChevronIcon open={!folded} />
+          </button>
+        ) : (
+          <span className={styles.chevronSpacer} aria-hidden="true" />
+        )}
         <button
           type="button"
           className={styles.navRowBtn}
+          aria-current={isActive ? "page" : undefined}
           onClick={() => onSelect(node)}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (isFiltering || e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "ArrowRight" && hasChildren && folded) {
               e.preventDefault();
               onToggle(node.id);
@@ -552,12 +520,11 @@ const TreeRow = memo(function TreeRow({
             }
           }}
           aria-label={node.title || "无标题"}
-          tabIndex={0}
         >
           {renderNodeIcon()}
-          {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
+          <span className={styles.navText}>{node.title || "无标题"}</span>
         </button>
-        {!collapsed && hasChildren && folded && (
+        {folded && (
           <span
             className={styles.childCount}
             data-testid={`tree-count-${node.id}`}
@@ -567,138 +534,134 @@ const TreeRow = memo(function TreeRow({
             {children.length}
           </span>
         )}
-        {!collapsed && (
-          <>
-            <span className={styles.rowActions}>
-              {node.type !== "record" && (
+        <span className={styles.rowActions}>
+          {node.type !== "record" && (
+            <button
+              type="button"
+              className={`${styles.rowAction} ${styles.rowActionCreate}`}
+              aria-label={`在「${node.title || "无标题"}」下新建子页面`}
+              title="新建子页面"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCreateChild(node);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <PlusIcon />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${styles.rowAction} ${styles.rowActionMore}`}
+            aria-label={`「${node.title || "无标题"}」的更多操作`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title="更多操作"
+            data-testid={`tree-row-more-${node.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <MoreIcon />
+          </button>
+        </span>
+        {menuOpen && (
+          <div
+            className={styles.rowMenu}
+            role="menu"
+            data-testid="tree-row-menu"
+            data-placement={menuPlaceTop ? "top" : undefined}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {rowMenu.renaming ? (
+              <input
+                id={`sidebar-rename-${node.id}`}
+                name="nodeRename"
+                autoFocus
+                defaultValue={node.title}
+                aria-label="新标题"
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter") {
+                    onRename(node, e.currentTarget.value);
+                    onRowMenu(null);
+                  }
+                }}
+              />
+            ) : (
+              <>
+                {node.type !== "record" && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.menuItem}
+                    data-testid="tree-menu-create-child"
+                    onClick={() => { onRowMenu(null); onCreateChild(node); }}
+                  >
+                    新建子页面
+                  </button>
+                )}
                 <button
                   type="button"
-                  className={`${styles.rowAction} ${styles.rowActionCreate}`}
-                  aria-label={`在「${node.title || "无标题"}」下新建子页面`}
-                  title="新建子页面"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCreateChild(node);
-                  }}
-                  onKeyDown={(e) => e.stopPropagation()}
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="tree-menu-rename"
+                  onClick={() => onRowMenu({ nodeId: node.id, renaming: true })}
                 >
-                  <PlusIcon />
+                  重命名
                 </button>
-              )}
-              <button
-                type="button"
-                className={`${styles.rowAction} ${styles.rowActionMore}`}
-                aria-label={`「${node.title || "无标题"}」的更多操作`}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                title="更多操作"
-                data-testid={`tree-row-more-${node.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
-                }}
-                onKeyDown={(e) => e.stopPropagation()}
-              >
-                <MoreIcon />
-              </button>
-            </span>
-            {menuOpen && (
-              <div
-                className={styles.rowMenu}
-                role="menu"
-                data-testid="tree-row-menu"
-                data-placement={menuPlaceTop ? "top" : undefined}
-                onClick={(e) => e.stopPropagation()}
-              >
-                {rowMenu.renaming ? (
-                  <input
-                    id={`sidebar-rename-${node.id}`}
-                    name="nodeRename"
-                    autoFocus
-                    defaultValue={node.title}
-                    aria-label="新标题"
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter") {
-                        onRename(node, e.currentTarget.value);
-                        onRowMenu(null);
-                      }
-                    }}
-                  />
-                ) : (
-                  <>
-                    {node.type !== "record" && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={styles.menuItem}
-                        data-testid="tree-menu-create-child"
-                        onClick={() => { onRowMenu(null); onCreateChild(node); }}
-                      >
-                        新建子页面
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="tree-menu-rename"
-                      onClick={() => onRowMenu({ nodeId: node.id, renaming: true })}
-                    >
-                      重命名
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="tree-menu-favorite"
-                      onClick={() => { onRowMenu(null); onToggleFavorite(node); }}
-                    >
-                      {isFav ? "取消收藏" : "收藏"}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="tree-menu-copy-link"
-                      onClick={() => { onRowMenu(null); onCopyLink(node); }}
-                    >
-                      复制链接
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="tree-menu-duplicate"
-                      onClick={() => { onRowMenu(null); onDuplicate(node); }}
-                    >
-                      创建副本
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.menuItem}
-                      data-testid="tree-menu-move"
-                      onClick={() => { onRowMenu(null); onMoveModal(node); }}
-                    >
-                      移动到…
-                    </button>
-                    <div className={styles.menuDivider} role="separator" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={`${styles.menuItem} ${styles.menuItemDanger}`}
-                      data-testid="tree-menu-trash"
-                      onClick={() => { onRowMenu(null); onDelete(node); }}
-                    >
-                      移至回收站
-                    </button>
-                  </>
-                )}
-              </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="tree-menu-favorite"
+                  onClick={() => { onRowMenu(null); onToggleFavorite(node); }}
+                >
+                  {isFav ? "取消收藏" : "收藏"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="tree-menu-copy-link"
+                  onClick={() => { onRowMenu(null); onCopyLink(node); }}
+                >
+                  复制链接
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="tree-menu-duplicate"
+                  onClick={() => { onRowMenu(null); onDuplicate(node); }}
+                >
+                  创建副本
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="tree-menu-move"
+                  onClick={() => { onRowMenu(null); onMoveModal(node); }}
+                >
+                  移动到…
+                </button>
+                <div className={styles.menuDivider} role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`${styles.menuItem} ${styles.menuItemDanger}`}
+                  data-testid="tree-menu-trash"
+                  onClick={() => { onRowMenu(null); onDelete(node); }}
+                >
+                  移至回收站
+                </button>
+              </>
             )}
-          </>
+          </div>
         )}
       </li>
       {hasChildren && !folded && (
@@ -708,11 +671,11 @@ const TreeRow = memo(function TreeRow({
               key={child.node.id}
               entry={child}
               depth={depth + 1}
-              collapsed={collapsed}
-              collapsedFolders={collapsedFolders}
+              expandedFolders={expandedFolders}
+              isFiltering={isFiltering}
               activeId={activeId}
-              sidebarFocusId={sidebarFocusId}
-              allNodes={allNodes}
+              sidebarFocusPath={sidebarFocusPath}
+              sidebarNodesById={sidebarNodesById}
               dragNodeId={dragNodeId}
               dragNodeIdRef={dragNodeIdRef}
               dropTarget={dropTarget}
@@ -734,7 +697,7 @@ const TreeRow = memo(function TreeRow({
               onRowMenu={onRowMenu}
             />
           ))}
-          {!collapsed && (hiddenChildCount > 0 || (showAllChildren && children.length > SIDEBAR_CHILD_LIMIT)) && (
+          {!isFiltering && (hiddenChildCount > 0 || (showAllChildren && children.length > SIDEBAR_CHILD_LIMIT)) && (
             <li className={styles.treeMoreLi} role="presentation">
               <button
                 type="button"

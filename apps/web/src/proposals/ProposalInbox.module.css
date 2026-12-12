@@ -22,8 +22,6 @@
   flex-direction: column;
   background: var(--surface);
   border-left: none;
-  border-right: 1px solid var(--hairline);
-  box-shadow: var(--shadow-pop);
   z-index: auto;
   animation: inbox-slide-in var(--dur-mid) ease-out;
 }
@@ -564,6 +562,10 @@
   padding: var(--space-xl);
   overflow-y: auto;
   overflow-x: hidden;
+}
+
+.detail > * {
+  max-inline-size: 760px;
 }
 
 .detailHeader {

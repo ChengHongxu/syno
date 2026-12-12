@@ -19,20 +19,8 @@ import {
   StarIcon,
   TableIcon,
 } from "../components/icons.tsx";
-import AllPagesModal from "./AllPagesModal.tsx";
+import type { NavNode } from "./shell/types.ts";
 import styles from "./HomePane.module.css";
-
-export interface HomeNodeItem {
-  id: string;
-  spaceId?: string;
-  title: string;
-  type?: string;
-  parentId?: string | null;
-  reviewState?: string;
-  excerpt?: string;
-  props?: Record<string, unknown>;
-  updatedAt?: string;
-}
 
 export type HomeInboxTab = "proposals" | "mentions" | "stale" | "failedTasks";
 
@@ -41,14 +29,15 @@ interface Props {
   spaceId?: string | null;
   spaceName: string;
   spaceCount?: number;
-  nodes: HomeNodeItem[];
-  favoriteNodes: HomeNodeItem[];
+  nodes: NavNode[];
+  favoriteNodes: NavNode[];
   inboxTotal: number;
   inboxStaleCount: number;
   creating: boolean;
   canCreate: boolean;
   busyImport: boolean;
   onOpenNode: (nodeId: string) => void;
+  onOpenAllPages: () => void;
   onCreateDoc: () => void;
   onCreateCollection: () => void;
   onOpenCapture: () => void;
@@ -69,7 +58,7 @@ function normalizeExcerpt(raw: string): string {
     : collapsed;
 }
 
-function extractStaticExcerpt(node: HomeNodeItem): string | null {
+function extractStaticExcerpt(node: NavNode): string | null {
   const props = node.props;
   if (props) {
     const desc = typeof props.description === "string" ? normalizeExcerpt(props.description) : "";
@@ -202,6 +191,7 @@ export default function HomePane({
   canCreate,
   busyImport,
   onOpenNode,
+  onOpenAllPages,
   onCreateDoc,
   onCreateCollection,
   onOpenCapture,
@@ -211,7 +201,6 @@ export default function HomePane({
   onConnectAgent,
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
-  const [allPagesOpen, setAllPagesOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -225,16 +214,11 @@ export default function HomePane({
     };
   }, [token]);
 
-  const visibleNodes = useMemo(
-    () => nodes.filter((n) => n.type !== "record"),
-    [nodes],
-  );
-
   const recentNodes = useMemo(() => {
-    return [...visibleNodes]
+    return [...nodes]
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
       .slice(0, 8);
-  }, [visibleNodes]);
+  }, [nodes]);
 
   const [docExcerpts, setDocExcerpts] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
@@ -284,7 +268,7 @@ export default function HomePane({
     if (missingCount === 0 || !effectiveSpaceId) return;
 
     let cancelled = false;
-    void callOp<{ nodes: HomeNodeItem[] }>(
+    void callOp<{ nodes: NavNode[] }>(
       "node.list",
       { spaceId: effectiveSpaceId, limit: 8, excludeTypes: ["record"], includeExcerpt: true },
       token,
@@ -322,13 +306,13 @@ export default function HomePane({
     let docs = 0;
     let collections = 0;
     let verified = 0;
-    for (const n of visibleNodes) {
+    for (const n of nodes) {
       if (n.type === "collection") collections += 1;
       else docs += 1;
       if (n.reviewState === "verified") verified += 1;
     }
     return { docs, collections, verified };
-  }, [visibleNodes]);
+  }, [nodes]);
 
   const userName = self?.displayName || self?.handle || "";
   const greetingText = userName ? `${greetingPrefix()}，${userName}` : greetingPrefix();
@@ -415,13 +399,13 @@ export default function HomePane({
       <section className={styles.section} data-testid="home-recent">
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}>最近编辑</h2>
-          {visibleNodes.length > 0 && (
+          {nodes.length > 0 && (
             <div className={styles.sectionActions}>
-              <span className={styles.sectionMeta}>共 {visibleNodes.length} 个页面</span>
+              <span className={styles.sectionMeta}>共 {nodes.length} 个页面</span>
               <button
                 type="button"
                 className={styles.sectionLink}
-                onClick={() => setAllPagesOpen(true)}
+                onClick={onOpenAllPages}
                 data-testid="home-open-all-pages"
               >
                 查看全部
@@ -660,7 +644,7 @@ export default function HomePane({
           <div className={styles.govCard}>
             <div className={styles.govTop}>
               <span className={styles.govLabel}>空间知识资产</span>
-              <span className={styles.govValue}>{visibleNodes.length}</span>
+              <span className={styles.govValue}>{nodes.length}</span>
             </div>
             <p className={styles.govHint}>
               {stats.docs} 篇文档 · {stats.collections} 个数据库 · {stats.verified} 篇已验证
@@ -675,14 +659,6 @@ export default function HomePane({
           </div>
         </div>
       </section>
-
-      <AllPagesModal
-        open={allPagesOpen}
-        nodes={visibleNodes}
-        spaceName={spaceName}
-        onClose={() => setAllPagesOpen(false)}
-        onOpenNode={onOpenNode}
-      />
     </div>
   );
 }

@@ -27,7 +27,11 @@ function headingsEqual(a: readonly EditorHeadingItem[], b: readonly EditorHeadin
 
 export const TocBlockView = memo(function TocBlockView({ editor, selected }: NodeViewProps) {
   const listId = useId();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 640px)").matches,
+  );
   const [headings, setHeadings] = useState<EditorHeadingItem[]>(() =>
     extractEditorHeadings(editor),
   );

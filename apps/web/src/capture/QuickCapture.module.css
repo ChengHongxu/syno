@@ -322,6 +322,12 @@
   to   { transform: translateY(0); }
 }
 
+@media (hover: none), (pointer: coarse) {
+  .hint {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sheet {
     animation: none;

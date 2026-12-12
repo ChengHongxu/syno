@@ -30,6 +30,7 @@ import type {
 
 const QuickCapture = lazyPanel(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
 const SearchPalette = lazyPanel(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
+const AllPagesModal = lazyPanel(() => import("../AllPagesModal.tsx"), (m) => m.default);
 const ProposalInbox = lazyPanel(() => import("../../proposals/ProposalInbox.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyPanel(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyPanel(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
@@ -44,6 +45,7 @@ const GraphViewModal = lazyPanel(() => import("../../editor/nodelink/GraphViewMo
 
 export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
+  AllPagesModal.preload,
   QuickCapture.preload,
   ProposalInbox.preload,
   ShareModal.preload,
@@ -120,6 +122,10 @@ export interface ShellModalsProps {
   onCreateSpace: (name: string) => Promise<void>;
   onChangeTheme: (pref: ThemePref) => void;
   onLogout: () => void;
+
+  allPagesOpen: boolean;
+  allPagesNodes: NavNode[];
+  onCloseAllPages: () => void;
 
   searchMounted: boolean;
   searchOpen: boolean;
@@ -214,6 +220,9 @@ export default function ShellModals(props: ShellModalsProps) {
     onCreateSpace,
     onChangeTheme,
     onLogout,
+    allPagesOpen,
+    allPagesNodes,
+    onCloseAllPages,
     searchMounted,
     searchOpen,
     searchInitialMode,
@@ -420,6 +429,15 @@ export default function ShellModals(props: ShellModalsProps) {
           }}
           onLogout={onLogout}
           onClose={onCloseAccountMenu}
+        />
+      )}
+
+      {allPagesOpen && (
+        <AllPagesModal
+          nodes={allPagesNodes}
+          spaceName={spaceName}
+          onClose={onCloseAllPages}
+          onOpenNode={onOpenById}
         />
       )}
 

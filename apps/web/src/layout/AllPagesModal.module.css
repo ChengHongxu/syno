@@ -24,7 +24,7 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 18%, transparent);
 }
 
-.searchIcon {
+.searchBox > svg {
   flex-shrink: 0;
   color: var(--ink-3);
 }
@@ -85,13 +85,26 @@
   color: var(--ink);
 }
 
-.filterBtn[aria-checked="true"] {
+.filterBtn[aria-pressed="true"] {
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-sm);
 }
 
-.filterBtn:focus-visible {
+.sortSelect {
+  height: var(--control-lg);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.filterBtn:focus-visible,
+.sortSelect:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
@@ -195,17 +208,14 @@
 
 @media (max-width: 640px) {
   .searchBox {
+    flex-basis: 100%;
     min-width: 0;
-    width: 100%;
   }
   .filters {
-    width: 100%;
+    flex: 1;
     justify-content: space-between;
   }
   .filterBtn {
     flex: 1;
-  }
-  .rowType {
-    display: none;
   }
 }

@@ -10,6 +10,7 @@
 
 .coverBanner[data-repositioning="true"] {
   cursor: ns-resize;
+  touch-action: none;
 }
 
 .coverImg {
@@ -87,7 +88,7 @@
   align-items: center;
   justify-content: center;
   min-width: 64px;
-  height: 36px;
+  min-height: 44px;
   padding: 0 var(--space-md);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -98,17 +99,12 @@
   font-size: var(--text-xs);
   font-weight: 500;
   cursor: pointer;
-  list-style: none;
-}
-
-.coverMenuSummary::-webkit-details-marker {
-  display: none;
 }
 
 .coverMenuList {
   position: absolute;
   right: 0;
-  bottom: calc(100% + var(--space-xs));
+  top: calc(100% + var(--space-xs));
   z-index: 30;
   min-width: 132px;
   padding: var(--space-2xs);
@@ -122,7 +118,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 var(--space-sm);
   border-radius: var(--radius-sm);
   color: var(--ink);
@@ -136,6 +132,7 @@
   background: var(--hover);
 }
 
+.coverMenuSummary:focus-visible,
 .coverMenuItem:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
@@ -297,37 +294,32 @@
 
 @media (max-width: 640px) {
   .coverBanner {
-    height: 164px;
+    height: 120px;
     margin: 0 -16px;
   }
   .coverActionsWrap {
     right: 12px;
     bottom: 10px;
   }
-  .coverMenu {
-    display: block;
-  }
-  .coverActions {
-    display: none;
-    opacity: 1;
-  }
-  .coverActions[data-visible="true"] {
-    display: inline-flex;
-  }
-  .coverActionBtn {
-    height: 36px;
-    padding: 0 var(--space-sm);
-  }
-  .coverActions:not([data-visible="true"]) {
-    display: none;
-  }
-  .hoverBar {
-    opacity: 1;
+  .pageIconBtn[data-over-cover="true"] {
+    --page-icon-size: var(--text-4xl);
+    width: 60px;
+    height: 60px;
+    margin-top: -30px;
   }
 }
 
-@media (hover: none) {
-  .coverActions,
+@media (max-width: 640px), (hover: none), (pointer: coarse) {
+  .coverMenu {
+    display: block;
+  }
+  .coverBanner:not([data-repositioning="true"]) .coverActions {
+    display: none;
+  }
+  .coverActionBtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
   .hoverBar {
     opacity: 1;
   }

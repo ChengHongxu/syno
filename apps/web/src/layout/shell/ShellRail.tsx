@@ -40,6 +40,7 @@ export interface ShellRailProps {
   onSetCreateOpen: Dispatch<SetStateAction<boolean>>;
   onToggleRail: () => void;
   onOpenSearch: () => void;
+  onOpenAllPages: () => void;
   onCreateDoc: () => void;
   onCreateCollection: () => void;
   onImportMarkdown: () => void;
@@ -52,11 +53,11 @@ export interface ShellRailProps {
   inboxTotal: number;
   creating: boolean;
   busy: "export" | "import" | null;
-  allNodes: NavNode[];
   sidebarNodes: NavNode[];
+  sidebarNodesById: ReadonlyMap<string, NavNode>;
   favoriteNodes: NavNode[];
-  sidebarFocusId: string | null;
-  collapsedFolders: Set<string>;
+  sidebarFocusPath: ReadonlySet<string>;
+  expandedFolders: ReadonlySet<string>;
   rowMenu: RowMenuState | null;
   onRowMenu: (menu: RowMenuState | null) => void;
   onToggleFolder: (id: string) => void;
@@ -97,6 +98,7 @@ const ShellRail = memo(function ShellRail({
   onSetCreateOpen,
   onToggleRail,
   onOpenSearch,
+  onOpenAllPages,
   onCreateDoc,
   onCreateCollection,
   onImportMarkdown,
@@ -109,11 +111,11 @@ const ShellRail = memo(function ShellRail({
   inboxTotal,
   creating,
   busy,
-  allNodes,
   sidebarNodes,
+  sidebarNodesById,
   favoriteNodes,
-  sidebarFocusId,
-  collapsedFolders,
+  sidebarFocusPath,
+  expandedFolders,
   rowMenu,
   onRowMenu,
   onToggleFolder,
@@ -381,20 +383,21 @@ const ShellRail = memo(function ShellRail({
           </div>
 
           <SidebarTree
+            key={defaultSpaceId}
             collapsed={collapsed}
-            activeSpaceKey={defaultSpaceId}
-            allNodes={allNodes}
             sidebarNodes={sidebarNodes}
+            sidebarNodesById={sidebarNodesById}
             favoriteNodes={favoriteNodes}
             activeId={activeNodeId}
-            sidebarFocusId={sidebarFocusId}
+            sidebarFocusPath={sidebarFocusPath}
             creating={creating}
             canCreate={Boolean(defaultSpaceId)}
-            collapsedFolders={collapsedFolders}
+            expandedFolders={expandedFolders}
             rowMenu={rowMenu}
             onRowMenu={onRowMenu}
             onToggleFolder={onToggleFolder}
             onOpenById={onOpenById}
+            onOpenAllPages={onOpenAllPages}
             onCreateDoc={onCreateDoc}
             onCreateChild={onCreateChild}
             onToggleFavorite={onToggleFavorite}
