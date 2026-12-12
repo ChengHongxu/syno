@@ -55,10 +55,10 @@ function MiniTocInner({ editor, bodyRef, headings }: Props) {
                 className={styles.item}
                 data-level={h.level}
                 data-active={h.key === activeKey ? "true" : undefined}
+                aria-current={h.key === activeKey ? "location" : undefined}
                 data-testid="mini-toc-item"
                 onClick={() => {
-                  setActiveKey(h.key);
-                  scrollToEditorHeading(editor, bodyRef.current, h);
+                  if (scrollToEditorHeading(editor, bodyRef.current, h)) setActiveKey(h.key);
                 }}
               >
                 <span className={styles.itemText}>{h.text}</span>

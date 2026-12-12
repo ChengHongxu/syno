@@ -76,11 +76,14 @@ export function scrollToEditorHeading(
 ): boolean {
   const el = findHeadingElement(editor, bodyEl, item);
   if (!el) return false;
-  el.scrollIntoView({ behavior: "smooth", block: "start" });
-  el.setAttribute("data-toc-flash", "true");
-  window.setTimeout(() => {
-    el.removeAttribute("data-toc-flash");
-  }, 1400);
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "start" });
+  if (!reducedMotion) {
+    el.animate?.(
+      [{ backgroundColor: "var(--notion-bg-yellow)" }, { backgroundColor: "transparent" }],
+      { duration: 1400, easing: "ease-out" },
+    );
+  }
   return true;
 }
 
@@ -106,24 +109,39 @@ export function useActiveHeadingKey(
     if (!bodyEl) return;
 
     const root = findScrollContainer(bodyEl);
+    const scroller = root ?? document.scrollingElement;
     const scrollOffset = 120;
-    const elements = headings.map((item) => {
+    const resolveHeading = (item: EditorHeadingItem) => {
       const el = findHeadingElement(editor, bodyEl, item);
-      return el && /^H[1-3]$/.test(el.tagName) ? el : null;
-    });
+      return el?.isConnected && /^H[1-3]$/.test(el.tagName) ? el : null;
+    };
+    const elements = headings.map(resolveHeading);
     const sync = () => {
       const viewportTop = root ? root.getBoundingClientRect().top + root.clientTop : 0;
       const top = viewportTop + scrollOffset;
       const bottom = viewportTop + (root?.clientHeight ?? window.innerHeight);
       let lastAbove = -1;
       let firstVisible = -1;
+      let lastVisible = -1;
       elements.forEach((el, index) => {
+        if (el && !el.isConnected) {
+          observer.unobserve(el);
+          el = elements[index] = resolveHeading(headings[index]!);
+          if (el) observer.observe(el);
+        }
         if (!el) return;
         const rect = el.getBoundingClientRect();
         if (rect.top <= top) lastAbove = index;
-        else if (rect.top <= bottom && firstVisible < 0) firstVisible = index;
+        if (rect.top < bottom && rect.bottom > viewportTop) {
+          if (firstVisible < 0) firstVisible = index;
+          lastVisible = index;
+        }
       });
-      const activeIndex = lastAbove >= 0 ? lastAbove : firstVisible;
+      const atEnd = scroller && scroller.scrollTop > 0 &&
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+      // A short final section may never reach the active heading offset.
+      const activeIndex = atEnd && lastVisible >= 0 ? lastVisible
+        : lastAbove >= 0 ? lastAbove : firstVisible;
       setActiveKey((headings[activeIndex] ?? headings[0])!.key);
     };
     const observer = new IntersectionObserver(sync, {

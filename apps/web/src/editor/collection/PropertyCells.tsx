@@ -27,7 +27,6 @@ import {
 
 /* ------------------------------ 标签配色 ------------------------------ */
 
-export const TAG_COLORS = VIVID_TAG_COLORS;
 export type { TagColor, VividTagColor };
 
 /** 解析选项颜色（兼容 string 与 { label, color, group }，未显式配置时按鲜明 10 色顺序分配） */

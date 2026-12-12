@@ -539,12 +539,6 @@ button.navItem:focus-visible,
   line-height: 1;
 }
 
-.breadcrumbEmoji {
-  margin-right: 4px;
-  font-size: 14px;
-  line-height: 1;
-}
-
 .navItem[data-dragging="true"] {
   opacity: 0.45;
 }
@@ -917,37 +911,6 @@ button.navItem:focus-visible,
 }
 
 .spacer { flex: 1; }
-
-/* S-13：28 高，图标按钮 28×28，间距 2px（顶栏 gap），圆角 6。
-   带文字的按钮保持文字，padding 0 8px。 */
-.actionBtn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-xs);
-  height: 28px;
-  padding: 0 var(--space-sm);
-  border-radius: var(--radius-md);
-  font-size: 14px;
-  font-weight: 400;
-  color: var(--ink-2);
-  white-space: nowrap;
-  transition: background var(--dur-fast) ease-in-out, color var(--dur-fast) ease-in-out;
-  cursor: pointer;
-}
-
-.actionBtn:hover:not(:disabled),
-.actionBtn[aria-pressed="true"],
-.actionBtn[aria-expanded="true"] {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-
-.actionBtn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
 
 /* 导入/导出结果提示：贴在顶栏下方，不遮挡正文 */
 .notice {
@@ -1488,11 +1451,6 @@ button.navItem:focus-visible,
     min-height: 40px;
   }
 
-  .actionBtn {
-    min-height: 44px;
-    padding: 0 var(--space-md);
-  }
-
   .treeMoreBtn {
     height: auto;
     min-height: 44px;
@@ -1709,8 +1667,6 @@ button.navItem:focus-visible,
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .actionBtn { padding: 0 var(--space-sm); }
-  .actionBtn > span { display: none; }
   .topbar .iconBtn,
   .topbar .topbarIconBtn,
   .topbar .menuBtn {
