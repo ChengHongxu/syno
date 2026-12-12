@@ -280,6 +280,68 @@
   padding: 0;
 }
 
+.navLabelActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.treeFilterRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: var(--control-md);
+  margin: 0 var(--space-xs) var(--space-xs);
+  padding: 0 var(--space-xs);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink-3);
+}
+
+.treeFilterRow:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 16%, transparent);
+}
+
+.treeFilterRow svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+.treeFilterInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  outline: none;
+}
+
+.treeFilterInput::placeholder {
+  color: var(--ink-3);
+}
+
+.treeFilterClear {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 var(--space-2xs);
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.treeFilterClear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
 .navLabelAction {
   display: flex;
   align-items: center;
@@ -341,7 +403,6 @@
   line-height: 21px;
   color: var(--ink-2);
   text-align: left;
-  cursor: pointer;
   white-space: nowrap;
   user-select: none;
   transition: background var(--dur-hover) ease-in;
@@ -353,14 +414,35 @@
 
 /* S-02：选中态与 hover 同底，字色提到正文色，无左线、字重不变。
    --agent 只留给 Agent 写入（拍板#2） */
-.navItem[aria-selected="true"] {
+.navItem[aria-current="page"] {
   background: var(--hover);
   color: var(--ink);
 }
 
-.navItem:focus-visible {
+/* navRowBtn：li 内的选择触发区，承接键盘焦点和点击 */
+.navRowBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  overflow: hidden;
+}
+
+.navRowBtn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
+  border-radius: var(--radius-sm);
 }
 
 .navScopeHint {
@@ -505,8 +587,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   color: var(--ink-3);
   border-radius: var(--radius-sm);
@@ -584,8 +666,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   color: var(--ink-2);
   border-radius: var(--radius-sm);
@@ -707,6 +789,20 @@
   padding: var(--space-6) var(--space-sm);
   border-radius: var(--radius-md);
   background: var(--agent-wash);
+  border: none;
+  width: calc(100% - var(--space-sm) * 2);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.agentStatus:hover {
+  background: color-mix(in srgb, var(--agent-wash) 80%, var(--hover));
+}
+
+.agentStatus:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .agentDot {
@@ -1439,7 +1535,7 @@
     opacity: 0.45;
   }
 
-  .navItem[aria-selected="true"] .rowActionMore,
+  .navItem[aria-current="page"] .rowActionMore,
   .navItem[data-menu-open="true"] .rowActionMore,
   .rowActionMore:focus-visible {
     opacity: 1;

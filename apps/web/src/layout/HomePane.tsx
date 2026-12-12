@@ -19,6 +19,7 @@ import {
   StarIcon,
   TableIcon,
 } from "../components/icons.tsx";
+import AllPagesModal from "./AllPagesModal.tsx";
 import styles from "./HomePane.module.css";
 
 export interface HomeNodeItem {
@@ -210,6 +211,7 @@ export default function HomePane({
   onConnectAgent,
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
+  const [allPagesOpen, setAllPagesOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -348,6 +350,7 @@ export default function HomePane({
         <button
           type="button"
           className={styles.quickBtn}
+          data-primary="true"
           onClick={onCreateDoc}
           disabled={creating || !canCreate}
           data-testid="home-new-doc"
@@ -413,7 +416,18 @@ export default function HomePane({
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}>最近编辑</h2>
           {visibleNodes.length > 0 && (
-            <span className={styles.sectionMeta}>共 {visibleNodes.length} 个页面</span>
+            <div className={styles.sectionActions}>
+              <span className={styles.sectionMeta}>共 {visibleNodes.length} 个页面</span>
+              <button
+                type="button"
+                className={styles.sectionLink}
+                onClick={() => setAllPagesOpen(true)}
+                data-testid="home-open-all-pages"
+              >
+                查看全部
+                <span aria-hidden> →</span>
+              </button>
+            </div>
           )}
         </div>
         {recentNodes.length === 0 ? (
@@ -661,6 +675,14 @@ export default function HomePane({
           </div>
         </div>
       </section>
+
+      <AllPagesModal
+        open={allPagesOpen}
+        nodes={visibleNodes}
+        spaceName={spaceName}
+        onClose={() => setAllPagesOpen(false)}
+        onOpenNode={onOpenNode}
+      />
     </div>
   );
 }

@@ -77,6 +77,70 @@
   transition: opacity var(--dur-mid) ease;
 }
 
+.coverMenu {
+  display: none;
+  position: relative;
+}
+
+.coverMenuSummary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  height: 36px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-sm);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.coverMenuSummary::-webkit-details-marker {
+  display: none;
+}
+
+.coverMenuList {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--space-xs));
+  z-index: 30;
+  min-width: 132px;
+  padding: var(--space-2xs);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-pop);
+}
+
+.coverMenuItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.coverMenuItem:hover {
+  background: var(--hover);
+}
+
+.coverMenuItem:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
 .coverBanner:hover .coverActions,
 .coverBanner:focus-within .coverActions,
 .coverActions[data-visible="true"] {
@@ -240,8 +304,22 @@
     right: 12px;
     bottom: 10px;
   }
+  .coverMenu {
+    display: block;
+  }
   .coverActions {
+    display: none;
     opacity: 1;
+  }
+  .coverActions[data-visible="true"] {
+    display: inline-flex;
+  }
+  .coverActionBtn {
+    height: 36px;
+    padding: 0 var(--space-sm);
+  }
+  .coverActions:not([data-visible="true"]) {
+    display: none;
   }
   .hoverBar {
     opacity: 1;

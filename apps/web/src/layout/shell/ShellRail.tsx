@@ -25,6 +25,7 @@ import {
 } from "./types.ts";
 
 export interface ShellRailProps {
+  onOpenAgentsSettings?: () => void;
   narrow: boolean;
   collapsed: boolean;
   railWidth: number;
@@ -128,6 +129,7 @@ const ShellRail = memo(function ShellRail({
   onNavHoverPrefetch,
   onCancelNavHoverPrefetch,
   presence,
+  onOpenAgentsSettings,
 }: ShellRailProps) {
   const createBtnRef = useRef<HTMLButtonElement>(null);
   const createMenuRef = useRef<HTMLDivElement>(null);
@@ -343,7 +345,7 @@ const ShellRail = memo(function ShellRail({
           <div className={styles.navSection} data-testid="sidebar-top-nav">
             <button
               className={styles.navItem}
-              aria-selected={!activeNodeId && !inboxOpen}
+              aria-current={!activeNodeId && !inboxOpen ? "page" : undefined}
               data-testid="sidebar-home"
               aria-label="首页"
               title="首页"
@@ -354,7 +356,7 @@ const ShellRail = memo(function ShellRail({
             </button>
             <button
               className={styles.navItem}
-              aria-selected={inboxOpen}
+              aria-current={inboxOpen ? "page" : undefined}
               data-testid="sidebar-inbox"
               aria-label={
                 spaces.length > 1
@@ -421,13 +423,20 @@ const ShellRail = memo(function ShellRail({
             .map((a) => `${a.displayName}（${a.summary || (a.activity === "editing" ? "正在写入" : "正在查看")}）`)
             .join("、");
           return (
-            <div className={styles.agentStatus} title={title}>
+            <button
+              type="button"
+              className={styles.agentStatus}
+              title={title}
+              aria-label={`${label}，${editingAgents.length > 0 ? "写入中" : "在线"}，点击查看 Agent 设置`}
+              data-testid="sidebar-agent-status"
+              onClick={onOpenAgentsSettings}
+            >
               <span className={styles.agentDot} aria-hidden />
               <span className={styles.agentLabel}>{label}</span>
               <span className={styles.agentCount}>
                 {editingAgents.length > 0 ? "写入中" : "在线"}
               </span>
-            </div>
+            </button>
           );
         })()}
 

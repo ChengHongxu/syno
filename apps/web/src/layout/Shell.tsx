@@ -1105,6 +1105,7 @@ export default function Shell({ token, onLogout }: Props) {
         onNavHoverPrefetch={onNavHoverPrefetch}
         onCancelNavHoverPrefetch={cancelNavHoverPrefetch}
         presence={presence}
+        onOpenAgentsSettings={() => setSettingsState({ open: true, tab: "agents", object: null, principalId: null })}
       />
 
       {/* ── Main ── */}

@@ -10,6 +10,7 @@ import {
   MoreIcon,
   NestedDocIcon,
   PlusIcon,
+  SearchIcon,
 } from "./icons.tsx";
 import {
   SIDEBAR_CHILD_LIMIT,
@@ -24,8 +25,9 @@ import {
   type TreeEntry,
 } from "./types.ts";
 
-export interface SidebarTreeProps {
-  collapsed: boolean;
+const EMPTY_FOLDERS = new Set<string>();
+
+export interface SidebarTreeProps {  collapsed: boolean;
   activeSpaceKey: string | null;
   allNodes: NavNode[];
   sidebarNodes: NavNode[];
@@ -88,6 +90,8 @@ const SidebarTree = memo(function SidebarTree({
   onCancelNavHoverPrefetch,
 }: SidebarTreeProps) {
   const [showAllRootPages, setShowAllRootPages] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
   const [dragNodeId, setDragNodeId] = useState<string | null>(null);
   const dragNodeIdRef = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -124,10 +128,26 @@ const SidebarTree = memo(function SidebarTree({
   const onCopyRow = useCallback((n: NavNode) => onCopyLink(n.id), [onCopyLink]);
   const onDupRow = useCallback((n: NavNode) => onDuplicate(n.id), [onDuplicate]);
 
-  const tree = useMemo(() => buildTree(sidebarNodes), [sidebarNodes]);
+  const normalizedFilter = filterQuery.trim().toLocaleLowerCase();
+  const filteredNodes = useMemo(() => {
+    if (!normalizedFilter) return sidebarNodes;
+    const byId = new Map(sidebarNodes.map((node) => [node.id, node]));
+    const keep = new Set<string>();
+    for (const node of sidebarNodes) {
+      if (!(node.title || "无标题").toLocaleLowerCase().includes(normalizedFilter)) continue;
+      let current: NavNode | undefined = node;
+      while (current) {
+        keep.add(current.id);
+        current = current.parentId ? byId.get(current.parentId) : undefined;
+      }
+    }
+    return sidebarNodes.filter((node) => keep.has(node.id));
+  }, [sidebarNodes, normalizedFilter]);
+
+  const tree = useMemo(() => buildTree(filteredNodes), [filteredNodes]);
 
   const { visibleRootTree, hiddenRootCount } = useMemo(() => {
-    if (showAllRootPages || tree.length <= SIDEBAR_ROOT_LIMIT) {
+    if (showAllRootPages || normalizedFilter || tree.length <= SIDEBAR_ROOT_LIMIT) {
       return { visibleRootTree: tree, hiddenRootCount: 0 };
     }
     const head = tree.slice(0, SIDEBAR_ROOT_LIMIT);
@@ -139,7 +159,9 @@ const SidebarTree = memo(function SidebarTree({
       visibleRootTree: visible,
       hiddenRootCount: Math.max(0, tree.length - visible.length),
     };
-  }, [tree, showAllRootPages, sidebarFocusId]);
+  }, [tree, showAllRootPages, normalizedFilter, sidebarFocusId]);
+
+  const effectiveCollapsedFolders = normalizedFilter ? EMPTY_FOLDERS : collapsedFolders;
 
   if (collapsed) return null;
 
@@ -155,31 +177,32 @@ const SidebarTree = memo(function SidebarTree({
                 <li
                   key={fav.id}
                   className={styles.navItem}
-                  aria-selected={activeId === fav.id}
-                  onClick={() => onOpenById(fav.id)}
-                  tabIndex={0}
-                  onKeyDown={(e) => e.key === "Enter" && onOpenById(fav.id)}
+                  aria-current={activeId === fav.id ? "page" : undefined}
                   title={fav.title || "无标题"}
                   data-fav-node-id={fav.id}
                 >
-                  {favIcon ? (
-                    <span className={styles.navEmoji} aria-hidden>{favIcon}</span>
-                  ) : fav.type === "collection" ? (
-                    <CollectionIcon className={styles.navIcon} />
-                  ) : (
-                    <DocIcon className={styles.navIcon} />
-                  )}
-                  <span className={styles.navText}>{fav.title || "无标题"}</span>
+                  <button
+                    type="button"
+                    className={styles.navRowBtn}
+                    onClick={() => onOpenById(fav.id)}
+                    aria-label={fav.title || "无标题"}
+                  >
+                    {favIcon ? (
+                      <span className={styles.navEmoji} aria-hidden>{favIcon}</span>
+                    ) : fav.type === "collection" ? (
+                      <CollectionIcon className={styles.navIcon} />
+                    ) : (
+                      <DocIcon className={styles.navIcon} />
+                    )}
+                    <span className={styles.navText}>{fav.title || "无标题"}</span>
+                  </button>
                   <button
                     type="button"
                     className={styles.rowAction}
                     aria-label={`取消收藏「${fav.title || "无标题"}」`}
                     title="取消收藏"
                     data-testid="fav-unstar-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleFavorite(fav.id);
-                    }}
+                    onClick={() => onToggleFavorite(fav.id)}
                   >
                     <StarIcon filled size={16} className={styles.favStarIcon} />
                   </button>
@@ -193,28 +216,75 @@ const SidebarTree = memo(function SidebarTree({
       <div className={styles.navSection} style={{ flex: 1 }}>
         <div className={styles.navLabelRow}>
           <p className={styles.navLabel}>空间</p>
-          <button
-            type="button"
-            className={styles.navLabelAction}
-            aria-label="在当前空间新建空白文档"
-            title="新建空白文档"
-            data-testid="space-create-doc-btn"
-            disabled={creating || !canCreate}
-            onClick={onCreateDoc}
-          >
-            <PlusIcon />
-          </button>
+          <div className={styles.navLabelActions}>
+            <button
+              type="button"
+              className={styles.navLabelAction}
+              aria-label={filterOpen ? "收起页面筛选" : "筛选当前空间页面"}
+              aria-expanded={filterOpen}
+              title="筛选当前空间页面"
+              data-testid="space-filter-toggle"
+              onClick={() => {
+                setFilterOpen((open) => !open);
+                if (filterOpen) setFilterQuery("");
+              }}
+            >
+              <SearchIcon />
+            </button>
+            <button
+              type="button"
+              className={styles.navLabelAction}
+              aria-label="在当前空间新建空白文档"
+              title="新建空白文档"
+              data-testid="space-create-doc-btn"
+              disabled={creating || !canCreate}
+              onClick={onCreateDoc}
+            >
+              <PlusIcon />
+            </button>
+          </div>
         </div>
+        {filterOpen && (
+          <div className={styles.treeFilterRow}>
+            <SearchIcon />
+            <input
+              className={styles.treeFilterInput}
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  setFilterQuery("");
+                  setFilterOpen(false);
+                }
+              }}
+              placeholder="按标题筛选当前空间"
+              aria-label="按标题筛选当前空间页面"
+              autoFocus
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                className={styles.treeFilterClear}
+                onClick={() => setFilterQuery("")}
+                aria-label="清空筛选"
+              >
+                清除
+              </button>
+            )}
+          </div>
+        )}
         <ul
           className={styles.navList}
-          role="listbox"
           aria-label="文档列表"
           onPointerOver={onNavHoverPrefetch}
           onPointerLeave={onCancelNavHoverPrefetch}
           onFocus={onNavHoverPrefetch}
         >
           {tree.length === 0 ? (
-            <li className={styles.navEmpty}>暂无文档</li>
+            <li className={styles.navEmpty}>
+              {normalizedFilter ? "没有匹配的页面" : "暂无文档"}
+            </li>
           ) : (
             visibleRootTree.map((entry) => (
               <TreeRow
@@ -222,7 +292,7 @@ const SidebarTree = memo(function SidebarTree({
                 entry={entry}
                 depth={0}
                 collapsed={collapsed}
-                collapsedFolders={collapsedFolders}
+                collapsedFolders={effectiveCollapsedFolders}
                 activeId={activeId}
                 sidebarFocusId={sidebarFocusId}
                 allNodes={allNodes}
@@ -400,8 +470,7 @@ const TreeRow = memo(function TreeRow({
     <>
       <li
         ref={rowRef}
-        role="option"
-        aria-selected={activeId === node.id}
+        aria-current={activeId === node.id ? "page" : undefined}
         className={`${styles.navItem} ${styles.treeRow}`}
         style={collapsed ? { position: "relative" } : ({ "--tree-depth": depth, position: "relative" } as CSSProperties)}
         draggable={!collapsed && !(menuOpen && rowMenu?.renaming)}
@@ -444,20 +513,6 @@ const TreeRow = memo(function TreeRow({
           onDropNode(draggedId, node, zone);
         }}
         onDragEnd={onDragEndNode}
-        onClick={() => onSelect(node)}
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter") {
-            onSelect(node);
-          } else if (e.key === "ArrowRight" && hasChildren && folded) {
-            e.preventDefault();
-            onToggle(node.id);
-          } else if (e.key === "ArrowLeft" && hasChildren && !folded) {
-            e.preventDefault();
-            onToggle(node.id);
-          }
-        }}
         title={node.title || "无标题"}
         data-node-id={node.id}
         data-node-type={node.type ?? "doc"}
@@ -482,8 +537,26 @@ const TreeRow = memo(function TreeRow({
           ) : (
             <span className={styles.chevronSpacer} aria-hidden="true" />
           ))}
-        {renderNodeIcon()}
-        {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
+        <button
+          type="button"
+          className={styles.navRowBtn}
+          onClick={() => onSelect(node)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key === "ArrowRight" && hasChildren && folded) {
+              e.preventDefault();
+              onToggle(node.id);
+            } else if (e.key === "ArrowLeft" && hasChildren && !folded) {
+              e.preventDefault();
+              onToggle(node.id);
+            }
+          }}
+          aria-label={node.title || "无标题"}
+          tabIndex={0}
+        >
+          {renderNodeIcon()}
+          {!collapsed && <span className={styles.navText}>{node.title || "无标题"}</span>}
+        </button>
         {!collapsed && hasChildren && folded && (
           <span
             className={styles.childCount}

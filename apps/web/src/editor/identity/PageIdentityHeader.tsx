@@ -151,6 +151,48 @@ export function PageCoverBanner({
 
       {!readOnly && (
         <div className={styles.coverActionsWrap}>
+          {!repositioning && (
+            <details className={styles.coverMenu} data-testid="cover-menu">
+              <summary className={styles.coverMenuSummary} aria-label="封面操作">
+                封面
+              </summary>
+              <div className={styles.coverMenuList}>
+                <button
+                  type="button"
+                  className={styles.coverMenuItem}
+                  onClick={(event) => {
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                    onPickerOpenChange(!pickerOpen);
+                  }}
+                >
+                  更换封面
+                </button>
+                <button
+                  type="button"
+                  className={styles.coverMenuItem}
+                  onClick={(event) => {
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                    onPickerOpenChange(false);
+                    setDraftPosY(cover.positionY);
+                    setRepositioning(true);
+                  }}
+                >
+                  调整位置
+                </button>
+                <button
+                  type="button"
+                  className={styles.coverMenuItem}
+                  onClick={(event) => {
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                    onPickerOpenChange(false);
+                    onUpdateCover(null);
+                  }}
+                >
+                  移除封面
+                </button>
+              </div>
+            </details>
+          )}
           {repositioning ? (
             <div className={styles.coverActions} data-visible="true">
               <button

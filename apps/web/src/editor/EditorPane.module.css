@@ -136,6 +136,13 @@
   letter-spacing: normal;
 }
 
+@media (max-width: 640px) {
+  .wrap [data-title-editor="true"] textarea {
+    font-size: var(--text-2xl);
+    line-height: 32px;
+  }
+}
+
 .wrap[data-small-text="true"] [data-title-editor="true"] textarea {
   font-size: var(--text-3xl);
   line-height: 42px;
