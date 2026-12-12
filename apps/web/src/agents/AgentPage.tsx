@@ -1,10 +1,11 @@
+import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
-import { TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView } from "./agent-tasks.ts";
+import { formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView } from "./agent-tasks.ts";
 import styles from "./AgentPage.module.css";
 
 const AgentQuickStartModal = lazy(() => import("./AgentQuickStartModal.tsx"));
@@ -259,8 +260,9 @@ export default function AgentPage({
         <h2 className={styles.title}>
           {view === "list" && (page ? "Agents" : "Agent 管理")}
           {view === "create" && "新建 Agent"}
-          {view === "detail" && (selected?.displayName ?? "Agent 详情")}
+          {view === "detail" && (selected ? formatAgentDisplayName(selected.displayName, selected.trustLevel) : "Agent 详情")}
         </h2>
+        {view === "detail" && selected && <TrustBadge level={selected.trustLevel} />}
         <div className={styles.headerActions}>
           {view === "list" && (
             <>
@@ -496,7 +498,7 @@ function AgentList({
                 <button type="button" className={styles.agentItem} onClick={() => onSelect(a)}>
                   <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
                   <span className={styles.agentMeta}>
-                    <span className={styles.agentName}>{a.displayName}</span>
+                    <span className={styles.agentName}>{formatAgentDisplayName(a.displayName, a.trustLevel)}</span>
                     <span className={styles.agentHandle}>@{a.handle}</span>
                   </span>
                   {online && (
@@ -650,7 +652,7 @@ function AgentTaskQueue({
                   <span>受托：{t.assigneeName} (@{t.assigneeHandle})</span>
                   <span>· 派发人：{t.delegatedByName}</span>
                   <span>· {t.nodeId ? "文档任务" : t.spaceId ? "空间任务" : "全局任务"}</span>
-                  <span>· {relativeTime(t.updatedAt)}</span>
+                  <span>· {formatRelativeTimeZh(t.updatedAt)}</span>
                   <code className={styles.grantId}>#{t.id.slice(-6)}</code>
                 </p>
 
@@ -1335,7 +1337,7 @@ function AgentDetail({
                   </span>
                 </div>
                 <span className={styles.credDetail}>
-                  {cr.lastUsedAt ? `最近使用 ${relativeTime(cr.lastUsedAt)}` : "从未使用"}
+                  {cr.lastUsedAt ? `最近使用 ${formatRelativeTimeZh(cr.lastUsedAt)}` : "从未使用"}
                   {cr.expiresAt && ` · 过期 ${new Date(cr.expiresAt).toLocaleString("zh-CN")}`}
                   {cr.oauthResource && ` · 受保护资源 ${cr.oauthResource}`}
                 </span>
@@ -1384,7 +1386,7 @@ function AgentDetail({
               <div className={styles.sessionMeta}>
                 <span className={styles.sessionTitle}>{s.title}</span>
                 <span className={styles.sessionDetail}>
-                  {relativeTime(s.startedAt)} · <SessionStatusBadge status={s.status} />
+                  {formatRelativeTimeZh(s.startedAt)} · <SessionStatusBadge status={s.status} />
                 </span>
                 {s.status === "failed" && s.errorMessage && (
                   <span className={styles.sessionError}>{s.errorMessage}</span>
@@ -1458,7 +1460,7 @@ function AgentDetail({
               <li key={c.id} className={styles.changeItem}>
                 <span className={styles.changeOp}>{OP_LABEL[c.op] ?? c.op}</span>
                 <span className={styles.changeMeta}>
-                  {relativeTime(c.createdAt)}
+                  {formatRelativeTimeZh(c.createdAt)}
                   {c.riskClass >= 2 && <span className={styles.riskBadge} data-risk={c.riskClass}>L{c.riskClass}</span>}
                 </span>
               </li>
@@ -1542,16 +1544,6 @@ function SessionStatusBadge({ status }: { status: SessionView["status"] }) {
 function initial(name: string): string {
   const ch = Array.from(name.trim())[0] ?? "?";
   return /[a-z]/i.test(ch) ? ch.toUpperCase() : ch;
-}
-
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.round(diff / 60000);
-  if (min < 1) return "刚刚";
-  if (min < 60) return `${min} 分钟前`;
-  const hour = Math.round(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
-  return `${Math.round(hour / 24)} 天前`;
 }
 
 /* ── Create ───────────────────────────────────────────────────── */

@@ -459,34 +459,6 @@
   white-space: nowrap;
 }
 
-/* 09：卡片内标签 18 高，12px，select radius 4px padding 0 6px */
-.cardTag {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  height: 18px;
-  padding: 0 calc(var(--space-xs) + var(--space-2xs));
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  background: var(--tag-default-bg, var(--hover));
-  color: var(--tag-default-ink, var(--ink));
-}
-
-.cardTag[data-color="gray"]   { background: var(--tag-gray-bg, var(--hover));   color: var(--tag-gray-ink, var(--ink)); }
-.cardTag[data-color="brown"]  { background: var(--tag-brown-bg, var(--hover));  color: var(--tag-brown-ink, var(--ink)); }
-.cardTag[data-color="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
-.cardTag[data-color="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
-.cardTag[data-color="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
-.cardTag[data-color="teal"]   { background: var(--tag-teal-bg, var(--hover));   color: var(--tag-teal-ink, var(--ink)); }
-.cardTag[data-color="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
-.cardTag[data-color="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
-.cardTag[data-color="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }
-.cardTag[data-color="red"]    { background: var(--tag-red-bg, var(--hover));    color: var(--tag-red-ink, var(--ink)); }
-
 .cardCheck {
   display: inline-flex;
   align-items: center;

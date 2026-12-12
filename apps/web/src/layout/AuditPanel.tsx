@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { DocumentPanel } from "./DocumentPanel.tsx";
 import styles from "./AuditPanel.module.css";
 
@@ -210,10 +211,7 @@ function getDateBucket(iso: string, startToday: number, startYesterday: number):
 function formatEntryTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  const diffMs = Date.now() - d.getTime();
-  const min = Math.round(diffMs / 60_000);
-  if (min < 1) return "刚刚";
-  if (min < 60) return `${min} 分钟前`;
+  if (Date.now() - d.getTime() < 3_600_000) return formatRelativeTimeZh(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
   const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const now = new Date();

@@ -143,6 +143,8 @@
   text-decoration: none;
   display: flex;
   flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
   text-align: left;
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -162,43 +164,32 @@
   outline-offset: 2px;
 }
 
-.cardCover {
-  width: 100%;
-  height: 58px;
+.cardHeading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  min-height: max(32px, 2.7em);
+  font-size: var(--text-md);
+}
+
+.cardThumb {
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
+  display: grid;
+  place-items: center;
   overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
 }
 
-.cardCoverLoading {
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(135deg, var(--surface-sunk) 0%, var(--hover) 100%);
-}
-
-.cardCoverImg {
+.cardThumb img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-.cardCompactHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  padding: var(--space-md) var(--space-md) 0;
-}
-
-.cardCompactIcon {
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline-soft);
 }
 
 .cardTypeBadge {
@@ -215,45 +206,13 @@
   color: var(--ink-3);
 }
 
-.cardBody,
-.cardBodyNoCover {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-}
-
-.cardBody {
-  position: relative;
-  padding: 20px var(--space-md) var(--space-md);
-  min-height: 86px;
-}
-
-.cardBodyNoCover {
-  padding: var(--space-sm) var(--space-md) var(--space-md);
-  min-height: 104px;
-}
-
-.cardIconWrap {
-  position: absolute;
-  top: -16px;
-  left: 12px;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm), 0 0 0 1px var(--hairline-soft);
-}
-
 .cardEmoji {
   font-size: var(--text-lg);
   line-height: 1;
 }
 
 .cardTitle {
-  font-size: var(--text-md);
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--ink);
   line-height: 1.35;
@@ -264,6 +223,8 @@
 }
 
 .cardExcerpt {
+  min-height: 3em;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--text-xs);
   line-height: 1.5;

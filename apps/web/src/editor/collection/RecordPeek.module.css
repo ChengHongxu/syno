@@ -1,28 +1,5 @@
 /* 记录字段标签与侧边 peek：看板、列表、表格视图共用 */
 
-/* 卡片上的选项标签：和表格同一套 10 色序号映射（D-19）；尺寸留给看板（D-33 归 C4b） */
-.tag {
-  padding: 1px 6px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.6;
-  border-radius: var(--radius-sm);
-  /* 10 色只在暗色量到；浅色统一落到中性 hover 底，见 REQUESTS.md Phase C4a */
-  background: var(--tag-default-bg, var(--hover));
-  color: var(--tag-default-ink, var(--ink));
-}
-
-.tag[data-tone="gray"]   { background: var(--tag-gray-bg, var(--hover));   color: var(--tag-gray-ink, var(--ink)); }
-.tag[data-tone="brown"]  { background: var(--tag-brown-bg, var(--hover));  color: var(--tag-brown-ink, var(--ink)); }
-.tag[data-tone="orange"] { background: var(--tag-orange-bg, var(--hover)); color: var(--tag-orange-ink, var(--ink)); }
-.tag[data-tone="yellow"] { background: var(--tag-yellow-bg, var(--hover)); color: var(--tag-yellow-ink, var(--ink)); }
-.tag[data-tone="green"]  { background: var(--tag-green-bg, var(--hover));  color: var(--tag-green-ink, var(--ink)); }
-.tag[data-tone="teal"]   { background: var(--tag-teal-bg, var(--hover));   color: var(--tag-teal-ink, var(--ink)); }
-.tag[data-tone="blue"]   { background: var(--tag-blue-bg, var(--hover));   color: var(--tag-blue-ink, var(--ink)); }
-.tag[data-tone="purple"] { background: var(--tag-purple-bg, var(--hover)); color: var(--tag-purple-ink, var(--ink)); }
-.tag[data-tone="pink"]   { background: var(--tag-pink-bg, var(--hover));   color: var(--tag-pink-ink, var(--ink)); }
-.tag[data-tone="red"]    { background: var(--tag-red-bg, var(--hover));    color: var(--tag-red-ink, var(--ink)); }
-
 .cardDate {
   font-size: 11px;
   font-family: var(--font-mono);

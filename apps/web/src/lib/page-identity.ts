@@ -137,7 +137,8 @@ export function formatRelativeTimeZh(iso?: string | null, suffix = ""): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const now = Date.now();
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 60) return `刚刚${suffix}`;
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin} 分钟前${suffix}`;
@@ -146,8 +147,7 @@ export function formatRelativeTimeZh(iso?: string | null, suffix = ""): string {
   const diffDay = Math.floor(diffHour / 24);
   if (diffDay < 7) return `${diffDay} 天前${suffix}`;
   const d = new Date(ts);
-  const now = new Date();
-  if (d.getFullYear() === now.getFullYear()) {
+  if (d.getFullYear() === new Date(now).getFullYear()) {
     return `${d.getMonth() + 1}月${d.getDate()}日${suffix}`;
   }
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日${suffix}`;

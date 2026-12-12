@@ -7,6 +7,8 @@ import {
 } from "../../lib/page-identity.ts";
 import { formatShortcut } from "../../lib/shortcuts.ts";
 import { FileDocIcon, TableIcon } from "../../components/icons.tsx";
+import type { Field } from "../collection/RecordPeek.tsx";
+import { buildCollectionPreview, collectionPreviewFields } from "./collection-preview.ts";
 import styles from "./SearchPalette.module.css";
 
 type EpistemicTier = "verified" | "reviewed" | "human_draft" | "agent_unreviewed" | "stale";
@@ -75,6 +77,7 @@ interface PreviewCacheEntry {
   title: string;
   updatedAt: string;
   lines: string[];
+  collection?: ReturnType<typeof buildCollectionPreview>;
 }
 
 interface Props {
@@ -127,13 +130,12 @@ export default function SearchPalette({
   const [previewEnabled, setPreviewEnabled] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 960 : false,
   );
-  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [, setPreviewTick] = useState(0);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
-  const previewCacheRef = useRef<Map<string, PreviewCacheEntry>>(new Map());
+  const previewCache = useMemo(() => new Map<string, PreviewCacheEntry>(), [token, openSeq]);
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const spaceNameMap = useMemo(
@@ -329,53 +331,46 @@ export default function SearchPalette({
   const activeHitFallbackTitle = activeRow?.kind === "hit" ? activeRow.hit.title : "";
   const activeHitFallbackUpdated = activeRow?.kind === "hit" ? activeRow.hit.updatedAt : "";
 
-  // 右侧预览：120ms 防抖懒加载 node.get 并写入 Map 缓存
+  const activeNode = activeHitNodeId ? nodeMap.get(activeHitNodeId) : undefined;
+  const isCollection = activeNode?.type === "collection";
+  const previewKey = activeHitNodeId &&
+    JSON.stringify([activeHitNodeId, isCollection, activeHitFallbackUpdated]);
+
   useEffect(() => {
-    if (!open || !previewActive || !activeHitNodeId) {
-      setPreviewLoadingId(null);
-      return;
-    }
-    if (previewCacheRef.current.has(activeHitNodeId)) {
-      setPreviewLoadingId(null);
-      return;
-    }
+    if (!open || !previewActive || !activeHitNodeId || !previewKey || previewCache.has(previewKey)) return;
 
     let cancelled = false;
-    setPreviewLoadingId(activeHitNodeId);
-    const timer = window.setTimeout(() => {
-      callOp<unknown>("node.get", { nodeId: activeHitNodeId, includeDoc: true }, token)
-        .then((raw) => {
-          if (cancelled) return;
-          const parsed = extractPreviewFromNodeGet(
-            raw,
-            activeHitFallbackTitle,
-            activeHitFallbackUpdated,
+    const timer = window.setTimeout(async () => {
+      let entry: PreviewCacheEntry = {
+        status: "error",
+        title: activeHitFallbackTitle,
+        updatedAt: activeHitFallbackUpdated,
+        lines: [],
+      };
+      try {
+        if (isCollection) {
+          const result = await callOp<Parameters<typeof buildCollectionPreview>[0]>(
+            "collection.query", { collectionId: activeHitNodeId, limit: 5 }, token,
           );
-          previewCacheRef.current.set(activeHitNodeId, {
-            status: "loaded",
-            ...parsed,
-          });
-          setPreviewLoadingId((curr) => (curr === activeHitNodeId ? null : curr));
-          setPreviewTick((t) => t + 1);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          previewCacheRef.current.set(activeHitNodeId, {
-            status: "error",
-            title: activeHitFallbackTitle,
-            updatedAt: activeHitFallbackUpdated,
-            lines: [],
-          });
-          setPreviewLoadingId((curr) => (curr === activeHitNodeId ? null : curr));
-          setPreviewTick((t) => t + 1);
-        });
+          entry = { ...entry, status: "loaded", collection: buildCollectionPreview(result) };
+        } else {
+          const raw = await callOp<unknown>("node.get", { nodeId: activeHitNodeId, includeDoc: true }, token);
+          entry = { status: "loaded", ...extractPreviewFromNodeGet(raw, activeHitFallbackTitle, activeHitFallbackUpdated) };
+        }
+      } catch {
+        // 保留可直接打开的结果及预览错误状态。
+      }
+      if (!cancelled) {
+        previewCache.set(previewKey, entry);
+        setPreviewTick((t) => t + 1);
+      }
     }, 120);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, previewActive, activeHitNodeId, activeHitFallbackTitle, activeHitFallbackUpdated, token]);
+  }, [open, previewActive, activeHitNodeId, activeHitFallbackTitle, activeHitFallbackUpdated, isCollection, previewKey, previewCache, token]);
 
   const executeRow = useCallback(
     (row: PaletteRow) => {
@@ -462,9 +457,13 @@ export default function SearchPalette({
 
   if (!open) return null;
 
-  const activePreviewEntry = activeHitNodeId
-    ? previewCacheRef.current.get(activeHitNodeId)
-    : undefined;
+  const activePreviewEntry = previewKey ? previewCache.get(previewKey) : undefined;
+  const collection = activePreviewEntry?.collection;
+  const schemaFields = (activeNode?.props?.schema as { fields?: Field[] } | undefined)?.fields;
+  const previewFields = collection?.fields ?? (isCollection && Array.isArray(schemaFields)
+    ? collectionPreviewFields(schemaFields)
+    : undefined);
+  const activeIcon = readPageIcon(activeNode?.props);
 
   return (
     <ModalShell
@@ -720,13 +719,7 @@ export default function SearchPalette({
                   </div>
                   <div className={styles.previewTitleRow}>
                     <span className={styles.previewDocIcon} aria-hidden>
-                      {readPageIcon(nodeMap.get(activeRow.hit.nodeId)?.props) ? (
-                        readPageIcon(nodeMap.get(activeRow.hit.nodeId)?.props)
-                      ) : nodeMap.get(activeRow.hit.nodeId)?.type === "collection" ? (
-                        <TableIcon size={20} />
-                      ) : (
-                        <FileDocIcon size={20} />
-                      )}
+                      {activeIcon || (isCollection ? <TableIcon size={20} /> : <FileDocIcon size={20} />)}
                     </span>
                     <h3 className={styles.previewTitle}>
                       {activePreviewEntry?.title || activeRow.hit.title || "无标题"}
@@ -760,7 +753,7 @@ export default function SearchPalette({
                     </p>
                   )}
 
-                  {activeRow.hit.snippet && (
+                  {!isCollection && activeRow.hit.snippet && (
                     <div className={styles.previewSnippetCard}>
                       <span className={styles.previewSnippetLabel}>
                         命中片段
@@ -774,9 +767,34 @@ export default function SearchPalette({
                     </div>
                   )}
 
-                  {previewLoadingId === activeRow.hit.nodeId && !activePreviewEntry ? (
+                  {isCollection ? (
+                    <>
+                      {previewFields && previewFields.tags.length > 0 && (
+                        <ul className={styles.previewFields} aria-label="数据库字段">
+                          {previewFields.tags.map(({ id, label }) => <li key={id} title={label}>{label}</li>)}
+                          {previewFields.remaining > 0 && <li>+{previewFields.remaining}</li>}
+                        </ul>
+                      )}
+                      {collection && collection.records.length > 0 ? (
+                        <ul className={styles.previewRecords} aria-label="记录预览">
+                          {collection.records.map(({ id, title, summary }) => (
+                            <li key={id}>
+                              <span title={title}>{title}</span>
+                              {summary && <small title={summary}>{summary}</small>}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className={styles.previewMuted}>
+                          {collection ? "暂无记录，打开后可新建"
+                            : activePreviewEntry?.status === "error" ? "暂无法读取记录预览。"
+                            : "正在加载记录预览…"}
+                        </p>
+                      )}
+                    </>
+                  ) : !activePreviewEntry ? (
                     <p className={styles.previewMuted}>正在加载页面预览…</p>
-                  ) : activePreviewEntry && activePreviewEntry.lines.length > 0 ? (
+                  ) : activePreviewEntry.lines.length > 0 ? (
                     <div className={styles.previewBlocks}>
                       {activePreviewEntry.lines.map((line, idx) => (
                         <p key={idx} className={styles.previewParagraph}>
@@ -797,7 +815,7 @@ export default function SearchPalette({
                     className={styles.previewOpenBtn}
                     onClick={() => executeRow(activeRow)}
                   >
-                    <span>打开页面</span>
+                    <span>{isCollection ? "打开数据库" : "打开页面"}</span>
                     <kbd className={styles.footerKbd}>{formatShortcut("Enter")}</kbd>
                   </button>
                 </>

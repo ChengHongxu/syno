@@ -2,7 +2,6 @@
   margin: 8px 0;
   padding: var(--space-md) var(--space-md);
   border-radius: var(--radius-md);
-  background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
   font-family: var(--font-ui);
   user-select: none;
@@ -125,9 +124,8 @@
   font-size: var(--text-sm);
   line-height: 1.45;
   color: var(--ink-2);
-  text-decoration: underline;
-  text-decoration-color: var(--hairline-strong);
-  text-underline-offset: 3px;
+  border-left: 2px solid transparent;
+  text-decoration: none;
   cursor: pointer;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
@@ -144,7 +142,16 @@
 .link:hover {
   background: var(--hover);
   color: var(--ink);
-  text-decoration-color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.link[data-active="true"] {
+  background: var(--hover);
+  border-left-color: var(--ink-3);
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .link:focus-visible {

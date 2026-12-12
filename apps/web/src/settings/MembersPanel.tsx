@@ -1,3 +1,4 @@
+import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EmptyState } from "@syno/ui";
 import { callOp, getPrincipalSelf } from "../lib/api.ts";
@@ -22,19 +23,6 @@ export interface MembersPanelProps {
 function initialChar(name: string): string {
   const ch = Array.from(name.trim())[0] ?? "?";
   return /[a-z]/i.test(ch) ? ch.toUpperCase() : ch;
-}
-
-function formatRelative(iso: string | null): string {
-  if (!iso) return "尚未活跃";
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.round(diff / 60000);
-  if (min < 1) return "刚刚活跃";
-  if (min < 60) return `${min} 分钟前`;
-  const hour = Math.round(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
-  const day = Math.round(hour / 24);
-  if (day < 30) return `${day} 天前`;
-  return new Date(iso).toLocaleDateString("zh-CN");
 }
 
 export default function MembersPanel({
@@ -178,7 +166,7 @@ export default function MembersPanel({
                     <span className={isActive ? styles.statusActive : styles.statusPaused}>
                       {isActive ? "活跃" : m.status === "suspended" ? "已暂停" : m.status}
                     </span>
-                    <span className={styles.activeTime}>{formatRelative(m.lastActiveAt)}</span>
+                    <span className={styles.activeTime}>{formatRelativeTimeZh(m.lastActiveAt) || "尚未活跃"}</span>
                   </div>
                   <button
                     type="button"

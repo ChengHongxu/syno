@@ -1,3 +1,4 @@
+import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { EmptyState, Button, Drawer, IconButton, Input, Modal, Tag } from "@syno/ui";
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
 import { callOp, SynoApiError } from "../lib/api.ts";
@@ -1212,7 +1213,7 @@ export default function ProposalInbox({
                         {spaceLabel}
                       </span>
                       <span>
-                        {p.authorName} · {relativeTime(p.reviewedAt ?? p.createdAt)}
+                        {p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}
                       </span>
                     </p>
                   </div>
@@ -1512,7 +1513,7 @@ export default function ProposalInbox({
                     </span>
                     {m.authorKind === "agent" && <span className={styles.agentMiniTag}>AI</span>}
                     <span>
-                      {m.authorName} · {relativeTime(m.updatedAt)}
+                      {m.authorName} · {formatRelativeTimeZh(m.updatedAt)}
                     </span>
                   </p>
                 </li>
@@ -1645,7 +1646,7 @@ export default function ProposalInbox({
                     </span>
                     <span>
                       {s.backlinkCount > 0 ? `被引用 ${s.backlinkCount} 处 · ` : ""}
-                      {relativeTime(s.updatedAt)}
+                      {formatRelativeTimeZh(s.updatedAt)}
                     </span>
                   </p>
                 </li>
@@ -1787,7 +1788,7 @@ export default function ProposalInbox({
                       {t.reversibleChangeCount > 0 && !t.acknowledgedAt
                         ? ` · 含 ${t.reversibleChangeCount} 处可撤变更`
                         : ""}{" "}
-                      · {relativeTime(t.failedAt)}
+                      · {formatRelativeTimeZh(t.failedAt)}
                     </span>
                   </p>
                 </li>
@@ -2012,16 +2013,4 @@ export default function ProposalInbox({
       </Modal>
     </Drawer>
   );
-}
-
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.round(diff / 60000);
-  if (min < 1) return "刚刚";
-  if (min < 60) return `${min} 分钟前`;
-  const hour = Math.round(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
-  const day = Math.round(hour / 24);
-  if (day < 30) return `${day} 天前`;
-  return new Date(iso).toLocaleDateString("zh-CN");
 }

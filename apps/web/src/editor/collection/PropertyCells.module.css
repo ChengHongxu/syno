@@ -38,20 +38,14 @@
   font-weight: 400;
   line-height: 21px;
   white-space: nowrap;
-  background: var(--tag-default-bg, var(--hover));
-  color: var(--tag-default-ink, var(--ink));
+  background: var(--option-bg, var(--hover));
+  color: var(--option-ink, var(--ink));
 }
 
-.tag[data-color="gray"]   { background: var(--tag-gray-bg);   color: var(--tag-gray-ink); }
-.tag[data-color="brown"]  { background: var(--tag-brown-bg);  color: var(--tag-brown-ink); }
-.tag[data-color="orange"] { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
-.tag[data-color="yellow"] { background: var(--tag-yellow-bg); color: var(--tag-yellow-ink); }
-.tag[data-color="green"]  { background: var(--tag-green-bg);  color: var(--tag-green-ink); }
-.tag[data-color="teal"]   { background: var(--tag-teal-bg);   color: var(--tag-teal-ink); }
-.tag[data-color="blue"]   { background: var(--tag-blue-bg);   color: var(--tag-blue-ink); }
-.tag[data-color="purple"] { background: var(--tag-purple-bg); color: var(--tag-purple-ink); }
-.tag[data-color="pink"]   { background: var(--tag-pink-bg);   color: var(--tag-pink-ink); }
-.tag[data-color="red"]    { background: var(--tag-red-bg);    color: var(--tag-red-ink); }
+.tag[data-variant="multi"] {
+  background: color-mix(in srgb, var(--option-bg) 55%, var(--surface-sunk));
+  box-shadow: inset 0 0 0 1px var(--hairline-soft);
+}
 
 /* ---------- 状态胶囊（彩色圆点 ● + 柔和胶囊底） ---------- */
 
@@ -62,58 +56,36 @@
   flex: none;
   max-width: 100%;
   height: 22px;
-  padding: 0 var(--space-sm) 0 var(--space-sm);
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-pill);
   font-size: 13px;
   font-weight: 500;
   line-height: 22px;
   white-space: nowrap;
-  background: var(--tag-gray-bg);
-  color: var(--tag-gray-ink);
+  background: var(--surface-sunk);
+  border: 1px solid var(--hairline-soft);
+  color: var(--ink);
 }
 
 .statusPill[data-size="sm"] {
   height: 19px;
-  padding: 0 var(--space-xs) 0 var(--space-xs);
+  padding: 0 var(--space-xs);
   font-size: 11px;
   line-height: 19px;
   gap: 4px;
 }
-
-.statusPill[data-color="gray"]   { background: var(--tag-gray-bg);   color: var(--tag-gray-ink); }
-.statusPill[data-color="brown"]  { background: var(--tag-brown-bg);  color: var(--tag-brown-ink); }
-.statusPill[data-color="orange"] { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
-.statusPill[data-color="yellow"] { background: var(--tag-yellow-bg); color: var(--tag-yellow-ink); }
-.statusPill[data-color="green"]  { background: var(--tag-green-bg);  color: var(--tag-green-ink); }
-.statusPill[data-color="teal"]   { background: var(--tag-teal-bg);   color: var(--tag-teal-ink); }
-.statusPill[data-color="blue"]   { background: var(--tag-blue-bg);   color: var(--tag-blue-ink); }
-.statusPill[data-color="purple"] { background: var(--tag-purple-bg); color: var(--tag-purple-ink); }
-.statusPill[data-color="pink"]   { background: var(--tag-pink-bg);   color: var(--tag-pink-ink); }
-.statusPill[data-color="red"]    { background: var(--tag-red-bg);    color: var(--tag-red-ink); }
 
 .statusDot {
   flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--notion-text-gray);
 }
 
 .statusPill[data-size="sm"] .statusDot {
   width: 6px;
   height: 6px;
 }
-
-.statusDot[data-color="gray"]   { background: var(--notion-text-gray); }
-.statusDot[data-color="brown"]  { background: var(--notion-text-brown); }
-.statusDot[data-color="orange"] { background: var(--notion-text-orange); }
-.statusDot[data-color="yellow"] { background: var(--notion-text-yellow); }
-.statusDot[data-color="green"]  { background: var(--notion-text-green); }
-.statusDot[data-color="teal"]   { background: var(--notion-text-teal); }
-.statusDot[data-color="blue"]   { background: var(--notion-text-blue); }
-.statusDot[data-color="purple"] { background: var(--notion-text-purple); }
-.statusDot[data-color="pink"]   { background: var(--notion-text-pink); }
-.statusDot[data-color="red"]    { background: var(--notion-text-red); }
 
 .tagText {
   min-width: 0;

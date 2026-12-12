@@ -3,6 +3,7 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import {
   extractEditorHeadings,
   scrollToEditorHeading,
+  useActiveHeadingKey,
   type EditorHeadingItem,
 } from "../headings.ts";
 import styles from "./TocBlockView.module.css";
@@ -36,6 +37,8 @@ export const TocBlockView = memo(function TocBlockView({ editor, selected }: Nod
     extractEditorHeadings(editor),
   );
 
+  const [activeKey, setActiveKey] = useActiveHeadingKey(editor, headings, undefined, !collapsed);
+
   useEffect(() => {
     let timer: number | null = null;
     const sync = () => {
@@ -57,7 +60,7 @@ export const TocBlockView = memo(function TocBlockView({ editor, selected }: Nod
 
   const handleJump = (item: EditorHeadingItem) => {
     const bodyEl = editor.view.dom.parentElement;
-    scrollToEditorHeading(editor, bodyEl, item);
+    if (scrollToEditorHeading(editor, bodyEl, item)) setActiveKey(item.key);
   };
 
   return (
@@ -104,6 +107,8 @@ export const TocBlockView = memo(function TocBlockView({ editor, selected }: Nod
                 type="button"
                 className={styles.link}
                 data-level={h.level}
+                data-active={h.key === activeKey ? "true" : undefined}
+                aria-current={h.key === activeKey ? "location" : undefined}
                 data-testid="toc-block-item"
                 onClick={() => handleJump(h)}
               >

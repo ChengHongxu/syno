@@ -13,9 +13,9 @@ import {
   FormulaCellValue,
   OptionValue,
   StatusPill,
+  Tag,
   TypeIcon,
   formatDate,
-  tagColor,
 } from "./PropertyCells.tsx";
 import {
   getOptionColor,
@@ -100,9 +100,9 @@ export function CardBadge({
     return (
       <>
         {ids.map((id) => (
-          <span key={id} className={styles.tag} data-tone="gray">
+          <Tag key={id} color="gray">
             ↗ {relationTitles?.[id] ?? id.slice(-8)}
-          </span>
+          </Tag>
         ))}
       </>
     );
@@ -116,17 +116,12 @@ export function CardBadge({
   return (
     <>
       {items.map((item) => (
-        <span key={item} className={styles.tag} data-tone={toneOf(field, item)}>{item}</span>
+        <Tag key={item} color={getOptionColor(field.options, item)} variant={field.type === "multiSelect" ? "multi" : "select"}>
+          {item}
+        </Tag>
       ))}
     </>
   );
-}
-
-/**
- * 选项的色调：和表格、peek 用同一套 10 色映射（N4 鲜明色板 + 持久化自定义色）。
- */
-export function toneOf(field: Field, option: string): string {
-  return tagColor(field.options, option, field.type === "status");
 }
 
 /**

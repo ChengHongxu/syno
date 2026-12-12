@@ -1,3 +1,4 @@
+import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { EmptyState, Button, IconButton } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
@@ -46,18 +47,6 @@ interface Props {
 }
 
 type FilterTab = "open" | "resolved" | "all";
-
-function formatRelativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.round(diff / 60_000);
-  if (min < 1) return "刚刚";
-  if (min < 60) return `${min} 分钟前`;
-  const hour = Math.round(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
-  const day = Math.round(hour / 24);
-  if (day < 30) return `${day} 天前`;
-  return new Date(iso).toLocaleDateString("zh-CN");
-}
 
 /**
  * 右侧评论抽屉（N6-B，按需懒加载）：
@@ -430,7 +419,7 @@ export default function CommentsDrawer({
                       <div className={styles.authorMeta}>
                         <span className={styles.authorName}>{root.authorName}</span>
                         <span className={styles.timeText}>
-                          {formatRelativeTime(root.createdAt)}
+                          {formatRelativeTimeZh(root.createdAt)}
                         </span>
                       </div>
                     </div>
@@ -493,7 +482,7 @@ export default function CommentsDrawer({
                             <span className={styles.replyWho}>
                               {rep.authorName} ·{" "}
                               <span className={styles.timeText}>
-                                {formatRelativeTime(rep.createdAt)}
+                                {formatRelativeTimeZh(rep.createdAt)}
                               </span>
                             </span>
 

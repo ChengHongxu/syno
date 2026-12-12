@@ -3,7 +3,7 @@ import { callOp } from "../../lib/api.ts";
 import { EmptyState } from '@syno/ui';
 import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { StatusPill, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
+import { StatusPill, Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
@@ -1024,9 +1024,9 @@ function renderCardProp(field: Field, value: unknown): ReactNode {
     const items = (Array.isArray(value) ? value.map(String) : [String(value)]).filter(Boolean);
     if (items.length === 0) return null;
     return items.map((item) => (
-      <span key={item} className={styles.cardTag} data-color={tagColor(field.options, item)}>
+      <Tag key={item} color={tagColor(field.options, item)} variant={field.type === "multiSelect" ? "multi" : "select"}>
         {item}
-      </span>
+      </Tag>
     ));
   }
   if (field.type === "date") {

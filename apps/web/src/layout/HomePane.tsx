@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { callOp, getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
 import { TASK_STATUS_LABEL, type AgentTaskView } from "../agents/agent-tasks.ts";
 import {
@@ -20,7 +20,7 @@ import {
 } from "../components/icons.tsx";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import type { CategoryTab, InboxCounts } from "../proposals/ProposalInbox.tsx";
-import type { NavNode } from "./shell/types.ts";
+import { formatEditedFull, type NavNode } from "./shell/types.ts";
 import styles from "./HomePane.module.css";
 
 interface Props {
@@ -118,57 +118,35 @@ function greetingPrefix(): string {
   return "晚上好";
 }
 
-function CoverThumb({ cover, token }: { cover: PageCover; token: string }) {
+function CoverThumb({ cover, token, fallback }: {
+  cover: PageCover;
+  token: string;
+  fallback: ReactNode;
+}) {
   const [resolvedUrl, setResolvedUrl] = useState("");
   const { type, value, positionY } = cover;
+  const protectedUrl = type === "url" && isProtectedFileUrl(value);
 
   useEffect(() => {
-    if (type !== "url") {
-      setResolvedUrl("");
-      return;
-    }
-    if (!isProtectedFileUrl(value)) {
-      setResolvedUrl(value);
-      return;
-    }
+    if (!protectedUrl) return;
     let cancelled = false;
     const { promise, release } = acquireProtectedImageUrl(value, token);
-    promise
-      .then((blobUrl) => {
-        if (!cancelled) setResolvedUrl(blobUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setResolvedUrl("");
-      });
+    promise.then((url) => {
+      if (!cancelled) setResolvedUrl(url);
+    }).catch(() => {});
     return () => {
       cancelled = true;
       release();
     };
-  }, [type, value, token]);
+  }, [protectedUrl, value, token]);
 
-  if (type === "url") {
-    return (
-      <div className={styles.cardCover}>
-        {resolvedUrl ? (
-          <img
-            src={resolvedUrl}
-            alt=""
-            className={styles.cardCoverImg}
-            style={{ objectPosition: `50% ${positionY}%` }}
-            loading="lazy"
-          />
-        ) : (
-          <div className={styles.cardCoverLoading} aria-hidden />
-        )}
-      </div>
-    );
-  }
+  const url = type === "url" ? (protectedUrl ? resolvedUrl : value) : "";
   return (
-    <div
-      className={styles.cardCover}
-      style={{ background: value }}
-      aria-hidden
-    />
+    <span className={styles.cardThumb} style={type === "url" ? undefined : { background: value }} aria-hidden>
+      {url ? (
+        <img src={url} alt="" style={{ objectPosition: `50% ${positionY}%` }} loading="lazy" />
+      ) : type === "url" ? fallback : null}
+    </span>
   );
 }
 
@@ -290,30 +268,29 @@ export default function HomePane({
               const typeLabel = node.type === "collection" ? "数据库" : "文档";
               const pageIcon = icon ? <span className={styles.cardEmoji}>{icon}</span>
                 : node.type === "collection" ? <TableIcon size={16} /> : <FileDocIcon size={16} />;
-              const excerpt = extractStaticExcerpt(node)
-                ?? (typeof node.excerpt === "string" ? normalizeExcerpt(node.excerpt) : null);
+              const excerpt = node.type !== "collection" && typeof node.excerpt === "string"
+                ? normalizeExcerpt(node.excerpt)
+                : extractStaticExcerpt(node);
               return (
                 <a key={node.id} href={`?n=${encodeURIComponent(node.id)}`} className={styles.docCard}
                   data-home-node-id={node.id} data-has-cover={String(Boolean(cover))}
                   onClick={(event) => openPage(event, node.id)}>
-                  {cover ? <CoverThumb cover={cover} token={token} /> : (
-                    <div className={styles.cardCompactHeader}>
-                      <div className={styles.cardCompactIcon} aria-hidden>{pageIcon}</div>
-                      <span className={styles.cardTypeBadge}>{typeLabel}</span>
-                    </div>
-                  )}
-                  <div className={cover ? styles.cardBody : styles.cardBodyNoCover}>
-                    {cover && <div className={styles.cardIconWrap} aria-hidden>{pageIcon}</div>}
-                    <div className={styles.cardTitle}>{node.title || "无标题"}</div>
-                    {excerpt !== null && (
-                      <p className={styles.cardExcerpt} data-empty={excerpt === "" ? true : undefined}>
-                        {excerpt || "空白文档"}
-                      </p>
+                  <div className={styles.cardHeading}>
+                    {cover ? (
+                      <CoverThumb key={cover.value} cover={cover} token={token} fallback={pageIcon} />
+                    ) : (
+                      <span className={styles.cardThumb} aria-hidden>{pageIcon}</span>
                     )}
-                    <div className={styles.cardFooter}>
-                      <span className={styles.cardTime}>{formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}</span>
-                      {cover && <span className={styles.cardTypeBadge}>{typeLabel}</span>}
-                    </div>
+                    <span className={styles.cardTitle}>{node.title || "无标题"}</span>
+                  </div>
+                  <p className={styles.cardExcerpt} data-empty={!excerpt ? true : undefined}>
+                    {(excerpt ?? "暂无摘要") || "空白文档"}
+                  </p>
+                  <div className={styles.cardFooter}>
+                    <time className={styles.cardTime} dateTime={node.updatedAt} title={formatEditedFull(node.updatedAt)}>
+                      {formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}
+                    </time>
+                    <span className={styles.cardTypeBadge}>{typeLabel}</span>
                   </div>
                 </a>
               );

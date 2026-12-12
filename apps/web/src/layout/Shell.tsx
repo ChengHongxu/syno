@@ -13,7 +13,7 @@ import {
   type ThemePref,
 } from "../lib/theme.ts";
 import { saveKeybindingOverrides } from "../lib/commands.ts";
-import { readPageFavorite } from "../lib/page-identity.ts";
+import { formatRelativeTimeZh, readPageFavorite } from "../lib/page-identity.ts";
 import {
   filterNodesBySpace,
   pickDeleteFallbackNode,
@@ -55,7 +55,6 @@ import {
   clampRailWidth,
   errText,
   formatEditedFull,
-  formatEditedRelative,
   getAncestorIds,
   readUrlNodeId,
   syncUrlNodeId,
@@ -147,6 +146,7 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
 
   const [capture, setCapture] = useState<Partial<CaptureDraft> | null>(null);
+  const mainRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -259,6 +259,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxTriggerRef = useRef<HTMLElement | null>(null);
   const [inboxTabRequest, setInboxTabRequest] = useState<{
     tab: InboxCategoryTab;
     version: number;
@@ -305,6 +306,8 @@ export default function Shell({ token, onLogout }: Props) {
     setInboxTabRequest(null);
   }, []);
   const openInbox = useCallback((tab?: InboxCategoryTab) => {
+    const focused = document.activeElement;
+    inboxTriggerRef.current = focused instanceof HTMLElement && mainRef.current?.contains(focused) ? focused : null;
     setAgentsOpen(false);
     setSettingsState((prev) => ({ ...prev, open: false }));
     setAccountMenuOpen(false);
@@ -317,6 +320,15 @@ export default function Shell({ token, onLogout }: Props) {
     }
     setInboxOpen(true);
   }, []);
+
+  useEffect(() => {
+    if (inboxOpen) return;
+    const trigger = inboxTriggerRef.current;
+    inboxTriggerRef.current = null;
+    if (trigger?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+      trigger.focus();
+    }
+  }, [inboxOpen]);
 
   useEffect(() => { void refreshSpaces(); }, [refreshSpaces]);
 
@@ -1048,7 +1060,7 @@ export default function Shell({ token, onLogout }: Props) {
     return activeNodeRecord?.spaceId ? { m: activeNodeRecord as DocMeta, f: false } : null;
   }, [activeNode, activeNodeRecord]);
 
-  const editedRelative = formatEditedRelative(activeNodeRecord?.updatedAt);
+  const editedRelative = formatRelativeTimeZh(activeNodeRecord?.updatedAt);
   const editedFull = formatEditedFull(activeNodeRecord?.updatedAt);
   const parent = useMemo(
     () => nodes.find((node) => node.id === activeNode?.parentId),
@@ -1136,7 +1148,7 @@ export default function Shell({ token, onLogout }: Props) {
       />
 
       {/* ── Main ── */}
-      <div className={styles.main} data-panel-open={String(panelOpen)} inert={inboxOpen && !narrow}>
+      <div ref={mainRef} className={styles.main} data-panel-open={String(panelOpen)} inert={inboxOpen && !narrow}>
         <div className={styles.canvas}>
           <input
             id="syno-import-md-input"

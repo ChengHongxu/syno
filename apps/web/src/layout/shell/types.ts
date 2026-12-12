@@ -99,25 +99,6 @@ export function describeWarning(w: MarkdownWarning): string {
   return `${w.message}${count}${sample}。${w.hint}`;
 }
 
-/** 将 ISO 时间格式化为中文简洁相对时间（不含「编辑」前缀/后缀，便于顶栏与页脚复用） */
-export function formatEditedRelative(iso?: string): string {
-  if (!iso) return "";
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
-  const d = new Date(ts);
-  const now = new Date();
-  if (d.getFullYear() === now.getFullYear()) {
-    return `${d.getMonth() + 1}月${d.getDate()}日`;
-  }
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
-}
-
 export function formatEditedFull(iso?: string): string {
   if (!iso) return "";
   const ts = Date.parse(iso);

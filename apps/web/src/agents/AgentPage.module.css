@@ -57,7 +57,12 @@
   margin: 0;
 }
 
+.title:has(+ .trustBadge) {
+  flex: 0 1 auto;
+}
+
 .headerActions {
+  margin-inline-start: auto;
   display: flex;
   align-items: center;
   gap: var(--space-xs);

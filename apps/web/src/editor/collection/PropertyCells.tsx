@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import styles from "./PropertyCells.module.css";
 import { DatePickerPopover } from "./DatePickerPopover.tsx";
@@ -41,17 +41,28 @@ export function tagColor(
 
 export function Tag({
   color,
+  variant = "select",
   children,
   onRemove,
   removeLabel,
 }: {
   color: TagColor;
+  variant?: "select" | "multi";
   children: ReactNode;
   onRemove?: () => void;
   removeLabel?: string;
 }) {
   return (
-    <span className={styles.tag} data-color={color} data-removable={onRemove ? "" : undefined}>
+    <span
+      className={styles.tag}
+      data-color={color}
+      data-variant={variant}
+      data-removable={onRemove ? "" : undefined}
+      style={{
+        "--option-bg": `var(--tag-${color}-bg)`,
+        "--option-ink": `var(--tag-${color}-ink)`,
+      } as CSSProperties}
+    >
       <span className={styles.tagText}>{children}</span>
       {onRemove && (
         <button
@@ -91,7 +102,7 @@ export function StatusPill({
 }) {
   return (
     <span className={styles.statusPill} data-color={color} data-size={size}>
-      <span className={styles.statusDot} data-color={color} aria-hidden="true" />
+      <span className={styles.statusDot} style={{ background: `var(--notion-text-${color}, var(--notion-text-gray))` }} aria-hidden="true" />
       <span className={styles.tagText}>{children}</span>
     </span>
   );
@@ -202,7 +213,7 @@ export function OptionValue({
                   {o}
                 </StatusPill>
               ) : (
-                <Tag key={o} color={getOptionColor(options, o, false)}>
+                <Tag key={o} color={getOptionColor(options, o)} variant={multi ? "multi" : "select"}>
                   {o}
                 </Tag>
               ),
@@ -383,7 +394,7 @@ function OptionPopover({
           {isStatus ? (
             <StatusPill color={opt.color}>{opt.label}</StatusPill>
           ) : (
-            <Tag color={opt.color}>{opt.label}</Tag>
+            <Tag color={opt.color} variant={multi ? "multi" : "select"}>{opt.label}</Tag>
           )}
           <span className={styles.optionRight}>
             {isSel && (
@@ -468,7 +479,8 @@ function OptionPopover({
           ) : (
             <Tag
               key={o}
-              color={getOptionColor(normalized, o, false)}
+              color={getOptionColor(normalized, o)}
+              variant={multi ? "multi" : "select"}
               onRemove={() => void onChange(selected.filter((v) => v !== o))}
               removeLabel={`移除「${o}」`}
             >

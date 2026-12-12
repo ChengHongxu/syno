@@ -31,3 +31,9 @@ export const TASK_STATUS_LABEL: Record<AgentTaskStatus, string> = {
   failed: "已失败",
   cancelled: "已取消",
 };
+
+export function formatAgentDisplayName(displayName: string, trustLevel: number): string {
+  const suffix = /(?:\s*（L(\d+)）|\s*\(L(\d+)\)|\s+L(\d+))\s*$/i.exec(displayName);
+  if (!suffix || (suffix[1] ?? suffix[2] ?? suffix[3]) !== String(trustLevel)) return displayName;
+  return displayName.slice(0, suffix.index).trimEnd() || displayName;
+}

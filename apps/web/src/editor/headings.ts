@@ -1,3 +1,4 @@
+import { useEffect, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
 
 export interface EditorHeadingItem {
@@ -81,4 +82,70 @@ export function scrollToEditorHeading(
     el.removeAttribute("data-toc-flash");
   }, 1400);
   return true;
+}
+
+function findScrollContainer(bodyEl: HTMLElement): HTMLElement | null {
+  for (let el = bodyEl.parentElement; el && el !== document.body; el = el.parentElement) {
+    if (/(auto|scroll)/.test(window.getComputedStyle(el).overflowY)) return el;
+  }
+  return null;
+}
+
+export function useActiveHeadingKey(
+  editor: Editor,
+  headings: readonly EditorHeadingItem[],
+  bodyRef?: RefObject<HTMLElement | null>,
+  enabled = true,
+) {
+  const [activeKey, setActiveKey] = useState("");
+
+  useEffect(() => {
+    if (!enabled || editor.isDestroyed || headings.length < 2 ||
+        typeof IntersectionObserver === "undefined") return;
+    const bodyEl = bodyRef?.current ?? editor.view.dom.parentElement;
+    if (!bodyEl) return;
+
+    const root = findScrollContainer(bodyEl);
+    const scrollOffset = 120;
+    const elements = headings.map((item) => {
+      const el = findHeadingElement(editor, bodyEl, item);
+      return el && /^H[1-3]$/.test(el.tagName) ? el : null;
+    });
+    const sync = () => {
+      const viewportTop = root ? root.getBoundingClientRect().top + root.clientTop : 0;
+      const top = viewportTop + scrollOffset;
+      const bottom = viewportTop + (root?.clientHeight ?? window.innerHeight);
+      let lastAbove = -1;
+      let firstVisible = -1;
+      elements.forEach((el, index) => {
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.top <= top) lastAbove = index;
+        else if (rect.top <= bottom && firstVisible < 0) firstVisible = index;
+      });
+      const activeIndex = lastAbove >= 0 ? lastAbove : firstVisible;
+      setActiveKey((headings[activeIndex] ?? headings[0])!.key);
+    };
+    const observer = new IntersectionObserver(sync, {
+      root,
+      rootMargin: `-${scrollOffset}px 0px 0px 0px`,
+      threshold: [0, 1],
+    });
+
+    for (const el of elements) {
+      if (el) observer.observe(el);
+    }
+    // A scroll jump can pass a heading without intersecting the visible area.
+    const scrollTarget = root ?? document;
+    scrollTarget.addEventListener("scrollend", sync);
+    return () => {
+      observer.disconnect();
+      scrollTarget.removeEventListener("scrollend", sync);
+    };
+  }, [editor, headings, bodyRef, enabled]);
+
+  return [
+    headings.some((item) => item.key === activeKey) ? activeKey : headings[0]?.key,
+    setActiveKey,
+  ] as const;
 }
