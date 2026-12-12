@@ -467,7 +467,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const openQuickCapture = useCallback(() => { setCapture((v) => v ?? {}); }, []);
   useShellShortcuts({
-    overlayOpen: overlayOpen && !allPagesOpen,
+    overlayOpen,
     closeOverlays,
     toggleRail,
     togglePanel,

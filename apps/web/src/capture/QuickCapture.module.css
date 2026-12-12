@@ -284,10 +284,6 @@
     overflow-y: auto;
   }
 
-  .hint {
-    display: none;
-  }
-
   .footer {
     justify-content: stretch;
   }
@@ -322,7 +318,7 @@
   to   { transform: translateY(0); }
 }
 
-@media (hover: none), (pointer: coarse) {
+@media (max-width: 767px), (hover: none), (pointer: coarse) {
   .hint {
     display: none;
   }

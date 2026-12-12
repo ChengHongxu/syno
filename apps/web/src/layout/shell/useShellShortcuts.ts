@@ -45,7 +45,7 @@ export function useShellShortcuts({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && overlayOpen) {
+      if (e.key === "Escape" && !e.defaultPrevented && overlayOpen) {
         closeOverlays();
         return;
       }

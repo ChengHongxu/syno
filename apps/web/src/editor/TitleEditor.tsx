@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import styles from "./TitleEditor.module.css";
 import { callOp } from "../lib/api.ts";
+
+const nativeFieldSizing =
+  typeof CSS !== "undefined" &&
+  typeof CSS.supports === "function" &&
+  CSS.supports("field-sizing", "content");
 
 interface Props {
   nodeId: string;
@@ -58,10 +63,32 @@ export default function TitleEditor({
   // 自适应高度降级方案（field-sizing 兼容性不足时）
   const resize = useCallback(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    if (nativeFieldSizing || !el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, []);
+
+  // 标题和页面字号变更后，在绘制前测量实际行高。
+  useLayoutEffect(resize);
+
+  useEffect(() => {
+    const container = textareaRef.current?.parentElement;
+    if (nativeFieldSizing || !container) return;
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", resize);
+      return () => window.removeEventListener("resize", resize);
+    }
+
+    let width: number | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      // 只处理宽度变化，避免测量写入高度后再次触发测量。
+      if (!entry || entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      resize();
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [resize]);
 
   const persistTitle = useCallback((targetNodeId: string, targetTitle: string) => {
     const seq = ++saveSeqRef.current;
@@ -134,8 +161,7 @@ export default function TitleEditor({
       prevExternalVersionRef.current = externalVersion;
       setTitle(initialTitle);
       setSaveError(null);
-      const raf = window.requestAnimationFrame(() => resize());
-      return () => window.cancelAnimationFrame(raf);
+      return;
     }
 
     if (externalVersion !== prevExternalVersionRef.current) {
@@ -150,18 +176,15 @@ export default function TitleEditor({
       dirtyRef.current = false;
       setTitle(initialTitle);
       setSaveError(null);
-      const raf = window.requestAnimationFrame(() => resize());
-      return () => window.cancelAnimationFrame(raf);
+      return;
     }
 
     if (!focusedRef.current && !dirtyRef.current && initialTitle !== latestTitleRef.current) {
       latestTitleRef.current = initialTitle;
       lastSavedTitleRef.current = initialTitle;
       setTitle(initialTitle);
-      const raf = window.requestAnimationFrame(() => resize());
-      return () => window.cancelAnimationFrame(raf);
     }
-  }, [nodeId, initialTitle, externalVersion, resize]);
+  }, [nodeId, initialTitle, externalVersion]);
 
   // 新建空白页时自动聚焦标题框
   useEffect(() => {
@@ -184,7 +207,6 @@ export default function TitleEditor({
     latestTitleRef.current = val;
     setSaveError(null);
     onTitleChange?.(val);
-    resize();
 
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
@@ -261,7 +283,6 @@ export default function TitleEditor({
         onFocus={handleFocus}
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
-        onInput={resize}
         placeholder="无标题"
         readOnly={readOnly}
         rows={1}

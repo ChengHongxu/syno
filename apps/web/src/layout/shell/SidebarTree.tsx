@@ -535,21 +535,19 @@ const TreeRow = memo(function TreeRow({
           </span>
         )}
         <span className={styles.rowActions}>
-          {node.type !== "record" && (
-            <button
-              type="button"
-              className={`${styles.rowAction} ${styles.rowActionCreate}`}
-              aria-label={`在「${node.title || "无标题"}」下新建子页面`}
-              title="新建子页面"
-              onClick={(e) => {
-                e.stopPropagation();
-                onCreateChild(node);
-              }}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <PlusIcon />
-            </button>
-          )}
+          <button
+            type="button"
+            className={`${styles.rowAction} ${styles.rowActionCreate}`}
+            aria-label={`在「${node.title || "无标题"}」下新建子页面`}
+            title="新建子页面"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCreateChild(node);
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <PlusIcon />
+          </button>
           <button
             type="button"
             className={`${styles.rowAction} ${styles.rowActionMore}`}
@@ -593,17 +591,15 @@ const TreeRow = memo(function TreeRow({
               />
             ) : (
               <>
-                {node.type !== "record" && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.menuItem}
-                    data-testid="tree-menu-create-child"
-                    onClick={() => { onRowMenu(null); onCreateChild(node); }}
-                  >
-                    新建子页面
-                  </button>
-                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="tree-menu-create-child"
+                  onClick={() => { onRowMenu(null); onCreateChild(node); }}
+                >
+                  新建子页面
+                </button>
                 <button
                   type="button"
                   role="menuitem"

@@ -133,7 +133,8 @@
 }
 
 .coverMenuSummary:focus-visible,
-.coverMenuItem:focus-visible {
+.coverMenuItem:focus-visible,
+.coverActionBtn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
@@ -161,11 +162,6 @@
 
 .coverActionBtn:hover {
   background: var(--hover);
-}
-
-.coverActionBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
 }
 
 /* ── 标题上方身份控制区（图标 + 悬停添加按钮） ── */
