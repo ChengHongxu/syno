@@ -37,7 +37,7 @@ export const TocBlockView = memo(function TocBlockView({ editor, selected }: Nod
     extractEditorHeadings(editor),
   );
 
-  const [activeKey, setActiveKey] = useActiveHeadingKey(editor, headings, undefined, !collapsed);
+  const activeKey = useActiveHeadingKey(editor, headings, undefined, !collapsed);
 
   useEffect(() => {
     let timer: number | null = null;
@@ -60,7 +60,7 @@ export const TocBlockView = memo(function TocBlockView({ editor, selected }: Nod
 
   const handleJump = (item: EditorHeadingItem) => {
     const bodyEl = editor.view.dom.parentElement;
-    if (scrollToEditorHeading(editor, bodyEl, item)) setActiveKey(item.key);
+    scrollToEditorHeading(editor, bodyEl, item);
   };
 
   return (

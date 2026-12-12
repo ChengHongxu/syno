@@ -14,7 +14,7 @@ interface Props {
 }
 
 function MiniTocInner({ editor, bodyRef, headings }: Props) {
-  const [activeKey, setActiveKey] = useActiveHeadingKey(editor, headings, bodyRef);
+  const activeKey = useActiveHeadingKey(editor, headings, bodyRef);
   const [expanded, setExpanded] = useState(false);
 
   if (headings.length < 2) return null;
@@ -57,9 +57,7 @@ function MiniTocInner({ editor, bodyRef, headings }: Props) {
                 data-active={h.key === activeKey ? "true" : undefined}
                 aria-current={h.key === activeKey ? "location" : undefined}
                 data-testid="mini-toc-item"
-                onClick={() => {
-                  if (scrollToEditorHeading(editor, bodyRef.current, h)) setActiveKey(h.key);
-                }}
+                onClick={() => scrollToEditorHeading(editor, bodyRef.current, h)}
               >
                 <span className={styles.itemText}>{h.text}</span>
               </button>

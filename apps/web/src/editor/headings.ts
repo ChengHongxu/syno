@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useSyncExternalStore, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
 
 export interface EditorHeadingItem {
@@ -69,13 +69,53 @@ export function findHeadingElement(
   return null;
 }
 
+interface HeadingStore {
+  key: string;
+  listeners: Set<(key: string) => void>;
+  jumping: boolean;
+  jumpTimer: number | null;
+  jumpEndTop: number | null;
+}
+
+const headingStores = new WeakMap<Editor, HeadingStore>();
+
+function getHeadingStore(editor: Editor): HeadingStore {
+  let store = headingStores.get(editor);
+  if (!store) {
+    store = { key: "", listeners: new Set(), jumping: false, jumpTimer: null, jumpEndTop: null };
+    headingStores.set(editor, store);
+  }
+  return store;
+}
+
+function publishHeading(store: HeadingStore, key: string) {
+  if (store.key === key) return;
+  store.key = key;
+  for (const listener of store.listeners) listener(key);
+}
+
+function endHeadingJump(store: HeadingStore, scrollTop: number | null = null) {
+  if (store.jumpTimer !== null) window.clearTimeout(store.jumpTimer);
+  store.jumpTimer = null;
+  store.jumping = false;
+  store.jumpEndTop = scrollTop;
+}
+
 export function scrollToEditorHeading(
   editor: Editor | null,
   bodyEl: HTMLElement | null,
   item: EditorHeadingItem,
-): boolean {
+) {
   const el = findHeadingElement(editor, bodyEl, item);
-  if (!el) return false;
+  if (!el) return;
+  if (editor) {
+    const store = getHeadingStore(editor);
+    const scroller = findScrollContainer(bodyEl ?? el) ?? document.scrollingElement;
+    endHeadingJump(store);
+    store.jumping = true;
+    store.jumpTimer = window.setTimeout(() => endHeadingJump(store, scroller?.scrollTop ?? 0), 1000);
+    publishHeading(store, item.key);
+  }
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   el.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "start" });
   if (!reducedMotion) {
@@ -84,7 +124,6 @@ export function scrollToEditorHeading(
       { duration: 1400, easing: "ease-out" },
     );
   }
-  return true;
 }
 
 function findScrollContainer(bodyEl: HTMLElement): HTMLElement | null {
@@ -100,7 +139,18 @@ export function useActiveHeadingKey(
   bodyRef?: RefObject<HTMLElement | null>,
   enabled = true,
 ) {
-  const [activeKey, setActiveKey] = useState("");
+  const store = getHeadingStore(editor);
+  const subscribe = useCallback((listener: () => void) => {
+    store.listeners.add(listener);
+    const unsubscribe = () => {
+      editor.off("destroy", unsubscribe);
+      store.listeners.delete(listener);
+      if (store.listeners.size === 0) endHeadingJump(store);
+    };
+    editor.on("destroy", unsubscribe);
+    return unsubscribe;
+  }, [editor, store]);
+  const activeKey = useSyncExternalStore(subscribe, () => store.key, () => "");
 
   useEffect(() => {
     if (!enabled || editor.isDestroyed || headings.length < 2 ||
@@ -117,6 +167,10 @@ export function useActiveHeadingKey(
     };
     const elements = headings.map(resolveHeading);
     const sync = () => {
+      const scrollTop = scroller?.scrollTop ?? 0;
+      // Keep the clicked section until a new scroll moves away from the jump endpoint.
+      if (store.jumping || scrollTop === store.jumpEndTop) return;
+      store.jumpEndTop = null;
       const viewportTop = root ? root.getBoundingClientRect().top + root.clientTop : 0;
       const top = viewportTop + scrollOffset;
       const bottom = viewportTop + (root?.clientHeight ?? window.innerHeight);
@@ -137,12 +191,12 @@ export function useActiveHeadingKey(
           lastVisible = index;
         }
       });
-      const atEnd = scroller && scroller.scrollTop > 0 &&
-        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1;
+      const atEnd = scroller && scrollTop > 0 &&
+        scroller.scrollHeight - scroller.clientHeight - scrollTop <= 1;
       // A short final section may never reach the active heading offset.
       const activeIndex = atEnd && lastVisible >= 0 ? lastVisible
         : lastAbove >= 0 ? lastAbove : firstVisible;
-      setActiveKey((headings[activeIndex] ?? headings[0])!.key);
+      publishHeading(store, (headings[activeIndex] ?? headings[0])!.key);
     };
     const observer = new IntersectionObserver(sync, {
       root,
@@ -155,15 +209,16 @@ export function useActiveHeadingKey(
     }
     // A scroll jump can pass a heading without intersecting the visible area.
     const scrollTarget = root ?? document;
-    scrollTarget.addEventListener("scrollend", sync);
+    const onScrollEnd = () => {
+      if (store.jumping) endHeadingJump(store, scroller?.scrollTop ?? 0);
+      else sync();
+    };
+    scrollTarget.addEventListener("scrollend", onScrollEnd);
     return () => {
       observer.disconnect();
-      scrollTarget.removeEventListener("scrollend", sync);
+      scrollTarget.removeEventListener("scrollend", onScrollEnd);
     };
-  }, [editor, headings, bodyRef, enabled]);
+  }, [editor, headings, bodyRef, enabled, store]);
 
-  return [
-    headings.some((item) => item.key === activeKey) ? activeKey : headings[0]?.key,
-    setActiveKey,
-  ] as const;
+  return headings.some((item) => item.key === activeKey) ? activeKey : headings[0]?.key ?? "";
 }
