@@ -20,6 +20,7 @@ import {
 } from "../lib/commands.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import styles from "./PreferencesPanel.module.css";
+import sharedStyles from "./SettingsPanelShared.module.css";
 
 export interface PreferencesPanelProps {
   token?: string;
@@ -306,7 +307,7 @@ export default function PreferencesPanel({
         <header className={styles.pageIntro}>
           <h2 className={styles.pageTitle}>偏好设置</h2>
           <p className={styles.pageDesc}>
-            配置明暗模式、主题包预设、安全作用域 CSS 令牌与个人快捷键绑定（自动同步至账户）。
+            设置明暗外观、主题配色方案与个人快捷键（自动同步至账户）
           </p>
         </header>
 
@@ -391,12 +392,12 @@ export default function PreferencesPanel({
 
         <section className={styles.section} aria-labelledby="pref-tokens-heading">
           <h3 id="pref-tokens-heading" className={styles.sectionTitle}>
-            自定义令牌微调
+            自定义配色与字体
           </h3>
 
           <div className={styles.row}>
             <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>强调色（--accent）</span>
+              <span className={styles.rowLabel}>强调色</span>
               <span className={styles.rowHint}>用于焦点环、选中态与主要操作标识</span>
             </div>
             <div className={styles.swatchRow}>
@@ -424,7 +425,7 @@ export default function PreferencesPanel({
 
           <div className={styles.row}>
             <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>Agent 标识色（--agent）</span>
+              <span className={styles.rowLabel}>Agent 笔迹色</span>
               <span className={styles.rowHint}>用于区分 Agent 块级痕迹、提案与在线徽标</span>
             </div>
             <div className={styles.swatchRow}>
@@ -452,8 +453,8 @@ export default function PreferencesPanel({
 
           <div className={styles.row}>
             <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>默认正文字体（--font-body）</span>
-              <span className={styles.rowHint}>调整全局正文阅读字族偏好</span>
+              <span className={styles.rowLabel}>默认正文字体</span>
+              <span className={styles.rowHint}>设置阅读文档时使用的字体</span>
             </div>
             <div className={styles.segmented} role="radiogroup" aria-label="正文字体">
               {FONT_PRESETS.map((opt) => {
@@ -539,6 +540,11 @@ export default function PreferencesPanel({
             ))}
           </div>
         </section>
+
+        <details className={sharedStyles.details}>
+          <summary>开发者参考：自定义主题 CSS 变量</summary>
+          <p>强调色对应 <code>--accent</code>，Agent 笔迹色对应 <code>--agent</code>，默认正文字体对应 <code>--font-body</code>。自定义值须符合主题变量的允许范围。</p>
+        </details>
       </div>
     </section>
   );

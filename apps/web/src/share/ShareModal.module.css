@@ -309,11 +309,6 @@
   background: var(--btn-primary-bg-hover);
 }
 
-.primaryBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .primaryBtnFull {
   width: 100%;
   height: var(--control-lg);
@@ -333,9 +328,13 @@
   background: var(--btn-primary-bg-hover);
 }
 
+.primaryBtn:disabled,
 .primaryBtnFull:disabled {
-  opacity: 0.45;
+  background: var(--hover);
+  color: var(--ink-4);
+  border-color: transparent;
   cursor: not-allowed;
+  opacity: 1;
 }
 
 /* === 成员列表 === */
