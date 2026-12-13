@@ -79,8 +79,9 @@ export interface AuthStatus {
   session?: { id: string } | null;
 }
 
-export async function fetchAuthStatus(signal: AbortSignal): Promise<AuthStatus> {
-  const response = await fetch("/api/auth/status", { credentials: "include", signal });
-  if (!response.ok) throw new Error(SERVER_OFFLINE_MESSAGE);
-  return response.json();
+export async function fetchAuthStatus(signal: AbortSignal): Promise<AuthStatus | null> {
+  const response = await fetch("/api/auth/status", { credentials: "include", signal }).catch(() => null);
+  if (!response || response.status >= 500) return null;
+  if (!response.ok) return { session: null };
+  return (await response.json().catch(() => null)) ?? { session: null };
 }

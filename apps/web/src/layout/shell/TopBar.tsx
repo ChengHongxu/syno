@@ -231,7 +231,7 @@ const TopBar = memo(function TopBar({
           aria-label="公开分享"
         >
           <ShareIcon />
-          <span>分享</span>
+          <span className={styles.topbarActionLabel}>分享</span>
         </Button>
       )}
       {activeNode && (
@@ -252,9 +252,16 @@ const TopBar = memo(function TopBar({
         </Button>
       )}
       {activeNode && !narrow && (
-        <Button type="button" variant="ghost" className={styles.topbarActionBtn} onClick={onDispatchAgent}>
+        <Button
+          type="button"
+          variant="ghost"
+          className={styles.topbarActionBtn}
+          onClick={onDispatchAgent}
+          title="委派 Agent"
+          aria-label="委派 Agent"
+        >
           <AgentIcon size={16} />
-          <span>委派 Agent</span>
+          <span className={styles.topbarActionLabel}>委派 Agent</span>
         </Button>
       )}
       {activeNode && (

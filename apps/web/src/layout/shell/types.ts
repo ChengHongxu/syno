@@ -124,13 +124,22 @@ export function readUrlNodeId(): string | null {
 }
 
 /** 将活动节点 ID 同步到地址栏，保证浏览器刷新、前进/后退保持在当前文档或集合 */
-export function syncUrlNodeId(nodeId: string | null, mode: "push" | "replace" = "push"): void {
+export function syncUrlNodeId(
+  nodeId: string | null,
+  mode: "push" | "replace" = "push",
+  blockId?: string | null,
+): void {
   const url = new URL(window.location.href);
   if (url.pathname.startsWith("/p/")) url.pathname = "/";
   if (nodeId) {
     url.searchParams.set("n", nodeId);
   } else {
     url.searchParams.delete("n");
+  }
+  if (blockId !== undefined) {
+    url.hash = blockId ? `block-${encodeURIComponent(blockId)}` : "";
+  } else if (nodeId !== readUrlNodeId() && url.hash.startsWith("#block-")) {
+    url.hash = "";
   }
   const next = `${url.pathname}${url.search}${url.hash}`;
   const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;

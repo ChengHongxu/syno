@@ -82,6 +82,7 @@ export default function AgentTaskDispatchModal({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<DispatchTaskResponse | null>(null);
+  const canSubmit = !loading && !loadError && selectedAgentId !== "" && instruction.trim() !== "" && !submitting;
 
   useEffect(() => {
     if (!open) return;
@@ -90,6 +91,8 @@ export default function AgentTaskDispatchModal({
     setLoadError(null);
     setSubmitError(null);
     setResult(null);
+    setAgents([]);
+    setSelectedAgentId("");
     setInstruction(initialInstruction?.slice(0, 2000) ?? "");
     callOp<{ principals: AgentItem[] }>("principal.list", { kind: "agent" }, token)
       .then((res) => {
@@ -98,7 +101,9 @@ export default function AgentTaskDispatchModal({
           (a) => a.status === "active",
         );
         setAgents(active);
-        setSelectedAgentId(active.find((agent) => agent.id === initialAgentId)?.id ?? active[0]?.id ?? "");
+        setSelectedAgentId(initialAgentId
+          ? active.find((agent) => agent.id === initialAgentId)?.id ?? ""
+          : active[0]?.id ?? "");
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -123,7 +128,7 @@ export default function AgentTaskDispatchModal({
 
   async function handleSubmit(e?: FormEvent) {
     e?.preventDefault();
-    if (loading || !selectedAgentId || !instruction.trim() || submitting) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -169,7 +174,7 @@ export default function AgentTaskDispatchModal({
                 variant="primary"
                 size="sm"
                 type="button"
-                disabled={loading || !selectedAgentId || !instruction.trim() || submitting}
+                disabled={!canSubmit}
                 data-testid="agent-dispatch-submit"
                 onClick={() => void handleSubmit()}
               >
@@ -192,6 +197,12 @@ export default function AgentTaskDispatchModal({
             </strong>
           </div>
         </div>
+
+        {!loading && !loadError && initialAgentId && !selectedAgentId && (
+          <p className={styles.mutedText} role="status">
+            所选 Agent 当前不可用或已暂停，请重新选择活跃 Agent。
+          </p>
+        )}
 
         {loading ? (
           <p className={styles.mutedText}>正在读取可用 Agent…</p>

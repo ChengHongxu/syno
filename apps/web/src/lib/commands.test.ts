@@ -83,9 +83,9 @@ test("commands：清洗并合并用户快捷键覆写", () => {
   assert.equal(eff["graph.open"], "Mod+Shift+M");
   assert.equal(eff["search.open"], "Mod+K");
   assert.equal(eff["rail.toggle"], "Mod+Backslash");
-  assert.equal(eff["panel.audit"], "Mod+Shift+U");
+  assert.equal(eff["panel.audit"], "Alt+Shift+K");
   assert.equal(eff["inbox.open"], "Mod+Shift+Y");
-  assert.equal(resolveEffectiveKeybindings({})["inbox.open"], "Mod+Shift+E");
+  assert.equal(resolveEffectiveKeybindings({})["inbox.open"], "Alt+Shift+J");
 });
 
 test("theme：CSS 令牌覆写严格白名单清洗，阻断 CSS 注入与非白名单变量", () => {

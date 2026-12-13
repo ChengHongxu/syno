@@ -760,13 +760,6 @@
   word-break: break-all;
 }
 
-.oauthActionsRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
 .mcpActionBtn {
   height: var(--control-md);
   padding: 0 var(--space-sm);

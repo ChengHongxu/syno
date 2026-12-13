@@ -754,7 +754,9 @@ export default function ProposalInbox({
 
   async function openMentionDoc(m: MentionInboxItem) {
     if (!m.readAt) {
-      await callOp("inbox.markMentionRead", { mentionIds: [m.id] }, token).catch(() => {});
+      await callOp("inbox.markMentionRead", { mentionIds: [m.id] }, token)
+        .then(() => { void loadAll(); })
+        .catch(() => {});
     }
     onNavigateNode?.(m.sourceNodeId, m.blockId || null);
   }

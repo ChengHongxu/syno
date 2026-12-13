@@ -51,13 +51,13 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     id: "panel.audit",
     label: "开关审计与动态面板",
     description: "打开或关闭右侧文档变更审计面板",
-    defaultShortcut: "Mod+Shift+U",
+    defaultShortcut: "Alt+Shift+K",
   },
   {
     id: "inbox.open",
     label: "打开收件箱",
     description: "查看待批提案、提及、过期知识与失败任务",
-    defaultShortcut: "Mod+Shift+E",
+    defaultShortcut: "Alt+Shift+J",
   },
   {
     id: "graph.open",

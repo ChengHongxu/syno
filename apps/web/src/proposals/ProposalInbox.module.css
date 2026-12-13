@@ -532,15 +532,6 @@
   max-inline-size: 760px;
 }
 
-.detailHeader {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-md);
-  margin-bottom: var(--space-md);
-  min-width: 0;
-}
-
 .detail h3 {
   margin: 0 0 var(--space-md);
   font-size: var(--text-md);
@@ -550,12 +541,6 @@
   letter-spacing: -0.01em;
   text-wrap: pretty;
   overflow-wrap: break-word;
-}
-
-.detailHeader h3 {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
 }
 
 .reviewActions .openDocBtn {

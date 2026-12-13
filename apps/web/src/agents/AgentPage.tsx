@@ -106,15 +106,21 @@ interface SpaceSummary {
   name: string;
 }
 
-// The service grants automatic L2 execution at stored level 3 and reserves 4 for manual assignment.
 const TRUST_STAGES = [
-  { value: 0, title: "L0 只读观察", description: "适合只读授权，查询和整理已有知识。" },
-  { value: 1, title: "L1 草稿与评论", description: "在授权范围内写草稿或评论，协同写入需人工审批。" },
-  { value: 3, title: "L2 协同免审", description: "已授权的可逆协同写入可自动执行。" },
-  { value: 4, title: "L3 高权治理", description: "由管理员手动授权，高风险操作仍需审批。" },
+  { value: 0, title: "L0 只读观察", description: "读取和检索已有知识，写操作受限或需审批。" },
+  { value: 1, title: "L1 草稿与评论", description: "在授权范围内直接写草稿或评论，L2 和 L3 操作需人工审批。" },
+  { value: 2, title: "L2 审阅协作", description: "通过日常协作积累信任，L2 和 L3 修改生成提案待审。" },
+  { value: 3, title: "L3 协同免审", description: "授权范围内可直接执行 L2 可逆操作，L3 高风险操作仍需人工审批。" },
 ] as const;
 
+const MANUAL_TRUST_STAGE = {
+  value: 4,
+  title: "L4 手动高信任",
+  description: TRUST_STAGES[3].description,
+};
+
 function trustStageFor(level: number) {
+  if (level >= MANUAL_TRUST_STAGE.value) return MANUAL_TRUST_STAGE;
   return TRUST_STAGES.findLast((stage) => stage.value <= level) ?? TRUST_STAGES[0];
 }
 
@@ -135,7 +141,7 @@ function TrustStagePicker({ value, label, disabled, onChange }: {
             <input
               type="radio"
               name={name}
-              checked={current.value === stage.value}
+              checked={Math.min(current.value, TRUST_STAGES[3].value) === stage.value}
               onChange={() => onChange(stage.value)}
               aria-label={stage.title}
               aria-description={stage.description}
@@ -145,6 +151,9 @@ function TrustStagePicker({ value, label, disabled, onChange }: {
           </label>
         ))}
       </div>
+      {current === MANUAL_TRUST_STAGE && (
+        <p className={styles.hint}>当前为 {current.title}档，适用上方协同免审规则。</p>
+      )}
     </fieldset>
   );
 }
@@ -1209,9 +1218,12 @@ function AgentDetail({
                             void handleSpaceTrustLevelChange(space.id, Number(e.target.value))
                           }
                         >
-                          {[0, 1, 2, 3, 4].map((lvl) => (
-                            <option key={lvl} value={lvl}>
-                              L{lvl}
+                          {st.trustLevel >= MANUAL_TRUST_STAGE.value && (
+                            <option value={st.trustLevel} disabled>{MANUAL_TRUST_STAGE.title}</option>
+                          )}
+                          {TRUST_STAGES.map((stage) => (
+                            <option key={stage.value} value={stage.value}>
+                              {stage.title}
                             </option>
                           ))}
                         </select>

@@ -30,13 +30,12 @@ export default function App() {
       .then((status) => {
         if (cancelled) return;
         setAuthStatus(status);
-        if (status.session?.id) {
+        if (status?.session?.id) {
           const next = { token: "cookie" };
           writeSession(next);
           setSession(next);
         }
       })
-      .catch(() => { if (!cancelled) setAuthStatus(null); })
       .finally(() => window.clearTimeout(timeout));
     return () => {
       cancelled = true;

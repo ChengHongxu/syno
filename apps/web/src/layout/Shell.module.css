@@ -924,9 +924,6 @@ button.navItem:focus-visible,
   font-size: 11px;
   font-weight: 500;
   line-height: 1.4;
-}
-
-.staleBadge {
   background: var(--tag-orange-bg);
   color: var(--tag-orange-ink);
 }
@@ -1322,6 +1319,17 @@ button.navItem:focus-visible,
   .topbar { padding-left: 16px; }
 }
 
+@media (max-width: 1023px) and (max-height: 480px) {
+  .rail {
+    overflow-y: auto;
+  }
+
+  .navTree {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+}
+
 /* 手机：面板从右侧滑出改成底部抽屉。
    右侧抽屉在 375px 屏上把正文盖掉一大半；底部抽屉只占下半屏，
    还能一边看正文一边翻审计记录。面板只在打开时挂载（Shell.tsx），
@@ -1489,12 +1497,6 @@ button.navItem:focus-visible,
     height: auto;
     min-height: 44px;
   }
-}
-
-/* ── M5-4 快速捕获 / 沉浸阅读 ── */
-.topbarActionBtn[data-active="true"] {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 /* ── N1 / U4-B：侧栏单行底栏（回收站 + 工作区设置） ── */
@@ -1672,6 +1674,13 @@ button.navItem:focus-visible,
   color: var(--danger);
 }
 
+@container canvas (max-width: 640px) {
+  .topbarEditedBtn,
+  .topbarActionLabel {
+    display: none;
+  }
+}
+
 /* ── R4 (#13 / D-R7)：窄屏（≤ 640px）顶栏与触控目标，放在文件末尾以确保覆盖基础规则 ── */
 @media (max-width: 640px) {
   .topbar {
@@ -1687,7 +1696,6 @@ button.navItem:focus-visible,
   }
   .breadcrumbItem:not(.breadcrumbCurrent):not(:only-child),
   .breadcrumbSep,
-  .topbarEditedBtn,
   .offlineCacheBadge,
   .spacer {
     display: none;
@@ -1716,7 +1724,6 @@ button.navItem:focus-visible,
     height: 36px;
     padding: 0 var(--space-xs);
   }
-  .topbarActionBtn > span:not(.topbarBadge) { display: none; }
   .canvasScroll { padding: 0 var(--space-lg) calc(80px + env(safe-area-inset-bottom, 0px)); }
 }
 

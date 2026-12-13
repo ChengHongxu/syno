@@ -538,9 +538,14 @@ export default function Shell({ token, onLogout }: Props) {
     [],
   );
 
-  const selectNode = useStable((node: NavNode, historyMode: "push" | "replace" | "none" = "push") => {
+  const selectNode = useStable((
+    node: NavNode,
+    historyMode: "push" | "replace" | "none" = "push",
+    blockId?: string | null,
+  ) => {
     navigationVersion.current += 1;
-    if (node.id === activeNodeIdRef.current) {
+    const sameNode = node.id === activeNodeIdRef.current;
+    if (sameNode) {
       expandFolders(getAncestorIds(sidebarNodesById, node.id));
     }
     setActiveNode(node);
@@ -552,14 +557,20 @@ export default function Shell({ token, onLogout }: Props) {
     if (node.spaceId && activeSpaceIdRef.current !== node.spaceId) {
       setActiveSpaceId(node.spaceId);
     }
-    if (historyMode !== "none") syncUrlNodeId(node.id, historyMode);
+    if (historyMode !== "none") syncUrlNodeId(node.id, historyMode, blockId);
+    if (sameNode && blockId) window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
 
-  const openById = useStable((nodeId: string, historyMode: "push" | "replace" | "none" = "push") => {
+  const openById = useStable((
+    nodeId: string,
+    historyMode: "push" | "replace" | "none" = "push",
+    blockId?: string | null,
+  ) => {
     const request = ++navigationVersion.current;
-    const known = nodesRef.current.find((n) => n.id === nodeId);
+    const known = nodesRef.current.find((n) => n.id === nodeId)
+      ?? (blockId && activeNode?.id === nodeId ? activeNode : undefined);
     if (known) {
-      selectNode(known, historyMode);
+      selectNode(known, historyMode, blockId);
       return;
     }
     callOp<{ node: NavNode & Partial<DocMeta> & { type: string; parentId: string | null } }>(
@@ -576,7 +587,7 @@ export default function Shell({ token, onLogout }: Props) {
           freshNodeMetaRef.current.set(node.id, { meta, at: Date.now() });
         }
         setNodes((prev) => (prev.some((n) => n.id === node.id) ? prev : [node, ...prev]));
-        selectNode(node, historyMode);
+        selectNode(node, historyMode, blockId);
       })
       .catch((e) => {
         if (request !== navigationVersion.current) return;
@@ -603,14 +614,7 @@ export default function Shell({ token, onLogout }: Props) {
   }, [token, clearActiveNode, closeInbox, openById]);
 
   const navigateWithOptionalBlock = useCallback((nodeId: string, blockId?: string | null) => {
-    openById(nodeId);
-    if (!blockId) return;
-    const nextHash = `#block-${blockId}`;
-    if (window.location.hash === nextHash) {
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    } else {
-      window.location.hash = nextHash;
-    }
+    openById(nodeId, "push", blockId);
   }, [openById]);
 
   const createDoc = useStable(async () => {
@@ -1453,7 +1457,9 @@ export default function Shell({ token, onLogout }: Props) {
               narrow={narrow}
               onClose={() => {
                 setRightPanel(null);
-                if (!narrow) editedButton.current?.focus();
+                if (narrow) return;
+                if (editedButton.current?.getClientRects().length) editedButton.current.focus();
+                else moreButton.current?.focus();
               }}
               onOpenHistory={() => openRightPanel("revisions")}
               onSelectNode={(nodeId) => {
