@@ -50,7 +50,7 @@ export function writeSession(session: Session | null): void {
       sessionStorage.removeItem(SESSION_KEY);
       return;
     }
-    // The server-rendered OAuth consent page reads this key as a Bearer token.
+    // OAuth consent also reads this key. The cookie marker lets it use the same-origin session.
     sessionStorage.setItem(SESSION_KEY, session.token);
     if (session.identity) {
       sessionStorage.setItem(SCOPE_KEY, JSON.stringify({
@@ -69,4 +69,18 @@ export function notifyCookieSessionChanged(): void {
   try {
     localStorage.setItem(COOKIE_SESSION_CHANGED, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   } catch { /* storage unavailable */ }
+}
+
+export const SERVER_OFFLINE_MESSAGE = "服务端连接中断，当前处于离线模式";
+
+export interface AuthStatus {
+  initialized?: boolean;
+  hasPasswordLogin?: boolean;
+  session?: { id: string } | null;
+}
+
+export async function fetchAuthStatus(signal: AbortSignal): Promise<AuthStatus> {
+  const response = await fetch("/api/auth/status", { credentials: "include", signal });
+  if (!response.ok) throw new Error(SERVER_OFFLINE_MESSAGE);
+  return response.json();
 }

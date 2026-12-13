@@ -1,3 +1,4 @@
+import { SERVER_OFFLINE_MESSAGE } from "../../lib/app-session.ts";
 import {
   formatOfflineQueueItemLabel,
   type OfflineQueueItem,
@@ -58,8 +59,8 @@ export default function OfflineBanner({
         <span className={styles.offlineBannerText}>
           {isOffline
             ? offlinePendingItems.length > 0
-              ? `离线中 — 已缓存内容可正常阅读 · 待同步 ${offlinePendingItems.length} 条本地队列`
-              : "离线中 — 已缓存的内容可正常阅读，新建/重命名/快速捕获将写入本地队列"
+              ? `${SERVER_OFFLINE_MESSAGE}。有 ${offlinePendingItems.length} 条本地记录待同步。`
+              : `${SERVER_OFFLINE_MESSAGE}。仍可阅读已缓存的内容。`
             : offlineConflictItems.length > 0
               ? `有 ${offlineConflictItems.length} 条离线队列同步失败，请重试或丢弃`
               : offlinePendingItems.length > 0

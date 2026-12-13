@@ -1,9 +1,10 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Pool } from "pg";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Pool, PoolClient } from "pg";
 import { setWorkspaceContext, withReadClient, withSystemClient, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { AppError, keyBetween, sha256Hex, ulid } from "@syno/shared";
 import { recordChange, type OpContext } from "@syno/operations";
 import {
+  PAT_PREFIX,
   SESSION_COOKIE_NAME,
   SESSION_PREFIX,
   formatSessionCookie,
@@ -63,6 +64,29 @@ function isSecureReq(req: FastifyRequest): boolean {
   const proto = req.headers["x-forwarded-proto"];
   if (typeof proto === "string") return proto.split(",")[0]!.trim() === "https";
   return req.protocol === "https";
+}
+
+async function createSession(c: PoolClient, req: FastifyRequest, principalId: string, credentialId: string) {
+  const session = mintToken(SESSION_PREFIX);
+  // A session exchanged from a PAT may live only as long as the credential.
+  const { rows } = await c.query<{ max_age: number }>(
+    `with created as (
+       insert into human_sessions (id, credential_id, principal_id, session_token_hash, user_agent, ip_addr, expires_at)
+       select $1, cr.id, p.id, $4, $5, $6,
+              least(cr.expires_at, now() + ($7 || ' seconds')::interval)
+         from credentials cr join principals p on p.id = cr.principal_id
+        where cr.id = $2 and p.id = $3 and p.kind = 'human' and p.status = 'active'
+          and cr.revoked_at is null and (cr.expires_at is null or cr.expires_at > now())
+       returning expires_at
+     )
+     select ceil(extract(epoch from expires_at - now()))::int as max_age from created`,
+    [ulid(), credentialId, principalId, session.hash, req.headers["user-agent"] ?? null, req.ip ?? null, String(SESSION_TTL_SECONDS)],
+  );
+  return rows[0] ? { token: session.token, maxAge: rows[0].max_age } : null;
+}
+
+function issueSessionCookie(reply: FastifyReply, req: FastifyRequest, session: { token: string; maxAge: number }) {
+  reply.header("set-cookie", formatSessionCookie(session.token, session.maxAge, isSecureReq(req)));
 }
 
 export function registerPasswordAuthRoutes(
@@ -129,7 +153,6 @@ export function registerPasswordAuthRoutes(
     }
 
     const pwHash = await hashPassword(password);
-    const ses = mintToken(SESSION_PREFIX);
 
     try {
       const created = await withSystemClient(pool, async (c) => {
@@ -179,20 +202,8 @@ export function registerPasswordAuthRoutes(
           [credId, principalId, pwHash],
         );
 
-        const sessionId = ulid();
-        await c.query(
-          `insert into human_sessions (id, credential_id, principal_id, session_token_hash, user_agent, ip_addr, expires_at)
-           values ($1, $2, $3, $4, $5, $6, now() + ($7 || ' seconds')::interval)`,
-          [
-            sessionId,
-            credId,
-            principalId,
-            ses.hash,
-            req.headers["user-agent"] ?? null,
-            req.ip ?? null,
-            String(SESSION_TTL_SECONDS),
-          ],
-        );
+        const session = await createSession(c, req, principalId, credId);
+        if (!session) throw new AppError("unauthorized", "无法建立会话");
 
         // 若尚无空间，创建默认「笔记」空间
         const spCnt = await c.query<{ cnt: number }>(
@@ -224,16 +235,13 @@ export function registerPasswordAuthRoutes(
           inverse: null,
         });
 
-        return { principal };
+        return { principal, session };
       });
 
-      reply.header(
-        "set-cookie",
-        formatSessionCookie(ses.token, SESSION_TTL_SECONDS, isSecureReq(req)),
-      );
+      issueSessionCookie(reply, req, created.session);
       return reply.code(201).send({
         ok: true,
-        sessionToken: ses.token,
+        sessionToken: created.session.token,
         principal: {
           id: created.principal.id,
           handle: created.principal.handle,
@@ -293,28 +301,14 @@ export function registerPasswordAuthRoutes(
 
     loginLimiter.clear(rateKey);
 
-    const ses = mintToken(SESSION_PREFIX);
-    await withWorkspaceClient(pool, row.workspace_id, (c) => c.query(
-      `insert into human_sessions (id, credential_id, principal_id, session_token_hash, user_agent, ip_addr, expires_at)
-       values ($1, $2, $3, $4, $5, $6, now() + ($7 || ' seconds')::interval)`,
-      [
-        ulid(),
-        row.credential_id,
-        row.id,
-        ses.hash,
-        req.headers["user-agent"] ?? null,
-        req.ip ?? null,
-        String(SESSION_TTL_SECONDS),
-      ],
-    ));
-
-    reply.header(
-      "set-cookie",
-      formatSessionCookie(ses.token, SESSION_TTL_SECONDS, isSecureReq(req)),
-    );
+    const session = await withWorkspaceClient(pool, row.workspace_id, (c) => createSession(c, req, row.id, row.credential_id));
+    if (!session) {
+      return reply.code(401).send({ error: { code: "unauthorized", message: "登录凭据已失效" } });
+    }
+    issueSessionCookie(reply, req, session);
     return reply.send({
       ok: true,
-      sessionToken: ses.token,
+      sessionToken: session.token,
       principal: {
         id: row.id,
         handle: row.handle,
@@ -322,6 +316,27 @@ export function registerPasswordAuthRoutes(
         email: row.email,
       },
     });
+  });
+
+  app.post("/api/auth/pat-session", async (req, reply) => {
+    const bearer = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice("Bearer ".length).trim()
+      : "";
+    const auth = bearer.startsWith(PAT_PREFIX) ? await resolveReq(req) : null;
+    if (auth?.authKind !== "pat") {
+      return reply.code(401).send({ error: { code: "unauthorized", message: "缺少或无效的个人访问令牌" } });
+    }
+    if (auth.principal.kind !== "human") {
+      return reply.code(403).send({ error: { code: "forbidden", message: "仅人类成员可建立浏览器会话" } });
+    }
+    const session = await withWorkspaceClient(pool, auth.principal.workspace_id, (c) =>
+      createSession(c, req, auth.principal.id, auth.credentialId),
+    );
+    if (!session) {
+      return reply.code(401).send({ error: { code: "unauthorized", message: "个人访问令牌已失效" } });
+    }
+    issueSessionCookie(reply, req, session);
+    return reply.send({ ok: true });
   });
 
   // 当前登录的人类主体设置或修改自己的邮箱与密码（Argon2id）

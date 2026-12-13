@@ -398,7 +398,7 @@ export default function AgentQuickStartModal({
                   data-active={mode === "existing" ? "true" : undefined}
                   onClick={() => setMode("existing")}
                 >
-                  已有 Agent ({agents.length})
+                  活跃 Agent ({agents.length})
                 </button>
                 <button
                   type="button"

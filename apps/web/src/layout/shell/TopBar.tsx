@@ -1,7 +1,7 @@
 import { memo, Suspense, useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { Button, IconButton } from "@syno/ui";
-import { CommentIcon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
+import { AgentIcon, CommentIcon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { formatShortcut } from "../../lib/shortcuts.ts";
 import type { ShareAnchorRect } from "../../share/ShareModal.tsx";
@@ -17,6 +17,7 @@ export interface TopBarProps {
   activeNode: NavNode | null;
   parentNode: NavNode | undefined;
   breadcrumbSpaceName: string;
+  viewTitle: string;
   docTitle: string;
   currentReviewState: string;
   activePageStyle: PageStyle;
@@ -44,6 +45,7 @@ export interface TopBarProps {
   onClearActiveNode: () => void;
   onTogglePanel: () => void;
   onToggleComments: () => void;
+  onDispatchAgent: () => void;
   onOpenHistory: () => void;
   onOpenShare: (anchorRect: ShareAnchorRect | null) => void;
   onToggleFavorite: () => void;
@@ -66,6 +68,7 @@ const TopBar = memo(function TopBar({
   activeNode,
   parentNode,
   breadcrumbSpaceName,
+  viewTitle,
   docTitle,
   currentReviewState,
   activePageStyle,
@@ -93,6 +96,7 @@ const TopBar = memo(function TopBar({
   onClearActiveNode,
   onTogglePanel,
   onToggleComments,
+  onDispatchAgent,
   onOpenHistory,
   onOpenShare,
   onToggleFavorite,
@@ -142,13 +146,13 @@ const TopBar = memo(function TopBar({
           <MenuIcon />
         </button>
       )}
-      <nav className={styles.breadcrumb} aria-label="当前位置">
-        <button
+      {(activeNode || narrow) && <nav className={styles.breadcrumb} aria-label="当前位置">
+        {activeNode ? <button
           className={styles.breadcrumbItem}
           onClick={() => (parentNode ? onOpenParent(parentNode.id) : onClearActiveNode())}
         >
           {parentNode ? parentNode.title || "无标题" : breadcrumbSpaceName}
-        </button>
+        </button> : <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`}>{viewTitle}</span>}
         {activeNode && (
           <>
             <span className={styles.breadcrumbSep} aria-hidden>/</span>
@@ -188,11 +192,12 @@ const TopBar = memo(function TopBar({
             离线缓存视图
           </span>
         )}
-      </nav>
+      </nav>}
       <span className={styles.spacer} />
       {activeNode && activeNode.type !== "collection" && activeNode.type !== "record" && (
         <span className={styles.statusAnchor} aria-hidden />
       )}
+      {activeNode && <div id="syno-topbar-trust-slot" data-testid="topbar-trust-slot" className={styles.topTrustSlot} />}
       {activeNode && editedRelative && (
         <button
           ref={editedButtonRef}
@@ -244,6 +249,12 @@ const TopBar = memo(function TopBar({
         >
           <CommentIcon />
           <span className={styles.topbarBadge} data-testid="topbar-comments-badge">{openCommentCount}</span>
+        </Button>
+      )}
+      {activeNode && !narrow && (
+        <Button type="button" variant="ghost" className={styles.topbarActionBtn} onClick={onDispatchAgent}>
+          <AgentIcon size={16} />
+          <span>委派 Agent</span>
         </Button>
       )}
       {activeNode && (
@@ -309,6 +320,7 @@ const TopBar = memo(function TopBar({
                 onOpenBlockAcl={onOpenBlockAcl}
                 onOpenPermissions={onOpenPermissions}
                 onOpenAudit={onTogglePanel}
+                onDispatchAgent={onDispatchAgent}
                 onOpenHistory={onOpenHistory}
                 onImportMarkdown={onImportMarkdown}
                 onOpenExport={() => {

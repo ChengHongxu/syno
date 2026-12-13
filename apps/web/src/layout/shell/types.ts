@@ -223,3 +223,11 @@ export function collectDescendantDocs(
   walk(rootId, 1);
   return out;
 }
+
+export interface AgentDispatchDetail {
+  agentId?: string;
+  instruction?: string;
+  nodeId?: string | null;
+  nodeTitle?: string | null;
+  spaceId?: string | null;
+}

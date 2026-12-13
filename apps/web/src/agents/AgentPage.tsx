@@ -1,9 +1,12 @@
+import { Button } from "@syno/ui";
+import { formatShortcut } from "../lib/shortcuts.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
-import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useId, useRef } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import type { AgentDispatchDetail } from "../layout/shell/types.ts";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import { formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView } from "./agent-tasks.ts";
 import styles from "./AgentPage.module.css";
@@ -103,11 +106,51 @@ interface SpaceSummary {
   name: string;
 }
 
-/** 信任等级对应的审批行为说明（与 packages/operations/src/trust.ts 一致） */
-function trustHint(level: number, threshold = 3): string {
-  return level < threshold
-    ? `L2 操作需人工审批；达到 L${threshold} 后免审批。L3 操作始终需要审批`
-    : "L2 操作自动执行；L3 操作仍需人工审批";
+// The service grants automatic L2 execution at stored level 3 and reserves 4 for manual assignment.
+const TRUST_STAGES = [
+  { value: 0, title: "L0 只读观察", description: "适合只读授权，查询和整理已有知识。" },
+  { value: 1, title: "L1 草稿与评论", description: "在授权范围内写草稿或评论，协同写入需人工审批。" },
+  { value: 3, title: "L2 协同免审", description: "已授权的可逆协同写入可自动执行。" },
+  { value: 4, title: "L3 高权治理", description: "由管理员手动授权，高风险操作仍需审批。" },
+] as const;
+
+function trustStageFor(level: number) {
+  return TRUST_STAGES.findLast((stage) => stage.value <= level) ?? TRUST_STAGES[0];
+}
+
+function TrustStagePicker({ value, label, disabled, onChange }: {
+  value: number;
+  label: string;
+  disabled: boolean;
+  onChange: (value: number) => void;
+}) {
+  const name = useId();
+  const current = trustStageFor(value);
+  return (
+    <fieldset className={styles.trustStages} disabled={disabled}>
+      <legend className={styles.label}>{label}</legend>
+      <div className={styles.trustGrid}>
+        {TRUST_STAGES.map((stage) => (
+          <label className={styles.trustStage} key={stage.value}>
+            <input
+              type="radio"
+              name={name}
+              checked={current.value === stage.value}
+              onChange={() => onChange(stage.value)}
+              aria-label={stage.title}
+              aria-description={stage.description}
+            />
+            <strong>{stage.title}</strong>
+            <span>{stage.description}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function dispatchAgentTask(agentId?: string) {
+  window.dispatchEvent(new CustomEvent<AgentDispatchDetail>("syno:open-agent-dispatch", { detail: { agentId } }));
 }
 
 interface Props {
@@ -118,13 +161,14 @@ interface Props {
   page?: boolean;
   presence?: PresenceEntry[];
   agentRefreshKey?: number;
+  onDispatchAgent?: (agentId?: string) => void;
 }
 
 type View = "list" | "create" | "detail";
 type ListTab = "agents" | "tasks";
 
 export default function AgentPage({
-  token, onClose, onOpenPermissions, embedded = false, page = false, presence, agentRefreshKey = 0,
+  token, onClose, onOpenPermissions, embedded = false, page = false, presence, agentRefreshKey = 0, onDispatchAgent = dispatchAgentTask,
 }: Props) {
   const [view, setView] = useState<View>("list");
   const [listTab, setListTab] = useState<ListTab>("agents");
@@ -266,6 +310,9 @@ export default function AgentPage({
         <div className={styles.headerActions}>
           {view === "list" && (
             <>
+              {listTab === "agents" && (
+                <Button type="button" size="sm" variant="primary" onClick={() => onDispatchAgent()}>派发任务</Button>
+              )}
               <button
                 type="button"
                 className={styles.createBtn}
@@ -282,6 +329,28 @@ export default function AgentPage({
               </button>
             </>
           )}
+          {selected && view === "detail" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={selected.status !== "active"}
+              onClick={() => onDispatchAgent(selected.id)}
+            >
+              向该 Agent 派发任务
+            </Button>
+          )}
+          {freezeState?.agentsFrozen === false && (
+            <button
+              type="button"
+              className={styles.createBtn}
+              disabled={freezeBusy}
+              data-testid="agent-freeze-toggle-btn"
+              onClick={() => setFreezeConfirmOpen(true)}
+            >
+              {freezeBusy ? "处理中…" : "全局急停"}
+            </button>
+          )}
           {view !== "list" && (
             <button className={styles.backBtn} onClick={() => { setView("list"); setSelected(null); }}>
               ← 返回
@@ -293,48 +362,28 @@ export default function AgentPage({
         </div>
       </header>
 
-      {/* 全局急停冻结开关条 */}
-      <div
-        className={styles.freezeBanner}
-        data-frozen={freezeState?.agentsFrozen ? "true" : "false"}
-        data-testid="agent-freeze-banner"
-      >
-        <div className={styles.freezeBannerInfo}>
-          <span className={styles.freezeDot} aria-hidden="true" />
+      {freezeState?.agentsFrozen && (
+        <div className={styles.freezeBanner} data-testid="agent-freeze-banner" role="status">
           <div className={styles.freezeBannerText}>
-            <span className={styles.freezeBannerTitle}>
-              {freezeState?.agentsFrozen
-                ? "全局急停生效中：已冻结所有 Agent 写入"
-                : "全局 Agent 写入正常开放"}
-            </span>
-            {freezeState?.agentsFrozen && freezeState.frozenAt && (
+            <strong className={styles.freezeBannerTitle}>全局急停已冻结所有 Agent 写入</strong>
+            {freezeState.frozenAt && (
               <span className={styles.freezeBannerSub}>
-                冻结于 {new Date(freezeState.frozenAt).toLocaleString("zh-CN")} · 人类操作不受影响
+                冻结于 {new Date(freezeState.frozenAt).toLocaleString("zh-CN")}
               </span>
             )}
-            {freezeError && <span className={styles.freezeBannerErr}>{freezeError}</span>}
           </div>
+          <button
+            type="button"
+            className={styles.unfreezeBtn}
+            disabled={freezeBusy}
+            data-testid="agent-freeze-toggle-btn"
+            onClick={() => void applyGlobalFreeze(false)}
+          >
+            {freezeBusy ? "处理中…" : "解除全局急停"}
+          </button>
         </div>
-        <button
-          type="button"
-          className={freezeState?.agentsFrozen ? styles.unfreezeBtn : styles.freezeBtn}
-          disabled={freezeBusy}
-          data-testid="agent-freeze-toggle-btn"
-          onClick={() => {
-            if (freezeState?.agentsFrozen) {
-              void applyGlobalFreeze(false);
-            } else {
-              setFreezeConfirmOpen(true);
-            }
-          }}
-        >
-          {freezeBusy
-            ? "处理中…"
-            : freezeState?.agentsFrozen
-              ? "已冻结所有 Agent 写入 · 点击解除"
-              : "全局急停冻结所有 Agent"}
-        </button>
-      </div>
+      )}
+      {freezeError && <p className={styles.errorText} role="alert">{freezeError}</p>}
 
       {view === "list" && (
         <div className={styles.subTabs} role="tablist" aria-label="Agent 视图切换">
@@ -372,6 +421,7 @@ export default function AgentPage({
             error={error}
             onRetry={loadAgents}
             onSelect={openDetail}
+            onDispatchAgent={onDispatchAgent}
           />
         )}
         {view === "list" && listTab === "tasks" && (
@@ -384,6 +434,7 @@ export default function AgentPage({
             onChangeFilter={setTaskStatusFilter}
             onRefresh={() => void loadTasks(taskStatusFilter)}
             onCancelTask={(id) => void cancelTask(id)}
+            onDispatchAgent={() => onDispatchAgent()}
           />
         )}
         {view === "create" && (
@@ -443,7 +494,7 @@ export default function AgentPage({
 /* ── List ─────────────────────────────────────────────────────── */
 
 function AgentList({
-  agents, presence, loading, error, onRetry, onSelect,
+  agents, presence, loading, error, onRetry, onSelect, onDispatchAgent,
 }: {
   agents: AgentView[];
   presence?: PresenceEntry[];
@@ -451,6 +502,7 @@ function AgentList({
   error: string | null;
   onRetry: () => void;
   onSelect: (a: AgentView) => void;
+  onDispatchAgent: (agentId: string) => void;
 }) {
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [mcpEndpoint, setMcpEndpoint] = useState(`${window.location.origin}/mcp`);
@@ -494,22 +546,42 @@ function AgentList({
           {agents.map((a) => {
             const online = presence?.find((entry) => entry.kind === "agent" && entry.principalId === a.id);
             return (
-              <li key={a.id}>
+              <li key={a.id} className={styles.agentRow}>
                 <button type="button" className={styles.agentItem} onClick={() => onSelect(a)}>
-                  <span className={styles.agentAvatar}>{initial(a.displayName)}</span>
+                  <span className={styles.agentAvatar} aria-hidden>{initial(a.displayName)}</span>
                   <span className={styles.agentMeta}>
                     <span className={styles.agentName}>{formatAgentDisplayName(a.displayName, a.trustLevel)}</span>
-                    <span className={styles.agentHandle}>@{a.handle}</span>
+                    <span className={styles.agentHandle}>
+                      @{a.handle}{a.agentKind ? ` · ${a.agentKind}` : ""}
+                    </span>
                   </span>
-                  {online && (
+                  <span className={styles.chevron} aria-hidden>›</span>
+                </button>
+                <div className={styles.agentSummary}>
+                  {online ? (
                     <span className={styles.agentPresence} title={online.summary}>
                       {online.activity === "editing" ? "写入中" : "在线"}
                     </span>
+                  ) : <StatusBadge status={a.status} />}
+                  <span className={styles.hint} title={trustStageFor(a.trustLevel).description}>
+                    {trustStageFor(a.trustLevel).title}
+                  </span>
+                  {a.quota?.maxWritesPerDay != null && (
+                    <span className={styles.hint}>今日写入 {a.writesLastDay ?? 0}/{a.quota.maxWritesPerDay}</span>
                   )}
-                  <TrustBadge level={a.trustLevel} />
-                  <StatusBadge status={a.status} />
-                  <span className={styles.chevron} aria-hidden>›</span>
-                </button>
+                  {a.status === "active" && (
+                    <Button
+                      className={styles.agentDispatch}
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      aria-label={`向 ${a.displayName} 派发任务`}
+                      onClick={() => onDispatchAgent(a.id)}
+                    >
+                      派发任务
+                    </Button>
+                  )}
+                </div>
               </li>
             );
           })}
@@ -560,6 +632,7 @@ function AgentTaskQueue({
   onChangeFilter,
   onRefresh,
   onCancelTask,
+  onDispatchAgent,
 }: {
   tasks: AgentTaskView[];
   loading: boolean;
@@ -569,6 +642,7 @@ function AgentTaskQueue({
   onChangeFilter: (next: AgentTaskStatus | "all") => void;
   onRefresh: () => void;
   onCancelTask: (taskId: string) => void;
+  onDispatchAgent: () => void;
 }) {
   return (
     <div className={styles.listWrap} data-testid="agent-task-queue">
@@ -588,14 +662,12 @@ function AgentTaskQueue({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          className={styles.mcpActionBtn}
-          disabled={loading}
-          onClick={onRefresh}
-        >
-          {loading ? "刷新中…" : "刷新"}
-        </button>
+        <div className={styles.taskActions}>
+          <Button type="button" size="sm" variant="secondary" disabled={loading} onClick={onRefresh}>
+            {loading ? "刷新中…" : "刷新"}
+          </Button>
+          <Button type="button" size="sm" variant="primary" onClick={onDispatchAgent}>+ 派发任务</Button>
+        </div>
       </div>
 
       {error && <p className={styles.errorText}>{error}</p>}
@@ -606,8 +678,9 @@ function AgentTaskQueue({
         <div className={styles.empty}>
           <p>暂无符合条件的 Agent 任务</p>
           <p className={styles.emptyHint}>
-            可通过 ⌘K「向 Agent 派发任务」或由 Agent 发起受限 A2A 子委托创建任务。
+            可从 {formatShortcut("Mod+K")} 打开命令面板派发任务，也可由协作 Agent 自动拆分子任务。
           </p>
+          <Button type="button" size="sm" variant="primary" onClick={onDispatchAgent}>+ 派发任务</Button>
         </div>
       ) : (
         <ul className={styles.taskList}>
@@ -1031,18 +1104,12 @@ function AgentDetail({
       </section>
 
       <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>
-          信任等级：<strong>{trustDraft}</strong>
-        </h3>
-        <input
-          type="range"
-          min={0}
-          max={4}
-          value={trustDraft}
-          onChange={(e) => setTrustDraft(Number(e.target.value))}
-          className={styles.slider}
-        />
-        <p className={styles.hint}>{trustHint(trustDraft, trustStatus?.threshold)}</p>
+        <TrustStagePicker value={trustDraft} label="信任等级" disabled={updatingTrust} onChange={setTrustDraft} />
+        {trustStatus && (
+          <p className={styles.hint}>
+            {trustDraft >= trustStatus.threshold ? "已授权的协同写入可自动执行" : "协同写入需人工审批"}，高风险操作始终需要审批。
+          </p>
+        )}
         {trustStatus && (
           <div className={styles.ladder}>
             {trustStatus.autoExecuteL2 ? (
@@ -1640,21 +1707,7 @@ function CreateAgentForm({
         <span className={styles.hint}>遵循最小权限原则默认只读；创建后可随时按空间或文档精细调整授权。</span>
       </div>
 
-      <div className={styles.field}>
-        <label className={styles.label} htmlFor="ag-trust">
-          初始信任等级：<strong>{trustLevel}</strong>
-        </label>
-        <input
-          id="ag-trust"
-          type="range"
-          min={0}
-          max={4}
-          value={trustLevel}
-          onChange={(e) => setTrustLevel(Number(e.target.value))}
-          className={styles.slider}
-        />
-        <span className={styles.hint}>{trustHint(trustLevel)}</span>
-      </div>
+      <TrustStagePicker value={trustLevel} label="初始信任等级" disabled={submitting} onChange={setTrustLevel} />
 
       <div className={styles.formActions}>
         <button type="button" className={styles.cancelBtn} onClick={onCancel}>取消</button>

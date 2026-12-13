@@ -31,6 +31,7 @@ import {
   CollectionPane,
   CommentsDrawer,
   HomePane,
+  ProposalInbox,
   RecordFullPage,
   RevisionHistoryDrawer,
   ShellModals,
@@ -58,6 +59,7 @@ import {
   getAncestorIds,
   readUrlNodeId,
   syncUrlNodeId,
+  type AgentDispatchDetail,
   type NavNode,
   type NodePermTarget,
   type Notice,
@@ -146,7 +148,6 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
 
   const [capture, setCapture] = useState<Partial<CaptureDraft> | null>(null);
-  const mainRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -178,6 +179,7 @@ export default function Shell({ token, onLogout }: Props) {
       updatedAt: c?.updatedAt ?? "",
     };
   });
+  const navigationVersion = useRef(0);
   const activeNodeIdRef = useRef<string | null>(null);
   activeNodeIdRef.current = activeNode?.id ?? null;
 
@@ -259,7 +261,6 @@ export default function Shell({ token, onLogout }: Props) {
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
-  const inboxTriggerRef = useRef<HTMLElement | null>(null);
   const [inboxTabRequest, setInboxTabRequest] = useState<{
     tab: InboxCategoryTab;
     version: number;
@@ -276,7 +277,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [nodePermTarget, setNodePermTarget] = useState<NodePermTarget | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
-  const [agentDispatchOpen, setAgentDispatchOpen] = useState(false);
+  const [agentDispatch, setAgentDispatch] = useState<AgentDispatchDetail | null>(null);
   const [agentRefreshKey, setAgentRefreshKey] = useState(0);
   const refreshAgents = useCallback(() => setAgentRefreshKey((key) => key + 1), []);
   const [graphState, setGraphState] = useState<{ open: boolean; mode: "global" | "local" }>({
@@ -289,6 +290,29 @@ export default function Shell({ token, onLogout }: Props) {
 
   const { presence, setCollabPresence } = useShellPresence(token, activeNode?.id ?? null);
 
+  const {
+    principalId,
+    isOffline,
+    usingOfflineCache,
+    syncingQueue,
+    offlinePendingItems,
+    offlineConflictItems,
+    runOfflineFlush,
+    retryConflicts,
+    discardConflictItem,
+    refreshOfflineQueue,
+    reportConnectionFailure,
+  } = useShellOfflineSync({
+    token,
+    onSyncedNodes: () => refreshNodes(),
+    onReconnected: () => {
+      void refreshSpaces();
+      refreshNodes();
+      refreshInboxCount();
+    },
+    onNotice: setNotice,
+  });
+
   const refreshSpaces = useCallback(() => {
     return callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
       .then((data) => {
@@ -298,17 +322,31 @@ export default function Shell({ token, onLogout }: Props) {
           return data.spaces[0]?.id ?? null;
         });
       })
-      .catch((e) => setNotice({ title: `加载工作空间失败：${errText(e)}`, hint: "新建和导入需要工作空间，请刷新页面重试" }));
-  }, [token]);
+      .catch((error) => {
+        reportConnectionFailure(error);
+        if (!isLikelyNetworkError(error)) {
+          setNotice({ title: `加载工作空间失败：${errText(error)}` });
+        }
+      });
+  }, [token, reportConnectionFailure]);
+
+  const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
+    navigationVersion.current += 1;
+    setActiveNode(null);
+    setAgentsOpen(false);
+    setLiveTitle(null);
+    setAutoFocusNodeId(null);
+    if (historyMode !== "none") syncUrlNodeId(null, historyMode);
+  }, []);
 
   const closeInbox = useCallback(() => {
     setInboxOpen(false);
     setInboxTabRequest(null);
   }, []);
   const openInbox = useCallback((tab?: InboxCategoryTab) => {
-    const focused = document.activeElement;
-    inboxTriggerRef.current = focused instanceof HTMLElement && mainRef.current?.contains(focused) ? focused : null;
-    setAgentsOpen(false);
+    clearActiveNode();
+    setRightPanel(null);
+    setSearchOpen(false);
     setSettingsState((prev) => ({ ...prev, open: false }));
     setAccountMenuOpen(false);
     setCreateOpen(false);
@@ -319,16 +357,7 @@ export default function Shell({ token, onLogout }: Props) {
       setInboxTabRequest(null);
     }
     setInboxOpen(true);
-  }, []);
-
-  useEffect(() => {
-    if (inboxOpen) return;
-    const trigger = inboxTriggerRef.current;
-    inboxTriggerRef.current = null;
-    if (trigger?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
-      trigger.focus();
-    }
-  }, [inboxOpen]);
+  }, [clearActiveNode]);
 
   useEffect(() => { void refreshSpaces(); }, [refreshSpaces]);
 
@@ -340,6 +369,15 @@ export default function Shell({ token, onLogout }: Props) {
     () => Object.fromEntries(nodes.map((n) => [n.id, n.title || "无标题"])),
     [nodes],
   );
+
+  const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const getInboxNodePath = useCallback((nodeId: string) => {
+    const node = nodesById.get(nodeId);
+    if (!node) return undefined;
+    const ancestorTitles = getAncestorIds(nodesById, nodeId).reverse().map((id) => nodeTitleById[id]);
+    const space = node.spaceId ? spaceNameById[node.spaceId] : undefined;
+    return [space, ...ancestorTitles, nodeTitleById[nodeId]].filter(Boolean).join(" / ");
+  }, [nodesById, nodeTitleById, spaceNameById]);
 
   const nodesSeqRef = useRef(0);
   const refreshNodes = useCallback(() => {
@@ -358,32 +396,16 @@ export default function Shell({ token, onLogout }: Props) {
       });
     page().catch((e) => {
       if (seq !== nodesSeqRef.current) return;
-      setNotice({ title: `加载文档列表失败：${errText(e)}`, hint: "侧栏可能不完整，请刷新页面重试" });
+      reportConnectionFailure(e);
+      if (!isLikelyNetworkError(e)) setNotice({ title: `加载文档列表失败：${errText(e)}` });
     });
-  }, [token]);
+  }, [token, reportConnectionFailure]);
 
   const refreshInboxCount = useCallback(() => {
     callOp<{ counts: InboxCounts }>("inbox.summary", {}, token)
       .then(({ counts }) => setInboxCounts(counts))
-      .catch(() => {});
-  }, [token]);
-
-  const {
-    principalId,
-    isOffline,
-    usingOfflineCache,
-    syncingQueue,
-    offlinePendingItems,
-    offlineConflictItems,
-    runOfflineFlush,
-    retryConflicts,
-    discardConflictItem,
-    refreshOfflineQueue,
-  } = useShellOfflineSync({
-    token,
-    onSyncedNodes: refreshNodes,
-    onNotice: setNotice,
-  });
+      .catch(reportConnectionFailure);
+  }, [token, reportConnectionFailure]);
 
   useEffect(() => {
     refreshNodes();
@@ -490,6 +512,7 @@ export default function Shell({ token, onLogout }: Props) {
     togglePanel,
     toggleSearchPalette,
     onQuickCapture: openQuickCapture,
+    onOpenInbox: openInbox,
     onOpenGraph: () => openGraphModal("global"),
   });
 
@@ -516,6 +539,7 @@ export default function Shell({ token, onLogout }: Props) {
   );
 
   const selectNode = useStable((node: NavNode, historyMode: "push" | "replace" | "none" = "push") => {
+    navigationVersion.current += 1;
     if (node.id === activeNodeIdRef.current) {
       expandFolders(getAncestorIds(sidebarNodesById, node.id));
     }
@@ -531,15 +555,8 @@ export default function Shell({ token, onLogout }: Props) {
     if (historyMode !== "none") syncUrlNodeId(node.id, historyMode);
   });
 
-  const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
-    setActiveNode(null);
-    setAgentsOpen(false);
-    setLiveTitle(null);
-    setAutoFocusNodeId(null);
-    if (historyMode !== "none") syncUrlNodeId(null, historyMode);
-  }, []);
-
   const openById = useStable((nodeId: string, historyMode: "push" | "replace" | "none" = "push") => {
+    const request = ++navigationVersion.current;
     const known = nodesRef.current.find((n) => n.id === nodeId);
     if (known) {
       selectNode(known, historyMode);
@@ -551,6 +568,7 @@ export default function Shell({ token, onLogout }: Props) {
       token,
     )
       .then((data) => {
+        if (request !== navigationVersion.current) return;
         const node = data.node;
         if (node.spaceId && node.type !== "collection") {
           const meta = { ...node, spaceId: node.spaceId } as DocMeta;
@@ -561,6 +579,9 @@ export default function Shell({ token, onLogout }: Props) {
         selectNode(node, historyMode);
       })
       .catch((e) => {
+        if (request !== navigationVersion.current) return;
+        reportConnectionFailure(e);
+        if (isLikelyNetworkError(e)) return;
         if (historyMode !== "push") clearActiveNode("replace");
         setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" });
       });
@@ -571,12 +592,26 @@ export default function Shell({ token, onLogout }: Props) {
     if (initialId) openById(initialId, "replace");
     const onPopState = () => {
       const id = readUrlNodeId();
-      if (!id) clearActiveNode("none");
+      if (!id) {
+        closeInbox();
+        clearActiveNode("none");
+      }
       else openById(id, "none");
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [token, clearActiveNode, openById]);
+  }, [token, clearActiveNode, closeInbox, openById]);
+
+  const navigateWithOptionalBlock = useCallback((nodeId: string, blockId?: string | null) => {
+    openById(nodeId);
+    if (!blockId) return;
+    const nextHash = `#block-${blockId}`;
+    if (window.location.hash === nextHash) {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    } else {
+      window.location.hash = nextHash;
+    }
+  }, [openById]);
 
   const createDoc = useStable(async () => {
     if (!defaultSpaceId || creating) return;
@@ -614,7 +649,10 @@ export default function Shell({ token, onLogout }: Props) {
       selectNode(createdNode, "push");
       refreshNodes();
     } catch (e) {
-      if (isLikelyNetworkError(e)) queueOfflineDoc();
+      if (isLikelyNetworkError(e)) {
+        reportConnectionFailure(e);
+        queueOfflineDoc();
+      }
       else setNotice({ title: `新建文档失败：${errText(e)}` });
     } finally {
       setCreating(false);
@@ -724,7 +762,10 @@ export default function Shell({ token, onLogout }: Props) {
       await callOp("node.updateTitle", { nodeId: node.id, title }, token);
       syncNodeTitle(node.id, title, { pushToEditor: true });
     } catch (e) {
-      if (isLikelyNetworkError(e)) queueOfflineRename();
+      if (isLikelyNetworkError(e)) {
+        reportConnectionFailure(e);
+        queueOfflineRename();
+      }
       else setNotice({ title: `重命名失败：${errText(e)}` });
     }
   });
@@ -790,9 +831,35 @@ export default function Shell({ token, onLogout }: Props) {
 
   const docTitle = liveTitle ?? (activeNode?.title || activeNodeRecord?.title || "");
 
+  const currentView = inboxOpen ? "inbox" : agentsOpen ? "agents" : activeNode ? "document" : "home";
+  const viewTitle = inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
+  const openAgentDispatch = useStable((detail: AgentDispatchDetail = {}) => {
+    const nodeId = detail.nodeId === undefined ? (activeNode?.id ?? null) : detail.nodeId;
+    const target = nodeId === activeNode?.id ? activeNode : nodesRef.current.find((node) => node.id === nodeId);
+    setAgentDispatch({
+      ...detail,
+      nodeId,
+      nodeTitle: detail.nodeTitle === undefined
+        ? (target ? (target.id === activeNode?.id ? docTitle : target.title) : null)
+        : detail.nodeTitle,
+      spaceId: detail.spaceId === undefined ? (target?.spaceId ?? defaultSpaceId) : detail.spaceId,
+    });
+  });
+  const onDispatchAgent = useCallback((agentId?: string) => openAgentDispatch({ agentId }), [openAgentDispatch]);
+  const onDispatchCurrent = useCallback(() => openAgentDispatch(), [openAgentDispatch]);
+  const onDispatchComment = useCallback((instruction: string) => openAgentDispatch({ instruction }), [openAgentDispatch]);
+
   useEffect(() => {
-    document.title = `${activeNode ? docTitle.trim() || "无标题" : agentsOpen ? "Agents" : "首页"} — 同知 Syno`;
-  }, [activeNode, agentsOpen, docTitle]);
+    const handleAgentDispatch = (event: Event) => openAgentDispatch((event as CustomEvent<AgentDispatchDetail>).detail ?? {});
+    window.addEventListener("syno:open-agent-dispatch", handleAgentDispatch);
+    return () => window.removeEventListener("syno:open-agent-dispatch", handleAgentDispatch);
+  }, [openAgentDispatch]);
+
+  useEffect(() => {
+    document.title = `${activeNode ? docTitle.trim() || "无标题" : viewTitle} — 同知 Syno`;
+  }, [activeNode, viewTitle, docTitle]);
+
+  useEffect(() => { canvasScrollRef.current?.scrollTo(0, 0); }, [currentView]);
 
   const currentReviewState = useMemo(() => {
     if (!activeNode) return "draft";
@@ -856,7 +923,6 @@ export default function Shell({ token, onLogout }: Props) {
       setActiveSpaceId(spaceId);
       if (prevSpaceId === spaceId) return;
       setRowMenu(null);
-      setInboxOpen(false);
       if (shouldClearActiveNodeOnSpaceSwitch(activeNodeRecord, spaceId)) clearActiveNode("push");
     },
     [spaces, activeNodeRecord, clearActiveNode],
@@ -870,7 +936,6 @@ export default function Shell({ token, onLogout }: Props) {
       setSpaces((prev) => (prev.some((s) => s.id === created.space.id) ? prev : [...prev, created.space]));
       setActiveSpaceId(created.space.id);
       setRowMenu(null);
-      setInboxOpen(false);
       setAccountMenuOpen(false);
       if (activeNodeIdRef.current) clearActiveNode("push");
       await refreshSpaces();
@@ -998,11 +1063,11 @@ export default function Shell({ token, onLogout }: Props) {
   const goHome = useCallback(() => {
     closeInbox();
     clearActiveNode();
+    setRightPanel(null);
     setDrawerOpen(false);
   }, [clearActiveNode, closeInbox]);
   const openAgents = useCallback(() => {
     goHome();
-    setRightPanel(null);
     setAgentsOpen(true);
   }, [goHome]);
   const onOpenInboxAll = useCallback(() => openInbox(), [openInbox]);
@@ -1024,7 +1089,6 @@ export default function Shell({ token, onLogout }: Props) {
   const onOpenBlockAcl = useStable(() => { if (activeNode) setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" }); });
   const onOpenPerms = useStable(() => {
     if (!activeNode) return;
-    setInboxOpen(false);
     setSettingsState({ open: true, tab: "permissions", object: `node:${activeNode.id}`, principalId: null });
   });
   const onImportMdTop = useCallback(() => { fileInputRef.current?.click(); }, []);
@@ -1071,14 +1135,13 @@ export default function Shell({ token, onLogout }: Props) {
     (accountMenuOpen && !collapsed) ||
     allPagesOpen ||
     searchMounted ||
-    inboxOpen ||
     capture !== null ||
     shareTarget !== null ||
     nodePermTarget !== null ||
     settingsState.open ||
     trashOpen ||
     agentQuickStartOpen ||
-    agentDispatchOpen ||
+    agentDispatch !== null ||
     graphState.open ||
     moveTargetNode !== null ||
     (singleExportOpen && activeNode !== null);
@@ -1102,7 +1165,6 @@ export default function Shell({ token, onLogout }: Props) {
         onSetRailWidth={setRailWidth}
         workspaceBtnRef={workspaceBtnRef}
         spaceName={spaceName}
-        spaces={spaces}
         defaultSpaceId={defaultSpaceId}
         accountMenuOpen={accountMenuOpen}
         createOpen={createOpen}
@@ -1148,7 +1210,7 @@ export default function Shell({ token, onLogout }: Props) {
       />
 
       {/* ── Main ── */}
-      <div ref={mainRef} className={styles.main} data-panel-open={String(panelOpen)} inert={inboxOpen && !narrow}>
+      <div className={styles.main} data-panel-open={String(panelOpen)}>
         <div className={styles.canvas}>
           <input
             id="syno-import-md-input"
@@ -1177,6 +1239,7 @@ export default function Shell({ token, onLogout }: Props) {
             activeNode={activeNode}
             parentNode={parent}
             breadcrumbSpaceName={breadcrumbSpaceName}
+            viewTitle={viewTitle}
             docTitle={docTitle}
             currentReviewState={currentReviewState}
             activePageStyle={activePageStyle}
@@ -1204,6 +1267,7 @@ export default function Shell({ token, onLogout }: Props) {
             onClearActiveNode={onClearPush}
             onTogglePanel={togglePanel}
             onToggleComments={onToggleComments}
+            onDispatchAgent={onDispatchCurrent}
             onOpenHistory={onOpenHistory}
             onOpenShare={onOpenShareStable}
             onToggleFavorite={onToggleFavCur}
@@ -1256,8 +1320,22 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
-          <div className={styles.canvasScroll} ref={canvasScrollRef}>
-            {activeNode ? (
+          <div className={styles.canvasScroll} ref={canvasScrollRef} data-inbox={inboxOpen || undefined}>
+            {inboxOpen ? (
+              <Suspense fallback={<PaneSkeleton label="正在载入收件箱" widths={[75, 82, 60]} />}>
+                <ProposalInbox
+                  token={token}
+                  spaces={spaces}
+                  activeSpaceId={defaultSpaceId}
+                  initialTab={inboxTabRequest?.tab}
+                  initialTabVersion={inboxTabRequest?.version}
+                  onApplied={refreshNodes}
+                  getNodePath={getInboxNodePath}
+                  onNavigateNode={navigateWithOptionalBlock}
+                  onCountsChange={setInboxCounts}
+                />
+              </Suspense>
+            ) : activeNode ? (
               activeNode.type === "collection" ? (
                 <div className={styles.collectionPane} data-testid="collection-pane">
                   <Suspense fallback={<PaneSkeleton label="正在载入数据库" widths={[100, 100, 100, 100, 100]} title={false} />}>
@@ -1338,6 +1416,7 @@ export default function Shell({ token, onLogout }: Props) {
                   presence={presence}
                   agentRefreshKey={agentRefreshKey}
                   onClose={goHome}
+                  onDispatchAgent={onDispatchAgent}
                   onOpenPermissions={(principalId) => setSettingsState({ open: true, tab: "permissions", object: null, principalId })}
                 />
               </Suspense>
@@ -1347,23 +1426,18 @@ export default function Shell({ token, onLogout }: Props) {
                   token={token}
                   spaceId={defaultSpaceId}
                   nodes={sidebarNodes}
-                  favoriteNodes={favoriteNodes}
                   inboxCounts={inboxCounts}
                   presence={presence}
                   agentRefreshKey={agentRefreshKey}
                   creating={creating}
                   canCreate={Boolean(defaultSpaceId)}
-                  busyImport={busy !== null}
                   onOpenNode={(id) => openById(id)}
                   onOpenAllPages={openAllPages}
                   onCreateDoc={() => void createDoc()}
                   onCreateCollection={() => void createCollection()}
-                  onOpenCapture={() => setCapture({})}
-                  onOpenSearch={() => openSearchPalette("commands")}
                   onOpenInbox={openInbox}
-                  onImportMarkdown={() => fileInputRef.current?.click()}
-                  onConnectAgent={() => setAgentQuickStartOpen(true)}
                   onOpenAgents={openAgents}
+                  onDispatchAgent={onDispatchCurrent}
                 />
               </Suspense>
             )}
@@ -1422,6 +1496,7 @@ export default function Shell({ token, onLogout }: Props) {
                 setActiveCommentId((cur) => (cur === commentId ? null : cur));
               }}
               onOpenCountChange={setOpenCommentCount}
+              onDispatchComment={onDispatchComment}
               onClose={() => {
                 setRightPanel(null);
                 if (!narrow) commentsButton.current?.focus();
@@ -1466,17 +1541,17 @@ export default function Shell({ token, onLogout }: Props) {
       {narrow &&
         !drawerOpen &&
         !rightPanel &&
-        !inboxOpen &&
         !trashOpen &&
         !settingsState.open && (
           <MobileBottomBar
-            isHome={!activeNode && !agentsOpen}
+            currentView={currentView}
             offlinePendingCount={offlinePendingItems.length}
             inboxCounts={inboxCounts}
             onGoHome={goHome}
             onOpenSearch={onOpenSearchAll}
             onOpenCapture={() => setCapture({})}
-            onOpenInbox={onOpenInboxProp}
+            onOpenInbox={onOpenInboxAll}
+            onOpenAgents={openAgents}
           />
         )}
 
@@ -1487,7 +1562,6 @@ export default function Shell({ token, onLogout }: Props) {
             principalId={principalId}
             narrow={narrow}
             collapsed={collapsed}
-            railWidth={railWidth}
             spaces={spaces}
             spaceName={spaceName}
             spaceNameById={spaceNameById}
@@ -1520,13 +1594,6 @@ export default function Shell({ token, onLogout }: Props) {
             onCreateCollection={() => void createCollection()}
             onToggleFullWidth={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}
             onGoHome={goHome}
-            inboxOpen={inboxOpen}
-            inboxTabRequest={inboxTabRequest}
-            onCloseInbox={() => {
-              closeInbox();
-              refreshInboxCount();
-            }}
-            onInboxCountsChange={setInboxCounts}
             capture={capture}
             onCloseCapture={() => setCapture(null)}
             onCaptureQueued={refreshOfflineQueue}
@@ -1537,7 +1604,6 @@ export default function Shell({ token, onLogout }: Props) {
             settingsState={settingsState}
             onSetSettingsState={setSettingsState}
             onCloseDrawer={() => setDrawerOpen(false)}
-            onCloseInboxState={closeInbox}
             onRefreshSpaces={refreshSpaces}
             onPickVault={() => vaultInputRef.current?.click()}
             trashOpen={trashOpen}
@@ -1546,9 +1612,9 @@ export default function Shell({ token, onLogout }: Props) {
             agentQuickStartOpen={agentQuickStartOpen}
             onOpenAgentQuickStart={() => setAgentQuickStartOpen(true)}
             onCloseAgentQuickStart={() => setAgentQuickStartOpen(false)}
-            agentDispatchOpen={agentDispatchOpen}
-            onOpenAgentDispatch={() => setAgentDispatchOpen(true)}
-            onCloseAgentDispatch={() => setAgentDispatchOpen(false)}
+            agentDispatch={agentDispatch}
+            onOpenAgentDispatch={onDispatchCurrent}
+            onCloseAgentDispatch={() => setAgentDispatch(null)}
             onRefreshAgents={refreshAgents}
             moveTargetNode={moveTargetNode}
             onMoveNode={moveNode}
@@ -1560,7 +1626,7 @@ export default function Shell({ token, onLogout }: Props) {
             graphInitialMode={graphState.mode}
             onOpenGraph={openGraphModal}
             onCloseGraph={() => setGraphState((prev) => ({ ...prev, open: false }))}
-            onOpenById={(id) => openById(id)}
+            onOpenById={navigateWithOptionalBlock}
             onRefreshNodes={refreshNodes}
             onRefreshInboxCount={refreshInboxCount}
             onNotice={setNotice}

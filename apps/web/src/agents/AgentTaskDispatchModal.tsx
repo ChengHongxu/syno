@@ -3,7 +3,7 @@
  * 让人类直接在当前页面或工作空间作用域下选择已启用的 Agent、填写指令并触发 `agent.dispatchTask`，
  * 实时写入审计链、Outbox（唤醒匹配 Webhook）与 Agent 收件箱任务提及。
  */
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Modal } from "@syno/ui";
 import { callOp } from "../lib/api.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
@@ -53,6 +53,8 @@ export interface AgentTaskDispatchModalProps {
   nodeTitle: string | null;
   spaceId: string | null;
   spaceName: string;
+  initialAgentId?: string;
+  initialInstruction?: string;
   onClose: () => void;
   onConnectAgent: () => void;
   onDispatched?: (res: DispatchTaskResponse) => void;
@@ -65,10 +67,13 @@ export default function AgentTaskDispatchModal({
   nodeTitle,
   spaceId,
   spaceName,
+  initialAgentId,
+  initialInstruction,
   onClose,
   onConnectAgent,
   onDispatched,
 }: AgentTaskDispatchModalProps) {
+  const instructionRef = useRef<HTMLTextAreaElement>(null);
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -85,7 +90,7 @@ export default function AgentTaskDispatchModal({
     setLoadError(null);
     setSubmitError(null);
     setResult(null);
-    setInstruction("");
+    setInstruction(initialInstruction?.slice(0, 2000) ?? "");
     callOp<{ principals: AgentItem[] }>("principal.list", { kind: "agent" }, token)
       .then((res) => {
         if (cancelled) return;
@@ -93,9 +98,7 @@ export default function AgentTaskDispatchModal({
           (a) => a.status === "active",
         );
         setAgents(active);
-        setSelectedAgentId((prev) =>
-          prev && active.some((a) => a.id === prev) ? prev : (active[0]?.id ?? ""),
-        );
+        setSelectedAgentId(active.find((agent) => agent.id === initialAgentId)?.id ?? active[0]?.id ?? "");
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -107,11 +110,20 @@ export default function AgentTaskDispatchModal({
     return () => {
       cancelled = true;
     };
-  }, [open, token]);
+  }, [open, token, initialAgentId, initialInstruction]);
+
+  useLayoutEffect(() => {
+    if (!open || loading || !initialInstruction || !instructionRef.current) return;
+    const focusInstruction = () => instructionRef.current?.focus({ preventScroll: true });
+    focusInstruction();
+    // The shared modal assigns initial focus on its first animation frame.
+    const frame = requestAnimationFrame(focusInstruction);
+    return () => cancelAnimationFrame(frame);
+  }, [open, loading, initialInstruction]);
 
   async function handleSubmit(e?: FormEvent) {
     e?.preventDefault();
-    if (!selectedAgentId || !instruction.trim() || submitting) return;
+    if (loading || !selectedAgentId || !instruction.trim() || submitting) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -157,7 +169,7 @@ export default function AgentTaskDispatchModal({
                 variant="primary"
                 size="sm"
                 type="button"
-                disabled={!selectedAgentId || !instruction.trim() || submitting}
+                disabled={loading || !selectedAgentId || !instruction.trim() || submitting}
                 data-testid="agent-dispatch-submit"
                 onClick={() => void handleSubmit()}
               >
@@ -248,6 +260,7 @@ export default function AgentTaskDispatchModal({
                 ))}
               </div>
               <textarea
+                ref={instructionRef}
                 id="agent-dispatch-instruction"
                 name="agentDispatchInstruction"
                 className={styles.textarea}

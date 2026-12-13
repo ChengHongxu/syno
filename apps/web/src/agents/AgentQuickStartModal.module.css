@@ -95,9 +95,9 @@
 }
 
 .modeBtn[data-active="true"] {
-  background: var(--agent-wash);
-  border-color: var(--agent);
-  color: var(--agent-ink);
+  background: var(--hover);
+  border-color: var(--hairline-strong);
+  color: var(--ink);
   font-weight: 600;
 }
 

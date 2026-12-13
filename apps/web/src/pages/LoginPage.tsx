@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { MonitorIcon, MoonIcon, SunIcon } from "../components/icons.tsx";
 import {
   applyThemePref,
@@ -7,21 +7,24 @@ import {
   THEME_LABEL,
   type ThemePref,
 } from "../lib/theme.ts";
+import type { AuthStatus } from "../lib/app-session.ts";
 import styles from "./LoginPage.module.css";
 
 interface Props {
+  authStatus: AuthStatus | null;
+  connectionMessage?: string;
+  onRetryConnection: () => void;
   onLogin: (token: string, cookieChanged?: boolean) => void;
 }
 
 type AuthMode = "pat" | "password" | "bootstrap";
 
-export default function LoginPage({ onLogin }: Props) {
-  const [mode, setMode] = useState<AuthMode>(() => {
-    if (window.location.search.includes("auth=pat")) return "pat";
-    if (window.location.search.includes("auth=password")) return "password";
-    return "pat";
-  });
-  const [initialized, setInitialized] = useState(true);
+export default function LoginPage({ authStatus, connectionMessage, onRetryConnection, onLogin }: Props) {
+  const [selectedMode, setMode] = useState<"pat" | "password" | null>(null);
+  const initialized = authStatus?.initialized !== false;
+  const authMode = new URLSearchParams(window.location.search).get("auth");
+  const preferredMode = authMode === "pat" || authMode === "password" ? authMode : authStatus?.hasPasswordLogin ? "password" : "pat";
+  const mode: AuthMode = initialized ? (selectedMode ?? preferredMode) : "bootstrap";
   const [token, setToken] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,46 +34,39 @@ export default function LoginPage({ onLogin }: Props) {
   const [loading, setLoading] = useState(false);
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
 
-  useEffect(() => {
-    const explicitPat = window.location.search.includes("auth=pat");
-    fetch("/api/auth/status", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { initialized?: boolean; hasPasswordLogin?: boolean; session?: { id: string } | null } | null) => {
-        if (!d) return;
-        if (d.session?.id) {
-          onLogin("cookie");
-          return;
-        }
-        if (d.initialized === false) {
-          setInitialized(false);
-          setMode("bootstrap");
-          return;
-        }
-        if (d.hasPasswordLogin && !explicitPat) {
-          setMode("password");
-        }
-      })
-      .catch(() => {});
-  }, [onLogin]);
-
   async function submitPat(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      const res = await fetch("/api/ops/principal.whoami", {
+      const pat = token.trim();
+      const authorization = `Bearer ${pat}`;
+      const res = await fetch("/api/auth/pat-session", {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${token.trim()}`,
-          "content-type": "application/json",
-        },
-        body: "{}",
+        credentials: "include",
+        headers: { authorization },
+        signal: AbortSignal.timeout(5000),
       });
-      if (!res.ok) {
-        setError("无效的个人访问令牌，请检查后重试。");
+      if (res.ok) {
+        onLogin("cookie", true);
         return;
       }
-      onLogin(token.trim());
+      if (res.status >= 500) throw new Error("服务端暂不可用");
+      if (res.status === 404 || res.status === 405) {
+        const legacy = await fetch("/api/ops/principal.whoami", {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.timeout(5000),
+        });
+        if (legacy.status >= 500) throw new Error("服务端暂不可用");
+        const data = legacy.ok ? await legacy.json() as { principal?: { kind: string } } : null;
+        if (data?.principal?.kind === "human") {
+          onLogin(pat);
+          return;
+        }
+      }
+      setError("请输入有效的人类成员个人访问令牌。");
     } catch {
       setError("无法连接到服务端，请确认服务正在运行。");
     } finally {
@@ -88,6 +84,7 @@ export default function LoginPage({ onLogin }: Props) {
         credentials: "include",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ email: email.trim(), password }),
+        signal: AbortSignal.timeout(5000),
       });
       const data = (await res.json().catch(() => null)) as
         | { ok?: boolean; error?: { message?: string } }
@@ -120,6 +117,7 @@ export default function LoginPage({ onLogin }: Props) {
           email: email.trim(),
           password,
         }),
+        signal: AbortSignal.timeout(5000),
       });
       const data = (await res.json().catch(() => null)) as
         | { ok?: boolean; error?: { message?: string } }
@@ -146,8 +144,8 @@ export default function LoginPage({ onLogin }: Props) {
           applyThemePref(next);
           setThemePref(next);
         }}
-        title={`${THEME_LABEL[themePref]}（点击切换）`}
-        aria-label={THEME_LABEL[themePref]}
+        title={`当前${THEME_LABEL[themePref]}，点击切换`}
+        aria-label={`当前${THEME_LABEL[themePref]}，点击切换`}
       >
         {themePref === "light" ? <SunIcon /> : themePref === "dark" ? <MoonIcon /> : <MonitorIcon />}
         <span>{THEME_LABEL[themePref]}</span>
@@ -157,6 +155,13 @@ export default function LoginPage({ onLogin }: Props) {
         <p className={styles.sub}>
           {mode === "bootstrap" ? "首次启动 · 创建第一个管理员账号" : "自托管人机协作知识库"}
         </p>
+
+        {connectionMessage && (
+          <div className={styles.connectionStatus}>
+            <span role="status">{connectionMessage}</span>
+            <button type="button" onClick={onRetryConnection}>重试连接</button>
+          </div>
+        )}
 
         {initialized && (
           <div className={styles.tabs} role="tablist" aria-label="登录方式切换">

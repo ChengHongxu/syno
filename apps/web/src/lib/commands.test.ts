@@ -72,16 +72,20 @@ test("commands：快捷键规范化与跨平台匹配（含 macOS ⌥N 死键与
 test("commands：清洗并合并用户快捷键覆写", () => {
   const cleaned = sanitizeKeybindingOverrides({
     "graph.open": "mod+shift+m",
+    "inbox.open": "mod+shift+y",
     "unknown.cmd": "Mod+Z",
     "search.open": "invalid;injection",
   });
 
-  assert.deepEqual(cleaned, { "graph.open": "Mod+Shift+M" });
+  assert.deepEqual(cleaned, { "graph.open": "Mod+Shift+M", "inbox.open": "Mod+Shift+Y" });
 
   const eff = resolveEffectiveKeybindings(cleaned);
   assert.equal(eff["graph.open"], "Mod+Shift+M");
   assert.equal(eff["search.open"], "Mod+K");
   assert.equal(eff["rail.toggle"], "Mod+Backslash");
+  assert.equal(eff["panel.audit"], "Mod+Shift+U");
+  assert.equal(eff["inbox.open"], "Mod+Shift+Y");
+  assert.equal(resolveEffectiveKeybindings({})["inbox.open"], "Mod+Shift+E");
 });
 
 test("theme：CSS 令牌覆写严格白名单清洗，阻断 CSS 注入与非白名单变量", () => {

@@ -16,10 +16,10 @@ import type {
 } from "../../editor/search/SearchPalette.tsx";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
-import type { CategoryTab as InboxCategoryTab, InboxCounts } from "../../proposals/ProposalInbox.tsx";
 import { filterNodesBySpace } from "../space-scope.ts";
 import { lazyPanel } from "./lazyPanels.ts";
 import type {
+  AgentDispatchDetail,
   NavNode,
   NodePermTarget,
   Notice,
@@ -41,7 +41,6 @@ function lazyModal<M, P extends object>(load: () => Promise<M>, pick: (module: M
 const QuickCapture = lazyModal(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
 const SearchPalette = lazyModal(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
 const AllPagesModal = lazyModal(() => import("../AllPagesModal.tsx"), (m) => m.default);
-const ProposalInbox = lazyModal(() => import("../../proposals/ProposalInbox.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyModal(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyModal(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
 const WorkspaceSettingsModal = lazyModal(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
@@ -57,7 +56,6 @@ export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
   AllPagesModal.preload,
   QuickCapture.preload,
-  ProposalInbox.preload,
   ShareModal.preload,
   NodePermissionsModal.preload,
   WorkspaceSettingsModal.preload,
@@ -110,7 +108,6 @@ export interface ShellModalsProps {
   principalId: string;
   narrow: boolean;
   collapsed: boolean;
-  railWidth: number;
   spaces: SpaceRow[];
   spaceName: string;
   spaceNameById: Record<string, string>;
@@ -147,10 +144,6 @@ export interface ShellModalsProps {
   onToggleFullWidth: () => void;
   onGoHome: () => void;
 
-  inboxOpen: boolean;
-  inboxTabRequest: { tab: InboxCategoryTab; version: number } | null;
-  onCloseInbox: () => void;
-  onInboxCountsChange: (counts: InboxCounts) => void;
 
   capture: Partial<CaptureDraft> | null;
   onCloseCapture: () => void;
@@ -165,7 +158,6 @@ export interface ShellModalsProps {
   settingsState: SettingsState;
   onSetSettingsState: (next: SettingsState | ((prev: SettingsState) => SettingsState)) => void;
   onCloseDrawer: () => void;
-  onCloseInboxState: () => void;
   onRefreshSpaces: () => Promise<void>;
   onPickVault: () => void;
 
@@ -177,7 +169,7 @@ export interface ShellModalsProps {
   onOpenAgentQuickStart: () => void;
   onCloseAgentQuickStart: () => void;
 
-  agentDispatchOpen: boolean;
+  agentDispatch: AgentDispatchDetail | null;
   onOpenAgentDispatch: () => void;
   onCloseAgentDispatch: () => void;
   onRefreshAgents: () => void;
@@ -198,7 +190,7 @@ export interface ShellModalsProps {
   onOpenGraph: (mode?: "global" | "local") => void;
   onCloseGraph: () => void;
 
-  onOpenById: (nodeId: string) => void;
+  onOpenById: (nodeId: string, blockId?: string | null) => void;
   onRefreshNodes: () => void;
   onRefreshInboxCount: () => void;
   onNotice: (notice: Notice) => void;
@@ -210,7 +202,6 @@ export default function ShellModals(props: ShellModalsProps) {
     principalId,
     narrow,
     collapsed,
-    railWidth,
     spaces,
     spaceName,
     spaceNameById,
@@ -243,10 +234,6 @@ export default function ShellModals(props: ShellModalsProps) {
     onCreateCollection,
     onToggleFullWidth,
     onGoHome,
-    inboxOpen,
-    inboxTabRequest,
-    onCloseInbox,
-    onInboxCountsChange,
     capture,
     onCloseCapture,
     onCaptureQueued,
@@ -257,7 +244,6 @@ export default function ShellModals(props: ShellModalsProps) {
     settingsState,
     onSetSettingsState,
     onCloseDrawer,
-    onCloseInboxState,
     onRefreshSpaces,
     onPickVault,
     trashOpen,
@@ -266,7 +252,7 @@ export default function ShellModals(props: ShellModalsProps) {
     agentQuickStartOpen,
     onOpenAgentQuickStart,
     onCloseAgentQuickStart,
-    agentDispatchOpen,
+    agentDispatch,
     onOpenAgentDispatch,
     onCloseAgentDispatch,
     onRefreshAgents,
@@ -289,7 +275,6 @@ export default function ShellModals(props: ShellModalsProps) {
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const effectiveTheme = resolveEffectiveTheme(themePref);
     const openSettings = (tab: SettingsState["tab"], object: string | null = null) => {
-      onCloseInboxState();
       onCloseTrash();
       onCloseDrawer();
       onSetSettingsState({ open: true, tab, object, principalId: null });
@@ -407,7 +392,6 @@ export default function ShellModals(props: ShellModalsProps) {
     onCreateDoc,
     onCreateCollection,
     onChangeTheme,
-    onCloseInboxState,
     onCloseDrawer,
     onCloseTrash,
     onSetSettingsState,
@@ -419,17 +403,6 @@ export default function ShellModals(props: ShellModalsProps) {
     onGoHome,
   ]);
 
-  const navigateWithOptionalBlock = (nodeId: string, blockId?: string | null) => {
-    onOpenById(nodeId);
-    if (blockId) {
-      const nextHash = `#block-${blockId}`;
-      if (window.location.hash === nextHash) {
-        window.dispatchEvent(new HashChangeEvent("hashchange"));
-      } else {
-        window.location.hash = nextHash;
-      }
-    }
-  };
 
   return (
     <>
@@ -444,7 +417,6 @@ export default function ShellModals(props: ShellModalsProps) {
           onCreateSpace={onCreateSpace}
           onChangeTheme={onChangeTheme}
           onOpenSettings={() => {
-            onCloseInboxState();
             onSetSettingsState({
               open: true,
               tab: "general",
@@ -480,29 +452,8 @@ export default function ShellModals(props: ShellModalsProps) {
           onClose={onCloseSearch}
           onPick={(id, blockId) => {
             onCloseSearch();
-            navigateWithOptionalBlock(id, blockId);
+            onOpenById(id, blockId);
           }}
-        />
-      )}
-
-      {inboxOpen && (
-        <ProposalInbox
-          token={token}
-          leftOffset={narrow ? 0 : collapsed ? 48 : railWidth}
-          spaces={spaces}
-          activeSpaceId={defaultSpaceId}
-          initialTab={inboxTabRequest?.tab}
-          initialTabVersion={inboxTabRequest?.version}
-          onClose={onCloseInbox}
-          onApplied={() => {
-            onRefreshNodes();
-            onRefreshInboxCount();
-          }}
-          onNavigateNode={(nodeId, blockId) => {
-            onCloseInbox();
-            navigateWithOptionalBlock(nodeId, blockId);
-          }}
-          onCountsChange={onInboxCountsChange}
         />
       )}
 
@@ -609,18 +560,21 @@ export default function ShellModals(props: ShellModalsProps) {
         />
       )}
 
-      {agentDispatchOpen && (
+      {agentDispatch && (
         <AgentTaskDispatchModal
-          open={agentDispatchOpen}
+          open
           token={token}
-          nodeId={activeNode?.id ?? null}
-          nodeTitle={activeNode ? (docTitle || activeNode.title || "无标题") : null}
-          spaceId={activeNode?.spaceId ?? defaultSpaceId}
-          spaceName={spaceName}
+          nodeId={agentDispatch.nodeId ?? null}
+          nodeTitle={agentDispatch.nodeTitle ?? null}
+          spaceId={agentDispatch.spaceId ?? null}
+          spaceName={agentDispatch.spaceId ? (spaceNameById[agentDispatch.spaceId] ?? spaceName) : ""}
+          initialAgentId={agentDispatch.agentId}
+          initialInstruction={agentDispatch.instruction}
           onClose={onCloseAgentDispatch}
           onConnectAgent={onOpenAgentQuickStart}
           onDispatched={(res) => {
             onRefreshAgents();
+            onRefreshInboxCount();
             onNotice({
               title: `已向 ${res.agentName} 创建任务 #${res.taskId.slice(-6)}`,
               hint:

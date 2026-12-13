@@ -1,6 +1,6 @@
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
-import { EmptyState, Button, Drawer, IconButton, Input, Modal, Tag } from "@syno/ui";
-import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
+import { EmptyState, Button, Input, Modal, Tag } from "@syno/ui";
+import { useState, useEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
 import { callOp, SynoApiError } from "../lib/api.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff, {
@@ -138,12 +138,11 @@ interface FailedTaskInboxItem {
 
 export interface ProposalInboxProps {
   token: string;
-  leftOffset?: number;
   spaces?: InboxSpaceOption[];
   activeSpaceId?: string | null;
   initialTab?: CategoryTab;
   initialTabVersion?: number;
-  onClose: () => void;
+  getNodePath?: (nodeId: string) => string | undefined;
   onApplied?: () => void;
   onNavigateNode?: (nodeId: string, blockId?: string | null) => void;
   onCountsChange?: (counts: InboxCounts) => void;
@@ -195,17 +194,15 @@ const EMPTY_COUNTS: InboxCounts = {
 
 export default function ProposalInbox({
   token,
-  leftOffset = 270,
   spaces = [],
   activeSpaceId,
   initialTab,
   initialTabVersion,
-  onClose,
+  getNodePath,
   onApplied,
   onNavigateNode,
   onCountsChange,
 }: ProposalInboxProps) {
-  const headerRef = useRef<HTMLElement>(null);
   const initialTabRef = useRef<CategoryTab | undefined>(initialTab);
   initialTabRef.current = initialTab;
   const [category, setCategory] = useState<CategoryTab>(initialTab ?? "proposals");
@@ -258,15 +255,6 @@ export default function ProposalInbox({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  useLayoutEffect(() => {
-    const dialog = headerRef.current?.closest<HTMLElement>('[role="dialog"]');
-    if (!dialog) return;
-    dialog.style.setProperty("--inbox-left", `${Math.max(0, leftOffset)}px`);
-    return () => {
-      dialog.style.removeProperty("--inbox-left");
-    };
-  }, [leftOffset]);
-
   // 四类汇总与三类非提案数据（由 inbox.list 返回）
   const [counts, setCounts] = useState<InboxCounts>(EMPTY_COUNTS);
   const [mentions, setMentions] = useState<MentionInboxItem[]>([]);
@@ -277,6 +265,9 @@ export default function ProposalInbox({
   const [proposalFilter, setProposalFilter] = useState<ProposalFilter>("open");
   const [openProposals, setOpenProposals] = useState<Proposal[]>([]);
   const [resolvedProposals, setResolvedProposals] = useState<Proposal[]>([]);
+  const [checkedProposalIds, setCheckedProposalIds] = useState<Set<string>>(new Set());
+  const proposalListRef = useRef<HTMLUListElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [selectedUnits, setSelectedUnits] = useState<Set<string>>(new Set());
   const [partialNote, setPartialNote] = useState("");
@@ -326,6 +317,8 @@ export default function ProposalInbox({
       setStaleNodes(inboxData.staleNodes);
       setFailedTasks(inboxData.failedTasks);
       setOpenProposals(openData.proposals);
+      const openIds = new Set(openData.proposals.map((proposal) => proposal.id));
+      setCheckedProposalIds((prev) => new Set([...prev].filter((id) => openIds.has(id))));
       setResolvedProposals(recentData.proposals.filter((p) => p.status !== "open"));
 
       // 首次打开收件箱时，若未显式指定分栏，则优先切到首个非空待办分栏；
@@ -428,7 +421,6 @@ export default function ProposalInbox({
       setSelectedUnits(new Set());
     }
     setPartialNote("");
-    setActionError(null);
   }, [selectedProposal?.id, selectedProposal?.status]);
 
   /* ── 提及分栏派生状态 ── */
@@ -498,6 +490,7 @@ export default function ProposalInbox({
   const [dialogState, setDialogState] = useState<
     | { kind: "approve"; proposal: Proposal }
     | { kind: "force_approve"; proposal: Proposal; partial: boolean }
+    | { kind: "batch"; action: "approve" | "reject"; proposals: Proposal[] }
     | null
   >(null);
   const [rejectModal, setRejectModal] = useState<{ proposalId: string; title: string } | null>(null);
@@ -505,19 +498,79 @@ export default function ProposalInbox({
   const [rejectSaveAsGuideline, setRejectSaveAsGuideline] = useState(false);
   const [rejectGuidelineTitle, setRejectGuidelineTitle] = useState("");
 
+  useEffect(() => {
+    if (category !== "proposals" || !selectedProposal || activeProposals.length < 2 || dialogState || rejectModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], [role=menu]")) return;
+      const direction = event.key === "ArrowDown" || event.key === "j" ? 1
+        : event.key === "ArrowUp" || event.key === "k" ? -1 : 0;
+      if (!direction) return;
+      const next = activeProposals[activeProposals.indexOf(selectedProposal) + direction];
+      if (!next) return;
+      event.preventDefault();
+      setSelectedProposalId(next.id);
+      const trigger = proposalListRef.current?.querySelector<HTMLButtonElement>(`[data-proposal-id="${next.id}"] button`);
+      if (proposalListRef.current?.contains(document.activeElement)) trigger?.focus({ preventScroll: true });
+      trigger?.scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [category, selectedProposal, activeProposals, dialogState, rejectModal]);
+
+  useEffect(() => {
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+  }, [selectedProposal?.id, mobilePane]);
+
+  const selectedForBatch = filteredOpenProposals.filter((proposal) => checkedProposalIds.has(proposal.id));
+
+  function toggleProposalForBatch(id: string, checked: boolean) {
+    setCheckedProposalIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function requestFullApproval(proposal: Proposal, force = false) {
+    return callOp<{
+      appliedCount: number;
+      promoted: { from: number; to: number; approvals: number } | null;
+    }>("proposal.approve", { proposalId: proposal.id, ...(force ? { force: true } : {}) }, token);
+  }
+
+  async function executeBatch(action: "approve" | "reject", proposals: Proposal[]) {
+    setActionLoading(true);
+    setActionError(null);
+    const succeeded = new Set<string>();
+    const failed: string[] = [];
+    try {
+      for (const proposal of proposals) {
+        try {
+          if (action === "approve") await requestFullApproval(proposal);
+          else await callOp("proposal.reject", { proposalId: proposal.id }, token);
+          succeeded.add(proposal.id);
+        } catch (error) {
+          failed.push(`「${proposal.title}」${error instanceof Error ? error.message : "处理失败"}`);
+        }
+      }
+      setCheckedProposalIds((prev) => new Set([...prev].filter((id) => !succeeded.has(id))));
+      setNotice(`已${action === "approve" ? "批准" : "拒绝"} ${succeeded.size} 份提案${failed.length ? `，${failed.length} 份处理失败` : ""}。`);
+      if (failed.length > 0) setActionError(failed.join("。"));
+      if (succeeded.size > 0 && action === "approve") onApplied?.();
+      await loadAll();
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
   async function executeApproveFull(proposal: Proposal, force = false) {
     setActionLoading(true);
     setActionError(null);
     try {
-      const res = await callOp<{
-        status: string;
-        appliedCount: number;
-        promoted: { from: number; to: number; approvals: number } | null;
-      }>(
-        "proposal.approve",
-        { proposalId: proposal.id, ...(force ? { force: true } : {}) },
-        token,
-      );
+      const res = await requestFullApproval(proposal, force);
       setNotice(
         res.promoted
           ? `已批准。${proposal.authorName} 累计获批 ${res.promoted.approvals} 次，信任等级自动从 L${res.promoted.from} 升到 L${res.promoted.to}，此后 L2 操作免审批（可在 Agent 页一键降级）。`
@@ -804,29 +857,28 @@ export default function ProposalInbox({
 
   const isFilteredBySpace = spaceFilter !== "all" && Boolean(activeFilterSpaceName);
   const hasMultipleSpaces = spaces.length > 1;
+  const confirmAction = dialogState?.kind === "batch"
+    ? (dialogState.action === "approve" ? "批量批准" : "批量拒绝")
+    : dialogState?.kind === "force_approve" ? "强制覆盖批准" : "批准";
+  const confirmMessage = dialogState?.kind === "batch"
+    ? `确认${confirmAction}选中的 ${dialogState.proposals.length} 份提案${dialogState.action === "approve" ? "并应用全部变更" : ""}？`
+    : dialogState?.kind === "force_approve"
+      ? `原文存在并发改动，强制批准可能覆盖其他编辑。确认强制覆盖执行提案「${dialogState.proposal.title}」？`
+      : `确认批准提案「${dialogState?.proposal.title ?? ""}」？`;
 
   return (
-    <Drawer open onClose={onClose} transparent modal={leftOffset === 0} showCloseButton={false} className={styles.container} aria-label="收件箱">
-      <header ref={headerRef} className={styles.header}>
+    <section className={styles.container} aria-label="收件箱" data-testid="inbox-workbench">
+      <header className={styles.header}>
         <div className={styles.headerLeft}>
           <h2>收件箱</h2>
           {!loading && !loadError && (
-            <>
-              <span
-                className={styles.badge}
-                data-empty={displayCounts.total === 0 || undefined}
-                data-testid="inbox-header-badge"
-              >
-                {displayCounts.total}
-              </span>
-              <span className={styles.headerHint} data-testid="inbox-header-hint">
-                {isFilteredBySpace
-                  ? `已筛选：${activeFilterSpaceName}`
-                  : hasMultipleSpaces
-                    ? "全工作空间待办中心"
-                    : "待办工作流中心"}
-              </span>
-            </>
+            <span
+              className={styles.badge}
+              data-testid="inbox-header-badge"
+              aria-label={`${displayCounts.total} 条待处理`}
+            >
+              {displayCounts.total}
+            </span>
           )}
         </div>
         <div className={styles.headerActions}>
@@ -840,6 +892,7 @@ export default function ProposalInbox({
               value={spaceFilter}
               onChange={(e) => {
                 setSpaceFilter(e.target.value);
+                setCheckedProposalIds(new Set());
                 setSelectedProposalId(null);
                 setSelectedMentionId(null);
                 setSelectedStaleNodeId(null);
@@ -855,9 +908,6 @@ export default function ProposalInbox({
               ))}
             </select>
           )}
-          <IconButton size="sm" className={styles.closeBtn} onClick={onClose} aria-label="关闭" type="button">
-            <XIcon />
-          </IconButton>
         </div>
       </header>
 
@@ -897,7 +947,7 @@ export default function ProposalInbox({
             }}
           >
             <span>{tab.label}</span>
-            <span className={styles.categoryCount} data-nonzero={tab.count > 0 || undefined}>
+            <span className={styles.categoryCount}>
               {tab.count}
             </span>
           </Button>
@@ -907,9 +957,6 @@ export default function ProposalInbox({
       {/* 各分栏上下文筛选与批量操作工具条 */}
       {category === "proposals" && (
         <div className={styles.subBar}>
-          <span className={styles.subSummary}>
-            待审批 {filteredOpenProposals.length} 份 · 已处理 {filteredResolvedProposals.length} 份
-          </span>
           <div className={styles.filterTabs} role="tablist" aria-label="提案状态筛选">
             <Button variant="ghost" size="sm"
               type="button"
@@ -940,6 +987,31 @@ export default function ProposalInbox({
               已处理
             </Button>
           </div>
+          {proposalFilter === "open" && selectedForBatch.length > 0 && (
+            <div className={styles.subActions}>
+              <span className={styles.subSummary}>已选 {selectedForBatch.length} 份</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={actionLoading || selectedForBatch.some((proposal) => proposal.stale)}
+                title={selectedForBatch.some((proposal) => proposal.stale) ? "存在冲突的提案请逐份审阅" : undefined}
+                onClick={() => setDialogState({ kind: "batch", action: "approve", proposals: selectedForBatch })}
+              >
+                批量批准
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={actionLoading}
+                onClick={() => setDialogState({ kind: "batch", action: "reject", proposals: selectedForBatch })}
+              >
+                批量拒绝
+              </Button>
+            </div>
+          )}
+          {!isMobile && <span className={styles.subSummary}>↑ / K 上一条 · ↓ / J 下一条</span>}
         </div>
       )}
 
@@ -1145,7 +1217,7 @@ export default function ProposalInbox({
           </EmptyState>
         ) : (
           <div className={styles.layout} data-mobile-pane={isMobile ? mobilePane : undefined}>
-            <ul className={styles.list}>
+            <ul className={styles.list} ref={proposalListRef} aria-label="提案列表">
               {activeProposals.map((p) => {
                 const spaceLabel = formatProposalSpaceLabel(p);
                 const swiping = swipeState?.id === p.id ? swipeState.dx : 0;
@@ -1171,7 +1243,9 @@ export default function ProposalInbox({
                   >
                     <div className={styles.itemHeader}>
                       <h3 className={styles.itemTitle}>
-                        <button type="button" className={styles.itemButton} data-control-kind="card">{p.title}</button>
+                        <button type="button" className={styles.itemButton} data-control-kind="card"
+                          aria-current={p.id === selectedProposal?.id ? "true" : undefined}
+                          title="↑ / K 上一条，↓ / J 下一条">{p.title}</button>
                       </h3>
                       {p.status === "open" && p.stale && (
                         <span className={styles.staleMiniTag} data-testid="inbox-item-stale">
@@ -1208,19 +1282,30 @@ export default function ProposalInbox({
                       )}
                     </div>
                     {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
-                    <p className={styles.time}>
-                      <span className={styles.spaceChip} data-testid="inbox-item-space">
-                        {spaceLabel}
-                      </span>
-                      <span>
-                        {p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}
-                      </span>
-                    </p>
+                    <div className={styles.itemFoot}>
+                      <p className={styles.time}>
+                        <span className={styles.spaceChip} data-testid="inbox-item-space">{spaceLabel}</span>
+                        <span>{p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}</span>
+                      </p>
+                      {p.status === "open" && (
+                        <input
+                          type="checkbox"
+                          className={styles.checkbox}
+                          aria-label={`选择提案 ${p.title}`}
+                          checked={checkedProposalIds.has(p.id)}
+                          disabled={actionLoading}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={(event) => toggleProposalForBatch(p.id, event.target.checked)}
+                          onTouchStart={(event) => event.stopPropagation()}
+                        />
+                      )}
+                    </div>
                   </div>
                 );
                 return (
                   <li
                     key={p.id}
+                    data-proposal-id={p.id}
                     className={p.status === "open" && isMobile ? `${styles.item} ${styles.swipeRow}` : styles.item}
                     data-selected={selectedProposal?.id === p.id || undefined}
                   >
@@ -1242,7 +1327,7 @@ export default function ProposalInbox({
             </ul>
 
             {selectedProposal && (
-              <div className={styles.detail}>
+              <div className={styles.detail} ref={detailRef}>
                 {isMobile && (
                   <button
                     type="button"
@@ -1253,20 +1338,73 @@ export default function ProposalInbox({
                     ← 返回提案列表
                   </button>
                 )}
-                <div className={styles.detailHeader}>
+                <div className={styles.reviewHeader}>
                   <h3>{selectedProposal.title}</h3>
-                  {selectedProposalTargetNodeId && onNavigateNode && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className={styles.openDocBtn}
-                      onClick={() => onNavigateNode(selectedProposalTargetNodeId)}
-                    >
-                      <span>打开原文档</span>
-                      <ArrowUpRightIcon />
-                    </Button>
-                  )}
+                  <div className={styles.reviewActions}>
+                    {selectedProposal.status === "open" && (
+                      <>
+                        {isPartialSelection ? (
+                          <Button
+                            type="button"
+                            variant="primary" size="sm"
+                            onClick={() => void approvePartial(selectedProposal)}
+                            disabled={actionLoading}
+                          >
+                            接受所选（{selectedUnits.size} / {allUnitIds.length}）
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="primary" size="sm"
+                            onClick={() => void approveFull(selectedProposal)}
+                            disabled={actionLoading || isNoneSelected}
+                          >
+                            {isNoneSelected ? "请至少勾选 1 项" : "批准"}
+                          </Button>
+                        )}
+                        {selectedProposal.stale && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className={styles.forceApproveBtn}
+                            data-testid="proposal-force-approve-btn"
+                            onClick={() =>
+                              setDialogState({
+                                kind: "force_approve",
+                                proposal: selectedProposal,
+                                partial: isPartialSelection,
+                              })
+                            }
+                            disabled={actionLoading || isNoneSelected}
+                          >
+                            仍强制覆盖批准
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="danger" size="sm"
+                          className={styles.rejectBtn}
+                          onClick={() => rejectProposal(selectedProposal.id, selectedProposal.title)}
+                          disabled={actionLoading}
+                        >
+                          拒绝
+                        </Button>
+                      </>
+                    )}
+                    {selectedProposalTargetNodeId && onNavigateNode && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={styles.openDocBtn}
+                        onClick={() => onNavigateNode(selectedProposalTargetNodeId)}
+                      >
+                        <span>打开原文档</span>
+                        <ArrowUpRightIcon />
+                      </Button>
+                    )}
+                  </div>
                 </div>
                 <dl className={styles.meta}>
                   {selectedProposal.status !== "open" && (
@@ -1358,7 +1496,7 @@ export default function ProposalInbox({
                                 )
                               } 个冲突块）`
                             : ""}
-                          。直接批准会被安全拦截以防覆盖新内容；建议先打开原文档核对或驳回让 Agent 重新生成。若确认无需保留并发改动，可使用下方强制覆盖批准。
+                          。直接批准会被安全拦截以防覆盖新内容；建议先打开原文档核对或驳回让 Agent 重新生成。若确认无需保留并发改动，可使用上方操作栏强制覆盖批准。
                         </p>
                       </div>
                     )}
@@ -1367,6 +1505,7 @@ export default function ProposalInbox({
 
                     <ProposalDiff
                       changes={selectedProposal.changes}
+                      getNodePath={getNodePath}
                       selectable={isSelectable}
                       totalUnits={allUnitIds.length}
                       selectedUnits={selectedUnits}
@@ -1394,55 +1533,6 @@ export default function ProposalInbox({
                       </div>
                     )}
 
-                    <div className={styles.actions}>
-                      {isPartialSelection ? (
-                        <Button
-                          type="button"
-                          variant="primary" size="sm"
-                          onClick={() => void approvePartial(selectedProposal)}
-                          disabled={actionLoading}
-                        >
-                          接受所选（{selectedUnits.size} / {allUnitIds.length}）
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="primary" size="sm"
-                          onClick={() => void approveFull(selectedProposal)}
-                          disabled={actionLoading || isNoneSelected}
-                        >
-                          {isNoneSelected ? "请至少勾选 1 项" : "批准"}
-                        </Button>
-                      )}
-                      {selectedProposal.stale && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          className={styles.forceApproveBtn}
-                          data-testid="proposal-force-approve-btn"
-                          onClick={() =>
-                            setDialogState({
-                              kind: "force_approve",
-                              proposal: selectedProposal,
-                              partial: isPartialSelection,
-                            })
-                          }
-                          disabled={actionLoading || isNoneSelected}
-                        >
-                          仍强制覆盖批准
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        variant="danger" size="sm"
-                        className={styles.rejectBtn}
-                        onClick={() => rejectProposal(selectedProposal.id, selectedProposal.title)}
-                        disabled={actionLoading}
-                      >
-                        拒绝
-                      </Button>
-                    </div>
                   </>
                 ) : (
                   <>
@@ -1913,20 +2003,18 @@ export default function ProposalInbox({
       )}
       <ConfirmDialog
         open={dialogState !== null}
-        title={dialogState?.kind === "force_approve" ? "确认强制覆盖批准" : "批准提案"}
-        message={
-          dialogState?.kind === "force_approve"
-            ? `原文在提案提交期间已被修改，强制覆盖批准可能会覆盖并丢失并发编辑产生的新内容。\n确认仍强制覆盖执行提案「${dialogState.proposal.title}」？`
-            : `确认批准提案「${dialogState?.proposal.title ?? ""}」？`
-        }
-        confirmLabel={dialogState?.kind === "force_approve" ? "仍强制覆盖批准" : "确认批准"}
-        danger={dialogState?.kind === "force_approve"}
+        title={`${confirmAction}提案`}
+        message={confirmMessage}
+        confirmLabel={`确认${confirmAction}`}
+        danger={dialogState?.kind === "force_approve" || (dialogState?.kind === "batch" && dialogState.action === "reject")}
         onCancel={() => setDialogState(null)}
         onConfirm={() => {
           const cur = dialogState;
           setDialogState(null);
           if (!cur) return;
-          if (cur.kind === "force_approve") {
+          if (cur.kind === "batch") {
+            void executeBatch(cur.action, cur.proposals);
+          } else if (cur.kind === "force_approve") {
             if (cur.partial) void approvePartial(cur.proposal, true);
             else void executeApproveFull(cur.proposal, true);
           } else {
@@ -2011,6 +2099,6 @@ export default function ProposalInbox({
           )}
         </div>
       </Modal>
-    </Drawer>
+    </section>
   );
 }
