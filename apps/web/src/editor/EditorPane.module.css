@@ -54,6 +54,22 @@
   position: relative;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .pageHeader > [data-properties-empty] {
+    opacity: 0;
+    transition: opacity var(--dur-hover) ease;
+  }
+
+  .pageHeader:hover > [data-properties-empty],
+  .pageHeader:focus-within > [data-properties-empty] {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pageHeader > [data-properties-empty] { transition: none; }
+}
+
 /* 画布放不下「64px 边注 + 720 栏」时（< 64 + 720 + 16 = 800 左右），左侧仍保留
    64px 边注（上面的 max() 自动落到 64），栏宽随画布收窄，右侧留 16px 不贴边。
    门槛仍是 600：AuthorGutter 在 600 以下才整层撤掉（AuthorGutter.module.css），
@@ -73,6 +89,51 @@
 /* 正文区：把手与插入线相对它绝对定位 */
 .body {
   position: relative;
+}
+
+.dispatchHint {
+  position: absolute;
+  inset-inline-start: 0;
+  z-index: 6;
+  transform: translateY(calc(-100% - var(--space-2xs)));
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-2xs) var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--ink-2);
+  font: var(--text-xs)/1.4 var(--font-ui);
+}
+
+.dispatchHint span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dispatchHint button {
+  min-height: var(--control-sm);
+  padding: 0 var(--space-xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dispatchHint button:first-of-type { color: var(--agent-ink); }
+.dispatchHint button:hover { background: var(--hover); }
+.dispatchHint kbd { font: var(--text-2xs) var(--font-mono); }
+
+@media (hover: none) {
+  .dispatchHint kbd { display: none; }
 }
 
 /* 空文档行内占位（Notion 风格，仅首段空且非 IME 组字时挂在首段上） */
@@ -129,15 +190,16 @@
 
 /* 文档标题随屏幕宽度和页面字号设置调整 */
 .wrap [data-title-editor="true"] textarea {
+  --title-size: clamp(var(--text-2xl), 5vw, var(--text-4xl));
   font-family: var(--page-font);
-  font-size: clamp(24px, 5vw, 40px);
+  font-size: var(--title-size);
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: normal;
 }
 
 .wrap[data-small-text="true"] [data-title-editor="true"] textarea {
-  font-size: clamp(21px, 4.2vw, 30px);
+  --title-size: clamp(var(--text-xl), 4.2vw, var(--text-3xl));
   line-height: 1.25;
 }
 

@@ -27,8 +27,8 @@ import { mintToken, PAT_PREFIX } from "./auth.js";
 import { ulid } from "@syno/shared";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const envText = readFileSync(join(here, "..", "..", "..", ".env"), "utf8");
-const baseUrl = /^DATABASE_URL=(.*)$/m.exec(envText)![1]!.trim();
+const baseUrl = process.env.DATABASE_URL ??
+  /^DATABASE_URL=(.*)$/m.exec(readFileSync(join(here, "..", "..", "..", ".env"), "utf8"))![1]!.trim();
 const TEST_DB = `syno_test_foundations_${Date.now().toString(36)}`;
 const adminUrl = baseUrl.replace(/\/[^/]+$/, "/postgres");
 const dbUrl = baseUrl.replace(/\/[^/]+$/, `/${TEST_DB}`);
@@ -153,6 +153,41 @@ test("2. M2 Agent 配额限流 + MCP 在线状态 + 外部修改同步 node_coll
   );
   const hHeaders = { authorization: `Bearer ${humanPat.token}`, "content-type": "application/json" };
 
+  const patSession = await app.inject({
+    method: "POST",
+    url: "/api/auth/pat-session",
+    headers: { authorization: hHeaders.authorization, "x-forwarded-proto": "https" },
+  });
+  assert.equal(patSession.statusCode, 200, patSession.body);
+  assert.deepEqual(patSession.json(), { ok: true });
+  const patSetCookie = patSession.headers["set-cookie"] as string;
+  assert.match(patSetCookie, /; HttpOnly; SameSite=Lax; Max-Age=604800; Secure$/);
+  const patCookie = patSetCookie.split(";")[0]!;
+  const newTab = await app.inject({ method: "GET", url: "/api/auth/status", headers: { cookie: patCookie } });
+  assert.equal(newTab.statusCode, 200);
+  assert.equal(newTab.json().session.id, humanRow.id);
+  assert.equal(newTab.json().session.authKind, "session");
+
+  const consent = await app.inject({
+    method: "GET",
+    url: "/api/oauth/consent-context",
+    headers: { cookie: patCookie, authorization: "Bearer cookie" },
+  });
+  assert.equal(consent.statusCode, 200, consent.body);
+
+  for (const authorization of [undefined, `Bearer ${mintToken(PAT_PREFIX).token}`]) {
+    const badExchange = await app.inject({
+      method: "POST",
+      url: "/api/auth/pat-session",
+      headers: { cookie: patCookie, ...(authorization ? { authorization } : {}) },
+    });
+    assert.equal(badExchange.statusCode, 401);
+    assert.equal(badExchange.headers["set-cookie"], undefined);
+  }
+  await app.inject({ method: "POST", url: "/api/auth/logout", headers: { cookie: patCookie } });
+  const revokedSession = await app.inject({ method: "GET", url: "/api/auth/status", headers: { cookie: patCookie } });
+  assert.equal(revokedSession.json().session, null);
+
   // 创建信任等级 L3、配额每小时最多 4 次写操作的 Agent
   const createAgentRes = await app.inject({
     method: "POST",
@@ -179,6 +214,14 @@ test("2. M2 Agent 配额限流 + MCP 在线状态 + 外部修改同步 node_coll
   });
   const agentPat = credRes.json().token as string;
   const aHeaders = { authorization: `Bearer ${agentPat}`, "content-type": "application/json" };
+
+  const agentExchange = await app.inject({
+    method: "POST",
+    url: "/api/auth/pat-session",
+    headers: { authorization: aHeaders.authorization },
+  });
+  assert.equal(agentExchange.statusCode, 403);
+  assert.equal(agentExchange.headers["set-cookie"], undefined);
 
   const spacesRes = await app.inject({
     method: "POST",

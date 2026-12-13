@@ -58,14 +58,14 @@
   border-radius: 1px;
 }
 
-/* Agent：实色圆牌，一眼能从这里认出来是谁在写 */
 .mark[data-agent="true"] .chip {
-  background: var(--agent);
-  color: var(--on-accent);
+  background: var(--agent-wash);
+  color: var(--agent-ink);
+  border: 1px solid color-mix(in srgb, var(--agent) 45%, transparent);
 }
 
 .mark[data-agent="true"] .rail {
-  background: color-mix(in srgb, var(--agent) 55%, transparent);
+  background: var(--agent);
 }
 
 /* 另一位人类：描边圆牌，和 Agent 区分开，但不抢眼 */

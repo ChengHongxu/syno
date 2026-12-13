@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { IconButton, Menu, MenuItem, Tag } from "@syno/ui";
+import { IconButton, Menu, MenuItem } from "@syno/ui";
 import { AgentIcon, BoltIcon, TrashIcon as LucideTrashIcon } from "../../components/icons.tsx";
 import type { PresenceEntry } from "../../editor/EditorPane.tsx";
 import { formatShortcut } from "../../lib/shortcuts.ts";
@@ -22,7 +22,6 @@ import {
   clampRailWidth,
   type NavNode,
   type RowMenuState,
-  type SpaceRow,
 } from "./types.ts";
 
 export interface ShellRailProps {
@@ -32,7 +31,6 @@ export interface ShellRailProps {
   onSetRailWidth: Dispatch<SetStateAction<number>>;
   workspaceBtnRef: RefObject<HTMLButtonElement | null>;
   spaceName: string;
-  spaces: SpaceRow[];
   defaultSpaceId: string | null;
   accountMenuOpen: boolean;
   createOpen: boolean;
@@ -92,7 +90,6 @@ const ShellRail = memo(function ShellRail({
   onSetRailWidth,
   workspaceBtnRef,
   spaceName,
-  spaces,
   defaultSpaceId,
   accountMenuOpen,
   createOpen,
@@ -184,7 +181,7 @@ const ShellRail = memo(function ShellRail({
   const online = agents.length > 0;
   const agentStatus = `${agents.length} 在线${agents.some((p) => p.activity === "editing") ? " · 写入中" : ""}`;
   const { total: inboxTotal, failedTasks } = inboxCounts;
-  const inboxLabel = `${spaces.length > 1 ? "全局收件箱（全部空间）" : "收件箱"}，${inboxTotal} 条待处理${failedTasks ? `，含 ${failedTasks} 条失败任务` : ""}`;
+  const inboxLabel = `收件箱，${inboxTotal} 条待处理${failedTasks ? `，含 ${failedTasks} 条失败任务` : ""}`;
 
   return (
     <>
@@ -292,7 +289,8 @@ const ShellRail = memo(function ShellRail({
                   ? `展开侧栏 (${formatShortcut("Mod+\\")})`
                   : `折叠侧栏 (${formatShortcut("Mod+\\")})`
             }
-            aria-expanded={!collapsed}
+            aria-label={narrow ? "关闭侧栏" : collapsed ? "展开侧栏" : "折叠侧栏"}
+            aria-expanded={narrow || !collapsed}
           >
             <CollapseIcon collapsed={collapsed} />
           </button>
@@ -300,7 +298,9 @@ const ShellRail = memo(function ShellRail({
 
         {!collapsed && (
           <button
+            type="button"
             className={styles.searchBox}
+            aria-label="搜索文档、块、命令"
             onClick={onOpenSearch}
             title={`检索 (${formatShortcut("Mod+K")})`}
           >
@@ -310,7 +310,7 @@ const ShellRail = memo(function ShellRail({
           </button>
         )}
 
-        <div className={styles.navTree}>
+        <div className={styles.railNavigation}>
           {collapsed && (
             <>
               <div className={styles.navSection} data-testid="sidebar-collapsed-actions">
@@ -372,11 +372,10 @@ const ShellRail = memo(function ShellRail({
             >
               <InboxIcon />
               {!collapsed && <span className={styles.navText}>收件箱</span>}
-              {!collapsed && spaces.length > 1 && (
-                <span className={styles.navScopeHint} data-testid="sidebar-inbox-scope">全部</span>
+              {!collapsed && inboxTotal > 0 && <span className={styles.inboxCount}>{inboxTotal}</span>}
+              {(collapsed ? inboxTotal > 0 : failedTasks > 0) && (
+                <span className={styles.navStatusDot} data-warning={failedTasks > 0 || undefined} aria-hidden />
               )}
-              {!collapsed && inboxTotal > 0 && <Tag color="blue" size="sm">{inboxTotal}</Tag>}
-              {collapsed && inboxTotal > 0 && <span className={styles.navStatusDot} aria-hidden />}
             </button>
             <button
               type="button"
@@ -400,6 +399,9 @@ const ShellRail = memo(function ShellRail({
             </button>
           </div>
 
+        </div>
+
+        {!collapsed && <div className={styles.navTree}>
           <SidebarTree
             key={defaultSpaceId}
             collapsed={collapsed}
@@ -428,7 +430,7 @@ const ShellRail = memo(function ShellRail({
             onNavHoverPrefetch={onNavHoverPrefetch}
             onCancelNavHoverPrefetch={onCancelNavHoverPrefetch}
           />
-        </div>
+        </div>}
 
         <div className={styles.railFooter}>
           <button

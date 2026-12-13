@@ -3,9 +3,15 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 // 整个 vendor chunk 拖进登录页和首屏
 import "tippy.js/dist/tippy.css";
 import { useEditor, EditorContent } from "@tiptap/react";
+import type { ResolvedPos } from "@tiptap/pm/model";
 import type { EditorProps, EditorView } from "@tiptap/pm/view";
 import type { MarkdownPasteEvent } from "@syno/editor";
-import { createMentionSuggestion } from "./mentionSuggestion.ts";
+import {
+  createMentionSuggestion,
+  formatPrincipalMentionText,
+  principalMentionHref,
+  type MentionItem,
+} from "./mentionSuggestion.ts";
 import { buildEditorExtensions } from "./editorNodeViews.ts";
 import {
   resolveSyncBadge,
@@ -18,7 +24,6 @@ import { useEditorDocEffects } from "./useEditorDocEffects.ts";
 import { EditorPickers } from "./EditorPickers.tsx";
 import { registerActiveDocExporter } from "./activeDocExport.ts";
 import TitleEditor from "./TitleEditor.tsx";
-import { PasteMarkdownToast } from "./PasteMarkdownToast.tsx";
 import BlockHandle from "./blocks/BlockHandle.tsx";
 import { uploadImageFile } from "./blocks/imageUpload.ts";
 import { PageCoverBanner, PageIdentityControls } from "./identity/PageIdentityHeader.tsx";
@@ -56,6 +61,9 @@ const TableControls = lazy(() =>
 );
 const DocTrustBar = lazy(() =>
   import("./DocTrustBar.tsx").then((m) => ({ default: m.DocTrustBar })),
+);
+const PasteMarkdownToast = lazy(() =>
+  import("./PasteMarkdownToast.tsx").then((m) => ({ default: m.PasteMarkdownToast })),
 );
 const AgentUndoToast = lazy(() =>
   import("./AgentUndoToast.tsx").then((m) => ({ default: m.AgentUndoToast })),
@@ -151,6 +159,25 @@ interface FindBarState {
   initialQuery: string;
   showReplace: boolean;
   focusSeq: number;
+}
+
+interface AgentDispatchHint {
+  agentId: string;
+  mention: string;
+  from: number;
+  to: number;
+  steps: number;
+  top: number;
+  allowTab: boolean;
+}
+
+const TAB_RESERVED_NODES = new Set(["listItem", "taskItem", "tableCell", "tableHeader", "codeBlock"]);
+
+function canDispatchWithTab($pos: ResolvedPos): boolean {
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    if (TAB_RESERVED_NODES.has($pos.node(depth).type.name)) return false;
+  }
+  return true;
 }
 
 function uploadInsertedImages(
@@ -366,9 +393,61 @@ const EditorPane = memo(function EditorPane({
     [nodeId, token, onUpdateProps],
   );
 
-  const mentionSuggestion = useRef(
-    createMentionSuggestion(() => tokenRef.current, () => nodeIdRef.current),
-  ).current;
+  const [dispatchHint, setDispatchHint] = useState<AgentDispatchHint | null>(null);
+  const dispatchHintRef = useRef<AgentDispatchHint | null>(null);
+  const updateDispatchHint = useCallback((hint: AgentDispatchHint | null) => {
+    dispatchHintRef.current = hint;
+    setDispatchHint(hint);
+  }, []);
+  useEffect(() => updateDispatchHint(null), [nodeId, isLocked, updateDispatchHint]);
+
+  const dispatchAgent = useCallback((instruction: string, agentId?: string) => {
+    if (readOnlyRef.current) return;
+    updateDispatchHint(null);
+    window.dispatchEvent(new CustomEvent("syno:open-agent-dispatch", {
+      detail: {
+        agentId,
+        instruction,
+        nodeId: nodeIdRef.current,
+        nodeTitle: titleLiveRef.current,
+        spaceId: nodeMetaRef.current?.spaceId,
+      },
+    }));
+  }, [updateDispatchHint]);
+
+  const dispatchMention = useCallback((view: EditorView) => {
+    const hint = dispatchHintRef.current;
+    if (!hint || view.composing) return;
+    const text = view.state.selection.$from.parent.textContent.trim();
+    dispatchAgent(text === hint.mention ? "" : text.replace(/\s+/g, " "), hint.agentId);
+  }, [dispatchAgent]);
+
+  const mentionSuggestion = useMemo(() => {
+    const suggestion = createMentionSuggestion(() => tokenRef.current, () => nodeIdRef.current);
+    return {
+      ...suggestion,
+      command: ((args) => {
+        const item = args.props as MentionItem;
+        const { view } = args.editor;
+        const before = view.state.doc;
+        suggestion.command?.(args);
+        if (item.kind !== "agent" || readOnlyRef.current || view.state.doc === before) return;
+        const { selection } = view.state;
+        const body = bodyRef.current;
+        if (!body || view.composing) return;
+        const mention = formatPrincipalMentionText(item);
+        updateDispatchHint({
+          agentId: item.id,
+          mention,
+          from: args.range.from,
+          to: args.range.from + mention.length,
+          steps: 0,
+          top: view.coordsAtPos(selection.from).top - body.getBoundingClientRect().top,
+          allowTab: canDispatchWithTab(selection.$from),
+        });
+      }) as NonNullable<typeof suggestion.command>,
+    };
+  }, [updateDispatchHint]);
 
   const inFlightUncreatedRef = useRef<Set<string>>(new Set());
   const openInternalHref = useCallback(
@@ -572,6 +651,20 @@ const EditorPane = memo(function EditorPane({
         return false;
       },
       handleKeyDown(view, event) {
+        if (event.isComposing || event.keyCode === 229 || view.composing) return false;
+        if (dispatchHintRef.current && !readOnlyRef.current) {
+          if (event.key === "Escape" || (
+            event.key === "Tab" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
+            canDispatchWithTab(view.state.selection.$from)
+          )) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key === "Tab") dispatchMention(view);
+            else updateDispatchHint(null);
+            return true;
+          }
+          if (event.key === "@") updateDispatchHint(null);
+        }
         if ((event.metaKey || event.ctrlKey) && !event.altKey) {
           const key = event.key.toLowerCase();
           if (key === "f") {
@@ -623,7 +716,7 @@ const EditorPane = memo(function EditorPane({
         return true;
       },
     }),
-    [],
+    [dispatchMention, updateDispatchHint],
   );
 
   const mountedEditor = useEditor({
@@ -631,6 +724,32 @@ const EditorPane = memo(function EditorPane({
     immediatelyRender: false,
     extensions,
     editorProps,
+    onTransaction({ transaction, editor }) {
+      const hint = dispatchHintRef.current;
+      if (!hint || !(transaction.docChanged || transaction.selectionSet)) return;
+      const start = transaction.mapping.mapResult(hint.from, 1);
+      const end = transaction.mapping.mapResult(hint.to, -1);
+      const { doc, selection: { $from, empty } } = editor.state;
+      const steps = hint.steps + (transaction.docChanged && !editor.view.composing ? 1 : 0);
+      const href = principalMentionHref(hint.agentId);
+      if (
+        !empty || start.deleted || end.deleted || start.pos >= end.pos ||
+        start.pos < $from.start() || end.pos > $from.end() || steps >= 12 ||
+        $from.parent.type.name === "codeBlock" || doc.textBetween(start.pos, end.pos) !== hint.mention ||
+        !doc.slice(start.pos, end.pos).content.content.every((node) =>
+          node.isText && node.marks.some((mark) => mark.type.name === "link" && mark.attrs.href === href)
+        )
+      ) {
+        updateDispatchHint(null);
+        return;
+      }
+
+      const allowTab = canDispatchWithTab($from);
+      const mappedHint = { ...hint, from: start.pos, to: end.pos, steps, allowTab };
+      if (allowTab !== hint.allowTab) updateDispatchHint(mappedHint);
+      else dispatchHintRef.current = mappedHint;
+    },
+    onBlur: () => updateDispatchHint(null),
   });
 
   const editor = collab.accessDenied ? null : mountedEditor;
@@ -700,8 +819,7 @@ const EditorPane = memo(function EditorPane({
   });
 
   const hasTrustSignals = Boolean(
-    !embedded &&
-      nodeMeta &&
+    nodeMeta &&
       (collab.docAgents.length > 0 ||
         overlays.openProposals.length > 0 ||
         blockTrustStats.pendingAgentBlocks > 0 ||
@@ -789,43 +907,45 @@ const EditorPane = memo(function EditorPane({
                 onUpdateProps={handleUpdateProps}
               />
             </Suspense>
-            {hasTrustSignals && (
-              <Suspense fallback={null}>
-                <DocTrustBar
-                  nodeId={nodeId}
-                  spaceId={nodeMeta.spaceId}
-                  token={token}
-                  readOnly={isLocked}
-                  reviewState={nodeMeta.reviewState}
-                  epistemicTier={nodeMeta.epistemicTier}
-                  staleReason={nodeMeta.staleReason}
-                  taintedByNodeId={nodeMeta.taintedByNodeId}
-                  reviewDueAt={nodeMeta.reviewDueAt}
-                  docAgents={collab.docAgents}
-                  pendingAgentBlocks={blockTrustStats.pendingAgentBlocks}
-                  evidenceBlockCount={blockTrustStats.evidenceBlockCount}
-                  totalBlocks={blockTrustStats.totalBlocks}
-                  openProposalCount={overlays.openProposals.length}
-                  inlineProposalCount={overlays.inlineProposals.length}
-                  showInlineSuggestions={overlays.showInlineSuggestions}
-                  onToggleInlineSuggestions={() =>
-                    overlays.setShowInlineSuggestions((v) => !v)
-                  }
-                  onOpenInbox={onOpenInbox}
-                  onOpenNode={effectiveOpenNode}
-                  onMarkAllBlocksReviewed={() => handleMarkBlocksReviewed()}
-                  onReviewStateUpdated={(next) => {
-                    setNodeMeta((cur) => (cur ? { ...cur, ...next } : cur));
-                    const curMeta = nodeMetaRef.current ?? getCachedDocMeta(nodeId);
-                    if (curMeta) putCachedDocMeta({ ...curMeta, ...next });
-                    onNodesChangedRef.current?.();
-                  }}
-                  onAgentInterrupted={(principalId) => collab.clearMcpAgent(principalId)}
-                  onInboxChanged={onInboxChanged}
-                />
-              </Suspense>
-            )}
           </div>
+        )}
+        {hasTrustSignals && nodeMeta && (
+          <Suspense fallback={null}>
+            <DocTrustBar
+              key={nodeId}
+              nodeId={nodeId}
+              spaceId={nodeMeta.spaceId}
+              token={token}
+              readOnly={isLocked}
+              embedded={embedded}
+              reviewState={nodeMeta.reviewState}
+              epistemicTier={nodeMeta.epistemicTier}
+              staleReason={nodeMeta.staleReason}
+              taintedByNodeId={nodeMeta.taintedByNodeId}
+              reviewDueAt={nodeMeta.reviewDueAt}
+              docAgents={collab.docAgents}
+              pendingAgentBlocks={blockTrustStats.pendingAgentBlocks}
+              evidenceBlockCount={blockTrustStats.evidenceBlockCount}
+              totalBlocks={blockTrustStats.totalBlocks}
+              openProposalCount={overlays.openProposals.length}
+              inlineProposalCount={overlays.inlineProposals.length}
+              showInlineSuggestions={overlays.showInlineSuggestions}
+              onToggleInlineSuggestions={() =>
+                overlays.setShowInlineSuggestions((v) => !v)
+              }
+              onOpenInbox={onOpenInbox}
+              onOpenNode={effectiveOpenNode}
+              onMarkAllBlocksReviewed={() => handleMarkBlocksReviewed()}
+              onReviewStateUpdated={(next) => {
+                setNodeMeta((cur) => (cur ? { ...cur, ...next } : cur));
+                const curMeta = nodeMetaRef.current ?? getCachedDocMeta(nodeId);
+                if (curMeta) putCachedDocMeta({ ...curMeta, ...next });
+                onNodesChangedRef.current?.();
+              }}
+              onAgentInterrupted={(principalId) => collab.clearMcpAgent(principalId)}
+              onInboxChanged={onInboxChanged}
+            />
+          </Suspense>
         )}
         {collab.loadError && (
           <div className={styles.loadError} role="alert">
@@ -871,10 +991,28 @@ const EditorPane = memo(function EditorPane({
               </div>
             )}
           <EditorContent editor={editor} />
+          {dispatchHint && editor && !isLocked && (
+            <div
+              className={styles.dispatchHint}
+              style={{ top: dispatchHint.top }}
+              onMouseDown={(e) => e.preventDefault()}
+              data-testid="agent-dispatch-hint"
+            >
+              <span>向 {dispatchHint.mention}</span>
+              <button
+                type="button"
+                aria-keyshortcuts={dispatchHint.allowTab ? "Tab" : undefined}
+                onClick={() => dispatchMention(editor.view)}
+              >
+                派发任务 {dispatchHint.allowTab && <kbd>Tab</kbd>}
+              </button>
+              <button type="button" onClick={() => updateDispatchHint(null)}>忽略</button>
+            </div>
+          )}
           {editor && !isLocked && (
             <BubbleToolbar
               editor={editor}
-              onLinkClick={() => setShowLinkDialog(true)}
+              onDispatchAgent={dispatchAgent}
               onCommentClick={
                 !embedded && onRequestInlineComment
                   ? ({ from, to, quote, blockId }) => {
@@ -992,11 +1130,13 @@ const EditorPane = memo(function EditorPane({
           <span>{actionNotice ?? syncBadge?.label}</span>
         </div>
       )}
-      {!embedded && (
-        <PasteMarkdownToast
-          event={markdownPasteEvent}
-          onDismiss={() => setMarkdownPasteEvent(null)}
-        />
+      {!embedded && markdownPasteEvent && (
+        <Suspense fallback={null}>
+          <PasteMarkdownToast
+            event={markdownPasteEvent}
+            onDismiss={() => setMarkdownPasteEvent(null)}
+          />
+        </Suspense>
       )}
       {!embedded && overlays.agentUndoBanner && (
         <Suspense fallback={null}>

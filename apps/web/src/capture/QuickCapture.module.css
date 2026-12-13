@@ -251,8 +251,11 @@
 }
 
 .primaryBtn:disabled {
-  opacity: 0.5;
+  background: var(--hover);
+  color: var(--ink-4);
+  border-color: transparent;
   cursor: not-allowed;
+  opacity: 1;
 }
 
 /* 手机：底部抽屉，拇指够得到；软键盘弹起时 dvh 跟着收缩 */

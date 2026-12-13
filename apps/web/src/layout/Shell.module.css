@@ -51,6 +51,12 @@
 }
 
 .createWrap { position: relative; display: flex; align-items: center; }
+.topTrustSlot {
+  display: inline-flex;
+  align-items: center;
+}
+.topTrustSlot:empty { margin-inline-start: -2px; }
+
 .statusAnchor {
   display: none;
   anchor-name: --shell-sync;
@@ -246,6 +252,11 @@
   font-weight: 400;
 }
 
+.railNavigation {
+  flex-shrink: 0;
+  padding: var(--space-sm) var(--space-sm) 0;
+}
+
 .navTree {
   display: flex;
   flex-direction: column;
@@ -423,10 +434,12 @@ button.navItem[aria-current="page"] {
 }
 
 li.navItem[data-active="true"] {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface-sunk));
+  background: var(--hover);
   color: var(--ink);
-  box-shadow: inset 2px 0 var(--accent);
+  box-shadow: none;
 }
+
+li.navItem { padding-block: 0; }
 
 /* navRowBtn：li 内的选择触发区，承接键盘焦点和点击 */
 .navRowBtn {
@@ -435,7 +448,8 @@ li.navItem[data-active="true"] {
   gap: var(--space-sm);
   flex: 1;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
+  height: auto;
   color: inherit;
   font-size: inherit;
   line-height: inherit;
@@ -466,11 +480,12 @@ button.navItem:focus-visible,
   line-height: 1;
 }
 
-.shell[data-rail-collapsed="true"] .navTree {
+.shell[data-rail-collapsed="true"] .railNavigation {
+  flex: 1;
+  min-height: 0;
   padding: var(--space-sm) var(--space-xs);
-  gap: var(--space-xs);
-  align-items: center;
-  overflow-y: hidden;
+  overflow: hidden auto;
+  scrollbar-width: none;
 }
 
 .shell[data-rail-collapsed="true"] .navSection {
@@ -506,7 +521,21 @@ button.navItem:focus-visible,
   width: 6px;
   height: 6px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--ink-3);
+}
+
+.navStatusDot[data-warning] {
+  background: var(--warn);
+}
+
+.inboxCount {
+  padding-inline: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--tag-default-bg);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  line-height: 16px;
+  font-weight: 600;
 }
 
 .navStatusDot[data-agent] {
@@ -895,9 +924,6 @@ button.navItem:focus-visible,
   font-size: 11px;
   font-weight: 500;
   line-height: 1.4;
-}
-
-.staleBadge {
   background: var(--tag-orange-bg);
   color: var(--tag-orange-ink);
 }
@@ -1052,6 +1078,11 @@ button.navItem:focus-visible,
   padding: 0 24px 80px;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline) transparent;
+}
+
+.canvasScroll[data-inbox] {
+  min-height: 0;
+  padding: 0;
 }
 
 /* 集合视图：全宽画布（N4 校准），外层 canvasScroll 已留 24px 侧边距，这里仅补 8px = 32px */
@@ -1288,6 +1319,17 @@ button.navItem:focus-visible,
   .topbar { padding-left: 16px; }
 }
 
+@media (max-width: 1023px) and (max-height: 480px) {
+  .rail {
+    overflow-y: auto;
+  }
+
+  .navTree {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+}
+
 /* 手机：面板从右侧滑出改成底部抽屉。
    右侧抽屉在 375px 屏上把正文盖掉一大半；底部抽屉只占下半屏，
    还能一边看正文一边翻审计记录。面板只在打开时挂载（Shell.tsx），
@@ -1455,12 +1497,6 @@ button.navItem:focus-visible,
     height: auto;
     min-height: 44px;
   }
-}
-
-/* ── M5-4 快速捕获 / 沉浸阅读 ── */
-.topbarActionBtn[data-active="true"] {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 /* ── N1 / U4-B：侧栏单行底栏（回收站 + 工作区设置） ── */
@@ -1638,6 +1674,13 @@ button.navItem:focus-visible,
   color: var(--danger);
 }
 
+@container canvas (max-width: 640px) {
+  .topbarEditedBtn,
+  .topbarActionLabel {
+    display: none;
+  }
+}
+
 /* ── R4 (#13 / D-R7)：窄屏（≤ 640px）顶栏与触控目标，放在文件末尾以确保覆盖基础规则 ── */
 @media (max-width: 640px) {
   .topbar {
@@ -1648,12 +1691,11 @@ button.navItem:focus-visible,
   }
   .breadcrumb {
     flex: 1 1 auto;
-    min-width: 96px;
+    min-width: 0;
     overflow: hidden;
   }
   .breadcrumbItem:not(.breadcrumbCurrent):not(:only-child),
   .breadcrumbSep,
-  .topbarEditedBtn,
   .offlineCacheBadge,
   .spacer {
     display: none;
@@ -1682,7 +1724,6 @@ button.navItem:focus-visible,
     height: 36px;
     padding: 0 var(--space-xs);
   }
-  .topbarActionBtn > span:not(.topbarBadge) { display: none; }
   .canvasScroll { padding: 0 var(--space-lg) calc(80px + env(safe-area-inset-bottom, 0px)); }
 }
 
@@ -1695,15 +1736,19 @@ button.navItem:focus-visible,
     padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
   }
 
+  .canvasScroll[data-inbox] {
+    padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px));
+  }
+
   .mobileBottomBar {
     position: fixed;
     inset: auto 0 0 0;
     z-index: var(--z-header);
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     align-items: center;
     gap: var(--space-xs);
-    padding: var(--space-xs) var(--space-sm) max(var(--space-xs), env(safe-area-inset-bottom, 0px));
+    padding: var(--space-sm) var(--space-xs) calc(var(--space-sm) + env(safe-area-inset-bottom, 0px));
     background: var(--surface);
     border-top: 1px solid var(--hairline);
     box-shadow: var(--shadow-md);
@@ -1715,9 +1760,10 @@ button.navItem:focus-visible,
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: var(--space-xs);
+    flex-direction: column;
+    gap: var(--space-2xs);
     min-height: 44px;
-    padding: 0 var(--space-xs);
+    padding: var(--space-2xs) 0;
     border-radius: var(--radius-md);
     border: none;
     font-family: var(--font-ui);
@@ -1745,6 +1791,9 @@ button.navItem:focus-visible,
   }
 
   .mobileBottomBadge {
+    position: absolute;
+    top: 0;
+    inset-inline-start: calc(50% + var(--space-xs));
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1752,8 +1801,8 @@ button.navItem:focus-visible,
     height: 16px;
     padding: 0 var(--space-xs);
     border-radius: var(--radius-pill);
-    background: var(--tag-blue-bg);
-    color: var(--tag-blue-ink);
+    background: var(--tag-default-bg);
+    color: var(--ink);
     font-size: var(--text-2xs);
     font-weight: 600;
     line-height: 1;

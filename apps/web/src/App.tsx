@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import Shell from "./layout/Shell.tsx";
 import { authEpoch, authHeaders, resetPrincipalCache } from "./lib/api.ts";
 
-import { COOKIE_SESSION_CHANGED, notifyCookieSessionChanged, readSession, writeSession, type Session } from "./lib/app-session.ts";
+import { COOKIE_SESSION_CHANGED, fetchAuthStatus, notifyCookieSessionChanged, readSession, SERVER_OFFLINE_MESSAGE, writeSession, type AuthStatus, type Session } from "./lib/app-session.ts";
 
 const LoginPage = lazy(() => import("./pages/LoginPage.tsx"));
 
@@ -17,43 +17,49 @@ export default function App() {
 
   const [session, setSession] = useState<Session | null>(readSession);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [checkingCookie, setCheckingCookie] = useState(() => !session);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>();
+  const [checkVersion, setCheckVersion] = useState(0);
+  const retryStatus = useCallback(() => setCheckVersion((version) => version + 1), []);
 
   useEffect(() => {
-    if (session) {
-      setCheckingCookie(false);
-      return;
-    }
+    if (session || loggingOut || showComponentShowcase) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5000);
     let cancelled = false;
-    fetch("/api/auth/status", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { session?: { id: string } | null } | null) => {
+    fetchAuthStatus(controller.signal)
+      .then((status) => {
         if (cancelled) return;
-        if (data?.session?.id) {
-          writeSession({ token: "cookie" });
-          setSession({ token: "cookie" });
+        setAuthStatus(status);
+        if (status?.session?.id) {
+          const next = { token: "cookie" };
+          writeSession(next);
+          setSession(next);
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setCheckingCookie(false);
-      });
+      .finally(() => window.clearTimeout(timeout));
     return () => {
       cancelled = true;
+      window.clearTimeout(timeout);
+      controller.abort();
     };
-  }, [session]);
+  }, [checkVersion, loggingOut, session, showComponentShowcase]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== COOKIE_SESSION_CHANGED || session?.token !== "cookie") return;
+      if (event.key !== COOKIE_SESSION_CHANGED || (session && session.token !== "cookie")) return;
       resetPrincipalCache();
       writeSession(null);
-      setCheckingCookie(true);
+      setAuthStatus(undefined);
       setSession(null);
+      retryStatus();
     };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [session]);
+    window.addEventListener("online", retryStatus);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("online", retryStatus);
+    };
+  }, [retryStatus, session]);
 
   if (showComponentShowcase) {
     return (
@@ -64,10 +70,13 @@ export default function App() {
   }
 
   if (!session) {
-    if (checkingCookie) return null;
+    if (authStatus === undefined) return <p role="status">正在检查登录状态…</p>;
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={<p role="status">正在加载登录页…</p>}>
         <LoginPage
+          authStatus={authStatus}
+          connectionMessage={authStatus === null ? SERVER_OFFLINE_MESSAGE : undefined}
+          onRetryConnection={retryStatus}
           onLogin={(token, cookieChanged) => {
             resetPrincipalCache();
             if (cookieChanged) notifyCookieSessionChanged();
@@ -79,7 +88,7 @@ export default function App() {
     );
   }
 
-  if (loggingOut) return null;
+  if (loggingOut) return <p role="status">正在退出登录…</p>;
 
   return (
     <Shell
@@ -95,11 +104,13 @@ export default function App() {
             method: "POST",
             credentials: "include",
             headers: authHeaders(cur),
+            signal: AbortSignal.timeout(5000),
           });
         } catch {
           // 网络异常时仍继续清理本地状态
         }
         notifyCookieSessionChanged();
+        setAuthStatus({ initialized: true });
         setSession(null);
         setLoggingOut(false);
       }}

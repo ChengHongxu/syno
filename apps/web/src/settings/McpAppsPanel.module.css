@@ -32,16 +32,6 @@
   color: var(--ink);
 }
 
-.securityNote {
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
-  background: var(--surface-sunk);
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
-
 .input {
   width: 100%;
   height: var(--control-lg);
@@ -130,14 +120,6 @@
 .panel { composes: panel from "./SettingsPanelShared.module.css"; }
 
 .body { composes: body from "./SettingsPanelShared.module.css"; }
-
-.headerRow { composes: headerRow from "./SettingsPanelShared.module.css"; }
-
-.intro { composes: intro from "./SettingsPanelShared.module.css"; }
-
-.title { composes: title from "./SettingsPanelShared.module.css"; }
-
-.desc { composes: desc from "./SettingsPanelShared.module.css"; }
 
 .primaryBtn { composes: primaryBtnState primaryBtn from "./SettingsPanelShared.module.css"; }
 

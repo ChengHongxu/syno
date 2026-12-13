@@ -1,5 +1,10 @@
 @import '@syno/ui/styles';
 
+:where(*) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
 /* 全局重置与基础排版 */
 *, *::before, *::after {
   box-sizing: border-box;
@@ -25,8 +30,6 @@ body {
 /* 滚动区域 */
 .scroll {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--hairline) transparent;
 }
 
 /* 焦点环（全局可见，不 outline: none） */

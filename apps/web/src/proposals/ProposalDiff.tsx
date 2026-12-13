@@ -131,6 +131,7 @@ const OP_LABEL: Record<string, string> = {
 
 interface Props {
   changes: ChangeDescription[];
+  getNodePath?: (nodeId: string) => string | undefined;
   selectable?: boolean;
   totalUnits?: number;
   selectedUnits?: ReadonlySet<string>;
@@ -172,6 +173,7 @@ function GroupCheckbox({
 
 export default function ProposalDiff({
   changes,
+  getNodePath,
   selectable = false,
   totalUnits = 0,
   selectedUnits,
@@ -223,7 +225,9 @@ export default function ProposalDiff({
       <div className={styles.groups}>
         {changes.map((change, idx) => {
           const opName = OP_LABEL[change.op] ?? "变更项";
-          const headerText = change.targetTitle ? `${opName} · ${change.targetTitle}` : opName;
+          const nodePath = change.targetNodeId ? getNodePath?.(change.targetNodeId) : undefined;
+          const location = nodePath ?? change.targetTitle;
+          const headerText = location ? `${opName} · ${location}` : opName;
           const hasSubItems = Boolean(change.items && change.items.length >= 2);
           const groupUnitIds = hasSubItems
             ? change.items!.map((it) => `${change.changeId}::${it.key}`)
@@ -233,7 +237,7 @@ export default function ProposalDiff({
             : groupUnitIds.length;
           const allGroupChecked = groupCheckedCount === groupUnitIds.length;
           const someGroupChecked = groupCheckedCount > 0 && !allGroupChecked;
-          const showCardHeader = changes.length > 1 || Boolean(change.stale);
+          const showCardHeader = changes.length > 1 || Boolean(change.stale || location);
           const cardUnchecked = selectable && groupCheckedCount === 0;
 
           return (

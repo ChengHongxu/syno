@@ -171,7 +171,7 @@ export default function WorkspaceGeneralPanel({
               <span className={styles.kvLabel}>
                 {freezeState?.agentsFrozen
                   ? "工作区 Agent 写入已全面急停"
-                  : "紧急止损开关（Kill Switch）"}
+                  : "紧急暂停 Agent 写入"}
               </span>
               <span className={styles.kvHint}>
                 {freezeState?.agentsFrozen
@@ -180,7 +180,7 @@ export default function WorkspaceGeneralPanel({
                         ? `冻结于 ${new Date(freezeState.frozenAt).toLocaleString("zh-CN")}。`
                         : ""
                     }`
-                  : "出现异常批量写入或失控行为时，可一键全局冻结所有 Agent 写操作；人类成员不受影响。"}
+                  : "遇到异常批量更新时，可暂停此工作区所有 Agent 的写入。成员仍可编辑。"}
               </span>
             </div>
             <button
@@ -200,7 +200,7 @@ export default function WorkspaceGeneralPanel({
                 ? "处理中…"
                 : freezeState?.agentsFrozen
                   ? "已冻结所有 Agent 写入 · 点击解除"
-                  : "全局急停冻结所有 Agent"}
+                  : "暂停 Agent 写入"}
             </button>
           </div>
           {freezeError && (

@@ -128,7 +128,10 @@ export function BacklinksPanel({
           setError(e instanceof Error ? e.message : "读取反向链接失败");
         });
     }, version === 0 ? 0 : 120);
-    return () => clearTimeout(t);
+    return () => {
+      seq.current++;
+      clearTimeout(t);
+    };
   }, [nodeId, token, version, visible]);
 
   if (!visible) {
@@ -136,11 +139,17 @@ export function BacklinksPanel({
   }
 
   if (state !== "error" && links.length === 0 && uncreatedOut.length === 0) {
-    if (!onOpenGraph) return null;
-    return (
-      <section className={styles.panel} aria-label="反向链接">
-        <div className={styles.headingRow}>
-          <span className={styles.empty}>暂无反向链接</span>
+    return null;
+  }
+
+  return (
+    <section className={styles.panel} aria-label="反向链接">
+      <div className={styles.headingRow}>
+        <h2 className={styles.heading}>
+          反向链接与关联关系
+          {links.length > 0 && <span className={styles.count}>{links.length}</span>}
+        </h2>
+        {onOpenGraph && (links.length > 0 || uncreatedOut.length > 0) && (
           <button
             type="button"
             className={styles.graphBtn}
@@ -149,57 +158,34 @@ export function BacklinksPanel({
           >
             在图谱中查看
           </button>
-        </div>
-      </section>
-    );
-  }
-
-  return (
-    <section className={styles.panel} aria-label="反向链接">
+        )}
+      </div>
+      {state === "error" && <p className={styles.empty} role="alert">{error}</p>}
       {links.length > 0 && (
-        <>
-          <div className={styles.headingRow}>
-            <h2 className={styles.heading}>
-              反向链接与关联关系
-              <span className={styles.count}>{links.length}</span>
-            </h2>
-            {onOpenGraph && (
+        <ul className={styles.list}>
+          {links.map((l, idx) => (
+            <li key={`${l.sourceNodeId}:${l.blockId}:${l.kind ?? "ref"}:${idx}`}>
               <button
                 type="button"
-                className={styles.graphBtn}
-                data-testid="backlinks-open-graph"
-                onClick={onOpenGraph}
+                className={styles.item}
+                onClick={() => {
+                  if (l.blockId && l.sourceType !== "record") {
+                    setPendingBlockFocus(l.sourceNodeId, l.blockId);
+                  }
+                  onOpenNode(l.sourceNodeId);
+                }}
               >
-                在图谱中查看
-              </button>
-            )}
-          </div>
-          {state === "error" && <p className={styles.empty}>{error}</p>}
-          <ul className={styles.list}>
-            {links.map((l, idx) => (
-              <li key={`${l.sourceNodeId}:${l.blockId}:${l.kind ?? "ref"}:${idx}`}>
-                <button
-                  type="button"
-                  className={styles.item}
-                  onClick={() => {
-                    if (l.blockId && l.sourceType !== "record") {
-                      setPendingBlockFocus(l.sourceNodeId, l.blockId);
-                    }
-                    onOpenNode(l.sourceNodeId);
-                  }}
-                >
-                  <span className={styles.topRow}>
-                    <span className={styles.title}>{l.title || "未命名页面"}</span>
-                    <span className={styles.kindBadge} data-kind={l.kind ?? "references"}>
-                      {kindLabel(l)}
-                    </span>
+                <span className={styles.topRow}>
+                  <span className={styles.title}>{l.title || "未命名页面"}</span>
+                  <span className={styles.kindBadge} data-kind={l.kind ?? "references"}>
+                    {kindLabel(l)}
                   </span>
-                  {l.snippet && <span className={styles.snippet}>{l.snippet}</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
+                </span>
+                {l.snippet && <span className={styles.snippet}>{l.snippet}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
 
       {uncreatedOut.length > 0 && (

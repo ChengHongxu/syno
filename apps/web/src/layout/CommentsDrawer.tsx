@@ -42,6 +42,7 @@ interface Props {
   onCancelPendingInline: () => void;
   onInlineCommentCreated: (commentId: string) => void;
   onCommentDeleted: (commentId: string) => void;
+  onDispatchComment: (instruction: string) => void;
   onOpenCountChange?: (count: number) => void;
   onClose: () => void;
 }
@@ -64,6 +65,7 @@ export default function CommentsDrawer({
   onInlineCommentCreated,
   onCommentDeleted,
   onOpenCountChange,
+  onDispatchComment,
   onClose,
 }: Props) {
   const [filter, setFilter] = useState<FilterTab>("open");
@@ -352,6 +354,14 @@ export default function CommentsDrawer({
               <button
                 type="button"
                 className={styles.btnGhost}
+                disabled={!inlineDraft.trim()}
+                onClick={() => onDispatchComment(inlineDraft.trim())}
+              >
+                转为 Agent 任务
+              </button>
+              <button
+                type="button"
+                className={styles.btnGhost}
                 onClick={onCancelPendingInline}
               >
                 取消
@@ -545,11 +555,20 @@ export default function CommentsDrawer({
             aria-label="页面评论内容"
           />
           <div className={styles.footerRow}>
-            <span className={styles.footerHint}>{`${formatShortcut("Mod+Enter")} 发送`}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!pageDraft.trim()}
+              onClick={() => onDispatchComment(pageDraft.trim())}
+            >
+              转为 Agent 任务
+            </Button>
             <Button
               type="button"
               variant="primary"
               data-testid="page-comment-submit"
+              title={`发送评论 (${formatShortcut("Mod+Enter")})`}
               disabled={submitting || !pageDraft.trim()}
               onClick={() => void submitPageComment()}
             >

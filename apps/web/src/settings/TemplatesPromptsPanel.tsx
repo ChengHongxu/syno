@@ -1,8 +1,10 @@
 /**
  * 工作区设置：页面模板（template.*）与自定义 Prompt / Skill 库（prompt.*）双子标签面板。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
+import sharedStyles from "./SettingsPanelShared.module.css";
 import styles from "./TemplatesPromptsPanel.module.css";
 
 interface TemplateVariableDef {
@@ -284,44 +286,61 @@ export default function TemplatesPromptsPanel({
     }
   };
 
+  const tabsId = useId();
+  const isTemplates = subTab === "templates";
+  const showCreateForm = isTemplates ? showTplForm : showPromptForm;
+
   return (
     <section className={styles.panel} role="region" aria-label="模板与 Prompt 库">
       <div className={styles.body}>
-        <div className={styles.headerRow}>
-          <div className={styles.intro}>
-            <h2 className={styles.title}>模板与自定义 Prompt / Skill</h2>
-            <p className={styles.desc}>
-              管理可复用页面模板（支持变量插值与斜杠命令 `/template`）及与 MCP `prompts/list` 实时同步的 Prompt 库。
-            </p>
-          </div>
-          <div className={styles.subTabBar} role="tablist" aria-label="模板与 Prompt 切换">
+        <SettingsPanelHeader
+          title="模板与 Prompt"
+          description="用页面模板快速建页，把常用指令保存下来供成员与 Agent 复用。"
+          actions={
             <button
               type="button"
-              role="tab"
-              aria-selected={subTab === "templates"}
-              className={styles.subTabBtn}
-              data-active={subTab === "templates" ? "true" : undefined}
+              className={styles.primaryBtn}
+              aria-expanded={showCreateForm}
               onClick={() => {
-                setSubTab("templates");
-                setError(null);
+                if (isTemplates) setShowTplForm(!showCreateForm);
+                else setShowPromptForm(!showCreateForm);
               }}
             >
-              页面模板（{templates.length}）
+              {showCreateForm ? "收起表单" : isTemplates ? "+ 新建页面模板" : "+ 新建 Prompt"}
             </button>
+          }
+        />
+
+        <div className={styles.subTabBar} role="tablist" aria-label="模板与 Prompt 切换">
+          {([
+            ["templates", `页面模板（${templates.length}）`],
+            ["prompts", `自定义 Prompt / Skill（${prompts.length}）`],
+          ] as const).map(([id, label]) => (
             <button
+              key={id}
+              id={`${tabsId}-${id}`}
               type="button"
               role="tab"
-              aria-selected={subTab === "prompts"}
+              aria-selected={subTab === id}
+              aria-controls={`${tabsId}-content`}
+              tabIndex={subTab === id ? 0 : -1}
               className={styles.subTabBtn}
-              data-active={subTab === "prompts" ? "true" : undefined}
               onClick={() => {
-                setSubTab("prompts");
+                setSubTab(id);
                 setError(null);
               }}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                const next = id === "templates" ? "prompts" : "templates";
+                const nextTab = document.getElementById(`${tabsId}-${next}`);
+                nextTab?.focus();
+                nextTab?.click();
+              }}
             >
-              自定义 Prompt / Skill（{prompts.length}）
+              {label}
             </button>
-          </div>
+          ))}
         </div>
 
         {notice && <div className={styles.notice}>{notice}</div>}
@@ -331,18 +350,8 @@ export default function TemplatesPromptsPanel({
           </div>
         )}
 
-        {subTab === "templates" ? (
-          <>
-            <div className={styles.actionsRow}>
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                onClick={() => setShowTplForm((v) => !v)}
-              >
-                {showTplForm ? "收起表单" : "+ 新建页面模板"}
-              </button>
-            </div>
-
+        {isTemplates ? (
+          <div className={styles.tabPanel} role="tabpanel" id={`${tabsId}-content`} aria-labelledby={`${tabsId}-templates`}>
             {showTplForm && (
               <form className={styles.formCard} onSubmit={(e) => void handleCreateTemplate(e)}>
                 <div className={styles.formGrid}>
@@ -446,7 +455,9 @@ export default function TemplatesPromptsPanel({
             {tplLoading ? (
               <div className={styles.empty}>正在加载页面模板…</div>
             ) : templates.length === 0 ? (
-              <div className={styles.empty}>暂无页面模板。创建后可在此一键建页，或在编辑器输入 `/template` 快速插入。</div>
+              <div className={styles.empty}>
+                还没有页面模板。可以保存周报或会议纪要的固定结构，再一键建页，或在文档中输入 <code>/template</code> 插入。
+              </div>
             ) : (
               <div className={styles.list}>
                 {templates.map((tpl) => {
@@ -538,23 +549,9 @@ export default function TemplatesPromptsPanel({
                 })}
               </div>
             )}
-          </>
+          </div>
         ) : (
-          <>
-            <div className={styles.mcpCallout}>
-              人机同源：在此维护的自定义 Prompt / Skill 会自动同步暴露给已接入的 MCP 客户端（<code>prompts/list</code> 与 <code>prompts/get</code>），人类与 Agent 复用同一套知识指令。
-            </div>
-
-            <div className={styles.actionsRow}>
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                onClick={() => setShowPromptForm((v) => !v)}
-              >
-                {showPromptForm ? "收起表单" : "+ 新建自定义 Prompt"}
-              </button>
-            </div>
-
+          <div className={styles.tabPanel} role="tabpanel" id={`${tabsId}-content`} aria-labelledby={`${tabsId}-prompts`}>
             {showPromptForm && (
               <form className={styles.formCard} onSubmit={(e) => void handleCreatePrompt(e)}>
                 <div className={styles.formGrid}>
@@ -644,7 +641,9 @@ export default function TemplatesPromptsPanel({
             {promptLoading ? (
               <div className={styles.empty}>正在加载自定义 Prompt…</div>
             ) : prompts.length === 0 ? (
-              <div className={styles.empty}>暂无自定义 Prompt。新建后将自动同步到 MCP `prompts/list`。</div>
+              <div className={styles.empty}>
+                还没有自定义 Prompt。可以把提炼会议行动项、检查周报等常用指令保存下来。
+              </div>
             ) : (
               <div className={styles.list}>
                 {prompts.map((p) => {
@@ -727,7 +726,11 @@ export default function TemplatesPromptsPanel({
                 })}
               </div>
             )}
-          </>
+            <details className={sharedStyles.details}>
+              <summary>查看 Prompt 同步方式</summary>
+              <p>已接入的 MCP 客户端可通过 <code>prompts/list</code> 和 <code>prompts/get</code> 使用此处的指令。</p>
+            </details>
+          </div>
         )}
       </div>
     </section>

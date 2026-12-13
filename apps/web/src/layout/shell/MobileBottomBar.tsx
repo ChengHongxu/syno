@@ -1,26 +1,28 @@
-import { BoltIcon } from "../../components/icons.tsx";
+import { AgentIcon, BoltIcon } from "../../components/icons.tsx";
 import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
 import styles from "../Shell.module.css";
 import { HomeIcon, InboxIcon, SearchIcon } from "./icons.tsx";
 
 export interface MobileBottomBarProps {
-  isHome: boolean;
+  currentView: "home" | "inbox" | "agents" | "document";
   offlinePendingCount: number;
   inboxCounts: InboxCounts;
   onGoHome: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
   onOpenInbox: () => void;
+  onOpenAgents: () => void;
 }
 
 export default function MobileBottomBar({
-  isHome,
+  currentView,
   offlinePendingCount,
   inboxCounts: { total: inboxTotal, failedTasks },
   onGoHome,
   onOpenSearch,
   onOpenCapture,
   onOpenInbox,
+  onOpenAgents,
 }: MobileBottomBarProps) {
   return (
     <nav
@@ -31,7 +33,8 @@ export default function MobileBottomBar({
       <button
         type="button"
         className={styles.mobileBottomBtn}
-        data-active={isHome ? "true" : undefined}
+        data-active={currentView === "home" || undefined}
+        aria-current={currentView === "home" ? "page" : undefined}
         onClick={onGoHome}
       >
         <HomeIcon />
@@ -61,7 +64,9 @@ export default function MobileBottomBar({
         type="button"
         className={styles.mobileBottomBtn}
         data-testid="mobile-bottom-inbox"
-        aria-label={failedTasks ? `收件箱，${inboxTotal} 条待处理，含 ${failedTasks} 条失败任务` : undefined}
+        data-active={currentView === "inbox" || undefined}
+        aria-current={currentView === "inbox" ? "page" : undefined}
+        aria-label={failedTasks ? `收件箱，${inboxTotal} 条待处理，含 ${failedTasks} 条失败任务` : inboxTotal ? `收件箱，${inboxTotal} 条待处理` : undefined}
         onClick={onOpenInbox}
       >
         <InboxIcon />
@@ -69,6 +74,17 @@ export default function MobileBottomBar({
         {inboxTotal > 0 && (
           <span className={styles.mobileBottomBadge}>{inboxTotal}</span>
         )}
+      </button>
+      <button
+        type="button"
+        className={styles.mobileBottomBtn}
+        data-testid="mobile-bottom-agents"
+        data-active={currentView === "agents" || undefined}
+        aria-current={currentView === "agents" ? "page" : undefined}
+        onClick={onOpenAgents}
+      >
+        <AgentIcon size={16} />
+        <span>Agents</span>
       </button>
     </nav>
   );

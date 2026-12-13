@@ -68,9 +68,9 @@
 
 .quickBtn:focus-visible,
 .queueRow:focus-visible,
-.proposalLink:focus-visible {
+.sectionLink:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
 .section {
@@ -256,48 +256,11 @@
   white-space: nowrap;
 }
 
-.favorites,
-.favoriteList,
-.favoriteLabel {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-xs);
-}
-
-.favorites {
-  padding-top: var(--space-xs);
-}
-
-.favoriteLabel {
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-}
-
-.favoriteLabel svg {
-  color: var(--star);
-}
-
-.favoriteList,
 .queue,
 .activityList {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-
-.favoriteList .sectionLink {
-  background: var(--surface-sunk);
-  max-width: 230px;
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: var(--control-sm);
-  white-space: nowrap;
-}
-
-.favoriteList .sectionLink:hover {
-  background: var(--hover);
 }
 
 .queue,
@@ -403,19 +366,6 @@
   color: var(--ink-3);
 }
 
-.proposalLink {
-  align-self: start;
-  padding: var(--space-xs);
-  border-radius: var(--radius-sm);
-  color: var(--tag-blue-ink);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.proposalLink:hover {
-  background: var(--hover);
-}
-
 @container canvas (max-width: 540px) {
   .home {
     padding-inline: 0;
@@ -435,11 +385,7 @@
 
 @media (hover: none), (pointer: coarse) {
   .quickBtn,
-  .sectionLink,
-  .proposalLink {
+  .sectionLink {
     min-height: 44px;
-  }
-  .favoriteList .sectionLink {
-    line-height: 44px;
   }
 }

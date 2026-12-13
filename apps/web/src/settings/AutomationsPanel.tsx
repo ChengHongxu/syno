@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
+import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
 import styles from "./AutomationsPanel.module.css";
 
 type TriggerType = "event" | "schedule" | "manual";
@@ -247,14 +248,10 @@ export default function AutomationsPanel({
   return (
     <section className={styles.panel} role="region" aria-label="自动化规则">
       <div className={styles.body}>
-        <div className={styles.headerRow}>
-          <div className={styles.intro}>
-            <h2 className={styles.title}>声明式自动化规则</h2>
-            <p className={styles.desc}>
-              基于事件过滤 DSL、定时 Cron 或手动触发自动执行属性更新、模板建页、审阅流转或 Agent 派发，全部动作纳入 ACL 与审计链。
-            </p>
-          </div>
-          <div className={styles.actionsRow}>
+        <SettingsPanelHeader
+          title="自动化规则"
+          description="当内容变更、定时到达或手动触发时，自动更新属性、按模板建页或委派 Agent，全程纳入权限与审计"
+          actions={<>
             <button
               type="button"
               className={styles.secondaryBtn}
@@ -269,12 +266,13 @@ export default function AutomationsPanel({
               type="button"
               className={styles.primaryBtn}
               data-testid="automation-new-btn"
+              aria-expanded={showCreate}
               onClick={() => setShowCreate((v) => !v)}
             >
               {showCreate ? "收起表单" : "+ 新建规则"}
             </button>
-          </div>
-        </div>
+          </>}
+        />
 
         {notice && <div className={styles.notice}>{notice}</div>}
         {error && (
@@ -327,8 +325,8 @@ export default function AutomationsPanel({
                   value={triggerType}
                   onChange={(e) => setTriggerType(e.target.value as TriggerType)}
                 >
-                  <option value="event">事件触发（DSL 过滤）</option>
-                  <option value="schedule">定时计划（Cron）</option>
+                  <option value="event">内容变更时</option>
+                  <option value="schedule">按计划定时运行</option>
                   <option value="manual">手动触发</option>
                 </select>
               </div>
@@ -430,7 +428,9 @@ export default function AutomationsPanel({
         {loading ? (
           <div className={styles.empty}>正在加载自动化规则…</div>
         ) : rules.length === 0 ? (
-          <div className={styles.empty}>尚未创建自动化规则，点击右上角「+ 新建规则」开始配置。</div>
+          <div className={styles.empty}>
+            还没有自动化规则。可以在新建文档时自动添加标签，或在每周一按模板创建周报。
+          </div>
         ) : (
           <div className={styles.list}>
             {rules.map((rule) => (

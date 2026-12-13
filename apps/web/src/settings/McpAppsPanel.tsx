@@ -3,6 +3,8 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
+import sharedStyles from "./SettingsPanelShared.module.css";
 import styles from "./McpAppsPanel.module.css";
 
 interface McpAppExtension {
@@ -90,7 +92,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
         "mcpApp.register",
         {
           name: "工作区知识健康仪表盘",
-          description: "内置 SEP-1865 示例组件：实时展示空间可见页面、已验证权威页与待审批提案概览",
+          description: "在文档内查看空间页面、已验证页面与待审批提案的数量",
           icon: "puzzle",
           serverUrl: "builtin://syno",
           uiResourceUri: "ui://syno/trust-dashboard",
@@ -100,7 +102,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
         },
         token,
       );
-      setNotice("已添加内置示例组件！现在可在任意文档输入 /widget 嵌入此沙箱组件。");
+      setNotice("已添加内置示例组件。在任意文档输入 /widget 即可插入。");
       loadApps();
     } catch (err) {
       setError(err instanceof Error ? err.message : "添加内置示例组件失败");
@@ -189,16 +191,12 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
   };
 
   return (
-    <section className={styles.panel} role="region" aria-label="MCP Apps 扩展">
+    <section className={styles.panel} role="region" aria-label="交互式微件（MCP Apps）">
       <div className={styles.body}>
-        <div className={styles.headerRow}>
-          <div className={styles.intro}>
-            <h2 className={styles.title}>MCP Apps（SEP-1865 沙箱扩展）</h2>
-            <p className={styles.desc}>
-              管理可嵌入文档的交互式沙箱组件。注册后可在任意页面输入 `/widget` 挂载，所有写操作均需人工显式确认。
-            </p>
-          </div>
-          <div className={styles.actionsRow}>
+        <SettingsPanelHeader
+          title="交互式微件（MCP Apps）"
+          description={<>在任意文档输入 <code>/widget</code> 嵌入交互式应用卡片，所有写入动作均需人工确认</>}
+          actions={<>
             <button
               type="button"
               className={styles.secondaryBtn}
@@ -211,16 +209,21 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
             <button
               type="button"
               className={styles.primaryBtn}
+              aria-expanded={showForm}
               onClick={() => setShowForm((v) => !v)}
             >
               {showForm ? "收起表单" : "+ 注册 MCP App"}
             </button>
-          </div>
-        </div>
+          </>}
+        />
 
-        <div className={styles.securityNote}>
-          安全边界：每个 MCP App 均运行在无同源权限的隔离 <code>sandbox="allow-scripts"</code> iframe 中，强制注入严格 CSP 策略，且仅能通过 JSON-RPC 2.0 代理调用下方声明的白名单操作。
-        </div>
+        <details className={sharedStyles.details}>
+          <summary>查看沙箱隔离与安全机制</summary>
+          <p>
+            微件遵循 SEP-1865，在无同源权限的 <code>sandbox="allow-scripts"</code> iframe 内运行。
+            CSP 策略限制微件可访问的域名，JSON-RPC 2.0 代理只允许调用注册时授权的操作。
+          </p>
+        </details>
 
         {notice && <div className={styles.notice}>{notice}</div>}
         {error && (
@@ -366,7 +369,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
           <div className={styles.empty}>正在加载已注册的 MCP Apps…</div>
         ) : apps.length === 0 ? (
           <div className={styles.empty}>
-            尚未注册 MCP App 扩展。点击右上角「添加内置示例组件」即可 1 秒体验 SEP-1865 隔离沙箱微件。
+            还没有可用的微件。添加内置示例组件后，可在文档中查看空间页面、已验证页面和待审批提案的数量。
           </div>
         ) : (
           <div className={styles.list}>

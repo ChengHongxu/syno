@@ -398,7 +398,7 @@ export default function AgentQuickStartModal({
                   data-active={mode === "existing" ? "true" : undefined}
                   onClick={() => setMode("existing")}
                 >
-                  已有 Agent ({agents.length})
+                  活跃 Agent ({agents.length})
                 </button>
                 <button
                   type="button"
@@ -510,7 +510,7 @@ export default function AgentQuickStartModal({
                   >
                     <option value={0}>L0（只读为主，写操作走提案）</option>
                     <option value={1}>L1（推荐：低风险可写，高风险走提案）</option>
-                    <option value={2}>L2（日常编辑免审，破坏性操作走提案）</option>
+                    <option value={2}>L2 审阅协作（L2 和 L3 修改生成提案待审）</option>
                   </select>
                 </label>
               </div>

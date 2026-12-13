@@ -13,9 +13,7 @@ import {
 } from "../editor/blocks/imageUpload.ts";
 import {
   AgentIcon,
-  BoltIcon,
   FileDocIcon,
-  StarIcon,
   TableIcon,
 } from "../components/icons.tsx";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
@@ -27,23 +25,18 @@ interface Props {
   token: string;
   spaceId: string | null;
   nodes: NavNode[];
-  favoriteNodes: NavNode[];
   inboxCounts: InboxCounts;
   presence: PresenceEntry[];
   agentRefreshKey: number;
   creating: boolean;
   canCreate: boolean;
-  busyImport: boolean;
   onOpenNode: (nodeId: string) => void;
   onOpenAllPages: () => void;
   onCreateDoc: () => void;
   onCreateCollection: () => void;
-  onOpenCapture: () => void;
-  onOpenSearch: () => void;
   onOpenInbox: (tab: CategoryTab) => void;
-  onImportMarkdown: () => void;
-  onConnectAgent: () => void;
   onOpenAgents: () => void;
+  onDispatchAgent: () => void;
 }
 
 const MAX_EXCERPT_LEN = 120;
@@ -85,28 +78,6 @@ function extractStaticExcerpt(node: NavNode): string | null {
     return "多视图结构化数据库";
   }
   return null;
-}
-
-function ImportMdIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      className={className}
-      width={16}
-      height={16}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <polyline points="17 8 12 3 7 8" />
-      <line x1="12" y1="3" x2="12" y2="15" />
-    </svg>
-  );
 }
 
 function greetingPrefix(): string {
@@ -154,23 +125,18 @@ export default function HomePane({
   token,
   spaceId,
   nodes,
-  favoriteNodes,
   inboxCounts,
   presence,
   agentRefreshKey,
   creating,
   canCreate,
-  busyImport,
   onOpenNode,
   onOpenAllPages,
   onCreateDoc,
   onCreateCollection,
-  onOpenCapture,
-  onOpenSearch,
   onOpenInbox,
-  onImportMarkdown,
-  onConnectAgent,
   onOpenAgents,
+  onDispatchAgent,
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
   const [recent, setRecent] = useState<{ spaceId: string; nodes: NavNode[] } | null>(null);
@@ -233,15 +199,8 @@ export default function HomePane({
             onClick={onCreateCollection} disabled={creating || !canCreate}>
             <TableIcon size={16} /> 新建数据库
           </button>
-          <button type="button" className={styles.quickBtn} data-testid="home-quick-capture" onClick={onOpenCapture}>
-            <BoltIcon size={16} /> 快速捕获
-          </button>
-          <button type="button" className={styles.quickBtn} data-testid="home-open-search" onClick={onOpenSearch}>
-            命令面板
-          </button>
-          <button type="button" className={styles.quickBtn} data-testid="home-import-markdown"
-            onClick={onImportMarkdown} disabled={!canCreate || busyImport}>
-            <ImportMdIcon /> 导入 Markdown
+          <button type="button" className={styles.quickBtn} data-testid="home-dispatch-agent" onClick={onDispatchAgent}>
+            <AgentIcon size={16} /> 委派 Agent
           </button>
         </div>
       </header>
@@ -298,21 +257,6 @@ export default function HomePane({
           </div>
         )}
 
-        {favoriteNodes.length > 0 && (
-          <div className={styles.favorites} role="group" aria-label="收藏夹" data-testid="home-favorites">
-            <span className={styles.favoriteLabel}><StarIcon filled size={16} /> 收藏夹</span>
-            <ul className={styles.favoriteList}>
-              {favoriteNodes.map((page) => (
-                <li key={page.id}>
-                  <a href={`?n=${encodeURIComponent(page.id)}`} className={styles.sectionLink}
-                    data-home-fav-id={page.id} onClick={(event) => openPage(event, page.id)}>
-                    {page.title || "无标题"}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
       </section>
 
       <section className={styles.section} data-testid="home-action-queue">
@@ -339,8 +283,8 @@ export default function HomePane({
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}><AgentIcon size={16} /> Agent 动态</h2>
           <div className={styles.sectionActions}>
-            <button type="button" className={styles.sectionLink} onClick={onConnectAgent}
-              data-testid="home-connect-agent">接入 Agent</button>
+            <button type="button" className={styles.sectionLink} onClick={onDispatchAgent}
+              data-testid="home-agent-activity-dispatch">派发任务</button>
             <button type="button" className={styles.sectionLink} onClick={onOpenAgents}
               data-testid="home-open-agents">查看 Agents <span aria-hidden>→</span></button>
           </div>
@@ -377,11 +321,6 @@ export default function HomePane({
             ) : <p className={styles.emptyLine}>{tasks ? "暂无近期任务" : "暂无任务数据"}</p>}
           </div>
         </div>
-        {inboxCounts.proposals > 0 && (
-          <button type="button" className={styles.proposalLink} onClick={() => onOpenInbox("proposals")}>
-            {inboxCounts.proposals} 条待审提案 <span aria-hidden>→</span>
-          </button>
-        )}
       </section>
     </div>
   );

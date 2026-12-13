@@ -563,6 +563,16 @@
   word-break: break-word;
 }
 
+.previewPending {
+  margin: auto 0 0;
+  color: var(--ink-3);
+  font-size: var(--text-2xs);
+}
+
+.previewPending + .previewOpenBtn {
+  margin-top: 0;
+}
+
 .previewBlocks {
   display: flex;
   flex-direction: column;

@@ -13,6 +13,7 @@ export interface UseShellShortcutsArgs {
   togglePanel: () => void;
   toggleSearchPalette: (mode: SearchFilterMode) => void;
   onQuickCapture: () => void;
+  onOpenInbox: () => void;
   onOpenGraph?: () => void;
 }
 
@@ -22,7 +23,8 @@ export interface UseShellShortcutsArgs {
  * - 默认 ⌘\：折叠/展开侧栏
  * - 默认 ⌘K：全文/命令检索
  * - 默认 ⌘P：按标题快速跳转
- * - 默认 ⌘⇧I：开关审计/动态面板
+ * - 默认 ⌘⇧U：开关审计/动态面板
+ * - 默认 ⌘⇧E：打开收件箱
  * - 默认 ⌘⇧G：打开知识图谱
  * - Esc：关闭窄屏抽屉遮罩
  */
@@ -33,6 +35,7 @@ export function useShellShortcuts({
   togglePanel,
   toggleSearchPalette,
   onQuickCapture,
+  onOpenInbox,
   onOpenGraph,
 }: UseShellShortcutsArgs): void {
   const [bindings, setBindings] = useState(() => resolveEffectiveKeybindings());
@@ -74,6 +77,11 @@ export function useShellShortcuts({
         togglePanel();
         return;
       }
+      if (matchesKeybinding(e, bindings["inbox.open"])) {
+        e.preventDefault();
+        onOpenInbox();
+        return;
+      }
       if (onOpenGraph && matchesKeybinding(e, bindings["graph.open"])) {
         e.preventDefault();
         onOpenGraph();
@@ -89,6 +97,7 @@ export function useShellShortcuts({
     togglePanel,
     toggleSearchPalette,
     onQuickCapture,
+    onOpenInbox,
     onOpenGraph,
   ]);
 }

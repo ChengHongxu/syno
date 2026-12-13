@@ -151,6 +151,24 @@
 }
 
 .btn:disabled {
-  opacity: 0.45;
+  background: var(--surface-sunk);
+  color: var(--ink-4);
   cursor: not-allowed;
+}
+
+
+.connectionStatus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-md);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.connectionStatus button {
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
 }

@@ -174,8 +174,11 @@
 }
 
 .primaryBtn:disabled {
-  opacity: 0.5;
+  background: var(--hover);
+  color: var(--ink-4);
+  border-color: transparent;
   cursor: not-allowed;
+  opacity: 1;
 }
 
 .primaryBtn:focus-visible {
@@ -338,13 +341,14 @@
 }
 
 .freezeBtn {
-  border: 1px solid var(--danger);
-  background: transparent;
-  color: var(--danger);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink-2);
 }
 
 .freezeBtn:hover:not(:disabled) {
   background: var(--danger-wash);
+  color: var(--danger);
 }
 
 .unfreezeBtn {

@@ -260,7 +260,12 @@ tr[data-selected="true"] .rowCheck,
   border-right: none;
 }
 
-/* 数字列值右对齐 + 等宽数字（列头保持左对齐与 Notion 一致） */
+/* 数字列头与值共享右边线，复选框与字段类型图标共享左边线。 */
+.table th[data-type="number"] .thBtn {
+  justify-content: flex-end;
+  text-align: right;
+}
+
 .table td[data-type="number"],
 .table td[data-numeric="true"] {
   text-align: right;
@@ -272,8 +277,8 @@ tr[data-selected="true"] .rowCheck,
   font-variant-numeric: tabular-nums;
 }
 
-.table td[data-type="checkbox"] {
-  text-align: center;
+.table td[data-type="checkbox"] .cellContent {
+  padding-inline-start: var(--space-sm);
 }
 
 .thName {
@@ -285,7 +290,7 @@ tr[data-selected="true"] .rowCheck,
 /* 表头末尾 + 列 */
 .table .tailTh {
   border-right: none;
-  min-width: 44px;
+  min-width: var(--control-lg);
 }
 
 .table .tailTd {
@@ -295,9 +300,15 @@ tr[data-selected="true"] .rowCheck,
 .tailBtns {
   display: inline-flex;
   align-items: center;
-  box-sizing: border-box;
-  min-width: 44px;
-  padding: 0 var(--space-sm);
+  padding-inline: var(--space-xs);
+}
+
+.tailBtns button {
+  color: var(--ink-3);
+}
+
+:global([data-locked="true"]) .tailBtns {
+  display: none;
 }
 
 /* 主标题列：冻结在勾选列右侧，使用 --paper 避免暗色模式色差 */

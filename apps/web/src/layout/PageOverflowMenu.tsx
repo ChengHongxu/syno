@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AgentIcon } from "../components/icons.tsx";
+import { resolveEffectiveKeybindings, subscribeKeybindings } from "../lib/commands.ts";
 import { formatShortcut } from "../lib/shortcuts";
 import styles from "./PageOverflowMenu.module.css";
 
@@ -37,6 +39,7 @@ export interface PageOverflowMenuProps {
   onOpenBlockAcl: () => void;
   onOpenPermissions: () => void;
   onOpenAudit: () => void;
+  onDispatchAgent: () => void;
   onOpenHistory: () => void;
   onImportMarkdown: () => void;
   onOpenExport: () => void;
@@ -131,6 +134,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   onOpenBlockAcl,
   onOpenPermissions,
   onOpenAudit,
+  onDispatchAgent,
   onOpenHistory,
   onImportMarkdown,
   onOpenExport,
@@ -151,7 +155,9 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
 
   const isCopied = copiedLink ?? localCopied;
   const copyShortcut = useMemo(() => formatShortcut("Mod+Shift+L"), []);
-  const auditShortcut = useMemo(() => formatShortcut("Mod+Shift+I"), []);
+  const readAuditShortcut = () => formatShortcut(resolveEffectiveKeybindings()["panel.audit"]);
+  const [auditShortcut, setAuditShortcut] = useState(readAuditShortcut);
+  useEffect(() => subscribeKeybindings(() => setAuditShortcut(readAuditShortcut())), []);
 
   // 关闭时重置子菜单与检索词；打开时将焦点轻轻放到搜索框
   useEffect(() => {
@@ -341,6 +347,14 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         onSelect: () => runAndClose(onOpenPermissions),
       },
       {
+        id: "dispatch-agent",
+        label: "委派 Agent 处理当前页",
+        keywords: "委派 派发 任务 agent task",
+        icon: <AgentIcon size={16} />,
+        testId: "page-dispatch-agent",
+        onSelect: () => runAndClose(onDispatchAgent),
+      },
+      {
         id: "audit",
         label: "页面动态",
         keywords: "页面 动态 审计 更新 记录 audit activity",
@@ -424,6 +438,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     onOpenBlockAcl,
     onOpenPermissions,
     onOpenAudit,
+    onDispatchAgent,
     onOpenHistory,
     onImportMarkdown,
     onOpenExport,
@@ -931,7 +946,17 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
 
           <hr className={styles.divider} role="separator" />
 
-          <div className={styles.section} role="group" aria-label="记录与导入导出">
+          <div className={styles.section} role="group" aria-label="协作、记录与导入导出">
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="page-dispatch-agent"
+              onClick={() => runAndClose(onDispatchAgent)}
+            >
+              <span className={styles.itemIcon}><AgentIcon size={16} /></span>
+              <span className={styles.itemLabel}>委派 Agent 处理当前页</span>
+            </button>
             <button
               type="button"
               role="menuitem"

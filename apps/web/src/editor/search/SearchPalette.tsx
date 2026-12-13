@@ -1,6 +1,8 @@
 import { EmptyState, ModalShell } from "@syno/ui";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { callOp } from "../../lib/api.ts";
+import { authEpoch, callOp, getCacheAccess } from "../../lib/api.ts";
+import { getCachedDocMeta } from "../../lib/doc-cache.ts";
+import { getCachedOp } from "../../lib/idb-cache.ts";
 import {
   formatRelativeTimeZh,
   readPageIcon,
@@ -73,6 +75,7 @@ type PaletteRow =
   | { kind: "command"; group: string; command: PaletteCommand };
 
 interface PreviewCacheEntry {
+  openSeq?: number;
   status: "loaded" | "error";
   title: string;
   updatedAt: string;
@@ -97,7 +100,7 @@ interface Props {
  * ⌘K 命令与全局检索面板（对齐 Notion 双栏预览体验，兼作 ⌘P 快速切页）。
  *
  * - 支持页面全文/标题检索与按空间过滤（ACL 在服务端过滤），结果展示线性图标/Emoji、上级路径与相对时间
- * - 桌面宽屏默认开启右侧 300px 文档预览栏（120ms 防抖懒加载 + Map 缓存）
+ * - 桌面宽屏默认开启右侧 300px 文档预览栏，优先展示缓存和命中摘要
  * - 键盘 ↑↓ 选择、Enter 打开、Tab 切换筛选、Esc 关闭
  */
 export default function SearchPalette({
@@ -131,11 +134,33 @@ export default function SearchPalette({
     typeof window !== "undefined" ? window.innerWidth >= 960 : false,
   );
   const [, setPreviewTick] = useState(0);
+  const [opening, setOpening] = useState({ open, openSeq, initialFilterMode });
+
+  // 开启新一轮检索时在提交前重置，避免预览请求读到上一轮的结果和选中项。
+  if (open !== opening.open || openSeq !== opening.openSeq || initialFilterMode !== opening.initialFilterMode) {
+    setOpening({ open, openSeq, initialFilterMode });
+    setActive(0);
+    if (open) {
+      setQuery("");
+      setFilterMode(initialFilterMode);
+      setSelectedSpaceId("");
+      setVerifiedOnly(false);
+      setHits([]);
+      setSearchEngine(null);
+      setLoading(false);
+      setError(null);
+      if (typeof window !== "undefined") {
+        setCanShowPreview(window.innerWidth >= 840);
+        setPreviewEnabled(window.innerWidth >= 960);
+      }
+    }
+  }
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const seq = useRef(0);
-  const previewCache = useMemo(() => new Map<string, PreviewCacheEntry>(), [token, openSeq]);
+  const keyboardNavigation = useRef(false);
+  const cacheAccess = getCacheAccess(token);
+  const previewCache = useMemo(() => new Map<string, PreviewCacheEntry>(), [token, authEpoch]);
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const spaceNameMap = useMemo(
@@ -153,50 +178,36 @@ export default function SearchPalette({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  // 打开时聚焦并重置状态（仅在 open 或 openSeq 切换时触发，避免后台 nodes 刷新打断用户输入）
   useEffect(() => {
     if (!open) return;
-    setQuery("");
-    setFilterMode(initialFilterMode);
-    setSelectedSpaceId("");
-    setVerifiedOnly(false);
-    setHits([]);
-    setSearchEngine(null);
-    setActive(0);
-    setError(null);
-    if (typeof window !== "undefined") {
-      setCanShowPreview(window.innerWidth >= 840);
-      setPreviewEnabled(window.innerWidth >= 960);
-    }
-    window.requestAnimationFrame(() => inputRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
   }, [open, openSeq, initialFilterMode]);
 
-  // 回填最近编辑文档（后台节点列表刷新时不清空当前查询词）
-  useEffect(() => {
-    if (!open) return;
-    if (nodes.length > 0) {
-      const sorted = [...nodes]
-        .filter((n) => n.type !== "record")
-        .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-        .slice(0, 12)
-        .map((n) => ({
-          nodeId: n.id,
-          title: n.title,
-          spaceId: n.spaceId ?? "",
-          updatedAt: n.updatedAt ?? "",
-          snippet: "",
-          matchIn: "title" as const,
-        }));
-      setAllRecents(sorted);
-      return;
-    }
+  // 节点列表已在内存中时，首帧即可选中最近编辑的文档。
+  const localRecents = useMemo(() => nodes.length > 0 ? [...nodes]
+    .filter((n) => n.type !== "record")
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+    .slice(0, 12)
+    .map((n) => ({
+      nodeId: n.id,
+      title: n.title,
+      spaceId: n.spaceId ?? "",
+      updatedAt: n.updatedAt ?? "",
+      snippet: "",
+      matchIn: "title" as const,
+    })) : null, [nodes]);
 
+  useEffect(() => {
+    if (!open || localRecents) return;
+    let cancelled = false;
     callOp<{ nodes: { id: string; title: string; spaceId: string; updatedAt: string }[] }>(
       "node.list",
       { limit: 12 },
       token,
     )
-      .then((d) =>
+      .then((d) => {
+        if (cancelled) return;
         setAllRecents(
           [...d.nodes]
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -209,10 +220,13 @@ export default function SearchPalette({
               snippet: "",
               matchIn: "title" as const,
             })),
-        ),
-      )
-      .catch(() => setAllRecents([]));
-  }, [open, token, nodes]);
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setAllRecents([]);
+      });
+    return () => { cancelled = true; };
+  }, [open, token, localRecents]);
 
   const rawTrimmed = query.trim();
   const isCommandPrefix = rawTrimmed.startsWith(">");
@@ -220,13 +234,14 @@ export default function SearchPalette({
   const effectiveQuery = isCommandPrefix ? rawTrimmed.slice(1).trim() : rawTrimmed;
 
   const recents = useMemo(() => {
+    const recentHits = localRecents ?? allRecents;
     const filtered = selectedSpaceId
-      ? allRecents.filter((h) => h.spaceId === selectedSpaceId)
-      : allRecents;
+      ? recentHits.filter((h) => h.spaceId === selectedSpaceId)
+      : recentHits;
     return filtered.slice(0, 6);
-  }, [allRecents, selectedSpaceId]);
+  }, [allRecents, localRecents, selectedSpaceId]);
 
-  // 检索（防抖 + 序号防乱序，支持按空间过滤）
+  // 检索（防抖，支持按空间过滤）
   useEffect(() => {
     if (!open) return;
     if (effectiveMode === "commands" || effectiveQuery === "") {
@@ -237,8 +252,8 @@ export default function SearchPalette({
     }
 
     setLoading(true);
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      const mine = ++seq.current;
       callOp<{ hits: Hit[]; engine?: string }>(
         "search",
         {
@@ -251,24 +266,27 @@ export default function SearchPalette({
         token,
       )
         .then((data) => {
-          if (mine !== seq.current) return;
+          if (cancelled) return;
           setHits(data.hits);
           setSearchEngine(typeof data.engine === "string" ? data.engine : null);
           setActive(0);
           setError(null);
         })
         .catch((e: unknown) => {
-          if (mine !== seq.current) return;
+          if (cancelled) return;
           setHits([]);
           setSearchEngine(null);
           setError(e instanceof Error ? e.message : "检索失败");
         })
         .finally(() => {
-          if (mine === seq.current) setLoading(false);
+          if (!cancelled) setLoading(false);
         });
     }, 180);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [effectiveQuery, effectiveMode, selectedSpaceId, verifiedOnly, open, token]);
 
   const matchedCommands = useMemo(() => {
@@ -329,48 +347,87 @@ export default function SearchPalette({
   const activeRow = rows[active] ?? null;
   const activeHitNodeId = activeRow?.kind === "hit" ? activeRow.hit.nodeId : null;
   const activeHitFallbackTitle = activeRow?.kind === "hit" ? activeRow.hit.title : "";
-  const activeHitFallbackUpdated = activeRow?.kind === "hit" ? activeRow.hit.updatedAt : "";
-
   const activeNode = activeHitNodeId ? nodeMap.get(activeHitNodeId) : undefined;
+  const cachedMeta = open && previewActive && activeHitNodeId && cacheAccess
+    ? getCachedDocMeta(activeHitNodeId)
+    : null;
+  const targetUpdatedAt = latestUpdatedAt(
+    activeRow?.kind === "hit" ? activeRow.hit.updatedAt : undefined,
+    activeNode?.updatedAt,
+    cachedMeta?.updatedAt,
+  );
   const isCollection = activeNode?.type === "collection";
   const previewKey = activeHitNodeId &&
-    JSON.stringify([activeHitNodeId, isCollection, activeHitFallbackUpdated]);
+    JSON.stringify([activeHitNodeId, isCollection, targetUpdatedAt]);
 
   useEffect(() => {
-    if (!open || !previewActive || !activeHitNodeId || !previewKey || previewCache.has(previewKey)) return;
+    if (!open || !previewActive || !activeHitNodeId || !previewKey) return;
+    const key = previewKey;
+    const cached = previewCache.get(key);
+    if (cached?.openSeq === openSeq) return;
 
     let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      let entry: PreviewCacheEntry = {
-        status: "error",
-        title: activeHitFallbackTitle,
-        updatedAt: activeHitFallbackUpdated,
-        lines: [],
-      };
+    const request = { nodeId: activeHitNodeId, includeDoc: true };
+    const fallback = { title: activeHitFallbackTitle, updatedAt: targetUpdatedAt, lines: [], openSeq };
+    function show(entry: PreviewCacheEntry) {
+      if (cancelled || cacheAccess?.signal.aborted) return;
+      previewCache.delete(key);
+      previewCache.set(key, entry);
+      if (previewCache.size > 24) {
+        const oldest = previewCache.keys().next().value;
+        if (oldest) previewCache.delete(oldest);
+      }
+      setPreviewTick((t) => t + 1);
+    }
+
+    // 复用按账户隔离的离线正文缓存，同时发起实时校验。实时结果优先。
+    if (!isCollection && !cached?.lines.length && cacheAccess) {
+      void getCachedOp<unknown>(cacheAccess, "node.get", request).then((raw) => {
+        if (!raw || previewCache.get(key)?.openSeq === openSeq) return;
+        const preview = extractPreviewFromNodeGet(raw, fallback.title);
+        if (preview.lines.length > 0 && preview.updatedAt && preview.updatedAt === targetUpdatedAt) {
+          show({ ...preview, status: "loaded" });
+        }
+      });
+    }
+
+    const load = async () => {
       try {
         if (isCollection) {
           const result = await callOp<Parameters<typeof buildCollectionPreview>[0]>(
             "collection.query", { collectionId: activeHitNodeId, limit: 5 }, token,
           );
-          entry = { ...entry, status: "loaded", collection: buildCollectionPreview(result) };
+          show({ ...fallback, status: "loaded", collection: buildCollectionPreview(result) });
         } else {
-          const raw = await callOp<unknown>("node.get", { nodeId: activeHitNodeId, includeDoc: true }, token);
-          entry = { status: "loaded", ...extractPreviewFromNodeGet(raw, activeHitFallbackTitle, activeHitFallbackUpdated) };
+          const raw = await callOp<unknown>("node.get", request, token);
+          const targetTime = Date.parse(targetUpdatedAt);
+          let preview = extractPreviewFromNodeGet(raw, fallback.title);
+          // 在途去重和离线回退都可能返回旧版本。联网时只补拉一次。
+          if (Date.parse(preview.updatedAt) < targetTime && !cancelled && globalThis.navigator?.onLine !== false) {
+            const fresh = await callOp<unknown>("node.get", request, token, { fresh: true });
+            preview = extractPreviewFromNodeGet(fresh, fallback.title);
+          }
+          show(Date.parse(preview.updatedAt) < targetTime
+            ? { ...fallback, status: "error" }
+            : { ...preview, openSeq, status: "loaded" });
         }
       } catch {
-        // 保留可直接打开的结果及预览错误状态。
+        show({ ...fallback, status: "error" });
       }
-      if (!cancelled) {
-        previewCache.set(previewKey, entry);
-        setPreviewTick((t) => t + 1);
-      }
-    }, 120);
+    };
+    const timer = active > 0 && keyboardNavigation.current
+      ? window.setTimeout(() => void load(), 75)
+      : undefined;
+    if (timer === undefined) void load();
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, previewActive, activeHitNodeId, activeHitFallbackTitle, activeHitFallbackUpdated, isCollection, previewKey, previewCache, token]);
+  }, [
+    open, openSeq, previewActive, active, activeHitNodeId, activeHitFallbackTitle,
+    targetUpdatedAt, isCollection, previewKey, previewCache, cacheAccess, token,
+  ]);
 
   const executeRow = useCallback(
     (row: PaletteRow) => {
@@ -413,9 +470,11 @@ export default function SearchPalette({
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      keyboardNavigation.current = true;
       if (rows.length > 0) setActive((i) => (i + 1) % rows.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      keyboardNavigation.current = true;
       if (rows.length > 0) setActive((i) => (i - 1 + rows.length) % rows.length);
     } else if (e.key === "Enter" && isInput) {
       const current = rows[active];
@@ -424,6 +483,11 @@ export default function SearchPalette({
         executeRow(current);
       }
     }
+  }
+
+  function selectHoveredRow(index: number) {
+    keyboardNavigation.current = false;
+    setActive(index);
   }
 
   // 键盘导航时把当前选中项滚进可视区
@@ -457,13 +521,23 @@ export default function SearchPalette({
 
   if (!open) return null;
 
-  const activePreviewEntry = previewKey ? previewCache.get(previewKey) : undefined;
+  const cachedPreview = previewKey ? previewCache.get(previewKey) : undefined;
+  const hasCurrentPreview = cachedPreview?.openSeq === openSeq;
+  const activePreviewEntry = hasCurrentPreview || (
+    !isCollection && cachedPreview?.updatedAt === targetUpdatedAt && cachedPreview.lines.length > 0
+  ) ? cachedPreview : undefined;
   const collection = activePreviewEntry?.collection;
   const schemaFields = (activeNode?.props?.schema as { fields?: Field[] } | undefined)?.fields;
   const previewFields = collection?.fields ?? (isCollection && Array.isArray(schemaFields)
     ? collectionPreviewFields(schemaFields)
     : undefined);
-  const activeIcon = readPageIcon(activeNode?.props);
+  const currentMeta = latestUpdatedAt(cachedMeta?.updatedAt) === targetUpdatedAt ? cachedMeta : null;
+  const activeIcon = readPageIcon(activeNode?.props ?? currentMeta?.props);
+  const previewTitle = activePreviewEntry?.title || currentMeta?.title || activeHitFallbackTitle || "无标题";
+  const previewUpdatedAt = activePreviewEntry?.updatedAt || targetUpdatedAt;
+  const snippet = activeRow?.kind === "hit" ? activeRow.hit.snippet?.trim() : "";
+  const headingPath = activeRow?.kind === "hit" ? activeRow.hit.matchedHeadingPath?.trim() : "";
+  const hasMatchContext = !isCollection && Boolean(snippet || headingPath);
 
   return (
     <ModalShell
@@ -659,7 +733,7 @@ export default function SearchPalette({
                         data-control-kind="card"
                         data-active={String(i === active)}
                         data-testid={`palette-command-${row.command.id}`}
-                        onMouseEnter={() => setActive(i)}
+                        onMouseEnter={() => selectHoveredRow(i)}
                         onClick={() => executeRow(row)}
                       >
                         <span className={styles.hitHeader}>
@@ -682,7 +756,7 @@ export default function SearchPalette({
                         breadcrumb={buildBreadcrumb(row.hit.nodeId, row.hit.spaceId)}
                         terms={terms}
                         active={i === active}
-                        onHover={() => setActive(i)}
+                        onHover={() => selectHoveredRow(i)}
                         onPick={() => executeRow(row)}
                       />
                     )}
@@ -722,18 +796,16 @@ export default function SearchPalette({
                       {activeIcon || (isCollection ? <TableIcon size={20} /> : <FileDocIcon size={20} />)}
                     </span>
                     <h3 className={styles.previewTitle}>
-                      {activePreviewEntry?.title || activeRow.hit.title || "无标题"}
+                      {previewTitle}
                     </h3>
                   </div>
 
-                  {(activePreviewEntry?.updatedAt || activeRow.hit.updatedAt || activeRow.hit.epistemicTier) && (
+                  {(previewUpdatedAt || activeRow.hit.epistemicTier) && (
                     <div className={styles.previewMetaRow}>
-                      {(activePreviewEntry?.updatedAt || activeRow.hit.updatedAt) && (
+                      {previewUpdatedAt && (
                         <span className={styles.previewMeta}>
                           最近编辑 ·{" "}
-                          {formatRelativeTimeZh(
-                            activePreviewEntry?.updatedAt || activeRow.hit.updatedAt,
-                          )}
+                          {formatRelativeTimeZh(previewUpdatedAt)}
                         </span>
                       )}
                       {activeRow.hit.epistemicTier && EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier] && (
@@ -753,17 +825,12 @@ export default function SearchPalette({
                     </p>
                   )}
 
-                  {!isCollection && activeRow.hit.snippet && (
+                  {hasMatchContext && (
                     <div className={styles.previewSnippetCard}>
                       <span className={styles.previewSnippetLabel}>
-                        命中片段
-                        {activeRow.hit.matchedHeadingPath
-                          ? ` · ${activeRow.hit.matchedHeadingPath}`
-                          : ""}
+                        {headingPath ? highlight(headingPath, terms) : "命中片段"}
                       </span>
-                      <p className={styles.previewSnippetText}>
-                        {highlight(activeRow.hit.snippet, terms)}
-                      </p>
+                      {snippet && <p className={styles.previewSnippetText}>{highlight(snippet, terms)}</p>}
                     </div>
                   )}
 
@@ -792,9 +859,7 @@ export default function SearchPalette({
                         </p>
                       )}
                     </>
-                  ) : !activePreviewEntry ? (
-                    <p className={styles.previewMuted}>正在加载页面预览…</p>
-                  ) : activePreviewEntry.lines.length > 0 ? (
+                  ) : activePreviewEntry?.lines.length ? (
                     <div className={styles.previewBlocks}>
                       {activePreviewEntry.lines.map((line, idx) => (
                         <p key={idx} className={styles.previewParagraph}>
@@ -802,13 +867,18 @@ export default function SearchPalette({
                         </p>
                       ))}
                     </div>
-                  ) : !activeRow.hit.snippet ? (
+                  ) : !hasMatchContext ? (
                     <p className={styles.previewMuted}>
-                      {activePreviewEntry?.status === "error"
+                      {!activePreviewEntry ? "正在加载页面预览…"
+                        : activePreviewEntry.status === "error"
                         ? "暂无法读取正文预览，按回车直接打开页面。"
                         : "此页面暂无正文预览内容。"}
                     </p>
                   ) : null}
+
+                  {hasMatchContext && !activePreviewEntry && (
+                    <p className={styles.previewPending} role="status">正在补充正文…</p>
+                  )}
 
                   <button
                     type="button"
@@ -960,11 +1030,20 @@ function collectProseMirrorLines(doc: unknown, out: string[], limit: number) {
   if (text) out.push(text);
 }
 
+function latestUpdatedAt(...values: unknown[]): string {
+  let latest = -Infinity;
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const time = Date.parse(value);
+    if (time > latest) latest = time;
+  }
+  return Number.isFinite(latest) ? new Date(latest).toISOString() : "";
+}
+
 /** 从 node.get 返回值中提取前 5 段纯文本预览（兼容块数组、ProseMirror JSON 与 Markdown 文本） */
 function extractPreviewFromNodeGet(
   raw: unknown,
   fallbackTitle: string,
-  fallbackUpdatedAt: string,
 ): { title: string; updatedAt: string; lines: string[] } {
   const root = asRecord(raw);
   const nodeObj = asRecord(root?.node) ?? root;
@@ -972,10 +1051,7 @@ function extractPreviewFromNodeGet(
     (typeof nodeObj?.title === "string" && nodeObj.title) ||
     (typeof root?.title === "string" && root.title) ||
     fallbackTitle;
-  const updatedAt =
-    (typeof nodeObj?.updatedAt === "string" && nodeObj.updatedAt) ||
-    (typeof root?.updatedAt === "string" && root.updatedAt) ||
-    fallbackUpdatedAt;
+  const updatedAt = latestUpdatedAt(nodeObj?.updatedAt) || latestUpdatedAt(root?.updatedAt);
 
   const rawLines: string[] = [];
   const MAX_LINES = 6;
@@ -1001,7 +1077,26 @@ function extractPreviewFromNodeGet(
     }
   }
 
-  // 2. 尝试 ProseMirror JSON 文档
+  // 2. 尝试 node.get 块树（无纯文本投影的缓存）及 ProseMirror JSON 文档
+  if (rawLines.length === 0) {
+    const tree = asRecord(root?.doc);
+    const blocks = asRecord(tree?.blocks);
+    if (!root?.text && blocks && Array.isArray(tree?.root)) {
+      const seen = new Set<string>();
+      const visit = (ids: unknown[]) => {
+        for (const id of ids) {
+          if (rawLines.length >= MAX_LINES) return;
+          if (typeof id !== "string" || seen.has(id)) continue;
+          seen.add(id);
+          const block = asRecord(blocks[id]);
+          const text = collectInlineText(block?.content).replace(/\s+/g, " ").trim();
+          if (text) rawLines.push(text);
+          if (Array.isArray(block?.children)) visit(block.children);
+        }
+      };
+      visit(tree.root);
+    }
+  }
   if (rawLines.length === 0) {
     const pmCandidates = [
       root?.doc,

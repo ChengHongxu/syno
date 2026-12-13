@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   OFFLINE_CACHE_CLEARED_EVENT,
   OFFLINE_CACHE_HIT_EVENT,
+  authHeaders,
   callOp,
   getCacheAccess,
   getPrincipalId,
@@ -9,6 +10,7 @@ import {
 import { hydrateDocMetaCache } from "../../lib/doc-cache.ts";
 import { onNetworkChange } from "../../lib/offline.ts";
 import {
+  isLikelyNetworkError,
   offlineQueueRetryAt,
   listOfflineQueue,
   removeOfflineItem,
@@ -21,6 +23,7 @@ import type { Notice } from "./types.ts";
 export interface UseShellOfflineSyncArgs {
   token: string;
   onSyncedNodes: () => void;
+  onReconnected: () => void;
   onNotice: (notice: Notice) => void;
 }
 
@@ -35,6 +38,7 @@ export interface ShellOfflineSyncState {
   retryConflicts: () => void;
   discardConflictItem: (id: string) => void;
   refreshOfflineQueue: () => void;
+  reportConnectionFailure: (error: unknown) => void;
 }
 
 /**
@@ -43,6 +47,7 @@ export interface ShellOfflineSyncState {
 export function useShellOfflineSync({
   token,
   onSyncedNodes,
+  onReconnected,
   onNotice,
 }: UseShellOfflineSyncArgs): ShellOfflineSyncState {
   const [principalId, setPrincipalId] = useState(() => getCacheAccess(token)?.principalId ?? "");
@@ -51,23 +56,82 @@ export function useShellOfflineSync({
   const [lockRetryAt, setLockRetryAt] = useState(0);
   const [storageError, setStorageError] = useState(false);
   const flushing = useRef(false);
-  const [isOffline, setIsOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
+  const [browserOffline, setBrowserOffline] = useState(() => !navigator.onLine);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
+  const isOffline = browserOffline || backendUnavailable;
   const [usingOfflineCache, setUsingOfflineCache] = useState(false);
   const [connectionVersion, setConnectionVersion] = useState(0);
-  const callbacks = useRef({ onSyncedNodes, onNotice });
-  callbacks.current = { onSyncedNodes, onNotice };
+  const callbacks = useRef({ onSyncedNodes, onReconnected, onNotice });
+  callbacks.current = { onSyncedNodes, onReconnected, onNotice };
 
-  useEffect(() => onNetworkChange((online) => {
-    setIsOffline(!online);
-    if (online) {
-      setUsingOfflineCache(false);
+  const reportConnectionFailure = useCallback((error: unknown) => {
+    if (isLikelyNetworkError(error)) setBackendUnavailable(true);
+  }, []);
+
+  useEffect(() => {
+    let request: AbortController | null = null;
+    let disposed = false;
+    const probe = async () => {
+      if (request || !navigator.onLine || document.hidden) return;
+      const controller = new AbortController();
+      request = controller;
+      try {
+        // A fresh, authenticated RPC also covers failures limited to the operation gateway.
+        const response = await fetch("/api/ops/principal.whoami", {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json", ...authHeaders(token) },
+          body: "{}",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        if (!disposed) setBackendUnavailable(response.status >= 500);
+      } catch {
+        if (!disposed && !controller.signal.aborted) setBackendUnavailable(true);
+      } finally {
+        if (request === controller) request = null;
+      }
+    };
+    const refresh = () => { void probe(); };
+    const stopNetworkListener = onNetworkChange((online) => {
+      setBrowserOffline(!online);
+      if (online) {
+        refresh();
+      } else {
+        request?.abort();
+        request = null;
+        setBackendUnavailable(true);
+      }
+    });
+    refresh();
+    const timer = window.setInterval(refresh, 10000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      request?.abort();
+      stopNetworkListener();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [token]);
+
+  const previouslyOffline = useRef(isOffline);
+  useEffect(() => {
+    if (previouslyOffline.current && !isOffline) {
       setConnectionVersion((version) => version + 1);
+      setUsingOfflineCache(false);
+      callbacks.current.onReconnected();
     }
-  }), []);
+    previouslyOffline.current = isOffline;
+  }, [isOffline]);
 
   // 监听 api.ts 发出的只读 RPC 离线缓存命中 / 恢复联网事件
   useEffect(() => {
-    const onHit = () => setUsingOfflineCache(true);
+    const onHit = () => {
+      setUsingOfflineCache(true);
+      if (navigator.onLine) setBackendUnavailable(true);
+    };
     const onCleared = () => setUsingOfflineCache(false);
     window.addEventListener(OFFLINE_CACHE_HIT_EVENT, onHit);
     window.addEventListener(OFFLINE_CACHE_CLEARED_EVENT, onCleared);
@@ -85,11 +149,11 @@ export function useShellOfflineSync({
         setPrincipalId(id);
         void hydrateDocMetaCache();
       })
-      .catch(() => {});
+      .catch((error) => { if (alive) reportConnectionFailure(error); });
     return () => {
       alive = false;
     };
-  }, [token, connectionVersion]);
+  }, [token, connectionVersion, reportConnectionFailure]);
 
   useEffect(() => {
     setOfflineQueue(listOfflineQueue(principalId));
@@ -114,7 +178,7 @@ export function useShellOfflineSync({
 
   const flush = useCallback(async (force: boolean) => {
     const access = getCacheAccess(token);
-    if (!access || access.principalId !== principalId || !navigator.onLine || flushing.current) return;
+    if (!access || access.principalId !== principalId || isOffline || !navigator.onLine || flushing.current) return;
     const items = listOfflineQueue(principalId);
     if (force ? !items.some((item) => item.status === "pending") : offlineQueueRetryAt(items) > Date.now()) return;
     flushing.current = true;
@@ -143,7 +207,7 @@ export function useShellOfflineSync({
       flushing.current = false;
       if (!access.signal.aborted) setSyncingQueue(false);
     }
-  }, [principalId, token, reportQueueError]);
+  }, [principalId, token, isOffline, reportQueueError]);
 
   const retryAt = Math.max(lockRetryAt, offlineQueueRetryAt(offlineQueue));
   useEffect(() => {
@@ -189,5 +253,6 @@ export function useShellOfflineSync({
     retryConflicts,
     discardConflictItem,
     refreshOfflineQueue,
+    reportConnectionFailure,
   };
 }

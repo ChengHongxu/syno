@@ -14,6 +14,7 @@ import { TableBatchBar } from "./TableBatchBar.tsx";
 import { CalcMenuPopover, TableFooterRow } from "./TableFooterRow.tsx";
 import { TableCell, matchPrincipal, type CollectionPrincipal } from "./TableCell.tsx";
 import {
+  COLLECTION_PAGE_SIZE,
   STATUS_GROUPS,
   formatDateValue,
   getPrimaryFieldId,
@@ -188,6 +189,11 @@ export default function TableView({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const setScroller = useCallback((element: HTMLDivElement | null) => {
+    scrollerRef.current = element;
+    const addFieldButton = element?.querySelector<HTMLButtonElement>('[data-testid="table-add-field-btn"]');
+    if (addFieldButton) addFieldButton.title = addFieldButton.ariaLabel ?? "";
+  }, []);
   const selectAllRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const visible = new Set(rows.map((row) => row.id));
@@ -647,7 +653,7 @@ export default function TableView({
         </div>
       )}
 
-      <div className={styles.scroller} ref={scrollerRef} data-scroll-x="true">
+      <div className={styles.scroller} ref={setScroller} data-scroll-x="true">
         <table className={styles.table}>
           <colgroup>
             <col style={{ width: CHECK_COL_WIDTH }} />
@@ -768,13 +774,15 @@ export default function TableView({
         </table>
       </div>
 
-      <PaginationFooter
-        loaded={rows.length}
-        total={total}
-        hasMore={nextCursor !== null}
-        loadingMore={loadingMore}
-        onLoadMore={() => void loadMore()}
-      />
+      {(nextCursor !== null || rows.length > COLLECTION_PAGE_SIZE) && (
+        <PaginationFooter
+          loaded={rows.length}
+          total={total}
+          hasMore={nextCursor !== null}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadMore()}
+        />
+      )}
 
       {selectedVisible.length > 0 && (
         <TableBatchBar
