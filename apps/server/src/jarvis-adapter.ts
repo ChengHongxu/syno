@@ -177,12 +177,14 @@ function memoryContractItem(item: ReturnType<typeof memoryView>) {
 type EventAccess = Pick<DomainEventRow, "type" | "resource_kind" | "resource_id" | "scope" | "space_id" | "revision" | "data" | "source_refs">;
 
 async function canReadEvent(c: PoolClient, ctx: OpContext, event: EventAccess, scope: Scope | null) {
-  if (scope && !matchesScope(scope, event.scope)) return false;
   try {
-    await assertScope(c, ctx.principal, ctx.actByPrincipal, event.scope);
     if (scope) await assertScope(c, ctx.principal, ctx.actByPrincipal, scope);
+    if (event.type === "syno.resource.deleted" && event.resource_kind === "memory") {
+      return await canReadDeletedMemory(c, ctx, event.resource_id, event.data.deletion_ref, scope);
+    }
+    if (scope && !matchesScope(scope, event.scope)) return false;
+    await assertScope(c, ctx.principal, ctx.actByPrincipal, event.scope);
     if (event.type === "syno.resource.deleted") {
-      if (event.resource_kind === "memory") return await canReadDeletedMemory(c, ctx, event.resource_id);
       const live = await c.query<{ deleted_at: Date | null; revision: string }>(
         "select deleted_at, revision from nodes where workspace_id = $1 and id = $2", [ctx.principal.workspace_id, event.resource_id]);
       const node = live.rows[0];

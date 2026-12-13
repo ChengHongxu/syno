@@ -552,7 +552,7 @@ async function replayDeletions(c: PoolClient, records: DeletionRecord[]) {
       ids.push(resourceId);
       documents.set(workspaceId, ids);
     } else {
-      await eraseMemoryContent(c, workspaceId, resourceId, record.revision, record.deletedAt);
+      await eraseMemoryContent(c, workspaceId, resourceId);
     }
     await scrubDeletedResourceArtifacts(c, workspaceId, resourceKind, resourceId);
   }

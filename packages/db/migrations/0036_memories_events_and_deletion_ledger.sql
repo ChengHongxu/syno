@@ -127,6 +127,10 @@ create table if not exists deleted_resources (
   primary key (workspace_id, resource_ref)
 );
 
+alter table deleted_resources add column if not exists visibility text check (visibility in ('owner', 'bot', 'project'));
+alter table deleted_resources add column if not exists owner_principal_id text;
+alter table deleted_resources add column if not exists bot_principal_id text;
+
 create index if not exists idempotency_records_memory_export_idx
   on idempotency_records (workspace_id, principal_id, (response_body->'ticket'->>'id'))
   where status = 'completed' and op_name = 'ExportMemory';

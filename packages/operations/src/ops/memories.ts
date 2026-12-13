@@ -190,11 +190,27 @@ export async function readVisibleMemory(c: PoolClient, ctx: OpContext, memoryId:
   return result.rows[0];
 }
 
-export async function canReadDeletedMemory(c: PoolClient, ctx: OpContext, memoryId: string) {
-  const params: unknown[] = [ctx.principal.workspace_id, memoryId];
+export async function canReadDeletedMemory(c: PoolClient, ctx: OpContext, memoryId: string, deletionRef: unknown, scope: Scope | null) {
+  if (typeof deletionRef !== "string") return false;
+  const params: unknown[] = [ctx.principal.workspace_id, resourceRef("memory", memoryId), deletionRef, scope];
   const actor = bindActor(ctx, params);
-  const result = await c.query(`select 1 from memories m where m.workspace_id = $1 and m.id = $2
-    and m.status = 'deleted' and ${memoryAccessSql(actor, "m")}`, params);
+  const legacyOwner = actor.kind === "human"
+    ? `case when (${allSubjectsWorkspaceAclSql(actor.subjectSql, "owner", "d.workspace_id")}) then ${actor.actor}::text end`
+    : "null::text";
+  const legacyVisibility = actor.kind === "human" ? "'owner'" : "null";
+  const result = await c.query(`with deletion_access as (
+    select d.workspace_id, d.scope, coalesce(d.visibility, m.visibility, ${legacyVisibility}) as visibility,
+      case when d.visibility is null then coalesce(m.owner_principal_id, ${legacyOwner})
+        else d.owner_principal_id end as owner_principal_id,
+      case when d.visibility is null then m.bot_principal_id else d.bot_principal_id end as bot_principal_id,
+      s.id as space_id
+    from deleted_resources d left join memories m on d.visibility is null and m.workspace_id = d.workspace_id
+      and m.id = d.resource_id and m.status = 'deleted'
+    left join spaces s on s.workspace_id = d.workspace_id and s.id =
+      case when d.visibility is null then coalesce(d.space_id, m.space_id) else d.space_id end
+    where d.workspace_id = $1 and d.resource_ref = $2 and d.deletion_ref = $3 and d.resource_kind = 'memory'
+  ) select 1 from deletion_access a where ($4::text is null or a.scope = $4 or a.scope = 'mixed')
+    and ${memoryAccessSql(actor, "a")}`, params);
   return Boolean(result.rowCount);
 }
 
@@ -551,12 +567,13 @@ export const memoryDelete = defineOp({
     checkRevision(row, input.expectedRevision);
     const revision = input.expectedRevision + 1;
     const deletedAt = new Date();
-    await eraseMemoryContent(c, row.workspace_id, row.id, revision, deletedAt);
     await recordChange(c, ctx, { op: "memory.delete", riskClass: 2, nodeId: null, memoryId: row.id,
       payload: { scrubbed: true, resourceRef: resourceRef("memory", row.id) }, inverse: null });
     const record = await recordPermanentDeletion(c, ctx, { id: row.id, kind: "memory", revision: String(revision), scope: row.scope,
-      classification: row.classification, reason: input.reason, deletedAt });
+      classification: row.classification, visibility: row.visibility, ownerPrincipalId: row.owner_principal_id,
+      botPrincipalId: row.bot_principal_id, spaceId: row.space_id, reason: input.reason, deletedAt });
     if (!record) throw new AppError("conflict", "Memory is already deleted");
+    await eraseMemoryContent(c, row.workspace_id, row.id);
     return { memoryId: row.id, status: "deleted" as const, revision, deletionRef: record.deletionRef };
   },
 });

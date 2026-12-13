@@ -317,9 +317,11 @@ test("external ledger prevents resurrection of purged documents and deleted memo
   const registry = new OperationRegistry();
   const workspaceId = ulid();
   const ownerId = ulid();
+  const botId = ulid();
   const backupDir = join(workDir, "anti-resurrection");
   const ledgerPath = join(backupDir, "deletion-ledger.ndjson");
   const token = mintToken();
+  const botToken = mintToken();
   const config = (databaseUrl: string): Config => ({ port: 0, databaseUrl, publicBaseUrl: "https://syno.example.com",
     mcpResource: "https://syno.example.com/mcp", collabPath: "/collab", collabDebounceMs: 2000, collabVerbose: false });
   const eventRouter = (databaseUrl: string, pool: pg.Pool) => {
@@ -330,11 +332,12 @@ test("external ledger prevents resurrection of purged documents and deleted memo
   };
   const sourceServer = eventRouter(sourceOwnerUrl, src);
   const restoredServer = eventRouter(targetOwnerUrl, dst);
-  const contract = async (server: typeof sourceServer, path: string, payload: Record<string, unknown>) => {
+  const contract = async (server: typeof sourceServer, path: string, payload: Record<string, unknown>,
+    actor = token, expectedStatus = 200) => {
     const response = await server.inject({ method: "POST", url: "/api/jarvis/v1" + path,
-      headers: { authorization: "Bearer " + token.token },
+      headers: { authorization: "Bearer " + actor.token },
       payload: { request_id: ulid(), correlation_id: "backup-regression", scope: "mixed", idempotency_key: ulid(), ...payload } });
-    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.statusCode, expectedStatus, response.body);
     return response.json().data;
   };
   const priorPath = process.env.SYNO_DELETION_LEDGER_PATH;
@@ -344,9 +347,13 @@ test("external ledger prevents resurrection of purged documents and deleted memo
       await c.query("insert into workspaces (id,slug,name) values ($1,$1,'Deletion replay')", [workspaceId]);
       const owner = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
         values ($1,$2,'human','owner','Owner') returning *`, [ownerId, workspaceId])).rows[0]!;
+      await c.query(`insert into principals (id,workspace_id,kind,handle,display_name,owner_id,allowed_scopes)
+        values ($1,$2,'agent','bot','Bot',$3,array['mixed'])`, [botId, workspaceId, ownerId]);
       await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
-        values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId]);
-      await c.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','replay',$3)", [ulid(), ownerId, token.hash]);
+        values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3),
+          ($4,$2,'principal:'||$5,'viewer','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId, ulid(), botId]);
+      await c.query(`insert into credentials (id,principal_id,kind,label,token_hash)
+        values ($1,$2,'pat','replay',$3), ($4,$5,'pat','replay',$6)`, [ulid(), ownerId, token.hash, ulid(), botId, botToken.hash]);
       return owner;
     });
     const op = <T>(name: string, input: unknown) => registry.execute(name, input, { principal, credentialId: null,
@@ -355,45 +362,62 @@ test("external ledger prevents resurrection of purged documents and deleted memo
     const { node: doc } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, type: "doc", title: "Erased document" });
     const { node: child } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, parentId: doc.id, title: "Erased descendant" });
     const { node: moved } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, parentId: doc.id, title: "Surviving child" });
-    const { memoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", content: "Erased fact",
-      sourceRefs: ["syno:document:" + doc.id], expectedRevision: 0 });
-    await op("memory.review", { memoryId, expectedRevision: 1, decision: "confirm" });
-    const subscription = await contract(sourceServer, "/events/subscribe", { name: "deletion-replay", types: ["syno.resource.deleted"] });
+    const { memory_ref: memoryRef } = await contract(sourceServer, "/memories/upsert", { kind: "fact", content: "Erased fact",
+      visibility: "bot", source_refs: ["syno:document:" + doc.id], expected_version: 0 }, botToken);
+    const memoryId: string = memoryRef.split(":")[2];
+    const botCandidates = await contract(sourceServer, "/memories/list", { status: "candidate" }, botToken);
+    assert.equal(botCandidates.items[0]?.memory_ref, memoryRef);
+    const subscribe = { name: "deletion-replay", types: ["syno.resource.deleted"] };
+    const subscription = await contract(sourceServer, "/events/subscribe", subscribe);
+    const botSubscription = await contract(sourceServer, "/events/subscribe", subscribe, botToken);
     const first = await createBackup({ databaseUrl: sourceOwnerUrl, outDir: backupDir,
       outFile: join(backupDir, "before.tar.gz"), log: () => {} });
     assert.ok(!existsSync(ledgerPath));
+    await op("memory.review", { memoryId, expectedRevision: 1, decision: "confirm", visibility: "owner", botPrincipalId: null });
+    const { memoryId: laterMemoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", content: "Created after backup",
+      sourceRefs: ["bothub:execution:backup"], expectedRevision: 0 });
     await op("node.move", { nodeId: moved.id, parentId: null });
     await op("node.delete", { nodeId: doc.id });
     await op("node.emptyTrash", { spaceId: space.id });
     await op("memory.delete", { memoryId, expectedRevision: 2 });
+    await op("memory.delete", { memoryId: laterMemoryId, expectedRevision: 1 });
     const appended = readFileSync(ledgerPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    assert.deepEqual(new Set(appended.map((item) => item.resourceId)), new Set([doc.id, child.id, memoryId]));
+    assert.deepEqual(new Set(appended.map((item) => item.resourceId)), new Set([doc.id, child.id, memoryId, laterMemoryId]));
+    const memoryDeletions = [memoryId, laterMemoryId].map((id) => appended.find((entry) => entry.resourceId === id));
+    for (const entry of memoryDeletions) {
+      assert.equal(entry.ownerPrincipalId, ownerId);
+      assert.equal(entry.visibility, "owner");
+      assert.equal(entry.botPrincipalId, null);
+    }
     // Rebuild the external ledger from database records, then verify export deduplication.
     await rm(ledgerPath);
     for (const label of ["after", "again"]) {
       await createBackup({ databaseUrl: sourceOwnerUrl, outFile: join(backupDir, label + ".tar.gz"),
         deletionLedgerPath: ledgerPath, log: () => {} });
     }
-    assert.equal(readFileSync(ledgerPath, "utf8").trim().split("\n").length, 3);
+    assert.equal(readFileSync(ledgerPath, "utf8").trim().split("\n").length, 4);
     const restored = await restoreBackup({ archivePath: first.archivePath, databaseUrl: targetOwnerUrl,
       deletionLedgerPath: ledgerPath, filesDir: join(workDir, "replayed-files"), log: () => {} });
     assert.equal(restored.countsMatch, true);
-    assert.equal(restored.replayedDeletions, 3);
+    assert.equal(restored.replayedDeletions, 4);
     assert.equal(restored.auditChecks.every((check) => check.ok), true);
     await withReadClient(dst, workspaceId, async (c) => {
       assert.equal((await c.query("select id from nodes where id = any($1::text[])", [[doc.id, child.id]])).rowCount, 0);
       assert.deepEqual((await c.query("select title, parent_id from nodes where id = $1", [moved.id])).rows,
         [{ title: "Surviving child", parent_id: null }]);
-      assert.deepEqual((await c.query("select status, content, source_refs, revision from memories where id = $1", [memoryId])).rows,
-        [{ status: "deleted", content: "", source_refs: [], revision: "3" }]);
+      assert.deepEqual((await c.query(`select id, status, content, source_refs, revision, visibility, bot_principal_id
+        from memories where id = any($1::text[])`, [[memoryId, laterMemoryId]])).rows,
+      [{ id: memoryId, status: "deleted", content: "", source_refs: [], revision: "3", visibility: "owner", bot_principal_id: null }]);
       assert.equal((await c.query("select id from memory_revisions where memory_id = $1", [memoryId])).rowCount, 0);
-      assert.equal((await c.query("select resource_id from deleted_resources where workspace_id = $1", [workspaceId])).rowCount, 3);
+      assert.equal((await c.query("select resource_id from deleted_resources where workspace_id = $1", [workspaceId])).rowCount, 4);
       assert.equal((await c.query(`select id from changes where (node_id = any($1::text[]) or memory_id = $2)
         and (content_scrubbed_at is null or after_doc is not null or inverse is not null or payload->>'scrubbed' <> 'true')`,
       [[doc.id, child.id], memoryId])).rowCount, 0);
     });
     const read = await contract(restoredServer, "/events/read", { subscription_ref: subscription.subscription_ref });
-    assert.equal(read.events.length, 3);
+    assert.equal(read.events.length, 4);
+    const botRead = await contract(restoredServer, "/events/read", { subscription_ref: botSubscription.subscription_ref }, botToken);
+    assert.equal(botRead.events.length, 2);
     const tombstone = read.events.find((event: { subject: string }) => event.subject === "syno:document:" + doc.id);
     const original = appended.find((entry) => entry.resourceId === doc.id);
     assert.equal(tombstone.event_id, original.event.id);
@@ -402,7 +426,27 @@ test("external ledger prevents resurrection of purged documents and deleted memo
     const receipt = () => contract(restoredServer, "/deletions/receipt", { deletion_ref: original.deletionRef });
     assert.equal((await receipt()).status, "pending");
     await contract(restoredServer, "/events/ack", { subscription_ref: subscription.subscription_ref, event_id: tombstone.event_id });
+    assert.equal((await receipt()).status, "partial");
+    await contract(restoredServer, "/events/ack", { subscription_ref: botSubscription.subscription_ref, event_id: tombstone.event_id }, botToken);
     assert.equal((await receipt()).status, "complete");
+
+    const botReplay = await contract(restoredServer, "/events/replay", { subscription_ref: botSubscription.subscription_ref }, botToken);
+    assert.deepEqual(botReplay.events, botRead.events);
+    const ownerReplay = await contract(restoredServer, "/events/replay", { subscription_ref: subscription.subscription_ref });
+    assert.deepEqual(ownerReplay.events, read.events);
+    for (const entry of memoryDeletions) {
+      const event = read.events.find((item: { subject: string }) => item.subject === "syno:memory:" + entry.resourceId);
+      assert.equal(event.event_id, entry.event.id);
+      assert.deepEqual(event.data, { deletion_ref: entry.deletionRef });
+      const receiptInput = { deletion_ref: entry.deletionRef };
+      const beforeAck = await contract(restoredServer, "/deletions/receipt", receiptInput);
+      assert.equal(beforeAck.status, "pending");
+      assert.deepEqual(beforeAck.consumers.map((consumer: { subscription_ref: string }) => consumer.subscription_ref), [subscription.subscription_ref]);
+      await contract(restoredServer, "/deletions/receipt", receiptInput, botToken, 404);
+      await contract(restoredServer, "/events/ack", { subscription_ref: botSubscription.subscription_ref, event_id: event.event_id }, botToken, 404);
+      await contract(restoredServer, "/events/ack", { subscription_ref: subscription.subscription_ref, event_id: event.event_id });
+      assert.equal((await contract(restoredServer, "/deletions/receipt", receiptInput)).status, "complete");
+    }
   } finally {
     await sourceServer.close();
     await restoredServer.close();
