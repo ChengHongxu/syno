@@ -4,6 +4,7 @@
  */
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { listVisibleMemories, memoryFragmentSchema, memoryView } from "./ops/memories.js";
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "./types.js";
@@ -346,6 +347,7 @@ export const contextPack = defineOp({
     "只读操作，适用于起草、评审或跨文档综合分析前一次性加载可信上下文。",
   input: z.object({
     query: z.string().max(400).optional().describe("可选检索主题，用于语义与关键词召回相关文档"),
+    includeMemories: z.boolean().default(true),
     nodeId: z.string().min(1).optional().describe("可选种子节点 ID，将同时收集该节点与其 1-hop 邻接图谱"),
     spaceId: z.string().min(1).optional().describe("可选空间 ID，限定检索范围并加载该空间协作准则"),
     tokenBudget: z
@@ -365,6 +367,7 @@ export const contextPack = defineOp({
       .describe("是否自动附带相关空间已启用的协作准则（space_guidelines）"),
   }),
   output: z.object({
+    memories: z.array(memoryFragmentSchema.extend({ estimatedTokens: z.number().int().nonnegative() })),
     guidelines: z.array(
       z.object({
         id: z.string(),
@@ -698,7 +701,21 @@ export const contextPack = defineOp({
       }
     }
 
+    const memories: Array<z.infer<typeof memoryFragmentSchema> & { estimatedTokens: number }> = [];
+    if (input.includeMemories && usedTokens < budget) {
+      const rows = await listVisibleMemories(c, ctx, { status: "active", includeMixed: true, spaceId: input.spaceId, limit: 100 });
+      for (const row of rows.slice(0, 100)) {
+        const estimatedTokens = estimateTokenCount(row.content);
+        if (usedTokens + estimatedTokens > budget) {
+          truncatedCount++;
+          continue;
+        }
+        memories.push({ ...memoryFragmentSchema.parse(memoryView(row)), estimatedTokens });
+        usedTokens += estimatedTokens;
+      }
+    }
     return {
+      memories,
       guidelines,
       items,
       estimatedTokens: usedTokens,

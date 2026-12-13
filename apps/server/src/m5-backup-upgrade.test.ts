@@ -308,3 +308,68 @@ test("当前数据库备份、SHA-256 篡改防护、恢复到新库及审计验
     await dstPool.end();
   }
 });
+
+test("external ledger prevents resurrection of purged documents and deleted memories", async () => {
+  const src = new pg.Pool({ connectionString: sourceOwnerUrl });
+  const dst = new pg.Pool({ connectionString: targetOwnerUrl });
+  const registry = new OperationRegistry();
+  const workspaceId = ulid();
+  const ownerId = ulid();
+  const backupDir = join(workDir, "anti-resurrection");
+  const ledgerPath = join(backupDir, "deletion-ledger.ndjson");
+  const priorPath = process.env.SYNO_DELETION_LEDGER_PATH;
+  process.env.SYNO_DELETION_LEDGER_PATH = ledgerPath;
+  try {
+    const principal = await withWorkspaceClient(src, workspaceId, async (c) => {
+      await c.query("insert into workspaces (id,slug,name) values ($1,$1,'Deletion replay')", [workspaceId]);
+      const owner = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
+        values ($1,$2,'human','owner','Owner') returning *`, [ownerId, workspaceId])).rows[0]!;
+      await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+        values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId]);
+      return owner;
+    });
+    const op = <T>(name: string, input: unknown) => registry.execute(name, input, { principal, credentialId: null,
+      sessionId: null, pool: src, traceId: ulid(), audit: { audited: false } }) as Promise<T>;
+    const { space } = await op<{ space: { id: string } }>("space.create", { name: "Memory replay" });
+    const { node: doc } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, type: "doc", title: "Erased document" });
+    const { node: child } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, parentId: doc.id, title: "Erased descendant" });
+    const { memoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", content: "Erased fact",
+      sourceRefs: ["syno:document:" + doc.id], expectedRevision: 0 });
+    await op("memory.review", { memoryId, expectedRevision: 1, decision: "confirm" });
+    const first = await createBackup({ databaseUrl: sourceOwnerUrl, outDir: backupDir,
+      outFile: join(backupDir, "before.tar.gz"), log: () => {} });
+    assert.ok(!existsSync(ledgerPath));
+    await op("node.delete", { nodeId: doc.id });
+    await op("node.emptyTrash", { spaceId: space.id });
+    await op("memory.delete", { memoryId, expectedRevision: 2 });
+    const appended = readFileSync(ledgerPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(new Set(appended.map((item) => item.resourceId)), new Set([doc.id, child.id, memoryId]));
+    // Rebuild the external ledger from database records, then verify export deduplication.
+    await rm(ledgerPath);
+    for (const label of ["after", "again"]) {
+      await createBackup({ databaseUrl: sourceOwnerUrl, outFile: join(backupDir, label + ".tar.gz"),
+        deletionLedgerPath: ledgerPath, log: () => {} });
+    }
+    assert.equal(readFileSync(ledgerPath, "utf8").trim().split("\n").length, 3);
+    const restored = await restoreBackup({ archivePath: first.archivePath, databaseUrl: targetOwnerUrl,
+      deletionLedgerPath: ledgerPath, filesDir: join(workDir, "replayed-files"), log: () => {} });
+    assert.equal(restored.countsMatch, true);
+    assert.equal(restored.replayedDeletions, 3);
+    assert.equal(restored.auditChecks.every((check) => check.ok), true);
+    await withReadClient(dst, workspaceId, async (c) => {
+      assert.equal((await c.query("select id from nodes where id = any($1::text[])", [[doc.id, child.id]])).rowCount, 0);
+      assert.deepEqual((await c.query("select status, content, source_refs, revision from memories where id = $1", [memoryId])).rows,
+        [{ status: "deleted", content: "", source_refs: [], revision: "3" }]);
+      assert.equal((await c.query("select id from memory_revisions where memory_id = $1", [memoryId])).rowCount, 0);
+      assert.equal((await c.query("select resource_id from deleted_resources where workspace_id = $1", [workspaceId])).rowCount, 3);
+      assert.equal((await c.query(`select id from changes where (node_id = any($1::text[]) or memory_id = $2)
+        and (content_scrubbed_at is null or after_doc is not null or inverse is not null or payload->>'scrubbed' <> 'true')`,
+      [[doc.id, child.id], memoryId])).rowCount, 0);
+    });
+  } finally {
+    await src.end();
+    await dst.end();
+    if (priorPath === undefined) delete process.env.SYNO_DELETION_LEDGER_PATH;
+    else process.env.SYNO_DELETION_LEDGER_PATH = priorPath;
+  }
+});

@@ -1,0 +1,563 @@
+import type { Classification, Scope } from "@syno/db";
+import { AppError, canonicalJson, sha256Hex, ulid } from "@syno/shared";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { recordChange } from "../audit.js";
+import { recordPermanentDeletion } from "../deletion-ledger.js";
+import { emitDomainEvent } from "../domain-events.js";
+import {
+  accessSubjects, allSubjectsViewNodeSql, allSubjectsViewSpaceSql, allSubjectsViewWorkspaceSql, assertDelegatedAccess, assertScope,
+  ClassificationSchema, RevisionSchema, ScopeSchema, subjectAllowsScopeSql, subjectParams,
+} from "../policy.js";
+import { defineOp, type OpContext } from "../types.js";
+
+export const MemoryKindSchema = z.enum(["fact", "preference", "episode", "procedure-reference"]);
+export const MemoryVisibilitySchema = z.enum(["owner", "bot", "project"]);
+export const MemoryStatusSchema = z.enum(["candidate", "active", "superseded", "rejected", "deleted"]);
+const sourceRef = z.string().regex(/^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*:[A-Za-z0-9._-]+$/);
+const datetime = z.iso.datetime({ offset: true });
+const id = z.string().min(1);
+const reason = z.string().min(1).max(2000);
+const evidenceKind = z.enum(["observation", "inference"]);
+const semanticKey = z.string().min(1).max(500);
+const expectedRevision = z.union([z.literal(0), RevisionSchema]);
+const edits = {
+  content: z.string().min(1).max(8000).optional(), scope: ScopeSchema.optional(), visibility: MemoryVisibilitySchema.optional(),
+  classification: ClassificationSchema.optional(), semanticKey: semanticKey.nullish(),
+  validFrom: datetime.optional(), validTo: datetime.nullish(), botPrincipalId: id.nullish(), spaceId: id.nullish(),
+};
+export const MemoryUpsertSchema = z.object({
+  ...edits, memoryId: id.optional(), kind: MemoryKindSchema, content: edits.content.unwrap(), ownerPrincipalId: id.optional(),
+  evidenceKind: evidenceKind.optional(), sourceRefs: z.array(sourceRef).min(1).max(100),
+  confidence: z.number().min(0).max(1).nullish(), expectedRevision: expectedRevision.default(0),
+});
+export const MemoryListSchema = z.object({
+  scope: ScopeSchema.optional(), includeMixed: z.boolean().default(true), status: MemoryStatusSchema.optional(),
+  kind: MemoryKindSchema.optional(), semanticKey: semanticKey.optional(), spaceId: id.optional(),
+  asOf: datetime.optional(), limit: z.number().int().min(1).max(100).default(20), cursor: z.string().max(2048).optional(),
+});
+export const MemoryReviewSchema = z.object({
+  ...edits, memoryId: id, expectedRevision: RevisionSchema, decision: z.enum(["confirm", "reject"]), reason: reason.optional(),
+  supersedeConflicts: z.boolean().optional(), supersedeMemoryIds: z.array(id).max(100).optional(),
+});
+export const MemoryInvalidateSchema = z.object({
+  memoryId: id, expectedRevision: RevisionSchema, reason, supersededByMemoryId: id.optional(), validTo: datetime.optional(),
+});
+export const MemoryDeleteSchema = z.object({ memoryId: id, expectedRevision: RevisionSchema, reason: reason.optional() });
+
+export const memoryFragmentSchema = z.object({
+  memoryId: id, kind: MemoryKindSchema, scope: ScopeSchema, visibility: MemoryVisibilitySchema,
+  classification: ClassificationSchema, content: z.string(), sourceRefs: z.array(sourceRef),
+  revision: RevisionSchema, validFrom: datetime, validTo: datetime.nullable(),
+});
+const memoryViewSchema = memoryFragmentSchema.extend({
+  ownerPrincipalId: id, botPrincipalId: id.nullable(), spaceId: id.nullable(), evidenceKind,
+  semanticKey: z.string().nullable(), confidence: z.number().nullable(), status: MemoryStatusSchema,
+  producerPrincipalId: id, producerKind: z.enum(["human", "agent", "service"]),
+  reviewedBy: id.nullable(), reviewedAt: datetime.nullable(), reviewReason: z.string().nullable(),
+  invalidationReason: z.string().nullable(), supersededByMemoryId: id.nullable(),
+  createdAt: datetime, updatedAt: datetime,
+});
+const mutationOutput = z.object({ memoryId: id, revision: RevisionSchema, status: MemoryStatusSchema, eventId: id });
+
+type MemoryFields = {
+  scope: Scope;
+  visibility: z.infer<typeof MemoryVisibilitySchema>;
+  classification: Classification;
+  owner_principal_id: string;
+  bot_principal_id: string | null;
+  space_id: string | null;
+  kind: z.infer<typeof MemoryKindSchema>;
+  evidence_kind: z.infer<typeof evidenceKind>;
+  semantic_key: string | null;
+  content: string;
+  content_hash: string;
+  source_refs: string[];
+  confidence: number | null;
+  valid_from: Date;
+  valid_to: Date | null;
+};
+export type MemoryRow = MemoryFields & {
+  id: string;
+  workspace_id: string;
+  status: z.infer<typeof MemoryStatusSchema>;
+  revision: string;
+  producer_principal_id: string;
+  producer_kind: OpContext["principal"]["kind"];
+  reviewed_by: string | null;
+  reviewed_at: Date | null;
+  review_reason: string | null;
+  invalidation_reason: string | null;
+  superseded_by_id: string | null;
+  deleted_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export function memoryView(row: MemoryRow): z.infer<typeof memoryViewSchema> {
+  return {
+    memoryId: row.id, scope: row.scope, visibility: row.visibility, classification: row.classification,
+    ownerPrincipalId: row.owner_principal_id, botPrincipalId: row.bot_principal_id, spaceId: row.space_id,
+    kind: row.kind, evidenceKind: row.evidence_kind, semanticKey: row.semantic_key, content: row.content,
+    sourceRefs: row.source_refs, confidence: row.confidence, validFrom: row.valid_from.toISOString(),
+    validTo: row.valid_to?.toISOString() ?? null, status: row.status, revision: Number(row.revision),
+    producerPrincipalId: row.producer_principal_id, producerKind: row.producer_kind, reviewedBy: row.reviewed_by,
+    reviewedAt: row.reviewed_at?.toISOString() ?? null, reviewReason: row.review_reason,
+    invalidationReason: row.invalidation_reason, supersededByMemoryId: row.superseded_by_id,
+    createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+function bindActor(ctx: OpContext, params: unknown[]) {
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+  const subjectSql = subjectParams(subjects, params.length + 1);
+  params.push(...subjects);
+  const actor = '$' + params.push(ctx.principal.id);
+  const actBy = '$' + params.push(subjects.length === 2 ? ctx.actByPrincipal!.id : null);
+  return { subjectSql, actor, actBy, kind: ctx.principal.kind };
+}
+
+function memoryAccessSql(actor: ReturnType<typeof bindActor>, m: string) {
+  const { subjectSql, kind, actor: principal, actBy } = actor;
+  const directOwner = `${m}.owner_principal_id = ${principal} and ${actBy}::text is null`;
+  const owner = kind === "human" ? directOwner
+    : kind === "service" ? `(${actBy}::text is null or ${m}.owner_principal_id = ${actBy})
+      and (${allSubjectsViewWorkspaceSql(subjectSql, m + ".workspace_id")})` : "false";
+  const bot = kind === "human" ? directOwner : kind === "agent"
+    ? `${m}.bot_principal_id = ${principal} and (${actBy}::text is null or ${m}.owner_principal_id = ${actBy})` : "false";
+  return `(${subjectSql.map((s) => subjectAllowsScopeSql(s, m + ".workspace_id", m + ".scope")).join(" and ")})
+    and case ${m}.visibility when 'owner' then (${owner}) when 'bot' then (${bot})
+      when 'project' then ${m}.space_id is not null and
+        (${allSubjectsViewSpaceSql(subjectSql, m + ".space_id", m + ".workspace_id")})
+      else false end
+    and (${principal}::text is not null and (${actBy}::text is null or ${actBy}::text <> ''))`;
+}
+
+export function liveSourceRefsSql(subjects: string[], workspace: string, refs: string) {
+  return `not exists (select 1 from jsonb_array_elements_text(${refs}) source(ref)
+    where exists (select 1 from deleted_resources d where d.workspace_id = ${workspace} and d.resource_ref = source.ref)
+      or (source.ref like 'syno:document:%' and not exists (
+        select 1 from nodes n where n.workspace_id = ${workspace} and n.id = split_part(source.ref, ':', 3)
+          and n.type = 'doc' and n.deleted_at is null and (${allSubjectsViewNodeSql(subjects, "n")}))))`;
+}
+
+export async function sourceRefsAreLive(c: PoolClient, ctx: OpContext, refs: string[]) {
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+  const result = await c.query<{ live: boolean }>(
+    `select ${liveSourceRefsSql(subjectParams(subjects, 3), "$1", "$2::jsonb")} as live`,
+    [ctx.principal.workspace_id, JSON.stringify(refs), ...subjects]);
+  return result.rows[0]!.live;
+}
+
+function liveMemorySql(actor: ReturnType<typeof bindActor>, m: string) {
+  const status = actor.kind === "agent"
+    ? `and (${m}.status in ('active', 'superseded') or (${m}.status = 'candidate' and ${m}.producer_principal_id = ${actor.actor}))` : "";
+  return `${m}.status <> 'deleted' and ${m}.deleted_at is null ${status}
+    and not exists (select 1 from deleted_resources d where d.workspace_id = ${m}.workspace_id
+      and d.resource_ref = 'syno:memory:' || ${m}.id)
+    and ${memoryAccessSql(actor, m)} and ${liveSourceRefsSql(actor.subjectSql, m + ".workspace_id", m + ".source_refs")}`;
+}
+
+export function visibleMemoryChangeSql(ctx: OpContext, params: unknown[], changeAlias: string) {
+  const actor = bindActor(ctx, params);
+  return `(${changeAlias}.memory_id is null or exists (select 1 from memories m
+    where m.workspace_id = ${changeAlias}.workspace_id and m.id = ${changeAlias}.memory_id and ${liveMemorySql(actor, "m")}))`;
+}
+
+export async function readVisibleMemory(c: PoolClient, ctx: OpContext, memoryId: string, revision?: number) {
+  const params: unknown[] = [ctx.principal.workspace_id, memoryId, revision ?? null];
+  const actor = bindActor(ctx, params);
+  const result = await c.query<MemoryRow>(`with current_memory as (
+      select m.id, m.workspace_id, m.scope, m.visibility, m.classification, m.owner_principal_id,
+        m.bot_principal_id, m.space_id, m.kind, m.evidence_kind, m.semantic_key, m.content, m.content_hash,
+        m.source_refs, m.confidence, m.valid_from, m.valid_to, m.status, m.revision, m.producer_principal_id,
+        m.producer_kind, m.reviewed_by, m.reviewed_at, m.review_reason, m.invalidation_reason, m.superseded_by_id,
+        m.deleted_at, m.created_at, m.updated_at
+      from memories m where m.workspace_id = $1 and m.id = $2 and ${liveMemorySql(actor, "m")}
+    ), snapshot as (
+      select m.id, m.workspace_id, r.scope, r.visibility, r.classification, m.owner_principal_id,
+        r.bot_principal_id, r.space_id, r.kind, r.evidence_kind, r.semantic_key, r.content, m.content_hash,
+        r.source_refs, r.confidence, r.valid_from, r.valid_to, r.status, r.revision, m.producer_principal_id,
+        m.producer_kind, m.reviewed_by, m.reviewed_at, m.review_reason, m.invalidation_reason, m.superseded_by_id,
+        m.deleted_at, m.created_at, r.created_at as updated_at
+      from current_memory m join memory_revisions r on r.memory_id = m.id and r.workspace_id = m.workspace_id
+      where r.revision = $3::bigint and m.revision <> $3
+    ) select m.* from current_memory m where $3 is null or m.revision = $3
+      union all select s.* from snapshot s where ${liveMemorySql(actor, "s")}`, params);
+  if (!result.rows[0]) throw new AppError("not_found", "Memory is unavailable");
+  return result.rows[0];
+}
+
+export async function canReadDeletedMemory(c: PoolClient, ctx: OpContext, memoryId: string) {
+  const params: unknown[] = [ctx.principal.workspace_id, memoryId];
+  const actor = bindActor(ctx, params);
+  const result = await c.query(`select 1 from memories m where m.workspace_id = $1 and m.id = $2
+    and m.status = 'deleted' and ${memoryAccessSql(actor, "m")}`, params);
+  return Boolean(result.rowCount);
+}
+
+const workspaceTarget = (_input: unknown, ctx: OpContext) => ({ type: "workspace" as const, id: ctx.principal.workspace_id, anyScope: true });
+const listCursor = z.object({ updatedAt: datetime, id, binding: z.string() });
+
+export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: z.output<typeof MemoryListSchema>,
+  after?: Pick<z.infer<typeof listCursor>, "updatedAt" | "id">) {
+  if (input.status === "deleted" || (ctx.principal.kind === "agent" && input.status && !["active", "candidate"].includes(input.status))) return [];
+  const statuses = input.status ? [input.status] : input.asOf ? ["active", "superseded"] : ["active"];
+  const params: unknown[] = [ctx.principal.workspace_id, input.scope ?? null, input.includeMixed, statuses,
+    input.kind ?? null, input.semanticKey ?? null, input.spaceId ?? null, input.asOf ?? null,
+    after?.updatedAt ?? null, after?.id ?? null, input.limit + 1];
+  const actor = bindActor(ctx, params);
+  return (await c.query<MemoryRow & { cursor_time: string }>(`select m.*,
+      to_char(m.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_time from memories m
+    where m.workspace_id = $1 and ($2::text is null or m.scope = $2 or ($3 and m.scope = 'mixed'))
+      and m.status = any($4::text[]) and ($5::text is null or m.kind = $5)
+      and ($6::text is null or m.semantic_key = $6) and ($7::text is null or m.space_id = $7)
+      and m.valid_from <= coalesce($8::timestamptz, now())
+      and (m.valid_to is null or m.valid_to > coalesce($8::timestamptz, now()))
+      and ($9::timestamptz is null or (m.updated_at, m.id) < ($9, $10::text))
+      and ${liveMemorySql(actor, "m")}
+    order by m.updated_at desc, m.id desc limit $11`, params)).rows;
+}
+
+function reviewAuthorizationSql(actor: ReturnType<typeof bindActor>, m: string) {
+  const approval = actor.subjectSql.map((subject) => `exists (select 1 from grants g
+    where g.workspace_id = ${m}.workspace_id and g.subject = ${subject}
+      and (g.expires_at is null or g.expires_at > now()) and (
+        (g.object = 'workspace:' || ${m}.workspace_id and g.relation = 'owner') or (
+          ${m}.visibility = 'project' and g.object = 'space:' || ${m}.space_id
+            and g.relation in ('approver','editor','publisher','owner'))))`).join(" and ");
+  return `((${actor.actBy}::text is null and ${m}.owner_principal_id = ${actor.actor}) or (${approval}))`;
+}
+
+export async function countMemoryCandidates(c: PoolClient, ctx: OpContext) {
+  if (ctx.principal.kind !== "human") return 0;
+  const params: unknown[] = [ctx.principal.workspace_id];
+  const actor = bindActor(ctx, params);
+  const result = await c.query<{ count: number }>(`select count(*)::int as count from memories m
+    where m.workspace_id = $1 and m.status = 'candidate' and ${liveMemorySql(actor, "m")}
+      and ${reviewAuthorizationSql(actor, "m")}`, params);
+  return result.rows[0]!.count;
+}
+
+async function assertCanReview(c: PoolClient, ctx: OpContext, row: MemoryRow) {
+  await assertScope(c, ctx.principal, ctx.actByPrincipal, row.scope);
+  const params: unknown[] = [row.workspace_id, row.id];
+  const actor = bindActor(ctx, params);
+  const result = await c.query(`select 1 from memories m where m.workspace_id = $1 and m.id = $2
+    and ${reviewAuthorizationSql(actor, "m")}`, params);
+  if (ctx.principal.kind !== "human" || !result.rowCount) throw new AppError("forbidden", "Memory reviewer permission required");
+  if (row.visibility === "project") {
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: row.space_id! });
+  }
+}
+
+async function assertWriteVisibility(c: PoolClient, ctx: OpContext, fields: MemoryFields) {
+  await assertScope(c, ctx.principal, ctx.actByPrincipal, fields.scope);
+  if (fields.visibility === "project" && !fields.space_id) throw new AppError("bad_request", "Project memory requires a space");
+  if (fields.space_id) {
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: fields.space_id });
+  }
+  if (fields.visibility === "bot") {
+    if (!fields.bot_principal_id) throw new AppError("bad_request", "Bot memory requires a bot principal");
+    if (ctx.principal.kind === "agent" && ctx.principal.id !== fields.bot_principal_id) {
+      throw new AppError("forbidden", "Bot memory must belong to the authenticated bot");
+    }
+  }
+  if (ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id &&
+      ctx.actByPrincipal.id !== fields.owner_principal_id && fields.visibility !== "project") {
+    throw new AppError("forbidden", "Delegating principal must own the memory");
+  }
+  if (fields.bot_principal_id) {
+    const bot = await c.query("select 1 from principals where workspace_id = $1 and id = $2 and kind = 'agent' and status = 'active'",
+      [ctx.principal.workspace_id, fields.bot_principal_id]);
+    if (!bot.rowCount) throw new AppError("bad_request", "Bot principal is unavailable in this workspace");
+  }
+}
+
+async function assertCanEdit(c: PoolClient, ctx: OpContext, row: MemoryRow, allowProducer: boolean) {
+  await assertScope(c, ctx.principal, ctx.actByPrincipal, row.scope);
+  const directOwner = ctx.principal.kind === "human" && (!ctx.actByPrincipal || ctx.actByPrincipal.id === ctx.principal.id) &&
+    ctx.principal.id === row.owner_principal_id;
+  if (!directOwner && (!allowProducer || ctx.principal.id !== row.producer_principal_id)) {
+    throw new AppError("forbidden", "Memory edit permission required");
+  }
+  await assertWriteVisibility(c, ctx, row);
+}
+
+export async function assertMemoryMutationAccess(c: PoolClient, ctx: OpContext, memoryId: string,
+  operation: "upsert" | "review" | "invalidate" | "delete", scope: Scope, phase: "execute" | "submission" | "replay") {
+  await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", workspaceTarget(null, ctx));
+  const row = (await c.query<MemoryRow>("select * from memories where workspace_id = $1 and id = $2",
+    [ctx.principal.workspace_id, memoryId])).rows[0];
+  if (!row || (scope !== row.scope && row.scope !== "mixed") || (row.status === "deleted" && operation !== "delete")) {
+    throw new AppError("not_found", "Memory is unavailable");
+  }
+  if (phase === "submission" && row.status === "candidate") {
+    if (await resolveOwner(c, ctx, row.owner_principal_id) !== row.owner_principal_id) {
+      throw new AppError("forbidden", "Memory owner is unavailable");
+    }
+    await assertWriteVisibility(c, ctx, row);
+  } else if (operation === "review" || operation === "delete") await assertCanReview(c, ctx, row);
+  else await assertCanEdit(c, ctx, row, true);
+  if (phase !== "execute" && (operation === "upsert" || (operation === "review" && row.status === "active")) &&
+      !await sourceRefsAreLive(c, ctx, row.source_refs)) throw new AppError("forbidden", "Memory evidence is unavailable");
+  return row;
+}
+
+async function lockMemoryWrites(c: PoolClient, ctx: OpContext) {
+  // Serializes candidate deduplication and review of overlapping intervals.
+  await c.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", ["memories:" + ctx.principal.workspace_id]);
+}
+
+async function loadMemoryForWrite(c: PoolClient, ctx: OpContext, memoryId: string) {
+  const row = (await c.query<MemoryRow>(`select m.* from memories m where m.workspace_id = $1 and m.id = $2
+    and m.status <> 'deleted' and not exists (select 1 from deleted_resources d
+      where d.workspace_id = m.workspace_id and d.resource_ref = 'syno:memory:' || m.id) for update`,
+    [ctx.principal.workspace_id, memoryId])).rows[0];
+  if (!row) throw new AppError("not_found", "Memory is unavailable");
+  return row;
+}
+
+function checkRevision(row: MemoryRow, revision: number) {
+  if (Number(row.revision) !== revision) throw new AppError("conflict", "Memory revision has changed", { currentRevision: Number(row.revision) });
+}
+
+async function resolveOwner(c: PoolClient, ctx: OpContext, requested?: string) {
+  const { principal, actByPrincipal } = ctx;
+  const defaultOwner = actByPrincipal?.kind === "human" ? actByPrincipal.id : principal.kind === "human" ? principal.id : principal.owner_id;
+  if (requested && principal.kind !== "service" && requested !== defaultOwner) {
+    throw new AppError("forbidden", "Cannot create memory for this owner");
+  }
+  const ownerId = requested ?? defaultOwner;
+  if (!ownerId && principal.kind !== "service") throw new AppError("forbidden", "Memory requires an active human owner");
+  const owner = await c.query<{ id: string }>(`select p.id from principals p where p.workspace_id = $1 and p.kind = 'human'
+    and p.status = 'active' and (p.id = $2 or ($2::text is null and exists (select 1 from grants g
+      where g.workspace_id = p.workspace_id and g.subject = 'principal:' || p.id and g.object = 'workspace:' || p.workspace_id
+        and g.relation = 'owner' and (g.expires_at is null or g.expires_at > now())))) order by p.created_at, p.id limit 1`,
+    [principal.workspace_id, ownerId ?? null]);
+  if (!owner.rows[0]) throw new AppError("forbidden", "Memory requires an active human owner");
+  return owner.rows[0].id;
+}
+
+function editFields(fields: MemoryFields, input: z.output<z.ZodObject<typeof edits>>): MemoryFields {
+  const content = input.content ?? fields.content;
+  const result = {
+    ...fields, scope: input.scope ?? fields.scope, visibility: input.visibility ?? fields.visibility,
+    classification: input.classification ?? fields.classification, content, content_hash: sha256Hex(content),
+    semantic_key: input.semanticKey === undefined ? fields.semantic_key : input.semanticKey,
+    bot_principal_id: input.botPrincipalId === undefined ? fields.bot_principal_id : input.botPrincipalId,
+    space_id: input.spaceId === undefined ? fields.space_id : input.spaceId,
+    valid_from: input.validFrom === undefined ? fields.valid_from : new Date(input.validFrom),
+    valid_to: input.validTo === undefined ? fields.valid_to : input.validTo === null ? null : new Date(input.validTo),
+  };
+  if (result.valid_to && result.valid_to < result.valid_from) throw new AppError("bad_request", "Memory validity ends before it starts");
+  return result;
+}
+
+function fieldValues(f: MemoryFields) {
+  return [f.scope, f.visibility, f.classification, f.owner_principal_id, f.bot_principal_id, f.space_id,
+    f.kind, f.evidence_kind, f.semantic_key, f.content, f.content_hash, JSON.stringify(f.source_refs), f.confidence, f.valid_from, f.valid_to];
+}
+
+async function updateMemory(c: PoolClient, row: MemoryRow, f: MemoryFields, metadata: Partial<MemoryRow> = {}) {
+  const m = { ...row, ...metadata };
+  const res = await c.query<MemoryRow>(`update memories set scope = $1, visibility = $2, classification = $3, owner_principal_id = $4,
+      bot_principal_id = $5, space_id = $6, kind = $7, evidence_kind = $8, semantic_key = $9, content = $10,
+      content_hash = $11, source_refs = $12::jsonb, confidence = $13, valid_from = $14, valid_to = $15,
+      status = $16, reviewed_by = $17, reviewed_at = $18, review_reason = $19, invalidation_reason = $20,
+      superseded_by_id = $21, revision = revision + 1, updated_at = now()
+    where workspace_id = $22 and id = $23 and revision = $24 returning *`,
+    [...fieldValues(f), m.status, m.reviewed_by, m.reviewed_at, m.review_reason, m.invalidation_reason,
+      m.superseded_by_id, row.workspace_id, row.id, row.revision]);
+  if (!res.rows[0]) throw new AppError("conflict", "Memory revision has changed");
+  return res.rows[0];
+}
+
+async function recordMemoryUpdate(c: PoolClient, ctx: OpContext, row: MemoryRow, op: string, reason?: string) {
+  await c.query(`insert into memory_revisions (id, memory_id, workspace_id, revision, status, scope, visibility,
+      classification, bot_principal_id, space_id, kind, evidence_kind, semantic_key, content, source_refs,
+      confidence, valid_from, valid_to, actor_id, reason)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20)`,
+    [ulid(), row.id, row.workspace_id, row.revision, row.status, row.scope, row.visibility, row.classification,
+      row.bot_principal_id, row.space_id, row.kind, row.evidence_kind, row.semantic_key, row.content,
+      JSON.stringify(row.source_refs), row.confidence, row.valid_from, row.valid_to, ctx.principal.id, reason ?? null]);
+  await recordChange(c, ctx, { op, riskClass: 1, nodeId: null, memoryId: row.id,
+    payload: { memoryId: row.id, revision: Number(row.revision), status: row.status }, inverse: null });
+  const eventId = await emitDomainEvent(c, { workspaceId: row.workspace_id, type: "syno.memory.updated", subjectRef: "syno:memory:" + row.id,
+    resourceKind: "memory", resourceId: row.id, revision: row.revision, scope: row.scope, classification: row.classification,
+    sourceRefs: row.source_refs, correlationId: ctx.correlationId, requestId: ctx.requestId, data: { status: row.status } });
+  return { memoryId: row.id, status: row.status, revision: Number(row.revision), eventId };
+}
+
+export const memoryUpsert = defineOp({
+  name: "memory.upsert", title: "Submit memory", description: "Create or edit a memory candidate backed by evidence.",
+  input: MemoryUpsertSchema, output: mutationOutput, relation: "viewer", target: workspaceTarget,
+  baseRisk: 1, reversible: true, mcp: true,
+  async execute(input, ctx, c) {
+    const workspaceId = ctx.principal.workspace_id;
+    await lockMemoryWrites(c, ctx);
+    const source_refs = [...new Set(input.sourceRefs)].sort();
+    if (!await sourceRefsAreLive(c, ctx, source_refs)) throw new AppError("forbidden", "Memory evidence is unavailable");
+    if (input.expectedRevision > 0) {
+      if (!input.memoryId) throw new AppError("bad_request", "A memory ID is required to edit a candidate");
+      const row = await loadMemoryForWrite(c, ctx, input.memoryId);
+      await assertCanEdit(c, ctx, row, true);
+      checkRevision(row, input.expectedRevision);
+      if (row.status !== "candidate") throw new AppError("conflict", "Only candidates can be edited");
+      if (input.ownerPrincipalId && input.ownerPrincipalId !== row.owner_principal_id) throw new AppError("forbidden", "Memory owner is immutable");
+      const fields = editFields({ ...row, kind: input.kind, source_refs, evidence_kind: input.evidenceKind ?? row.evidence_kind,
+        confidence: input.confidence === undefined ? row.confidence : input.confidence }, input);
+      await assertWriteVisibility(c, ctx, fields);
+      return recordMemoryUpdate(c, ctx, await updateMemory(c, row, fields), "memory.upsert");
+    }
+    const allowedScopes = ctx.principal.allowed_scopes;
+    const defaultScope = ctx.principal.kind !== "human" && allowedScopes?.length === 1 ? allowedScopes[0]! : "mixed";
+    const fields = editFields({ scope: defaultScope, visibility: "owner", classification: "personal",
+      owner_principal_id: await resolveOwner(c, ctx, input.ownerPrincipalId),
+      bot_principal_id: (input.visibility === "bot" && ctx.principal.kind === "agent") ? ctx.principal.id : null,
+      space_id: null, kind: input.kind, evidence_kind: input.evidenceKind ?? "observation", semantic_key: null,
+      content: input.content, content_hash: "", source_refs, confidence: input.confidence ?? null,
+      valid_from: (await c.query<{ now: Date }>("select now()")).rows[0]!.now, valid_to: null }, input);
+    await assertWriteVisibility(c, ctx, fields);
+    const duplicate = await c.query<{ id: string; revision: string; event_id: string }>(`select m.id, m.revision,
+        (select e.event_id from domain_events e where e.workspace_id = m.workspace_id and e.subject_ref = 'syno:memory:' || m.id
+          and e.revision = m.revision order by e.seq desc limit 1) as event_id
+      from memories m where m.workspace_id = $1 and m.owner_principal_id = $2 and m.scope = $3 and m.visibility = $4
+        and m.bot_principal_id is not distinct from $5 and m.space_id is not distinct from $6 and m.kind = $7
+        and coalesce(m.semantic_key, m.content_hash) = $8 and m.source_refs = $9::jsonb and m.status = 'candidate'
+        and not exists (select 1 from deleted_resources d where d.workspace_id = m.workspace_id
+          and d.resource_ref = 'syno:memory:' || m.id)
+      order by m.id limit 1`, [workspaceId, fields.owner_principal_id, fields.scope, fields.visibility, fields.bot_principal_id,
+      fields.space_id, fields.kind, fields.semantic_key ?? fields.content_hash, JSON.stringify(source_refs)]);
+    const existing = duplicate.rows[0];
+    if (existing) {
+      // The existing candidate already carries an audited creation or update.
+      ctx.audit.audited = true;
+      return { memoryId: existing.id, status: "candidate" as const, revision: Number(existing.revision), eventId: existing.event_id };
+    }
+    const inserted = await c.query<MemoryRow>(`insert into memories (scope, visibility, classification, owner_principal_id,
+      bot_principal_id, space_id, kind, evidence_kind, semantic_key, content, content_hash, source_refs, confidence,
+      valid_from, valid_to, id, workspace_id, producer_principal_id, producer_kind)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17,$18,$19) returning *`,
+    [...fieldValues(fields), ulid(), workspaceId, ctx.principal.id, ctx.principal.kind]);
+    return recordMemoryUpdate(c, ctx, inserted.rows[0]!, "memory.upsert");
+  },
+});
+
+export const memoryList = defineOp({
+  name: "memory.list", title: "List memories", description: "List memories visible at the requested time.",
+  input: MemoryListSchema, output: z.object({ memories: z.array(memoryViewSchema), nextCursor: z.string().nullable() }),
+  relation: "viewer", target: workspaceTarget, baseRisk: 0, reversible: false, readOnly: true, mcp: true,
+  async execute(input, ctx, c) {
+    const { cursor: _cursor, limit: _limit, ...filters } = input;
+    const epoch = (await c.query<{ grant_epoch: string }>("select grant_epoch from workspaces where id = $1",
+      [ctx.principal.workspace_id])).rows[0]?.grant_epoch;
+    const binding = sha256Hex(canonicalJson({ filters, epoch, workspace: ctx.principal.workspace_id,
+      subjects: accessSubjects(ctx.principal, ctx.actByPrincipal) }));
+    let after: z.infer<typeof listCursor> | undefined;
+    if (input.cursor) {
+      try { after = listCursor.parse(JSON.parse(Buffer.from(input.cursor, "base64url").toString())); }
+      catch { throw new AppError("bad_request", "Invalid memory cursor"); }
+      if (after.binding !== binding) throw new AppError("conflict", "Memory cursor expired");
+    }
+    const rows = await listVisibleMemories(c, ctx, input, after);
+    const page = rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return { memories: page.map(memoryView), nextCursor: last && rows.length > input.limit
+      ? Buffer.from(JSON.stringify({ updatedAt: last.cursor_time, id: last.id, binding })).toString("base64url") : null };
+  },
+});
+
+export const memoryGet = defineOp({
+  name: "memory.get", title: "Get memory", description: "Read a memory or one of its revisions with current access controls.",
+  input: z.object({ memoryId: id, revision: RevisionSchema.optional() }), output: memoryViewSchema,
+  relation: "viewer", target: workspaceTarget, baseRisk: 0, reversible: false, readOnly: true, mcp: true,
+  async execute(input, ctx, c) { return memoryView(await readVisibleMemory(c, ctx, input.memoryId, input.revision)); },
+});
+
+const closeAt = (row: MemoryRow, at: Date) => new Date(Math.max(row.valid_from.getTime(), Math.min(row.valid_to?.getTime() ?? Infinity, at.getTime())));
+
+export const memoryReview = defineOp({
+  name: "memory.review", title: "Review memory", description: "Confirm or reject a memory candidate and resolve contradictions.",
+  input: MemoryReviewSchema, output: mutationOutput, relation: "viewer", target: workspaceTarget,
+  baseRisk: 1, reversible: true, humanOnly: true, mcp: false,
+  async execute(input, ctx, c) {
+    await lockMemoryWrites(c, ctx);
+    const row = await loadMemoryForWrite(c, ctx, input.memoryId);
+    await assertCanReview(c, ctx, row);
+    checkRevision(row, input.expectedRevision);
+    if (row.status !== "candidate") throw new AppError("conflict", "Only candidates can be reviewed");
+    const confirmed = input.decision === "confirm";
+    const fields = confirmed ? editFields(row, input) : row;
+    if (confirmed) {
+      await assertWriteVisibility(c, ctx, fields);
+      if (!fields.source_refs.length || !await sourceRefsAreLive(c, ctx, fields.source_refs)) {
+        throw new AppError("forbidden", "Memory evidence is unavailable");
+      }
+      if (fields.semantic_key !== null) {
+        const conflicts = await c.query<MemoryRow>(`select * from memories where workspace_id = $1 and owner_principal_id = $2
+          and id <> $3 and semantic_key = $4 and status = 'active' and content_hash <> $5
+          and tstzrange(valid_from, valid_to, '[)') && tstzrange($6, $7, '[)') order by id for update`,
+          [row.workspace_id, row.owner_principal_id, row.id, fields.semantic_key, fields.content_hash, fields.valid_from, fields.valid_to]);
+        for (const old of conflicts.rows) await assertCanReview(c, ctx, old);
+        const missing = conflicts.rows.filter((item) => !input.supersedeConflicts && !input.supersedeMemoryIds?.includes(item.id));
+        if (missing.length) throw new AppError("conflict", "Overlapping active memories contradict this candidate",
+          { conflictingMemoryIds: missing.map((item) => item.id) });
+        for (const old of conflicts.rows) {
+          const updated = await updateMemory(c, old, { ...old, valid_to: closeAt(old, fields.valid_from) },
+            { status: "superseded", superseded_by_id: row.id });
+          await recordMemoryUpdate(c, ctx, updated, "memory.review", input.reason);
+        }
+      }
+    }
+    const updated = await updateMemory(c, row, fields, { status: confirmed ? "active" : "rejected",
+      reviewed_by: ctx.principal.id, reviewed_at: new Date(), review_reason: input.reason ?? null });
+    return recordMemoryUpdate(c, ctx, updated, "memory.review", input.reason);
+  },
+});
+
+export const memoryInvalidate = defineOp({
+  name: "memory.invalidate", title: "Invalidate memory", description: "End a memory's validity while preserving its history.",
+  input: MemoryInvalidateSchema, output: mutationOutput, relation: "viewer", target: workspaceTarget,
+  baseRisk: 1, reversible: true, mcp: true,
+  async execute(input, ctx, c) {
+    await lockMemoryWrites(c, ctx);
+    const row = await loadMemoryForWrite(c, ctx, input.memoryId);
+    await assertCanEdit(c, ctx, row, true);
+    checkRevision(row, input.expectedRevision);
+    if (input.supersededByMemoryId) {
+      if (row.id === input.supersededByMemoryId) throw new AppError("bad_request", "Memory cannot supersede itself");
+      const replacement = await readVisibleMemory(c, ctx, input.supersededByMemoryId);
+      if (replacement.owner_principal_id !== row.owner_principal_id) throw new AppError("forbidden", "Replacement must belong to the same owner");
+    }
+    const updated = await updateMemory(c, row, { ...row, valid_to: closeAt(row, input.validTo ? new Date(input.validTo) : new Date()) }, {
+      status: input.supersededByMemoryId || row.status === "active" ? "superseded" : row.status,
+      superseded_by_id: input.supersededByMemoryId ?? row.superseded_by_id, invalidation_reason: input.reason,
+    });
+    return recordMemoryUpdate(c, ctx, updated, "memory.invalidate", input.reason);
+  },
+});
+
+export const memoryDelete = defineOp({
+  name: "memory.delete", title: "Permanently delete memory", description: "Erase memory content, evidence and revisions.",
+  input: MemoryDeleteSchema, output: mutationOutput.omit({ eventId: true }).extend({ deletionRef: id }), relation: "viewer", target: workspaceTarget,
+  baseRisk: 2, reversible: false, humanOnly: true, mcp: false,
+  async execute(input, ctx, c) {
+    await lockMemoryWrites(c, ctx);
+    const row = await loadMemoryForWrite(c, ctx, input.memoryId);
+    await assertCanReview(c, ctx, row);
+    checkRevision(row, input.expectedRevision);
+    const revision = input.expectedRevision + 1;
+    await c.query("delete from memory_revisions where workspace_id = $1 and memory_id = $2", [row.workspace_id, row.id]);
+    await c.query(`update memories set status = 'deleted', content = '', content_hash = $3, source_refs = '[]'::jsonb,
+      semantic_key = null, confidence = null, review_reason = null, invalidation_reason = null,
+      deleted_at = now(), updated_at = now(), revision = $4 where workspace_id = $1 and id = $2`,
+    [row.workspace_id, row.id, sha256Hex(""), revision]);
+    await recordChange(c, ctx, { op: "memory.delete", riskClass: 2, nodeId: null, memoryId: row.id,
+      payload: { scrubbed: true, resourceRef: "syno:memory:" + row.id }, inverse: null });
+    const record = await recordPermanentDeletion(c, ctx, { id: row.id, kind: "memory", revision: String(revision), scope: row.scope,
+      classification: row.classification, reason: input.reason });
+    if (!record) throw new AppError("conflict", "Memory is already deleted");
+    return { memoryId: row.id, status: "deleted" as const, revision, deletionRef: record.deletionRef };
+  },
+});

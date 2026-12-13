@@ -2,11 +2,14 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
 import type { ChangeRow } from "@syno/db";
 import type { OpContext, RiskClass } from "./types.js";
+import { DOCUMENT_UPDATE_OPS, projectDocumentUpdates, type ResourceKind } from "./domain-events.js";
 
 export interface RecordChangeInput {
   op: string;
   riskClass: RiskClass;
   nodeId: string | null;
+  memoryId?: string;
+  documentIds?: string[];
   proposalId?: string | null;
   payload: Record<string, unknown>;
   inverse: Record<string, unknown> | null;
@@ -54,9 +57,11 @@ export async function recordChange(
     riskClass: effectiveRisk,
     status: input.status ?? "applied",
   };
-  const hash = sha256Hex(
-    canonicalJson({ prevHash, meta, payload: input.payload, inverse: input.inverse }),
-  );
+  const payload = JSON.stringify(input.payload);
+  const inverse = input.inverse ? JSON.stringify(input.inverse) : null;
+  const payloadHash = sha256Hex(canonicalJson(JSON.parse(payload)));
+  const inverseHash = inverse === null ? null : sha256Hex(canonicalJson(JSON.parse(inverse)));
+  const hash = sha256Hex(canonicalJson({ prevHash, meta, payloadHash, inverseHash }));
 
   const id = ulid();
   const actBy = ctx.actByPrincipal?.id ?? null;
@@ -71,8 +76,8 @@ export async function recordChange(
     `insert into changes
       (id, workspace_id, principal_id, credential_id, session_id, node_id, proposal_id,
        op, risk_class, payload, inverse, status, prev_hash, hash,
-       act_by, delegation_chain, ip_addr, user_agent)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16::jsonb,$17,$18)
+       act_by, delegation_chain, ip_addr, user_agent, memory_id, payload_hash, inverse_hash)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21)
      returning *`,
     [
       id,
@@ -84,8 +89,8 @@ export async function recordChange(
       input.proposalId ?? ctx.proposalId ?? null,
       input.op,
       effectiveRisk,
-      JSON.stringify(input.payload),
-      input.inverse ? JSON.stringify(input.inverse) : null,
+      payload,
+      inverse,
       input.status ?? "applied",
       prevHash,
       hash,
@@ -93,6 +98,9 @@ export async function recordChange(
       delegationChain,
       ipAddr,
       userAgent,
+      input.memoryId ?? null,
+      payloadHash,
+      inverseHash,
     ],
   );
   const row = res.rows[0];
@@ -101,7 +109,7 @@ export async function recordChange(
   // 事务性 Outbox（docs/02-architecture.md §6.5）：
   // 与业务变更同事务写入 outbox_events，供异步 Webhook 投递器按过滤 DSL 唤醒外部 Runtime。
   // 排除 webhook.* 自身配置变更，避免管理动作反向触发投递风暴。
-  if (!input.op.startsWith("webhook.")) {
+  if (!input.op.startsWith("webhook.") && !input.memoryId) {
     let spaceId: string | null =
       typeof input.payload["spaceId"] === "string" ? input.payload["spaceId"] : null;
     let nodeType: string | null =
@@ -150,6 +158,9 @@ export async function recordChange(
     );
   }
 
+  if (meta.status === "applied" && DOCUMENT_UPDATE_OPS.has(input.op) && !ctx.deferDocumentEvents) {
+    await projectDocumentUpdates(c, ctx, input.documentIds ?? (input.nodeId ? [input.nodeId] : []));
+  }
   ctx.audit.audited = true;
   return row;
 }
@@ -187,12 +198,16 @@ export async function verifyAuditChain(
       risk_class: number;
       payload: Record<string, unknown>;
       inverse: Record<string, unknown> | null;
+      payload_hash: string | null;
+      inverse_hash: string | null;
+      content_scrubbed_at: Date | null;
       status: string;
       prev_hash: string | null;
       hash: string;
     }>(
       `select seq, workspace_id, principal_id, credential_id, session_id, node_id,
-              op, risk_class, payload, inverse, status, prev_hash, hash
+              op, risk_class, payload, inverse, status, prev_hash, hash,
+              payload_hash, inverse_hash, content_scrubbed_at
          from changes
         where workspace_id = $1
           and seq > $2::bigint
@@ -214,10 +229,14 @@ export async function verifyAuditChain(
         riskClass: row.risk_class,
         status: row.status,
       };
-      const expected = sha256Hex(
-        canonicalJson({ prevHash, meta, payload: row.payload, inverse: row.inverse }),
+      const expected = sha256Hex(canonicalJson(row.payload_hash === null
+        ? { prevHash, meta, payload: row.payload, inverse: row.inverse }
+        : { prevHash, meta, payloadHash: row.payload_hash, inverseHash: row.inverse_hash }));
+      const corruptContent = row.payload_hash !== null && row.content_scrubbed_at === null && (
+        sha256Hex(canonicalJson(row.payload)) !== row.payload_hash ||
+        (row.inverse === null ? null : sha256Hex(canonicalJson(row.inverse))) !== row.inverse_hash
       );
-      if (row.prev_hash !== prevHash || row.hash !== expected) {
+      if (row.prev_hash !== prevHash || row.hash !== expected || corruptContent) {
         const headRes = await db.query<{ hash: string }>(
           "select hash from changes where workspace_id = $1 order by seq desc limit 1",
           [workspaceId],
@@ -243,4 +262,23 @@ export async function verifyAuditChain(
     brokenAt: null,
     headHash: prevHash,
   };
+}
+
+export async function scrubDeletedResourceArtifacts(c: PoolClient, workspaceId: string, kind: ResourceKind, id: string) {
+  const column = kind === "document" ? "node_id" : "memory_id";
+  const ref = `syno:${kind}:${id}`;
+  await c.query(`update changes set
+      payload = case when payload_hash is not null then jsonb_build_object('scrubbed', true, 'resourceRef', $3::text) else payload end,
+      inverse = case when payload_hash is not null then null else inverse end,
+      after_doc = null,
+      content_scrubbed_at = case when payload_hash is not null then coalesce(content_scrubbed_at, now()) else content_scrubbed_at end
+    where workspace_id = $1 and ${column} = $2`, [workspaceId, id, ref]);
+  const matchingOutbox = `select o.id from outbox_events o join changes ch on ch.id = o.change_id
+    where o.workspace_id = $1 and ch.workspace_id = $1 and ch.${column} = $2`;
+  await c.query(`update outbox_events set payload = '{}'::jsonb, node_title = null
+    where id in (${matchingOutbox})`, [workspaceId, id]);
+  await c.query(`update webhook_deliveries set request_body = jsonb_build_object('scrubbed', true), response_excerpt = null
+    where workspace_id = $1 and outbox_id in (${matchingOutbox})`, [workspaceId, id]);
+  await c.query(`update domain_events set source_refs = '[]'::jsonb
+    where workspace_id = $1 and subject_ref = $2 and source_refs <> '[]'::jsonb`, [workspaceId, ref]);
 }

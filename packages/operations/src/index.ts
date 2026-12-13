@@ -53,6 +53,7 @@ import {
   recordUpdate,
 } from "./ops/collections.js";
 import { search } from "./ops/search.js";
+import { memoryUpsert, memoryList, memoryGet, memoryReview, memoryInvalidate, memoryDelete } from "./ops/memories.js";
 export { MIN_TRUST_TIERS } from "./epistemic.js";
 import { contextPack } from "./epistemic.js";
 import {
@@ -223,6 +224,7 @@ export {
   RevisionSchema,
   assertDelegatedAccess,
   accessSubjects,
+  allSubjectsViewNodeSql,
   subjectParams,
   visibleProposalTargetsSql,
   effectiveAccessSatisfies,
@@ -256,7 +258,13 @@ export {
   type ActionCapability,
   type ActionDecision,
 } from "./access-matrix.js";
-export { recordChange } from "./audit.js";
+export { recordChange, scrubDeletedResourceArtifacts } from "./audit.js";
+export * from "./domain-events.js";
+export * from "./deletion-ledger.js";
+export {
+  MemoryUpsertSchema, MemoryListSchema, MemoryReviewSchema, MemoryInvalidateSchema, MemoryDeleteSchema,
+  assertMemoryMutationAccess, canReadDeletedMemory, memoryView, readVisibleMemory, sourceRefsAreLive,
+} from "./ops/memories.js";
 export { queryBacklinks } from "./links.js";
 export { readFileBytes, filesDir } from "./ops/files.js";
 export {
@@ -562,6 +570,12 @@ const ALL: AnyOp[] = [
   recordCreate,
   recordUpdate,
   search,
+  memoryUpsert,
+  memoryList,
+  memoryGet,
+  memoryReview,
+  memoryInvalidate,
+  memoryDelete,
   contextPack,
   changeList,
   changeVerify,
@@ -855,7 +869,7 @@ export class OperationRegistry {
         const { expectedRevision } = input as { expectedRevision?: number };
         if (target.type === "node" && expectedRevision !== undefined) {
           const result = await c.query<{ revision: string }>(
-            "select revision from nodes where id = $1 and deleted_at is null for update", [target.id]);
+            `select revision from nodes where id = $1 ${target.includeDeleted ? "" : "and deleted_at is null"} for update`, [target.id]);
           if (!result.rows[0]) throw new AppError("not_found", "Node does not exist");
           assertExpectedRevision(result.rows[0], expectedRevision);
         }

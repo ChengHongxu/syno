@@ -65,6 +65,9 @@ export interface EmbeddingProviderLike {
 }
 
 export interface OpContext {
+  correlationId?: string;
+  requestId?: string;
+  deferDocumentEvents?: boolean;
   principal: PrincipalRow;
   credentialId: string | null;
   sessionId: string | null;

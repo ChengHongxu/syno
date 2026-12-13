@@ -23,7 +23,7 @@ export function effectiveNodeTagsSql(alias: string, spaceId = `${alias}.space_id
   };
 }
 
-function subjectAllowsScopeSql(subject: string, workspace: string, scope: string): string {
+export function subjectAllowsScopeSql(subject: string, workspace: string, scope: string): string {
   return `exists (select 1 from principals scope_actor
     where scope_actor.workspace_id = ${workspace} and scope_actor.id = substring(${subject} from 11)
       and scope_actor.status = 'active'

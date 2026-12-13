@@ -5,6 +5,7 @@ import { AppError } from "@syno/shared";
 import { defineOp, type OpContext } from "../types.js";
 import { accessSubjects, allSubjectsViewNodeSql, assertDelegatedAccess, hasWorkspaceRelation, subjectOf, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
 import { recordChange } from "../audit.js";
+import { countMemoryCandidates } from "./memories.js";
 import { expandedHiddenSet, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
 
 /**
@@ -32,6 +33,7 @@ export interface InboxCounts {
   mentions: number;
   stale: number;
   failedTasks: number;
+  memoryCandidates: number;
   total: number;
 }
 
@@ -188,13 +190,15 @@ async function computeInboxCounts(
   }
   const stale = Number(row?.stale ?? 0);
   const failedTasks = Number(row?.failed_tasks ?? 0);
+  const memoryCandidates = await countMemoryCandidates(c, ctx);
 
   return {
     proposals,
     mentions,
     stale,
     failedTasks,
-    total: proposals + mentions + stale + failedTasks,
+    memoryCandidates,
+    total: proposals + mentions + stale + failedTasks + memoryCandidates,
   };
 }
 
@@ -203,6 +207,7 @@ const InboxCountsSchema = z.object({
   mentions: z.number(),
   stale: z.number(),
   failedTasks: z.number(),
+  memoryCandidates: z.number(),
   total: z.number(),
 });
 

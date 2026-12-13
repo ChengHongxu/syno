@@ -342,7 +342,7 @@ export async function dispatchDelivery(
           set status = $2,
               http_status = $3,
               duration_ms = $4,
-              response_excerpt = $5,
+              response_excerpt = case when request_body = '{"scrubbed":true}'::jsonb then null else $5 end,
               error_message = $6,
               next_retry_at = $7,
               delivered_at = case when $2 = 'success' then now() else delivered_at end

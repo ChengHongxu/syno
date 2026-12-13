@@ -72,6 +72,14 @@ async function systemTransaction<T>(
   }, begin);
 }
 
+const commitCallbacks = new WeakMap<pg.PoolClient, Array<() => Promise<void>>>();
+
+export function onTransactionCommit(client: pg.PoolClient, callback: () => Promise<void>): void {
+  const callbacks = commitCallbacks.get(client);
+  if (!callbacks) throw new Error("A managed transaction is required");
+  callbacks.push(callback);
+}
+
 /** 事务包装。所有写操作都必须走这里——这是「同一个门」的第一层。 */
 export async function tx<T>(
   pool: pg.Pool,
@@ -79,18 +87,23 @@ export async function tx<T>(
   begin: "begin" | "begin isolation level repeatable read read only" = "begin",
 ): Promise<T> {
   const client = await pool.connect();
+  const callbacks: Array<() => Promise<void>> = [];
+  commitCallbacks.set(client, callbacks);
   let discard = false;
+  let out: T;
   try {
     await client.query(begin);
-    const out = await fn(client);
+    out = await fn(client);
     await client.query("commit");
-    return out;
   } catch (e) {
     await client.query("rollback").catch(() => { discard = true; });
     throw e;
   } finally {
+    commitCallbacks.delete(client);
     client.release(discard);
   }
+  for (const callback of callbacks) await callback();
+  return out;
 }
 
 export type Scope = "personal" | "work" | "mixed";
@@ -150,6 +163,10 @@ export type ChangeRow = {
   credential_id: string | null;
   session_id: string | null;
   node_id: string | null;
+  memory_id: string | null;
+  payload_hash: string | null;
+  inverse_hash: string | null;
+  content_scrubbed_at: Date | null;
   proposal_id: string | null;
   op: string;
   risk_class: number;

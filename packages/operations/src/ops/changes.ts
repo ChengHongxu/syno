@@ -19,6 +19,7 @@ import { syncNodeMentions } from "../mentions.js";
 import { restoreNodeProps, type NodePropsInverse } from "./nodes.js";
 import { captureNodeRevision } from "./revisions.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { visibleMemoryChangeSql } from "./memories.js";
 
 export interface ChangeView {
   seq: string;
@@ -141,6 +142,9 @@ export const changeList = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const params: unknown[] = [ctx.principal.workspace_id, input.nodeId ?? null, input.sessionId ?? null,
+      input.principalId ?? null, input.proposalId ?? null, input.limit, ...subjects];
+    const visibleMemory = visibleMemoryChangeSql(ctx, params, "ch");
     const res = await c.query<{
       seq: string;
       id: string;
@@ -169,17 +173,10 @@ export const changeList = defineOp({
           and ($4::text is null or ch.principal_id = $4)
           and ($5::text is null or ch.proposal_id = $5)
           and ${visibleChangeTargetSql(subjectParams(subjects, 7), "ch")}
+          and ${visibleMemory}
         order by ch.seq desc
         limit $6`,
-      [
-        ctx.principal.workspace_id,
-        input.nodeId ?? null,
-        input.sessionId ?? null,
-        input.principalId ?? null,
-        input.proposalId ?? null,
-        input.limit,
-        ...subjects,
-      ],
+      params,
     );
 
     const nodeIds = [...new Set(res.rows.map((r) => r.node_id).filter((x): x is string => Boolean(x)))];

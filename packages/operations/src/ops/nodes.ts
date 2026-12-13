@@ -3,7 +3,9 @@ import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { NodeMetaRow, NodeRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
-import { recordChange } from "../audit.js";
+import { recordChange, scrubDeletedResourceArtifacts } from "../audit.js";
+import { projectDocumentUpdates } from "../domain-events.js";
+import { projectDocumentDeletions } from "../deletion-ledger.js";
 import {
   bindUncreatedEdges,
   clearOutgoingLinks,
@@ -984,6 +986,7 @@ export const nodeMove = defineOp({
           : row.parent_id
         : input.parentId;
 
+    let movedIds = [input.nodeId];
     if (spaceChanged) {
       const sp = await c.query<{ id: string }>(
         "select id from spaces where id = $1 and workspace_id = $2",
@@ -1045,6 +1048,7 @@ export const nodeMove = defineOp({
          ) select id from descendants`, [row.id],
       );
       const ids = subtree.rows.map((node) => node.id);
+      movedIds = ids;
       await assertNodeScopes(c, ctx, ids);
       await assertNodeScopes(c, ctx, ids, spaceId);
     }
@@ -1071,6 +1075,7 @@ export const nodeMove = defineOp({
 
     await recordChange(c, ctx, {
       op: "node.move",
+      documentIds: movedIds,
       riskClass: 2,
       nodeId: input.nodeId,
       payload: {
@@ -1308,12 +1313,18 @@ export const nodeUpdateDocument = defineOp({
     if (row.type !== "doc") throw new AppError("not_found", "Document does not exist");
     const { nodeId, title, props, classification, blocks, patches, rationale } = input;
     let result;
-    if (title !== undefined) result = await nodeUpdateTitle.execute({ nodeId, title }, ctx, c);
-    if (props !== undefined || classification !== undefined) {
-      result = await nodeUpdateProps.execute({ nodeId, props: props ?? {}, classification }, ctx, c);
+    ctx.deferDocumentEvents = true;
+    try {
+      if (title !== undefined) result = await nodeUpdateTitle.execute({ nodeId, title }, ctx, c);
+      if (props !== undefined || classification !== undefined) {
+        result = await nodeUpdateProps.execute({ nodeId, props: props ?? {}, classification }, ctx, c);
+      }
+      if (blocks) result = await nodeSetBlocks.execute({ nodeId, blocks, rationale }, ctx, c);
+      if (patches) result = await nodePatchBlocks.execute({ nodeId, patches, rationale }, ctx, c);
+    } finally {
+      ctx.deferDocumentEvents = undefined;
     }
-    if (blocks) result = await nodeSetBlocks.execute({ nodeId, blocks, rationale }, ctx, c);
-    if (patches) result = await nodePatchBlocks.execute({ nodeId, patches, rationale }, ctx, c);
+    await projectDocumentUpdates(c, ctx, [nodeId]);
     return result!;
   },
 });
@@ -1510,19 +1521,29 @@ export const nodeDelete = defineOp({
   description:
     "删除节点及其全部子节点（软删除：标记 deleted_at，数据保留可恢复）。" +
     "删除后 node.list / node.get / 搜索都不再返回这些节点。高风险操作，会记录审计。",
-  input: z.object({ nodeId: z.string(), expectedRevision: RevisionSchema.optional() }),
+  input: z.object({ nodeId: z.string(), expectedRevision: RevisionSchema.optional(), permanent: z.boolean().optional() }),
   output: z.object({
     nodeId: z.string(),
     deletedIds: z.array(z.string()),
     count: z.number(),
     revision: z.number(),
+    deletionRef: z.string().optional(),
   }),
   relation: "editor",
-  target: (input) => ({ type: "node", id: input.nodeId }),
+  target: (input) => ({ type: "node", id: input.nodeId, includeDeleted: input.permanent }),
   baseRisk: 3,
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
+    if (input.permanent) {
+      const revision = (await c.query<{ revision: string }>("select revision from nodes where id = $1 and workspace_id = $2 for update",
+        [input.nodeId, ctx.principal.workspace_id])).rows[0];
+      if (!revision) throw new AppError("not_found", "Node does not exist");
+      assertExpectedRevision(revision, input.expectedRevision);
+      const { purgedIds, deletionRef } = await permanentlyDeleteNode(c, ctx, input.nodeId);
+      return { nodeId: input.nodeId, deletedIds: purgedIds, count: purgedIds.length,
+        revision: Number(revision.revision) + 1, deletionRef };
+    }
     const row = await loadNode(c, input.nodeId, true);
     assertExpectedRevision(row, input.expectedRevision);
     // 软删除不会触发外键级联，子孙节点要自己沿 parent_id 找出来一并标记
@@ -1549,6 +1570,7 @@ export const nodeDelete = defineOp({
       payload: { nodeId: input.nodeId, title: row.title, deletedIds, count: deletedIds.length },
       inverse: { kind: "node.restore", nodeIds: deletedIds },
     });
+    await projectDocumentDeletions(c, ctx, deletedIds, false);
     return { nodeId: input.nodeId, deletedIds, count: deletedIds.length, revision: Number(deleted.rows.find((item) => item.id === input.nodeId)!.revision) };
   },
 });
@@ -1694,6 +1716,7 @@ export const nodeRestore = defineOp({
     }
     await recordChange(c, ctx, {
       op: "node.restore",
+      documentIds: restoredIds,
       riskClass: 1,
       nodeId: input.nodeId,
       payload: {
@@ -1714,6 +1737,27 @@ export const nodeRestore = defineOp({
   },
 });
 
+async function permanentlyDeleteNode(c: import("pg").PoolClient, ctx: OpContext, nodeId: string) {
+  const subtree = await c.query<{ id: string }>(
+    `with recursive t(id) as (
+       select id from nodes where id = $1 and workspace_id = $2
+       union
+       select n.id from nodes n join t on n.parent_id = t.id where n.workspace_id = $2
+     ) select id from t order by (id = $1) desc, id`,
+    [nodeId, ctx.principal.workspace_id],
+  );
+  const purgedIds = subtree.rows.map((row) => row.id);
+  await assertNodeScopes(c, ctx, purgedIds);
+  const deletionRef = await projectDocumentDeletions(c, ctx, purgedIds, true);
+  await c.query("delete from grants where workspace_id = $1 and object = any($2::text[])",
+    [ctx.principal.workspace_id, purgedIds.map((id) => `node:${id}`)]);
+  await c.query("delete from nodes where workspace_id = $1 and id = $2", [ctx.principal.workspace_id, nodeId]);
+  await recordChange(c, ctx, { op: "node.purge", riskClass: 3, nodeId,
+    payload: { nodeId, purgedIds, count: purgedIds.length, deletionRef }, inverse: null });
+  await scrubDeletedResourceArtifacts(c, ctx.principal.workspace_id, "document", nodeId);
+  return { purgedIds, deletionRef };
+}
+
 export const nodePurge = defineOp({
   name: "node.purge",
   title: "彻底删除节点",
@@ -1731,9 +1775,9 @@ export const nodePurge = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const root = await c.query<{ id: string; title: string; deleted_at: Date | null }>(
-      "select id, title, deleted_at from nodes where id = $1",
-      [input.nodeId],
+    const root = await c.query<{ deleted_at: Date | null }>(
+      "select deleted_at from nodes where id = $1 and workspace_id = $2 for update",
+      [input.nodeId, ctx.principal.workspace_id],
     );
     const row = root.rows[0];
     if (!row) throw new AppError("not_found", "节点不存在");
@@ -1741,44 +1785,7 @@ export const nodePurge = defineOp({
       throw new AppError("bad_request", "只能彻底删除回收站中的节点，请先将其移入回收站");
     }
 
-    const subtree = await c.query<{ id: string }>(
-      `with recursive t(id, visited) as (
-         select id, array[id] from nodes where id = $1
-         union all
-         select n.id, t.visited || n.id
-           from nodes n
-           join t on n.parent_id = t.id
-          where not (n.id = any(t.visited))
-       )
-       select id from t`,
-      [input.nodeId],
-    );
-    const purgedIds = subtree.rows.map((r) => r.id);
-    await assertNodeScopes(c, ctx, purgedIds);
-
-    // 清理无外键约束的节点级授权；其余关联表（edges/node_links/node_mentions/block_acl/node_collab/share_links/share_comments/子 nodes）
-    // 均具备 ON DELETE CASCADE，agent_sessions.target_node_id 具备 ON DELETE SET NULL。
-    if (purgedIds.length > 0) {
-      await c.query(
-        "delete from grants where workspace_id = $1 and object = any($2::text[])",
-        [ctx.principal.workspace_id, purgedIds.map((id) => `node:${id}`)],
-      );
-    }
-
-    await c.query("delete from nodes where id = $1", [input.nodeId]);
-
-    await recordChange(c, ctx, {
-      op: "node.purge",
-      riskClass: 3,
-      nodeId: input.nodeId,
-      payload: {
-        nodeId: input.nodeId,
-        title: row.title,
-        purgedIds,
-        count: purgedIds.length,
-      },
-      inverse: null,
-    });
+    const { purgedIds } = await permanentlyDeleteNode(c, ctx, input.nodeId);
 
     return { nodeId: input.nodeId, purgedIds, count: purgedIds.length };
   },
@@ -1867,6 +1874,7 @@ export const nodeEmptyTrash = defineOp({
       rootIds = editableIds.filter((id) => !strictDescendants.has(id));
       purgedIds = [...purgedSet];
       await assertNodeScopes(c, ctx, purgedIds);
+      await projectDocumentDeletions(c, ctx, purgedIds, true);
 
       if (purgedIds.length > 0) {
         await c.query(
@@ -1888,7 +1896,6 @@ export const nodeEmptyTrash = defineOp({
       nodeId: null,
       payload: {
         spaceId: input.spaceId ?? null,
-        query: q || null,
         purgedCount: purgedIds.length,
         purgedIds,
         rootIds,

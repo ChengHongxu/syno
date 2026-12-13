@@ -6,7 +6,12 @@ import { dirname, join, resolve } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createPool, getMigrationStatus, migrate, withSystemClient, SYNO_SCHEMA_APP_VERSION, type Sql } from "@syno/db";
-import { verifyAuditChain } from "@syno/operations";
+import {
+  DELETION_RECORD_COLUMNS, deduplicateDeletions, deletionLedgerPath, exportDeletionLedger, readDeletionLedger, scrubDeletedResourceArtifacts,
+  upsertDeletedResource, verifyAuditChain, type DeletionRecord,
+} from "@syno/operations";
+import { sha256Hex } from "@syno/shared";
+type PoolClient = Parameters<Parameters<typeof withSystemClient>[1]>[0];
 
 const execFileAsync = promisify(execFile);
 
@@ -40,6 +45,7 @@ export interface CreateBackupOptions {
   filesDir?: string;
   outDir?: string;
   outFile?: string;
+  deletionLedgerPath?: string;
   label?: string;
   retain?: number;
   pgContainer?: string;
@@ -61,6 +67,7 @@ export interface InspectBackupResult {
 
 export interface RestoreBackupOptions {
   archivePath: string;
+  deletionLedgerPath?: string;
   databaseUrl: string;
   filesDir?: string;
   verifyOnly?: boolean;
@@ -75,6 +82,7 @@ export interface RestoreBackupResult {
   manifest: BackupManifest;
   appliedMigrations: string[];
   countsMatch: boolean;
+  replayedDeletions: number;
   restoredCounts?: BackupManifest["counts"];
   auditChecks: Array<{ workspaceId: string; ok: boolean; checked: number }>;
 }
@@ -99,6 +107,10 @@ export function defaultFilesDir(): string {
 
 export function defaultBackupsDir(): string {
   return resolve(process.env.SYNO_BACKUPS_DIR ?? ".data/backups");
+}
+
+function deletionPaths(archivePath: string, explicit?: string) {
+  return [...new Set([join(dirname(archivePath), "deletion-ledger.ndjson"), deletionLedgerPath(explicit)])];
 }
 
 function parseDatabaseUrl(databaseUrl: string): {
@@ -354,6 +366,11 @@ export async function createBackup(opts: CreateBackupOptions): Promise<CreateBac
     log("正在导出 PostgreSQL 自定义格式快照（database.dump）...");
     await runPgDump(pgEnv, dumpPath);
     const databaseDumpHash = await sha256File(dumpPath);
+    await withSystemClient(pool, async (c) => {
+      if (!(await c.query("select to_regclass('public.deleted_resources') as ledger")).rows[0]?.ledger) return;
+      const records = (await c.query<DeletionRecord>(`select ${DELETION_RECORD_COLUMNS} from deleted_resources order by workspace_id, resource_ref`)).rows;
+      for (const path of deletionPaths(archivePath, opts.deletionLedgerPath)) await exportDeletionLedger(path, records);
+    });
 
     let hasFiles = false;
     let filesByteSize = 0;
@@ -503,6 +520,43 @@ export async function inspectBackup(archivePath: string): Promise<InspectBackupR
  * 3. 若备份来自旧版本 schema 且 autoMigrate=true，自动平滑执行向后兼容增量迁移；
  * 4. 核对表行数并校验所有工作空间的审计哈希链完整性。
  */
+async function replayDeletions(c: PoolClient, records: DeletionRecord[]) {
+  if (!records.length) return 0;
+  const workspaces = new Set((await c.query<{ id: string }>("select id from workspaces")).rows.map((row) => row.id));
+  // Scrub every matching resource, including descendants, before deleting nodes with cascading foreign keys.
+  const documents = new Map<string, string[]>();
+  let replayed = 0;
+  for (const record of records) {
+    if (!workspaces.has(record.workspaceId)) continue;
+    await upsertDeletedResource(c, record);
+    const { workspaceId, resourceId, resourceKind } = record;
+    if (resourceKind === "document") {
+      const ids = documents.get(workspaceId) ?? [];
+      ids.push(resourceId);
+      documents.set(workspaceId, ids);
+    } else {
+      await c.query("delete from memory_revisions where workspace_id = $1 and memory_id = $2", [workspaceId, resourceId]);
+      await c.query(`update memories set status = 'deleted', content = '', content_hash = $3, source_refs = '[]'::jsonb,
+        semantic_key = null, confidence = null, review_reason = null, invalidation_reason = null,
+        deleted_at = coalesce(deleted_at, $4), updated_at = greatest(updated_at, $4), revision = greatest(revision, $5)
+        where workspace_id = $1 and id = $2`, [workspaceId, resourceId, sha256Hex(""), record.deletedAt, record.revision]);
+    }
+    await scrubDeletedResourceArtifacts(c, workspaceId, resourceKind, resourceId);
+    replayed++;
+  }
+  for (const [workspaceId, ids] of documents) {
+    const affected = (await c.query<{ id: string }>(`with recursive targets(id) as (
+      select unnest($2::text[]) union select n.id from nodes n join targets t on n.parent_id = t.id where n.workspace_id = $1
+    ) select id from targets`, [workspaceId, ids])).rows.map((row) => row.id);
+    const known = new Set(ids);
+    for (const id of affected) if (!known.has(id)) await scrubDeletedResourceArtifacts(c, workspaceId, "document", id);
+    await c.query("delete from grants where workspace_id = $1 and object = any($2::text[])",
+      [workspaceId, affected.map((id) => "node:" + id)]);
+    await c.query("delete from nodes where workspace_id = $1 and id = any($2::text[])", [workspaceId, ids]);
+  }
+  return replayed;
+}
+
 export async function restoreBackup(opts: RestoreBackupOptions): Promise<RestoreBackupResult> {
   const log = opts.log ?? console.log;
   const archivePath = resolve(opts.archivePath);
@@ -525,6 +579,7 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
       manifest,
       appliedMigrations: [],
       countsMatch: true,
+      replayedDeletions: 0,
       auditChecks: [],
     };
   }
@@ -556,14 +611,18 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
     const pool = createPool(opts.databaseUrl);
     try {
       return await withSystemClient(pool, async (c) => {
+        const originalCounts = await queryCounts(c);
+        const ledgers = await Promise.all(deletionPaths(archivePath, opts.deletionLedgerPath).map(readDeletionLedger));
+        const ledger = deduplicateDeletions(ledgers.flat());
+        const replayedDeletions = await replayDeletions(c, ledger);
         const restoredCounts = await queryCounts(c);
         const countsMatch =
           restoredCounts.workspaces === manifest.counts.workspaces &&
           restoredCounts.spaces === manifest.counts.spaces &&
-          restoredCounts.nodes === manifest.counts.nodes &&
+          (replayedDeletions > 0 ? originalCounts.nodes : restoredCounts.nodes) === manifest.counts.nodes &&
           restoredCounts.changes === manifest.counts.changes &&
           restoredCounts.files === manifest.counts.files &&
-          restoredCounts.shareLinks === manifest.counts.shareLinks;
+          (replayedDeletions > 0 ? originalCounts.shareLinks : restoredCounts.shareLinks) === manifest.counts.shareLinks;
 
         const workspaces = (
           await c.query<{ id: string }>("select id from workspaces order by id asc")
@@ -586,6 +645,7 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
           manifest,
           appliedMigrations,
           countsMatch,
+          replayedDeletions,
           restoredCounts,
           auditChecks,
         };

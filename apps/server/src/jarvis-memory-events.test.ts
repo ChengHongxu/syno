@@ -1,0 +1,329 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import pg from "pg";
+import { migrate, withWorkspaceClient, type PrincipalRow } from "@syno/db";
+import { OperationRegistry, verifyAuditChain, type OpContext } from "@syno/operations";
+import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
+import { mintToken } from "./auth.js";
+import { loadConfig } from "./config.js";
+import { buildServer } from "./http.js";
+
+const base = new URL(process.env.DATABASE_URL ?? /^DATABASE_URL=(.*)$/m.exec(
+  readFileSync(new URL("../../../.env", import.meta.url), "utf8"))![1]!.trim());
+const dbName = "syno_test_memories_" + ulid().toLowerCase();
+const dbUrl = new URL(base);
+dbUrl.pathname = "/" + dbName;
+base.pathname = "/postgres";
+const admin = new pg.Client({ connectionString: base.href });
+const registry = new OperationRegistry();
+const workspaceId = ulid();
+const spaceId = ulid();
+const actors = ["owner", "botA", "botB"] as const;
+type Actor = (typeof actors)[number];
+const principals = {} as Record<Actor, PrincipalRow>;
+const tokens = Object.fromEntries(actors.map((actor) => [actor, mintToken()])) as Record<Actor, ReturnType<typeof mintToken>>;
+let pool: pg.Pool;
+let app: ReturnType<typeof buildServer>["app"];
+let directory: string;
+const previousLedger = process.env.SYNO_DELETION_LEDGER_PATH;
+const workspace = <T>(run: (c: pg.PoolClient) => Promise<T>) => withWorkspaceClient(pool, workspaceId, run);
+const context = (actor: Actor, delegated?: Actor): OpContext => ({ principal: principals[actor],
+  actByPrincipal: delegated ? principals[delegated] : undefined, pool, traceId: ulid(), credentialId: null, sessionId: null, audit: { audited: false } });
+const op = <T>(name: string, input: unknown, actor: Actor = "owner", delegated?: Actor) =>
+  registry.execute(name, input, context(actor, delegated)) as Promise<T>;
+const contract = (path: string, payload: Record<string, unknown>, actor: Actor = "owner") => app.inject({
+  url: "/api/jarvis/v1" + path, method: "POST", headers: { authorization: "Bearer " + tokens[actor].token },
+  payload: { request_id: ulid(), correlation_id: "batch2", scope: "personal", idempotency_key: ulid(), ...payload },
+});
+const evidence = ["bothub:execution:diagnose"];
+const memoryId = (ref: string) => ref.split(":")[2]!;
+const data = async (response: ReturnType<typeof contract>) => {
+  const reply = await response;
+  assert.equal(reply.statusCode, 200, reply.body);
+  return reply.json().data;
+};
+const create = (fields: Record<string, unknown> = {}, actor: Actor = "owner") => data(contract("/memories/upsert", {
+  kind: "fact", content: "Persistent fact " + ulid(), source_refs: evidence, expected_version: 0, ...fields,
+}, actor));
+const review = (ref: string, fields: Record<string, unknown> = {}) => contract("/memories/review", {
+  memory_ref: ref, expected_version: 1, decision: "confirm", ...fields,
+});
+
+before(async () => {
+  await mkdir(".tmp", { recursive: true });
+  directory = await mkdtemp(join(".tmp", "jarvis-memory-"));
+  process.env.SYNO_DELETION_LEDGER_PATH = join(directory, "deletion-ledger.ndjson");
+  await admin.connect();
+  await admin.query("create database " + dbName);
+  await migrate(dbUrl.href, () => {});
+  pool = new pg.Pool({ connectionString: dbUrl.href });
+  await workspace(async (c) => {
+    await c.query("insert into workspaces (id,slug,name) values ($1,$1,'Batch 2')", [workspaceId]);
+    for (const actor of actors) {
+      const human = actor === "owner";
+      const id = ulid();
+      principals[actor] = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name,owner_id,allowed_scopes)
+        values ($1,$2,$3,$4,$4,$5,$6) returning *`,
+      [id, workspaceId, human ? "human" : "agent", actor, human ? null : principals.owner.id, human ? null : ["personal"]])).rows[0]!;
+      await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+        values ($1,$2,'principal:'||$3,$4,'workspace:'||$2,$5)`, [ulid(), workspaceId, id, human ? "owner" : "viewer", principals.owner.id]);
+      await c.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','test',$3)", [ulid(), id, tokens[actor].hash]);
+    }
+    await c.query("insert into spaces (id,workspace_id,name,sort_key,created_by,default_scope) values ($1,$2,'Personal','a0',$3,'personal')",
+      [spaceId, workspaceId, principals.owner.id]);
+  });
+  const cfg = loadConfig({ DATABASE_URL: dbUrl.href, PUBLIC_BASE_URL: "http://localhost:8787" });
+  ({ app } = buildServer(cfg, pool, registry, { embeddingProvider: null }));
+  await app.ready();
+});
+
+after(async () => {
+  try {
+    await app?.close();
+    await pool?.end();
+    await admin.query("drop database if exists " + dbName + " with (force)");
+  } finally {
+    await admin.end();
+    if (directory) await rm(directory, { recursive: true, force: true });
+    if (previousLedger === undefined) delete process.env.SYNO_DELETION_LEDGER_PATH;
+    else process.env.SYNO_DELETION_LEDGER_PATH = previousLedger;
+  }
+});
+
+test("IT-00 diagnosis frames 8 and 9 preserve the request and event on retry", async () => {
+  const frame = { schema_version: "1.0", correlation_id: "corr-fixture", scope: "personal", classification: "internal",
+    type: "syno.upsert_memory", request_id: "req-memory", idempotency_key: "candidate-disk",
+    data: { kind: "episode", status: "candidate", content: "合成节点复检为 93%，未做清理。", source_refs: evidence, expected_version: 0 } };
+  const result = await data(contract("/memories/upsert", frame, "botA"));
+  const retry = await data(contract("/memories/upsert", { ...frame, request_id: "retry-memory" }, "botA"));
+  assert.deepEqual(retry, result);
+  assert.equal(result.status, "candidate");
+  const candidate = await data(contract("/memories/list", { status: "candidate" }));
+  assert.equal(candidate.items.length, 1);
+  assert.equal((await data(contract("/memories/list", {}))).items.length, 0);
+  const sub = await data(contract("/events/subscribe", { name: "diagnosis", types: ["syno.memory.updated"] }));
+  const read = await data(contract("/events/read", { subscription_ref: sub.subscription_ref, cursor: sub.cursor }));
+  assert.equal(read.events.length, 1);
+  const event = read.events[0];
+  assert.match(event.event_id, /^[A-Za-z0-9_-]{1,96}$/);
+  for (const at of [event.occurred_at, event.recorded_at]) assert.equal(new Date(at).toISOString(), at);
+  assert.deepEqual(event, { schema_version: "1.0", correlation_id: "corr-fixture", scope: "personal", classification: "internal",
+    type: "syno.memory.updated", event_id: result.event_id, source: "syno", subject: result.memory_ref, revision: 1,
+    occurred_at: event.occurred_at, recorded_at: event.recorded_at, source_refs: evidence,
+    data: { request_id: "req-memory", status: "candidate" } });
+  assert.equal((await op<{ counts: { memoryCandidates: number } }>("inbox.summary", {})).counts.memoryCandidates, 1);
+  assert.equal((await workspace((c) => c.query("select 1 from domain_events where subject_ref = $1", [result.memory_ref]))).rowCount, 1);
+});
+
+test("0036 reruns cleanly and forces RLS on every lifecycle table", async () => {
+  await pool.query(readFileSync(new URL("../../../packages/db/migrations/0036_memories_events_and_deletion_ledger.sql", import.meta.url), "utf8"));
+  const tables = ["memories", "memory_revisions", "domain_events", "event_subscriptions", "deleted_resources"];
+  const rls = await pool.query<{ enabled: boolean }>(`select relrowsecurity and relforcerowsecurity as enabled from pg_class
+    where relnamespace = 'public'::regnamespace and relname = any($1::text[])`, [tables]);
+  assert.equal(rls.rowCount, tables.length);
+  assert.ok(rls.rows.every((row) => row.enabled));
+  const appUrl = process.env.SYNO_RLS_TEST_APP_URL;
+  if (!appUrl) return;
+  const url = new URL(appUrl);
+  url.pathname = dbUrl.pathname;
+  const runtime = new pg.Pool({ connectionString: url.href });
+  try {
+    assert.equal((await runtime.query("select 1 from memories")).rowCount, 0);
+    assert.equal((await withWorkspaceClient(runtime, workspaceId, (c) => c.query("select 1 from memories"))).rowCount, 1);
+    const result = await registry.execute("memory.upsert", { kind: "episode", content: "Runtime role can publish an event",
+      sourceRefs: evidence, scope: "work" }, { ...context("owner"), pool: runtime });
+    assert.equal((result as { status: string }).status, "candidate");
+  } finally {
+    await runtime.end();
+  }
+});
+
+test("IT-04 owner and two-bot isolation, duplicate candidates, historical ACL and recall", async () => {
+  const secret = await create({ content: "candidate-unique-needle" }, "botA");
+  const duplicate = await create({ content: "candidate-unique-needle" }, "botB");
+  assert.deepEqual(duplicate, secret);
+  const bot = await create({ visibility: "bot", bot_ref: "syno:principal:" + principals.botB.id }, "botB");
+  await assert.rejects(op("memory.get", { memoryId: memoryId(bot.memory_ref) }, "botA"), { code: "not_found" });
+  await assert.rejects(op("memory.get", { memoryId: memoryId(secret.memory_ref) }, "botA"), { code: "not_found" });
+  assert.deepEqual((await data(contract("/memories/list", { status: "candidate" }, "botA"))).items, []);
+  assert.deepEqual((await data(contract("/memories/list", { status: "candidate" }, "botB"))).items.map((item: { memory_ref: string }) => item.memory_ref), [bot.memory_ref]);
+  assert.deepEqual((await op<{ hits: unknown[] }>("search", { query: "candidate-unique-needle" })).hits, []);
+  assert.deepEqual((await op<{ memories: unknown[] }>("context.pack", {})).memories, []);
+  await data(review(bot.memory_ref));
+  await data(review(secret.memory_ref));
+  assert.deepEqual((await data(contract("/memories/list", {}, "botA"))).items, []);
+  assert.equal((await data(contract("/memories/list", {}, "botB"))).items[0].memory_ref, bot.memory_ref);
+  await assert.rejects(op("memory.get", { memoryId: memoryId(bot.memory_ref) }, "botA", "owner"), { code: "not_found" });
+  const firstRevision = await op<{ status: string }>("memory.get", { memoryId: memoryId(bot.memory_ref), revision: 1 });
+  assert.equal(firstRevision.status, "candidate");
+  const audit = await op<{ changes: Array<{ payload: { memoryId?: string } }> }>("change.list", {}, "botA");
+  assert.ok(audit.changes.every((change) => change.payload.memoryId !== memoryId(secret.memory_ref)));
+  const disabled = await op<{ memories: unknown[] }>("context.pack", { includeMemories: false });
+  assert.deepEqual(disabled.memories, []);
+});
+
+test("contradictions use CAS and temporal intervals, and deletion overrides historical queries", async () => {
+  const old = await create({ semantic_key: "release-day", content: "Tuesday", valid_from: "2020-01-01T00:00:00Z" });
+  await data(review(old.memory_ref));
+  const current = await create({ semantic_key: "release-day", content: "Thursday", valid_from: "2021-01-01T00:00:00Z" });
+  const conflict = await review(current.memory_ref);
+  assert.equal(conflict.statusCode, 409, conflict.body);
+  assert.deepEqual(conflict.json().error.conflictingMemoryIds, [memoryId(old.memory_ref)]);
+  await data(review(current.memory_ref, { supersedeConflicts: true }));
+  const list = (as_of?: string) => data(contract("/memories/list", { semantic_key: "release-day", as_of }));
+  assert.deepEqual((await list("2020-06-01T00:00:00Z")).items.map((item: { content: string }) => item.content), ["Tuesday"]);
+  assert.deepEqual((await list()).items.map((item: { content: string }) => item.content), ["Thursday"]);
+  const erased = await data(contract("/memories/delete", { memory_ref: old.memory_ref, expected_version: 3 }));
+  assert.equal(erased.status, "deleted");
+  assert.deepEqual((await list("2020-06-01T00:00:00Z")).items, []);
+  await assert.rejects(op("memory.get", { memoryId: memoryId(old.memory_ref), revision: 2 }), { code: "not_found" });
+});
+
+test("a deleted source immediately shields list, context, and issued export tickets", async () => {
+  const doc = await op<{ node: { id: string } }>("node.create", { spaceId, type: "doc", title: "private evidence" });
+  const ref = "syno:document:" + doc.node.id;
+  const candidate = await create({ semantic_key: "evidence-dependent", source_refs: [ref] });
+  await data(review(candidate.memory_ref));
+  const pack = () => op<{ memories: Array<{ memoryId: string }> }>("context.pack", { tokenBudget: 4000 });
+  assert.ok((await pack()).memories.some((item) => item.memoryId === memoryId(candidate.memory_ref)));
+  const ticket = await data(contract("/memories/export", { refs: [candidate.memory_ref] }));
+  const download = () => app.inject({ method: "GET", url: ticket.download_path, headers: { authorization: "Bearer " + tokens.owner.token } });
+  assert.equal((await download()).statusCode, 200);
+  await op("node.delete", { nodeId: doc.node.id });
+  assert.deepEqual((await data(contract("/memories/list", { semantic_key: "evidence-dependent" }))).items, []);
+  assert.ok(!(await pack()).memories.some((item) => item.memoryId === memoryId(candidate.memory_ref)));
+  assert.equal((await download()).statusCode, 403);
+  await op("node.purge", { nodeId: doc.node.id });
+  const revoked = await contract("/memories/upsert", { kind: "fact", content: "Revoked source", source_refs: [ref], expected_version: 0 });
+  assert.equal(revoked.statusCode, 403);
+});
+
+test("subscription read, acknowledgement, replay, epoch revocation and receipt", async () => {
+  const target = await create();
+  const sub = await data(contract("/events/subscribe", { name: "deletions", types: ["syno.resource.deleted"] }));
+  const command = { memory_ref: target.memory_ref, expected_version: 1, idempotency_key: "receipt-delete" };
+  const erased = await data(contract("/memories/delete", command));
+  assert.deepEqual(await data(contract("/memories/delete", command)), erased);
+  const receipt = () => data(contract("/deletions/receipt", { deletion_ref: erased.deletion_ref }));
+  assert.equal((await receipt()).status, "pending");
+  const read = await data(contract("/events/read", { subscription_ref: sub.subscription_ref, cursor: sub.cursor }));
+  const event = read.events.find((item: { subject: string }) => item.subject === target.memory_ref);
+  assert.ok(event);
+  assert.deepEqual(event.source_refs, []);
+  assert.deepEqual(Object.keys(event.data).sort(), ["deletion_ref", "request_id"]);
+  assert.equal(event.data.deletion_ref, erased.deletion_ref);
+  const ack = { subscription_ref: sub.subscription_ref, event_id: event.event_id, idempotency_key: "ack-delete" };
+  assert.deepEqual(await data(contract("/events/ack", ack)), await data(contract("/events/ack", ack)));
+  assert.equal((await receipt()).status, "complete");
+  const replay = await data(contract("/events/replay", { subscription_ref: sub.subscription_ref, from_seq: 0 }));
+  assert.deepEqual(replay.events.find((item: { event_id: string }) => item.event_id === event.event_id), event);
+  await workspace((c) => c.query("update principals set allowed_scopes = '{}' where id = $1", [principals.botA.id]));
+  const expired = await contract("/events/read", { subscription_ref: sub.subscription_ref, cursor: read.next_cursor });
+  assert.equal(expired.statusCode, 409);
+  assert.equal(expired.json().error.code, "cursor_expired");
+  const renewed = await data(contract("/events/subscribe", { name: "deletions", types: ["syno.resource.deleted"] }));
+  assert.equal(renewed.subscription_ref, sub.subscription_ref);
+  assert.deepEqual((await data(contract("/events/read", { subscription_ref: renewed.subscription_ref, cursor: renewed.cursor }))).events, []);
+});
+
+test("mixed audit formulas detect tampering and verify after irreversible document scrubbing", async () => {
+  // A separate workspace lets us seed a pre-0036 head before exercising the new format.
+  const ws = ulid();
+  const owner = ulid();
+  const space = ulid();
+  const db = <T>(run: (c: pg.PoolClient) => Promise<T>) => withWorkspaceClient(pool, ws, run);
+  const principal = await db(async (c) => {
+    await c.query("insert into workspaces (id,slug,name) values ($1,$1,'Audit history')", [ws]);
+    const principal = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
+      values ($1,$2,'human','owner','Owner') returning *`, [owner, ws])).rows[0]!;
+    await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+      values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), ws, owner]);
+    await c.query("insert into spaces (id,workspace_id,name,sort_key,created_by) values ($1,$2,'Mixed','a0',$3)", [space, ws, owner]);
+    const payload = { legacy: true };
+    const meta = { workspaceId: ws, principalId: owner, credentialId: null, sessionId: null, nodeId: null, op: "legacy", riskClass: 1, status: "applied" };
+    const hash = sha256Hex(canonicalJson({ prevHash: null, meta, payload, inverse: null }));
+    await c.query(`insert into changes (id,workspace_id,principal_id,op,risk_class,status,payload,hash)
+      values ($1,$2,$3,'legacy',1,'applied',$4,$5)`, [ulid(), ws, owner, payload, hash]);
+    return principal;
+  });
+  const execute = <T>(name: string, input: unknown) => registry.execute(name, input, { ...context("owner"), principal }) as Promise<T>;
+  const doc = await execute<{ node: { id: string }; changeId: string }>("node.create", { type: "doc", spaceId: space, title: "private audit title" });
+  const verify = () => db((c) => verifyAuditChain(c, ws));
+  assert.equal((await verify()).ok, true);
+  const memory = await execute<{ memoryId: string }>("memory.upsert", { kind: "episode", content: "discard on rollback", sourceRefs: evidence });
+  const ledgerBefore = readFileSync(process.env.SYNO_DELETION_LEDGER_PATH!, "utf8");
+  await assert.rejects(db(async (c) => {
+    await registry.execute("memory.delete", { memoryId: memory.memoryId, expectedRevision: 1 }, { ...context("owner"), principal },
+      (run) => run(c));
+    throw new Error("rollback after deletion");
+  }), /rollback after deletion/);
+  assert.equal(readFileSync(process.env.SYNO_DELETION_LEDGER_PATH!, "utf8"), ledgerBefore);
+  assert.equal((await execute<{ status: string }>("memory.get", { memoryId: memory.memoryId })).status, "candidate");
+  const original = (await db((c) => c.query("select payload from changes where id = $1", [doc.changeId]))).rows[0].payload;
+  await db((c) => c.query("update changes set payload = '{}' where id = $1", [doc.changeId]));
+  assert.equal((await verify()).ok, false);
+  await db((c) => c.query("update changes set payload = $2 where id = $1", [doc.changeId, original]));
+  await execute("node.delete", { nodeId: doc.node.id });
+  const deliveryId = ulid();
+  await db(async (c) => {
+    const subscription = ulid();
+    await c.query(`insert into webhook_subscriptions (id,workspace_id,name,target_url,signing_secret,created_by)
+      values ($1,$2,'scrub-test','https://example.invalid','unused',$3)`, [subscription, ws, owner]);
+    await c.query(`insert into webhook_deliveries (id,workspace_id,subscription_id,outbox_id,event_op,request_body,response_excerpt)
+      select $1,$2,$3,id,op,'{"title":"private audit title"}'::jsonb,'private audit title'
+      from outbox_events where change_id = $4`, [deliveryId, ws, subscription, doc.changeId]);
+  });
+  await execute("node.purge", { nodeId: doc.node.id });
+  assert.equal((await verify()).ok, true);
+  const audits = await db((c) => c.query("select payload, inverse, after_doc, content_scrubbed_at from changes where node_id = $1", [doc.node.id]));
+  assert.ok(audits.rows.every((row) => row.payload.scrubbed && row.inverse === null && row.after_doc === null && row.content_scrubbed_at));
+  const outbox = await db((c) => c.query("select payload, node_title from outbox_events where node_id = $1", [doc.node.id]));
+  assert.ok(outbox.rows.every((row) => Object.keys(row.payload).length === 0 && row.node_title === null));
+  const delivery = await db((c) => c.query("select request_body, response_excerpt from webhook_deliveries where id = $1", [deliveryId]));
+  assert.deepEqual(delivery.rows, [{ request_body: { scrubbed: true }, response_excerpt: null }]);
+});
+
+test("project scope, candidate CAS, cursor filters and invalidation use current access", async () => {
+  const candidate = await create({ visibility: "project", space_ref: "syno:space:" + spaceId, semantic_key: "project-test" });
+  const update = { memory_ref: candidate.memory_ref, expected_version: 1, kind: "fact", content: "updated project fact", source_refs: evidence };
+  const updated = await data(contract("/memories/upsert", update));
+  assert.equal(updated.revision, 2);
+  assert.equal((await contract("/memories/upsert", update)).statusCode, 409);
+  await data(review(candidate.memory_ref, { expected_version: 2 }));
+  const scopeDenied = await contract("/memories/list", { scope: "work" }, "botB");
+  assert.equal(scopeDenied.statusCode, 403);
+  assert.equal((await data(contract("/memories/list", { semantic_key: "project-test" }, "botB"))).items[0].content, update.content);
+  const first = await data(contract("/memories/list", { limit: 1 }));
+  assert.ok(first.next_cursor);
+  const second = await data(contract("/memories/list", { limit: 1, cursor: first.next_cursor }));
+  assert.notEqual(second.items[0].memory_ref, first.items[0].memory_ref);
+  const changed = await contract("/memories/list", { limit: 1, cursor: first.next_cursor, kind: "episode" });
+  assert.equal(changed.json().error.code, "cursor_expired");
+  const invalidated = await data(contract("/memories/invalidate", { memory_ref: candidate.memory_ref, expected_version: 3, reason: "No longer valid" }));
+  assert.equal(invalidated.status, "superseded");
+  assert.deepEqual((await data(contract("/memories/list", { semantic_key: "project-test" }, "botB"))).items, []);
+});
+
+test("Jarvis document mutations emit redacted events and permanently delete trashed documents", async () => {
+  const doc = await data(contract("/documents/create", { space_ref: "syno:space:" + spaceId,
+    title: "private document title", markdown: "private document body" }));
+  const updated = await data(contract("/documents/update", { ref: doc.ref, expected_version: doc.revision,
+    title: "private replacement title", markdown: "private replacement body", request_id: "doc-update" }));
+  const sub = await data(contract("/events/subscribe", { name: "document-updates", types: ["syno.document.updated"] }));
+  const read = await data(contract("/events/read", { subscription_ref: sub.subscription_ref, cursor: sub.cursor }));
+  const events = read.events.filter((event: { subject: string }) => event.subject === doc.ref);
+  assert.deepEqual(events.map((event: { revision: number }) => event.revision), [doc.revision, updated.revision]);
+  assert.equal(events.at(-1).data.request_id, "doc-update");
+  assert.ok(!JSON.stringify(events).includes("private"));
+  const soft = await data(contract("/documents/delete", { ref: doc.ref, expected_version: updated.revision }));
+  const request = { ref: doc.ref, expected_version: soft.revision, permanent: true, idempotency_key: "purge-trashed" };
+  const erased = await data(contract("/documents/delete", request));
+  assert.match(erased.deletion_ref, /^syno:deletion:/);
+  assert.deepEqual(await data(contract("/documents/delete", request)), erased);
+  const receipt = await data(contract("/deletions/receipt", { deletion_ref: erased.deletion_ref }));
+  assert.equal(receipt.resource_ref, doc.ref);
+  assert.ok(!JSON.stringify(receipt).includes("private"));
+});
