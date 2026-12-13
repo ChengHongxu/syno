@@ -1,14 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Button, Input, Modal, Tag, Textarea } from "@syno/ui";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { callOp, SynoApiError } from "../lib/api.ts";
 import { CONTENT_SCOPES, SCOPE_LABELS } from "../lib/scope-labels.ts";
 import type { InboxSpaceOption } from "./inbox-space.ts";
-import { CLASSIFICATION_LABELS, MEMORY_KIND_LABELS, VISIBILITY_LABELS, conflictingMemoryIds, formatMemorySource, type MemoryItem } from "./memory-inbox.ts";
+import {
+  CLASSIFICATION_LABELS, MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, VISIBILITY_LABELS,
+  conflictingMemoryIds, formatMemorySource, memoryStatusLabel, type MemoryItem,
+} from "./memory-inbox.ts";
 import styles from "./MemoryInboxSection.module.css";
 
 const PRODUCER_LABELS = { human: "成员", agent: "助手", service: "服务" };
-const STATUS_LABELS = { candidate: "待确认", active: "生效中", superseded: "已失效", rejected: "已驳回" };
 const formatDateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
 export interface MemoryPrincipal {
@@ -25,7 +27,8 @@ interface Props {
   principals: MemoryPrincipal[];
   getNodePath?: (nodeId: string) => string | undefined;
   onNavigateNode?: (nodeId: string) => void;
-  onRefresh: () => void;
+  onMutated: () => void;
+  onReload: () => void;
 }
 
 function localExpiry(value: string | null) {
@@ -42,10 +45,11 @@ function memoryDraft(item: MemoryItem) {
   };
 }
 
-export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath, onNavigateNode, onRefresh }: Props) {
-  const [draft, setDraft] = useState(() => memoryDraft(item));
+export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath, onNavigateNode, onMutated, onReload }: Props) {
+  const [edits, setEdits] = useState<Partial<ReturnType<typeof memoryDraft>>>({});
   const [correcting, setCorrecting] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedRevision, setSavedRevision] = useState(item.revision);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [conflicts, setConflicts] = useState<string[]>([]);
@@ -53,27 +57,40 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
   const [reason, setReason] = useState("");
   const candidate = item.status === "candidate";
   const active = item.status === "active";
-  const editing = candidate || correcting;
-  const replacement = item.status === "superseded";
+  const editing = candidate || (active && correcting);
+  const waitingForRevision = item.revision < savedRevision;
+  const busy = saving || waitingForRevision;
+  const draft = { ...memoryDraft(item), ...edits };
   const agents = principals.filter((principal) => principal.kind === "agent" && principal.status === "active");
   const producer = principals.find((principal) => principal.id === item.producerPrincipalId);
   const canSave = Boolean(draft.content.trim() && (draft.visibility !== "bot" || draft.botPrincipalId)
     && (draft.visibility !== "project" || draft.spaceId));
 
+  useEffect(() => {
+    setStale(false);
+    setConflicts([]);
+    setError(null);
+  }, [item.revision]);
+
   function change<K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
+    setEdits((current) => ({ ...current, [key]: value }));
     setConflicts([]);
     setError(null);
   }
 
   async function mutate(op: string, fields: Record<string, unknown>, canReplace = false) {
     if (busy || stale) return;
-    setBusy(true);
+    setSaving(true);
     setError(null);
     setConflicts([]);
     try {
-      await callOp(op, { memoryId: item.memoryId, expectedRevision: item.revision, ...fields }, token);
-      onRefresh();
+      const { revision } = await callOp<{ revision: number }>(op, {
+        memoryId: item.memoryId, expectedRevision: item.revision, ...fields,
+      }, token);
+      setSavedRevision(revision);
+      setEdits({});
+      setCorrecting(false);
+      onMutated();
     } catch (err) {
       const ids = canReplace ? conflictingMemoryIds(err) : [];
       if (ids.length > 0) {
@@ -89,7 +106,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
         setError("操作失败，请检查输入后重试。");
       }
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   }
 
@@ -127,7 +144,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
       <div className={styles.tags}>
         <Tag size="sm" color="teal">{SCOPE_LABELS[item.scope]}</Tag>
         <Tag size="sm">{MEMORY_KIND_LABELS[item.kind]}</Tag>
-        <Tag size="sm">{replacement && item.supersededByMemoryId ? "已被替代" : STATUS_LABELS[item.status]}</Tag>
+        <Tag size="sm">{memoryStatusLabel(item)}</Tag>
       </div>
 
       {editing ? (
@@ -191,11 +208,11 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
           )}
           <div className={styles.actions}>
             {candidate ? (
-              <Button type="button" disabled={busy || stale} onClick={() => openDialog("reject")}>驳回</Button>
+              <Button type="button" disabled={busy || stale} onClick={() => openDialog("reject")}>{MEMORY_ACTION_LABELS.reject}</Button>
             ) : (
               <Button type="button" disabled={busy} onClick={() => {
                 setCorrecting(false);
-                setDraft(memoryDraft(item));
+                setEdits({});
                 setConflicts([]);
                 setError(null);
               }}>取消修改</Button>
@@ -208,7 +225,13 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
       ) : <p className={styles.content}>{item.content}</p>}
 
       {error && <p className={styles.error} role="alert">{error}</p>}
-      {stale && <Button type="button" variant="secondary" size="sm" onClick={onRefresh}>刷新列表</Button>}
+      {(stale || waitingForRevision) && (
+        <Button type="button" variant="secondary" size="sm" onClick={() => {
+          setError(null);
+          setStale(false);
+          onReload();
+        }}>{MEMORY_ACTION_LABELS.refresh}</Button>
+      )}
 
       <dl className={styles.metadata}>
         <dt>记录者</dt><dd>{producer?.displayName ?? item.producerPrincipalId} · {PRODUCER_LABELS[item.producerKind]}</dd>
@@ -243,8 +266,8 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
       {active && !correcting && (
         <div className={styles.actions}>
           <Button type="button" variant="secondary" disabled={busy || stale} onClick={() => setCorrecting(true)}>修改 / 纠正</Button>
-          <Button type="button" disabled={busy || stale} onClick={() => openDialog("invalidate")}>标记失效</Button>
-          <Button type="button" variant="danger" disabled={busy || stale} onClick={() => openDialog("delete")}>彻底删除</Button>
+          <Button type="button" disabled={busy || stale} onClick={() => openDialog("invalidate")}>{MEMORY_ACTION_LABELS.invalidate}</Button>
+          <Button type="button" variant="danger" disabled={busy || stale} onClick={() => openDialog("delete")}>{MEMORY_ACTION_LABELS.delete}</Button>
         </div>
       )}
 
@@ -257,7 +280,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
             <div className={styles.actions}>
               <Button type="button" onClick={() => setDialog(null)}>取消</Button>
               <Button type="submit" variant="primary" disabled={dialog === "invalidate" && !reason.trim()}>
-                {dialog === "reject" ? "驳回" : "标记失效"}
+                {MEMORY_ACTION_LABELS[dialog]}
               </Button>
             </div>
           </form>
@@ -265,7 +288,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
       )}
       {dialog === "delete" && (
         <ConfirmDialog open danger title="彻底删除记忆" message="这会永久清除这条记忆的内容、来源和所有历史版本，删除后无法恢复。"
-          confirmLabel="彻底删除" onCancel={() => setDialog(null)} onConfirm={() => {
+          confirmLabel={MEMORY_ACTION_LABELS.delete} onCancel={() => setDialog(null)} onConfirm={() => {
             setDialog(null);
             void mutate("memory.delete", {});
           }} />

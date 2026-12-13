@@ -462,11 +462,12 @@ export default function AgentPage({
         )}
         {view === "detail" && selected && (
           <AgentDetail
+            key={selected.id}
             agent={selected}
             token={token}
             onOpenPermissions={onOpenPermissions}
             onUpdated={(updated) => {
-              setSelected(updated);
+              setSelected((current) => current?.id === updated.id ? updated : current);
               setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
             }}
           />
@@ -1640,6 +1641,10 @@ interface ScopeFieldsProps {
   onExternalRefChange: (ref: string) => void;
 }
 
+function normalizeExternalRef(ref: string) {
+  return ref.trim() || null;
+}
+
 function AgentScopeFields({ allowedScopes, externalRef, disabled, onScopesChange, onExternalRefChange }: ScopeFieldsProps) {
   return (
     <>
@@ -1672,13 +1677,16 @@ function AgentScopeFields({ allowedScopes, externalRef, disabled, onScopesChange
 }
 
 function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; token: string; onUpdated: (agent: AgentView) => void }) {
-  const [allowedScopes, setAllowedScopes] = useState(agent.allowedScopes ?? null);
-  const [externalRef, setExternalRef] = useState(agent.externalRef ?? "");
+  const [scopeDraft, setScopeDraft] = useState<ContentScope[] | null>();
+  const [refDraft, setRefDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const allowedScopes = scopeDraft === undefined ? agent.allowedScopes ?? null : scopeDraft;
+  const externalRef = refDraft ?? agent.externalRef ?? "";
+  const normalizedRef = normalizeExternalRef(externalRef);
   const scopeChanged = JSON.stringify(allowedScopes) !== JSON.stringify(agent.allowedScopes ?? null);
-  const refChanged = externalRef.trim() !== (agent.externalRef ?? "");
+  const refChanged = normalizedRef !== (agent.externalRef ?? null);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -1690,11 +1698,11 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
       const data = await callOp<{ agent: AgentView }>("agent.update", {
         agentId: agent.id,
         ...(scopeChanged ? { allowedScopes } : {}),
-        ...(refChanged ? { externalRef: externalRef.trim() || null } : {}),
+        ...(refChanged ? { externalRef: normalizedRef } : {}),
       }, token);
       onUpdated(data.agent);
-      setAllowedScopes(data.agent.allowedScopes);
-      setExternalRef(data.agent.externalRef ?? "");
+      setScopeDraft(undefined);
+      setRefDraft(undefined);
       setMessage("已保存。");
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存失败，请重试。");
@@ -1708,8 +1716,8 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
       <h3 className={styles.sectionTitle}>可见内容与外部绑定</h3>
       <form className={styles.form} onSubmit={(event) => void save(event)}>
         <AgentScopeFields allowedScopes={allowedScopes} externalRef={externalRef} disabled={busy}
-          onScopesChange={(scopes) => { setMessage(""); setAllowedScopes(scopes); }}
-          onExternalRefChange={(ref) => { setMessage(""); setExternalRef(ref); }} />
+          onScopesChange={(scopes) => { setMessage(""); setScopeDraft(scopes); }}
+          onExternalRefChange={(ref) => { setMessage(""); setRefDraft(ref); }} />
         {error && <p className={styles.errorText} role="alert">{error}</p>}
         {message && <p className={styles.hint} role="status">{message}</p>}
         <div className={styles.formActions}>
@@ -1749,7 +1757,7 @@ function CreateAgentForm({
         displayName,
         agentKind: agentKind || undefined,
         allowedScopes,
-        externalRef: externalRef.trim() || null,
+        externalRef: normalizeExternalRef(externalRef),
         initialRelation,
         trustLevel,
       }, token);

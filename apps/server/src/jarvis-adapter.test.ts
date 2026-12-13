@@ -144,9 +144,9 @@ test("memory workbench can count, correct, and retrieve expired history in a sel
   const historical = { scope: "work", includeMixed: false, spaceId: space.id, status: "superseded" };
   const getMemories = (input: unknown) => op<{ memories: Array<{ memoryId: string; content: string }> }>("memory.list", input);
   assert.deepEqual((await getMemories(historical)).memories, []);
-  const history = await getMemories({ ...historical, includeOutsideValidity: true });
+  const history = await getMemories({ ...historical, includeOutOfWindow: true });
   assert.deepEqual(history.memories.map((item) => [item.memoryId, item.content]), [[memoryId, "Corrected observation"]]);
-  assert.deepEqual((await getMemories({ ...historical, spaceId: workSpace, includeOutsideValidity: true })).memories, []);
+  assert.deepEqual((await getMemories({ ...historical, spaceId: workSpace, includeOutOfWindow: true })).memories, []);
 });
 
 test("scope inheritance and overrides apply to search, list, get, pack, and delegated writes", async () => {

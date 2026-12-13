@@ -419,3 +419,43 @@ test("session undo preserves a space containing a project memory", async () => {
   assert.deepEqual([undo.reverted, undo.skipped], [0, 1]);
   assert.equal((await op<{ spaceId: string }>("memory.get", { memoryId })).spaceId, result.space.id);
 });
+
+test("human management can list and erase active memories outside their validity window", async () => {
+  async function confirmTimedMemory(content: string, validFrom: string, validTo?: string) {
+    const candidate = await op<{ memoryId: string; revision: number }>("memory.upsert", {
+      kind: "fact", scope: "personal", visibility: "bot", botPrincipalId: principals.botB.id, spaceId,
+      content, sourceRefs: evidence, validFrom, validTo,
+    });
+    const active = await op<{ revision: number; status: string }>("memory.review", {
+      memoryId: candidate.memoryId, expectedRevision: candidate.revision, decision: "confirm",
+    });
+    assert.equal(active.status, "active");
+    return { memoryId: candidate.memoryId, revision: active.revision };
+  }
+
+  const expired = await confirmTimedMemory("Expired observation", "2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z");
+  const current = await confirmTimedMemory("Current observation", "2022-01-01T00:00:00Z");
+  const future = await confirmTimedMemory("Upcoming observation", new Date(Date.now() + 86_400_000).toISOString());
+  const fixtureIds = [expired.memoryId, current.memoryId, future.memoryId].sort();
+  const fixtureMatches = (items: Array<{ memoryId: string }>) => items.map((item) => item.memoryId)
+    .filter((id) => fixtureIds.includes(id)).sort();
+
+  const list = (options: Record<string, unknown>, actor: Actor = "owner") =>
+    op<{ memories: Array<{ memoryId: string }> }>("memory.list", { spaceId, status: "active", limit: 100, ...options }, actor);
+  assert.deepEqual(fixtureMatches((await list({})).memories), [current.memoryId]);
+  assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: false })).memories), [current.memoryId]);
+  assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: true })).memories), fixtureIds);
+  assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: true }, "botB")).memories), [current.memoryId]);
+  assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: true, asOf: "2020-06-01T00:00:00Z" })).memories), [expired.memoryId]);
+
+  for (const actor of ["owner", "botB"] as const) {
+    const pack = await op<{ memories: Array<{ memoryId: string }> }>("context.pack", { spaceId }, actor);
+    assert.deepEqual(fixtureMatches(pack.memories), [current.memoryId]);
+  }
+  const jarvis = await data(contract("/memories/list", { status: "active", space_ref: "syno:space:" + spaceId }, "botB"));
+  assert.deepEqual(fixtureMatches(jarvis.items.map((item: { memory_ref: string }) => ({ memoryId: memoryId(item.memory_ref) }))), [current.memoryId]);
+
+  const erased = await op<{ status: string }>("memory.delete", { memoryId: expired.memoryId, expectedRevision: expired.revision });
+  assert.equal(erased.status, "deleted");
+  assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: true })).memories), [current.memoryId, future.memoryId].sort());
+});

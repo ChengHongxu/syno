@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "@syno/ui";
 import { callOp, SynoApiError } from "../lib/api.ts";
 import { CONTENT_SCOPES, SCOPE_LABELS, type ContentScope } from "../lib/scope-labels.ts";
@@ -61,22 +61,7 @@ export default function WorkspaceGeneralPanel({
   const [jarvisBusy, setJarvisBusy] = useState(false);
   const [jarvisError, setJarvisError] = useState<string | null>(null);
   const [guidelinesSpace, setGuidelinesSpace] = useState<{ id: string; name: string } | null>(null);
-
-  const loadOverview = useCallback(async () => {
-    try {
-      const [spacesRes, principalsRes, frozenRes] = await Promise.all([
-        callOp<{ spaces: SpaceItem[] }>("space.list", {}, token),
-        callOp<{ principals: PrincipalSummary[] }>("principal.list", {}, token),
-        callOp<AgentsFrozenState>("workspace.getAgentsFrozen", {}, token).catch(() => null),
-      ]);
-      setSpaceList(spacesRes.spaces);
-      setHumanCount(principalsRes.principals.filter((p) => p.kind === "human").length);
-      setAgentCount(principalsRes.principals.filter((p) => p.kind === "agent").length);
-      if (frozenRes) setFreezeState(frozenRes);
-    } catch {
-      // 若接口受限，保留外部传入的空间列表
-    }
-  }, [token]);
+  const mutationGeneration = useRef({ spaces: 0, jarvis: 0 });
 
   async function applyAgentsFrozen(frozen: boolean, reason?: string) {
     if (freezeBusy) return;
@@ -108,18 +93,33 @@ export default function WorkspaceGeneralPanel({
   }, [initialSpaces, spaceList.length]);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview]);
-
-  useEffect(() => {
     let current = true;
+    const generation = { ...mutationGeneration.current };
+    void Promise.all([
+      callOp<{ spaces: SpaceItem[] }>("space.list", {}, token),
+      callOp<{ principals: PrincipalSummary[] }>("principal.list", {}, token),
+      callOp<AgentsFrozenState>("workspace.getAgentsFrozen", {}, token).catch(() => null),
+    ]).then(([spacesRes, principalsRes, frozenRes]) => {
+      if (!current) return;
+      if (generation.spaces === mutationGeneration.current.spaces) setSpaceList(spacesRes.spaces);
+      setHumanCount(principalsRes.principals.filter((p) => p.kind === "human").length);
+      setAgentCount(principalsRes.principals.filter((p) => p.kind === "agent").length);
+      if (frozenRes) setFreezeState(frozenRes);
+    }).catch(() => {
+      // 若接口受限，保留外部传入的空间列表
+    });
+
     setJarvis(null);
     setJarvisError(null);
     void callOp<{ jarvisManaged: boolean; canManage: boolean }>("workspace.getJarvisManaged", {}, token)
-      .then((state) => { if (current) setJarvis(state); })
+      .then((state) => {
+        if (current && generation.jarvis === mutationGeneration.current.jarvis) setJarvis(state);
+      })
       .catch((err: unknown) => {
-        if (current) setJarvisError(err instanceof SynoApiError && err.code === "forbidden"
-          ? "当前权限无法查看托管状态。" : "无法读取托管状态。");
+        if (current && generation.jarvis === mutationGeneration.current.jarvis) {
+          setJarvisError(err instanceof SynoApiError && err.code === "forbidden"
+            ? "当前权限无法查看托管状态。" : "无法读取托管状态。");
+        }
       });
     return () => { current = false; };
   }, [token]);
@@ -130,9 +130,11 @@ export default function WorkspaceGeneralPanel({
     setJarvisError(null);
     try {
       const next = await callOp<{ jarvisManaged: boolean }>("workspace.setJarvisManaged", { jarvisManaged: !jarvis.jarvisManaged }, token);
+      mutationGeneration.current.jarvis += 1;
       setJarvis({ ...jarvis, jarvisManaged: next.jarvisManaged });
     } catch (err) {
       if (err instanceof SynoApiError && err.code === "forbidden") {
+        mutationGeneration.current.jarvis += 1;
         setJarvis({ ...jarvis, canManage: false });
       } else {
         setJarvisError("无法更新托管状态，请重试。");
@@ -151,6 +153,7 @@ export default function WorkspaceGeneralPanel({
     setStatusMsg(null);
     try {
       const data = await callOp<{ space: SpaceItem }>("space.create", { name: trimmed, defaultScope: newSpaceScope }, token);
+      mutationGeneration.current.spaces += 1;
       setSpaceList((prev) => [...prev, data.space]);
       setNewSpaceName("");
       setNewSpaceScope("mixed");
@@ -170,6 +173,7 @@ export default function WorkspaceGeneralPanel({
     setStatusMsg(null);
     try {
       const data = await callOp<{ space: SpaceItem }>("space.update", { spaceId: space.id, defaultScope }, token);
+      mutationGeneration.current.spaces += 1;
       setSpaceList((list) => list.map((item) => item.id === space.id ? data.space : item));
       setStatusMsg("已更新「" + space.name + "」的默认归属");
       onRefreshSpaces?.();

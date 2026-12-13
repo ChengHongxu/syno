@@ -1,5 +1,6 @@
 import { SynoApiError } from "../lib/api.ts";
 import type { ContentScope } from "../lib/scope-labels.ts";
+import { matchesItemSpace } from "./inbox-space.ts";
 
 export const MEMORY_KIND_LABELS = {
   fact: "事实", preference: "偏好", episode: "经历", "procedure-reference": "经验方法",
@@ -10,6 +11,17 @@ export const CLASSIFICATION_LABELS = { public: "公开", personal: "个人", int
 export type MemoryStatus = "candidate" | "active" | "superseded" | "rejected";
 export type MemoryTab = "candidate" | "active" | "history";
 export type ScopeFilter = "all" | ContentScope;
+
+export const MEMORY_STATUS_LABELS = {
+  candidate: "待确认", active: "生效中", history: "历史记录", superseded: "已失效", rejected: "已驳回",
+};
+export const MEMORY_ACTION_LABELS = {
+  refresh: "刷新列表", reject: "驳回", invalidate: "标记失效", delete: "彻底删除",
+};
+
+export const MEMORY_TAB_STATUSES: Record<MemoryTab, readonly MemoryStatus[]> = {
+  candidate: ["candidate"], active: ["active"], history: ["superseded", "rejected"],
+};
 
 export interface MemoryItem {
   memoryId: string;
@@ -41,14 +53,27 @@ export function memoryListFilters(status: MemoryStatus, scope: ScopeFilter, spac
     status,
     ...(scope === "all" ? {} : { scope, includeMixed: false }),
     ...(spaceFilter === "all" ? {} : { spaceId: spaceFilter }),
-    ...(status === "active" ? {} : { includeOutsideValidity: true }),
+    includeOutOfWindow: true,
     ...(status === "candidate" ? { reviewableOnly: true } : {}),
   };
 }
 
+export function matchesMemoryFilters(item: Pick<MemoryItem, "status" | "scope" | "spaceId">, tab: MemoryTab, scope: ScopeFilter, spaceFilter: string) {
+  return MEMORY_TAB_STATUSES[tab].includes(item.status)
+    && (scope === "all" || scope === item.scope)
+    && matchesItemSpace(item.spaceId, spaceFilter);
+}
+
+export function memoryStatusLabel(item: Pick<MemoryItem, "status" | "validFrom" | "validTo" | "supersededByMemoryId">, now = Date.now()) {
+  if (item.status === "active") {
+    if (Date.parse(item.validFrom) > now) return "未到生效时间";
+    if (item.validTo && Date.parse(item.validTo) <= now) return "已到期";
+  }
+  if (item.status === "superseded" && item.supersededByMemoryId) return "已被替代";
+  return MEMORY_STATUS_LABELS[item.status];
+}
+
 const SOURCE_LABELS: Record<string, string> = {
-  "syno:document": "文档",
-  "syno:manual": "手动记录",
   "bothub:execution": "任务执行",
   "lifelog:observation": "生活记录",
 };

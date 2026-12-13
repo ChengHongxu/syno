@@ -703,7 +703,7 @@ export const contextPack = defineOp({
 
     const memories: Array<z.infer<typeof memoryFragmentSchema> & { estimatedTokens: number }> = [];
     if (input.includeMemories && usedTokens < budget) {
-      const rows = await listVisibleMemories(c, ctx, { status: "active", includeMixed: true, spaceId: input.spaceId, limit: 100 });
+      const rows = await listVisibleMemories(c, ctx, { status: "active", includeMixed: true, includeOutOfWindow: false, spaceId: input.spaceId, limit: 100 });
       for (const row of rows.slice(0, 100)) {
         const estimatedTokens = estimateTokenCount(row.content);
         if (usedTokens + estimatedTokens > budget) {

@@ -291,8 +291,11 @@ export default function ProposalInbox({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [memoryRefreshVersion, setMemoryRefreshVersion] = useState(0);
+  const loadSeqRef = useRef(0);
 
   const loadAll = useCallback(async (isInitial = false) => {
+    const seq = ++loadSeqRef.current;
     if (isInitial) setLoading(true);
     setLoadError(null);
     try {
@@ -311,6 +314,8 @@ export default function ProposalInbox({
           () => ({ proposals: [] as Proposal[] }),
         ),
       ]);
+
+      if (seq !== loadSeqRef.current) return;
 
       setCounts(inboxData.counts);
       setMemoryCandidateCountsBySpace(inboxData.memoryCandidateCountsBySpace ?? []);
@@ -344,14 +349,24 @@ export default function ProposalInbox({
         return next;
       });
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
+      if (seq === loadSeqRef.current) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (isInitial) setLoadError(message);
+        else setActionError(message);
+      }
     } finally {
-      if (isInitial) setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [token, onCountsChange]);
 
   useEffect(() => {
     void loadAll(true);
+    return () => { loadSeqRef.current += 1; };
+  }, [loadAll]);
+
+  const onMemoryMutated = useCallback(() => {
+    setMemoryRefreshVersion((version) => version + 1);
+    void loadAll();
   }, [loadAll]);
 
   /* ── 按空间过滤四类数据与计数 ── */
@@ -969,7 +984,8 @@ export default function ProposalInbox({
           spaceFilter={spaceFilter}
           getNodePath={getNodePath}
           onNavigateNode={onNavigateNode}
-          onMutated={loadAll}
+          refreshVersion={memoryRefreshVersion}
+          onMutated={onMemoryMutated}
         />
       )}
 

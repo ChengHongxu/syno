@@ -145,8 +145,7 @@ async function computeInboxCounts(
   c: PoolClient,
   ctx: OpContext,
   scope: Awaited<ReturnType<typeof inboxScope>>,
-  memoryCandidates: number,
-): Promise<InboxCounts> {
+) {
   const workspaceId = ctx.principal.workspace_id;
   const access = inboxVisibility(scope.scoped, 3);
   const params = [workspaceId, ctx.principal.id, ...scope.scoped];
@@ -191,8 +190,10 @@ async function computeInboxCounts(
   }
   const stale = Number(row?.stale ?? 0);
   const failedTasks = Number(row?.failed_tasks ?? 0);
+  const memoryCandidateCountsBySpace = await countMemoryCandidatesBySpace(c, ctx);
+  const memoryCandidates = memoryCandidateCountsBySpace.reduce((total, item) => total + item.count, 0);
 
-  return {
+  const counts: InboxCounts = {
     proposals,
     mentions,
     stale,
@@ -200,6 +201,7 @@ async function computeInboxCounts(
     memoryCandidates,
     total: proposals + mentions + stale + failedTasks + memoryCandidates,
   };
+  return { counts, memoryCandidateCountsBySpace };
 }
 
 const InboxCountsSchema = z.object({
@@ -277,9 +279,7 @@ export const inboxSummary = defineOp({
   reversible: false,
   mcp: true,
   async execute(_input, ctx, c) {
-    const candidates = await countMemoryCandidatesBySpace(c, ctx);
-    const counts = await computeInboxCounts(c, ctx, await inboxScope(c, ctx),
-      candidates.reduce((total, item) => total + item.count, 0));
+    const { counts } = await computeInboxCounts(c, ctx, await inboxScope(c, ctx));
     return { counts };
   },
 });
@@ -309,9 +309,7 @@ export const inboxList = defineOp({
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
     const scope = await inboxScope(c, ctx);
-    const memoryCandidateCountsBySpace = await countMemoryCandidatesBySpace(c, ctx);
-    const counts = await computeInboxCounts(c, ctx, scope,
-      memoryCandidateCountsBySpace.reduce((total, item) => total + item.count, 0));
+    const { counts, memoryCandidateCountsBySpace } = await computeInboxCounts(c, ctx, scope);
     const mentionAccess = inboxVisibility(scope.scoped, 5);
     const staleAccess = inboxVisibility(scope.scoped, 3);
     const failedAccess = failedSessionVisibility(scope.scoped, scope.subjects, 4);

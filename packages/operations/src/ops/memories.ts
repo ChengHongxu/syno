@@ -35,7 +35,7 @@ export const MemoryUpsertSchema = z.object({
 export const MemoryListSchema = z.object({
   scope: ScopeSchema.optional(), includeMixed: z.boolean().default(true), status: MemoryStatusSchema.optional(),
   kind: MemoryKindSchema.optional(), semanticKey: semanticKey.optional(), spaceId: id.optional(),
-  includeOutsideValidity: z.boolean().optional(), reviewableOnly: z.boolean().optional(),
+  includeOutOfWindow: z.boolean().default(false), reviewableOnly: z.boolean().optional(),
   asOf: datetime.optional(), limit: z.number().int().min(1).max(100).default(20), cursor: z.string().max(2048).optional(),
 });
 export const MemoryReviewSchema = z.object({
@@ -218,15 +218,20 @@ export async function canReadDeletedMemory(c: PoolClient, ctx: OpContext, memory
 
 const workspaceTarget = (_input: unknown, ctx: OpContext) => ({ type: "workspace" as const, id: ctx.principal.workspace_id, anyScope: true });
 const listCursor = z.object({ updatedAt: datetime, id, binding: z.string() });
+type MemoryListInput = z.output<typeof MemoryListSchema>;
 
-export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: z.output<typeof MemoryListSchema>,
+function includesOutOfWindow(ctx: OpContext, input: MemoryListInput) {
+  return ctx.principal.kind === "human" && input.includeOutOfWindow && input.asOf === undefined;
+}
+
+export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: MemoryListInput,
   after?: Pick<z.infer<typeof listCursor>, "updatedAt" | "id">) {
   if (input.status === "deleted" || (ctx.principal.kind === "agent" && input.status && !["active", "candidate"].includes(input.status))) return [];
   const statuses = input.status ? [input.status] : input.asOf ? ["active", "superseded"] : ["active"];
   const params: unknown[] = [ctx.principal.workspace_id, input.scope ?? null, input.includeMixed, statuses,
     input.kind ?? null, input.semanticKey ?? null, input.spaceId ?? null, input.asOf ?? null,
     after?.updatedAt ?? null, after?.id ?? null, input.limit + 1,
-    ctx.principal.kind === "human" && Boolean(input.includeOutsideValidity) && input.asOf === undefined];
+    includesOutOfWindow(ctx, input)];
   const actor = bindActor(ctx, params);
   const reviewAccess = input.reviewableOnly
     ? (ctx.principal.kind === "human" ? reviewAuthorizationSql(actor, "m") : "false") : "true";
@@ -471,10 +476,12 @@ export const memoryList = defineOp({
   input: MemoryListSchema, output: z.object({ memories: z.array(memoryViewSchema), nextCursor: z.string().nullable() }),
   relation: "viewer", target: workspaceTarget, baseRisk: 0, reversible: false, readOnly: true, mcp: true,
   async execute(input, ctx, c) {
-    const { cursor: _cursor, limit: _limit, ...filters } = input;
+    const { cursor: _cursor, limit: _limit, includeOutOfWindow: _includeOutOfWindow, ...filters } = input;
+    const windowOverride = includesOutOfWindow(ctx, input);
     const epoch = (await c.query<{ grant_epoch: string }>("select grant_epoch from workspaces where id = $1",
       [ctx.principal.workspace_id])).rows[0]?.grant_epoch;
-    const binding = sha256Hex(canonicalJson({ filters, epoch, workspace: ctx.principal.workspace_id,
+    const binding = sha256Hex(canonicalJson({ filters: { ...filters, ...(windowOverride ? { includeOutOfWindow: true } : {}) },
+      epoch, workspace: ctx.principal.workspace_id,
       subjects: accessSubjects(ctx.principal, ctx.actByPrincipal) }));
     let after: z.infer<typeof listCursor> | undefined;
     if (input.cursor) {

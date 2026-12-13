@@ -1,16 +1,20 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, EmptyState, Modal, Tag, Textarea } from "@syno/ui";
 import { callOp } from "../lib/api.ts";
 import { CONTENT_SCOPES, SCOPE_LABELS, type ContentScope } from "../lib/scope-labels.ts";
 import { MemoryInboxDetail, type MemoryPrincipal } from "./MemoryInboxDetail.tsx";
 import type { InboxSpaceOption } from "./inbox-space.ts";
-import { MEMORY_KIND_LABELS, memoryListFilters, type MemoryItem, type MemoryStatus, type MemoryTab, type ScopeFilter } from "./memory-inbox.ts";
+import {
+  MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, MEMORY_STATUS_LABELS, MEMORY_TAB_STATUSES,
+  matchesMemoryFilters, memoryListFilters, memoryStatusLabel,
+  type MemoryItem, type MemoryStatus, type MemoryTab, type ScopeFilter,
+} from "./memory-inbox.ts";
 import styles from "./MemoryInboxSection.module.css";
 
-const TABS: Record<MemoryTab, { label: string; empty: string; statuses: MemoryStatus[] }> = {
-  candidate: { label: "待确认", empty: "暂无待确认的记忆", statuses: ["candidate"] },
-  active: { label: "生效中", empty: "暂无生效中的记忆", statuses: ["active"] },
-  history: { label: "历史记录", empty: "暂无历史记录", statuses: ["superseded", "rejected"] },
+const EMPTY_LABELS: Record<MemoryTab, string> = {
+  candidate: "暂无待确认的记忆",
+  active: "暂无已确认的记忆",
+  history: "暂无历史记录",
 };
 
 interface Props {
@@ -19,7 +23,8 @@ interface Props {
   spaceFilter: string;
   getNodePath?: (nodeId: string) => string | undefined;
   onNavigateNode?: (nodeId: string) => void;
-  onMutated: () => Promise<void>;
+  refreshVersion: number;
+  onMutated: () => void;
 }
 
 interface Page {
@@ -27,8 +32,17 @@ interface Page {
   nextCursor: string | null;
 }
 
-async function loadPages(token: string, tab: MemoryTab, scope: ScopeFilter, spaceFilter: string, previous: Partial<Record<MemoryStatus, Page>> = {}) {
-  const pages = await Promise.all(TABS[tab].statuses.map(async (status) => {
+type Pages = Partial<Record<MemoryStatus, Page>>;
+
+interface MemoryQuery {
+  token: string;
+  tab: MemoryTab;
+  scope: ScopeFilter;
+  spaceFilter: string;
+}
+
+async function loadPages({ token, tab, scope, spaceFilter }: MemoryQuery, previous: Pages) {
+  const pages = await Promise.all(MEMORY_TAB_STATUSES[tab].map(async (status) => {
     const current = previous[status];
     if (current && !current.nextCursor) return [status, current] as const;
     const page = await callOp<Page>("memory.list", {
@@ -41,13 +55,72 @@ async function loadPages(token: string, tab: MemoryTab, scope: ScopeFilter, spac
 }
 
 export default function MemoryInboxSection(props: Props) {
-  const { token, spaceFilter, onMutated } = props;
+  const { token, spaceFilter, refreshVersion, onMutated, spaces, getNodePath, onNavigateNode } = props;
   const [tab, setTab] = useState<MemoryTab>("candidate");
   const [scope, setScope] = useState<ScopeFilter>("all");
   const [principals, setPrincipals] = useState<MemoryPrincipal[]>([]);
   const [creating, setCreating] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const [createdId, setCreatedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [result, setResult] = useState<{ query: MemoryQuery; pages: Pages } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  const query = useMemo(() => ({ token, tab, scope, spaceFilter }), [token, tab, scope, spaceFilter]);
+  const listSeqRef = useRef(0);
+  const loadedDepth = useRef({ query, depth: 1 });
+  const lastSpace = useRef(spaceFilter);
+  const listRef = useRef<HTMLUListElement>(null);
+  const focusOnBack = useRef<string | null>(null);
+
+  const items = useMemo(() => {
+    if (result?.query.token !== token) return [];
+    const visible = Object.values(result.pages).flatMap((page) => page.memories)
+      .filter((item) => matchesMemoryFilters(item, tab, scope, spaceFilter));
+    return [...new Map(visible.map((item) => [item.memoryId, item])).values()]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.memoryId.localeCompare(a.memoryId));
+  }, [result, token, tab, scope, spaceFilter]);
+  const selected = items.find((item) => item.memoryId === selectedId);
+
+  const loadList = useCallback(async (previous?: Pages) => {
+    const seq = ++listSeqRef.current;
+    const depth = loadedDepth.current.query === query ? loadedDepth.current.depth : 1;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      let pages = await loadPages(query, previous ?? {});
+      // Keep the loaded range on refresh so editing a later item survives another item's mutation.
+      for (let page = 1; !previous && page < depth && Object.values(pages).some((entry) => entry.nextCursor); page += 1) {
+        if (seq !== listSeqRef.current) return;
+        pages = await loadPages(query, pages);
+      }
+      if (seq !== listSeqRef.current) return;
+      loadedDepth.current = { query, depth: previous ? depth + 1 : depth };
+      setResult({ query, pages });
+      setSelectedId((id) => id && Object.values(pages).some(({ memories }) => memories.some((item) => item.memoryId === id)) ? id : null);
+    } catch {
+      if (seq === listSeqRef.current) setLoadError("加载记忆失败，请刷新列表。");
+    } finally {
+      if (seq === listSeqRef.current) setLoading(false);
+    }
+  }, [query]);
+
+  useEffect(() => {
+    void loadList();
+    return () => { listSeqRef.current += 1; };
+  }, [loadList, refreshVersion, retry]);
+
+  useEffect(() => {
+    if (lastSpace.current === spaceFilter) return;
+    lastSpace.current = spaceFilter;
+    if (!selected) setSelectedId(null);
+  }, [spaceFilter, selected]);
+
+  useLayoutEffect(() => {
+    const id = focusOnBack.current;
+    if (selectedId || !id) return;
+    focusOnBack.current = null;
+    listRef.current?.querySelector<HTMLButtonElement>('[data-memory-id="' + CSS.escape(id) + '"]')?.focus();
+  }, [selectedId]);
 
   useEffect(() => {
     let current = true;
@@ -58,19 +131,26 @@ export default function MemoryInboxSection(props: Props) {
     return () => { current = false; };
   }, [token]);
 
-  function refreshInbox() {
-    setRefresh((value) => value + 1);
-    void onMutated();
+  function changeFilters(nextTab: MemoryTab, nextScope: ScopeFilter) {
+    if (nextTab === tab && nextScope === scope) return;
+    if (!selected || !matchesMemoryFilters(selected, nextTab, nextScope, spaceFilter)) setSelectedId(null);
+    setTab(nextTab);
+    setScope(nextScope);
+  }
+
+  function backToList() {
+    focusOnBack.current = selectedId;
+    setSelectedId(null);
   }
 
   return (
     <section className={styles.section} aria-label="记忆">
       <div className={styles.toolbar}>
         <div className={styles.filters} role="group" aria-label="记忆状态">
-          {(Object.keys(TABS) as MemoryTab[]).map((value) => (
+          {(Object.keys(MEMORY_TAB_STATUSES) as MemoryTab[]).map((value) => (
             <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={tab === value}
-              onClick={() => { setTab(value); setCreatedId(null); }}>
-              {TABS[value].label}
+              onClick={() => changeFilters(value, scope)}>
+              {MEMORY_STATUS_LABELS[value]}
             </Button>
           ))}
         </div>
@@ -78,116 +158,72 @@ export default function MemoryInboxSection(props: Props) {
         <div className={styles.scopeFilters} role="group" aria-label="按标签筛选记忆">
           {(["all", ...CONTENT_SCOPES] as const).map((value) => (
             <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={scope === value}
-              onClick={() => { setScope(value); setCreatedId(null); }}>
+              onClick={() => changeFilters(tab, value)}>
               {value === "all" ? "全部" : SCOPE_LABELS[value]}
             </Button>
           ))}
         </div>
       </div>
 
-      <MemoryList key={[tab, scope, spaceFilter, refresh].join(":")} {...props} tab={tab} scope={scope} principals={principals}
-        initialId={createdId} onRefresh={() => { setCreatedId(null); refreshInbox(); }} />
+      <div className={styles.split} data-detail={Boolean(selected) || undefined}>
+        <div className={styles.listPane}>
+          {items.length > 0 && (
+            <ul ref={listRef} className={styles.list} aria-label="记忆列表">
+              {items.map((item) => {
+                const statusLabel = memoryStatusLabel(item);
+                return (
+                  <li key={item.memoryId}>
+                    <button type="button" className={styles.item} aria-current={item === selected || undefined}
+                      data-memory-id={item.memoryId} onClick={() => setSelectedId(item.memoryId)}>
+                      <span className={styles.preview}>{item.content}</span>
+                      <span className={styles.tags}>
+                        <Tag size="sm" color="teal">{SCOPE_LABELS[item.scope]}</Tag>
+                        <span>{MEMORY_KIND_LABELS[item.kind]}</span>
+                        {statusLabel !== MEMORY_STATUS_LABELS[tab] && <Tag size="sm">{statusLabel}</Tag>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {loadError ? (
+            <div className={styles.feedback}>
+              <p role="alert">{loadError}</p>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>{MEMORY_ACTION_LABELS.refresh}</Button>
+            </div>
+          ) : loading ? <p className={styles.feedback} role="status">加载中…</p>
+            : items.length === 0 ? <EmptyState>{EMPTY_LABELS[tab]}</EmptyState>
+            : result?.query === query && Object.values(result.pages).some((page) => page.nextCursor) && (
+              <div className={styles.feedback}>
+                <Button type="button" variant="secondary" size="sm" onClick={() => void loadList(result.pages)}>加载更多</Button>
+              </div>
+            )}
+        </div>
+        <div className={styles.detailPane}>
+          {selected ? (
+            <>
+              <Button type="button" size="sm" variant="ghost" className={styles.back} onClick={backToList}>返回列表</Button>
+              <MemoryInboxDetail key={selected.memoryId} item={selected} token={token} spaces={spaces} principals={principals}
+                getNodePath={getNodePath} onNavigateNode={onNavigateNode} onMutated={onMutated}
+                onReload={() => setRetry((value) => value + 1)} />
+            </>
+          ) : items.length > 0 && <EmptyState>选择一条记忆查看详情</EmptyState>}
+        </div>
+      </div>
 
       {creating && (
         <CreateMemory token={token} scopeFilter={scope} spaceFilter={spaceFilter} onClose={() => setCreating(false)}
           onCreated={(memoryId) => {
+            listSeqRef.current += 1;
             setCreating(false);
-            setCreatedId(memoryId);
             setTab("candidate");
             setScope("all");
-            refreshInbox();
+            setSelectedId(memoryId);
+            onMutated();
           }} />
       )}
     </section>
-  );
-}
-
-function MemoryList({ token, spaceFilter, spaces, getNodePath, onNavigateNode, tab, scope, principals, initialId, onRefresh }: Omit<Props, "onMutated"> & {
-  tab: MemoryTab;
-  scope: ScopeFilter;
-  principals: MemoryPrincipal[];
-  initialId: string | null;
-  onRefresh: () => void;
-}) {
-  const [pages, setPages] = useState<Partial<Record<MemoryStatus, Page>>>({});
-  const [selectedId, setSelectedId] = useState(initialId);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
-
-  useEffect(() => {
-    let current = true;
-    setLoading(true);
-    setLoadError(null);
-    void loadPages(token, tab, scope, spaceFilter).then((next) => {
-      if (current) setPages(next);
-    }).catch(() => {
-      if (current) setLoadError("加载记忆失败，请重试。");
-    }).finally(() => {
-      if (current) setLoading(false);
-    });
-    return () => { current = false; };
-  }, [token, tab, scope, spaceFilter, retry]);
-
-  const items = [...new Map(Object.values(pages).flatMap((page) => page.memories)
-    .map((item) => [item.memoryId, item])).values()]
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.memoryId.localeCompare(a.memoryId));
-  const selected = items.find((item) => item.memoryId === selectedId);
-
-  async function loadMore() {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      setPages(await loadPages(token, tab, scope, spaceFilter, pages));
-    } catch {
-      setLoadError("加载更多记忆失败，请刷新列表。");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div className={styles.split} data-detail={Boolean(selected) || undefined}>
-      <div className={styles.listPane}>
-        {items.length > 0 && (
-          <ul className={styles.list} aria-label="记忆列表">
-            {items.map((item) => (
-              <li key={item.memoryId}>
-                <button type="button" className={styles.item} aria-current={item === selected || undefined}
-                  onClick={() => setSelectedId(item.memoryId)}>
-                  <span className={styles.preview}>{item.content}</span>
-                  <span className={styles.tags}>
-                    <Tag size="sm" color="teal">{SCOPE_LABELS[item.scope]}</Tag>
-                    <span>{MEMORY_KIND_LABELS[item.kind]}</span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {loadError ? (
-          <div className={styles.feedback}>
-            <p role="alert">{loadError}</p>
-            <Button type="button" variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>刷新列表</Button>
-          </div>
-        ) : loading ? <p className={styles.feedback} role="status">加载中…</p>
-          : items.length === 0 ? <EmptyState>{TABS[tab].empty}</EmptyState>
-          : Object.values(pages).some((page) => page.nextCursor) && (
-            <div className={styles.feedback}>
-              <Button type="button" variant="secondary" size="sm" onClick={() => void loadMore()}>加载更多</Button>
-            </div>
-          )}
-      </div>
-      <div className={styles.detailPane}>
-        {selected ? (
-          <>
-            <Button type="button" size="sm" variant="ghost" className={styles.back} onClick={() => setSelectedId(null)}>返回列表</Button>
-            <MemoryInboxDetail key={[selected.memoryId, selected.revision].join(":")} item={selected} token={token} spaces={spaces} principals={principals}
-              getNodePath={getNodePath} onNavigateNode={onNavigateNode} onRefresh={onRefresh} />
-          </>
-        ) : items.length > 0 && <EmptyState>选择一条记忆查看详情</EmptyState>}
-      </div>
-    </div>
   );
 }
 
