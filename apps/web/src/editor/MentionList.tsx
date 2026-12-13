@@ -40,7 +40,7 @@ const MentionList = forwardRef<MentionListHandle, Props>((props, ref) => {
 
   useImperativeHandle(ref, () => ({
     onKeyDown({ event }: SuggestionKeyDownProps) {
-      if (event.isComposing) return false;
+      if (event.isComposing || event.keyCode === 229) return false;
       if (event.key === "ArrowUp") {
         if (!props.items.length) return true;
         setSelected((s) => (s - 1 + props.items.length) % props.items.length);
