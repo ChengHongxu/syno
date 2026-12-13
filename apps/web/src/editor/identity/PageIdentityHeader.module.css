@@ -297,6 +297,13 @@
     right: 12px;
     bottom: 10px;
   }
+  .coverMenuSummary {
+    min-width: 0;
+    min-height: 28px;
+    padding: 0 var(--space-sm);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--surface) 85%, transparent);
+  }
   .pageIconBtn[data-over-cover="true"] {
     --page-icon-size: var(--text-4xl);
     width: 60px;

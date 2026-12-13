@@ -110,25 +110,13 @@
 }
 
 .handle {
-  flex: none;
-  max-width: 108px;
+  max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   color: var(--ink-3);
-}
-
-.agentBadge {
-  flex: none;
-  padding: var(--space-2xs) var(--space-xs);
-  border-radius: var(--radius-xs);
-  background: var(--agent-wash);
-  color: var(--agent-ink);
-  font-size: var(--text-2xs);
-  font-weight: 500;
-  line-height: 1.1;
 }
 
 .empty {

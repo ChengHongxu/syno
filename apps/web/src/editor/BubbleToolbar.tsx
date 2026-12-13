@@ -30,7 +30,7 @@ import {
   isCellSelection,
   shouldShowBubbleForSelection,
 } from "./blocks/tableHelpers.tsx";
-import { CommentIcon } from "../components/icons.tsx";
+import { AgentIcon, CommentIcon } from "../components/icons.tsx";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import styles from "./BubbleToolbar.module.css";
 
@@ -49,6 +49,7 @@ interface Props {
   onLinkClick?: () => void;
   /** 选中正文点击「评论」时触发行内评论创建 */
   onCommentClick?: (req: BubbleCommentRequest) => void;
+  onDispatchAgent?: (instruction: string) => void;
 }
 
 type OpenPanel = "convert" | "color" | "link" | "align" | "row" | "col" | null;
@@ -59,7 +60,7 @@ type OpenPanel = "convert" | "color" | "link" | "align" | "row" | "col" | null;
  * - 表格多格选区（CellSelection）：批量 B / I / U / S / </> / 对齐 ▾ / A ▾（文字+单元格底色）/ 行 ▾ / 列 ▾ / 合并或拆分 / 删除表格
  *   此时 TableControls 浮动条自动隐藏，保证同一时刻屏幕上最多仅有一个编辑工具条。
  */
-export function BubbleToolbar({ editor, onCommentClick }: Props) {
+export function BubbleToolbar({ editor, onCommentClick, onDispatchAgent }: Props) {
   const [, setTick] = useState(0);
   const [panel, setPanel] = useState<OpenPanel>(null);
   const panelRef = useRef<OpenPanel>(null);
@@ -769,35 +770,57 @@ export function BubbleToolbar({ editor, onCommentClick }: Props) {
             </>
           )}
 
+          {!cellSelMode && (onCommentClick || onDispatchAgent) && (
+            <span className={styles.divider} aria-hidden />
+          )}
+
           {!cellSelMode && onCommentClick && (
-            <>
-              <span className={styles.divider} aria-hidden />
-              <button
-                type="button"
-                className={styles.dropdownBtn}
-                onMouseDown={keepFocus(() => {
-                  const sel = editor.state.selection;
-                  if (sel.empty) return;
-                  const quote = editor.state.doc.textBetween(sel.from, sel.to, " ").trim().slice(0, 300);
-                  let blockId: string | null = null;
-                  for (let d = sel.$from.depth; d >= 1; d--) {
-                    const bid = sel.$from.node(d).attrs["blockId"];
-                    if (typeof bid === "string" && bid) {
-                      blockId = bid;
-                      break;
-                    }
+            <button
+              type="button"
+              className={styles.dropdownBtn}
+              onMouseDown={keepFocus(() => {
+                const sel = editor.state.selection;
+                if (sel.empty) return;
+                const quote = editor.state.doc.textBetween(sel.from, sel.to, " ").trim().slice(0, 300);
+                let blockId: string | null = null;
+                for (let d = sel.$from.depth; d >= 1; d--) {
+                  const bid = sel.$from.node(d).attrs["blockId"];
+                  if (typeof bid === "string" && bid) {
+                    blockId = bid;
+                    break;
                   }
-                  setPanel(null);
-                  onCommentClick({ from: sel.from, to: sel.to, quote, blockId });
-                })}
-                title="对选中文字添加行内评论"
-                aria-label="评论"
-                data-testid="bubble-comment-btn"
-              >
-                <CommentIcon size={16} />
-                <span>评论</span>
-              </button>
-            </>
+                }
+                setPanel(null);
+                onCommentClick({ from: sel.from, to: sel.to, quote, blockId });
+              })}
+              title="对选中文字添加行内评论"
+              aria-label="评论"
+              data-testid="bubble-comment-btn"
+            >
+              <CommentIcon size={16} />
+              <span>评论</span>
+            </button>
+          )}
+
+          {!cellSelMode && onDispatchAgent && (
+            <button
+              type="button"
+              className={styles.dropdownBtn}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const { from, to } = editor.state.selection;
+                const quote = editor.state.doc.textBetween(from, to, " ").trim().slice(0, 500);
+                if (!quote) return;
+                setPanel(null);
+                onDispatchAgent(`请结合以下选中内容协助处理：\n> ${quote}\n\n`);
+              }}
+              title="委派 Agent"
+              aria-label="委派 Agent"
+              data-testid="bubble-dispatch-agent"
+            >
+              <AgentIcon size={16} />
+              <span className={styles.dispatchLabel}>委派 Agent</span>
+            </button>
           )}
         </div>
 

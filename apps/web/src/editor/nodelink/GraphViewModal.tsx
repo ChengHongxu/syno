@@ -217,9 +217,11 @@ export default function GraphViewModal({
   const [rawNodes, setRawNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [simNodes, setSimNodes] = useState<SimNode[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [fellBack, setFellBack] = useState(false);
+  const canFallback = useRef(true);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -229,6 +231,8 @@ export default function GraphViewModal({
 
   useEffect(() => {
     if (!open) return;
+    canFallback.current = true;
+    setFellBack(false);
     setMode(initialMode === "local" && activeNodeId ? "local" : "global");
     setSearch("");
     setZoom(1);
@@ -237,6 +241,13 @@ export default function GraphViewModal({
   }, [open, initialMode, activeNodeId]);
 
   const effectiveCenterId = mode === "local" && activeNodeId ? activeNodeId : null;
+
+  const changeMode = (next: typeof mode) => {
+    canFallback.current = false;
+    setFellBack(false);
+    if (mode !== next) setLoading(true);
+    setMode(next);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -269,9 +280,18 @@ export default function GraphViewModal({
             kind: e.kind ?? "references",
           }))
           .filter((e) => e.srcNode && e.dstNode);
+        if (effectiveCenterId && canFallback.current) {
+          canFallback.current = false;
+          if (normalizedEdges.length === 0) {
+            setFellBack(true);
+            setMode("global");
+            return;
+          }
+        }
         setRawNodes(normalizedNodes);
         setEdges(normalizedEdges);
         setSimNodes(computeForceLayout(normalizedNodes, normalizedEdges, effectiveCenterId));
+        setLoading(false);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -279,9 +299,7 @@ export default function GraphViewModal({
         setEdges([]);
         setSimNodes([]);
         setError(err instanceof Error ? err.message : "加载知识图谱失败");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        setLoading(false);
       });
 
     return () => {
@@ -403,7 +421,7 @@ export default function GraphViewModal({
               aria-checked={mode === "global"}
               className={styles.segBtn}
               data-active={mode === "global" ? "true" : undefined}
-              onClick={() => setMode("global")}
+              onClick={() => changeMode("global")}
             >
               全局图谱
             </button>
@@ -414,7 +432,7 @@ export default function GraphViewModal({
               className={styles.segBtn}
               data-active={mode === "local" ? "true" : undefined}
               disabled={!activeNodeId}
-              onClick={() => setMode("local")}
+              onClick={() => changeMode("local")}
             >
               当前页邻域
             </button>
@@ -604,10 +622,15 @@ export default function GraphViewModal({
                 {REVIEW_LABEL[hoveredNode.reviewState] ?? hoveredNode.reviewState} · 关联度{" "}
                 {hoveredNode.degree}
               </span>
-            ) : (
+            ) : !fellBack && (
               <span>悬停查看关联邻居，拖拽调整布局，点击节点直接打开页面</span>
             )}
           </div>
+          {fellBack && !loading && !error && (
+            <p className={styles.fallbackHint} role="status">
+              当前页暂无关联，已展示全局图谱。在正文输入 <code>[[</code> 可建立双链。
+            </p>
+          )}
         </div>
       </div>
     </ModalShell>

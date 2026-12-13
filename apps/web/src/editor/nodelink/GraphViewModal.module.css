@@ -263,6 +263,11 @@
   color: var(--ink-2);
 }
 
+.fallbackHint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .legend {
   display: flex;
   align-items: center;

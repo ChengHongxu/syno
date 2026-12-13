@@ -40,6 +40,10 @@
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
+@media (max-width: 640px) {
+  .dispatchLabel { display: none; }
+}
+
 .dropdownBtn {
   padding: 0 8px;
   font-size: var(--text-xs);

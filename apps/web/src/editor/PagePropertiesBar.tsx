@@ -353,7 +353,7 @@ export default function PagePropertiesBar({
   if (entries.length === 0 && !adding) {
     if (readOnly) return null;
     return (
-      <div className={styles.bar} data-testid="page-properties-bar">
+      <div className={styles.bar} data-testid="page-properties-bar" data-properties-empty="true">
         <div className={styles.emptyRow}>
           <button
             type="button"
