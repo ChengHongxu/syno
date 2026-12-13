@@ -1,10 +1,10 @@
+import { ScopeSchema } from "../policy.js";
 import { AppError, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
 import type { AgentSpaceTrustRow, PrincipalRow } from "@syno/db";
-import { syncEffectiveAccessForPrincipal } from "../policy.js";
 import {
   AUTO_EXECUTE_THRESHOLD,
   PROMOTE_MAX_REJECTIONS,
@@ -99,7 +99,14 @@ export async function enforceAgentQuota(c: PoolClient, principal: PrincipalRow):
   }
 }
 
+const agentScopeInput = {
+  externalRef: z.string().min(1).max(512).nullable().optional(),
+  allowedScopes: z.array(ScopeSchema).max(3).nullable().optional(),
+};
+
 export interface AgentView {
+  externalRef: string | null;
+  allowedScopes: import("@syno/db").Scope[] | null;
   id: string;
   kind: "agent";
   handle: string;
@@ -125,6 +132,8 @@ function toAgentView(r: PrincipalRow): AgentView {
   return {
     id: r.id,
     kind: "agent",
+    externalRef: r.external_ref ?? null,
+    allowedScopes: r.allowed_scopes ?? null,
     handle: r.handle,
     displayName: r.display_name,
     agentKind: r.agent_kind,
@@ -146,6 +155,7 @@ export const agentCreate = defineOp({
     "新建的 Agent 信任等级默认为 0，所有 L2+ 操作会进入提案流程。" +
     "只有人类可以创建 Agent。",
   input: z.object({
+    ...agentScopeInput,
     handle: z.string().min(2).max(40).regex(/^[a-z0-9_-]+$/, "handle 只允许小写字母、数字、_ 和 -"),
     displayName: z.string().min(1).max(80),
     agentKind: z.string().max(40).optional().describe("如 'claude-code', 'codex', 'custom'"),
@@ -185,8 +195,8 @@ export const agentCreate = defineOp({
     const quota = normalizeAgentQuota(input.quota);
     const res = await c.query<PrincipalRow & { created_at: Date }>(
       `insert into principals
-         (id, workspace_id, kind, handle, display_name, owner_id, agent_kind, trust_level, quota, status)
-       values ($1,$2,'agent',$3,$4,$5,$6,$7,$8::jsonb,'active')
+         (id, workspace_id, kind, handle, display_name, owner_id, agent_kind, trust_level, quota, status, external_ref, allowed_scopes)
+       values ($1,$2,'agent',$3,$4,$5,$6,$7,$8::jsonb,'active',$9,$10)
        returning *`,
       [
         id,
@@ -197,6 +207,8 @@ export const agentCreate = defineOp({
         input.agentKind ?? null,
         input.trustLevel,
         JSON.stringify(quota),
+        input.externalRef ?? null,
+        input.allowedScopes ?? null,
       ],
     );
 
@@ -248,7 +260,6 @@ export const agentCreate = defineOp({
       );
     }
 
-    await syncEffectiveAccessForPrincipal(c, ctx.principal.workspace_id, id);
 
     await recordChange(c, ctx, {
       op: "agent.create",
@@ -261,6 +272,8 @@ export const agentCreate = defineOp({
         agentKind: input.agentKind ?? null,
         trustLevel: input.trustLevel,
         initialRelation,
+        externalRef: input.externalRef ?? null,
+        allowedScopes: input.allowedScopes ?? null,
         spaceIds: targetSpaceIds,
         ownerId: ctx.principal.id,
       },
@@ -281,6 +294,7 @@ export const agentUpdate = defineOp({
     `trust_level ≥ ${AUTO_EXECUTE_THRESHOLD} 时 L2 操作不经审批直接执行；L3 无论等级一律审批。` +
     "调低等级视为降级：信任阶梯的批准/驳回计数从此刻重新开始。",
   input: z.object({
+    ...agentScopeInput,
     agentId: z.string(),
     spaceId: z.string().min(1).optional().describe("可选：仅针对指定空间调整信任等级或解除熔断"),
     trustLevel: z.number().int().min(0).max(4).optional(),
@@ -299,7 +313,7 @@ export const agentUpdate = defineOp({
   humanOnly: true,
   async execute(input, ctx, c) {
     const row = await c.query<PrincipalRow & { created_at: Date }>(
-      "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent'",
+      "select * from principals where id = $1 and workspace_id = $2 and kind = 'agent' for update",
       [input.agentId, ctx.principal.workspace_id],
     );
     const agent = row.rows[0];
@@ -328,6 +342,8 @@ export const agentUpdate = defineOp({
       status: agent.status,
       displayName: agent.display_name,
       quota: normalizeAgentQuota(agent.quota),
+      externalRef: agent.external_ref ?? null,
+      allowedScopes: agent.allowed_scopes ?? null,
     };
     const nextQuota =
       input.quota !== undefined
@@ -400,18 +416,22 @@ export const agentUpdate = defineOp({
         ],
       );
 
-      if (input.status !== undefined || input.displayName !== undefined || nextQuota !== null) {
+      if (input.externalRef !== undefined || input.allowedScopes !== undefined || input.status !== undefined || input.displayName !== undefined || nextQuota !== null) {
         const up = await c.query<PrincipalRow & { created_at: Date }>(
           `update principals set
              status       = coalesce($2, status),
              display_name = coalesce($3, display_name),
-             quota        = coalesce($4::jsonb, quota)
+             quota        = coalesce($4::jsonb, quota),
+             external_ref = $5,
+             allowed_scopes = $6
            where id = $1 returning *`,
           [
             input.agentId,
             input.status ?? null,
             input.displayName ?? null,
             nextQuota ? JSON.stringify(nextQuota) : null,
+            input.externalRef === undefined ? before.externalRef : input.externalRef,
+            input.allowedScopes === undefined ? before.allowedScopes : input.allowedScopes,
           ],
         );
         updatedAgent = up.rows[0]!;
@@ -427,7 +447,9 @@ export const agentUpdate = defineOp({
            trust_level  = coalesce($2::smallint, trust_level),
            status       = coalesce($3, status),
            display_name = coalesce($4, display_name),
-           quota        = coalesce($5::jsonb, quota)
+           quota        = coalesce($5::jsonb, quota),
+           external_ref = $7,
+           allowed_scopes = $8
          where id = $1 returning *`,
         [
           input.agentId,
@@ -436,6 +458,8 @@ export const agentUpdate = defineOp({
           input.displayName ?? null,
           nextQuota ? JSON.stringify(nextQuota) : null,
           shouldResetWindow,
+          input.externalRef === undefined ? before.externalRef : input.externalRef,
+          input.allowedScopes === undefined ? before.allowedScopes : input.allowedScopes,
         ],
       );
       updatedAgent = updated.rows[0]!;

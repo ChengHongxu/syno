@@ -3,29 +3,6 @@ import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
 import type { ChangeRow } from "@syno/db";
 import type { OpContext, RiskClass } from "./types.js";
 
-const poolsWithChangesPhase2Cols = new WeakSet<Pool>();
-const clientsWithChangesPhase2Cols = new WeakSet<PoolClient>();
-
-async function hasChangesPhase2Columns(c: PoolClient, pool?: Pool): Promise<boolean> {
-  if ((pool && poolsWithChangesPhase2Cols.has(pool)) || clientsWithChangesPhase2Cols.has(c)) {
-    return true;
-  }
-  const colRes = await c.query<{ exists: boolean }>(
-    `select exists (
-       select 1 from pg_attribute
-        where attrelid = 'public.changes'::regclass
-          and attname = 'act_by'
-          and not attisdropped
-     ) as exists`,
-  );
-  const ok = colRes.rows[0]?.exists === true;
-  if (ok) {
-    clientsWithChangesPhase2Cols.add(c);
-    if (pool) poolsWithChangesPhase2Cols.add(pool);
-  }
-  return ok;
-}
-
 export interface RecordChangeInput {
   op: string;
   riskClass: RiskClass;
@@ -90,60 +67,34 @@ export async function recordChange(
   const ipAddr = ctx.clientMeta?.ip ?? null;
   const userAgent = ctx.clientMeta?.userAgent ?? null;
 
-  const hasPhase2Cols = await hasChangesPhase2Columns(c, ctx.pool);
-
-  const res = hasPhase2Cols
-    ? await c.query<ChangeRow>(
-        `insert into changes
-          (id, workspace_id, principal_id, credential_id, session_id, node_id, proposal_id,
-           op, risk_class, payload, inverse, status, prev_hash, hash,
-           act_by, delegation_chain, ip_addr, user_agent)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16::jsonb,$17,$18)
-         returning *`,
-        [
-          id,
-          workspaceId,
-          ctx.principal.id,
-          ctx.credentialId,
-          ctx.sessionId,
-          input.nodeId,
-          input.proposalId ?? ctx.proposalId ?? null,
-          input.op,
-          effectiveRisk,
-          JSON.stringify(input.payload),
-          input.inverse ? JSON.stringify(input.inverse) : null,
-          input.status ?? "applied",
-          prevHash,
-          hash,
-          actBy,
-          delegationChain,
-          ipAddr,
-          userAgent,
-        ],
-      )
-    : await c.query<ChangeRow>(
-        `insert into changes
-          (id, workspace_id, principal_id, credential_id, session_id, node_id, proposal_id,
-           op, risk_class, payload, inverse, status, prev_hash, hash)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14)
-         returning *`,
-        [
-          id,
-          workspaceId,
-          ctx.principal.id,
-          ctx.credentialId,
-          ctx.sessionId,
-          input.nodeId,
-          input.proposalId ?? ctx.proposalId ?? null,
-          input.op,
-          effectiveRisk,
-          JSON.stringify(input.payload),
-          input.inverse ? JSON.stringify(input.inverse) : null,
-          input.status ?? "applied",
-          prevHash,
-          hash,
-        ],
-      );
+  const res = await c.query<ChangeRow>(
+    `insert into changes
+      (id, workspace_id, principal_id, credential_id, session_id, node_id, proposal_id,
+       op, risk_class, payload, inverse, status, prev_hash, hash,
+       act_by, delegation_chain, ip_addr, user_agent)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16::jsonb,$17,$18)
+     returning *`,
+    [
+      id,
+      workspaceId,
+      ctx.principal.id,
+      ctx.credentialId,
+      ctx.sessionId,
+      input.nodeId,
+      input.proposalId ?? ctx.proposalId ?? null,
+      input.op,
+      effectiveRisk,
+      JSON.stringify(input.payload),
+      input.inverse ? JSON.stringify(input.inverse) : null,
+      input.status ?? "applied",
+      prevHash,
+      hash,
+      actBy,
+      delegationChain,
+      ipAddr,
+      userAgent,
+    ],
+  );
   const row = res.rows[0];
   if (!row) throw new Error("change insert returned no row");
 

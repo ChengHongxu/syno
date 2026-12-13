@@ -10,7 +10,6 @@ import {
   relationImplies,
   resolveTargetChain,
   subjectOf,
-  syncEffectiveAccessForPrincipal,
   type ChainNodeMeta,
 } from "../policy.js";
 import {
@@ -175,7 +174,6 @@ export const grantCreate = defineOp({
     );
     const storedId = upserted.rows[0]!.id;
 
-    await syncEffectiveAccessForPrincipal(c, ctx.principal.workspace_id, targetPrincipalId);
 
     await recordChange(c, ctx, {
       op: "grant.create",
@@ -264,8 +262,6 @@ export const grantRevoke = defineOp({
     const revokedRelations = res.rows.map((r) => r.relation);
     const revoked = revokedRelations.length;
 
-    const revokedPrincipalId = input.subject.slice("principal:".length);
-    await syncEffectiveAccessForPrincipal(c, ctx.principal.workspace_id, revokedPrincipalId);
 
     await recordChange(c, ctx, {
       op: "grant.revoke",

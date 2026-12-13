@@ -467,10 +467,12 @@ test("OAuth 同意页仅向 owner 开放并将既有 Agent 权限收敛到勾选
   assert.equal((await install([])).statusCode, 400);
   const deployment = await install([shared]);
   assert.equal(deployment.statusCode, 200, deployment.body);
-  const projected = await withReadClient(pool, ws, (c) => c.query(
-    "select object_type, object_id, relation_rank from principal_effective_access where principal_id = $1", [agent],
-  ));
-  assert.deepEqual(projected.rows, [{ object_type: "space", object_id: shared, relation_rank: 1 }]);
+  await withReadClient(pool, ws, async (c) => {
+    const actingAgent = principals.get(agent)!;
+    await assertAccess(c, actingAgent, "viewer", { type: "space", id: shared });
+    await assert.rejects(() => assertAccess(c, actingAgent, "viewer", { type: "space", id: privateSpace }),
+      (error) => error instanceof AppError && error.code === "forbidden");
+  });
 });
 
 test("已删除祖先截断实时继承和 PEA 投影", { skip }, async () => {

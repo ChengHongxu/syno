@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
 import { withWorkspaceClient, withReadClient } from "@syno/db";
 import type { PoolClient } from "pg";
-import { assertDelegatedAccess } from "./policy.js";
+import { assertDelegatedAccess, assertExpectedRevision, lockWorkspaceSetting } from "./policy.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
 import { assessOpRisk } from "./risk.js";
 import { proposalTitle } from "./proposal-title.js";
@@ -26,12 +26,16 @@ import {
   nodeSetBlocks,
   nodeSetReviewState,
   nodeUpdateProps,
+  nodeUpdateDocument,
   nodeUpdateTitle,
   type TrashNodeView,
 } from "./ops/nodes.js";
 import {
   spaceAddGuideline,
   spaceCreate,
+  spaceUpdate,
+  workspaceGetJarvisManaged,
+  workspaceSetJarvisManaged,
   spaceDeleteGuideline,
   spaceList,
   spaceListGuidelines,
@@ -49,6 +53,7 @@ import {
   recordUpdate,
 } from "./ops/collections.js";
 import { search } from "./ops/search.js";
+export { MIN_TRUST_TIERS } from "./epistemic.js";
 import { contextPack } from "./epistemic.js";
 import {
   changeCreateAnchor,
@@ -210,6 +215,12 @@ export * from "./types.js";
 export * from "@syno/blocks";
 export {
   assertAccess,
+  assertScope,
+  assertExpectedRevision,
+  effectiveNodeTagsSql,
+  ScopeSchema,
+  ClassificationSchema,
+  RevisionSchema,
   assertDelegatedAccess,
   accessSubjects,
   effectiveAccessSatisfies,
@@ -513,6 +524,9 @@ const ALL: AnyOp[] = [
   principalList,
   spaceList,
   spaceCreate,
+  spaceUpdate,
+  workspaceGetJarvisManaged,
+  workspaceSetJarvisManaged,
   workspaceSetAgentsFrozen,
   workspaceGetAgentsFrozen,
   spaceAddGuideline,
@@ -525,6 +539,7 @@ const ALL: AnyOp[] = [
   nodePatchBlocks,
   nodeUpdateTitle,
   nodeUpdateProps,
+  nodeUpdateDocument,
   nodeDuplicate,
   nodeMove,
   nodeBacklinks,
@@ -642,8 +657,9 @@ const ALL: AnyOp[] = [
 
 async function assertWorkspaceAcceptsAgentWrites(c: PoolClient, ctx: OpContext): Promise<void> {
   if (ctx.principal.kind !== "agent") return;
+  await lockWorkspaceSetting(c, ctx.principal.workspace_id, "agents_frozen");
   const res = await c.query<{ agents_frozen: boolean }>(
-    "select agents_frozen from workspaces where id = $1 for share",
+    "select agents_frozen from workspaces where id = $1",
     [ctx.principal.workspace_id],
   );
   if (res.rows[0]?.agents_frozen) {
@@ -662,6 +678,9 @@ const MUTATING_ZERO_RISK_OPS = new Set([
 ]);
 
 const READ_ONLY_OPS = new Set(ALL.filter((op) => op.baseRisk === 0 && !MUTATING_ZERO_RISK_OPS.has(op.name)));
+
+/** The transaction wrapper must resolve only after commit for write operations. */
+export type OperationTransaction = (run: (client: PoolClient) => Promise<unknown>) => Promise<unknown>;
 
 export class OperationRegistry {
   private readonly byName = new Map<string, AnyOp>();
@@ -728,7 +747,7 @@ export class OperationRegistry {
    *
    * Agent 的 L3 一律、L2 在 trust_level 未达阈值时：生成提案而不执行（见 trust.ts）
    */
-  async execute(name: string, rawInput: unknown, ctx: OpContext): Promise<unknown> {
+  async execute(name: string, rawInput: unknown, ctx: OpContext, transaction?: OperationTransaction): Promise<unknown> {
     if (ctx.signal?.aborted) {
       throw new AppError("cancelled", "操作已取消");
     }
@@ -792,8 +811,10 @@ export class OperationRegistry {
     let turnedIntoProposal = false;
 
     const isPureReadOp = op.baseRisk === 0 && op.readOnly === true;
+    const readTransaction = transaction ?? ((run) => withReadClient(ctx.pool, ctx.principal.workspace_id, run));
+    const writeTransaction = transaction ?? ((run) => withWorkspaceClient(ctx.pool, ctx.principal.workspace_id, run));
     let result = isPureReadOp
-      ? await withReadClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
+      ? await readTransaction(async (c) => {
           try {
             await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target, ctx.pool);
             ctx.effectiveRisk = 0;
@@ -814,7 +835,7 @@ export class OperationRegistry {
             ctx.effectiveRisk = undefined;
           }
         })
-      : await withWorkspaceClient(ctx.pool, ctx.principal.workspace_id, async (c) => {
+      : await writeTransaction(async (c) => {
       try {
         await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target, ctx.pool);
         await assertWorkspaceAcceptsAgentWrites(c, ctx);
@@ -828,6 +849,13 @@ export class OperationRegistry {
           await enforceAgentQuota(c, ctx.principal);
         }
 
+        const { expectedRevision } = input as { expectedRevision?: number };
+        if (target.type === "node" && expectedRevision !== undefined) {
+          const result = await c.query<{ revision: string }>(
+            "select revision from nodes where id = $1 and deleted_at is null for update", [target.id]);
+          if (!result.rows[0]) throw new AppError("not_found", "Node does not exist");
+          assertExpectedRevision(result.rows[0], expectedRevision);
+        }
         const assessment = await assessOpRisk(c, op, input, ctx);
         ctx.effectiveRisk = assessment.risk;
 

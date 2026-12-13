@@ -1,3 +1,4 @@
+import { lockWorkspaceSetting } from "../policy.js";
 /**
  * Phase 3 站内声明式自动化规则与执行引擎（automation_rules / automation_runs）。
  *
@@ -311,6 +312,19 @@ export const automationList = defineOp({
   },
 });
 
+async function assertScheduleAllowed(
+  c: PoolClient, workspaceId: string, trigger: AutomationTriggerType, action: AutomationActionType,
+) {
+  if (trigger !== "schedule" || action !== "dispatch_agent") return;
+  await lockWorkspaceSetting(c, workspaceId, "jarvis_managed");
+  const result = await c.query<{ jarvis_managed: boolean }>(
+    "select jarvis_managed from workspaces where id = $1", [workspaceId],
+  );
+  if (result.rows[0]?.jarvis_managed) {
+    throw new AppError("conflict", "Jarvis manages scheduled agent dispatch in this workspace");
+  }
+}
+
 export const automationCreate = defineOp({
   name: "automation.create",
   title: "创建自动化规则",
@@ -344,6 +358,7 @@ export const automationCreate = defineOp({
     const trimmedDsl = input.filterDsl.trim();
     compileWebhookFilter(trimmedDsl);
     const cron = input.cronExpr?.trim() || null;
+    if (input.enabled) await assertScheduleAllowed(c, wsId, input.triggerType, input.actionType);
     const nextRun = scheduleNext(input.triggerType, cron, input.enabled);
     await assertActionAccess(c, ctx, input.actionType, input.actionConfig, input.spaceId ?? null);
     await validateActionConfig(input.actionType, input.actionConfig);
@@ -456,6 +471,7 @@ export const automationUpdate = defineOp({
     }
 
     const enabled = input.enabled ?? cur.enabled;
+    if (enabled) await assertScheduleAllowed(c, wsId, cur.trigger_type, nextActionType);
     const nextRun = input.enabled !== undefined || input.cronExpr !== undefined
       ? scheduleNext(cur.trigger_type, nextCron, enabled) : cur.next_run_at;
     const updated = await c.query<AutomationRuleRow>(
@@ -588,6 +604,14 @@ export const automationRun = defineOp({
     );
     const rule = ruleRes.rows[0];
     if (!rule) throw new AppError("not_found", "自动化规则不存在");
+    if (scheduled && rule.action_type === "dispatch_agent") {
+      try {
+        await assertScheduleAllowed(c, wsId, rule.trigger_type, rule.action_type);
+      } catch (error) {
+        if (!(error instanceof AppError) || error.code !== "conflict") throw error;
+        throw new AppError("not_found", "Jarvis manages scheduled agent dispatch in this workspace");
+      }
+    }
 
     if (automatic && (!rule.enabled || ctx.principal.id !== rule.execution_principal_id)) {
       throw new AppError("conflict", "自动化规则的执行身份已变更");
@@ -976,8 +1000,10 @@ export async function evaluateAutomationsForOutboxEvent(
           order by r.created_at, r.id`, [event.workspaceId, event.spaceId, event.id],
       ))
     : await withSystemRead(pool, (c) => c.query<AutomationRuleRow>(
-          `select * from automation_rules where enabled and trigger_type = 'schedule' and next_run_at <= now()
-            order by next_run_at, id limit 50`,
+          `select r.* from automation_rules r join workspaces w on w.id = r.workspace_id
+            where r.enabled and r.trigger_type = 'schedule' and r.next_run_at <= now()
+              and (not w.jarvis_managed or r.action_type <> 'dispatch_agent')
+            order by r.next_run_at, r.id limit 50`,
       ));
   const failures: unknown[] = [];
   for (const rule of rules.rows) {

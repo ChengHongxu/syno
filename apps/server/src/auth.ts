@@ -300,8 +300,9 @@ function oauthAudienceMatches(
     );
     return allowed.includes(normalizeResourceUrl(oauthResource));
   }
-  if (normalizeResourceUrl(oauthResource).endsWith("/mcp")) {
-    // 受众隔离：受限于 /mcp 资源的 OAuth 令牌禁止跨受众调用通用 REST /api/* 路由
+  const resource = normalizeResourceUrl(oauthResource);
+  if (resource.endsWith("/mcp") || resource.endsWith("/api/jarvis/v1")) {
+    // Route-specific OAuth audiences are isolated from the general REST API.
     return false;
   }
   return true;

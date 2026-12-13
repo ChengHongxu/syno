@@ -35,6 +35,7 @@ import { registerPasswordAuthRoutes } from "./password-auth.js";
 import { registerPublicShareRoutes } from "./share.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { registerSystemOpsRoutes, registerStaticWebRoutes, registerAuditExportRoutes } from "./system-ops.js";
+import { registerJarvisContractRoutes } from "./jarvis-adapter.js";
 import { registerBookmarkMetaRoutes } from "./bookmark-meta.js";
 import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
@@ -350,13 +351,14 @@ export function buildServer(
       "user-agent"?: string | string[];
       "x-forwarded-for"?: string | string[];
     };
-  }) => resolve(req.headers.authorization, undefined, req.headers.cookie, extractClientMeta(req));
+  }, expectedResource?: string | string[]) => resolve(req.headers.authorization, expectedResource, req.headers.cookie, extractClientMeta(req));
 
   // CSRF 防护：对仅凭 HttpOnly Cookie 认证的写请求校验 Origin / Referer 同源与 Sec-Fetch-Site
   app.addHook("preHandler", async (req, reply) => {
     const method = req.method.toUpperCase();
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
     const path = req.url.split("?")[0] ?? "";
+    if (path.startsWith("/api/jarvis/v1/")) return;
     if (!path.startsWith("/api/") && path !== "/oauth/authorize/decision") return;
     if (req.headers.authorization) return;
     if (!parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME)) return;
@@ -402,6 +404,16 @@ export function buildServer(
   registerSystemOpsRoutes(app, pool, resolveReq);
   registerAuditExportRoutes(app, pool, resolveReq);
   registerBookmarkMetaRoutes(app, resolveReq);
+  registerJarvisContractRoutes(app, cfg, pool, registry, resolveReq, {
+    embeddingProvider,
+    onExternalDocChange: collab.syncExternalDoc,
+    onExternalMetaChange: (nodeId, editorId) => {
+      collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
+    },
+    onExternalProposalChange: (nodeId) => {
+      collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
+    },
+  });
 
   let healthMigCache: {
     status: Awaited<ReturnType<typeof getMigrationStatus>>;

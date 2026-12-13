@@ -1,3 +1,4 @@
+import type { Scope, Classification } from "@syno/db";
 import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { NodeMetaRow, NodeRow } from "@syno/db";
@@ -18,8 +19,14 @@ import {
   accessSubjects,
   assertAccess,
   assertDelegatedAccess,
-  syncEffectiveAccessForWorkspace,
   hasWorkspaceRelation,
+  assertScope,
+  assertNodeScopes,
+  assertExpectedRevision,
+  effectiveNodeTagsSql,
+  ScopeSchema,
+  ClassificationSchema,
+  RevisionSchema,
   nodeEditorAclExistsSql,
   nodeViewerAclExistsSql,
   subjectOf,
@@ -49,7 +56,6 @@ import { getSchema, validateTree } from "@syno/editor";
 import { buildNodePlainText, hasNodesPlainTextColumn } from "../plain-text.js";
 import {
   computeEpistemicTier,
-  hasNodesEpistemicColumns,
   propagateDependencyStaleness,
   type EpistemicTier,
 } from "../epistemic.js";
@@ -70,8 +76,13 @@ const NODE_LIST_SWEEP_TTL_MS = 60_000;
 const lastNodeListSweepByPool = new WeakMap<import("pg").Pool, Map<string, number>>();
 
 /** 节点列表/回收站查询专用轻量列集合（显式跳过大字段 doc 与 plain_text，避免拉取 TOAST 数据） */
+const nodeTags = effectiveNodeTagsSql("n");
+const returnedNodeTags = effectiveNodeTagsSql("nodes");
+const RETURNING_NODE = `*, ${returnedNodeTags.scope} as scope, ${returnedNodeTags.classification} as classification`;
+
 const NODE_META_COLS = `
-  n.id, n.workspace_id, n.space_id, n.parent_id, n.type, n.title, n.props,
+  n.id, n.workspace_id, n.space_id, n.revision,
+  ${nodeTags.scope} as scope, ${nodeTags.classification} as classification, n.parent_id, n.type, n.title, n.props,
   n.sort_key, n.created_by, n.updated_by, n.review_state, n.verified_by,
   n.verified_at, n.review_due_at, n.deleted_at, n.created_at, n.updated_at
 `;
@@ -138,6 +149,9 @@ export interface NodeView {
   parentId: string | null;
   props: Record<string, unknown>;
   reviewState: string;
+  revision: number;
+  scope: Scope;
+  classification: Classification;
   epistemicTier?: EpistemicTier;
   staleReason?: string | null;
   taintedByNodeId?: string | null;
@@ -163,6 +177,9 @@ export function toNodeView(
     parentId: r.parent_id,
     props: r.props,
     reviewState: r.review_state,
+    revision: Number(r.revision),
+    scope: r.scope ?? "mixed",
+    classification: r.classification ?? "personal",
     ...(r.epistemic_tier !== undefined ? { epistemicTier: r.epistemic_tier } : {}),
     ...(r.stale_reason !== undefined ? { staleReason: r.stale_reason } : {}),
     ...(r.tainted_by_node_id !== undefined ? { taintedByNodeId: r.tainted_by_node_id } : {}),
@@ -383,8 +400,10 @@ export const nodeCreate = defineOp({
     title: z.string().max(500).default(""),
     blocks: z.array(InputBlockSchema).optional().describe("初始块（仅 doc 有效）"),
     props: z.record(z.string(), z.unknown()).optional(),
+    scope: ScopeSchema.nullable().optional(),
+    classification: ClassificationSchema.nullable().optional(),
   }),
-  output: z.object({ node: z.custom<NodeView>() }),
+  output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
   target: (input) =>
     input.parentId ? { type: "node", id: input.parentId } : { type: "space", id: input.spaceId! },
@@ -404,6 +423,8 @@ export const nodeCreate = defineOp({
       }
     }
     if (!spaceId) throw new AppError("bad_request", "无法确定目标空间");
+    const space = await c.query<{ default_scope: Scope }>("select default_scope from spaces where id = $1", [spaceId]);
+    await assertScope(c, ctx.principal, ctx.actByPrincipal, input.scope ?? space.rows[0]!.default_scope);
 
     const tree: BlockTree | null =
       input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
@@ -419,9 +440,9 @@ export const nodeCreate = defineOp({
     const res = withPlainText
       ? await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
-           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11)
-           returning *`,
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, scope, classification)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11,$12,$13)
+           returning ${RETURNING_NODE}`,
           [
             id,
             ctx.principal.workspace_id,
@@ -434,13 +455,15 @@ export const nodeCreate = defineOp({
             plainText,
             sortKey,
             ctx.principal.id,
+            input.scope ?? null,
+            input.classification ?? null,
           ],
         )
       : await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
-           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
-           returning *`,
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, scope, classification)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10,$11,$12)
+           returning ${RETURNING_NODE}`,
           [
             id,
             ctx.principal.workspace_id,
@@ -452,6 +475,8 @@ export const nodeCreate = defineOp({
             tree ? JSON.stringify(tree) : null,
             sortKey,
             ctx.principal.id,
+            input.scope ?? null,
+            input.classification ?? null,
           ],
         );
 
@@ -475,6 +500,8 @@ export const nodeCreate = defineOp({
         title: input.title,
         spaceId,
         parentId: input.parentId ?? null,
+        scope: input.scope ?? null,
+        classification: input.classification ?? null,
         blockCount: tree ? Object.keys(tree.blocks).length : 0,
       },
       inverse: { kind: "node.delete", nodeId: id },
@@ -491,7 +518,7 @@ export const nodeCreate = defineOp({
       });
     }
 
-    return { node: toNodeView(res.rows[0]!) };
+    return { node: toNodeView(res.rows[0]!), changeId: change.id };
   },
 });
 
@@ -516,13 +543,11 @@ export const nodeGet = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
-    const epistemicSelect = hasEpistemicCols ? ", n.stale_reason, n.tainted_by_node_id" : "";
     const docSelect = input.includeDoc ? ", n.doc" : "";
     const res = await c.query<
       NodeMetaRowWithEpistemic & { doc?: unknown; updated_by_kind: string | null }
     >(
-      `select ${NODE_META_COLS}${epistemicSelect}${docSelect}, up.kind as updated_by_kind
+      `select ${NODE_META_COLS}, n.stale_reason, n.tainted_by_node_id${docSelect}, up.kind as updated_by_kind
          from nodes n
          left join principals up on up.id = n.updated_by
         where n.id = $1 and n.deleted_at is null`,
@@ -720,7 +745,7 @@ async function writeNodeBlocks(
   const updated = await c.query<NodeRow>(
     `update nodes set doc = $2::jsonb, plain_text = $3, updated_by = $4,
        updated_at = greatest(clock_timestamp(), date_trunc('milliseconds', updated_at) + interval '1 millisecond')
-      where id = $1 returning *`,
+      where id = $1 returning ${RETURNING_NODE}`,
     [row.id, JSON.stringify(after), plainText, ctx.principal.id],
   );
 
@@ -817,6 +842,7 @@ export const nodeSetBlocks = defineOp({
     "不要用它做局部追加——局部修改请先 node.get 拿到块树，改完再整体提交。",
   input: z.object({
     nodeId: z.string(),
+    expectedRevision: RevisionSchema.optional(),
     blocks: z.array(InputBlockSchema),
     rationale: z.string().max(2000).optional().describe("为什么做这次修改；会进入审计与提案"),
     expectedUpdatedAt: z
@@ -842,6 +868,7 @@ export const nodeSetBlocks = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId, true);
+    assertExpectedRevision(row, input.expectedRevision);
     if (row.type !== "doc" && row.type !== "record") {
       throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
     }
@@ -863,6 +890,7 @@ export const nodeSetBlocks = defineOp({
     assertOpenable(after);
     const diff = diffTrees(before, after);
     await assertSetBlocksAllowed(c, ctx.principal, input.nodeId, before, diff);
+    if (ctx.actByPrincipal) await assertSetBlocksAllowed(c, ctx.actByPrincipal, input.nodeId, before, diff);
     const touchedIds = new Set([...diff.added, ...diff.changed]);
     if (!ctx.fromCollab) {
       preserveUnchangedProvenance(before, after, touchedIds);
@@ -885,6 +913,7 @@ export const nodePatchBlocks = defineOp({
     "改某块前建议用 node.get 拿到 blockId；update 可带 expectedText 防止覆盖他人刚做的编辑。",
   input: z.object({
     nodeId: z.string(),
+    expectedRevision: RevisionSchema.optional(),
     patches: z.array(BlockPatchSchema).min(1).max(200).describe("按顺序应用的块级补丁"),
     rationale: z.string().max(2000).optional().describe("为什么做这次修改；会进入审计与提案"),
     expectedUpdatedAt: z
@@ -915,6 +944,7 @@ export const nodePatchBlocks = defineOp({
     ctx.reportProgress?.(1, 3, `校验 ${input.patches.length} 条块级补丁`);
 
     const row = await loadNode(c, input.nodeId, true);
+    assertExpectedRevision(row, input.expectedRevision);
     if (row.type !== "doc" && row.type !== "record") {
       throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
     }
@@ -930,6 +960,7 @@ export const nodePatchBlocks = defineOp({
     assertOpenable(after);
     const diff = diffTrees(before, after);
     await assertPatchBlocksAllowed(c, ctx.principal, input.nodeId, before, input.patches, diff);
+    if (ctx.actByPrincipal) await assertPatchBlocksAllowed(c, ctx.actByPrincipal, input.nodeId, before, input.patches, diff);
     if (diff.added.length === 0 && diff.removed.length === 0 && diff.changed.length === 0) {
       throw new AppError("bad_request", "补丁没有产生任何改动");
     }
@@ -1025,10 +1056,23 @@ export const nodeMove = defineOp({
       input.afterId,
     );
 
+    if (spaceChanged) {
+      const subtree = await c.query<{ id: string }>(
+        `with recursive descendants(id) as (
+           select id from nodes where id = $1
+           union
+           select n.id from nodes n join descendants d on n.parent_id = d.id
+         ) select id from descendants`, [row.id],
+      );
+      const ids = subtree.rows.map((node) => node.id);
+      await assertNodeScopes(c, ctx, ids);
+      await assertNodeScopes(c, ctx, ids, spaceId);
+    }
+
     const updated = await c.query<NodeRow>(
       `update nodes set space_id = $2, parent_id = $3, sort_key = $4,
               updated_by = $5, updated_at = now()
-        where id = $1 returning *`,
+        where id = $1 returning ${RETURNING_NODE}`,
       [input.nodeId, spaceId, parentId, sortKey, ctx.principal.id],
     );
 
@@ -1043,10 +1087,6 @@ export const nodeMove = defineOp({
           where id in (select id from d)`,
         [input.nodeId, spaceId, ctx.principal.id],
       );
-    }
-
-    if (spaceChanged || parentId !== row.parent_id) {
-      await syncEffectiveAccessForWorkspace(c, ctx.principal.workspace_id, ctx.pool);
     }
 
     await recordChange(c, ctx, {
@@ -1078,22 +1118,24 @@ export const nodeUpdateTitle = defineOp({
     "修改节点的显示标题。这是轻量操作，不影响正文内容。可逆，会记录审计。",
   input: z.object({
     nodeId: z.string(),
+    expectedRevision: RevisionSchema.optional(),
     title: z.string().max(500),
   }),
-  output: z.object({ node: z.custom<NodeView>() }),
+  output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
   baseRisk: 1,
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const row = await loadNode(c, input.nodeId);
+    const row = await loadNode(c, input.nodeId, true);
+    assertExpectedRevision(row, input.expectedRevision);
     if ((row.type === "doc" || row.type === "record") && row.title !== input.title) {
       await ensureBaselineRevisionBeforeEdit(c, row);
     }
     const updated = await c.query<NodeRow>(
       `update nodes set title = $2, updated_by = $3, updated_at = now()
-        where id = $1 returning *`,
+        where id = $1 returning ${RETURNING_NODE}`,
       [input.nodeId, input.title, ctx.principal.id],
     );
     if ((row.type === "doc" || row.type === "record") && row.title !== input.title) {
@@ -1117,14 +1159,14 @@ export const nodeUpdateTitle = defineOp({
         editorId: ctx.principal.id,
       });
     }
-    await recordChange(c, ctx, {
+    const change = await recordChange(c, ctx, {
       op: "node.updateTitle",
       riskClass: 1,
       nodeId: input.nodeId,
       payload: { nodeId: input.nodeId, before: row.title, after: input.title },
       inverse: { kind: "node.updateTitle", nodeId: input.nodeId, title: row.title },
     });
-    return { node: toNodeView(updated.rows[0]!) };
+    return { node: toNodeView(updated.rows[0]!), changeId: change.id };
   },
 });
 
@@ -1166,16 +1208,26 @@ export const nodeUpdateProps = defineOp({
     "传入键值为 null 时删除该键。可逆，会记录审计。",
   input: z.object({
     nodeId: z.string(),
-    props: z.record(z.string(), z.unknown()),
+    expectedRevision: RevisionSchema.optional(),
+    props: z.record(z.string(), z.unknown()).default({}),
+    scope: ScopeSchema.nullable().optional(),
+    classification: ClassificationSchema.nullable().optional(),
   }),
-  output: z.object({ node: z.custom<NodeView>() }),
+  output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
   baseRisk: 1,
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const row = await loadNode(c, input.nodeId);
+    const row = await loadNode(c, input.nodeId, true);
+    assertExpectedRevision(row, input.expectedRevision);
+    if (input.scope !== undefined) {
+      const space = await c.query<{ default_scope: Scope }>("select default_scope from spaces where id = $1", [row.space_id]);
+      await assertScope(c, ctx.principal, ctx.actByPrincipal, input.scope ?? space.rows[0]!.default_scope);
+    }
+    const scope = input.scope === undefined ? row.scope : input.scope;
+    const classification = input.classification === undefined ? row.classification : input.classification;
     for (const key of Object.keys(input.props)) {
       if (key === "schema") {
         throw new AppError("bad_request", "请通过 collection.updateSchema 修改集合字段结构");
@@ -1205,14 +1257,14 @@ export const nodeUpdateProps = defineOp({
     const plainText = buildNodePlainText(row.doc, nextProps);
     const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
       ? await c.query<NodeRow>(
-          `update nodes set props = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, JSON.stringify(nextProps), plainText, ctx.principal.id],
+          `update nodes set props = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now(), scope = $5, classification = $6
+            where id = $1 returning ${RETURNING_NODE}`,
+          [input.nodeId, JSON.stringify(nextProps), plainText, ctx.principal.id, scope, classification],
         )
       : await c.query<NodeRow>(
-          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, JSON.stringify(nextProps), ctx.principal.id],
+          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now(), scope = $4, classification = $5
+            where id = $1 returning ${RETURNING_NODE}`,
+          [input.nodeId, JSON.stringify(nextProps), ctx.principal.id, scope, classification],
         );
     if (!ctx.fromCollab) {
       (ctx.externalMetaUpdates ??= []).push({
@@ -1220,14 +1272,51 @@ export const nodeUpdateProps = defineOp({
         editorId: ctx.principal.id,
       });
     }
-    await recordChange(c, ctx, {
+    const change = await recordChange(c, ctx, {
       op: "node.updateProps",
       riskClass: 1,
       nodeId: input.nodeId,
-      payload: { nodeId: input.nodeId, before: beforeProps, after: nextProps, patch: input.props },
-      inverse: { kind: "node.updateProps", nodeId: input.nodeId, props: beforeProps },
+      payload: { nodeId: input.nodeId, before: beforeProps, after: nextProps, patch: input.props, scope, classification },
+      inverse: { kind: "node.updateProps", nodeId: input.nodeId, props: beforeProps, scope: row.scope, classification: row.classification },
     });
-    return { node: toNodeView(updated.rows[0]!) };
+    return { node: toNodeView(updated.rows[0]!), changeId: change.id };
+  },
+});
+
+/** One registry decision and transaction for a logical document update. */
+export const nodeUpdateDocument = defineOp({
+  name: "node.updateDocument",
+  title: "Update a document",
+  description: "Update document metadata and content together.",
+  input: z.object({
+    nodeId: z.string(), expectedRevision: RevisionSchema,
+    title: z.string().max(500).optional(),
+    blocks: z.array(InputBlockSchema).optional(),
+    patches: z.array(BlockPatchSchema).min(1).max(200).optional(),
+    props: z.record(z.string(), z.unknown()).optional(),
+    classification: ClassificationSchema.optional(),
+    rationale: z.string().max(2000).optional(),
+  }).refine((i) => !(i.blocks && i.patches) &&
+    (i.title !== undefined || i.blocks || i.patches || i.props || i.classification)),
+  output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
+  relation: "editor",
+  target: (input) => ({ type: "node", id: input.nodeId }),
+  baseRisk: 2,
+  reversible: true,
+  mcp: false,
+  async execute(input, ctx, c) {
+    const row = await loadNode(c, input.nodeId, true);
+    assertExpectedRevision(row, input.expectedRevision);
+    if (row.type !== "doc") throw new AppError("not_found", "Document does not exist");
+    const { nodeId, title, props, classification, blocks, patches, rationale } = input;
+    let result;
+    if (title !== undefined) result = await nodeUpdateTitle.execute({ nodeId, title }, ctx, c);
+    if (props !== undefined || classification !== undefined) {
+      result = await nodeUpdateProps.execute({ nodeId, props: props ?? {}, classification }, ctx, c);
+    }
+    if (blocks) result = await nodeSetBlocks.execute({ nodeId, blocks, rationale }, ctx, c);
+    if (patches) result = await nodePatchBlocks.execute({ nodeId, patches, rationale }, ctx, c);
+    return result!;
   },
 });
 
@@ -1249,9 +1338,10 @@ export const nodeDuplicate = defineOp({
   async execute(input, ctx, c) {
     const src = await loadNode(c, input.nodeId);
     // 目标父节点或空间同样必须具备编辑权限，避免仅对单节点有 editor 却能向父容器/空间写入新节点
-    await assertAccess(
+    await assertDelegatedAccess(
       c,
       ctx.principal,
+      ctx.actByPrincipal,
       "editor",
       src.parent_id ? { type: "node", id: src.parent_id } : { type: "space", id: src.space_id },
     );
@@ -1267,7 +1357,7 @@ export const nodeDuplicate = defineOp({
 
     let clonedDoc: BlockTree | null = null;
     if ((src.type === "doc" || src.type === "record") && isBlockTree(src.doc)) {
-      const { denyRead } = await loadEffectiveBlockRestrictions(c, ctx.principal, src.id);
+      const denyRead = (await loadBulkDenyReadByNode(c, ctx.principal, [src.id], ctx.actByPrincipal)).get(src.id) ?? new Set<string>();
       const visible = denyRead.size > 0 ? redactBlockTree(src.doc, denyRead) : src.doc;
       clonedDoc = rekeyBlockTree(structuredClone(visible));
       assertOpenable(clonedDoc);
@@ -1282,9 +1372,9 @@ export const nodeDuplicate = defineOp({
     const res = withPlainText
       ? await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
-           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11)
-           returning *`,
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, scope, classification)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11,$12,$13)
+           returning ${RETURNING_NODE}`,
           [
             id,
             ctx.principal.workspace_id,
@@ -1297,13 +1387,15 @@ export const nodeDuplicate = defineOp({
             plainText,
             sortKey,
             ctx.principal.id,
+            src.scope,
+            src.classification,
           ],
         )
       : await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
-           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10)
-           returning *`,
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, scope, classification)
+           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10,$11,$12)
+           returning ${RETURNING_NODE}`,
           [
             id,
             ctx.principal.workspace_id,
@@ -1315,6 +1407,8 @@ export const nodeDuplicate = defineOp({
             clonedDoc ? JSON.stringify(clonedDoc) : null,
             sortKey,
             ctx.principal.id,
+            src.scope,
+            src.classification,
           ],
         );
 
@@ -1417,11 +1511,12 @@ export const nodeDelete = defineOp({
   description:
     "删除节点及其全部子节点（软删除：标记 deleted_at，数据保留可恢复）。" +
     "删除后 node.list / node.get / 搜索都不再返回这些节点。高风险操作，会记录审计。",
-  input: z.object({ nodeId: z.string() }),
+  input: z.object({ nodeId: z.string(), expectedRevision: RevisionSchema.optional() }),
   output: z.object({
     nodeId: z.string(),
     deletedIds: z.array(z.string()),
     count: z.number(),
+    revision: z.number(),
   }),
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
@@ -1429,9 +1524,10 @@ export const nodeDelete = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const row = await loadNode(c, input.nodeId);
+    const row = await loadNode(c, input.nodeId, true);
+    assertExpectedRevision(row, input.expectedRevision);
     // 软删除不会触发外键级联，子孙节点要自己沿 parent_id 找出来一并标记
-    const deleted = await c.query<{ id: string }>(
+    const deleted = await c.query<{ id: string; revision: string }>(
       `with recursive t as (
          select id from nodes where id = $1
          union all
@@ -1439,10 +1535,11 @@ export const nodeDelete = defineOp({
        )
        update nodes set deleted_at = now(), updated_by = $2, updated_at = now()
         where id in (select id from t) and deleted_at is null
-        returning id`,
+        returning id, revision`,
       [input.nodeId, ctx.principal.id],
     );
     const deletedIds = deleted.rows.map((r) => r.id);
+    await assertNodeScopes(c, ctx, deletedIds);
     // 出链索引同步清理；入链（别人指向这些节点）保留，恢复后自动生效
     await clearDeletedRecordRelations(c, ctx, deletedIds);
     await clearOutgoingLinks(c, deletedIds);
@@ -1453,7 +1550,7 @@ export const nodeDelete = defineOp({
       payload: { nodeId: input.nodeId, title: row.title, deletedIds, count: deletedIds.length },
       inverse: { kind: "node.restore", nodeIds: deletedIds },
     });
-    return { nodeId: input.nodeId, deletedIds, count: deletedIds.length };
+    return { nodeId: input.nodeId, deletedIds, count: deletedIds.length, revision: Number(deleted.rows.find((item) => item.id === input.nodeId)!.revision) };
   },
 });
 
@@ -1577,10 +1674,11 @@ export const nodeRestore = defineOp({
               updated_by = $3,
               updated_at = now()
         where id in (select id from t)
-        returning *`,
+        returning ${RETURNING_NODE}`,
       [input.nodeId, row.deleted_at_exact, ctx.principal.id, promoteToRoot, newRootSortKey],
     );
     const restoredIds = restored.rows.map((r) => r.id);
+    await assertNodeScopes(c, ctx, restoredIds);
     const restoredRoot = restored.rows.find((r) => r.id === input.nodeId);
     if (!restoredRoot) throw new AppError("internal", "恢复节点失败");
 
@@ -1658,6 +1756,7 @@ export const nodePurge = defineOp({
       [input.nodeId],
     );
     const purgedIds = subtree.rows.map((r) => r.id);
+    await assertNodeScopes(c, ctx, purgedIds);
 
     // 清理无外键约束的节点级授权；其余关联表（edges/node_links/node_mentions/block_acl/node_collab/share_links/share_comments/子 nodes）
     // 均具备 ON DELETE CASCADE，agent_sessions.target_node_id 具备 ON DELETE SET NULL。
@@ -1769,6 +1868,7 @@ export const nodeEmptyTrash = defineOp({
       }
       rootIds = editableIds.filter((id) => !strictDescendants.has(id));
       purgedIds = [...purgedSet];
+      await assertNodeScopes(c, ctx, purgedIds);
 
       if (purgedIds.length > 0) {
         await c.query(
@@ -1852,9 +1952,7 @@ export const nodeSetReviewState = defineOp({
       input.reviewState === "reviewed" ||
       input.reviewState === "verified" ||
       input.reviewState === "draft";
-    const hasEpistemicCols = await hasNodesEpistemicColumns(c, ctx.pool);
-    const updated = hasEpistemicCols
-      ? await c.query<NodeRowWithEpistemic>(
+    const updated = await c.query<NodeRowWithEpistemic>(
           `update nodes
               set review_state = $2,
                   verified_by = case when $4::boolean then $3 else verified_by end,
@@ -1864,7 +1962,7 @@ export const nodeSetReviewState = defineOp({
                   tainted_by_node_id = case when $6::boolean then null else tainted_by_node_id end,
                   updated_by = $3,
                   updated_at = now()
-            where id = $1 returning *`,
+            where id = $1 returning ${RETURNING_NODE}`,
           [
             input.nodeId,
             input.reviewState,
@@ -1873,17 +1971,6 @@ export const nodeSetReviewState = defineOp({
             nextDue ? nextDue.toISOString() : null,
             clearStaleMeta,
           ],
-        )
-      : await c.query<NodeRowWithEpistemic>(
-          `update nodes
-              set review_state = $2,
-                  verified_by = case when $4::boolean then $3 else verified_by end,
-                  verified_at = case when $4::boolean then now() else verified_at end,
-                  review_due_at = $5::timestamptz,
-                  updated_by = $3,
-                  updated_at = now()
-            where id = $1 returning *`,
-          [input.nodeId, input.reviewState, ctx.principal.id, isVerified, nextDue ? nextDue.toISOString() : null],
         );
     const change = await recordChange(c, ctx, {
       op: "node.setReviewState",

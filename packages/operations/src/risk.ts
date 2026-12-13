@@ -322,7 +322,7 @@ export async function assessOpRisk(
         signals.descendantCount = await descendantCount(c, nodeId);
       }
 
-      if (op.name === "node.updateProps" && input.props && typeof input.props === "object") {
+      if ((op.name === "node.updateProps" || op.name === "node.updateDocument") && input.props && typeof input.props === "object") {
         const curStyle = (node.props?.pageStyle ?? null) as Record<string, unknown> | null;
         const wasLocked = Boolean(curStyle && curStyle.locked === true);
         const patchProps = input.props as Record<string, unknown>;
@@ -334,7 +334,7 @@ export async function assessOpRisk(
         }
       }
 
-      if (op.name === "node.setBlocks" && Array.isArray(input.blocks)) {
+      if ((op.name === "node.setBlocks" || op.name === "node.updateDocument") && Array.isArray(input.blocks)) {
         const before: BlockTree = isBlockTree(node.doc) ? node.doc : EMPTY_TREE;
         const inputBlocks = input.blocks as InputBlock[];
         const after = preserveUnchangedBlockMetadata(
@@ -347,7 +347,7 @@ export async function assessOpRisk(
         signals.removedBlocks = diff.removed.length;
         signals.changedBlocks = diff.changed.length;
         signals.addedBlocks = diff.added.length;
-      } else if (op.name === "node.patchBlocks" && Array.isArray(input.patches)) {
+      } else if ((op.name === "node.patchBlocks" || op.name === "node.updateDocument") && Array.isArray(input.patches)) {
         const before: BlockTree = isBlockTree(node.doc) ? node.doc : EMPTY_TREE;
         const patches = input.patches as BlockPatch[];
         try {

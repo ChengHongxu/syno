@@ -1,7 +1,7 @@
 /**
  * 集合（collection）与记录（record）。
  *
- * 结构约定见 docs/02-architecture.md §3.3：
+ * 结构约定见 docs/02-architecture.md `3.3：
  *   collection.props.schema = { fields: [{ id, name, type, options? }] }
  *   record 是 type='record' 的 node，parent_id 指向 collection，
  *   props 就是字段值（JSONB）。
@@ -22,7 +22,7 @@ import type { NodeRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
-import { assertDelegatedAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, assertNodeScopes, assertScope, assertExpectedRevision, nodeScopesAllowedSql, RevisionSchema, assertDelegatedAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { toNodeView, type NodeView } from "./nodes.js";
 
@@ -2293,14 +2293,17 @@ export const collectionQuery = defineOp({
   async execute(input, ctx, c) {
     const { fields, templates, savedViews } = await loadCollection(c, input.collectionId);
     const hasUniqueId = fields.some((f) => f.type === "uniqueId");
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const scopeFilter = nodeScopesAllowedSql(subjects.map((_, i) => `$${i + 2}`), "n");
+    const collectionParams = [input.collectionId, ...subjects];
 
     // 单记录精确查询（O(1)，不受分页上限限制，供记录全页视图使用）
     if (input.recordId) {
       const singleRes = await c.query<RecordListRow>(
-        `select ${RECORD_SELECT_COLS} from nodes
-          where id = $1 and parent_id = $2 and type = 'record' and deleted_at is null
-          limit 1`,
-        [input.recordId, input.collectionId],
+        `select ${RECORD_SELECT_COLS} from nodes n
+          where id = $${collectionParams.length + 1} and parent_id = $1 and type = 'record' and deleted_at is null
+            and ${scopeFilter} limit 1`,
+        [...collectionParams, input.recordId],
       );
       const seqById = new Map<string, number>();
       if (hasUniqueId && singleRes.rows[0]) {
@@ -2332,14 +2335,14 @@ export const collectionQuery = defineOp({
     const hasFilters = flatFilters.length > 0 || Boolean(filterGroup && filterGroup.rules.length > 0);
     const hasSorts = Boolean(input.sorts?.length);
 
-    const buildFromSource = (baseCteParamIdx: number) =>
+    const buildFromSource = () =>
       hasUniqueId
         ? {
             cte: `with numbered as (
               select ${RECORD_SELECT_COLS},
                      row_number() over (order by created_at asc, id asc)::int as seq_num
-                from nodes
-               where parent_id = $${baseCteParamIdx} and type = 'record' and deleted_at is null
+                from nodes n
+               where parent_id = $1 and type = 'record' and deleted_at is null and ${scopeFilter}
             ) `,
             from: "numbered",
             selectCols: `${RECORD_SELECT_COLS}, seq_num`,
@@ -2347,21 +2350,22 @@ export const collectionQuery = defineOp({
           }
         : {
             cte: "",
-            from: "nodes",
+            from: "nodes n",
             selectCols: RECORD_SELECT_COLS,
-            baseWhere: `parent_id = $${baseCteParamIdx} and type = 'record' and deleted_at is null`,
+            baseWhere: `parent_id = $1 and type = 'record' and deleted_at is null and ${scopeFilter}`,
           };
 
     // 无筛选无排序：走原生 sort_key keyset 分页，只查当前页（且不拉取 doc 大字段）
     if (!hasFilters && !hasSorts) {
-      const src = buildFromSource(1);
+      const src = buildFromSource();
+      const cursorParam = collectionParams.length + 1;
       const res = await c.query<RecordListRow>(
         `${src.cte}select ${src.selectCols} from ${src.from}
           where ${src.baseWhere}
-            and ($2::text is null or sort_key collate "C" > $2)
+            and ($${cursorParam}::text is null or sort_key collate "C" > $${cursorParam})
           order by sort_key collate "C"
-          limit $3`,
-        [input.collectionId, input.cursor ?? null, input.limit + 1],
+          limit $${cursorParam + 1}`,
+        [...collectionParams, input.cursor ?? null, input.limit + 1],
       );
 
       const hasMore = res.rows.length > input.limit;
@@ -2382,8 +2386,9 @@ export const collectionQuery = defineOp({
       );
 
       const countRes = await c.query<{ n: string }>(
-        "select count(*)::text as n from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
-        [input.collectionId],
+        `select count(*)::text as n from nodes n where parent_id = $1 and type = 'record'
+          and deleted_at is null and ${scopeFilter}`,
+        collectionParams,
       );
 
       return {
@@ -2398,7 +2403,7 @@ export const collectionQuery = defineOp({
     }
 
     // 尝试将简单标量 JSONB 筛选与排序下推到 SQL，避免大集合把全量行拉入 Node 内存
-    const sqlParams: unknown[] = [input.collectionId];
+    const sqlParams: unknown[] = [...collectionParams];
     const pushedWhereParts: string[] = [];
     const remainingFlatFilters: Filter[] = [];
     let remainingFilterGroup: FilterGroup | undefined = filterGroup;
@@ -2430,7 +2435,7 @@ export const collectionQuery = defineOp({
     const canFullSqlPushdown =
       remainingFlatFilters.length === 0 && !remainingFilterGroup && sqlOrderBy !== null;
 
-    const src = buildFromSource(1);
+    const src = buildFromSource();
     const fullWhereSql =
       pushedWhereParts.length > 0
         ? `${src.baseWhere} and ${pushedWhereParts.join(" and ")}`
@@ -2756,6 +2761,9 @@ export const recordCreate = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const { row: collection, fields, templates } = await loadCollection(c, input.collectionId);
+    const space = await c.query<{ default_scope: import("@syno/db").Scope }>(
+      "select default_scope from spaces where id = $1", [collection.space_id]);
+    await assertScope(c, ctx.principal, ctx.actByPrincipal, space.rows[0]!.default_scope);
     let mergedValues: Record<string, unknown> = { ...input.values };
     let bodyMd = input.bodyMarkdown ?? "";
     if (input.templateId) {
@@ -2875,6 +2883,7 @@ export const recordUpdate = defineOp({
     "只改动传入的字段，其余字段保持不变。低风险可逆操作，会记录审计。",
   input: z.object({
     recordId: z.string(),
+    expectedRevision: RevisionSchema.optional(),
     values: z.record(z.string(), z.unknown()),
   }),
   output: z.object({
@@ -2890,6 +2899,7 @@ export const recordUpdate = defineOp({
     const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null for update", [input.recordId]);
     const row = res.rows[0];
     if (!row) throw new AppError("not_found", "记录不存在");
+    assertExpectedRevision(row, input.expectedRevision);
     if (row.type !== "record" || !row.parent_id) throw new AppError("bad_request", "目标不是集合下的记录");
 
     const { fields } = await loadCollection(c, row.parent_id);
@@ -3253,6 +3263,7 @@ export const collectionUpdateSchema = defineOp({
         "select id, props from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
         [input.collectionId],
       );
+      await assertNodeScopes(c, ctx, res.rows.map((record) => record.id));
       for (const rec of res.rows) {
         const next = { ...rec.props };
         let dirty = false;

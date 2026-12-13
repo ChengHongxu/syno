@@ -173,7 +173,16 @@ after(async () => {
 });
 
 test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async () => {
-  // limitedHuman 通过 grant.create 获得了 spaceA 的 editor → 应自动物化到 principal_effective_access
+  // The projection is maintained explicitly.
+  const refreshProjection = async () => {
+    const client = await pool.connect();
+    try {
+      assert.ok(await syncEffectiveAccessForWorkspace(client, wsA) >= 1);
+    } finally {
+      client.release();
+    }
+  };
+  await refreshProjection();
   const pea1 = await pool.query<{
     object_type: string;
     object_id: string;
@@ -196,10 +205,11 @@ test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async (
     },
   ]);
 
-  // space.create 应同步将新空间物化给已持有 workspace 级授权的 owner
+  // Explicit refresh also projects existing workspace grants onto new spaces.
   const createdSp = await execAs<{ space: { id: string } }>(ownerId, "space.create", {
     name: "物化投影验证空间",
   });
+  await refreshProjection();
   const ownerPea = await pool.query<{ object_id: string; relation_rank: number }>(
     `select object_id, relation_rank from principal_effective_access
       where workspace_id = $1 and principal_id = $2 and object_type = 'space' and object_id = $3`,
@@ -207,14 +217,7 @@ test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async (
   );
   assert.deepEqual(ownerPea.rows, [{ object_id: createdSp.space.id, relation_rank: 5 }]);
 
-  // 显式全量同步函数同样幂等可用
-  const client = await pool.connect();
-  try {
-    const count = await syncEffectiveAccessForWorkspace(client, wsA);
-    assert.ok(count >= 4);
-  } finally {
-    client.release();
-  }
+  await refreshProjection();
 
   const policy = await pool.query<{ cnt: string }>(
     `select count(*)::text as cnt from pg_class c

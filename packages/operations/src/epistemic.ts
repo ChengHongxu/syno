@@ -144,10 +144,6 @@ export async function loadWorkspaceAgentPrincipalIds(
   return new Set(res.rows.map((r) => r.id));
 }
 
-export async function hasNodesEpistemicColumns(_c: PoolClient, _pool?: Pool): Promise<boolean> {
-  return true;
-}
-
 /* --------------- 2. Dependency Cascade Staleness Propagation --------------- */
 
 const DEFAULT_STALENESS_MAX_FANOUT = 50;

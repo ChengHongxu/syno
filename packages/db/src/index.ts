@@ -93,6 +93,9 @@ export async function tx<T>(
   }
 }
 
+export type Scope = "personal" | "work" | "mixed";
+export type Classification = "public" | "personal" | "internal" | "restricted";
+
 export type PrincipalRow = {
   id: string;
   workspace_id: string;
@@ -105,6 +108,8 @@ export type PrincipalRow = {
   trust_level: number;
   /** 信任阶梯统计窗口起点（最近一次降级时间）；null 表示从未降级 */
   trust_reset_at?: Date | null;
+  external_ref?: string | null;
+  allowed_scopes?: Scope[] | null;
   quota: Record<string, unknown>;
   status: "active" | "suspended" | "revoked";
 };
@@ -119,6 +124,9 @@ export type NodeRow = {
   props: Record<string, unknown>;
   doc: unknown;
   plain_text?: string | null;
+  revision: string;
+  scope: Scope | null;
+  classification: Classification | null;
   sort_key: string;
   created_by: string;
   updated_by: string;

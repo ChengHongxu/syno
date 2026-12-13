@@ -6,7 +6,6 @@ import { recordChange } from "../audit.js";
 import { clearOutgoingLinks, syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
-import { syncEffectiveAccessForWorkspace } from "../policy.js";
 import { clearDeletedRecordRelations, restoreRecordRelations } from "./collections.js";
 import { computeThreeWayUndoDoc } from "./changes.js";
 
@@ -316,7 +315,6 @@ export const sessionUndo = defineOp({
             where id in (select id from d) and space_id <> $2`,
           [inv.nodeId, inv.spaceId, ctx.principal.id],
         );
-        await syncEffectiveAccessForWorkspace(c, ctx.principal.workspace_id, ctx.pool);
         reverted++;
       } else if (inv.kind === "node.updateTitle" && inv.nodeId && typeof inv.title === "string") {
         await c.query(

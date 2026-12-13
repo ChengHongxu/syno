@@ -1,7 +1,67 @@
 import type { Pool, PoolClient } from "pg";
 import { AppError } from "@syno/shared";
-import type { PrincipalRow } from "@syno/db";
-import { RELATION_RANK, type Relation, type Target, type TargetType } from "./types.js";
+import { z } from "zod";
+import type { PrincipalRow, Scope } from "@syno/db";
+import { RELATION_RANK, type OpContext, type Relation, type Target, type TargetType } from "./types.js";
+
+export const ScopeSchema = z.enum(["personal", "work", "mixed"]);
+export const ClassificationSchema = z.enum(["public", "personal", "internal", "restricted"]);
+export const RevisionSchema = z.number().int().positive();
+
+export function assertExpectedRevision(row: { revision: string }, expected?: number): void {
+  const currentRevision = Number(row.revision);
+  if (expected !== undefined && expected !== currentRevision) {
+    throw new AppError("conflict", "Node revision has changed", { currentRevision });
+  }
+}
+
+export function effectiveNodeTagsSql(alias: string, spaceId = `${alias}.space_id`) {
+  const spaceDefault = (column: string) => `(select scope_space.${column} from spaces scope_space where scope_space.id = ${spaceId})`;
+  return {
+    scope: `coalesce(${alias}.scope, ${spaceDefault("default_scope")}, 'mixed')`,
+    classification: `coalesce(${alias}.classification, ${spaceDefault("default_classification")}, 'personal')`,
+  };
+}
+
+function subjectAllowsScopeSql(subject: string, workspace: string, scope: string): string {
+  return `exists (select 1 from principals scope_actor
+    where scope_actor.workspace_id = ${workspace} and scope_actor.id = substring(${subject} from 11)
+      and scope_actor.status = 'active'
+      and (scope_actor.kind = 'human' or scope_actor.allowed_scopes is null or ${scope} = any(scope_actor.allowed_scopes)))`;
+}
+
+export function nodeScopesAllowedSql(subjects: string[], alias: string, targetSpace?: string): string {
+  const { scope } = effectiveNodeTagsSql(alias, targetSpace);
+  return subjects.map((subject) => subjectAllowsScopeSql(subject, `${alias}.workspace_id`, scope)).join(" and ");
+}
+
+export async function assertNodeScopes(c: PoolClient, ctx: OpContext, ids: string[], targetSpaceId?: string) {
+  if (!ids.length) return;
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+  const params = subjects.map((_, i) => `$${i + 3}`);
+  const values = [ids, ctx.principal.workspace_id, ...subjects];
+  const targetSpace = targetSpaceId ? `$${values.push(targetSpaceId)}` : undefined;
+  const acl = nodeScopesAllowedSql(params, "n", targetSpace);
+  const result = await c.query(
+    `select 1 from nodes n where n.id = any($1::text[]) and n.workspace_id = $2 and not (${acl}) limit 1`,
+    values,
+  );
+  if (result.rowCount) throw new AppError("forbidden", "Affected node is outside the principal's allowed scopes");
+}
+
+export async function assertScope(c: PoolClient, principal: PrincipalRow, actBy: PrincipalRow | null | undefined, scope: Scope) {
+  const subjects = accessSubjects(principal, actBy);
+  const predicates = subjects.map((_, i) => subjectAllowsScopeSql(`$${i + 3}`, '$1', '$2'));
+  const result = await c.query<{ allowed: boolean }>(`select ${predicates.join(" and ")} as allowed`,
+    [principal.workspace_id, scope, ...subjects]);
+  if (!result.rows[0]?.allowed) throw new AppError("forbidden", "Scope is outside the principal's allowed scopes");
+}
+
+/** Serialize mode changes with affected operations without locking grant_epoch updates. */
+export async function lockWorkspaceSetting(c: PoolClient, workspaceId: string, setting: string, exclusive = false) {
+  const lock = exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
+  await c.query(`select ${lock}(hashtextextended($1, 0))`, [setting + ":" + workspaceId]);
+}
 
 export const ALL_RELATIONS: readonly Relation[] = [
   "viewer",
@@ -57,6 +117,7 @@ export interface ChainNodeMeta {
   nodeType: string | null;
   title: string;
   reviewState: string | null;
+  scope?: Scope;
 }
 
 /**
@@ -92,8 +153,8 @@ export async function resolveTargetChain(
   }
 
   if (target.type === "space") {
-    const space = await c.query<{ id: string; name: string; workspace_id: string; workspace_name: string }>(
-      `select s.id, s.name, s.workspace_id, w.name as workspace_name
+    const space = await c.query<{ id: string; name: string; workspace_id: string; workspace_name: string; default_scope: Scope }>(
+      `select s.id, s.name, s.workspace_id, s.default_scope, w.name as workspace_name
          from spaces s
          join workspaces w on w.id = s.workspace_id
         where s.id = $1`,
@@ -112,6 +173,7 @@ export async function resolveTargetChain(
         nodeType: null,
         title: row.name,
         reviewState: null,
+        scope: row.default_scope,
       },
       {
         object: `workspace:${row.workspace_id}`,
@@ -134,11 +196,12 @@ export async function resolveTargetChain(
     review_state: string;
     deleted_at: Date | null;
     depth: number;
+    effective_scope: Scope;
     space_name: string;
     workspace_name: string;
   }>(
     `select n.id, n.parent_id, n.space_id, n.workspace_id, n.type, n.title,
-            n.review_state, n.deleted_at, anc.depth,
+            n.review_state, n.deleted_at, anc.depth, ${effectiveNodeTagsSql("leaf").scope} as effective_scope,
             s.name as space_name, w.name as workspace_name
        from nodes leaf
        cross join lateral node_acl_ancestors(leaf.workspace_id, leaf.space_id, leaf.id, leaf.parent_id) anc
@@ -168,6 +231,7 @@ export async function resolveTargetChain(
       nodeType: r.type,
       title: r.title || "未命名文档",
       reviewState: r.review_state,
+      ...(r.depth === 0 ? { scope: r.effective_scope } : {}),
     });
   }
   chain.push({
@@ -204,7 +268,7 @@ export function effectiveAccessSatisfies(
   return row.relation_rank >= RELATION_RANK[needed];
 }
 
-/** 刷新授权投影。所有授权写入口均在数据库变更的同一事务内调用。 */
+/** 显式刷新授权投影。 */
 export async function syncEffectiveAccessForPrincipal(
   c: PoolClient,
   workspaceId: string,
@@ -256,8 +320,10 @@ export function spaceViewerAclExistsSql(
   spaceExpr: string,
   workspaceExpr: string,
 ): string {
-  return grantExistsSql(subjectParam, ALL_RELATIONS, workspaceExpr,
+  const grant = grantExistsSql(subjectParam, ALL_RELATIONS, workspaceExpr,
     `g.object in ('workspace:' || ${workspaceExpr}, 'space:' || ${spaceExpr})`);
+  const scope = `(select s.default_scope from spaces s where s.id = ${spaceExpr})`;
+  return `(${grant} and ${subjectAllowsScopeSql(subjectParam, workspaceExpr, scope)})`;
 }
 
 export function accessSubjects(
@@ -275,12 +341,13 @@ export function visibleSpaceSql(subjectParams: string[], spaceAlias = "s"): stri
     spaceViewerAclExistsSql(param, `${spaceAlias}.id`, `${spaceAlias}.workspace_id`),
   ).join(" and ");
   const nodes = subjectParams.map((param) => nodeViewerAclExistsSql(param, "visible_node")).join(" and ");
-  return `((${direct}) or exists (
+  const scope = subjectParams.map((param) => subjectAllowsScopeSql(param, `${spaceAlias}.workspace_id`, `${spaceAlias}.default_scope`)).join(" and ");
+  return `((${scope}) and ((${direct}) or exists (
     select 1 from nodes visible_node
      where visible_node.workspace_id = ${spaceAlias}.workspace_id
        and visible_node.space_id = ${spaceAlias}.id and visible_node.deleted_at is null
        and ${nodes}
-  ))`;
+  )))`;
 }
 
 /** 实时授权沿当前祖先链计算，避免投影因节点移动、删除或授权过期而产生陈旧权限。 */
@@ -298,7 +365,7 @@ export function nodeAclExistsSql(
   const inherited = grantExistsSql(subjectParam, allowedRelations, workspace,
     `g.object in (select 'node:' || a.id from node_acl_ancestors(
       ${workspace}, ${space}, ${nodeAlias}.id, ${nodeAlias}.parent_id) a)`);
-  return `(${direct} or ${inherited})`;
+  return `((${direct} or ${inherited}) and ${subjectAllowsScopeSql(subjectParam, workspace, effectiveNodeTagsSql(nodeAlias).scope)})`;
 }
 
 export function nodeViewerAclExistsSql(
@@ -350,8 +417,10 @@ export async function hasWorkspaceRelation(
       where workspace_id = $1
         and subject = $2
         and object = $3
-        and (expires_at is null or expires_at > now())`,
-    [wsId, subject, `workspace:${wsId}`],
+        and (expires_at is null or expires_at > now())
+        and exists (select 1 from principals p where p.id = $4 and p.status = 'active'
+          and (p.kind = 'human' or p.allowed_scopes is null))`,
+    [wsId, subject, `workspace:${wsId}`, principal.id],
   );
   return res.rows.some((r) => relationImplies(r.relation, needed));
 }
@@ -463,6 +532,7 @@ export async function assertAccess(
   }
 
   const chainMeta = await resolveTargetChain(c, principal.workspace_id, target);
+  if (chainMeta[0]?.scope) await assertScope(c, principal, null, chainMeta[0].scope);
   const chain = chainMeta.map((m) => m.object);
 
   const res = await c.query<{ relation: Relation }>(

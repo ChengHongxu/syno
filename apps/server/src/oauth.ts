@@ -17,7 +17,6 @@ import type { Pool, PoolClient } from "pg";
 import { withReadClient, withSystemClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import {
   assertAccess,
-  syncEffectiveAccessForPrincipal,
   isPrivateOrReservedIp,
   recordChange,
   type OpContext,
@@ -77,6 +76,12 @@ export function allowedMcpResources(req: FastifyRequest, cfg: Config): string[] 
     /* ignore */
   }
   return Array.from(set);
+}
+
+export const JARVIS_RESOURCE_PATH = "/api/jarvis/v1";
+
+export function allowedJarvisResources(req: FastifyRequest, cfg: Config): string[] {
+  return [effectiveBaseUrl(req, cfg) + JARVIS_RESOURCE_PATH, cfg.publicBaseUrl + JARVIS_RESOURCE_PATH];
 }
 
 function normalizeUrl(u: string): string {
@@ -819,7 +824,7 @@ export function registerOAuthRoutes(
         .send(renderOAuthErrorHtml("OAuth 2.1 强制要求 PKCE code_challenge 与 code_challenge_method=S256"));
     }
 
-    const validResources = new Set(allowedMcpResources(req, cfg));
+    const validResources = new Set([...allowedMcpResources(req, cfg), ...allowedJarvisResources(req, cfg)]);
     if (!validResources.has(normalizeUrl(resource))) {
       return reply
         .code(400)
@@ -921,7 +926,7 @@ export function registerOAuthRoutes(
       throw new AppError("bad_request", "缺少 PKCE S256 参数");
     }
 
-    const validResources = new Set(allowedMcpResources(req, cfg));
+    const validResources = new Set([...allowedMcpResources(req, cfg), ...allowedJarvisResources(req, cfg)]);
     if (!validResources.has(resource)) {
       throw new AppError("bad_request", "非法的目标 resource 参数");
     }
@@ -1045,7 +1050,6 @@ export function registerOAuthRoutes(
         );
       }
 
-      await syncEffectiveAccessForPrincipal(c, auth.principal.workspace_id, agentId);
 
       await c.query(
         `insert into oauth_authorization_codes

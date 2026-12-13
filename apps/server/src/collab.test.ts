@@ -159,6 +159,9 @@ const allText = (doc: Awaited<ReturnType<typeof nodeDoc>>) =>
   doc.root.map((id) => doc.blocks[id]!.content.map((n) => n.text ?? "").join("")).join("\n");
 
 test("两个客户端并发编辑不同段落 → 收敛、落库、审计有记录", async () => {
+  const revision = async () => Number((await pool.query<{ revision: string }>(
+    "select revision from nodes where id = $1", [nodeId])).rows[0]!.revision);
+  const beforeRevision = await revision();
   const a = connect();
   const b = connect();
   await Promise.all([waitSynced(a.provider), waitSynced(b.provider)]);
@@ -177,6 +180,7 @@ test("两个客户端并发编辑不同段落 → 收敛、落库、审计有记
   await new Promise((r) => setTimeout(r, 400)); // 让更新在两端之间往返
   await flushCollab({ hocuspocus: collab.hocuspocus });
 
+  assert.ok(await revision() > beforeRevision, "Collaboration persistence increments the node revision");
   const text = allText(await nodeDoc());
   assert.match(text, /甲写的第一段/);
   assert.match(text, /乙写的第二段/);

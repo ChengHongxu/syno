@@ -3,7 +3,7 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { effectiveNodeTagsSql, ScopeSchema, ClassificationSchema, hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree, subjectsForPrincipal } from "../block-acl.js";
 import { recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
@@ -119,6 +119,9 @@ export const search = defineOp({
     hits: z.array(
       z.object({
         nodeId: z.string(),
+        revision: z.number().optional(),
+        scope: ScopeSchema.optional(),
+        classification: ClassificationSchema.optional(),
         title: z.string(),
         spaceId: z.string(),
         updatedAt: z.string(),
@@ -137,6 +140,9 @@ export const search = defineOp({
           .describe("命中的 H1/H2 章节路径（如 架构设计 > 权限模型）"),
       }),
     ),
+    hasMore: z.boolean().optional(),
+    previousAnchor: z.string().nullable().optional(),
+    degraded: z.boolean().optional(),
     engine: z.enum(["bm25+vector-rrf", "trgm+vector-rrf", "bm25", "trgm", "vector"]).optional(),
   }),
   relation: "viewer",
@@ -155,7 +161,11 @@ export const search = defineOp({
     const whole = input.query.trim().toLowerCase();
     const actors = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id
       ? [ctx.principal, ctx.actByPrincipal] : [ctx.principal];
-    let candidateLimit = Math.min(input.limit * 10, 200);
+    const page = ctx.documentSearch;
+    const offset = page?.offset ?? 0;
+    const limit = page?.limit ?? input.limit;
+    const windowSize = offset + limit + (page ? 1 : 0);
+    let candidateLimit = Math.max(windowSize, Math.min(windowSize * 10, 200));
 
     const bm25Ready = await hasParadeDbBm25(c, ctx.pool);
     const trustFilterSql = buildTrustPushdownSql(minTrustTier, "n");
@@ -198,6 +208,7 @@ export const search = defineOp({
       return {
         hits: [],
         engine: fallbackEngine,
+        ...(page ? { degraded: input.mode !== "keyword" } : {}),
       };
     }
 
@@ -211,9 +222,12 @@ export const search = defineOp({
       engine: SearchEngine;
     }> => {
       const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
-      const aclSql = scopedActors.map((actor) =>
+      const actorAcl = scopedActors.map((actor) =>
         nodeViewerAclExistsSql(`$${params.push(subjectOf(actor.id))}`, "n", false, "$1"),
       ).join(" and ") || "true";
+      const aclSql = page
+        ? `(${actorAcl}) and n.type = 'doc' and ${effectiveNodeTagsSql("n").scope} = any($${params.push(page.scopes)}::text[])`
+        : actorAcl;
       const ctes: string[] = [];
 
       if (useLexical) {
@@ -233,13 +247,13 @@ export const search = defineOp({
                  ${trustFilterSql}
                  and (n.title @@@ $${bm25Idx} or n.plain_text @@@ $${bm25Idx})
                  and ${aclSql}
-               order by rank_score desc, n.updated_at desc
+               order by rank_score desc, n.updated_at desc, n.id
                limit ${candidateLimit}
             )`,
             `lexical as (
               select id, title, space_id, updated_at, doc, props,
                      review_state, stale_reason, updated_by_kind, rank_score,
-                     row_number() over (order by rank_score desc, updated_at desc) as lex_rank
+                     row_number() over (order by rank_score desc, updated_at desc, id) as lex_rank
                 from lex_raw
             )`,
           );
@@ -266,13 +280,13 @@ export const search = defineOp({
                  ${trustFilterSql}
                  and ${termPreds.join(" and ")}
                  and ${aclSql}
-               order by rank_score desc, n.updated_at desc
+               order by rank_score desc, n.updated_at desc, n.id
                limit ${candidateLimit}
             )`,
             `lexical as (
               select id, title, space_id, updated_at, doc, props,
                      review_state, stale_reason, updated_by_kind, rank_score,
-                     row_number() over (order by rank_score desc, updated_at desc) as lex_rank
+                     row_number() over (order by rank_score desc, updated_at desc, id) as lex_rank
                 from lex_raw
             )`,
           );
@@ -366,14 +380,14 @@ export const search = defineOp({
                 from sem_union u
                 join nodes n on n.id = u.node_id
                 left join principals up on up.id = n.updated_by
-               order by u.sim_score desc, n.updated_at desc
+               order by u.sim_score desc, n.updated_at desc, n.id
                limit ${candidateLimit}
             )`,
             `semantic as (
               select id, title, space_id, updated_at, doc, props,
                      review_state, stale_reason, updated_by_kind,
                      sim_score, matched_heading_path, matched_chunk_content,
-                     row_number() over (order by sim_score desc, updated_at desc) as vec_rank
+                     row_number() over (order by sim_score desc, updated_at desc, id) as vec_rank
                 from sem_raw
             )`,
           );
@@ -397,14 +411,14 @@ export const search = defineOp({
                  and ${aclSql}
                  and ${semanticAcl}
                  and ${embSimExpr} >= ${MIN_SEMANTIC_SIMILARITY}
-               order by sim_score desc, n.updated_at desc
+               order by sim_score desc, n.updated_at desc, n.id
                limit ${candidateLimit}
             )`,
             `semantic as (
               select id, title, space_id, updated_at, doc, props,
                      review_state, stale_reason, updated_by_kind,
                      sim_score, matched_heading_path, matched_chunk_content,
-                     row_number() over (order by sim_score desc, updated_at desc) as vec_rank
+                     row_number() over (order by sim_score desc, updated_at desc, id) as vec_rank
                 from sem_raw
             )`,
           );
@@ -434,7 +448,7 @@ export const search = defineOp({
                  s.matched_chunk_content
             from lexical l
             full outer join semantic s on s.id = l.id
-           order by rrf_score desc, coalesce(l.updated_at, s.updated_at) desc
+           order by rrf_score desc, coalesce(l.updated_at, s.updated_at) desc, coalesce(l.id, s.id)
            limit ${candidateLimit}`;
       } else if (useSemantic) {
         engine = "vector";
@@ -449,7 +463,7 @@ export const search = defineOp({
                  s.matched_heading_path,
                  s.matched_chunk_content
             from semantic s
-           order by rrf_score desc, s.updated_at desc
+           order by rrf_score desc, s.updated_at desc, s.id
            limit ${candidateLimit}`;
       } else {
         engine = allowBm25 ? "bm25" : "trgm";
@@ -601,20 +615,36 @@ export const search = defineOp({
     let result = await fetchCandidates();
     let scored;
     for (;;) {
+      if (ctx.signal?.aborted) throw new AppError("cancelled", "检索已取消");
       const denied = await loadBulkDenyReadByNode(c, ctx.principal, result.rows.map((r) => r.id), ctx.actByPrincipal);
       scored = scoreCandidates(result.rows, result.engine, denied);
-      if (scored.length >= input.limit || result.rows.length < candidateLimit || denied.size === 0) break;
+      if (scored.length >= windowSize || result.rows.length < candidateLimit || (!page && denied.size === 0)) break;
       candidateLimit *= 2;
       result = await fetchCandidates();
     }
     const engine = result.engine;
-    scored.sort((a, b) => b.score - a.score || b.r.updated_at.getTime() - a.r.updated_at.getTime());
+    scored.sort((a, b) => b.score - a.score || b.r.updated_at.getTime() - a.r.updated_at.getTime() || a.r.id.localeCompare(b.r.id));
     ctx.reportProgress?.(3, 3, "检索完成");
 
+    const selected = scored.slice(offset, offset + limit);
+    const previous = offset ? scored[offset - 1]?.r : undefined;
+    const tags = effectiveNodeTagsSql("n");
+    const metadata = page ? (await c.query<{ id: string; revision: string; scope: import("@syno/db").Scope; classification: import("@syno/db").Classification }>(
+      `select n.id, n.revision, ${tags.scope} as scope, ${tags.classification} as classification
+         from nodes n where n.workspace_id = $1 and n.id = any($2::text[])`,
+      [ctx.principal.workspace_id, selected.map(({ r }) => r.id)],
+    )).rows : [];
+    const metadataById = new Map(metadata.map(({ id, revision, ...tags }) => [id, { ...tags, revision: Number(revision) }]));
     return {
-      hits: scored.slice(0, input.limit).map(
+      ...(page ? {
+        hasMore: scored.length > offset + limit,
+        previousAnchor: previous ? previous.id + "@" + previous.updated_at.toISOString() : null,
+        degraded: input.mode !== "keyword" && !useSemantic,
+      } : {}),
+      hits: selected.map(
         ({ r, hit, matchIn, matchSource, epistemicTier, matchedHeadingPath }) => ({
           nodeId: r.id,
+          ...metadataById.get(r.id),
           title: r.title,
           spaceId: r.space_id,
           updatedAt: r.updated_at.toISOString(),

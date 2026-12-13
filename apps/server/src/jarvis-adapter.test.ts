@@ -1,0 +1,244 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import pg from "pg";
+import { migrate, type PrincipalRow } from "@syno/db";
+import { evaluateAutomationsForOutboxEvent, OperationRegistry, type OpContext } from "@syno/operations";
+import { AppError, ulid } from "@syno/shared";
+import { mintToken } from "./auth.js";
+import { loadConfig } from "./config.js";
+import { buildServer } from "./http.js";
+
+const base = new URL(process.env.DATABASE_URL ?? /^DATABASE_URL=(.*)$/m.exec(
+  readFileSync(new URL("../../../.env", import.meta.url), "utf8"))![1]!.trim());
+const dbName = "syno_test_jarvis_" + ulid().toLowerCase();
+const dbUrl = new URL(base);
+dbUrl.pathname = "/" + dbName;
+base.pathname = "/postgres";
+const admin = new pg.Client({ connectionString: base.href });
+let pool: pg.Pool;
+let app: ReturnType<typeof buildServer>["app"];
+const registry = new OperationRegistry();
+const workspaceId = ulid();
+const ownerId = ulid();
+const ownerPat = mintToken();
+const agentPat = mintToken();
+let owner: PrincipalRow;
+let agent: PrincipalRow;
+let personalSpace: string;
+let workSpace: string;
+let mixedSpace: string;
+let agentGrantId: string;
+const context = (principal: PrincipalRow, actByPrincipal?: PrincipalRow): OpContext => ({
+  principal, actByPrincipal, credentialId: null, sessionId: null, pool, traceId: ulid(), audit: { audited: false },
+});
+async function op<T>(name: string, input: unknown, principal = owner, actBy?: PrincipalRow): Promise<T> {
+  return await registry.execute(name, input, context(principal, actBy)) as T;
+}
+const contract = (path: string, payload: Record<string, unknown>, token = ownerPat.token, url = "/api/jarvis/v1") =>
+  app.inject({ method: "POST", url: url + path, headers: { authorization: "Bearer " + token },
+    payload: { request_id: ulid(), correlation_id: "batch1", scope: "work", ...payload } });
+const ref = (id: string) => "syno:document:" + id;
+const spaceRef = (id: string) => "syno:space:" + id;
+const forbidden = (err: unknown) => err instanceof AppError && err.code === "forbidden";
+
+before(async () => {
+  await admin.connect();
+  await admin.query("create database " + dbName);
+  await migrate(dbUrl.href, () => {});
+  pool = new pg.Pool({ connectionString: dbUrl.href });
+  // 0035 is safe to rerun as well as being applied during normal migration.
+  await pool.query(readFileSync(new URL("../../../packages/db/migrations/0035_scope_revision_and_idempotency.sql", import.meta.url), "utf8"));
+  await pool.query("insert into workspaces (id, slug, name) values ($1,$1,'Batch 1')", [workspaceId]);
+  owner = (await pool.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
+    values ($1,$2,'human','admin','Admin') returning *`, [ownerId, workspaceId])).rows[0]!;
+  await pool.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+    values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId]);
+  const created = await op<{ agent: { id: string; externalRef: string; allowedScopes: string[] } }>("agent.create", {
+    handle: "work-agent", displayName: "Work Agent", initialRelation: "editor", trustLevel: 4,
+    externalRef: "bothub:bot:work-agent", allowedScopes: ["work"],
+  });
+  assert.deepEqual(created.agent.allowedScopes, ["work"]);
+  assert.equal(created.agent.externalRef, "bothub:bot:work-agent");
+  agent = (await pool.query<PrincipalRow>("select * from principals where id = $1", [created.agent.id])).rows[0]!;
+  agentGrantId = (await pool.query<{ id: string }>("select id from grants where subject = $1 and relation = 'editor'", ["principal:" + agent.id])).rows[0]!.id;
+  for (const [principal, pat] of [[owner, ownerPat], [agent, agentPat]] as const) {
+    await pool.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','test',$3)", [ulid(), principal.id, pat.hash]);
+  }
+  const createSpace = async (defaultScope: string, defaultClassification: string) =>
+    (await op<{ space: { id: string } }>("space.create", { name: defaultScope, defaultScope, defaultClassification })).space.id;
+  personalSpace = await createSpace("personal", "restricted");
+  workSpace = await createSpace("work", "internal");
+  mixedSpace = await createSpace("mixed", "personal");
+  const cfg = loadConfig({ DATABASE_URL: dbUrl.href, PUBLIC_BASE_URL: "http://localhost:8787" });
+  ({ app } = buildServer(cfg, pool, registry, { embeddingProvider: null }));
+  await app.ready();
+});
+
+after(async () => {
+  await app?.close();
+  await pool?.end();
+  await admin.query("drop database if exists " + dbName + " with (force)");
+  await admin.end();
+});
+
+test("0035 enables and forces workspace RLS for the idempotency ledger", async () => {
+  const result = await pool.query(`select relrowsecurity, relforcerowsecurity from pg_class where oid = 'idempotency_records'::regclass`);
+  assert.deepEqual(result.rows, [{ relrowsecurity: true, relforcerowsecurity: true }]);
+  assert.equal((await op<{ jarvisManaged: boolean }>("workspace.getJarvisManaged", {})).jarvisManaged, false);
+});
+
+test("scope inheritance and overrides apply to search, list, get, pack, and delegated writes", async () => {
+  const create = (spaceId: string, scope?: string) => op<{ node: { id: string; scope: string; classification: string } }>("node.create", {
+    spaceId, title: "isolation needle", scope, blocks: [{ type: "paragraph", text: "isolation needle" }],
+  });
+  const personal = (await create(personalSpace)).node;
+  const work = (await create(workSpace)).node;
+  const mixed = (await create(mixedSpace)).node;
+  const explicit = (await create(personalSpace, "work")).node;
+  assert.deepEqual([personal.scope, personal.classification], ["personal", "restricted"]);
+  assert.deepEqual([work.scope, work.classification], ["work", "internal"]);
+  assert.deepEqual([mixed.scope, mixed.classification], ["mixed", "personal"]);
+  const expected = [work.id, explicit.id].sort();
+  const hits = await op<{ hits: Array<{ nodeId: string }> }>("search", { query: "isolation needle" }, agent);
+  assert.deepEqual(hits.hits.map((hit) => hit.nodeId).sort(), expected);
+  const list = await op<{ nodes: Array<{ id: string }> }>("node.list", {}, agent);
+  assert.deepEqual(list.nodes.map((node) => node.id).sort(), expected);
+  const packed = await op<{ items: Array<{ nodeId: string }> }>("context.pack", { query: "isolation needle" }, agent);
+  assert.deepEqual(packed.items.map((item) => item.nodeId).sort(), expected);
+  const query = await op<{ items: Array<{ id: string }> }>("node.query", {}, agent);
+  assert.deepEqual(query.items.map((node) => node.id).sort(), expected);
+  await assert.rejects(op("node.get", { nodeId: personal.id }, agent), forbidden);
+  await assert.rejects(op("node.updateTitle", { nodeId: personal.id, title: "outside" }, owner, agent), forbidden);
+  await assert.rejects(op("node.updateProps", { nodeId: work.id, scope: "mixed" }, agent), forbidden);
+  assert.equal((await op<{ nodes: unknown[] }>("node.list", {})).nodes.length, 4);
+  const scoped = await contract("/documents/search", { query: "isolation needle", bot_ref: "bothub:bot:work-agent" }, agentPat.token);
+  assert.equal(scoped.statusCode, 200, scoped.body);
+  assert.deepEqual(scoped.json().data.items.map((hit: { ref: string }) => hit.ref).sort(), expected.map(ref));
+  const badBot = await contract("/documents/get", { ref: ref(work.id), bot_ref: "syno:principal:" + ownerId }, agentPat.token);
+  assert.equal(badBot.statusCode, 403);
+});
+
+test("node revisions increment on native writes and stale writes fail before entering proposals", async () => {
+  const result = await op<{ node: { id: string; revision: number } }>("node.create", { spaceId: workSpace, title: "revision" });
+  const nodeId = result.node.id;
+  assert.equal(result.node.revision, 1);
+  const writes = [
+    ["node.updateTitle", { title: "updated" }],
+    ["node.updateProps", { props: { color: "blue" } }],
+    ["node.setBlocks", { blocks: [{ type: "paragraph", text: "updated content" }] }],
+  ] as const;
+  let revision = 1;
+  for (const [name, args] of writes) {
+    const result = await op<{ node: { revision: number } }>(name, { nodeId, ...args, expectedRevision: revision });
+    assert.equal(result.node.revision, ++revision);
+  }
+  await assert.rejects(op("node.delete", { nodeId, expectedRevision: 1 }, agent), (error) =>
+    error instanceof AppError && error.code === "conflict" && (error.details as { currentRevision: number }).currentRevision === revision);
+  const deleted = await op<{ revision: number }>("node.delete", { nodeId, expectedRevision: revision });
+  assert.equal(deleted.revision, ++revision);
+  const restored = await op<{ node: { revision: number } }>("node.restore", { nodeId });
+  assert.equal(restored.node.revision, ++revision);
+});
+
+test("managed workspaces skip existing scheduled dispatch and reject enabling new rules", async () => {
+  const rule = { name: "scheduled work agent", spaceId: workSpace, triggerType: "schedule", cronExpr: "*/5 * * * *",
+    actionType: "dispatch_agent", actionConfig: { agentId: agent.id, title: "Scheduled test", instruction: "Check work" } };
+  const existing = (await op<{ rule: { id: string } }>("automation.create", rule)).rule;
+  await op("workspace.setJarvisManaged", { jarvisManaged: true });
+  await pool.query("update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [existing.id]);
+  const conflict = (error: unknown) => error instanceof AppError && error.code === "conflict";
+  await assert.rejects(op("automation.create", rule), conflict);
+  await assert.rejects(op("automation.update", { ruleId: existing.id, enabled: true }), conflict);
+  assert.equal((await evaluateAutomationsForOutboxEvent(pool, registry, null)).matched, 0);
+  await op("workspace.setJarvisManaged", { jarvisManaged: false });
+  assert.equal((await evaluateAutomationsForOutboxEvent(pool, registry, null)).executed, 1);
+});
+
+test("contract mutations replay once, carry current revisions, and persist approval references", async () => {
+  const create = { idempotency_key: "contract-create", title: "contract needle", markdown: "# Heading\n\nBody", space_ref: spaceRef(workSpace) };
+  const created = await contract("/documents/create", create, agentPat.token);
+  assert.equal(created.statusCode, 200, created.body);
+  const { data } = created.json();
+  assert.equal(data.revision, 1);
+  const replay = await contract("/documents/create", create, agentPat.token);
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.deepEqual(replay.json().data, data);
+  assert.notEqual(replay.json().request_id, created.json().request_id);
+  const different = await contract("/documents/create", { ...create, title: "changed payload" }, agentPat.token);
+  assert.equal(different.statusCode, 409, different.body);
+  const update = { ref: data.ref, expected_version: 1, title: "contract needle edited", idempotency_key: "update" };
+  const updated = await contract("/documents/update", update, agentPat.token);
+  assert.equal(updated.statusCode, 200, updated.body);
+  assert.equal(updated.json().data.revision, 2);
+  assert.deepEqual((await contract("/documents/update", update, agentPat.token)).json().data, updated.json().data);
+  const stale = await contract("/documents/update", { ...update, idempotency_key: "stale-update" }, agentPat.token);
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.equal(stale.json().error.current_version, 2);
+  assert.equal((await contract("/documents/get", { ref: data.ref, revision: 1 })).statusCode, 404);
+  const latest = await contract("/documents/get", { ref: data.ref, revision: 2, include_markdown: true });
+  assert.equal(latest.statusCode, 200, latest.body);
+  assert.match(latest.json().data.markdown, /# Heading/);
+  const deletion = { ref: data.ref, expected_version: 2, idempotency_key: "agent-delete" };
+  const proposal = await contract("/documents/delete", deletion, agentPat.token);
+  assert.equal(proposal.statusCode, 409, proposal.body);
+  assert.equal(proposal.json().error.code, "approval_required");
+  assert.match(proposal.json().error.approval_ref, /^syno:proposal:/);
+  assert.equal((await contract("/documents/delete", deletion, agentPat.token)).json().error.approval_ref, proposal.json().error.approval_ref);
+});
+
+test("Jarvis accepts its OAuth audience and isolates it from REST", async () => {
+  const exchange = (resource: string) => app.inject({ method: "POST", url: "/api/auth/agent-token",
+    headers: { authorization: "Bearer " + agentPat.token }, payload: { resource } });
+  const audience = await exchange("http://localhost:8787/api/jarvis/v1");
+  assert.equal(audience.statusCode, 200, audience.body);
+  const tok = audience.json().access_token as string;
+  assert.ok(tok);
+  assert.equal((await contract("/documents/search", { query: "isolation needle" }, tok)).statusCode, 200);
+  const rest = await app.inject({ method: "POST", url: "/api/ops/principal.whoami",
+    headers: { authorization: "Bearer " + tok }, payload: {} });
+  assert.equal(rest.statusCode, 401);
+  const mcp = await exchange("http://localhost:8787/mcp");
+  assert.equal(mcp.statusCode, 200, mcp.body);
+  assert.equal((await contract("/documents/search", { query: "isolation needle" }, mcp.json().access_token)).statusCode, 401);
+});
+
+test("concurrent requests with one idempotency key create one document", async () => {
+  const args = { idempotency_key: "parallel-create", title: "unique concurrent document", space_ref: spaceRef(workSpace) };
+  const pair = await Promise.all([contract("/documents/create", args), contract("/documents/create", args)]);
+  const first = pair.find((response) => response.statusCode === 200);
+  assert.ok(first);
+  for (const response of pair) {
+    assert.ok([200, 409].includes(response.statusCode), response.body);
+    if (response.statusCode === 200) assert.deepEqual(response.json().data, first.json().data);
+  }
+  const rows = await pool.query("select id from nodes where title = $1", [args.title]);
+  assert.equal(rows.rowCount, 1);
+  assert.deepEqual((await contract("/documents/create", args)).json().data, first.json().data);
+});
+
+test("live grant revocation invalidates cursors, download tickets, and idempotent replays", async () => {
+  const create = { idempotency_key: "revoke-create", title: "revocation needle", markdown: "# Visible", space_ref: spaceRef(workSpace) };
+  const first = await contract("/documents/create", create, agentPat.token);
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal((await contract("/documents/create", { ...create, idempotency_key: "revoke-second" }, agentPat.token)).statusCode, 200);
+  const search = { query: "revocation needle", limit: 1 };
+  const page = await contract("/documents/search", search, agentPat.token);
+  assert.equal(page.statusCode, 200, page.body);
+  const cursor = page.json().data.next_cursor;
+  assert.ok(cursor);
+  const next = await contract("/documents/search", { ...search, cursor }, agentPat.token);
+  assert.equal(next.statusCode, 200, next.body);
+  assert.notEqual(next.json().data.items[0].ref, page.json().data.items[0].ref);
+  const exported = await contract("/exports/markdown", { refs: [first.json().data.ref], idempotency_key: "export" }, agentPat.token);
+  assert.equal(exported.statusCode, 200, exported.body);
+  assert.match(exported.json().data.manifest[0].sha256, /^[a-f0-9]{64}$/);
+  const download = () => app.inject({ url: exported.json().data.download_path, headers: { authorization: "Bearer " + agentPat.token } });
+  assert.match((await download()).body, /# Visible/);
+  await pool.query("delete from grants where id = $1", [agentGrantId]);
+  const expired = await contract("/documents/search", { ...search, cursor }, agentPat.token);
+  assert.equal(expired.statusCode, 409, expired.body);
+  assert.equal(expired.json().error.code, "cursor_expired");
+  assert.equal((await download()).statusCode, 403);
+  assert.ok([403, 404].includes((await contract("/documents/create", create, agentPat.token)).statusCode));
+});

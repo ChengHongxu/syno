@@ -75,6 +75,8 @@ export interface OpContext {
   embeddingProvider?: EmbeddingProviderLike | null;
   /** 可选请求取消信号（用于 MCP notifications/cancelled 或客户端断连中断） */
   signal?: AbortSignal;
+  /** Document-only scoped pagination for the Jarvis HTTP contract. */
+  documentSearch?: { scopes: import("@syno/db").Scope[]; limit: number; offset: number };
   /** 可选长任务进度回调（用于 MCP notifications/progress 与 Agent 在线步骤流） */
   reportProgress?: (progress: number, total?: number, message?: string) => void;
   /**
