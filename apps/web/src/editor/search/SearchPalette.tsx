@@ -134,6 +134,27 @@ export default function SearchPalette({
     typeof window !== "undefined" ? window.innerWidth >= 960 : false,
   );
   const [, setPreviewTick] = useState(0);
+  const [opening, setOpening] = useState({ open, openSeq, initialFilterMode });
+
+  // 开启新一轮检索时在提交前重置，避免预览请求读到上一轮的结果和选中项。
+  if (open !== opening.open || openSeq !== opening.openSeq || initialFilterMode !== opening.initialFilterMode) {
+    setOpening({ open, openSeq, initialFilterMode });
+    setActive(0);
+    if (open) {
+      setQuery("");
+      setFilterMode(initialFilterMode);
+      setSelectedSpaceId("");
+      setVerifiedOnly(false);
+      setHits([]);
+      setSearchEngine(null);
+      setLoading(false);
+      setError(null);
+      if (typeof window !== "undefined") {
+        setCanShowPreview(window.innerWidth >= 840);
+        setPreviewEnabled(window.innerWidth >= 960);
+      }
+    }
+  }
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -157,22 +178,10 @@ export default function SearchPalette({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  // 打开时聚焦并重置状态（仅在 open 或 openSeq 切换时触发，避免后台 nodes 刷新打断用户输入）
   useEffect(() => {
     if (!open) return;
-    setQuery("");
-    setFilterMode(initialFilterMode);
-    setSelectedSpaceId("");
-    setVerifiedOnly(false);
-    setHits([]);
-    setSearchEngine(null);
-    setActive(0);
-    setError(null);
-    if (typeof window !== "undefined") {
-      setCanShowPreview(window.innerWidth >= 840);
-      setPreviewEnabled(window.innerWidth >= 960);
-    }
-    window.requestAnimationFrame(() => inputRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
   }, [open, openSeq, initialFilterMode]);
 
   // 节点列表已在内存中时，首帧即可选中最近编辑的文档。
@@ -342,11 +351,14 @@ export default function SearchPalette({
   const cachedMeta = open && previewActive && activeHitNodeId && cacheAccess
     ? getCachedDocMeta(activeHitNodeId)
     : null;
-  const activeHitFallbackUpdated = (activeRow?.kind === "hit" && activeRow.hit.updatedAt)
-    || activeNode?.updatedAt || cachedMeta?.updatedAt || "";
+  const targetUpdatedAt = latestUpdatedAt(
+    activeRow?.kind === "hit" ? activeRow.hit.updatedAt : undefined,
+    activeNode?.updatedAt,
+    cachedMeta?.updatedAt,
+  );
   const isCollection = activeNode?.type === "collection";
   const previewKey = activeHitNodeId &&
-    JSON.stringify([activeHitNodeId, isCollection, activeHitFallbackUpdated]);
+    JSON.stringify([activeHitNodeId, isCollection, targetUpdatedAt]);
 
   useEffect(() => {
     if (!open || !previewActive || !activeHitNodeId || !previewKey) return;
@@ -356,7 +368,7 @@ export default function SearchPalette({
 
     let cancelled = false;
     const request = { nodeId: activeHitNodeId, includeDoc: true };
-    const fallback = { title: activeHitFallbackTitle, updatedAt: activeHitFallbackUpdated, lines: [] };
+    const fallback = { title: activeHitFallbackTitle, updatedAt: targetUpdatedAt, lines: [], openSeq };
     function show(entry: PreviewCacheEntry) {
       if (cancelled || cacheAccess?.signal.aborted) return;
       previewCache.delete(key);
@@ -372,8 +384,8 @@ export default function SearchPalette({
     if (!isCollection && !cached?.lines.length && cacheAccess) {
       void getCachedOp<unknown>(cacheAccess, "node.get", request).then((raw) => {
         if (!raw || previewCache.get(key)?.openSeq === openSeq) return;
-        const preview = extractPreviewFromNodeGet(raw, fallback.title, "");
-        if (preview.lines.length > 0 && preview.updatedAt && preview.updatedAt === fallback.updatedAt) {
+        const preview = extractPreviewFromNodeGet(raw, fallback.title);
+        if (preview.lines.length > 0 && preview.updatedAt && preview.updatedAt === targetUpdatedAt) {
           show({ ...preview, status: "loaded" });
         }
       });
@@ -385,13 +397,22 @@ export default function SearchPalette({
           const result = await callOp<Parameters<typeof buildCollectionPreview>[0]>(
             "collection.query", { collectionId: activeHitNodeId, limit: 5 }, token,
           );
-          show({ ...fallback, openSeq, status: "loaded", collection: buildCollectionPreview(result) });
+          show({ ...fallback, status: "loaded", collection: buildCollectionPreview(result) });
         } else {
           const raw = await callOp<unknown>("node.get", request, token);
-          show({ ...extractPreviewFromNodeGet(raw, fallback.title, fallback.updatedAt), openSeq, status: "loaded" });
+          const targetTime = Date.parse(targetUpdatedAt);
+          let preview = extractPreviewFromNodeGet(raw, fallback.title);
+          // 在途去重和离线回退都可能返回旧版本。联网时只补拉一次。
+          if (Date.parse(preview.updatedAt) < targetTime && !cancelled && globalThis.navigator?.onLine !== false) {
+            const fresh = await callOp<unknown>("node.get", request, token, { fresh: true });
+            preview = extractPreviewFromNodeGet(fresh, fallback.title);
+          }
+          show(Date.parse(preview.updatedAt) < targetTime
+            ? { ...fallback, status: "error" }
+            : { ...preview, openSeq, status: "loaded" });
         }
       } catch {
-        show({ ...fallback, openSeq, status: "error" });
+        show({ ...fallback, status: "error" });
       }
     };
     const timer = active > 0 && keyboardNavigation.current
@@ -405,7 +426,7 @@ export default function SearchPalette({
     };
   }, [
     open, openSeq, previewActive, active, activeHitNodeId, activeHitFallbackTitle,
-    activeHitFallbackUpdated, isCollection, previewKey, previewCache, cacheAccess, token,
+    targetUpdatedAt, isCollection, previewKey, previewCache, cacheAccess, token,
   ]);
 
   const executeRow = useCallback(
@@ -503,17 +524,17 @@ export default function SearchPalette({
   const cachedPreview = previewKey ? previewCache.get(previewKey) : undefined;
   const hasCurrentPreview = cachedPreview?.openSeq === openSeq;
   const activePreviewEntry = hasCurrentPreview || (
-    !isCollection && cachedPreview?.updatedAt === activeHitFallbackUpdated && cachedPreview.lines.length > 0
+    !isCollection && cachedPreview?.updatedAt === targetUpdatedAt && cachedPreview.lines.length > 0
   ) ? cachedPreview : undefined;
   const collection = activePreviewEntry?.collection;
   const schemaFields = (activeNode?.props?.schema as { fields?: Field[] } | undefined)?.fields;
   const previewFields = collection?.fields ?? (isCollection && Array.isArray(schemaFields)
     ? collectionPreviewFields(schemaFields)
     : undefined);
-  const currentMeta = cachedMeta?.updatedAt === activeHitFallbackUpdated ? cachedMeta : null;
+  const currentMeta = latestUpdatedAt(cachedMeta?.updatedAt) === targetUpdatedAt ? cachedMeta : null;
   const activeIcon = readPageIcon(activeNode?.props ?? currentMeta?.props);
   const previewTitle = activePreviewEntry?.title || currentMeta?.title || activeHitFallbackTitle || "无标题";
-  const previewUpdatedAt = activePreviewEntry?.updatedAt || activeHitFallbackUpdated;
+  const previewUpdatedAt = activePreviewEntry?.updatedAt || targetUpdatedAt;
   const snippet = activeRow?.kind === "hit" ? activeRow.hit.snippet?.trim() : "";
   const headingPath = activeRow?.kind === "hit" ? activeRow.hit.matchedHeadingPath?.trim() : "";
   const hasMatchContext = !isCollection && Boolean(snippet || headingPath);
@@ -1009,11 +1030,20 @@ function collectProseMirrorLines(doc: unknown, out: string[], limit: number) {
   if (text) out.push(text);
 }
 
+function latestUpdatedAt(...values: unknown[]): string {
+  let latest = -Infinity;
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const time = Date.parse(value);
+    if (time > latest) latest = time;
+  }
+  return Number.isFinite(latest) ? new Date(latest).toISOString() : "";
+}
+
 /** 从 node.get 返回值中提取前 5 段纯文本预览（兼容块数组、ProseMirror JSON 与 Markdown 文本） */
 function extractPreviewFromNodeGet(
   raw: unknown,
   fallbackTitle: string,
-  fallbackUpdatedAt: string,
 ): { title: string; updatedAt: string; lines: string[] } {
   const root = asRecord(raw);
   const nodeObj = asRecord(root?.node) ?? root;
@@ -1021,10 +1051,7 @@ function extractPreviewFromNodeGet(
     (typeof nodeObj?.title === "string" && nodeObj.title) ||
     (typeof root?.title === "string" && root.title) ||
     fallbackTitle;
-  const updatedAt =
-    (typeof nodeObj?.updatedAt === "string" && nodeObj.updatedAt) ||
-    (typeof root?.updatedAt === "string" && root.updatedAt) ||
-    fallbackUpdatedAt;
+  const updatedAt = latestUpdatedAt(nodeObj?.updatedAt) || latestUpdatedAt(root?.updatedAt);
 
   const rawLines: string[] = [];
   const MAX_LINES = 6;
