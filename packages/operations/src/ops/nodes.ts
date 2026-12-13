@@ -17,7 +17,6 @@ import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
   accessSubjects,
-  assertAccess,
   assertDelegatedAccess,
   hasWorkspaceRelation,
   assertScope,
@@ -27,15 +26,15 @@ import {
   ScopeSchema,
   ClassificationSchema,
   RevisionSchema,
-  nodeEditorAclExistsSql,
-  nodeViewerAclExistsSql,
+  allSubjectsEditNodeSql,
+  allSubjectsViewNodeSql,
+  subjectParams,
   subjectOf,
 } from "../policy.js";
 import {
   assertPatchBlocksAllowed,
   assertSetBlocksAllowed,
   loadBulkDenyReadByNode,
-  loadEffectiveBlockRestrictions,
   redactBlockTree,
 } from "../block-acl.js";
 import {
@@ -57,6 +56,7 @@ import { buildNodePlainText, hasNodesPlainTextColumn } from "../plain-text.js";
 import {
   computeEpistemicTier,
   propagateDependencyStaleness,
+  visibleStaleReasonSql,
   type EpistemicTier,
 } from "../epistemic.js";
 
@@ -78,7 +78,7 @@ const lastNodeListSweepByPool = new WeakMap<import("pg").Pool, Map<string, numbe
 /** 节点列表/回收站查询专用轻量列集合（显式跳过大字段 doc 与 plain_text，避免拉取 TOAST 数据） */
 const nodeTags = effectiveNodeTagsSql("n");
 const returnedNodeTags = effectiveNodeTagsSql("nodes");
-const RETURNING_NODE = `*, ${returnedNodeTags.scope} as scope, ${returnedNodeTags.classification} as classification`;
+export const RETURNING_NODE = `*, ${returnedNodeTags.scope} as scope, ${returnedNodeTags.classification} as classification`;
 
 const NODE_META_COLS = `
   n.id, n.workspace_id, n.space_id, n.revision,
@@ -543,15 +543,16 @@ export const nodeGet = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const docSelect = input.includeDoc ? ", n.doc" : "";
     const res = await c.query<
       NodeMetaRowWithEpistemic & { doc?: unknown; updated_by_kind: string | null }
     >(
-      `select ${NODE_META_COLS}, n.stale_reason, n.tainted_by_node_id${docSelect}, up.kind as updated_by_kind
+      `select ${NODE_META_COLS}, ${visibleStaleReasonSql("n", subjectParams(subjects, 2))} as stale_reason, n.tainted_by_node_id${docSelect}, up.kind as updated_by_kind
          from nodes n
          left join principals up on up.id = n.updated_by
         where n.id = $1 and n.deleted_at is null`,
-      [input.nodeId],
+      [input.nodeId, ...subjects],
     );
     const row = res.rows[0];
     if (!row) throw new AppError("not_found", "节点不存在");
@@ -656,50 +657,24 @@ export const nodeList = defineOp({
     const excerptSelect = wantExcerpt
       ? `, left(regexp_replace(left(coalesce(n.plain_text, ''), 400), E'[\\r\\n\\t]+', ' ', 'g'), 160) as excerpt`
       : "";
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(subjects, 8);
     const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool) &&
       (!ctx.actByPrincipal || await hasWorkspaceRelation(c, ctx.actByPrincipal, "viewer", ctx.pool));
-    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const res = hasWsViewer
-      ? await c.query<NodeMetaRow & { excerpt?: string | null }>(
-          `select ${NODE_META_COLS}${excerptSelect} from nodes n
-            where n.workspace_id = $1 and n.deleted_at is null
-              and ($2::text is null or n.space_id = $2)
-              and ($3::text is null or n.parent_id = $3)
-              and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
-              and ($7::text[] is null or not (n.type = any($7::text[])))
-            order by ${orderBy}
-            limit $6`,
-          [
-            ctx.principal.workspace_id,
-            input.spaceId ?? null,
-            input.parentId ?? null,
-            after?.sortKey ?? null,
-            after?.id ?? null,
-            input.limit,
-            excludeTypes,
-          ],
-        )
-      : await c.query<NodeMetaRow & { excerpt?: string | null }>(
-          `select ${NODE_META_COLS}${excerptSelect} from nodes n
-            where n.workspace_id = $1 and n.deleted_at is null
-              and ($2::text is null or n.space_id = $2)
-              and ($3::text is null or n.parent_id = $3)
-              and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
-              and ($7::text[] is null or not (n.type = any($7::text[])))
-              and ${subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 8}`, "n", false, "$1")).join(" and ")}
-            order by ${orderBy}
-            limit $6`,
-          [
-            ctx.principal.workspace_id,
-            input.spaceId ?? null,
-            input.parentId ?? null,
-            after?.sortKey ?? null,
-            after?.id ?? null,
-            input.limit,
-            excludeTypes,
-            ...subjects,
-          ],
-        );
+    const res = await c.query<NodeMetaRowWithEpistemic & { excerpt?: string | null }>(
+      `select ${NODE_META_COLS}${excerptSelect}, ${visibleStaleReasonSql("n", viewers)} as stale_reason
+         from nodes n
+        where n.workspace_id = $1 and n.deleted_at is null
+          and ($2::text is null or n.space_id = $2)
+          and ($3::text is null or n.parent_id = $3)
+          and ($4::text is null or (n.sort_key collate "C", n.id) > ($4, $5))
+          and ($7::text[] is null or not (n.type = any($7::text[])))
+          and ${hasWsViewer ? "true" : allSubjectsViewNodeSql(viewers, "n")}
+        order by ${orderBy}
+        limit $6`,
+      [ctx.principal.workspace_id, input.spaceId ?? null, input.parentId ?? null,
+        after?.sortKey ?? null, after?.id ?? null, input.limit, excludeTypes, ...subjects],
+    );
     let denyMap: Map<string, Set<string>> | null = null;
     if (wantExcerpt && res.rows.length > 0) {
       denyMap = await loadBulkDenyReadByNode(
@@ -1200,6 +1175,24 @@ function rekeyBlockTree(tree: BlockTree): BlockTree {
   };
 }
 
+export interface NodePropsInverse {
+  props: Record<string, unknown>;
+  scope?: Scope | null;
+  classification?: Classification | null;
+}
+
+export async function restoreNodeProps(c: import("pg").PoolClient, ctx: OpContext, row: NodeRow, inverse: NodePropsInverse) {
+  const scope = inverse.scope === undefined ? row.scope : inverse.scope;
+  const classification = inverse.classification === undefined ? row.classification : inverse.classification;
+  await c.query(
+    `update nodes set props = $2::jsonb, plain_text = $3, scope = $4, classification = $5,
+        updated_by = $6, updated_at = now() where id = $1`,
+    [row.id, JSON.stringify(inverse.props), buildNodePlainText(row.doc, inverse.props), scope, classification, ctx.principal.id],
+  );
+  await assertNodeScopes(c, ctx, [row.id]);
+  (ctx.externalMetaUpdates ??= []).push({ nodeId: row.id, editorId: ctx.principal.id });
+}
+
 export const nodeUpdateProps = defineOp({
   name: "node.updateProps",
   title: "更新节点属性",
@@ -1485,6 +1478,7 @@ export const nodeBacklinks = defineOp({
       subjectOf(ctx.principal.id),
       input.limit,
       ctx.principal,
+      ctx.actByPrincipal,
     );
     return {
       nodeId: input.nodeId,
@@ -1583,19 +1577,19 @@ export const nodeListTrash = defineOp({
   async execute(input, ctx, c) {
     const q = input.query?.trim() ?? "";
     const pattern = q ? `%${q.replace(/[%_\\]/g, (m) => `\\${m}`)}%` : null;
-    const subject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const whereSql = `
       where n.workspace_id = $1
         and n.deleted_at is not null
         and ($2::text is null or n.space_id = $2)
         and ($3::text is null or n.title ilike $3 escape '\\')
-        and ${nodeViewerAclExistsSql("$4", "n", true)}
+        and ${allSubjectsViewNodeSql(subjectParams(subjects, 4), "n")}
     `;
     const filterParams = [
       ctx.principal.workspace_id,
       input.spaceId ?? null,
       pattern,
-      subject,
+      ...subjects,
     ];
     const countRes = await c.query<{ total: number }>(
       `select count(*)::int as total from nodes n ${whereSql}`,
@@ -1606,7 +1600,7 @@ export const nodeListTrash = defineOp({
       `select ${NODE_META_COLS} from nodes n
        ${whereSql}
         order by n.deleted_at desc, n.id desc
-        limit $5 offset $6`,
+        limit $${filterParams.length + 1} offset $${filterParams.length + 2}`,
       [...filterParams, input.limit, input.offset],
     );
     const nodes = res.rows.map(toTrashNodeView);
@@ -1690,9 +1684,8 @@ export const nodeRestore = defineOp({
     }
     await restoreRecordRelations(c, ctx, restoredIds);
     if (restoredRoot.type === "record") {
-      restoredRoot.props = (await c.query<{ props: Record<string, unknown> }>(
-        "select props from nodes where id = $1", [restoredRoot.id],
-      )).rows[0]!.props;
+      const { props, revision } = await loadNode(c, restoredRoot.id);
+      Object.assign(restoredRoot, { props, revision });
     }
     await recordChange(c, ctx, {
       op: "node.restore",
@@ -1812,19 +1805,19 @@ export const nodeEmptyTrash = defineOp({
   async execute(input, ctx, c) {
     const q = input.query?.trim() ?? "";
     const pattern = q ? `%${q.replace(/[%_\\]/g, (m) => `\\${m}`)}%` : null;
-    const subject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
 
     const candidates = await c.query<{ id: string; can_edit: boolean }>(
       `select n.id,
-              (${nodeEditorAclExistsSql("$4", "n", true)}) as can_edit
+              (${allSubjectsEditNodeSql(subjectParams(subjects, 4), "n")}) as can_edit
          from nodes n
         where n.workspace_id = $1
           and n.deleted_at is not null
           and ($2::text is null or n.space_id = $2)
           and ($3::text is null or n.title ilike $3 escape '\\')
-          and ${nodeViewerAclExistsSql("$4", "n", true)}
+          and ${allSubjectsViewNodeSql(subjectParams(subjects, 4), "n")}
         order by n.deleted_at desc, n.id desc`,
-      [ctx.principal.workspace_id, input.spaceId ?? null, pattern, subject],
+      [ctx.principal.workspace_id, input.spaceId ?? null, pattern, ...subjects],
     );
 
     const editableIds: string[] = [];
@@ -2051,6 +2044,7 @@ export const nodeEdges = defineOp({
       subjectOf(ctx.principal.id),
       input.limit,
       ctx.principal,
+      ctx.actByPrincipal,
     );
     return { nodeId: input.nodeId, edges };
   },
@@ -2090,7 +2084,7 @@ export const blockSearch = defineOp({
   async execute(input, ctx, c) {
     const q = input.query.trim();
     const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-    const subject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
 
     const res = q
       ? await c.query<{ id: string; title: string; space_id: string; doc: unknown }>(
@@ -2101,11 +2095,11 @@ export const blockSearch = defineOp({
               and n.type in ('doc', 'record')
               and n.doc is not null
               and (n.title ilike $2 or n.doc::text ilike $2)
-              and ${nodeViewerAclExistsSql("$3", "n")}
-            order by case when $4::text is not null and n.space_id = $4 then 0 else 1 end,
+              and ${allSubjectsViewNodeSql(subjectParams(subjects, 4), "n")}
+            order by case when $3::text is not null and n.space_id = $3 then 0 else 1 end,
                      n.updated_at desc
             limit 40`,
-          [ctx.principal.workspace_id, esc(q), subject, input.spaceId ?? null],
+          [ctx.principal.workspace_id, esc(q), input.spaceId ?? null, ...subjects],
         )
       : await c.query<{ id: string; title: string; space_id: string; doc: unknown }>(
           `select n.id, n.title, n.space_id, n.doc
@@ -2114,17 +2108,18 @@ export const blockSearch = defineOp({
               and n.deleted_at is null
               and n.type in ('doc', 'record')
               and n.doc is not null
-              and ${nodeViewerAclExistsSql("$2", "n")}
-            order by case when $3::text is not null and n.space_id = $3 then 0 else 1 end,
+              and ${allSubjectsViewNodeSql(subjectParams(subjects, 3), "n")}
+            order by case when $2::text is not null and n.space_id = $2 then 0 else 1 end,
                      n.updated_at desc
             limit 15`,
-          [ctx.principal.workspace_id, subject, input.spaceId ?? null],
+          [ctx.principal.workspace_id, input.spaceId ?? null, ...subjects],
         );
 
     const denyReadMap = await loadBulkDenyReadByNode(
       c,
       ctx.principal,
       res.rows.map((r) => r.id),
+      ctx.actByPrincipal,
     );
     const lowerQ = q.toLowerCase();
     const out: Array<{

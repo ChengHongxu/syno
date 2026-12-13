@@ -5,8 +5,14 @@ import { defineOp, type Relation, type Target, type TargetType } from "../types.
 import { recordChange } from "../audit.js";
 import {
   ALL_RELATIONS,
+  accessSubjects,
+  allSubjectsViewNodeSql,
+  allSubjectsViewSpaceSql,
+  allSubjectsViewWorkspaceSql,
+  assertDelegatedAccess,
+  subjectParams,
+  visibleSpaceSql,
   expandSatisfiedRelations,
-  nodeViewerAclExistsSql,
   relationImplies,
   resolveTargetChain,
   subjectOf,
@@ -330,15 +336,8 @@ export const grantList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const viewerSubject = subjectOf(ctx.principal.id);
-    const wsCheck = await c.query<{ ok: number }>(
-      `select 1 as ok from grants
-        where workspace_id = $1 and subject = $2 and object = $3
-          and (expires_at is null or expires_at > now())
-        limit 1`,
-      [ctx.principal.workspace_id, viewerSubject, `workspace:${ctx.principal.workspace_id}`],
-    );
-    const hasWorkspaceAccess = Boolean(wsCheck.rows[0]);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const viewerParams = subjectParams(subjects, 4);
 
     const res = await c.query<{
       id: string;
@@ -369,24 +368,16 @@ export const grantList = defineOp({
           and ($3::text is null or g.subject = $3)
           and (g.expires_at is null or g.expires_at > now())
           and (
-            $4::boolean = true
-            or g.subject = $5
-            or (s.id is not null and exists (
-              select 1 from grants sg
-               where sg.workspace_id = g.workspace_id
-                 and sg.subject = $5
-                 and sg.object = ('space:' || s.id)
-                 and (sg.expires_at is null or sg.expires_at > now())
-            ))
-            or (n.id is not null and n.deleted_at is null and ${nodeViewerAclExistsSql("$5", "n")})
+            (w.id is not null and ${allSubjectsViewWorkspaceSql(viewerParams, "g.workspace_id")})
+            or (s.id is not null and ${allSubjectsViewSpaceSql(viewerParams, "s.id", "g.workspace_id")})
+            or (n.id is not null and n.deleted_at is null and ${allSubjectsViewNodeSql(viewerParams, "n")})
           )
         order by g.created_at`,
       [
         ctx.principal.workspace_id,
         input.object ?? null,
         input.subject ?? null,
-        hasWorkspaceAccess,
-        viewerSubject,
+        ...subjects,
       ],
     );
 
@@ -451,7 +442,8 @@ export const grantMatrix = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const viewerSubject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const viewerParams = subjectParams(subjects, 3);
 
     const wsRes = await c.query<{ id: string; name: string; slug: string }>(
       "select id, name, slug from workspaces where id = $1",
@@ -498,26 +490,10 @@ export const grantMatrix = defineOp({
       `select s.id, s.name, s.sort_key
          from spaces s
         where s.workspace_id = $1
-          and ($3::text is null or s.id = $3)
-          and (
-            exists (
-              select 1 from grants g
-               where g.workspace_id = s.workspace_id
-                 and g.subject = $2
-                 and g.object = any(array['workspace:' || s.workspace_id, 'space:' || s.id])
-                 and (g.expires_at is null or g.expires_at > now())
-            )
-            or exists (
-              select 1 from nodes n
-                join grants g on g.workspace_id = n.workspace_id and g.object = ('node:' || n.id)
-               where n.space_id = s.id
-                 and n.deleted_at is null
-                 and g.subject = $2
-                 and (g.expires_at is null or g.expires_at > now())
-            )
-          )
+          and ($2::text is null or s.id = $2)
+          and ${visibleSpaceSql(viewerParams)}
         order by s.sort_key collate "C"`,
-      [wsId, viewerSubject, input.spaceId ?? null],
+      [wsId, input.spaceId ?? null, ...subjects],
     );
 
     // 收集聚焦节点的完整祖先 ID，确保深层节点或集合记录在聚焦时一定入树
@@ -525,9 +501,8 @@ export const grantMatrix = defineOp({
     if (input.focusObject?.startsWith("node:")) {
       const focusNodeId = input.focusObject.slice("node:".length);
       try {
+        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: focusNodeId });
         const focusChain = await resolveTargetChain(c, wsId, { type: "node", id: focusNodeId });
-        // 校验调用者对该聚焦节点拥有 viewer 权限，无权时静默忽略以防越权探测
-        await assertViewerOnChain(c, wsId, viewerSubject, focusChain);
         for (const item of focusChain) {
           if (item.type === "node") mustIncludeNodeIds.add(item.id);
         }
@@ -565,7 +540,7 @@ export const grantMatrix = defineOp({
               and n.deleted_at is null
               and n.space_id = any($2::text[])
               and (
-                n.id = any($4::text[])
+                n.id = any($${viewerParams.length + 3}::text[])
                 or exists (
                   select 1 from grants eg
                    where eg.workspace_id = n.workspace_id
@@ -573,10 +548,10 @@ export const grantMatrix = defineOp({
                      and (eg.expires_at is null or eg.expires_at > now())
                 )
               )
-              and ${nodeViewerAclExistsSql("$3", "n")}
+              and ${allSubjectsViewNodeSql(viewerParams, "n")}
             order by n.sort_key collate "C", n.id
             limit 500`,
-          [wsId, visibleSpaceIds, viewerSubject, Array.from(mustIncludeNodeIds)],
+          [wsId, visibleSpaceIds, ...subjects, Array.from(mustIncludeNodeIds)],
         );
         const mergedById = new Map<string, RawMatrixNode>();
         for (const row of seedRes.rows) {
@@ -593,14 +568,14 @@ export const grantMatrix = defineOp({
           const ancRes = await c.query<RawMatrixNode>(
             `with recursive anc as (
                select p.id, p.workspace_id, p.space_id, p.parent_id, p.type, p.title,
-                      p.review_state, p.sort_key, false as has_explicit, 0 as depth, array[p.id] as visited
+                      p.review_state, p.sort_key, p.scope, false as has_explicit, 0 as depth, array[p.id] as visited
                  from nodes p
                 where p.workspace_id = $1
                   and p.deleted_at is null
                   and p.id = any($2::text[])
                union all
                select gp.id, gp.workspace_id, gp.space_id, gp.parent_id, gp.type, gp.title,
-                      gp.review_state, gp.sort_key, false as has_explicit, anc.depth + 1, anc.visited || gp.id
+                      gp.review_state, gp.sort_key, gp.scope, false as has_explicit, anc.depth + 1, anc.visited || gp.id
                  from nodes gp
                  join anc on gp.id = anc.parent_id
                 where gp.workspace_id = $1
@@ -611,12 +586,12 @@ export const grantMatrix = defineOp({
              select a.id, a.space_id, a.parent_id, a.type, a.title, a.review_state, a.sort_key, a.has_explicit
                from (
                  select distinct on (id)
-                        id, workspace_id, space_id, parent_id, type, title, review_state, sort_key, has_explicit
+                        id, workspace_id, space_id, parent_id, type, title, review_state, sort_key, scope, has_explicit
                    from anc
                   order by id
                ) a
-              where ${nodeViewerAclExistsSql("$3", "a")}`,
-            [wsId, missingParentIds, viewerSubject],
+              where ${allSubjectsViewNodeSql(viewerParams, "a")}`,
+            [wsId, missingParentIds, ...subjects],
           );
           for (const row of ancRes.rows) {
             if (!mergedById.has(row.id)) {
@@ -642,7 +617,7 @@ export const grantMatrix = defineOp({
               and n.space_id = any($2::text[])
               and (
                 n.type <> 'record'
-                or n.id = any($4::text[])
+                or n.id = any($${viewerParams.length + 3}::text[])
                 or exists (
                   select 1 from grants rg
                    where rg.workspace_id = n.workspace_id
@@ -650,10 +625,10 @@ export const grantMatrix = defineOp({
                      and (rg.expires_at is null or rg.expires_at > now())
                 )
               )
-              and ${nodeViewerAclExistsSql("$3", "n")}
+              and ${allSubjectsViewNodeSql(viewerParams, "n")}
             order by n.sort_key collate "C", n.id
             limit 400`,
-          [wsId, visibleSpaceIds, viewerSubject, Array.from(mustIncludeNodeIds)],
+          [wsId, visibleSpaceIds, ...subjects, Array.from(mustIncludeNodeIds)],
         );
         nodeRows = nRes.rows;
       }
@@ -777,7 +752,7 @@ export const grantMatrix = defineOp({
       childrenByParent.set(parentKey, list);
     }
 
-    const viewerObjMap = grantsBySubject.get(viewerSubject) ?? new Map<string, GrantTuple[]>();
+    const viewerObjMap = grantsBySubject.get(subjectOf(ctx.principal.id)) ?? new Map<string, GrantTuple[]>();
     const buildResourceEntry = (
       meta: ChainNodeMeta,
       parentObject: string | null,
@@ -865,23 +840,6 @@ export const grantMatrix = defineOp({
   },
 });
 
-async function assertViewerOnChain(
-  c: PoolClient,
-  workspaceId: string,
-  viewerSubject: string,
-  chain: readonly ChainNodeMeta[],
-): Promise<void> {
-  const res = await c.query<{ ok: number }>(
-    `select 1 as ok from grants
-      where workspace_id = $1 and subject = $2 and object = any($3::text[])
-        and (expires_at is null or expires_at > now())
-      limit 1`,
-    [workspaceId, viewerSubject, chain.map((m) => m.object)],
-  );
-  if (!res.rows[0]) {
-    throw new AppError("forbidden", "无权查看该对象");
-  }
-}
 
 export interface GrantExplainOutput {
   principal: MatrixPrincipal;

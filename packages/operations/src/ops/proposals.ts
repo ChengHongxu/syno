@@ -8,7 +8,7 @@ import { createProposal, listProposals, approveProposal, rejectProposal } from "
 import { describeProposal, resolveTargetNodeId } from "../proposal-describe.js";
 import { evaluateProposalChangesStaleness, type ProposalStaleConflict } from "../proposal-stale.js";
 import type { ChangeRow, ProposalReviewRow } from "@syno/db";
-import { assertAccess, assertDelegatedAccess, subjectOf } from "../policy.js";
+import { accessSubjects, assertDelegatedAccess, subjectOf, subjectParams, visibleChangeTargetSql } from "../policy.js";
 import { loadEffectiveTrustLevel, resolveTargetSpaceId } from "../trust.js";
 import { assessOpRisk } from "../risk.js";
 import { proposalTitle } from "../proposal-title.js";
@@ -396,12 +396,14 @@ export const proposalList = defineOp({
       input.limit,
       input.mine ? ctx.principal.id : null,
       input.nodeId ?? null,
+      accessSubjects(ctx.principal, ctx.actByPrincipal),
     );
     const x = {
       c,
       workspaceId: ctx.principal.workspace_id,
       viewerSubject: subjectOf(ctx.principal.id),
       viewerPrincipal: ctx.principal,
+      actByPrincipal: ctx.actByPrincipal,
     };
     const allProposalIds = rows.map((r) => r.id);
     const resolvedTargetByProposal = new Map<string, string>();
@@ -755,41 +757,17 @@ async function assertCanViewProposal(
   proposalId: string,
   authorId: string,
 ): Promise<{ primaryNodeId: string | null }> {
-  const chRes = await c.query<{ node_id: string | null; payload: Record<string, unknown> | null }>(
-    "select node_id, payload from changes where proposal_id = $1 order by seq asc",
-    [proposalId],
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+  const chRes = await c.query<{ node_id: string | null; payload: Record<string, unknown> | null; visible: boolean }>(
+    `select ch.node_id, ch.payload, ${visibleChangeTargetSql(subjectParams(subjects, 2), "ch")} as visible
+       from changes ch where ch.proposal_id = $1 order by ch.seq asc`,
+    [proposalId, ...subjects],
   );
-  const nodeIds = new Set<string>();
-  const spaceIds = new Set<string>();
-  let primaryNodeId: string | null = null;
-  for (const row of chRes.rows) {
-    const nid = row.node_id ?? (row.payload ? resolveTargetNodeId(row.payload) : undefined) ?? null;
-    if (nid) {
-      if (!primaryNodeId) primaryNodeId = nid;
-      nodeIds.add(nid);
-    } else if (row.payload && typeof row.payload.spaceId === "string" && row.payload.spaceId) {
-      spaceIds.add(row.payload.spaceId);
-    }
-  }
-  if (authorId === ctx.principal.id) {
-    return { primaryNodeId };
-  }
-  if (nodeIds.size > 0) {
-    for (const nid of nodeIds) {
-      await assertAccess(c, ctx.principal, "viewer", {
-        type: "node",
-        id: nid,
-        includeDeleted: true,
-      });
-    }
-  } else if (spaceIds.size > 0) {
-    for (const sid of spaceIds) {
-      await assertAccess(c, ctx.principal, "viewer", { type: "space", id: sid });
-    }
-  } else {
-    await assertAccess(c, ctx.principal, "viewer", {
-      type: "workspace",
-      id: ctx.principal.workspace_id,
+  if (chRes.rows.some((row) => !row.visible)) throw new AppError("forbidden", "Proposal target is not visible");
+  const primaryNodeId = chRes.rows.map((row) => row.node_id ?? resolveTargetNodeId(row.payload ?? {})).find(Boolean) ?? null;
+  if (!primaryNodeId && !chRes.rows.some((row) => row.payload?.spaceId) && authorId !== ctx.principal.id) {
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", {
+      type: "workspace", id: ctx.principal.workspace_id,
     });
   }
   return { primaryNodeId };

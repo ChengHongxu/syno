@@ -8,6 +8,8 @@ import {
   redactBlockTree,
   spaceViewerAclExistsSql,
   type AgentTaskView,
+  subjectParams,
+  visibleProposalTargetsSql,
   nodeViewerAclExistsSql,
   subjectOf,
   type EmbeddingProviderLike,
@@ -341,6 +343,8 @@ async function handleMrtrInputResponse(
   auth: McpAuthInfo,
   deps: McpDeps,
 ) {
+  const subjects = accessSubjects(auth.principal, auth.actByPrincipal);
+  const viewers = subjectParams(subjects, 3);
   const res = await withReadClient(deps.pool, auth.principal.workspace_id, (c) => c.query<{
     id: string;
     workspace_id: string;
@@ -356,10 +360,10 @@ async function handleMrtrInputResponse(
   }>(
     `select id, workspace_id, author_id, title, rationale, risk_class, status,
             reviewed_by, reviewed_at, reject_reason, resolution
-       from proposals
-      where id = $1 and workspace_id = $2
+       from proposals p
+      where id = $1 and workspace_id = $2 and ${visibleProposalTargetsSql(viewers, "p.id")}
       limit 1`,
-    [proposalId, auth.principal.workspace_id],
+    [proposalId, auth.principal.workspace_id, ...subjects],
   ));
   const row = res.rows[0];
   if (!row) {

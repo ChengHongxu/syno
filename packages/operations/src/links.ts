@@ -1,7 +1,7 @@
 /**
  * 关系物化（edges）与内部链接索引的写入和查询。
  *
- * 对应 docs/02-architecture.md §3.1 与 docs/04-roadmap.md M4：
+ * 对应 docs/02-architecture.md `3.1 与 docs/04-roadmap.md M4：
  * - 双链（references）、块级引用（block_ref）、同步嵌入块（embeds）、
  *   未创建页目标（uncreated）随块树保存实时物化到 edges（同时同步维护 node_links 保持兼容）。
  * - 集合记录的 relation 字段值随 record.create / record.update 实时物化为 rel_field 边。
@@ -17,7 +17,7 @@ import {
   type BlockEdgeKind,
   type BlockTree,
 } from "@syno/blocks";
-import { hasWorkspaceRelation, nodeViewerAclExistsSql, subjectOf } from "./policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, subjectParams } from "./policy.js";
 import {
   expandedHiddenSet,
   loadBulkDenyReadByNode,
@@ -331,18 +331,12 @@ async function queryBacklinksInternal(
   limit: number,
   principal?: PrincipalRow,
   opts?: {
-    hasWsViewer?: boolean;
     targetDenied?: Set<string>;
     actByPrincipal?: PrincipalRow | null;
   },
 ): Promise<BacklinksInternalResult> {
-  const hasWsViewer =
-    opts?.hasWsViewer ?? (principal ? await hasWorkspaceRelation(c, principal, "viewer") : false);
-  const aclSubjects = hasWsViewer ? [] : [subject];
-  if (opts?.actByPrincipal && opts.actByPrincipal.id !== principal?.id) {
-    aclSubjects.push(subjectOf(opts.actByPrincipal.id));
-  }
-  const canViewSource = aclSubjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 4}`, "n", false, "$1")).join(" and ");
+  const aclSubjects = principal ? accessSubjects(principal, opts?.actByPrincipal) : [subject];
+  const canViewSource = allSubjectsViewNodeSql(subjectParams(aclSubjects, 4), "n");
 
   const res = await c.query<{
     src_node: string;
@@ -366,7 +360,7 @@ async function queryBacklinksInternal(
         and e.src_node <> $2
         and n.deleted_at is null
         -- 引用了你不代表你有权看：来源节点单独过一遍 ACL
-        and ${canViewSource || "true"}
+        and ${canViewSource}
       order by e.src_node, coalesce(e.src_block, ''), e.kind, coalesce(e.dst_block, ''), coalesce(e.props->>'fieldId', ''), n.updated_at desc
       limit $3`,
     [workspaceId, targetNodeId, limit, ...aclSubjects],
@@ -507,10 +501,8 @@ export async function queryNodeEdges(
   principal?: PrincipalRow,
   actByPrincipal?: PrincipalRow | null,
 ): Promise<MaterializedEdgeItem[]> {
-  const hasWsViewer = principal ? await hasWorkspaceRelation(c, principal, "viewer") : false;
-  const aclSubjects = hasWsViewer ? [] : [subject];
-  if (actByPrincipal && actByPrincipal.id !== principal?.id) aclSubjects.push(subjectOf(actByPrincipal.id));
-  const canViewTarget = aclSubjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 4}`, "d", false, "$1")).join(" and ");
+  const aclSubjects = principal ? accessSubjects(principal, actByPrincipal) : [subject];
+  const canViewTarget = allSubjectsViewNodeSql(subjectParams(aclSubjects, 4), "d");
   const targetDenied = principal
     ? (await loadBulkDenyReadByNode(c, principal, [nodeId], actByPrincipal)).get(nodeId) ?? new Set<string>()
     : undefined;
@@ -522,7 +514,7 @@ export async function queryNodeEdges(
     subject,
     limit,
     principal,
-    { hasWsViewer, targetDenied, actByPrincipal },
+    { targetDenied, actByPrincipal },
   );
   const incoming = incomingRes.rows;
 
@@ -545,7 +537,7 @@ export async function queryNodeEdges(
         and e.src_node = $2
         and (
           (e.kind = 'uncreated' and e.dst_node is null)
-          or (d.id is not null and ${canViewTarget || "true"})
+          or (d.id is not null and ${canViewTarget})
         )
       order by e.id asc
       limit $3`,

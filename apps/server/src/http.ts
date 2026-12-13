@@ -404,8 +404,7 @@ export function buildServer(
   registerSystemOpsRoutes(app, pool, resolveReq);
   registerAuditExportRoutes(app, pool, resolveReq);
   registerBookmarkMetaRoutes(app, resolveReq);
-  registerJarvisContractRoutes(app, cfg, pool, registry, resolveReq, {
-    embeddingProvider,
+  const collabNotifications: Pick<OpContext, "onExternalDocChange" | "onExternalMetaChange" | "onExternalProposalChange"> = {
     onExternalDocChange: collab.syncExternalDoc,
     onExternalMetaChange: (nodeId, editorId) => {
       collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
@@ -413,7 +412,8 @@ export function buildServer(
     onExternalProposalChange: (nodeId) => {
       collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
     },
-  });
+  };
+  registerJarvisContractRoutes(app, cfg, pool, registry, resolveReq, { embeddingProvider, ...collabNotifications });
 
   let healthMigCache: {
     status: Awaited<ReturnType<typeof getMigrationStatus>>;
@@ -760,13 +760,7 @@ export function buildServer(
       embeddingProvider,
       actByPrincipal: auth.actByPrincipal ?? null,
       clientMeta: extractClientMeta(req),
-      onExternalDocChange: collab.syncExternalDoc,
-      onExternalMetaChange: (nodeId, editorId) => {
-        collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
-      },
-      onExternalProposalChange: (nodeId) => {
-        collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
-      },
+      ...collabNotifications,
     };
     try {
       const result = await registry.execute(name, req.body, ctx);
@@ -1121,13 +1115,7 @@ export function buildServer(
         clientMeta,
         resolve: (h) =>
           preAuth ? Promise.resolve(preAuth) : resolve(h, expectedResources, undefined, clientMeta),
-        onExternalDocChange: collab.syncExternalDoc,
-        onExternalMetaChange: (nodeId, editorId) => {
-          collab.broadcastNodeStateless(nodeId, { type: "external-meta-updated", nodeId, editorId });
-        },
-        onExternalProposalChange: (nodeId) => {
-          collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
-        },
+        ...collabNotifications,
         onToolSuccess: (workspaceId, opName, args, result) => {
           notifyMcpMutation(workspaceId, opName, args, result);
           if (opName === "agent.update" || opName === "agent.resetTrust") {

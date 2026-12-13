@@ -223,6 +223,8 @@ export {
   RevisionSchema,
   assertDelegatedAccess,
   accessSubjects,
+  subjectParams,
+  visibleProposalTargetsSql,
   effectiveAccessSatisfies,
   hasWorkspaceRelation,
   resolveNodeAccessSummary,

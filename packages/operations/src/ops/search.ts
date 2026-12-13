@@ -3,7 +3,7 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { effectiveNodeTagsSql, ScopeSchema, ClassificationSchema, hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, subjectParams, effectiveNodeTagsSql, ScopeSchema, ClassificationSchema, hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree, subjectsForPrincipal } from "../block-acl.js";
 import { recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
@@ -14,6 +14,7 @@ import {
 } from "../embedding-indexer.js";
 import {
   EPISTEMIC_TIERS,
+  visibleStaleReasonSql,
   MIN_TRUST_TIERS,
   computeEpistemicTier,
   detectUnreviewedAgentBlocks,
@@ -165,7 +166,7 @@ export const search = defineOp({
     const offset = page?.offset ?? 0;
     const limit = page?.limit ?? input.limit;
     const windowSize = offset + limit + (page ? 1 : 0);
-    let candidateLimit = Math.max(windowSize, Math.min(windowSize * 10, 200));
+    let candidateLimit = page ? 200 : Math.min(windowSize * 10, 200);
 
     const bm25Ready = await hasParadeDbBm25(c, ctx.pool);
     const trustFilterSql = buildTrustPushdownSql(minTrustTier, "n");
@@ -618,7 +619,7 @@ export const search = defineOp({
       if (ctx.signal?.aborted) throw new AppError("cancelled", "检索已取消");
       const denied = await loadBulkDenyReadByNode(c, ctx.principal, result.rows.map((r) => r.id), ctx.actByPrincipal);
       scored = scoreCandidates(result.rows, result.engine, denied);
-      if (scored.length >= windowSize || result.rows.length < candidateLimit || (!page && denied.size === 0)) break;
+      if (page || scored.length >= windowSize || result.rows.length < candidateLimit || denied.size === 0) break;
       candidateLimit *= 2;
       result = await fetchCandidates();
     }
@@ -628,6 +629,13 @@ export const search = defineOp({
 
     const selected = scored.slice(offset, offset + limit);
     const previous = offset ? scored[offset - 1]?.r : undefined;
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const staleIds = selected.filter(({ r }) => r.stale_reason !== null).map(({ r }) => r.id);
+    const staleReasons = new Map(staleIds.length ? (await c.query<{ id: string; reason: string | null }>(
+      `select n.id, ${visibleStaleReasonSql("n", subjectParams(subjects, 3))} as reason
+         from nodes n where n.workspace_id = $1 and n.id = any($2::text[])`,
+      [ctx.principal.workspace_id, staleIds, ...subjects],
+    )).rows.map(({ id, reason }) => [id, reason]) : []);
     const tags = effectiveNodeTagsSql("n");
     const metadata = page ? (await c.query<{ id: string; revision: string; scope: import("@syno/db").Scope; classification: import("@syno/db").Classification }>(
       `select n.id, n.revision, ${tags.scope} as scope, ${tags.classification} as classification
@@ -654,7 +662,7 @@ export const search = defineOp({
           matchSource,
           epistemicTier,
           reviewState: r.review_state,
-          staleReason: r.stale_reason ?? null,
+          staleReason: staleReasons.get(r.id) ?? null,
           matchedHeadingPath,
         }),
       ),

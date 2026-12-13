@@ -1,7 +1,7 @@
 /**
  * 提案服务：中高风险操作的审批流程。
  *
- * 风险分级（架构 §2.3）：
+ * 风险分级（架构 `2.3）：
  * - L0 只读：直接执行
  * - L1 可逆低风险：直接执行 + 留痕
  * - L2 可逆但影响他人：生成提案，默认待审
@@ -16,7 +16,7 @@ import type { PoolClient } from "pg";
 import type { AgentSpaceTrustRow, ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
 import type { OpContext } from "./types.js";
 import { recordChange } from "./audit.js";
-import { assertAccess, subjectOf } from "./policy.js";
+import { assertAccess, subjectOf, subjectParams, visibleProposalTargetsSql } from "./policy.js";
 import { planProposalExecution, type ProposalSelection } from "./proposal-partial.js";
 import {
   captureProposalBaseSnapshots,
@@ -768,8 +768,9 @@ export async function listProposals(
   workspaceId: string,
   status: string | null,
   limit: number,
-  authorId: string | null = null,
-  nodeId: string | null = null,
+  authorId: string | null,
+  nodeId: string | null,
+  subjects: string[],
 ): Promise<Array<ProposalRow & { author_name: string; reviewer_name: string | null }>> {
   const res = await c.query<ProposalRow & { author_name: string; reviewer_name: string | null }>(
     `select p.*, pr.display_name as author_name, rv.display_name as reviewer_name
@@ -789,9 +790,10 @@ export async function listProposals(
                or c.payload->>'collectionId' = $5
              )
         ))
+        and ${visibleProposalTargetsSql(subjectParams(subjects, 6), "p.id")}
       order by p.created_at desc
       limit $4`,
-    [workspaceId, status, authorId, limit, nodeId],
+    [workspaceId, status, authorId, limit, nodeId, ...subjects],
   );
 
   return res.rows;

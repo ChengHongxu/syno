@@ -263,6 +263,7 @@ async function isNodeOrSpacePubliclyShared(
 }
 
 const NODE_MUTATION_OPS = new Set([
+  "node.updateDocument",
   "node.updateTitle",
   "node.updateProps",
   "node.setBlocks",

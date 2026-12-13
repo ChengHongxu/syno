@@ -1,8 +1,9 @@
+import { visibleStaleReasonSql } from "../epistemic.js";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AppError } from "@syno/shared";
 import { defineOp, type OpContext } from "../types.js";
-import { assertDelegatedAccess, hasWorkspaceRelation, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, assertDelegatedAccess, hasWorkspaceRelation, subjectOf, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
 import { recordChange } from "../audit.js";
 import { expandedHiddenSet, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
 
@@ -94,20 +95,25 @@ async function inboxScope(c: PoolClient, ctx: OpContext) {
   for (const actor of actors) {
     if (!(await hasWorkspaceRelation(c, actor, "viewer"))) scoped.push(subjectOf(actor.id));
   }
-  return { scoped, blockSubjects: [...new Set(actors.flatMap(subjectsForPrincipal))] };
+  return { scoped, subjects: accessSubjects(ctx.principal, ctx.actByPrincipal), blockSubjects: [...new Set(actors.flatMap(subjectsForPrincipal))] };
 }
 
 function inboxVisibility(scoped: string[], start: number) {
-  const subjects = scoped.map((_, i) => `$${start + i}`);
-  const node = (alias: string) => subjects.map((subject) => nodeViewerAclExistsSql(subject, alias, false, "$1")).join(" and ") || "true";
+  const subjects = subjectParams(scoped, start);
   return {
-    node,
+    node: (alias: string) => allSubjectsViewNodeSql(subjects, alias),
     proposal: subjects.map((subject) => `p.author_id = substring(${subject}::text from 11)`).join(" and ") || "true",
-    failedTask: subjects.map((subject) => `(s.principal_id = substring(${subject}::text from 11) or exists (
-      select 1 from nodes n where n.id = s.target_node_id and n.deleted_at is null
-        and ${nodeViewerAclExistsSql(subject, "n", false, "$1")}
-    ))`).join(" and ") || "true",
   };
+}
+
+function failedSessionVisibility(scoped: string[], subjects: string[], start: number) {
+  const viewers = subjectParams(subjects, start);
+  const own = viewers.filter((_, i) => scoped.includes(subjects[i]!))
+    .map((subject) => `s.principal_id = substring(${subject}::text from 11)`).join(" and ") || "true";
+  return `(case when s.target_node_id is not null
+     then ${visibleNodeRefSql(viewers, "s.workspace_id", "s.target_node_id")}
+     else (${own}) and not exists (select 1 from changes ch where ch.session_id = s.id
+       and not ${visibleChangeTargetSql(viewers, "ch")}) end)`;
 }
 
 async function filterVisibleBlockRows<T extends { source_node_id: string; block_id: string }>(
@@ -141,6 +147,7 @@ async function computeInboxCounts(
   const workspaceId = ctx.principal.workspace_id;
   const access = inboxVisibility(scope.scoped, 3);
   const params = [workspaceId, ctx.principal.id, ...scope.scoped];
+  const failedAccess = failedSessionVisibility(scope.scoped, scope.subjects, params.length + 1);
   const unreadMentionsSql = `from node_mentions m join nodes n on n.id = m.source_node_id
     where m.workspace_id = $1 and m.target_principal_id = $2 and m.read_at is null
       and n.deleted_at is null and ${access.node("n")}`;
@@ -153,8 +160,8 @@ async function computeInboxCounts(
          and n.deleted_at is null and ${STALE_NODE_SQL} and ${access.node("n")}) as stale,
        (select count(*)::int from agent_sessions s
          where s.workspace_id = $1 and s.status = 'failed' and s.acknowledged_at is null
-           and ${access.failedTask}) as failed_tasks`,
-    params,
+           and ${failedAccess}) as failed_tasks`,
+    [...params, ...scope.subjects],
   );
 
   const row = res.rows[0];
@@ -297,7 +304,7 @@ export const inboxList = defineOp({
     const counts = await computeInboxCounts(c, ctx, scope);
     const mentionAccess = inboxVisibility(scope.scoped, 5);
     const staleAccess = inboxVisibility(scope.scoped, 3);
-    const failedAccess = inboxVisibility(scope.scoped, 4);
+    const failedAccess = failedSessionVisibility(scope.scoped, scope.subjects, 4);
 
     type MentionRow = {
       id: string;
@@ -400,7 +407,7 @@ export const inboxList = defineOp({
               vp.display_name as verified_by_name,
               n.verified_at,
               n.review_due_at,
-              n.stale_reason,
+              ${visibleStaleReasonSql("n", subjectParams(scope.subjects, 3 + scope.scoped.length))} as stale_reason,
               n.updated_at,
               up.display_name as updated_by_name
          from nodes n
@@ -413,7 +420,7 @@ export const inboxList = defineOp({
           and ${staleAccess.node("n")}
         order by coalesce(n.review_due_at, n.updated_at) asc
         limit $2`,
-      [wsId, input.limit, ...scope.scoped],
+      [wsId, input.limit, ...scope.scoped, ...scope.subjects],
     );
 
     const backlinks = new Map<string, Set<string>>();
@@ -504,10 +511,10 @@ export const inboxList = defineOp({
         where s.workspace_id = $1
           and s.status = 'failed'
           and ($2::boolean = true or s.acknowledged_at is null)
-          and ${failedAccess.failedTask}
+          and ${failedAccess}
         order by (s.acknowledged_at is not null) asc, coalesce(s.closed_at, s.created_at) desc
         limit $3`,
-      [wsId, input.includeAckedTasks, input.limit, ...scope.scoped],
+      [wsId, input.includeAckedTasks, input.limit, ...scope.subjects],
     );
 
     const failedTasks: FailedTaskInboxItem[] = failedRows.rows.map((r) => ({

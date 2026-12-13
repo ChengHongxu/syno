@@ -509,6 +509,7 @@ export const automationUpdate = defineOp({
       nodeId: null,
       payload: {
         ruleId: cur.id,
+        spaceId: cur.space_id,
         name: input.name ?? cur.name,
         enabled: input.enabled ?? cur.enabled,
         actionType: nextActionType,
@@ -561,7 +562,7 @@ export const automationDelete = defineOp({
       op: "automation.delete",
       riskClass: 2,
       nodeId: null,
-      payload: { ruleId: cur.id, name: cur.name },
+      payload: { ruleId: cur.id, spaceId: cur.space_id, name: cur.name },
       inverse: null,
     });
 
@@ -808,6 +809,7 @@ export const automationRun = defineOp({
       nodeId: input.targetNodeId ?? null,
       payload: {
         ruleId: rule.id,
+        spaceId: rule.space_id,
         ruleName: rule.name,
         runId,
         actionType: rule.action_type,

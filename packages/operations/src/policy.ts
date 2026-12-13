@@ -321,8 +321,8 @@ export function spaceViewerAclExistsSql(
   workspaceExpr: string,
 ): string {
   const grant = grantExistsSql(subjectParam, ALL_RELATIONS, workspaceExpr,
-    `g.object in ('workspace:' || ${workspaceExpr}, 'space:' || ${spaceExpr})`);
-  const scope = `(select s.default_scope from spaces s where s.id = ${spaceExpr})`;
+    `g.object in ('workspace:' || ${workspaceExpr}, 'space:' || (${spaceExpr}))`);
+  const scope = `(select scope_space.default_scope from spaces scope_space where scope_space.id = (${spaceExpr}))`;
   return `(${grant} and ${subjectAllowsScopeSql(subjectParam, workspaceExpr, scope)})`;
 }
 
@@ -337,17 +337,13 @@ export function accessSubjects(
 
 /** Spaces are discoverable through a space grant or a node visible to every actor. */
 export function visibleSpaceSql(subjectParams: string[], spaceAlias = "s"): string {
-  const direct = subjectParams.map((param) =>
-    spaceViewerAclExistsSql(param, `${spaceAlias}.id`, `${spaceAlias}.workspace_id`),
-  ).join(" and ");
-  const nodes = subjectParams.map((param) => nodeViewerAclExistsSql(param, "visible_node")).join(" and ");
-  const scope = subjectParams.map((param) => subjectAllowsScopeSql(param, `${spaceAlias}.workspace_id`, `${spaceAlias}.default_scope`)).join(" and ");
-  return `((${scope}) and ((${direct}) or exists (
+  const direct = allSubjectsViewSpaceSql(subjectParams, `${spaceAlias}.id`, `${spaceAlias}.workspace_id`);
+  return `(${direct} or exists (
     select 1 from nodes visible_node
      where visible_node.workspace_id = ${spaceAlias}.workspace_id
        and visible_node.space_id = ${spaceAlias}.id and visible_node.deleted_at is null
-       and ${nodes}
-  )))`;
+       and ${allSubjectsViewNodeSql(subjectParams, "visible_node")}
+  ))`;
 }
 
 /** 实时授权沿当前祖先链计算，避免投影因节点移动、删除或授权过期而产生陈旧权限。 */
@@ -396,6 +392,58 @@ export function nodeEditorAclExistsSql(
     includeDeleted,
     workspaceParam,
   );
+}
+
+export function subjectParams(subjects: readonly string[], start: number): string[] {
+  return subjects.map((_, i) => `$${start + i}`);
+}
+
+export function allSubjectsViewNodeSql(subjects: string[], alias: string): string {
+  return subjects.map((subject) => nodeViewerAclExistsSql(subject, alias)).join(" and ") || "true";
+}
+
+export function allSubjectsEditNodeSql(subjects: string[], alias: string): string {
+  return subjects.map((subject) => nodeEditorAclExistsSql(subject, alias)).join(" and ") || "true";
+}
+
+export function allSubjectsViewSpaceSql(subjects: string[], space: string, workspace: string): string {
+  return subjects.map((subject) => spaceViewerAclExistsSql(subject, space, workspace)).join(" and ") || "true";
+}
+
+export function allSubjectsViewWorkspaceSql(subjects: string[], workspace: string): string {
+  return subjects.map((subject) => grantExistsSql(subject, ALL_RELATIONS, workspace,
+    `g.object = 'workspace:' || ${workspace}`)).join(" and ") || "true";
+}
+
+export function visibleNodeRefSql(subjects: string[], workspace: string, id: string, includeDeleted = false): string {
+  return `exists (select 1 from nodes access_node
+    where access_node.workspace_id = ${workspace} and access_node.id = (${id})
+      ${includeDeleted ? "" : "and access_node.deleted_at is null"}
+      and ${allSubjectsViewNodeSql(subjects, "access_node")})`;
+}
+
+/** A node's scope controls node-linked rows. Space-only rows require direct space visibility. */
+export function visibleTargetSql(subjects: string[], workspace: string, node: string, space: string, includeDeleted = false): string {
+  return `(case when (${node}) is not null then ${visibleNodeRefSql(subjects, workspace, node, includeDeleted)}
+    when (${space}) is not null then ${allSubjectsViewSpaceSql(subjects, space, workspace)} else true end)`;
+}
+
+export function visibleChangeTargetSql(subjects: string[], alias: string): string {
+  const payload = `${alias}.payload`;
+  const workspace = `${alias}.workspace_id`;
+  const node = `coalesce(${alias}.node_id, ${payload}->>'nodeId', ${payload}->>'recordId',
+    ${payload}->>'collectionId', ${payload}->>'parentId')`;
+  const space = `coalesce(${payload}->>'spaceId', case when (${payload}->>'object') like 'space:%'
+    then substring((${payload}->>'object') from 7) end, ${payload}#>>'{to,spaceId}')`;
+  const primary = visibleTargetSql(subjects, workspace, node, space, true);
+  const previousSpace = `${payload}#>>'{from,spaceId}'`;
+  const previous = visibleTargetSql(subjects, workspace, "null::text", previousSpace);
+  return `(${primary} and ${previous})`;
+}
+
+export function visibleProposalTargetsSql(subjects: string[], proposalId: string): string {
+  return `not exists (select 1 from changes proposal_change where proposal_change.proposal_id = ${proposalId}
+    and not ${visibleChangeTargetSql(subjects, "proposal_change")})`;
 }
 
 /**

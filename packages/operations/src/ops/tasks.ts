@@ -13,10 +13,12 @@ import { recordChange } from "../audit.js";
 import {
   assertAccess,
   assertDelegatedAccess,
-  nodeViewerAclExistsSql,
+  accessSubjects,
+  allSubjectsViewWorkspaceSql,
+  visibleTargetSql,
+  subjectParams,
   relationImplies,
   resolveTargetChain,
-  subjectOf,
 } from "../policy.js";
 import {
   matchesWebhookFilter,
@@ -498,18 +500,11 @@ export const agentListTasks = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const viewerSubject = subjectOf(ctx.principal.id);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(subjects, 8);
+    const target = "coalesce(t.node_id, t.scope_grant->>'nodeId')";
+    const space = "coalesce(t.space_id, t.scope_grant->>'spaceId')";
     const effectiveAssignee = input.mine ? ctx.principal.id : (input.assigneeAgentId ?? null);
-
-    const wsViewerRes = await c.query<{ ok: number }>(
-      `select 1 as ok from grants
-        where workspace_id = $1 and subject = $2 and object = $3
-          and (expires_at is null or expires_at > now())
-        limit 1`,
-      [wsId, viewerSubject, `workspace:${wsId}`],
-    );
-    const hasWorkspaceAccess = Boolean(wsViewerRes.rows[0]);
-
     const res = await c.query<TaskQueryRow>(
       `select t.*,
               ap.display_name as assignee_name,
@@ -518,29 +513,18 @@ export const agentListTasks = defineOp({
          from agent_tasks t
          left join principals ap on ap.id = t.assignee_agent_id
          left join principals dp on dp.id = t.delegated_by_principal_id
-         left join nodes n on n.id = t.node_id and n.deleted_at is null
         where t.workspace_id = $1
           and ($2::text is null or t.assignee_agent_id = $2)
           and ($3::text is null or t.status = $3)
           and ($4::text is null or t.node_id = $4)
           and ($5::text is null or t.space_id = $5)
           and ($6::text is null or t.parent_task_id = $6)
-          and (
-            $7::boolean = true
-            or t.assignee_agent_id = $8
-            or t.delegated_by_principal_id = $8
-            or t.invoker_human_id = $8
-            or (n.id is not null and ${nodeViewerAclExistsSql("$9", "n")})
-            or (t.space_id is not null and exists (
-              select 1 from grants sg
-               where sg.workspace_id = t.workspace_id
-                 and sg.subject = $9
-                 and sg.object = ('space:' || t.space_id)
-                 and (sg.expires_at is null or sg.expires_at > now())
-            ))
-          )
+          and (case when ${target} is not null or ${space} is not null
+            then ${visibleTargetSql(viewers, "t.workspace_id", target, space)}
+            else (${allSubjectsViewWorkspaceSql(viewers, "t.workspace_id")}
+              or $7 in (t.assignee_agent_id, t.delegated_by_principal_id, t.invoker_human_id)) end)
         order by t.created_at desc, t.id desc
-        limit $10`,
+        limit $${8 + subjects.length}`,
       [
         wsId,
         effectiveAssignee,
@@ -548,9 +532,8 @@ export const agentListTasks = defineOp({
         input.nodeId ?? null,
         input.spaceId ?? null,
         input.parentTaskId ?? null,
-        hasWorkspaceAccess,
         ctx.principal.id,
-        viewerSubject,
+        ...subjects,
         input.limit,
       ],
     );
@@ -660,6 +643,7 @@ export const agentUpdateTask = defineOp({
       nodeId: task.node_id,
       payload: {
         taskId: task.id,
+        spaceId: task.space_id,
         beforeStatus: task.status,
         afterStatus: nextStatus,
         progressPercent: nextProgress,

@@ -11,11 +11,12 @@ import {
 } from "@syno/blocks";
 import { defineOp } from "../types.js";
 import { recordChange, verifyAuditChain } from "../audit.js";
-import { assertAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { assertDelegatedAccess, accessSubjects, subjectParams, visibleChangeTargetSql } from "../policy.js";
 import { assertSetBlocksAllowed, expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
 import { computeBlockHashes, mergeBlockTrees } from "../tree-merge.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
+import { restoreNodeProps, type NodePropsInverse } from "./nodes.js";
 import { captureNodeRevision } from "./revisions.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
 
@@ -139,6 +140,7 @@ export const changeList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const res = await c.query<{
       seq: string;
       id: string;
@@ -166,7 +168,7 @@ export const changeList = defineOp({
           and ($3::text is null or ch.session_id = $3)
           and ($4::text is null or ch.principal_id = $4)
           and ($5::text is null or ch.proposal_id = $5)
-          and (ch.node_id is null or n.id is null or ${nodeViewerAclExistsSql("$7", "n")})
+          and ${visibleChangeTargetSql(subjectParams(subjects, 7), "ch")}
         order by ch.seq desc
         limit $6`,
       [
@@ -176,12 +178,12 @@ export const changeList = defineOp({
         input.principalId ?? null,
         input.proposalId ?? null,
         input.limit,
-        subjectOf(ctx.principal.id),
+        ...subjects,
       ],
     );
 
     const nodeIds = [...new Set(res.rows.map((r) => r.node_id).filter((x): x is string => Boolean(x)))];
-    const denyMap = await loadBulkDenyReadByNode(c, ctx.principal, nodeIds);
+    const denyMap = await loadBulkDenyReadByNode(c, ctx.principal, nodeIds, ctx.actByPrincipal);
     const hiddenByNode = new Map<string, Set<string>>();
     if (denyMap.size > 0) {
       const docByNode = new Map<string, unknown>();
@@ -261,11 +263,11 @@ export const changeVerify = defineOp({
  */
 export const changeUndo = defineOp({
   name: "change.undo",
-  title: "撤销单条正文变更",
+  title: "撤销单条文档变更",
   description:
     "以块级 3-Way Merge 撤销指定变更记录对文档正文造成的修改，自动保留其他块上的人类并发编辑，" +
     "遇同块冲突时保留现行版本并在 skippedBlocks 报告（传 force: true 可整篇强退）。" +
-    "只能由人类编辑者以上权限调用，并校验块级写权限例外（block_acl）。",
+    "也可撤销节点属性、范围与分类。只能由人类编辑者以上权限调用，并校验块级写权限例外（block_acl）。",
   input: z.object({
     changeId: z.string().min(1),
     force: z.boolean().optional().describe("为 true 时跳过 3-way 冲突保护，整篇强退至修改前快照"),
@@ -312,9 +314,10 @@ export const changeUndo = defineOp({
       throw new AppError("bad_request", `仅已生效的变更可撤销（当前状态: ${row.status}）`);
     }
 
-    const inv = row.inverse as { kind?: unknown; nodeId?: unknown; doc?: unknown } | null;
-    if (!inv || inv.kind !== "node.restoreDoc" || typeof inv.nodeId !== "string" || !isBlockTree(inv.doc)) {
-      throw new AppError("bad_request", "该变更不支持单条正文一键撤销");
+    const inv = row.inverse as ({ kind?: string; nodeId?: string; doc?: unknown } & Partial<NodePropsInverse>) | null;
+    const restoresProps = inv?.kind === "node.updateProps" && inv.props && typeof inv.props === "object";
+    if (!inv?.nodeId || (!restoresProps && (inv.kind !== "node.restoreDoc" || !isBlockTree(inv.doc)))) {
+      throw new AppError("bad_request", "该变更不支持单条撤销");
     }
 
     const alreadyRes = await c.query<{ id: string }>(
@@ -331,7 +334,7 @@ export const changeUndo = defineOp({
     }
 
     const targetNodeId = inv.nodeId;
-    await assertAccess(c, ctx.principal, "editor", { type: "node", id: targetNodeId });
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: targetNodeId });
 
     const nodeRes = await c.query<NodeRow>(
       "select * from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update",
@@ -342,12 +345,30 @@ export const changeUndo = defineOp({
       throw new AppError("not_found", "目标文档不存在或已被删除");
     }
 
+    if (restoresProps) {
+      const changedSince = (key: "scope" | "classification") => key in row.payload && row.payload[key] !== nodeRow[key];
+      if (!input.force && (canonicalJson(row.payload.after) !== canonicalJson(nodeRow.props) ||
+          changedSince("scope") || changedSince("classification"))) {
+        throw new AppError("conflict", "Node properties changed after this edit");
+      }
+      await restoreNodeProps(c, ctx, nodeRow, { props: inv.props!, scope: inv.scope, classification: inv.classification });
+      const undoChange = await recordChange(c, ctx, {
+        op: "change.undo", riskClass: 2, nodeId: targetNodeId,
+        payload: { undoOf: row.id, revertedChangeId: row.id, targetOp: row.op, nodeId: targetNodeId,
+          after: inv.props, ...(inv.scope === undefined ? {} : { scope: inv.scope }),
+          ...(inv.classification === undefined ? {} : { classification: inv.classification }) },
+        inverse: { kind: "node.updateProps", nodeId: targetNodeId, props: nodeRow.props,
+          scope: nodeRow.scope, classification: nodeRow.classification },
+      });
+      return { ok: true, nodeId: targetNodeId, revertedChangeId: row.id, undoChangeId: undoChange.id, skippedBlocks: [] };
+    }
+
     const liveDoc: BlockTree = isBlockTree(nodeRow.doc) ? nodeRow.doc : EMPTY_TREE;
     const { doc: restoredDoc, skippedBlocks, merged } = await computeThreeWayUndoDoc(
       c,
       ctx.principal.workspace_id,
       row.seq,
-      inv.doc,
+      inv.doc as BlockTree,
       liveDoc,
       input.force === true,
     );

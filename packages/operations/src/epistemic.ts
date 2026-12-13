@@ -7,12 +7,18 @@ import { z } from "zod";
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "./types.js";
-import { accessSubjects, nodeViewerAclExistsSql, spaceViewerAclExistsSql } from "./policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, allSubjectsViewSpaceSql, subjectParams, visibleNodeRefSql } from "./policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "./block-acl.js";
 import { recordPropsToPlainText } from "./plain-text.js";
 import { queryOneHopNeighborNodeIds } from "./links.js";
 
 /* ------------------------ 1. Epistemic Tiers ------------------------ */
+
+export function visibleStaleReasonSql(alias: string, subjects: string[]): string {
+  const source = `${alias}.tainted_by_node_id`;
+  return `case when ${source} is not null and not ${visibleNodeRefSql(subjects, `${alias}.workspace_id`, source)}
+    then '引用的上游知识源已变更，需复核' else ${alias}.stale_reason end`;
+}
 
 export const EPISTEMIC_TIERS = [
   "verified",
@@ -399,8 +405,9 @@ export const contextPack = defineOp({
 
     const wsId = ctx.principal.workspace_id;
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const canViewNode = subjects.map((_, i) => nodeViewerAclExistsSql(`$${i + 3}`, "n")).join(" and ");
-    const canViewSpace = subjects.map((_, i) => spaceViewerAclExistsSql(`$${i + 3}`, "sg.space_id", "$1")).join(" and ");
+    const viewers = subjectParams(subjects, 3);
+    const canViewNode = allSubjectsViewNodeSql(viewers, "n");
+    const canViewSpace = allSubjectsViewSpaceSql(viewers, "sg.space_id", "$1");
     const candidates = new Map<string, ContextCandidateMeta>();
 
     const registerCandidate = (
@@ -488,7 +495,7 @@ export const contextPack = defineOp({
     if (candidateIds.length > 0) {
       const res = await c.query<HydratedContextRow>(
         `select n.id, n.title, n.space_id, n.doc, n.props,
-                n.review_state, n.stale_reason,
+                n.review_state, ${visibleStaleReasonSql("n", viewers)} as stale_reason,
                 up.kind as updated_by_kind,
                 n.updated_at
            from nodes n

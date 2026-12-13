@@ -22,9 +22,9 @@ import type { NodeRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
-import { accessSubjects, assertNodeScopes, assertScope, assertExpectedRevision, nodeScopesAllowedSql, RevisionSchema, assertDelegatedAccess, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, assertNodeScopes, assertScope, assertExpectedRevision, nodeScopesAllowedSql, RevisionSchema, assertDelegatedAccess, allSubjectsViewNodeSql, subjectParams } from "../policy.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
-import { toNodeView, type NodeView } from "./nodes.js";
+import { RETURNING_NODE, toNodeView, type NodeView } from "./nodes.js";
 
 export const FIELD_TYPES = [
   "text",
@@ -1920,12 +1920,13 @@ export function populateSystemFields(
 
 async function enrichRecordsWithDerived(
   c: import("pg").PoolClient,
-  workspaceId: string,
-  principalId: string,
+  ctx: OpContext,
   fields: Field[],
   inputRows: RecordView[],
   opts: { hydrateFiles?: boolean; seqById?: ReadonlyMap<string, number>; now?: Date } = {},
 ): Promise<{ rows: RecordView[]; relationTitles: Record<string, string> }> {
+  const workspaceId = ctx.principal.workspace_id;
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
   let rows = inputRows;
   const now = opts.now ?? new Date();
 
@@ -1954,8 +1955,8 @@ async function enrichRecordsWithDerived(
       const relRes = await c.query<{ id: string; title: string; props: Record<string, unknown> }>(
         `select n.id, n.title, n.props from nodes n
           where n.workspace_id = $1 and n.id = any($2::text[]) and n.type = 'record' and n.deleted_at is null
-            and ${nodeViewerAclExistsSql("$3", "n")}`,
-        [workspaceId, [...targetIds], subjectOf(principalId)],
+            and ${allSubjectsViewNodeSql(subjectParams(subjects, 3), "n")}`,
+        [workspaceId, [...targetIds], ...subjects],
       );
       for (const r of relRes.rows) {
         targetMap.set(r.id, { title: r.title, props: r.props });
@@ -2248,14 +2249,13 @@ function tryBuildSqlOrderBy(
 async function computeSingleRecordSeqNum(
   c: import("pg").PoolClient,
   collectionId: string,
-  createdAt: Date,
   recordId: string,
 ): Promise<number> {
   const res = await c.query<{ n: string }>(
-    `select count(*)::text as n from nodes
-      where parent_id = $1 and type = 'record' and deleted_at is null
-        and (created_at < $2 or (created_at = $2 and id <= $3))`,
-    [collectionId, createdAt, recordId],
+    `select count(*)::text as n from nodes n join nodes target on target.id = $2
+      where n.parent_id = $1 and n.type = 'record' and n.deleted_at is null
+        and (n.created_at, n.id) <= (target.created_at, target.id)`,
+    [collectionId, recordId],
   );
   return Math.max(1, Number(res.rows[0]?.n ?? 1));
 }
@@ -2308,12 +2308,11 @@ export const collectionQuery = defineOp({
       const seqById = new Map<string, number>();
       if (hasUniqueId && singleRes.rows[0]) {
         const r = singleRes.rows[0];
-        seqById.set(r.id, await computeSingleRecordSeqNum(c, input.collectionId, r.created_at, r.id));
+        seqById.set(r.id, await computeSingleRecordSeqNum(c, input.collectionId, r.id));
       }
       const enriched = await enrichRecordsWithDerived(
         c,
-        ctx.principal.workspace_id,
-        ctx.principal.id,
+        ctx,
         fields,
         singleRes.rows.map((r) => toRecordView(r)),
         { seqById },
@@ -2339,14 +2338,14 @@ export const collectionQuery = defineOp({
       hasUniqueId
         ? {
             cte: `with numbered as (
-              select ${RECORD_SELECT_COLS},
+              select ${RECORD_SELECT_COLS}, n.workspace_id, n.space_id, n.scope,
                      row_number() over (order by created_at asc, id asc)::int as seq_num
                 from nodes n
-               where parent_id = $1 and type = 'record' and deleted_at is null and ${scopeFilter}
+               where parent_id = $1 and type = 'record' and deleted_at is null
             ) `,
-            from: "numbered",
+            from: "numbered n",
             selectCols: `${RECORD_SELECT_COLS}, seq_num`,
-            baseWhere: "true",
+            baseWhere: scopeFilter,
           }
         : {
             cte: "",
@@ -2378,8 +2377,7 @@ export const collectionQuery = defineOp({
       }
       const enriched = await enrichRecordsWithDerived(
         c,
-        ctx.principal.workspace_id,
-        ctx.principal.id,
+        ctx,
         fields,
         page.map((r) => toRecordView(r)),
         { seqById },
@@ -2471,8 +2469,7 @@ export const collectionQuery = defineOp({
 
       const enrichedPage = await enrichRecordsWithDerived(
         c,
-        ctx.principal.workspace_id,
-        ctx.principal.id,
+        ctx,
         fields,
         pageRes.rows.map((r) => toRecordView(r)),
         { seqById },
@@ -2510,8 +2507,7 @@ export const collectionQuery = defineOp({
     const now = new Date();
     const enrichedAll = await enrichRecordsWithDerived(
       c,
-      ctx.principal.workspace_id,
-      ctx.principal.id,
+      ctx,
       fields,
       allRes.rows.map((r) => toRecordView(r)),
       { hydrateFiles: false, seqById, now },
@@ -2794,7 +2790,7 @@ export const recordCreate = defineOp({
           `insert into nodes
             (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
            values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$10,$10)
-           returning *`,
+           returning ${RETURNING_NODE}`,
           [
             ulid(),
             ctx.principal.workspace_id,
@@ -2812,7 +2808,7 @@ export const recordCreate = defineOp({
           `insert into nodes
             (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
            values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$9)
-           returning *`,
+           returning ${RETURNING_NODE}`,
           [
             ulid(),
             ctx.principal.workspace_id,
@@ -2857,14 +2853,13 @@ export const recordCreate = defineOp({
     if (fields.some((f) => f.type === "uniqueId")) {
       seqById.set(
         created.id,
-        await computeSingleRecordSeqNum(c, input.collectionId, created.created_at, created.id),
+        await computeSingleRecordSeqNum(c, input.collectionId, created.id),
       );
     }
 
     const enriched = await enrichRecordsWithDerived(
       c,
-      ctx.principal.workspace_id,
-      ctx.principal.id,
+      ctx,
       fields,
       [toRecordView(created)],
       { seqById },
@@ -2943,14 +2938,13 @@ export const recordUpdate = defineOp({
     if (fields.some((f) => f.type === "uniqueId")) {
       seqById.set(
         updatedRow.id,
-        await computeSingleRecordSeqNum(c, row.parent_id, updatedRow.created_at, updatedRow.id),
+        await computeSingleRecordSeqNum(c, row.parent_id, updatedRow.id),
       );
     }
 
     const enriched = await enrichRecordsWithDerived(
       c,
-      ctx.principal.workspace_id,
-      ctx.principal.id,
+      ctx,
       fields,
       [toRecordView(updatedRow)],
       { seqById },

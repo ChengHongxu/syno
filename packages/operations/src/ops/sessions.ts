@@ -1,3 +1,5 @@
+import type { NodeRow } from "@syno/db";
+import { accessSubjects, assertDelegatedAccess, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
 import { AppError, ulid } from "@syno/shared";
 import { EMPTY_TREE, isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { z } from "zod";
@@ -7,6 +9,7 @@ import { clearOutgoingLinks, syncNodeLinks, syncRecordRelationEdges } from "../l
 import { syncNodeMentions } from "../mentions.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { clearDeletedRecordRelations, restoreRecordRelations } from "./collections.js";
+import { restoreNodeProps, type NodePropsInverse } from "./nodes.js";
 import { computeThreeWayUndoDoc } from "./changes.js";
 
 export interface SessionView {
@@ -211,7 +214,9 @@ export const sessionUndo = defineOp({
         parentId?: string | null;
         sortKey?: string;
         title?: string;
-        props?: Record<string, unknown>;
+        props?: NodePropsInverse["props"];
+        scope?: NodePropsInverse["scope"];
+        classification?: NodePropsInverse["classification"];
         reviewState?: string;
         reviewDueAt?: string | null;
         nodeIds?: string[];
@@ -324,11 +329,15 @@ export const sessionUndo = defineOp({
         );
         reverted++;
       } else if (inv.kind === "node.updateProps" && inv.nodeId && inv.props) {
-        await c.query(
-          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now()
-            where id = $1`,
-          [inv.nodeId, JSON.stringify(inv.props), ctx.principal.id],
+        const { rows: [node] } = await c.query<NodeRow>(
+          "select * from nodes where id = $1 and workspace_id = $2 for update", [inv.nodeId, ctx.principal.workspace_id],
         );
+        if (!node) {
+          skipped++;
+          continue;
+        }
+        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: node.id, includeDeleted: true });
+        await restoreNodeProps(c, ctx, node, { props: inv.props, scope: inv.scope, classification: inv.classification });
         reverted++;
       } else if (inv.kind === "node.setReviewState" && inv.nodeId && typeof inv.reviewState === "string") {
         await c.query(
@@ -540,13 +549,8 @@ export const sessionFail = defineOp({
       throw new AppError("forbidden", "只能标记自己的会话失败");
     }
 
-    let validNodeId: string | null = null;
     if (input.nodeId) {
-      const n = await c.query<{ id: string }>(
-        "select id from nodes where id = $1 and workspace_id = $2",
-        [input.nodeId, ctx.principal.workspace_id],
-      );
-      validNodeId = n.rows[0]?.id ?? null;
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id: input.nodeId });
     }
 
     const updated = await c.query<SessionRow>(
@@ -560,7 +564,7 @@ export const sessionFail = defineOp({
               closed_at = now()
         where id = $1
         returning *`,
-      [input.sessionId, input.errorMessage.trim(), input.failedOp ?? null, validNodeId],
+      [input.sessionId, input.errorMessage.trim(), input.failedOp ?? null, input.nodeId ?? null],
     );
     return { session: toSessionView(updated.rows[0]!) };
   },
@@ -584,11 +588,16 @@ export const sessionList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(subjects, 5);
     const res = await c.query<SessionRow>(
-      `select * from agent_sessions
+      `select s.* from agent_sessions s
         where workspace_id = $1
           and ($2::text is null or principal_id = $2)
           and ($3::text is null or status = $3)
+          and (s.target_node_id is null or ${visibleNodeRefSql(viewers, "s.workspace_id", "s.target_node_id", true)})
+          and not exists (select 1 from changes ch where ch.session_id = s.id
+            and not ${visibleChangeTargetSql(viewers, "ch")})
         order by created_at desc
         limit $4`,
       [
@@ -596,6 +605,7 @@ export const sessionList = defineOp({
         input.principalId ?? null,
         input.status ?? null,
         input.limit,
+        ...subjects,
       ],
     );
     return { sessions: res.rows.map(toSessionView) };

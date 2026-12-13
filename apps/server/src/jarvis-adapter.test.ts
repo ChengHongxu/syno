@@ -217,6 +217,165 @@ test("concurrent requests with one idempotency key create one document", async (
   assert.deepEqual((await contract("/documents/create", args)).json().data, first.json().data);
 });
 
+test("scoped space discovery and explicit grant matrices handle visible descendants", async () => {
+  const hidden = (await op<{ space: { id: string } }>("space.create", { name: "hidden matrix space", defaultScope: "personal" })).space.id;
+  const create = async (spaceId: string, title: string, options: Record<string, unknown> = {}) =>
+    (await op<{ node: { id: string } }>("node.create", { spaceId, title, ...options })).node.id;
+  const invisibleParent = await create(personalSpace, "private ancestor");
+  const child = await create(personalSpace, "visible scoped child", { parentId: invisibleParent, scope: "work" });
+  const workParent = await create(workSpace, "visible ancestor without direct grant");
+  const workChild = await create(workSpace, "visible scoped grandchild", { parentId: workParent });
+  for (const nodeId of [child, workChild]) {
+    await op("grant.create", { subject: "principal:" + agent.id, object: "node:" + nodeId, relation: "viewer" });
+  }
+  const spaces = (await op<{ spaces: Array<{ id: string }> }>("space.list", {}, agent)).spaces.map(({ id }) => id);
+  assert.ok(spaces.includes(personalSpace) && spaces.includes(workSpace));
+  assert.ok(!spaces.includes(hidden));
+  const matrix = await op<{ resources: Array<{ id: string }> }>("grant.matrix", { onlyExplicitNodes: true }, owner, agent);
+  const ids = matrix.resources.map(({ id }) => id);
+  assert.ok([child, workChild, workParent].every((id) => ids.includes(id)));
+  assert.ok(!ids.includes(invisibleParent) && !ids.includes(hidden));
+});
+
+test("Jarvis updates to verified documents require L3 approval even at trust level four", async () => {
+  const node = (await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "verified contract target" })).node;
+  const verified = await op<{ node: { revision: number } }>("node.setReviewState", { nodeId: node.id, reviewState: "verified" });
+  const update = await contract("/documents/update", { ref: ref(node.id), idempotency_key: "verified-review",
+    expected_version: verified.node.revision, title: "should await approval", markdown: "Updated body" }, agentPat.token);
+  assert.equal(update.statusCode, 409, update.body);
+  assert.equal(update.json().error.code, "approval_required");
+  const row = await pool.query("select title, revision from nodes where id = $1", [node.id]);
+  assert.equal(row.rows[0].title, "verified contract target");
+  assert.equal(Number(row.rows[0].revision), verified.node.revision);
+  const proposalId = String(update.json().error.approval_ref).split(":").at(-1);
+  assert.equal((await pool.query("select risk_class from proposals where id = $1", [proposalId])).rows[0].risk_class, 3);
+});
+
+test("scoped and delegated metadata reads hide private targets and redact stale source titles", async () => {
+  const hiddenTitle = "private-metadata-marker";
+  const { node: secret } = await op<{ node: { id: string } }>("node.create", { spaceId: personalSpace, title: hiddenTitle });
+  const { node: scopedSource } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "work source" });
+  const { node: dependent } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "stale reason regression",
+    blocks: [{ type: "paragraph", text: "stale reason regression", provenance: { source: ref(secret.id) } }],
+  });
+  await op("node.setReviewState", { nodeId: dependent.id, reviewState: "reviewed" });
+  await op("node.setReviewState", { nodeId: secret.id, reviewState: "verified" });
+  await op("node.setBlocks", { nodeId: secret.id, blocks: [{ type: "paragraph", text: "Source was updated" }] });
+  const reason = "引用的上游知识源已变更，需复核";
+  const raw = await pool.query("select review_state, stale_reason from nodes where id = $1", [dependent.id]);
+  assert.equal(raw.rows[0].review_state, "stale");
+  assert.match(raw.rows[0].stale_reason, new RegExp(hiddenTitle));
+  const get = await op<{ node: { staleReason: string } }>("node.get", { nodeId: dependent.id }, owner, agent);
+  assert.equal(get.node.staleReason, reason);
+  const list = await op<{ nodes: Array<{ id: string; staleReason: string }> }>("node.list", {}, agent);
+  assert.equal(list.nodes.find(({ id }) => id === dependent.id)?.staleReason, reason);
+  const search = await op<{ hits: Array<{ nodeId: string; staleReason: string }> }>("search", { query: "stale reason regression" }, agent);
+  assert.equal(search.hits.find(({ nodeId }) => nodeId === dependent.id)?.staleReason, reason);
+  const pack = await op<{ items: Array<{ nodeId: string; staleReason: string }> }>("context.pack", { nodeId: dependent.id }, agent);
+  assert.equal(pack.items.find(({ nodeId }) => nodeId === dependent.id)?.staleReason, reason);
+
+  const { proposal } = await op<{ proposal: { id: string } }>("proposal.create", {
+    title: hiddenTitle, changes: [{ op: "node.updateTitle", input: { nodeId: secret.id, title: hiddenTitle } }],
+  });
+  const spaceProposal = await op<{ proposal: { id: string } }>("proposal.create", { title: hiddenTitle,
+    changes: [{ op: "node.create", input: { spaceId: personalSpace, title: hiddenTitle } }],
+  });
+  const { session } = await op<{ session: { id: string } }>("session.create", { title: hiddenTitle }, agent);
+  await assert.rejects(op("session.fail", { sessionId: session.id, nodeId: secret.id, errorMessage: hiddenTitle }, owner, agent), forbidden);
+  await op("session.fail", { sessionId: session.id, nodeId: secret.id, errorMessage: hiddenTitle });
+  await pool.query(`insert into agent_tasks (id, workspace_id, assignee_agent_id, delegated_by_principal_id, node_id, space_id, title, instructions)
+    values ($1,$3,$4,$5,$6,$7,$8,$8), ($2,$3,$4,$5,null,$7,$8,$8), ($9,$3,$4,$5,$10,$11,'visible task','visible task')`,
+  [ulid(), ulid(), workspaceId, agent.id, ownerId, secret.id, personalSpace, hiddenTitle, ulid(), scopedSource.id, workSpace]);
+  await op("grant.create", { subject: "principal:" + agent.id, object: "node:" + secret.id, relation: "viewer" });
+  const inbox = await op<{ staleNodes: Array<{ nodeId: string; reason: string }>; failedTasks: Array<{ sessionId: string }> }>("inbox.list", {}, agent);
+  assert.equal(inbox.staleNodes.find(({ nodeId }) => nodeId === dependent.id)?.reason, reason);
+  assert.ok(inbox.failedTasks.every(({ sessionId }) => sessionId !== session.id));
+  for (const name of ["change.list", "proposal.list", "agent.listTasks", "grant.list", "session.list"]) {
+    const result = await op(name, {}, owner, agent);
+    assert.ok(!JSON.stringify(result).includes(hiddenTitle), name);
+  }
+  for (const proposalId of [proposal.id, spaceProposal.proposal.id]) {
+    await assert.rejects(op("proposal.listReviews", { proposalId }, owner, agent), forbidden);
+  }
+  await op("grant.create", { subject: "principal:" + agent.id, object: "space:" + personalSpace, relation: "viewer" });
+  const grants = await op<{ grants: Array<{ object: string }> }>("grant.list", {}, agent);
+  assert.ok(grants.grants.every(({ object }) => object !== "space:" + personalSpace && object !== "node:" + secret.id));
+});
+
+test("Jarvis search ranks the same window across pages with mixed trust tiers", async () => {
+  const trusted = ulid();
+  const term = "windowrankingfixture";
+  await pool.query(`insert into nodes (id,workspace_id,space_id,type,title,plain_text,sort_key,created_by,updated_by,review_state,updated_at)
+    select fixture.id,$1,$2,'doc',$4,$4,'V',$3,$3,fixture.state,fixture.updated_at
+    from (select $5::text as id,'verified' as state,now() - interval '1 year' as updated_at
+          union all select $5 || '-' || n,'draft', now() - n * interval '1 second' from generate_series(1,25) n) fixture`,
+  [workspaceId, workSpace, ownerId, term, trusted]);
+  const page = await contract("/documents/search", { query: term, mode: "keyword", limit: 1 });
+  assert.equal(page.statusCode, 200, page.body);
+  assert.equal(page.json().data.items[0].ref, ref(trusted));
+  const cursor = page.json().data.next_cursor;
+  assert.ok(cursor);
+  const next = await contract("/documents/search", { query: term, mode: "keyword", limit: 1, cursor });
+  assert.equal(next.statusCode, 200, next.body);
+  assert.equal(next.json().data.items[0].epistemic_tier, "human_draft");
+  assert.notEqual(next.json().data.items[0].ref, page.json().data.items[0].ref);
+});
+
+test("inherited tags and collection numbering survive revision restoration and scope filtering", async () => {
+  const { node: collection } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, type: "collection", title: "numbered records" });
+  await op("collection.updateSchema", { collectionId: collection.id,
+    fields: [{ id: "uid", name: "ID", type: "uniqueId", uniqueIdPrefix: "ID-" }],
+  });
+  const create = () => op<{ node: { id: string; scope: string; classification: string } }>("record.create", { collectionId: collection.id, values: {} });
+  const first = (await create()).node;
+  await op("node.updateProps", { nodeId: first.id, scope: "personal" });
+  const second = (await create()).node;
+  assert.deepEqual([second.scope, second.classification], ["work", "internal"]);
+  const query = (recordId?: string) => op<{ rows: Array<{ id: string; props: { uid: string } }> }>("collection.query", { collectionId: collection.id, recordId }, agent);
+  const list = await query();
+  assert.deepEqual(list.rows.map(({ id, props }) => [id, props.uid]), [[second.id, "ID-2"]]);
+  assert.deepEqual((await query(second.id)).rows, list.rows);
+  const { node } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "restore inherited revision" });
+  const snapshot = await op<{ revision: { id: string } }>("node.createRevision", { nodeId: node.id });
+  await op("node.updateTitle", { nodeId: node.id, title: "changed title" });
+  const restored = await op<{ node: { scope: string; classification: string; revision: number } }>("node.restoreRevision", {
+    nodeId: node.id, revisionId: snapshot.revision.id,
+  });
+  assert.deepEqual([restored.node.scope, restored.node.classification, restored.node.revision], ["work", "internal", 3]);
+});
+
+test("restoring a pruned relation returns the final revision and tag undo restores inheritance", async () => {
+  const createCollection = async (title: string) =>
+    (await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, type: "collection", title })).node.id;
+  const sources = await createCollection("source records");
+  const targets = await createCollection("target records");
+  await op("collection.updateSchema", { collectionId: sources, fields: [{ id: "target", name: "target", type: "relation",
+    relationTarget: targets, bidirectional: true }] });
+  const { node: target } = await op<{ node: { id: string } }>("record.create", { collectionId: targets, values: {} });
+  const { node: source } = await op<{ node: { id: string } }>("record.create", { collectionId: sources, values: { target: target.id } });
+  const deleted = await op<{ revision: number }>("node.delete", { nodeId: source.id });
+  await op("node.delete", { nodeId: target.id });
+  const restored = await op<{ node: { revision: number; props: Record<string, unknown> } }>("node.restore", { nodeId: source.id });
+  assert.equal(restored.node.props.target, undefined);
+  assert.equal(restored.node.revision, deleted.revision + 2);
+  const tagged = await op<{ node: { revision: number }; changeId: string }>("node.updateProps", {
+    nodeId: source.id, expectedRevision: restored.node.revision, scope: "personal", classification: "restricted",
+  });
+  await op("change.undo", { changeId: tagged.changeId });
+  const after = await op<{ node: { scope: string; classification: string; revision: number } }>("node.get", { nodeId: source.id });
+  assert.deepEqual([after.node.scope, after.node.classification, after.node.revision], ["work", "internal", tagged.node.revision + 1]);
+  const stored = await pool.query("select scope, classification from nodes where id = $1", [source.id]);
+  assert.deepEqual(stored.rows[0], { scope: null, classification: null });
+
+  const { session } = await op<{ session: { id: string } }>("session.create", { title: "tag undo" }, agent);
+  const taggedInSession = await registry.execute("node.updateProps", { nodeId: source.id, scope: "mixed", classification: "public" }, {
+    ...context(owner), sessionId: session.id,
+  }) as { node: { revision: number } };
+  await op("session.undo", { sessionId: session.id });
+  const read = await op<{ node: { scope: string; classification: string; revision: number } }>("node.get", { nodeId: source.id });
+  assert.deepEqual([read.node.scope, read.node.classification, read.node.revision], ["work", "internal", taggedInSession.node.revision + 1]);
+});
+
 test("live grant revocation invalidates cursors, download tickets, and idempotent replays", async () => {
   const create = { idempotency_key: "revoke-create", title: "revocation needle", markdown: "# Visible", space_ref: spaceRef(workSpace) };
   const first = await contract("/documents/create", create, agentPat.token);

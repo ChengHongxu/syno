@@ -21,7 +21,7 @@ import {
   type InputBlock,
 } from "@syno/blocks";
 import type { ChangeRow } from "@syno/db";
-import { expandWithDescendants, loadEffectiveBlockRestrictions, redactBlockTree } from "./block-acl.js";
+import { expandWithDescendants, loadBulkDenyReadByNode, redactBlockTree } from "./block-acl.js";
 import { evaluateProposalChangesStaleness } from "./proposal-stale.js";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
@@ -192,7 +192,7 @@ async function loadDocWithAcl(
   if (!x.viewerPrincipal) {
     return { tree: doc, rawDenyRead: new Set(), denyExpanded: new Set() };
   }
-  const { denyRead } = await loadEffectiveBlockRestrictions(x.c, x.viewerPrincipal, nodeId);
+  const denyRead = (await loadBulkDenyReadByNode(x.c, x.viewerPrincipal, [nodeId], x.actByPrincipal)).get(nodeId) ?? new Set<string>();
   if (denyRead.size === 0) {
     return { tree: doc, rawDenyRead: new Set(), denyExpanded: new Set() };
   }
@@ -427,7 +427,7 @@ async function locationOf(c: PoolClient, nodeId: string): Promise<string | null>
   return sp ? `${sp}根目录` : null;
 }
 
-type Ctx = { c: PoolClient; workspaceId: string; viewerSubject: string; viewerPrincipal?: PrincipalRow };
+type Ctx = { c: PoolClient; workspaceId: string; viewerSubject: string; viewerPrincipal?: PrincipalRow; actByPrincipal?: PrincipalRow | null };
 type Payload = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
@@ -454,7 +454,7 @@ async function describeDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   }
 
   // 只列审阅人自己看得到的来源文档与块
-  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50, x.viewerPrincipal);
+  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50, x.viewerPrincipal, x.actByPrincipal);
   const sources = [...new Map(refs.map((r) => [r.sourceNodeId, r.title])).values()].filter(Boolean);
   if (sources.length > 0) {
     out.push({
@@ -643,7 +643,7 @@ async function describeUpdateTitle(x: Ctx, p: Payload): Promise<ChangeEffect[]> 
   const oldName = (await nodeTitle(x.c, nodeId)) ?? "「无标题」";
   const nextName = quoteName(typeof p.title === "string" ? p.title : "");
   const out: ChangeEffect[] = [{ kind: "change", text: `标题：${oldName} → ${nextName}` }];
-  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50, x.viewerPrincipal);
+  const refs = await queryBacklinks(x.c, x.workspaceId, nodeId, x.viewerSubject, 50, x.viewerPrincipal, x.actByPrincipal);
   const sources = [...new Map(refs.map((r) => [r.sourceNodeId, r.title])).values()].filter(Boolean);
   if (sources.length > 0) {
     out.push({

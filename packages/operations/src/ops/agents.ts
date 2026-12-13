@@ -353,6 +353,9 @@ export const agentUpdate = defineOp({
           })
         : null;
 
+    const externalRef = input.externalRef === undefined ? before.externalRef : input.externalRef;
+    const allowedScopes = input.allowedScopes === undefined ? before.allowedScopes : input.allowedScopes;
+
     let demoted = false;
     let updatedAgent: PrincipalRow & { created_at: Date } = agent;
 
@@ -430,8 +433,8 @@ export const agentUpdate = defineOp({
             input.status ?? null,
             input.displayName ?? null,
             nextQuota ? JSON.stringify(nextQuota) : null,
-            input.externalRef === undefined ? before.externalRef : input.externalRef,
-            input.allowedScopes === undefined ? before.allowedScopes : input.allowedScopes,
+            externalRef,
+            allowedScopes,
           ],
         );
         updatedAgent = up.rows[0]!;
@@ -458,8 +461,8 @@ export const agentUpdate = defineOp({
           input.displayName ?? null,
           nextQuota ? JSON.stringify(nextQuota) : null,
           shouldResetWindow,
-          input.externalRef === undefined ? before.externalRef : input.externalRef,
-          input.allowedScopes === undefined ? before.allowedScopes : input.allowedScopes,
+          externalRef,
+          allowedScopes,
         ],
       );
       updatedAgent = updated.rows[0]!;

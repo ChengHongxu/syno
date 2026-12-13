@@ -29,7 +29,7 @@ import {
   loadBulkDenyReadByNode,
   redactBlockTree,
 } from "../block-acl.js";
-import { toNodeView, type NodeView } from "./nodes.js";
+import { RETURNING_NODE, toNodeView, type NodeView } from "./nodes.js";
 
 export type RevisionReason = "auto" | "manual" | "pre_restore" | "restore";
 
@@ -484,7 +484,7 @@ export const nodeRestoreRevision = defineOp({
               updated_by = $5,
               updated_at = now()
         where id = $1
-        returning *`,
+        returning ${RETURNING_NODE}`,
       [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id],
     );
 
