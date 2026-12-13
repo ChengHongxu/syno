@@ -14,10 +14,12 @@ import { queryOneHopNeighborNodeIds } from "./links.js";
 
 /* ------------------------ 1. Epistemic Tiers ------------------------ */
 
+export const REDACTED_STALE_REASON = "引用的上游知识源已变更，需复核";
+
 export function visibleStaleReasonSql(alias: string, subjects: string[]): string {
   const source = `${alias}.tainted_by_node_id`;
   return `case when ${source} is not null and not ${visibleNodeRefSql(subjects, `${alias}.workspace_id`, source)}
-    then '引用的上游知识源已变更，需复核' else ${alias}.stale_reason end`;
+    then '${REDACTED_STALE_REASON}' else ${alias}.stale_reason end`;
 }
 
 export const EPISTEMIC_TIERS = [

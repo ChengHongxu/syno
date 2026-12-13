@@ -56,6 +56,7 @@ import { buildNodePlainText, hasNodesPlainTextColumn } from "../plain-text.js";
 import {
   computeEpistemicTier,
   propagateDependencyStaleness,
+  REDACTED_STALE_REASON,
   visibleStaleReasonSql,
   type EpistemicTier,
 } from "../epistemic.js";
@@ -67,6 +68,7 @@ type NodeRowWithEpistemic = NodeRow & {
 
 type NodeMetaRowWithEpistemic = NodeMetaRow & {
   stale_reason?: string | null;
+  visible_stale_reason?: string | null;
   tainted_by_node_id?: string | null;
 };
 
@@ -169,6 +171,9 @@ export function toNodeView(
     epistemic_tier?: EpistemicTier;
   },
 ): NodeView {
+  const staleReason = r.visible_stale_reason !== undefined
+    ? r.visible_stale_reason
+    : r.tainted_by_node_id ? REDACTED_STALE_REASON : r.stale_reason;
   return {
     id: r.id,
     type: r.type,
@@ -181,7 +186,7 @@ export function toNodeView(
     scope: r.scope ?? "mixed",
     classification: r.classification ?? "personal",
     ...(r.epistemic_tier !== undefined ? { epistemicTier: r.epistemic_tier } : {}),
-    ...(r.stale_reason !== undefined ? { staleReason: r.stale_reason } : {}),
+    ...(staleReason !== undefined ? { staleReason } : {}),
     ...(r.tainted_by_node_id !== undefined ? { taintedByNodeId: r.tainted_by_node_id } : {}),
     verifiedAt: r.verified_at ? r.verified_at.toISOString() : null,
     reviewDueAt: r.review_due_at ? r.review_due_at.toISOString() : null,
@@ -548,7 +553,7 @@ export const nodeGet = defineOp({
     const res = await c.query<
       NodeMetaRowWithEpistemic & { doc?: unknown; updated_by_kind: string | null }
     >(
-      `select ${NODE_META_COLS}, ${visibleStaleReasonSql("n", subjectParams(subjects, 2))} as stale_reason, n.tainted_by_node_id${docSelect}, up.kind as updated_by_kind
+      `select ${NODE_META_COLS}, ${visibleStaleReasonSql("n", subjectParams(subjects, 2))} as visible_stale_reason, n.tainted_by_node_id${docSelect}, up.kind as updated_by_kind
          from nodes n
          left join principals up on up.id = n.updated_by
         where n.id = $1 and n.deleted_at is null`,
@@ -590,7 +595,7 @@ export const nodeGet = defineOp({
       node: toNodeView({
         ...row,
         epistemic_tier: epistemicTier,
-        stale_reason: row.stale_reason ?? null,
+        visible_stale_reason: row.visible_stale_reason ?? null,
         tainted_by_node_id: row.tainted_by_node_id ?? null,
       }),
       doc,
@@ -662,7 +667,7 @@ export const nodeList = defineOp({
     const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool) &&
       (!ctx.actByPrincipal || await hasWorkspaceRelation(c, ctx.actByPrincipal, "viewer", ctx.pool));
     const res = await c.query<NodeMetaRowWithEpistemic & { excerpt?: string | null }>(
-      `select ${NODE_META_COLS}${excerptSelect}, ${visibleStaleReasonSql("n", viewers)} as stale_reason
+      `select ${NODE_META_COLS}${excerptSelect}, ${visibleStaleReasonSql("n", viewers)} as visible_stale_reason
          from nodes n
         where n.workspace_id = $1 and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)

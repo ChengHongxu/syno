@@ -475,6 +475,16 @@ export const agentDispatchTask = defineOp({
   },
 });
 
+/** Current target access applies even to existing assignees. Workspace tasks retain participant access. */
+export function taskVisibilitySql(viewers: string[], principalIdParam: string): string {
+  const node = "coalesce(t.node_id, t.scope_grant->>'nodeId')";
+  const space = "coalesce(t.space_id, t.scope_grant->>'spaceId')";
+  return `(case when ${node} is not null or ${space} is not null
+    then ${visibleTargetSql(viewers, "t.workspace_id", node, space)}
+    else (${allSubjectsViewWorkspaceSql(viewers, "t.workspace_id")}
+      or ${principalIdParam} in (t.assignee_agent_id, t.delegated_by_principal_id, t.invoker_human_id)) end)`;
+}
+
 export const agentListTasks = defineOp({
   name: "agent.listTasks",
   title: "查询 Agent 任务列表",
@@ -502,8 +512,6 @@ export const agentListTasks = defineOp({
     const wsId = ctx.principal.workspace_id;
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const viewers = subjectParams(subjects, 8);
-    const target = "coalesce(t.node_id, t.scope_grant->>'nodeId')";
-    const space = "coalesce(t.space_id, t.scope_grant->>'spaceId')";
     const effectiveAssignee = input.mine ? ctx.principal.id : (input.assigneeAgentId ?? null);
     const res = await c.query<TaskQueryRow>(
       `select t.*,
@@ -519,10 +527,7 @@ export const agentListTasks = defineOp({
           and ($4::text is null or t.node_id = $4)
           and ($5::text is null or t.space_id = $5)
           and ($6::text is null or t.parent_task_id = $6)
-          and (case when ${target} is not null or ${space} is not null
-            then ${visibleTargetSql(viewers, "t.workspace_id", target, space)}
-            else (${allSubjectsViewWorkspaceSql(viewers, "t.workspace_id")}
-              or $7 in (t.assignee_agent_id, t.delegated_by_principal_id, t.invoker_human_id)) end)
+          and ${taskVisibilitySql(viewers, "$7")}
         order by t.created_at desc, t.id desc
         limit $${8 + subjects.length}`,
       [

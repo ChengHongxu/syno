@@ -23,6 +23,7 @@ import {
 import type { ChangeRow } from "@syno/db";
 import { expandWithDescendants, loadBulkDenyReadByNode, redactBlockTree } from "./block-acl.js";
 import { evaluateProposalChangesStaleness } from "./proposal-stale.js";
+import { accessSubjects, allSubjectsViewNodeSql, subjectParams } from "./policy.js";
 import { queryBacklinks } from "./links.js";
 import { quoteName, nodeTitle, spaceName } from "./proposal-title.js";
 import {
@@ -437,13 +438,17 @@ async function describeDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   const out: ChangeEffect[] = [];
   const name = (await nodeTitle(x.c, nodeId)) ?? "该页面";
 
+  const subjects = x.viewerPrincipal ? accessSubjects(x.viewerPrincipal, x.actByPrincipal) : [x.viewerSubject];
   const kids = await x.c.query<{ title: string }>(
     `with recursive d as (
-       select id, title, 1 as depth from nodes where parent_id = $1 and deleted_at is null
+       select id, 1 as depth from nodes where workspace_id = $2 and parent_id = $1 and deleted_at is null
        union all
-       select n.id, n.title, d.depth + 1 from nodes n join d on n.parent_id = d.id where n.deleted_at is null
-     ) select title from d order by depth, title`,
-    [nodeId],
+       select n.id, d.depth + 1 from nodes n join d on n.parent_id = d.id
+        where n.workspace_id = $2 and n.deleted_at is null
+     ) select n.title from d join nodes n on n.id = d.id
+        where ${allSubjectsViewNodeSql(subjectParams(subjects, 3), "n")}
+        order by d.depth, n.title`,
+    [nodeId, x.workspaceId, ...subjects],
   );
   out.push({ kind: "remove", text: `${name}移入回收站，可从回收站恢复` });
   if (kids.rows.length > 0) {

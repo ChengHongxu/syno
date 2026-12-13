@@ -1,17 +1,16 @@
 import { ulid, AppError } from "@syno/shared";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
 import {
   accessSubjects,
   assertAccess,
   assertDelegatedAccess,
   loadBulkDenyReadByNode,
   redactBlockTree,
-  spaceViewerAclExistsSql,
+  taskVisibilitySql,
   type AgentTaskView,
   subjectParams,
   visibleProposalTargetsSql,
   nodeViewerAclExistsSql,
-  subjectOf,
   type EmbeddingProviderLike,
   type OpContext,
   type OperationRegistry,
@@ -250,72 +249,12 @@ async function updateMcpTask(auth: McpAuthInfo, deps: McpDeps, input: Record<str
   return { ...view, taskId: task.id, workspaceId: auth.principal.workspace_id };
 }
 
-async function isWorkspaceOwner(client: PoolClient, principal: PrincipalRow): Promise<boolean> {
-  const res = await client.query<{ id: string }>(
-    `select id from grants
-      where workspace_id = $1
-        and subject = $2
-        and object = $3
-        and relation = 'owner'
-        and (expires_at is null or expires_at > now())
-      limit 1`,
-    [principal.workspace_id, subjectOf(principal.id), `workspace:${principal.workspace_id}`],
-  );
-  return Boolean(res.rows[0]);
-}
-
-async function canAccessTask(
-  client: PoolClient,
-  principal: PrincipalRow,
-  task: AgentTaskDbRow,
-  wsOwnerHint?: boolean,
-): Promise<boolean> {
-  if (task.workspace_id !== principal.workspace_id) return false;
-  if (principal.kind === "agent") {
-    return (
-      task.assignee_agent_id === principal.id ||
-      task.delegated_by_principal_id === principal.id
-    );
-  }
-  if (
-    task.delegated_by_principal_id === principal.id ||
-    task.invoker_human_id === principal.id ||
-    task.assignee_agent_id === principal.id
-  ) {
-    return true;
-  }
-  const owner = wsOwnerHint ?? (await isWorkspaceOwner(client, principal));
-  if (owner) return true;
-
-  try {
-    if (task.node_id) {
-      await assertAccess(client, principal, "viewer", { type: "node", id: task.node_id });
-      return true;
-    }
-    if (task.space_id) {
-      await assertAccess(client, principal, "viewer", { type: "space", id: task.space_id });
-      return true;
-    }
-    await assertAccess(client, principal, "viewer", {
-      type: "workspace",
-      id: principal.workspace_id,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function delegatedTaskVisibility(auth: McpAuthInfo, params: unknown[]): string {
+function mcpTaskVisibility(auth: McpAuthInfo, params: unknown[]): string {
+  const principal = `$${params.push(auth.principal.id)}`;
   const subjects = accessSubjects(auth.principal, auth.actByPrincipal);
-  if (subjects.length === 1) return "true";
-  return subjects.map((subject) => {
-    const param = `$${params.push(subject)}`;
-    return `(case when t.node_id is not null then exists (
-      select 1 from nodes n where n.id = t.node_id and n.workspace_id = t.workspace_id
-        and n.deleted_at is null and ${nodeViewerAclExistsSql(param, "n")}
-    ) else ${spaceViewerAclExistsSql(param, "t.space_id", "t.workspace_id")} end)`;
-  }).join(" and ");
+  const viewers = subjectParams(subjects, params.length + 1);
+  params.push(...subjects);
+  return taskVisibilitySql(viewers, principal);
 }
 
 function extractInputResponseProposalId(params: Record<string, unknown> | undefined): string | null {
@@ -1046,9 +985,8 @@ async function dispatch(
             anyScope: true,
           });
         }
-        conds.push(delegatedTaskVisibility(auth, params));
-        const queryLimit = auth.principal.kind === "agent" ? limit : Math.min(200, limit * 2);
-        params.push(queryLimit);
+        conds.push(mcpTaskVisibility(auth, params));
+        params.push(limit);
         const res = await client.query<AgentTaskDbRow>(
           `select t.* from agent_tasks t
             where ${conds.join(" and ")}
@@ -1057,23 +995,7 @@ async function dispatch(
           params,
         );
 
-        let visibleRows = res.rows;
-        if (auth.principal.kind !== "agent" && visibleRows.length > 0) {
-          const owner = await isWorkspaceOwner(client, auth.principal);
-          if (!owner) {
-            const filtered: AgentTaskDbRow[] = [];
-            for (const row of visibleRows) {
-              if (await canAccessTask(client, auth.principal, row, false)) {
-                filtered.push(row);
-                if (filtered.length >= limit) break;
-              }
-            }
-            visibleRows = filtered;
-          } else {
-            visibleRows = visibleRows.slice(0, limit);
-          }
-        }
-        return ok(req.id ?? null, { tasks: visibleRows.map(formatTaskRow) });
+        return ok(req.id ?? null, { tasks: res.rows.map(formatTaskRow) });
       });
     }
     case "tasks/get": {
@@ -1084,12 +1006,14 @@ async function dispatch(
 
       return withReadClient(deps.pool, auth.principal.workspace_id, async (client) => {
         const params: unknown[] = [taskId, auth.principal.workspace_id];
-        const res = await client.query<AgentTaskDbRow>(
-          `select t.* from agent_tasks t where t.id = $1 and t.workspace_id = $2 and ${delegatedTaskVisibility(auth, params)}`, params,
+        const visibility = mcpTaskVisibility(auth, params);
+        const res = await client.query<AgentTaskDbRow & { visible: boolean }>(
+          `select t.*, ${visibility} as visible from agent_tasks t where t.id = $1 and t.workspace_id = $2`, params,
         );
         const task = res.rows[0];
         if (!task) throw new AppError("not_found", `任务不存在: ${taskId}`);
-        if (!(await canAccessTask(client, auth.principal, task))) {
+        const participates = task.assignee_agent_id === auth.principal.id || task.delegated_by_principal_id === auth.principal.id;
+        if (!task.visible || (auth.principal.kind === "agent" && !participates)) {
           throw new AppError("forbidden", "无权访问该任务");
         }
         return ok(req.id ?? null, { task: formatTaskRow(task) });

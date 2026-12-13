@@ -427,6 +427,7 @@ export {
   enforceAgentQuota,
   type AgentQuota,
 } from "./ops/agents.js";
+export { taskVisibilitySql } from "./ops/tasks.js";
 export {
   MAX_A2A_DELEGATION_DEPTH,
   type AgentTaskStatus,

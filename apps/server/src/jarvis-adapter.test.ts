@@ -8,6 +8,7 @@ import { AppError, ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
 import { loadConfig } from "./config.js";
 import { buildServer } from "./http.js";
+import { handleMcp } from "./mcp.js";
 
 const base = new URL(process.env.DATABASE_URL ?? /^DATABASE_URL=(.*)$/m.exec(
   readFileSync(new URL("../../../.env", import.meta.url), "utf8"))![1]!.trim());
@@ -267,6 +268,12 @@ test("scoped and delegated metadata reads hide private targets and redact stale 
   assert.match(raw.rows[0].stale_reason, new RegExp(hiddenTitle));
   const get = await op<{ node: { staleReason: string } }>("node.get", { nodeId: dependent.id }, owner, agent);
   assert.equal(get.node.staleReason, reason);
+  const edited = await op<{ node: { staleReason: string } }>("node.updateProps", {
+    nodeId: dependent.id, props: { reviewedAtDesk: true },
+  }, agent);
+  assert.equal(edited.node.staleReason, reason);
+  const unredacted = await op<{ node: { staleReason: string } }>("node.get", { nodeId: dependent.id });
+  assert.match(unredacted.node.staleReason, new RegExp(hiddenTitle));
   const list = await op<{ nodes: Array<{ id: string; staleReason: string }> }>("node.list", {}, agent);
   assert.equal(list.nodes.find(({ id }) => id === dependent.id)?.staleReason, reason);
   const search = await op<{ hits: Array<{ nodeId: string; staleReason: string }> }>("search", { query: "stale reason regression" }, agent);
@@ -300,6 +307,70 @@ test("scoped and delegated metadata reads hide private targets and redact stale 
   await op("grant.create", { subject: "principal:" + agent.id, object: "space:" + personalSpace, relation: "viewer" });
   const grants = await op<{ grants: Array<{ object: string }> }>("grant.list", {}, agent);
   assert.ok(grants.grants.every(({ object }) => object !== "space:" + personalSpace && object !== "node:" + secret.id));
+});
+
+test("delete proposal effects list only descendants visible to both actors", async () => {
+  const create = async (title: string, parentId?: string, scope?: string) =>
+    (await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, parentId, scope, title })).node.id;
+  const root = await create("proposal parent");
+  const hiddenChild = await create("private descendant title", root, "personal");
+  await create("visible grandchild title", hiddenChild, "work");
+  const { proposal } = await op<{ proposal: { id: string } }>("node.delete", { nodeId: root }, agent);
+  const list = async (viewer: PrincipalRow, actBy?: PrincipalRow) => {
+    const result = await op<{ proposals: Array<{ id: string; changes: Array<{ effects: Array<{ text: string }> }> }> }>(
+      "proposal.list", { nodeId: root }, viewer, actBy,
+    );
+    const listed = result.proposals.find(({ id }) => id === proposal.id);
+    assert.ok(listed);
+    return listed.changes.flatMap(({ effects }) => effects.map(({ text }) => text)).join("\n");
+  };
+  for (const effects of [await list(agent), await list(owner, agent)]) {
+    assert.match(effects, /visible grandchild title/);
+    assert.doesNotMatch(effects, /private descendant title/);
+  }
+  assert.match(await list(owner), /private descendant title/);
+});
+
+test("MCP task reads recheck narrowed agent scopes for direct and delegated callers", async () => {
+  const create = async (spaceId: string) =>
+    (await op<{ node: { id: string } }>("node.create", { spaceId, title: "task target" })).node.id;
+  const personal = await create(personalSpace);
+  const work = await create(workSpace);
+  const mcp = async (principal: PrincipalRow, actByPrincipal: PrincipalRow | null, method: string, params: Record<string, unknown> = {}) => {
+    const output = await handleMcp({ jsonrpc: "2.0", id: 1, method, params }, undefined, {
+      registry, pool, mcpResource: "http://localhost:8787/mcp",
+      resolve: async () => ({ principal, actByPrincipal, credentialId: "mcp-test" }),
+    });
+    return output.body as { result?: { tasks?: Array<{ id: string }>; task?: { id: string } }; error?: { data?: { code: string } } };
+  };
+  await op("agent.update", { agentId: agent.id, allowedScopes: null });
+  try {
+    const assign = (title: string, target: { nodeId?: string; spaceId?: string } = {}) =>
+      op<{ taskId: string }>("agent.dispatchTask", { agentId: agent.id, title, instruction: title, ...target });
+    const privateTask = await assign("personal document task", { nodeId: personal });
+    const privateSpaceTask = await assign("personal space task", { spaceId: personalSpace });
+    const workTask = await assign("work document task", { nodeId: work });
+    const generalTask = await assign("workspace task");
+    for (const { taskId } of [privateTask, privateSpaceTask]) {
+      assert.equal((await mcp(agent, null, "tasks/get", { taskId })).result?.task?.id, taskId);
+    }
+    await op("agent.update", { agentId: agent.id, allowedScopes: ["work"] });
+    for (const [principal, actBy] of [[agent, null], [agent, owner], [owner, agent]] as const) {
+      const result = await mcp(principal, actBy, "tasks/list", { mine: true });
+      const listedIds = result.result?.tasks?.map(({ id }) => id);
+      assert.ok(listedIds);
+      for (const { taskId } of [privateTask, privateSpaceTask]) {
+        assert.ok(!listedIds.includes(taskId));
+        assert.equal((await mcp(principal, actBy, "tasks/get", { taskId })).error?.data?.code, "forbidden");
+      }
+      for (const { taskId } of [workTask, generalTask]) {
+        assert.ok(listedIds.includes(taskId));
+        assert.equal((await mcp(principal, actBy, "tasks/get", { taskId })).result?.task?.id, taskId);
+      }
+    }
+  } finally {
+    await op("agent.update", { agentId: agent.id, allowedScopes: ["work"] });
+  }
 });
 
 test("Jarvis search ranks the same window across pages with mixed trust tiers", async () => {
