@@ -3,7 +3,7 @@ import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { lockWorkspaceSetting, accessSubjects, assertScope, ClassificationSchema, ScopeSchema, visibleSpaceSql } from "../policy.js";
+import { lockWorkspaceSetting, accessSubjects, assertScope, ClassificationSchema, ScopeSchema, visibleSpaceSql, hasWorkspaceRelation } from "../policy.js";
 
 export interface SpaceView {
   id: string;
@@ -430,12 +430,14 @@ export const spaceUpdate = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
+    // The space_scope_epoch trigger bumps the workspace grant epoch when a default changes.
     const result = await c.query<{ id: string; name: string; sort_key: string; default_scope: Scope; default_classification: Classification; created_at: Date }>(
       `update spaces set default_scope = coalesce($2, default_scope),
           default_classification = coalesce($3, default_classification) where id = $1 returning *`,
       [input.spaceId, input.defaultScope ?? null, input.defaultClassification ?? null],
     );
-    const row = result.rows[0]!;
+    const row = result.rows[0];
+    if (!row) throw new AppError("not_found", "空间不存在");
     await recordChange(c, ctx, { op: "space.update", riskClass: 2, nodeId: null, payload: input, inverse: null });
     return { space: { id: row.id, name: row.name, sortKey: row.sort_key, defaultScope: row.default_scope,
       defaultClassification: row.default_classification, createdAt: row.created_at.toISOString() } };
@@ -450,12 +452,15 @@ export const workspaceGetJarvisManaged = defineOp({
   name: "workspace.getJarvisManaged",
   title: "Read Jarvis managed mode",
   description: "Read whether Jarvis manages this workspace's agent scheduling.",
-  input: z.object({}), output: jarvisManagedOutput,
-  relation: "viewer", target: workspaceTarget, baseRisk: 0, reversible: false, mcp: false,
+  input: z.object({}), output: jarvisManagedOutput.extend({ canManage: z.boolean() }),
+  relation: "viewer", target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 0, reversible: false, mcp: false,
   async execute(_input, ctx, c) {
     const workspaceId = ctx.principal.workspace_id;
     const result = await c.query<{ jarvis_managed: boolean }>("select jarvis_managed from workspaces where id = $1", [workspaceId]);
-    return { workspaceId, jarvisManaged: result.rows[0]!.jarvis_managed };
+    const canManage = ctx.principal.kind === "human" && await hasWorkspaceRelation(c, ctx.principal, "owner")
+      && (!ctx.actByPrincipal || await hasWorkspaceRelation(c, ctx.actByPrincipal, "owner"));
+    return { workspaceId, jarvisManaged: result.rows[0]!.jarvis_managed, canManage };
   },
 });
 

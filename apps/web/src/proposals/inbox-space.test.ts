@@ -56,7 +56,7 @@ describe("inbox-space (全局收件箱空间标识与筛选)", () => {
   });
 
   it("computeFilteredInboxCounts 在 all 时使用服务端计数，按空间筛选时按过滤结果重新汇总", () => {
-    const serverCounts = { proposals: 10, mentions: 2, stale: 3, failedTasks: 1, total: 16 };
+    const serverCounts = { proposals: 10, memoryCandidates: 6, mentions: 2, stale: 3, failedTasks: 1, total: 22 };
     assert.deepEqual(
       computeFilteredInboxCounts({
         spaceFilter: "all",
@@ -74,11 +74,27 @@ describe("inbox-space (全局收件箱空间标识与筛选)", () => {
         spaceFilter: "sp-vault",
         serverCounts,
         filteredOpenProposalsCount: 1,
+        filteredMemoryCandidatesCount: 4,
         filteredUnreadMentionsCount: 0,
         filteredStaleCount: 2,
         filteredUnackedFailedCount: 0,
       }),
-      { proposals: 1, mentions: 0, stale: 2, failedTasks: 0, total: 3 },
+      { proposals: 1, memoryCandidates: 4, mentions: 0, stale: 2, failedTasks: 0, total: 7 },
     );
+  });
+
+  it("旧版计数缺少记忆字段时默认使用 0", () => {
+    const serverCounts = { proposals: 1, mentions: 0, stale: 0, failedTasks: 0, total: 1 };
+    const filters = {
+      serverCounts,
+      filteredOpenProposalsCount: 0,
+      filteredUnreadMentionsCount: 0,
+      filteredStaleCount: 0,
+      filteredUnackedFailedCount: 0,
+    };
+    assert.deepEqual(computeFilteredInboxCounts({ ...filters, spaceFilter: "all" }), { ...serverCounts, memoryCandidates: 0 });
+    assert.deepEqual(computeFilteredInboxCounts({ ...filters, spaceFilter: "sp-team" }), {
+      proposals: 0, memoryCandidates: 0, mentions: 0, stale: 0, failedTasks: 0, total: 0,
+    });
   });
 });

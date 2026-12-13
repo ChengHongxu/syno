@@ -89,6 +89,66 @@ test("0035 enables and forces workspace RLS for the idempotency ledger", async (
   assert.equal((await op<{ jarvisManaged: boolean }>("workspace.getJarvisManaged", {})).jarvisManaged, false);
 });
 
+test("changing the default space scope bumps the grant epoch exactly once", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", { name: "Scope settings" });
+  const epoch = async () => BigInt((await pool.query<{ grant_epoch: string }>(
+    "select grant_epoch from workspaces where id = $1", [workspaceId],
+  )).rows[0]!.grant_epoch);
+  const previous = await epoch();
+  const changed = await op<{ space: { defaultScope: string } }>("space.update", { spaceId: space.id, defaultScope: "work" });
+  assert.equal(changed.space.defaultScope, "work");
+  assert.equal(await epoch(), previous + 1n);
+  await op("space.update", { spaceId: space.id, defaultScope: "work" });
+  assert.equal(await epoch(), previous + 1n);
+  await assert.rejects(op("space.update", { spaceId: ulid(), defaultScope: "work" }), { code: "not_found" });
+});
+
+test("members granted access only to a space can read Jarvis managed mode", async () => {
+  const viewer = (await pool.query<PrincipalRow>(
+    "insert into principals (id, workspace_id, kind, handle, display_name) values ($1, $2, 'human', 'space-viewer', 'Space Viewer') returning *",
+    [ulid(), workspaceId],
+  )).rows[0]!;
+  await pool.query(
+    "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1, $2, $3, 'viewer', $4, $5)",
+    [ulid(), workspaceId, "principal:" + viewer.id, "space:" + workSpace, owner.id],
+  );
+  assert.deepEqual(await op("workspace.getJarvisManaged", {}, viewer), { workspaceId, jarvisManaged: false, canManage: false });
+  assert.deepEqual(await op("workspace.getJarvisManaged", {}), { workspaceId, jarvisManaged: false, canManage: true });
+  await assert.rejects(op("workspace.setJarvisManaged", { jarvisManaged: true }, viewer), forbidden);
+});
+
+test("memory workbench can count, correct, and retrieve expired history in a selected space", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", { name: "Memory workbench" });
+  const { memoryId, revision } = await op<{ memoryId: string; revision: number }>("memory.upsert", {
+    kind: "fact", content: "Original observation", scope: "work", spaceId: space.id, sourceRefs: ["syno:manual:workbench"],
+  });
+  const inbox = () => op<{
+    counts: { memoryCandidates: number };
+    memoryCandidateCountsBySpace: Array<{ spaceId: string; count: number }>;
+  }>("inbox.list", {});
+  assert.equal((await inbox()).counts.memoryCandidates, 1);
+  assert.deepEqual((await inbox()).memoryCandidateCountsBySpace, [{ spaceId: space.id, count: 1 }]);
+
+  const target = { memoryId, expectedRevision: revision };
+  const confirmed = await op<{ revision: number }>("memory.review", { ...target, decision: "confirm" });
+  assert.deepEqual((await inbox()).memoryCandidateCountsBySpace, []);
+  await assert.rejects(op("memory.review", { ...target, expectedRevision: confirmed.revision, decision: "confirm" }), { code: "conflict" });
+  const corrected = await op<{ revision: number; status: string }>("memory.review", {
+    ...target, expectedRevision: confirmed.revision, decision: "confirm", correctActive: true, content: "Corrected observation",
+  });
+  assert.equal(corrected.status, "active");
+  const old = await op<{ content: string }>("memory.get", { memoryId, revision: confirmed.revision });
+  assert.equal(old.content, "Original observation");
+  await op("memory.invalidate", { memoryId, expectedRevision: corrected.revision, reason: "Outdated" });
+
+  const historical = { scope: "work", includeMixed: false, spaceId: space.id, status: "superseded" };
+  const getMemories = (input: unknown) => op<{ memories: Array<{ memoryId: string; content: string }> }>("memory.list", input);
+  assert.deepEqual((await getMemories(historical)).memories, []);
+  const history = await getMemories({ ...historical, includeOutsideValidity: true });
+  assert.deepEqual(history.memories.map((item) => [item.memoryId, item.content]), [[memoryId, "Corrected observation"]]);
+  assert.deepEqual((await getMemories({ ...historical, spaceId: workSpace, includeOutsideValidity: true })).memories, []);
+});
+
 test("scope inheritance and overrides apply to search, list, get, pack, and delegated writes", async () => {
   const create = (spaceId: string, scope?: string) => op<{ node: { id: string; scope: string; classification: string } }>("node.create", {
     spaceId, title: "isolation needle", scope, blocks: [{ type: "paragraph", text: "isolation needle" }],

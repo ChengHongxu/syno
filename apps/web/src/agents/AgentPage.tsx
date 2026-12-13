@@ -1,9 +1,10 @@
-import { Button } from "@syno/ui";
+import { Button, Input } from "@syno/ui";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { lazy, Suspense, useState, useEffect, useCallback, useId, useRef } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
+import { CONTENT_SCOPES, SCOPE_LABELS, type ContentScope } from "../lib/scope-labels.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import type { AgentDispatchDetail } from "../layout/shell/types.ts";
@@ -24,6 +25,8 @@ interface AgentView {
   handle: string;
   displayName: string;
   agentKind: string | null;
+  allowedScopes: ContentScope[] | null;
+  externalRef: string | null;
   ownerId: string;
   trustLevel: number;
   quota?: AgentQuota;
@@ -1112,6 +1115,8 @@ function AgentDetail({
         </button>
       </section>
 
+      <AgentScopeSettings key={agent.id} agent={agent} token={token} onUpdated={onUpdated} />
+
       <section className={styles.section}>
         <TrustStagePicker value={trustDraft} label="信任等级" disabled={updatingTrust} onChange={setTrustDraft} />
         {trustStatus && (
@@ -1627,6 +1632,96 @@ function initial(name: string): string {
 
 /* ── Create ───────────────────────────────────────────────────── */
 
+interface ScopeFieldsProps {
+  allowedScopes: ContentScope[] | null;
+  externalRef: string;
+  disabled: boolean;
+  onScopesChange: (scopes: ContentScope[] | null) => void;
+  onExternalRefChange: (ref: string) => void;
+}
+
+function AgentScopeFields({ allowedScopes, externalRef, disabled, onScopesChange, onExternalRefChange }: ScopeFieldsProps) {
+  return (
+    <>
+      <label className={styles.field}>
+        <span className={styles.label}>可见内容标签</span>
+        <select className={styles.input} value={allowedScopes === null ? "all" : "limited"} disabled={disabled}
+          onChange={(event) => onScopesChange(event.target.value === "all" ? null : [])}>
+          <option value="all">全部可见（生活 + 工作 + 混合）</option>
+          <option value="limited">限定标签</option>
+        </select>
+      </label>
+      {allowedScopes !== null && (
+        <div className={styles.scopeChecks} role="group" aria-label="限定标签">
+          {CONTENT_SCOPES.map((scope) => (
+            <label key={scope}>
+              <input type="checkbox" checked={allowedScopes.includes(scope)} disabled={disabled}
+                onChange={(event) => onScopesChange(event.target.checked
+                  ? CONTENT_SCOPES.filter((value) => value === scope || allowedScopes.includes(value))
+                  : allowedScopes.filter((value) => value !== scope))} />
+              {SCOPE_LABELS[scope]}
+            </label>
+          ))}
+          {allowedScopes.length === 0 && <span className={styles.hint}>未选标签时，助手无法读取带标签的内容。</span>}
+        </div>
+      )}
+      <Input label="外部成员绑定（可选）" placeholder="bothub:bot:ops" value={externalRef} maxLength={512}
+        disabled={disabled} onChange={(event) => onExternalRefChange(event.target.value)} />
+    </>
+  );
+}
+
+function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; token: string; onUpdated: (agent: AgentView) => void }) {
+  const [allowedScopes, setAllowedScopes] = useState(agent.allowedScopes ?? null);
+  const [externalRef, setExternalRef] = useState(agent.externalRef ?? "");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const scopeChanged = JSON.stringify(allowedScopes) !== JSON.stringify(agent.allowedScopes ?? null);
+  const refChanged = externalRef.trim() !== (agent.externalRef ?? "");
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || (!scopeChanged && !refChanged)) return;
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      const data = await callOp<{ agent: AgentView }>("agent.update", {
+        agentId: agent.id,
+        ...(scopeChanged ? { allowedScopes } : {}),
+        ...(refChanged ? { externalRef: externalRef.trim() || null } : {}),
+      }, token);
+      onUpdated(data.agent);
+      setAllowedScopes(data.agent.allowedScopes);
+      setExternalRef(data.agent.externalRef ?? "");
+      setMessage("已保存。");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.sectionTitle}>可见内容与外部绑定</h3>
+      <form className={styles.form} onSubmit={(event) => void save(event)}>
+        <AgentScopeFields allowedScopes={allowedScopes} externalRef={externalRef} disabled={busy}
+          onScopesChange={(scopes) => { setMessage(""); setAllowedScopes(scopes); }}
+          onExternalRefChange={(ref) => { setMessage(""); setExternalRef(ref); }} />
+        {error && <p className={styles.errorText} role="alert">{error}</p>}
+        {message && <p className={styles.hint} role="status">{message}</p>}
+        <div className={styles.formActions}>
+          <Button type="submit" variant="secondary" size="sm" disabled={busy || (!scopeChanged && !refChanged)}>
+            {busy ? "保存中…" : "保存设置"}
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 function CreateAgentForm({
   token, onCreated, onCancel,
 }: {
@@ -1637,6 +1732,8 @@ function CreateAgentForm({
   const [handle, setHandle] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [agentKind, setAgentKind] = useState("");
+  const [allowedScopes, setAllowedScopes] = useState<ContentScope[] | null>(null);
+  const [externalRef, setExternalRef] = useState("");
   const [initialRelation, setInitialRelation] = useState<"viewer" | "commenter" | "editor">("viewer");
   const [trustLevel, setTrustLevel] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -1651,6 +1748,8 @@ function CreateAgentForm({
         handle,
         displayName,
         agentKind: agentKind || undefined,
+        allowedScopes,
+        externalRef: externalRef.trim() || null,
         initialRelation,
         trustLevel,
       }, token);
@@ -1720,6 +1819,9 @@ function CreateAgentForm({
       </div>
 
       <TrustStagePicker value={trustLevel} label="初始信任等级" disabled={submitting} onChange={setTrustLevel} />
+
+      <AgentScopeFields allowedScopes={allowedScopes} externalRef={externalRef} disabled={submitting}
+        onScopesChange={setAllowedScopes} onExternalRefChange={setExternalRef} />
 
       <div className={styles.formActions}>
         <button type="button" className={styles.cancelBtn} onClick={onCancel}>取消</button>

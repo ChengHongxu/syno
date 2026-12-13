@@ -52,6 +52,7 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   "node.edges",
   "appearance.get",
   "workspace.getAgentsFrozen",
+  "workspace.getJarvisManaged",
 ]);
 
 const MEM_TTL_MS: Record<string, number> = {
@@ -138,6 +139,9 @@ function invalidateAfterWrite(access: CacheAccess | null, name: string, body: un
     memToInvalidate.push("space.list");
   } else if (name.startsWith("proposal.")) {
     opsToInvalidate.push("inbox.summary", "node.list", "collection.query");
+  } else if (name.startsWith("memory.")) {
+    opsToInvalidate.push("inbox.summary", "memory.list");
+    memToInvalidate.push("memory.list");
   } else if (name.startsWith("comment.")) {
     opsToInvalidate.push("inbox.summary");
   } else if (name.startsWith("agent.") || name.startsWith("principal.")) {
@@ -148,6 +152,10 @@ function invalidateAfterWrite(access: CacheAccess | null, name: string, body: un
   } else if (name.startsWith("grant.") || name.startsWith("workspace.")) {
     opsToInvalidate.push("space.list", "principal.list");
     memToInvalidate.push("space.list", "principal.list");
+    if (name === "workspace.setJarvisManaged") {
+      opsToInvalidate.push("workspace.getJarvisManaged");
+      memToInvalidate.push("workspace.getJarvisManaged");
+    }
   }
 
   if (memToInvalidate.length > 0) {

@@ -5,7 +5,7 @@ import { AppError } from "@syno/shared";
 import { defineOp, type OpContext } from "../types.js";
 import { accessSubjects, allSubjectsViewNodeSql, assertDelegatedAccess, hasWorkspaceRelation, subjectOf, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
 import { recordChange } from "../audit.js";
-import { countMemoryCandidates } from "./memories.js";
+import { countMemoryCandidatesBySpace } from "./memories.js";
 import { expandedHiddenSet, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
 
 /**
@@ -145,6 +145,7 @@ async function computeInboxCounts(
   c: PoolClient,
   ctx: OpContext,
   scope: Awaited<ReturnType<typeof inboxScope>>,
+  memoryCandidates: number,
 ): Promise<InboxCounts> {
   const workspaceId = ctx.principal.workspace_id;
   const access = inboxVisibility(scope.scoped, 3);
@@ -190,7 +191,6 @@ async function computeInboxCounts(
   }
   const stale = Number(row?.stale ?? 0);
   const failedTasks = Number(row?.failed_tasks ?? 0);
-  const memoryCandidates = await countMemoryCandidates(c, ctx);
 
   return {
     proposals,
@@ -266,7 +266,7 @@ export const inboxSummary = defineOp({
   name: "inbox.summary",
   title: "收件箱待办计数",
   description:
-    "返回当前主体在收件箱四类分栏（待批提案、未读提及、过期知识、未处理失败任务）中的待处理计数。",
+    "返回当前主体在收件箱各分栏中的待处理计数。",
   input: z.object({}),
   output: z.object({
     counts: InboxCountsSchema,
@@ -277,16 +277,18 @@ export const inboxSummary = defineOp({
   reversible: false,
   mcp: true,
   async execute(_input, ctx, c) {
-    const counts = await computeInboxCounts(c, ctx, await inboxScope(c, ctx));
+    const candidates = await countMemoryCandidatesBySpace(c, ctx);
+    const counts = await computeInboxCounts(c, ctx, await inboxScope(c, ctx),
+      candidates.reduce((total, item) => total + item.count, 0));
     return { counts };
   },
 });
 
 export const inboxList = defineOp({
   name: "inbox.list",
-  title: "查询收件箱四类明细",
+  title: "查询收件箱明细",
   description:
-    "返回收件箱四类计数及「提及」「过期知识」「失败任务」的完整列表（提案明细由 proposal.list 提供）。只读操作。",
+    "返回收件箱计数及「提及」「过期知识」「失败任务」的列表。只读操作。",
   input: z.object({
     includeReadMentions: z.boolean().default(true).describe("是否同时返回已读提及"),
     includeAckedTasks: z.boolean().default(true).describe("是否同时返回已归档的失败任务"),
@@ -294,6 +296,7 @@ export const inboxList = defineOp({
   }),
   output: z.object({
     counts: InboxCountsSchema,
+    memoryCandidateCountsBySpace: z.array(z.object({ spaceId: z.string().nullable(), count: z.number() })),
     mentions: z.array(MentionInboxItemSchema),
     staleNodes: z.array(StaleNodeInboxItemSchema),
     failedTasks: z.array(FailedTaskInboxItemSchema),
@@ -306,7 +309,9 @@ export const inboxList = defineOp({
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
     const scope = await inboxScope(c, ctx);
-    const counts = await computeInboxCounts(c, ctx, scope);
+    const memoryCandidateCountsBySpace = await countMemoryCandidatesBySpace(c, ctx);
+    const counts = await computeInboxCounts(c, ctx, scope,
+      memoryCandidateCountsBySpace.reduce((total, item) => total + item.count, 0));
     const mentionAccess = inboxVisibility(scope.scoped, 5);
     const staleAccess = inboxVisibility(scope.scoped, 3);
     const failedAccess = failedSessionVisibility(scope.scoped, scope.subjects, 4);
@@ -543,6 +548,7 @@ export const inboxList = defineOp({
 
     return {
       counts,
+      memoryCandidateCountsBySpace,
       mentions,
       staleNodes,
       failedTasks,

@@ -265,7 +265,7 @@ export default function Shell({ token, onLogout }: Props) {
     tab: InboxCategoryTab;
     version: number;
   } | null>(null);
-  const [inboxCounts, setInboxCounts] = useState<InboxCounts>({ proposals: 0, mentions: 0, stale: 0, failedTasks: 0, total: 0 });
+  const [inboxCounts, setInboxCounts] = useState<InboxCounts>({ proposals: 0, memoryCandidates: 0, mentions: 0, stale: 0, failedTasks: 0, total: 0 });
   const [verifyDueDays, setVerifyDueDays] = useState(90);
 
   const [settingsState, setSettingsState] = useState<SettingsState>({

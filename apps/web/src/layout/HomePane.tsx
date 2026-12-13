@@ -43,6 +43,7 @@ const MAX_EXCERPT_LEN = 120;
 const RECENT_LIMIT = 8;
 const INBOX_QUEUE = [
   { tab: "proposals", label: "待批提案", detail: "审核 Agent 提交的修改" },
+  { tab: "memories", label: "待确认记忆", detail: "查看和确认待生效的记忆" },
   { tab: "mentions", label: "未读提及", detail: "查看提到你的内容" },
   { tab: "stale", label: "过期知识", detail: "复盘待验证的页面" },
   { tab: "failedTasks", label: "失败任务", detail: "查看任务失败原因" },
@@ -263,18 +264,21 @@ export default function HomePane({
         <h2 className={styles.sectionTitle}>待我处理</h2>
         {inboxCounts.total === 0 ? <p className={styles.emptyLine}>没有待处理事项</p> : (
           <ul className={styles.queue}>
-            {INBOX_QUEUE.map(({ tab, label, detail }) => (
-              <li key={tab}>
-                <button type="button" className={styles.queueRow} data-testid={`home-open-inbox-${tab}`}
-                  onClick={() => onOpenInbox(tab)}>
-                  <strong>{label}</strong>
-                  <span className={styles.sectionMeta}>{detail}</span>
-                  <span className={styles.queueCount} data-kind={tab} data-empty={inboxCounts[tab] === 0 || undefined}>
-                    {inboxCounts[tab]}
-                  </span>
-                </button>
-              </li>
-            ))}
+            {INBOX_QUEUE.map(({ tab, label, detail }) => {
+              const count = inboxCounts[tab === "memories" ? "memoryCandidates" : tab] ?? 0;
+              return (
+                <li key={tab}>
+                  <button type="button" className={styles.queueRow} data-testid={`home-open-inbox-${tab}`}
+                    onClick={() => onOpenInbox(tab)}>
+                    <strong>{label}</strong>
+                    <span className={styles.sectionMeta}>{detail}</span>
+                    <span className={styles.queueCount} data-kind={tab} data-empty={count === 0 || undefined}>
+                      {count}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

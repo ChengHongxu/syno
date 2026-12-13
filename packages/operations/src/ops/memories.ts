@@ -35,11 +35,13 @@ export const MemoryUpsertSchema = z.object({
 export const MemoryListSchema = z.object({
   scope: ScopeSchema.optional(), includeMixed: z.boolean().default(true), status: MemoryStatusSchema.optional(),
   kind: MemoryKindSchema.optional(), semanticKey: semanticKey.optional(), spaceId: id.optional(),
+  includeOutsideValidity: z.boolean().optional(), reviewableOnly: z.boolean().optional(),
   asOf: datetime.optional(), limit: z.number().int().min(1).max(100).default(20), cursor: z.string().max(2048).optional(),
 });
 export const MemoryReviewSchema = z.object({
   ...edits, memoryId: id, expectedRevision: RevisionSchema, decision: z.enum(["confirm", "reject"]), reason: reason.optional(),
   supersedeConflicts: z.boolean().optional(), supersedeMemoryIds: z.array(id).max(100).optional(),
+  correctActive: z.boolean().optional(),
 });
 export const MemoryInvalidateSchema = z.object({
   memoryId: id, expectedRevision: RevisionSchema, reason, supersededByMemoryId: id.optional(), validTo: datetime.optional(),
@@ -223,17 +225,20 @@ export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: 
   const statuses = input.status ? [input.status] : input.asOf ? ["active", "superseded"] : ["active"];
   const params: unknown[] = [ctx.principal.workspace_id, input.scope ?? null, input.includeMixed, statuses,
     input.kind ?? null, input.semanticKey ?? null, input.spaceId ?? null, input.asOf ?? null,
-    after?.updatedAt ?? null, after?.id ?? null, input.limit + 1];
+    after?.updatedAt ?? null, after?.id ?? null, input.limit + 1,
+    ctx.principal.kind === "human" && Boolean(input.includeOutsideValidity) && input.asOf === undefined];
   const actor = bindActor(ctx, params);
+  const reviewAccess = input.reviewableOnly
+    ? (ctx.principal.kind === "human" ? reviewAuthorizationSql(actor, "m") : "false") : "true";
   return (await c.query<MemoryRow & { cursor_time: string }>(`select m.*,
       to_char(m.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_time from memories m
     where m.workspace_id = $1 and ($2::text is null or m.scope = $2 or ($3 and m.scope = 'mixed'))
       and m.status = any($4::text[]) and ($5::text is null or m.kind = $5)
       and ($6::text is null or m.semantic_key = $6) and ($7::text is null or m.space_id = $7)
-      and m.valid_from <= coalesce($8::timestamptz, now())
-      and (m.valid_to is null or m.valid_to > coalesce($8::timestamptz, now()))
+      and ($12::boolean or (m.valid_from <= coalesce($8::timestamptz, now())
+        and (m.valid_to is null or m.valid_to > coalesce($8::timestamptz, now()))))
       and ($9::timestamptz is null or (m.updated_at, m.id) < ($9, $10::text))
-      and ${liveMemorySql(actor, "m")}
+      and ${liveMemorySql(actor, "m")} and (${reviewAccess})
     order by m.updated_at desc, m.id desc limit $11`, params)).rows;
 }
 
@@ -249,14 +254,14 @@ function reviewAuthorizationSql(actor: ReturnType<typeof bindActor>, m: string) 
     else (${owner} or ${workspaceOwner}) end`;
 }
 
-export async function countMemoryCandidates(c: PoolClient, ctx: OpContext) {
-  if (ctx.principal.kind !== "human") return 0;
+export async function countMemoryCandidatesBySpace(c: PoolClient, ctx: OpContext) {
+  if (ctx.principal.kind !== "human") return [];
   const params: unknown[] = [ctx.principal.workspace_id];
   const actor = bindActor(ctx, params);
-  const result = await c.query<{ count: number }>(`select count(*)::int as count from memories m
+  const result = await c.query<{ spaceId: string | null; count: number }>(`select m.space_id as "spaceId", count(*)::int as count from memories m
     where m.workspace_id = $1 and m.status = 'candidate' and ${liveMemorySql(actor, "m")}
-      and ${reviewAuthorizationSql(actor, "m")}`, params);
-  return result.rows[0]!.count;
+      and ${reviewAuthorizationSql(actor, "m")} group by m.space_id`, params);
+  return result.rows;
 }
 
 async function assertCanReview(c: PoolClient, ctx: OpContext, row: MemoryRow) {
@@ -501,10 +506,13 @@ export const memoryReview = defineOp({
   async execute(input, ctx, c) {
     await lockMemoryWrites(c, ctx);
     const row = await loadMemoryForWrite(c, ctx, input.memoryId);
-    await assertCanReview(c, ctx, row);
+    if (input.correctActive) await assertCanEdit(c, ctx, row);
+    else await assertCanReview(c, ctx, row);
     checkRevision(row, input.expectedRevision);
-    if (row.status !== "candidate") throw new AppError("conflict", "Only candidates can be reviewed");
     const confirmed = input.decision === "confirm";
+    if (input.correctActive ? row.status !== "active" || !confirmed : row.status !== "candidate") {
+      throw new AppError("conflict", input.correctActive ? "Only active memories can be corrected" : "Only candidates can be reviewed");
+    }
     const fields = confirmed ? editFields(row, input) : row;
     if (confirmed) {
       await assertWriteVisibility(c, ctx, fields);

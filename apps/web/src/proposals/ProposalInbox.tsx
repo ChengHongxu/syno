@@ -15,6 +15,7 @@ import ProposalDiff, {
 } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import MemoryInboxSection from "./MemoryInboxSection.tsx";
 import {
   computeFilteredInboxCounts,
   formatProposalSpaceLabel,
@@ -22,6 +23,7 @@ import {
   matchesProposalSpace,
   orderInboxSpaceOptions,
   type InboxSpaceOption,
+  type InboxCountsLike,
 } from "./inbox-space.ts";
 
 function ArrowUpRightIcon() {
@@ -77,13 +79,7 @@ interface Proposal {
   reviews?: ProposalReview[];
 }
 
-export interface InboxCounts {
-  proposals: number;
-  mentions: number;
-  stale: number;
-  failedTasks: number;
-  total: number;
-}
+export type InboxCounts = InboxCountsLike;
 
 interface MentionInboxItem {
   id: string;
@@ -148,7 +144,7 @@ export interface ProposalInboxProps {
   onCountsChange?: (counts: InboxCounts) => void;
 }
 
-export type CategoryTab = "proposals" | "mentions" | "stale" | "failedTasks";
+export type CategoryTab = "proposals" | "memories" | "mentions" | "stale" | "failedTasks";
 type ProposalFilter = "open" | "resolved";
 type MentionFilter = "unread" | "all";
 type FailedFilter = "unacked" | "all";
@@ -186,6 +182,7 @@ const CRITIC_VERDICT_LABEL: Record<ProposalReview["verdict"], string> = {
 
 const EMPTY_COUNTS: InboxCounts = {
   proposals: 0,
+  memoryCandidates: 0,
   mentions: 0,
   stale: 0,
   failedTasks: 0,
@@ -255,8 +252,11 @@ export default function ProposalInbox({
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  // 四类汇总与三类非提案数据（由 inbox.list 返回）
+  // 收件箱计数与列表明细（由 inbox.list 返回）
   const [counts, setCounts] = useState<InboxCounts>(EMPTY_COUNTS);
+  const [memoryCandidateCountsBySpace, setMemoryCandidateCountsBySpace] = useState<
+    Array<{ spaceId: string | null; count: number }>
+  >([]);
   const [mentions, setMentions] = useState<MentionInboxItem[]>([]);
   const [staleNodes, setStaleNodes] = useState<StaleNodeInboxItem[]>([]);
   const [failedTasks, setFailedTasks] = useState<FailedTaskInboxItem[]>([]);
@@ -299,6 +299,7 @@ export default function ProposalInbox({
       const [inboxData, openData, recentData] = await Promise.all([
         callOp<{
           counts: InboxCounts;
+          memoryCandidateCountsBySpace?: Array<{ spaceId: string | null; count: number }>;
           mentions: MentionInboxItem[];
           staleNodes: StaleNodeInboxItem[];
           failedTasks: FailedTaskInboxItem[];
@@ -312,6 +313,7 @@ export default function ProposalInbox({
       ]);
 
       setCounts(inboxData.counts);
+      setMemoryCandidateCountsBySpace(inboxData.memoryCandidateCountsBySpace ?? []);
       onCountsChange?.(inboxData.counts);
       setMentions(inboxData.mentions);
       setStaleNodes(inboxData.staleNodes);
@@ -325,6 +327,7 @@ export default function ProposalInbox({
       // 若调用方显式指定了 initialTab（例如首页「过期知识提醒」直达 stale），始终停留在目标分栏。
       if (isInitial && !initialTabRef.current) {
         if (inboxData.counts.proposals > 0) setCategory("proposals");
+        else if ((inboxData.counts.memoryCandidates ?? 0) > 0) setCategory("memories");
         else if (inboxData.counts.mentions > 0) setCategory("mentions");
         else if (inboxData.counts.stale > 0) setCategory("stale");
         else if (inboxData.counts.failedTasks > 0) setCategory("failedTasks");
@@ -379,6 +382,7 @@ export default function ProposalInbox({
         spaceFilter,
         serverCounts: counts,
         filteredOpenProposalsCount: filteredOpenProposals.length,
+        filteredMemoryCandidatesCount: memoryCandidateCountsBySpace.find((entry) => entry.spaceId === spaceFilter)?.count,
         filteredUnreadMentionsCount: filteredMentions.filter((m) => !m.readAt).length,
         filteredStaleCount: filteredStaleNodes.length,
         filteredUnackedFailedCount: filteredFailedTasks.filter((t) => !t.acknowledgedAt).length,
@@ -386,6 +390,7 @@ export default function ProposalInbox({
     [
       spaceFilter,
       counts,
+      memoryCandidateCountsBySpace,
       filteredOpenProposals.length,
       filteredMentions,
       filteredStaleNodes.length,
@@ -925,11 +930,12 @@ export default function ProposalInbox({
       ) : (
         <>
 
-      {/* 四类分栏标签栏 */}
+      {/* 收件箱分栏 */}
       <div className={styles.categoryBar} role="tablist" aria-label="收件箱分类">
         {(
           [
             { id: "proposals", label: "待批提案", count: displayCounts.proposals },
+            { id: "memories", label: "记忆", count: displayCounts.memoryCandidates ?? 0 },
             { id: "mentions", label: "提及", count: displayCounts.mentions },
             { id: "stale", label: "过期知识", count: displayCounts.stale },
             { id: "failedTasks", label: "失败任务", count: displayCounts.failedTasks },
@@ -955,6 +961,17 @@ export default function ProposalInbox({
           </Button>
         ))}
       </div>
+
+      {category === "memories" && (
+        <MemoryInboxSection
+          token={token}
+          spaces={spaces}
+          spaceFilter={spaceFilter}
+          getNodePath={getNodePath}
+          onNavigateNode={onNavigateNode}
+          onMutated={loadAll}
+        />
+      )}
 
       {/* 各分栏上下文筛选与批量操作工具条 */}
       {category === "proposals" && (

@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { callOp } from "../lib/api.ts";
+import { Button } from "@syno/ui";
+import { callOp, SynoApiError } from "../lib/api.ts";
+import { CONTENT_SCOPES, SCOPE_LABELS, type ContentScope } from "../lib/scope-labels.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import styles from "./WorkspaceGeneralPanel.module.css";
 
@@ -15,6 +17,7 @@ interface AgentsFrozenState {
 interface SpaceItem {
   id: string;
   name: string;
+  defaultScope?: ContentScope;
   createdAt?: string;
 }
 
@@ -44,6 +47,9 @@ export default function WorkspaceGeneralPanel({
   const [humanCount, setHumanCount] = useState<number | null>(null);
   const [agentCount, setAgentCount] = useState<number | null>(null);
   const [newSpaceName, setNewSpaceName] = useState("");
+  const [newSpaceScope, setNewSpaceScope] = useState<ContentScope>("mixed");
+  const [updatingSpaceId, setUpdatingSpaceId] = useState<string | null>(null);
+  const [readOnlySpaces, setReadOnlySpaces] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -51,6 +57,9 @@ export default function WorkspaceGeneralPanel({
   const [freezeBusy, setFreezeBusy] = useState(false);
   const [freezeConfirmOpen, setFreezeConfirmOpen] = useState(false);
   const [freezeError, setFreezeError] = useState<string | null>(null);
+  const [jarvis, setJarvis] = useState<{ jarvisManaged: boolean; canManage: boolean } | null>(null);
+  const [jarvisBusy, setJarvisBusy] = useState(false);
+  const [jarvisError, setJarvisError] = useState<string | null>(null);
   const [guidelinesSpace, setGuidelinesSpace] = useState<{ id: string; name: string } | null>(null);
 
   const loadOverview = useCallback(async () => {
@@ -102,6 +111,37 @@ export default function WorkspaceGeneralPanel({
     void loadOverview();
   }, [loadOverview]);
 
+  useEffect(() => {
+    let current = true;
+    setJarvis(null);
+    setJarvisError(null);
+    void callOp<{ jarvisManaged: boolean; canManage: boolean }>("workspace.getJarvisManaged", {}, token)
+      .then((state) => { if (current) setJarvis(state); })
+      .catch((err: unknown) => {
+        if (current) setJarvisError(err instanceof SynoApiError && err.code === "forbidden"
+          ? "当前权限无法查看托管状态。" : "无法读取托管状态。");
+      });
+    return () => { current = false; };
+  }, [token]);
+
+  async function toggleJarvis() {
+    if (!jarvis?.canManage || jarvisBusy) return;
+    setJarvisBusy(true);
+    setJarvisError(null);
+    try {
+      const next = await callOp<{ jarvisManaged: boolean }>("workspace.setJarvisManaged", { jarvisManaged: !jarvis.jarvisManaged }, token);
+      setJarvis({ ...jarvis, jarvisManaged: next.jarvisManaged });
+    } catch (err) {
+      if (err instanceof SynoApiError && err.code === "forbidden") {
+        setJarvis({ ...jarvis, canManage: false });
+      } else {
+        setJarvisError("无法更新托管状态，请重试。");
+      }
+    } finally {
+      setJarvisBusy(false);
+    }
+  }
+
   async function handleCreateSpace(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = newSpaceName.trim();
@@ -110,15 +150,38 @@ export default function WorkspaceGeneralPanel({
     setError(null);
     setStatusMsg(null);
     try {
-      const data = await callOp<{ space: SpaceItem }>("space.create", { name: trimmed }, token);
+      const data = await callOp<{ space: SpaceItem }>("space.create", { name: trimmed, defaultScope: newSpaceScope }, token);
       setSpaceList((prev) => [...prev, data.space]);
       setNewSpaceName("");
+      setNewSpaceScope("mixed");
       setStatusMsg(`已创建空间「${data.space.name}」`);
       onRefreshSpaces?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建空间失败");
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function updateSpaceScope(space: SpaceItem, defaultScope: ContentScope) {
+    if (updatingSpaceId || space.defaultScope === defaultScope) return;
+    setUpdatingSpaceId(space.id);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const data = await callOp<{ space: SpaceItem }>("space.update", { spaceId: space.id, defaultScope }, token);
+      setSpaceList((list) => list.map((item) => item.id === space.id ? data.space : item));
+      setStatusMsg("已更新「" + space.name + "」的默认归属");
+      onRefreshSpaces?.();
+    } catch (err) {
+      if (err instanceof SynoApiError && err.code === "forbidden") {
+        setReadOnlySpaces((ids) => [...ids, space.id]);
+        setError("当前权限无法修改此空间的默认归属。");
+      } else {
+        setError("更新空间的默认归属失败，请重试。");
+      }
+    } finally {
+      setUpdatingSpaceId(null);
     }
   }
 
@@ -208,6 +271,23 @@ export default function WorkspaceGeneralPanel({
           )}
         </section>
 
+        <section className={styles.section} aria-labelledby="general-jarvis-heading">
+          <h3 id="general-jarvis-heading" className={styles.sectionTitle}>Jarvis 托管调度</h3>
+          <div className={styles.freezeCard}>
+            <div className={styles.kvInfo}>
+              {jarvis && <span className={styles.kvLabel}>{jarvis.jarvisManaged ? "托管已开启" : "托管已关闭"}</span>}
+              <span className={styles.kvHint}>开启后由 Jarvis 统一负责定时与主动派单，自动暂停本空间自带的定时派发任务，避免重复触发。</span>
+              {jarvis && !jarvis.canManage && <span className={styles.kvHint}>仅工作区所有者可修改。</span>}
+            </div>
+            {jarvis?.canManage && (
+              <Button type="button" variant="secondary" size="sm" disabled={jarvisBusy} onClick={() => void toggleJarvis()}>
+                {jarvisBusy ? "更新中…" : jarvis.jarvisManaged ? "关闭托管" : "开启托管"}
+              </Button>
+            )}
+          </div>
+          {jarvisError && <p className={styles.errorBox} role="alert">{jarvisError}</p>}
+        </section>
+
         {/* 空间管理 */}
         <section className={styles.section} aria-labelledby="general-spaces-heading">
           <h3 id="general-spaces-heading" className={styles.sectionTitle}>空间管理</h3>
@@ -223,6 +303,12 @@ export default function WorkspaceGeneralPanel({
               maxLength={200}
               disabled={creating}
             />
+            <label className={styles.scopeField}>默认归属
+              <select className={styles.input} value={newSpaceScope} disabled={creating}
+                onChange={(event) => setNewSpaceScope(event.target.value as ContentScope)}>
+                {CONTENT_SCOPES.map((scope) => <option key={scope} value={scope}>{SCOPE_LABELS[scope]}</option>)}
+              </select>
+            </label>
             <button
               type="submit"
               className={styles.primaryBtn}
@@ -250,6 +336,15 @@ export default function WorkspaceGeneralPanel({
                       {active && <span className={styles.currentBadge}>当前空间</span>}
                     </div>
                     <div className={styles.spaceMetaActions}>
+                      {s.defaultScope && (
+                        <label className={styles.scopeField}>默认归属
+                          <select className={styles.input} aria-label={s.name + "的默认归属"} value={s.defaultScope}
+                            disabled={updatingSpaceId !== null || readOnlySpaces.includes(s.id)}
+                            onChange={(event) => void updateSpaceScope(s, event.target.value as ContentScope)}>
+                            {CONTENT_SCOPES.map((scope) => <option key={scope} value={scope}>{SCOPE_LABELS[scope]}</option>)}
+                          </select>
+                        </label>
+                      )}
                       {s.createdAt && (
                         <span className={styles.spaceDate}>
                           创建于 {new Date(s.createdAt).toLocaleDateString("zh-CN")}
