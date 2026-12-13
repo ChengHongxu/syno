@@ -41,15 +41,15 @@ async function objectName(c: PoolClient, object: string): Promise<string | null>
   return null;
 }
 
-/** 未删除的子孙数量（node.delete 会连带软删除） */
-export async function descendantCount(c: PoolClient, id: string): Promise<number> {
+/** 永久删除包含已移入回收站的子孙节点。 */
+export async function descendantCount(c: PoolClient, id: string, includeDeleted = false): Promise<number> {
   const r = await c.query<{ n: number }>(
     `with recursive d as (
-       select id from nodes where parent_id = $1 and deleted_at is null
+       select id from nodes where parent_id = $1 and ($2::boolean or deleted_at is null)
        union all
-       select n.id from nodes n join d on n.parent_id = d.id where n.deleted_at is null
+       select n.id from nodes n join d on n.parent_id = d.id where ($2::boolean or n.deleted_at is null)
      ) select count(*)::int as n from d`,
-    [id],
+    [id, includeDeleted],
   );
   return r.rows[0]?.n ?? 0;
 }
@@ -73,8 +73,10 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
       if (!nodeId) return null;
       const name = await nodeTitle(c, nodeId);
       if (!name) return null;
-      const n = await descendantCount(c, nodeId);
-      return n > 0 ? `删除${name}（连同 ${n} 个子页面）` : `删除${name}`;
+      const permanent = input.permanent === true;
+      const n = await descendantCount(c, nodeId, permanent);
+      const target = n > 0 ? `${name}（连同 ${n} 个子页面）` : name;
+      return permanent ? `永久删除${target}（不可恢复）` : `删除${target}`;
     }
     case "node.purge": {
       if (!nodeId) return null;

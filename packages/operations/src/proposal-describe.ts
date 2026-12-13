@@ -437,24 +437,25 @@ async function describeDelete(x: Ctx, p: Payload): Promise<ChangeEffect[]> {
   if (!nodeId) return [];
   const out: ChangeEffect[] = [];
   const name = (await nodeTitle(x.c, nodeId)) ?? "该页面";
+  const permanent = p.permanent === true;
 
   const subjects = x.viewerPrincipal ? accessSubjects(x.viewerPrincipal, x.actByPrincipal) : [x.viewerSubject];
   const kids = await x.c.query<{ title: string }>(
     `with recursive d as (
-       select id, 1 as depth from nodes where workspace_id = $2 and parent_id = $1 and deleted_at is null
+       select id, 1 as depth from nodes where workspace_id = $2 and parent_id = $1 and ($3::boolean or deleted_at is null)
        union all
        select n.id, d.depth + 1 from nodes n join d on n.parent_id = d.id
-        where n.workspace_id = $2 and n.deleted_at is null
+        where n.workspace_id = $2 and ($3::boolean or n.deleted_at is null)
      ) select n.title from d join nodes n on n.id = d.id
-        where ${allSubjectsViewNodeSql(subjectParams(subjects, 3), "n")}
+        where ${allSubjectsViewNodeSql(subjectParams(subjects, 4), "n")}
         order by d.depth, n.title`,
-    [nodeId, x.workspaceId, ...subjects],
+    [nodeId, x.workspaceId, permanent, ...subjects],
   );
-  out.push({ kind: "remove", text: `${name}移入回收站，可从回收站恢复` });
+  out.push({ kind: "remove", text: permanent ? `永久删除${name}，不可恢复` : `${name}移入回收站，可从回收站恢复` });
   if (kids.rows.length > 0) {
     out.push({
       kind: "remove",
-      text: `连带移入回收站：${names(kids.rows.map((r) => quoteName(r.title)))}`,
+      text: `${permanent ? "连带永久删除" : "连带移入回收站"}：${names(kids.rows.map((r) => quoteName(r.title)))}`,
     });
   }
 

@@ -3,7 +3,7 @@ import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { NodeMetaRow, NodeRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
-import { recordChange, scrubDeletedResourceArtifacts } from "../audit.js";
+import { recordChange } from "../audit.js";
 import { projectDocumentUpdates } from "../domain-events.js";
 import { projectDocumentDeletions } from "../deletion-ledger.js";
 import {
@@ -1519,7 +1519,7 @@ export const nodeDelete = defineOp({
   name: "node.delete",
   title: "删除节点",
   description:
-    "删除节点及其全部子节点（软删除：标记 deleted_at，数据保留可恢复）。" +
+    "默认将节点及其全部子节点移入回收站，可恢复。设置 permanent: true 会永久删除节点及其全部子节点，不可恢复。" +
     "删除后 node.list / node.get / 搜索都不再返回这些节点。高风险操作，会记录审计。",
   input: z.object({ nodeId: z.string(), expectedRevision: RevisionSchema.optional(), permanent: z.boolean().optional() }),
   output: z.object({
@@ -1748,13 +1748,10 @@ async function permanentlyDeleteNode(c: import("pg").PoolClient, ctx: OpContext,
   );
   const purgedIds = subtree.rows.map((row) => row.id);
   await assertNodeScopes(c, ctx, purgedIds);
-  const deletionRef = await projectDocumentDeletions(c, ctx, purgedIds, true);
+  const deletionRef = await projectDocumentDeletions(c, ctx, purgedIds, true, nodeId);
   await c.query("delete from grants where workspace_id = $1 and object = any($2::text[])",
     [ctx.principal.workspace_id, purgedIds.map((id) => `node:${id}`)]);
   await c.query("delete from nodes where workspace_id = $1 and id = $2", [ctx.principal.workspace_id, nodeId]);
-  await recordChange(c, ctx, { op: "node.purge", riskClass: 3, nodeId,
-    payload: { nodeId, purgedIds, count: purgedIds.length, deletionRef }, inverse: null });
-  await scrubDeletedResourceArtifacts(c, ctx.principal.workspace_id, "document", nodeId);
   return { purgedIds, deletionRef };
 }
 

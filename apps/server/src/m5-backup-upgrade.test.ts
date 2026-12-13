@@ -8,14 +8,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
+import Fastify from "fastify";
 import pg from "pg";
 import { getMigrationStatus, lintMigrations, migrate, withReadClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
-import { OperationRegistry, type OpContext } from "@syno/operations";
-import { ulid } from "@syno/shared";
+import { appendDeletionLedger, OperationRegistry, type OpContext } from "@syno/operations";
+import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
 import { buildServer } from "./http.js";
-import { mintToken } from "./auth.js";
+import { mintToken, resolveBearer } from "./auth.js";
+import { registerJarvisContractRoutes } from "./jarvis-adapter.js";
 import type { Config } from "./config.js";
 import { createBackup, inspectBackup, restoreBackup } from "../../../scripts/lib/ops-backup.js";
 
@@ -317,6 +319,24 @@ test("external ledger prevents resurrection of purged documents and deleted memo
   const ownerId = ulid();
   const backupDir = join(workDir, "anti-resurrection");
   const ledgerPath = join(backupDir, "deletion-ledger.ndjson");
+  const token = mintToken();
+  const config = (databaseUrl: string): Config => ({ port: 0, databaseUrl, publicBaseUrl: "https://syno.example.com",
+    mcpResource: "https://syno.example.com/mcp", collabPath: "/collab", collabDebounceMs: 2000, collabVerbose: false });
+  const eventRouter = (databaseUrl: string, pool: pg.Pool) => {
+    const server = Fastify();
+    registerJarvisContractRoutes(server, config(databaseUrl), pool, registry,
+      (req, audience) => resolveBearer(pool, req.headers.authorization, audience), {});
+    return server;
+  };
+  const sourceServer = eventRouter(sourceOwnerUrl, src);
+  const restoredServer = eventRouter(targetOwnerUrl, dst);
+  const contract = async (server: typeof sourceServer, path: string, payload: Record<string, unknown>) => {
+    const response = await server.inject({ method: "POST", url: "/api/jarvis/v1" + path,
+      headers: { authorization: "Bearer " + token.token },
+      payload: { request_id: ulid(), correlation_id: "backup-regression", scope: "mixed", idempotency_key: ulid(), ...payload } });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().data;
+  };
   const priorPath = process.env.SYNO_DELETION_LEDGER_PATH;
   process.env.SYNO_DELETION_LEDGER_PATH = ledgerPath;
   try {
@@ -326,6 +346,7 @@ test("external ledger prevents resurrection of purged documents and deleted memo
         values ($1,$2,'human','owner','Owner') returning *`, [ownerId, workspaceId])).rows[0]!;
       await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
         values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId]);
+      await c.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','replay',$3)", [ulid(), ownerId, token.hash]);
       return owner;
     });
     const op = <T>(name: string, input: unknown) => registry.execute(name, input, { principal, credentialId: null,
@@ -333,12 +354,15 @@ test("external ledger prevents resurrection of purged documents and deleted memo
     const { space } = await op<{ space: { id: string } }>("space.create", { name: "Memory replay" });
     const { node: doc } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, type: "doc", title: "Erased document" });
     const { node: child } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, parentId: doc.id, title: "Erased descendant" });
+    const { node: moved } = await op<{ node: { id: string } }>("node.create", { spaceId: space.id, parentId: doc.id, title: "Surviving child" });
     const { memoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", content: "Erased fact",
       sourceRefs: ["syno:document:" + doc.id], expectedRevision: 0 });
     await op("memory.review", { memoryId, expectedRevision: 1, decision: "confirm" });
+    const subscription = await contract(sourceServer, "/events/subscribe", { name: "deletion-replay", types: ["syno.resource.deleted"] });
     const first = await createBackup({ databaseUrl: sourceOwnerUrl, outDir: backupDir,
       outFile: join(backupDir, "before.tar.gz"), log: () => {} });
     assert.ok(!existsSync(ledgerPath));
+    await op("node.move", { nodeId: moved.id, parentId: null });
     await op("node.delete", { nodeId: doc.id });
     await op("node.emptyTrash", { spaceId: space.id });
     await op("memory.delete", { memoryId, expectedRevision: 2 });
@@ -358,6 +382,8 @@ test("external ledger prevents resurrection of purged documents and deleted memo
     assert.equal(restored.auditChecks.every((check) => check.ok), true);
     await withReadClient(dst, workspaceId, async (c) => {
       assert.equal((await c.query("select id from nodes where id = any($1::text[])", [[doc.id, child.id]])).rowCount, 0);
+      assert.deepEqual((await c.query("select title, parent_id from nodes where id = $1", [moved.id])).rows,
+        [{ title: "Surviving child", parent_id: null }]);
       assert.deepEqual((await c.query("select status, content, source_refs, revision from memories where id = $1", [memoryId])).rows,
         [{ status: "deleted", content: "", source_refs: [], revision: "3" }]);
       assert.equal((await c.query("select id from memory_revisions where memory_id = $1", [memoryId])).rowCount, 0);
@@ -366,10 +392,92 @@ test("external ledger prevents resurrection of purged documents and deleted memo
         and (content_scrubbed_at is null or after_doc is not null or inverse is not null or payload->>'scrubbed' <> 'true')`,
       [[doc.id, child.id], memoryId])).rowCount, 0);
     });
+    const read = await contract(restoredServer, "/events/read", { subscription_ref: subscription.subscription_ref });
+    assert.equal(read.events.length, 3);
+    const tombstone = read.events.find((event: { subject: string }) => event.subject === "syno:document:" + doc.id);
+    const original = appended.find((entry) => entry.resourceId === doc.id);
+    assert.equal(tombstone.event_id, original.event.id);
+    assert.equal(tombstone.revision, Number(original.revision));
+    assert.deepEqual(tombstone.data, { deletion_ref: original.deletionRef });
+    const receipt = () => contract(restoredServer, "/deletions/receipt", { deletion_ref: original.deletionRef });
+    assert.equal((await receipt()).status, "pending");
+    await contract(restoredServer, "/events/ack", { subscription_ref: subscription.subscription_ref, event_id: tombstone.event_id });
+    assert.equal((await receipt()).status, "complete");
   } finally {
+    await sourceServer.close();
+    await restoredServer.close();
     await src.end();
     await dst.end();
     if (priorPath === undefined) delete process.env.SYNO_DELETION_LEDGER_PATH;
     else process.env.SYNO_DELETION_LEDGER_PATH = priorPath;
+  }
+});
+
+test("the default backup and runtime ledger paths agree from apps/server", () => {
+  const env = { ...process.env };
+  delete env.SYNO_BACKUPS_DIR;
+  delete env.SYNO_DELETION_LEDGER_PATH;
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const operations = new URL("../../../packages/operations/src/deletion-ledger.ts", import.meta.url).href;
+  const backup = new URL("../../../scripts/lib/ops-backup.ts", import.meta.url).href;
+  const program = `import { deletionLedgerPath } from ${JSON.stringify(operations)};
+    import { defaultBackupsDir } from ${JSON.stringify(backup)};
+    console.log(JSON.stringify([deletionLedgerPath(), defaultBackupsDir()]));`;
+  for (const cwd of [root, dirname(here)]) {
+    const result = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program], { cwd, env, encoding: "utf8" });
+    assert.deepEqual(JSON.parse(result), [join(root, ".data/backups/deletion-ledger.ndjson"), join(root, ".data/backups")]);
+  }
+});
+
+test("no-migrate verifies legacy audits and refuses matching deletion replay before modifying the target", async () => {
+  const legacyName = `syno_test_m5_legacy_${suffix}`;
+  const targetName = `syno_test_m5_legacy_target_${suffix}`;
+  const owner = pg.escapeIdentifier(decodeURIComponent(new URL(sourceOwnerUrl).username));
+  await admin.query(`create database ${legacyName} owner ${owner}`);
+  try {
+    await admin.query(`create database ${targetName} owner ${owner}`);
+    const legacyUrl = databaseUrl(sourceOwnerUrl, legacyName);
+    const targetUrl = databaseUrl(targetOwnerUrl, targetName);
+    await migrate(legacyUrl, () => {}, { targetVersion: "0035_scope_revision_and_idempotency.sql" });
+    const legacy = new pg.Pool({ connectionString: legacyUrl });
+    const target = new pg.Pool({ connectionString: targetUrl });
+    const workspaceId = ulid();
+    const principalId = ulid();
+    const nodeId = ulid();
+    const spaceId = ulid();
+    try {
+      await withWorkspaceClient(legacy, workspaceId, async (c) => {
+        await c.query("insert into workspaces (id,slug,name) values ($1,$1,'Legacy backup')", [workspaceId]);
+        await c.query("insert into principals (id,workspace_id,kind,handle,display_name) values ($1,$2,'human','owner','Owner')", [principalId, workspaceId]);
+        await c.query("insert into spaces (id,workspace_id,name,sort_key,created_by) values ($1,$2,'Legacy space','a0',$3)", [spaceId, workspaceId, principalId]);
+        await c.query(`insert into nodes (id,workspace_id,space_id,type,title,sort_key,created_by,updated_by)
+          values ($1,$2,$3,'doc','Erased legacy doc','a0',$4,$4)`, [nodeId, workspaceId, spaceId, principalId]);
+        const payload = { nodeId, title: "Erased legacy doc" };
+        const meta = { workspaceId, principalId, credentialId: null, sessionId: null, nodeId, op: "node.create", riskClass: 1, status: "applied" };
+        const hash = sha256Hex(canonicalJson({ prevHash: null, meta, payload, inverse: null }));
+        await c.query(`insert into changes (id,workspace_id,principal_id,node_id,op,risk_class,status,payload,hash)
+          values ($1,$2,$3,$4,'node.create',1,'applied',$5,$6)`, [ulid(), workspaceId, principalId, nodeId, payload, hash]);
+      });
+      const directory = join(workDir, "legacy");
+      const ledgerPath = join(directory, "deletion-ledger.ndjson");
+      const args = { databaseUrl: targetUrl, autoMigrate: false, deletionLedgerPath: ledgerPath, log: () => {} };
+      const backup = await createBackup({ databaseUrl: legacyUrl, outDir: directory, filesDir: join(directory, "files"),
+        deletionLedgerPath: ledgerPath, log: () => {} });
+      const entry = { workspaceId, resourceId: nodeId, resourceKind: "document" as const, deletionRef: "syno:deletion:" + ulid(),
+        revision: "2", scope: "mixed" as const, classification: "personal" as const, spaceId, deletedBy: principalId, deletedAt: new Date(), reason: null };
+      await appendDeletionLedger(ledgerPath, [{ ...entry, workspaceId: ulid(), deletionRef: "syno:deletion:" + ulid() }]);
+      const restored = await restoreBackup({ ...args, archivePath: backup.archivePath });
+      assert.equal(restored.replayedDeletions, 0);
+      assert.ok(restored.auditChecks.some((check) => check.workspaceId === workspaceId && check.ok && check.checked === 1));
+      await withWorkspaceClient(target, workspaceId, (c) => c.query("update nodes set title = 'Target marker' where id = $1", [nodeId]));
+      await appendDeletionLedger(ledgerPath, [entry]);
+      await assert.rejects(restoreBackup({ ...args, archivePath: backup.archivePath }), /requires migration 0036/);
+      assert.equal((await withReadClient(target, workspaceId, (c) => c.query("select title from nodes where id = $1", [nodeId]))).rows[0]?.title, "Target marker");
+    } finally {
+      await legacy.end();
+      await target.end();
+    }
+  } finally {
+    for (const name of [legacyName, targetName]) await admin.query(`drop database if exists ${name} with (force)`);
   }
 });

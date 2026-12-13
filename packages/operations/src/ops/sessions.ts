@@ -459,15 +459,12 @@ export const sessionUndo = defineOp({
         );
         reverted++;
       } else if (inv.kind === "space.remove" && inv.spaceId) {
-        const liveNodes = await c.query<{ cnt: string }>(
-          "select count(*)::text as cnt from nodes where space_id = $1 and deleted_at is null",
-          [inv.spaceId],
-        );
-        if (Number(liveNodes.rows[0]?.cnt ?? "0") === 0) {
-          await c.query("delete from spaces where id = $1 and workspace_id = $2", [
-            inv.spaceId,
-            ctx.principal.workspace_id,
-          ]);
+        await c.query("select id from spaces where workspace_id = $1 and id = $2 for update", [ctx.principal.workspace_id, inv.spaceId]);
+        const removed = await c.query(`delete from spaces s where s.workspace_id = $1 and s.id = $2
+          and not exists (select 1 from nodes n where n.workspace_id = s.workspace_id and n.space_id = s.id and n.deleted_at is null)
+          and not exists (select 1 from memories m where m.workspace_id = s.workspace_id and m.space_id = s.id)`,
+        [ctx.principal.workspace_id, inv.spaceId]);
+        if (removed.rowCount) {
           reverted++;
         } else {
           skipped++;

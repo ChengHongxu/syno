@@ -270,11 +270,15 @@ test("mixed audit formulas detect tampering and verify after irreversible docume
   const deliveryId = ulid();
   await db(async (c) => {
     const subscription = ulid();
+    const derived = ulid();
     await c.query(`insert into webhook_subscriptions (id,workspace_id,name,target_url,signing_secret,created_by)
       values ($1,$2,'scrub-test','https://example.invalid','unused',$3)`, [subscription, ws, owner]);
+    await c.query(`insert into outbox_events (id,workspace_id,change_id,op,risk_class,actor_id,actor_kind,node_id,node_title,payload)
+      select $1,$2,id,'node.taintedStale',1,$3,'human',$4,'private audit title','{"title":"private audit title"}'::jsonb
+      from changes where workspace_id = $2 and op = 'legacy'`, [derived, ws, owner, doc.node.id]);
     await c.query(`insert into webhook_deliveries (id,workspace_id,subscription_id,outbox_id,event_op,request_body,response_excerpt)
-      select $1,$2,$3,id,op,'{"title":"private audit title"}'::jsonb,'private audit title'
-      from outbox_events where change_id = $4`, [deliveryId, ws, subscription, doc.changeId]);
+      values ($1,$2,$3,$4,'node.taintedStale','{"title":"private audit title"}'::jsonb,'private audit title')`,
+    [deliveryId, ws, subscription, derived]);
   });
   await execute("node.purge", { nodeId: doc.node.id });
   assert.equal((await verify()).ok, true);
@@ -326,4 +330,92 @@ test("Jarvis document mutations emit redacted events and permanently delete tras
   const receipt = await data(contract("/deletions/receipt", { deletion_ref: erased.deletion_ref }));
   assert.equal(receipt.resource_ref, doc.ref);
   assert.ok(!JSON.stringify(receipt).includes("private"));
+});
+
+test("document proposals reject memory operations before appending any change", async () => {
+  const doc = await op<{ node: { id: string } }>("node.create", { spaceId, title: "Proposal boundary" });
+  const count = async () => (await workspace((c) => c.query("select count(*)::int as count from changes"))).rows[0].count;
+  const before = await count();
+  for (const name of ["memory.upsert", "memory_upsert", "memory.review"]) {
+    await assert.rejects(op("proposal.create", { changes: [
+      { op: "node.updateTitle", input: { nodeId: doc.node.id, title: "Never recorded" } },
+      { op: name, input: { kind: "fact", content: "Private proposal input", sourceRefs: evidence } },
+    ] }), { code: "bad_request" });
+  }
+  assert.equal(await count(), before);
+});
+
+test("permanent document proposals describe irreversible removal of the whole subtree", async () => {
+  const doc = await op<{ node: { id: string } }>("node.create", { spaceId, title: "Permanent proposal" });
+  const child = await op<{ node: { id: string } }>("node.create", { spaceId, parentId: doc.node.id, title: "Child already in trash" });
+  await op("node.delete", { nodeId: child.node.id });
+  const result = await op<{ proposal: { id: string } }>("proposal.create", {
+    changes: [{ op: "node.delete", input: { nodeId: doc.node.id, permanent: true } }],
+  });
+  const list = await op<{ proposals: Array<{ id: string; title: string; changes: Array<{ effects: Array<{ text: string }> }> }> }>("proposal.list", {});
+  const proposal = list.proposals.find((item) => item.id === result.proposal.id)!;
+  assert.match(proposal.title, /永久删除.*1 个子页面.*不可恢复/);
+  const descriptions = proposal.changes.flatMap((change) => change.effects.map((effect) => effect.text)).join("\n");
+  assert.match(descriptions, /永久删除.*不可恢复/);
+  assert.match(descriptions, /连带永久删除.*Child already in trash/);
+});
+
+test("unconfirmed memories cannot enter historical recall through invalidation", async () => {
+  const active = await create({ valid_from: "2020-01-01T00:00:00Z" });
+  await data(review(active.memory_ref));
+  const candidate = await create({ semantic_key: "unconfirmed-invalidation", valid_from: "2020-01-01T00:00:00Z" });
+  const rejected = await create({ semantic_key: "unconfirmed-invalidation-rejected", valid_from: "2020-01-01T00:00:00Z" });
+  await data(review(rejected.memory_ref, { decision: "reject" }));
+  const rejectedInvalidation = await contract("/memories/invalidate", { memory_ref: rejected.memory_ref, expected_version: 2, reason: "Already rejected" });
+  assert.equal(rejectedInvalidation.statusCode, 409, rejectedInvalidation.body);
+  const erased = await data(contract("/memories/delete", { memory_ref: rejected.memory_ref, expected_version: 2 }));
+  for (const [memory_ref, expected_version] of [[candidate.memory_ref, 1], [erased.memory_ref, 3]] as const) {
+    const response = await contract("/memories/invalidate", { memory_ref, expected_version, reason: "Replacement submitted",
+      superseded_by_memory_ref: active.memory_ref, valid_to: "2022-01-01T00:00:00Z" });
+    assert.equal(response.statusCode, 409, response.body);
+    assert.equal(response.json().error.code, "conflict");
+  }
+  assert.deepEqual((await data(contract("/memories/list", { as_of: "2021-01-01T00:00:00Z", semantic_key: "unconfirmed-invalidation" }))).items, []);
+  assert.equal((await op<{ status: string }>("memory.get", { memoryId: memoryId(candidate.memory_ref) })).status, "candidate");
+});
+
+test("workspace reviewers inherit project approval and inbox counts across owners", async () => {
+  const creatorId = ulid();
+  const approverId = ulid();
+  const [creator, approver] = await workspace(async (c) => {
+    const result = await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
+      values ($1,$3,'human','project-creator','Project creator'),($2,$3,'human','project-approver','Project approver') returning *`,
+    [creatorId, approverId, workspaceId]);
+    await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+      values ($1,$5,'principal:'||$3,'viewer','space:'||$6,$7),($2,$5,'principal:'||$4,'approver','workspace:'||$5,$7)`,
+    [ulid(), ulid(), creatorId, approverId, workspaceId, spaceId, principals.owner.id]);
+    return [result.rows[0]!, result.rows[1]!];
+  });
+  const execute = <T>(principal: PrincipalRow, name: string, input: unknown) =>
+    registry.execute(name, input, { ...context("owner"), principal }) as Promise<T>;
+  const count = async (principal: PrincipalRow, name: string) => (await execute<{ counts: { memoryCandidates: number } }>(principal, name, {})).counts.memoryCandidates;
+  const before = await count(principals.owner, "inbox.summary");
+  const make = (content: string) => execute<{ memoryId: string }>(creator, "memory.upsert", { kind: "fact", scope: "personal",
+    visibility: "project", spaceId, content, sourceRefs: evidence });
+  const first = await make("Workspace owner approval");
+  const second = await make("Workspace approver inherited approval");
+  assert.equal(await count(principals.owner, "inbox.summary"), before + 2);
+  assert.equal(await count(approver, "inbox.list"), 2);
+  await data(review("syno:memory:" + first.memoryId));
+  assert.equal(await count(approver, "inbox.summary"), 1);
+  await execute(approver, "memory.review", { memoryId: second.memoryId, expectedRevision: 1, decision: "confirm" });
+  assert.equal(await count(approver, "inbox.list"), 0);
+});
+
+test("session undo preserves a space containing a project memory", async () => {
+  const sessionId = ulid();
+  await workspace((c) => c.query(`insert into agent_sessions (id,workspace_id,principal_id,title,status)
+    values ($1,$2,$3,'Space creation','closed')`, [sessionId, workspaceId, principals.botB.id]));
+  const result = await registry.execute("space.create", { name: "Project memories", defaultScope: "personal" },
+    { ...context("owner"), sessionId }) as { space: { id: string } };
+  const { memoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", scope: "personal", visibility: "project",
+    spaceId: result.space.id, content: "A project memory prevents space removal", sourceRefs: evidence });
+  const undo = await op<{ reverted: number; skipped: number }>("session.undo", { sessionId });
+  assert.deepEqual([undo.reverted, undo.skipped], [0, 1]);
+  assert.equal((await op<{ spaceId: string }>("memory.get", { memoryId })).spaceId, result.space.id);
 });

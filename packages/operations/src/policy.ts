@@ -320,9 +320,14 @@ export function spaceViewerAclExistsSql(
   spaceExpr: string,
   workspaceExpr: string,
 ): string {
-  const grant = grantExistsSql(subjectParam, ALL_RELATIONS, workspaceExpr,
+  return spaceAclExistsSql(subjectParam, "viewer", spaceExpr, workspaceExpr);
+}
+
+export function spaceAclExistsSql(subjectParam: string, needed: Relation, spaceExpr: string, workspaceExpr: string): string {
+  const grant = grantExistsSql(subjectParam, ALL_RELATIONS.filter((relation) => relationImplies(relation, needed)), workspaceExpr,
     `g.object in ('workspace:' || ${workspaceExpr}, 'space:' || (${spaceExpr}))`);
-  const scope = `(select scope_space.default_scope from spaces scope_space where scope_space.id = (${spaceExpr}))`;
+  const scope = `(select scope_space.default_scope from spaces scope_space
+    where scope_space.id = (${spaceExpr}) and scope_space.workspace_id = ${workspaceExpr})`;
   return `(${grant} and ${subjectAllowsScopeSql(subjectParam, workspaceExpr, scope)})`;
 }
 
@@ -411,7 +416,12 @@ export function allSubjectsViewSpaceSql(subjects: string[], space: string, works
 }
 
 export function allSubjectsViewWorkspaceSql(subjects: string[], workspace: string): string {
-  return subjects.map((subject) => grantExistsSql(subject, ALL_RELATIONS, workspace,
+  return allSubjectsWorkspaceAclSql(subjects, "viewer", workspace);
+}
+
+export function allSubjectsWorkspaceAclSql(subjects: string[], needed: Relation, workspace: string): string {
+  const relations = ALL_RELATIONS.filter((relation) => relationImplies(relation, needed));
+  return subjects.map((subject) => grantExistsSql(subject, relations, workspace,
     `g.object = 'workspace:' || ${workspace}`)).join(" and ") || "true";
 }
 

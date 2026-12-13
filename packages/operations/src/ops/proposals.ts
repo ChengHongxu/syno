@@ -164,6 +164,10 @@ export const proposalCreate = defineOp({
     if (!ctx.resolveOp) {
       throw new AppError("internal", "proposal.create 需要通过 OperationRegistry 执行");
     }
+    const ops = input.changes.map(({ op }) => ctx.resolveOp!(op));
+    if (input.changes.some(({ op }, index) => (ops[index]?.name ?? op).startsWith("memory."))) {
+      throw new AppError("bad_request", "记忆操作必须通过记忆候选审核流程执行");
+    }
 
     const recordedChanges: Array<{
       id: string;
@@ -178,7 +182,7 @@ export const proposalCreate = defineOp({
     let firstTitle: string | null = null;
 
     for (const [idx, item] of input.changes.entries()) {
-      const innerOp = ctx.resolveOp(item.op);
+      const innerOp = ops[idx];
       if (!innerOp) {
         throw new AppError("bad_request", `第 ${idx + 1} 项使用了未知操作: ${item.op}`);
       }

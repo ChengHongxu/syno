@@ -7,10 +7,10 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createPool, getMigrationStatus, migrate, withSystemClient, SYNO_SCHEMA_APP_VERSION, type Sql } from "@syno/db";
 import {
-  DELETION_RECORD_COLUMNS, deduplicateDeletions, deletionLedgerPath, exportDeletionLedger, readDeletionLedger, scrubDeletedResourceArtifacts,
-  upsertDeletedResource, verifyAuditChain, type DeletionRecord,
+  deduplicateDeletions, defaultBackupsDir, deletionLedgerPath, eraseMemoryContent, exportDeletionLedger, listDeletedResources,
+  readDeletionLedger, restoreDeletionEvent, scrubDeletedResourceArtifacts, upsertDeletedResource, verifyAuditChain, type DeletionRecord,
 } from "@syno/operations";
-import { sha256Hex } from "@syno/shared";
+export { defaultBackupsDir };
 type PoolClient = Parameters<Parameters<typeof withSystemClient>[1]>[0];
 
 const execFileAsync = promisify(execFile);
@@ -103,10 +103,6 @@ export function maintenanceDatabaseUrl(explicit?: string): string | undefined {
 
 export function defaultFilesDir(): string {
   return resolve(process.env.SYNO_FILES_DIR ?? ".data/files");
-}
-
-export function defaultBackupsDir(): string {
-  return resolve(process.env.SYNO_BACKUPS_DIR ?? ".data/backups");
 }
 
 function deletionPaths(archivePath: string, explicit?: string) {
@@ -311,6 +307,39 @@ async function runPgRestore(env: PgToolEnv, srcDumpPath: string): Promise<void> 
   });
 }
 
+async function dumpWorkspaceIds(env: PgToolEnv, dumpPath: string): Promise<Set<string>> {
+  const args = ["--data-only", "--schema=public", "--table=workspaces", "--file=-"];
+  const child = env.mode === "local" ? spawn("pg_restore", args, { stdio: "pipe" })
+    : spawn("docker", ["exec", "-i", env.container!, "pg_restore", ...args], { stdio: "pipe" });
+  const file = createReadStream(dumpPath);
+  file.pipe(child.stdin);
+  const complete = new Promise<void>((accept, reject) => {
+    let errorText = "";
+    child.stderr.on("data", (chunk) => { errorText += chunk; });
+    child.on("error", reject);
+    child.stdin.on("error", reject);
+    file.on("error", reject);
+    child.on("close", (code) => code === 0 ? accept() : reject(new Error(`pg_restore could not read backup workspaces: ${errorText.trim()}`)));
+  });
+  const output = new Promise<string>((accept, reject) => {
+    let data = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { data += chunk; });
+    child.stdout.on("end", () => accept(data));
+    child.stdout.on("error", reject);
+  });
+  const [, sql] = await Promise.all([complete, output]);
+  const ids = new Set<string>();
+  let idColumn = -1;
+  for (const line of sql.split("\n")) {
+    const header = /^COPY public\.workspaces \(([^)]+)\) FROM stdin;$/.exec(line);
+    if (header?.[1]) idColumn = header[1].split(", ").indexOf("id");
+    else if (line === "\\.") idColumn = -1;
+    else if (idColumn >= 0) ids.add(line.split("\t")[idColumn]!);
+  }
+  return ids;
+}
+
 async function queryCounts(pool: Pick<Sql, "query">): Promise<BackupManifest["counts"]> {
   const safeCount = async (table: string): Promise<number> => {
     const exists = (
@@ -368,7 +397,7 @@ export async function createBackup(opts: CreateBackupOptions): Promise<CreateBac
     const databaseDumpHash = await sha256File(dumpPath);
     await withSystemClient(pool, async (c) => {
       if (!(await c.query("select to_regclass('public.deleted_resources') as ledger")).rows[0]?.ledger) return;
-      const records = (await c.query<DeletionRecord>(`select ${DELETION_RECORD_COLUMNS} from deleted_resources order by workspace_id, resource_ref`)).rows;
+      const records = await listDeletedResources(c);
       for (const path of deletionPaths(archivePath, opts.deletionLedgerPath)) await exportDeletionLedger(path, records);
     });
 
@@ -513,21 +542,9 @@ export async function inspectBackup(archivePath: string): Promise<InspectBackupR
   }
 }
 
-/**
- * 校验并恢复备份包：
- * 1. 先核验 SHA-256，校验失败绝不触碰目标数据库；
- * 2. 恢复 PostgreSQL 与本地附件；
- * 3. 若备份来自旧版本 schema 且 autoMigrate=true，自动平滑执行向后兼容增量迁移；
- * 4. 核对表行数并校验所有工作空间的审计哈希链完整性。
- */
 async function replayDeletions(c: PoolClient, records: DeletionRecord[]) {
-  if (!records.length) return 0;
-  const workspaces = new Set((await c.query<{ id: string }>("select id from workspaces")).rows.map((row) => row.id));
-  // Scrub every matching resource, including descendants, before deleting nodes with cascading foreign keys.
   const documents = new Map<string, string[]>();
-  let replayed = 0;
   for (const record of records) {
-    if (!workspaces.has(record.workspaceId)) continue;
     await upsertDeletedResource(c, record);
     const { workspaceId, resourceId, resourceKind } = record;
     if (resourceKind === "document") {
@@ -535,28 +552,28 @@ async function replayDeletions(c: PoolClient, records: DeletionRecord[]) {
       ids.push(resourceId);
       documents.set(workspaceId, ids);
     } else {
-      await c.query("delete from memory_revisions where workspace_id = $1 and memory_id = $2", [workspaceId, resourceId]);
-      await c.query(`update memories set status = 'deleted', content = '', content_hash = $3, source_refs = '[]'::jsonb,
-        semantic_key = null, confidence = null, review_reason = null, invalidation_reason = null,
-        deleted_at = coalesce(deleted_at, $4), updated_at = greatest(updated_at, $4), revision = greatest(revision, $5)
-        where workspace_id = $1 and id = $2`, [workspaceId, resourceId, sha256Hex(""), record.deletedAt, record.revision]);
+      await eraseMemoryContent(c, workspaceId, resourceId, record.revision, record.deletedAt);
     }
     await scrubDeletedResourceArtifacts(c, workspaceId, resourceKind, resourceId);
-    replayed++;
   }
   for (const [workspaceId, ids] of documents) {
-    const affected = (await c.query<{ id: string }>(`with recursive targets(id) as (
-      select unnest($2::text[]) union select n.id from nodes n join targets t on n.parent_id = t.id where n.workspace_id = $1
-    ) select id from targets`, [workspaceId, ids])).rows.map((row) => row.id);
-    const known = new Set(ids);
-    for (const id of affected) if (!known.has(id)) await scrubDeletedResourceArtifacts(c, workspaceId, "document", id);
+    const originalEpoch = (await c.query<{ grant_epoch: string }>("select grant_epoch from workspaces where id = $1", [workspaceId])).rows[0]!.grant_epoch;
+    await c.query(`update nodes set parent_id = null where workspace_id = $1 and parent_id = any($2::text[])
+      and not (id = any($2::text[]))`, [workspaceId, ids]);
     await c.query("delete from grants where workspace_id = $1 and object = any($2::text[])",
-      [workspaceId, affected.map((id) => "node:" + id)]);
+      [workspaceId, ids.map((id) => "node:" + id)]);
     await c.query("delete from nodes where workspace_id = $1 and id = any($2::text[])", [workspaceId, ids]);
+    // Replay can bump the epoch when it detaches nodes or removes grants. Previously current
+    // subscriptions can resume from their ack position with a fresh cursor and live ACL checks.
+    await c.query(`update event_subscriptions s set grant_epoch = w.grant_epoch, updated_at = now()
+      from workspaces w where w.id = $1 and s.workspace_id = w.id and s.grant_epoch = $2 and w.grant_epoch <> $2`,
+    [workspaceId, originalEpoch]);
   }
-  return replayed;
+  for (const record of records) await restoreDeletionEvent(c, record);
+  return records.length;
 }
 
+/** Verify the archive, restore the database, replay deletions, and verify the audit chain. */
 export async function restoreBackup(opts: RestoreBackupOptions): Promise<RestoreBackupResult> {
   const log = opts.log ?? console.log;
   const archivePath = resolve(opts.archivePath);
@@ -585,21 +602,25 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
   }
 
   const pgEnv = await resolvePgToolEnv(opts.databaseUrl, opts.pgContainer);
+  const ledgerPaths = deletionPaths(archivePath, opts.deletionLedgerPath);
+  const readLedger = async () => deduplicateDeletions((await Promise.all(ledgerPaths.map(readDeletionLedger))).flat());
   const stageDir = await mkdtemp(join(tmpdir(), "syno-restore-"));
   try {
     await assertSafeTarArchive(archivePath, true);
     await execFileAsync("tar", ["--no-same-owner", "--no-same-permissions", "-xzf", archivePath, "-C", stageDir]);
+    const dumpPath = join(stageDir, "database.dump");
+    const legacySchema = !manifest.schemaVersion || manifest.schemaVersion < "0036_memories_events_and_deletion_ledger.sql";
+    const migrationRequired = "Deletion replay requires migration 0036 for this backup. Run restore without --no-migrate.";
+    if (opts.autoMigrate === false && legacySchema) {
+      const ledger = await readLedger();
+      if (ledger.length) {
+        const workspaces = await dumpWorkspaceIds(pgEnv, dumpPath);
+        if (ledger.some((record) => workspaces.has(record.workspaceId))) throw new Error(migrationRequired);
+      }
+    }
 
     log(`正在恢复 PostgreSQL 数据库（目标：${pgEnv.database}）...`);
-    await runPgRestore(pgEnv, join(stageDir, "database.dump"));
-
-    if (manifest.hasFiles) {
-      const filesTarPath = join(stageDir, "files.tar");
-      await assertSafeTarArchive(filesTarPath, false);
-      await mkdir(filesDir, { recursive: true });
-      log(`正在恢复附件文件到 ${filesDir} ...`);
-      await execFileAsync("tar", ["--no-same-owner", "--no-same-permissions", "-xf", filesTarPath, "-C", filesDir]);
-    }
+    await runPgRestore(pgEnv, dumpPath);
 
     let appliedMigrations: string[] = [];
     if (opts.autoMigrate !== false) {
@@ -610,10 +631,15 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
     // 恢复后核对行数与审计哈希链
     const pool = createPool(opts.databaseUrl);
     try {
-      return await withSystemClient(pool, async (c) => {
+      const result = await withSystemClient(pool, async (c) => {
         const originalCounts = await queryCounts(c);
-        const ledgers = await Promise.all(deletionPaths(archivePath, opts.deletionLedgerPath).map(readDeletionLedger));
-        const ledger = deduplicateDeletions(ledgers.flat());
+        const workspaces = (await c.query<{ id: string }>("select id from workspaces order by id asc")).rows;
+        const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+        const ledger = (await readLedger()).filter((record) => workspaceIds.has(record.workspaceId));
+        if (ledger.length && (opts.autoMigrate === false && legacySchema ||
+          !(await c.query("select to_regclass('public.deleted_resources') as ledger")).rows[0]?.ledger)) {
+          throw new Error(migrationRequired);
+        }
         const replayedDeletions = await replayDeletions(c, ledger);
         const restoredCounts = await queryCounts(c);
         const countsMatch =
@@ -624,9 +650,6 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
           restoredCounts.files === manifest.counts.files &&
           (replayedDeletions > 0 ? originalCounts.shareLinks : restoredCounts.shareLinks) === manifest.counts.shareLinks;
 
-        const workspaces = (
-          await c.query<{ id: string }>("select id from workspaces order by id asc")
-        ).rows;
         const auditChecks: Array<{ workspaceId: string; ok: boolean; checked: number }> = [];
         for (const ws of workspaces) {
           const check = await verifyAuditChain(c, ws.id);
@@ -650,6 +673,14 @@ export async function restoreBackup(opts: RestoreBackupOptions): Promise<Restore
           auditChecks,
         };
       });
+      if (manifest.hasFiles) {
+        const filesTarPath = join(stageDir, "files.tar");
+        await assertSafeTarArchive(filesTarPath, false);
+        await mkdir(filesDir, { recursive: true });
+        log(`正在恢复附件文件到 ${filesDir} ...`);
+        await execFileAsync("tar", ["--no-same-owner", "--no-same-permissions", "-xf", filesTarPath, "-C", filesDir]);
+      }
+      return result;
     } finally {
       await pool.end();
     }

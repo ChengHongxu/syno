@@ -199,9 +199,9 @@ async function canReadEvent(c: PoolClient, ctx: OpContext, event: EventAccess, s
     }
     if (event.resource_kind === "document") await checkTarget(c, ctx, scope ?? event.scope, event.resource_id);
     else {
-      const current = await readVisibleMemory(c, ctx, event.resource_id);
-      if (scope && !matchesScope(scope, current.scope)) return false;
-      if (current.revision !== event.revision) await readVisibleMemory(c, ctx, event.resource_id, Number(event.revision));
+      // The event projection stores the revision's evidence references verbatim.
+      await readVisibleMemory(c, ctx, event.resource_id, Number(event.revision), scope ?? undefined);
+      return true;
     }
     return await sourceRefsAreLive(c, ctx, event.source_refs);
   } catch (error) {
@@ -535,9 +535,7 @@ export function registerJarvisContractRoutes(
     args: Record<string, unknown>, ctx: OpContext, authenticateBot: string | null | undefined = input.bot_ref) =>
     mutate(name, "memory." + operation, input, args, ctx, async (c) => {
       await assertScope(c, ctx.principal, ctx.actByPrincipal, input.scope);
-      if (typeof args.memoryId === "string" && args.expectedRevision !== 0) {
-        await assertMemoryMutationAccess(c, ctx, args.memoryId, operation, input.scope, "execute");
-      }
+      ctx.memoryMutationScope = input.scope;
     }, (output) => {
       const result = output as { memoryId: string; status: string; revision: number; eventId?: string; deletionRef?: string };
       return { targets: [result.memoryId], data: { memory_ref: "syno:memory:" + result.memoryId, status: result.status,
@@ -547,7 +545,7 @@ export function registerJarvisContractRoutes(
       for (const id of stored.targets ?? []) {
         const replayScope = stored.error ? input.scope : ScopeSchema.parse(args.scope ?? input.scope);
         await assertMemoryMutationAccess(c, ctx, id, operation, replayScope,
-          operation === "upsert" && args.expectedRevision === 0 ? "submission" : "replay");
+          operation === "upsert" && args.expectedRevision === 0);
       }
     }, authenticateBot);
 

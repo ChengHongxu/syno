@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
 import type { ChangeRow } from "@syno/db";
 import type { OpContext, RiskClass } from "./types.js";
-import { DOCUMENT_UPDATE_OPS, projectDocumentUpdates, type ResourceKind } from "./domain-events.js";
+import { DOCUMENT_UPDATE_OPS, projectDocumentUpdates, resourceRef, type ResourceKind } from "./domain-events.js";
 
 export interface RecordChangeInput {
   op: string;
@@ -185,6 +185,11 @@ export async function verifyAuditChain(
   let prevHash: string | null = null;
   let checked = 0;
   let lastSeq = "0";
+  const { rows: [schema] } = await db.query<{ has_digests: boolean }>(`select exists (
+    select 1 from pg_attribute where attrelid = 'changes'::regclass and attname = 'payload_hash' and not attisdropped
+  ) as has_digests`);
+  const digestColumns = schema?.has_digests ? "payload_hash, inverse_hash, content_scrubbed_at"
+    : "null as payload_hash, null as inverse_hash, null as content_scrubbed_at";
 
   while (true) {
     const res = await db.query<{
@@ -207,7 +212,7 @@ export async function verifyAuditChain(
     }>(
       `select seq, workspace_id, principal_id, credential_id, session_id, node_id,
               op, risk_class, payload, inverse, status, prev_hash, hash,
-              payload_hash, inverse_hash, content_scrubbed_at
+              ${digestColumns}
          from changes
         where workspace_id = $1
           and seq > $2::bigint
@@ -266,7 +271,7 @@ export async function verifyAuditChain(
 
 export async function scrubDeletedResourceArtifacts(c: PoolClient, workspaceId: string, kind: ResourceKind, id: string) {
   const column = kind === "document" ? "node_id" : "memory_id";
-  const ref = `syno:${kind}:${id}`;
+  const ref = resourceRef(kind, id);
   await c.query(`update changes set
       payload = case when payload_hash is not null then jsonb_build_object('scrubbed', true, 'resourceRef', $3::text) else payload end,
       inverse = case when payload_hash is not null then null else inverse end,
@@ -274,7 +279,8 @@ export async function scrubDeletedResourceArtifacts(c: PoolClient, workspaceId: 
       content_scrubbed_at = case when payload_hash is not null then coalesce(content_scrubbed_at, now()) else content_scrubbed_at end
     where workspace_id = $1 and ${column} = $2`, [workspaceId, id, ref]);
   const matchingOutbox = `select o.id from outbox_events o join changes ch on ch.id = o.change_id
-    where o.workspace_id = $1 and ch.workspace_id = $1 and ch.${column} = $2`;
+    where o.workspace_id = $1 and ch.workspace_id = $1
+      and (ch.${column} = $2 ${kind === "document" ? "or o.node_id = $2" : ""})`;
   await c.query(`update outbox_events set payload = '{}'::jsonb, node_title = null
     where id in (${matchingOutbox})`, [workspaceId, id]);
   await c.query(`update webhook_deliveries set request_body = jsonb_build_object('scrubbed', true), response_excerpt = null
