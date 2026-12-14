@@ -12,7 +12,7 @@ import { handleMcp } from "./mcp.js";
 
 const base = new URL(process.env.DATABASE_URL ?? /^DATABASE_URL=(.*)$/m.exec(
   readFileSync(new URL("../../../.env", import.meta.url), "utf8"))![1]!.trim());
-const dbName = "syno_test_jarvis_" + ulid().toLowerCase();
+const dbName = "syno_test_v1_" + ulid().toLowerCase();
 const dbUrl = new URL(base);
 dbUrl.pathname = "/" + dbName;
 base.pathname = "/postgres";
@@ -36,9 +36,9 @@ const context = (principal: PrincipalRow, actByPrincipal?: PrincipalRow): OpCont
 async function op<T>(name: string, input: unknown, principal = owner, actBy?: PrincipalRow): Promise<T> {
   return await registry.execute(name, input, context(principal, actBy)) as T;
 }
-const contract = (path: string, payload: Record<string, unknown>, token = ownerPat.token, url = "/api/jarvis/v1") =>
+const contract = (path: string, payload: Record<string, unknown>, token = ownerPat.token, url = "/api/v1") =>
   app.inject({ method: "POST", url: url + path, headers: { authorization: "Bearer " + token },
-    payload: { request_id: ulid(), correlation_id: "batch1", scope: "work", ...payload } });
+    payload: { request_id: ulid(), correlation_id: "batch1", ...payload } });
 const ref = (id: string) => "syno:document:" + id;
 const spaceRef = (id: string) => "syno:space:" + id;
 const forbidden = (err: unknown) => err instanceof AppError && err.code === "forbidden";
@@ -49,28 +49,28 @@ before(async () => {
   await migrate(dbUrl.href, () => {});
   pool = new pg.Pool({ connectionString: dbUrl.href });
   // 0035 is safe to rerun as well as being applied during normal migration.
-  await pool.query(readFileSync(new URL("../../../packages/db/migrations/0035_scope_revision_and_idempotency.sql", import.meta.url), "utf8"));
+  await pool.query(readFileSync(new URL("../../../packages/db/migrations/0035_tags_revision_and_idempotency.sql", import.meta.url), "utf8"));
   await pool.query("insert into workspaces (id, slug, name) values ($1,$1,'Batch 1')", [workspaceId]);
   owner = (await pool.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
     values ($1,$2,'human','admin','Admin') returning *`, [ownerId, workspaceId])).rows[0]!;
   await pool.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
     values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId]);
-  const created = await op<{ agent: { id: string; externalRef: string; allowedScopes: string[] } }>("agent.create", {
+  const created = await op<{ agent: { id: string; externalRef: string; allowTags: string[] } }>("agent.create", {
     handle: "work-agent", displayName: "Work Agent", initialRelation: "editor", trustLevel: 4,
-    externalRef: "bothub:bot:work-agent", allowedScopes: ["work"],
+    externalRef: "ext:agent:work-agent", allowTags: ["work"],
   });
-  assert.deepEqual(created.agent.allowedScopes, ["work"]);
-  assert.equal(created.agent.externalRef, "bothub:bot:work-agent");
+  assert.deepEqual(created.agent.allowTags, ["work"]);
+  assert.equal(created.agent.externalRef, "ext:agent:work-agent");
   agent = (await pool.query<PrincipalRow>("select * from principals where id = $1", [created.agent.id])).rows[0]!;
   agentGrantId = (await pool.query<{ id: string }>("select id from grants where subject = $1 and relation = 'editor'", ["principal:" + agent.id])).rows[0]!.id;
   for (const [principal, pat] of [[owner, ownerPat], [agent, agentPat]] as const) {
     await pool.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','test',$3)", [ulid(), principal.id, pat.hash]);
   }
-  const createSpace = async (defaultScope: string, defaultClassification: string) =>
-    (await op<{ space: { id: string } }>("space.create", { name: defaultScope, defaultScope, defaultClassification })).space.id;
+  const createSpace = async (defaultTags: string, defaultSensitivity: string) =>
+    (await op<{ space: { id: string } }>("space.create", { name: defaultTags, defaultTags: [defaultTags], defaultSensitivity })).space.id;
   personalSpace = await createSpace("personal", "restricted");
-  workSpace = await createSpace("work", "internal");
-  mixedSpace = await createSpace("mixed", "personal");
+  workSpace = await createSpace("work", "confidential");
+  mixedSpace = await createSpace("mixed", "normal");
   const cfg = loadConfig({ DATABASE_URL: dbUrl.href, PUBLIC_BASE_URL: "http://localhost:8787" });
   ({ app } = buildServer(cfg, pool, registry, { embeddingProvider: null }));
   await app.ready();
@@ -86,24 +86,24 @@ after(async () => {
 test("0035 enables and forces workspace RLS for the idempotency ledger", async () => {
   const result = await pool.query(`select relrowsecurity, relforcerowsecurity from pg_class where oid = 'idempotency_records'::regclass`);
   assert.deepEqual(result.rows, [{ relrowsecurity: true, relforcerowsecurity: true }]);
-  assert.equal((await op<{ jarvisManaged: boolean }>("workspace.getJarvisManaged", {})).jarvisManaged, false);
+  assert.equal((await op<{ scheduledDispatchEnabled: boolean }>("workspace.getAutomationPolicy", {})).scheduledDispatchEnabled, true);
 });
 
-test("changing the default space scope bumps the grant epoch exactly once", async () => {
+test("changing the default space tags bumps the grant epoch exactly once", async () => {
   const { space } = await op<{ space: { id: string } }>("space.create", { name: "Scope settings" });
   const epoch = async () => BigInt((await pool.query<{ grant_epoch: string }>(
     "select grant_epoch from workspaces where id = $1", [workspaceId],
   )).rows[0]!.grant_epoch);
   const previous = await epoch();
-  const changed = await op<{ space: { defaultScope: string } }>("space.update", { spaceId: space.id, defaultScope: "work" });
-  assert.equal(changed.space.defaultScope, "work");
+  const changed = await op<{ space: { defaultTags: string[] } }>("space.update", { spaceId: space.id, defaultTags: ["work"] });
+  assert.deepEqual(changed.space.defaultTags, ["work"]);
   assert.equal(await epoch(), previous + 1n);
-  await op("space.update", { spaceId: space.id, defaultScope: "work" });
+  await op("space.update", { spaceId: space.id, defaultTags: ["work"] });
   assert.equal(await epoch(), previous + 1n);
-  await assert.rejects(op("space.update", { spaceId: ulid(), defaultScope: "work" }), { code: "not_found" });
+  await assert.rejects(op("space.update", { spaceId: ulid(), defaultTags: ["work"] }), { code: "not_found" });
 });
 
-test("members granted access only to a space can read Jarvis managed mode", async () => {
+test("members granted access only to a space can read scheduled dispatch policy", async () => {
   const viewer = (await pool.query<PrincipalRow>(
     "insert into principals (id, workspace_id, kind, handle, display_name) values ($1, $2, 'human', 'space-viewer', 'Space Viewer') returning *",
     [ulid(), workspaceId],
@@ -112,15 +112,15 @@ test("members granted access only to a space can read Jarvis managed mode", asyn
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1, $2, $3, 'viewer', $4, $5)",
     [ulid(), workspaceId, "principal:" + viewer.id, "space:" + workSpace, owner.id],
   );
-  assert.deepEqual(await op("workspace.getJarvisManaged", {}, viewer), { workspaceId, jarvisManaged: false, canManage: false });
-  assert.deepEqual(await op("workspace.getJarvisManaged", {}), { workspaceId, jarvisManaged: false, canManage: true });
-  await assert.rejects(op("workspace.setJarvisManaged", { jarvisManaged: true }, viewer), forbidden);
+  assert.deepEqual(await op("workspace.getAutomationPolicy", {}, viewer), { workspaceId, scheduledDispatchEnabled: true, canManage: false });
+  assert.deepEqual(await op("workspace.getAutomationPolicy", {}), { workspaceId, scheduledDispatchEnabled: true, canManage: true });
+  await assert.rejects(op("workspace.setAutomationPolicy", { scheduledDispatchEnabled: true }, viewer), forbidden);
 });
 
 test("memory workbench can count, correct, and retrieve expired history in a selected space", async () => {
   const { space } = await op<{ space: { id: string } }>("space.create", { name: "Memory workbench" });
   const { memoryId, revision } = await op<{ memoryId: string; revision: number }>("memory.upsert", {
-    kind: "fact", content: "Original observation", scope: "work", spaceId: space.id, sourceRefs: ["syno:manual:workbench"],
+    kind: "fact", content: "Original observation", tags: ["work"], spaceId: space.id, sourceRefs: ["syno:manual:workbench"],
   });
   const inbox = () => op<{
     counts: { memoryCandidates: number };
@@ -141,7 +141,7 @@ test("memory workbench can count, correct, and retrieve expired history in a sel
   assert.equal(old.content, "Original observation");
   await op("memory.invalidate", { memoryId, expectedRevision: corrected.revision, reason: "Outdated" });
 
-  const historical = { scope: "work", includeMixed: false, spaceId: space.id, status: "superseded" };
+  const historical = { tags: ["work"], spaceId: space.id, status: "superseded" };
   const getMemories = (input: unknown) => op<{ memories: Array<{ memoryId: string; content: string }> }>("memory.list", input);
   assert.deepEqual((await getMemories(historical)).memories, []);
   const history = await getMemories({ ...historical, includeOutOfWindow: true });
@@ -149,17 +149,17 @@ test("memory workbench can count, correct, and retrieve expired history in a sel
   assert.deepEqual((await getMemories({ ...historical, spaceId: workSpace, includeOutOfWindow: true })).memories, []);
 });
 
-test("scope inheritance and overrides apply to search, list, get, pack, and delegated writes", async () => {
-  const create = (spaceId: string, scope?: string) => op<{ node: { id: string; scope: string; classification: string } }>("node.create", {
-    spaceId, title: "isolation needle", scope, blocks: [{ type: "paragraph", text: "isolation needle" }],
+test("tag inheritance and policy apply to search, list, get, pack, and delegated writes", async () => {
+  const create = (spaceId: string, scope?: string) => op<{ node: { id: string; tags: string[]; sensitivity: string } }>("node.create", {
+    spaceId, title: "isolation needle", tags: scope ? [scope] : undefined, blocks: [{ type: "paragraph", text: "isolation needle" }],
   });
   const personal = (await create(personalSpace)).node;
   const work = (await create(workSpace)).node;
   const mixed = (await create(mixedSpace)).node;
   const explicit = (await create(personalSpace, "work")).node;
-  assert.deepEqual([personal.scope, personal.classification], ["personal", "restricted"]);
-  assert.deepEqual([work.scope, work.classification], ["work", "internal"]);
-  assert.deepEqual([mixed.scope, mixed.classification], ["mixed", "personal"]);
+  assert.deepEqual([personal.tags, personal.sensitivity], [["personal"], "restricted"]);
+  assert.deepEqual([work.tags, work.sensitivity], [["work"], "confidential"]);
+  assert.deepEqual([mixed.tags, mixed.sensitivity], [["mixed"], "normal"]);
   const expected = [work.id, explicit.id].sort();
   const hits = await op<{ hits: Array<{ nodeId: string }> }>("search", { query: "isolation needle" }, agent);
   assert.deepEqual(hits.hits.map((hit) => hit.nodeId).sort(), expected);
@@ -171,12 +171,12 @@ test("scope inheritance and overrides apply to search, list, get, pack, and dele
   assert.deepEqual(query.items.map((node) => node.id).sort(), expected);
   await assert.rejects(op("node.get", { nodeId: personal.id }, agent), forbidden);
   await assert.rejects(op("node.updateTitle", { nodeId: personal.id, title: "outside" }, owner, agent), forbidden);
-  await assert.rejects(op("node.updateProps", { nodeId: work.id, scope: "mixed" }, agent), forbidden);
+  await assert.rejects(op("node.updateProps", { nodeId: explicit.id, tags: [] }, agent), forbidden);
   assert.equal((await op<{ nodes: unknown[] }>("node.list", {})).nodes.length, 4);
-  const scoped = await contract("/documents/search", { query: "isolation needle", bot_ref: "bothub:bot:work-agent" }, agentPat.token);
+  const scoped = await contract("/documents/search", { query: "isolation needle", actor_ref: "ext:agent:work-agent" }, agentPat.token);
   assert.equal(scoped.statusCode, 200, scoped.body);
   assert.deepEqual(scoped.json().data.items.map((hit: { ref: string }) => hit.ref).sort(), expected.map(ref));
-  const badBot = await contract("/documents/get", { ref: ref(work.id), bot_ref: "syno:principal:" + ownerId }, agentPat.token);
+  const badBot = await contract("/documents/get", { ref: ref(work.id), actor_ref: "syno:principal:" + ownerId }, agentPat.token);
   assert.equal(badBot.statusCode, 403);
 });
 
@@ -206,13 +206,13 @@ test("managed workspaces skip existing scheduled dispatch and reject enabling ne
   const rule = { name: "scheduled work agent", spaceId: workSpace, triggerType: "schedule", cronExpr: "*/5 * * * *",
     actionType: "dispatch_agent", actionConfig: { agentId: agent.id, title: "Scheduled test", instruction: "Check work" } };
   const existing = (await op<{ rule: { id: string } }>("automation.create", rule)).rule;
-  await op("workspace.setJarvisManaged", { jarvisManaged: true });
+  await op("workspace.setAutomationPolicy", { scheduledDispatchEnabled: false });
   await pool.query("update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [existing.id]);
   const conflict = (error: unknown) => error instanceof AppError && error.code === "conflict";
   await assert.rejects(op("automation.create", rule), conflict);
   await assert.rejects(op("automation.update", { ruleId: existing.id, enabled: true }), conflict);
   assert.equal((await evaluateAutomationsForOutboxEvent(pool, registry, null)).matched, 0);
-  await op("workspace.setJarvisManaged", { jarvisManaged: false });
+  await op("workspace.setAutomationPolicy", { scheduledDispatchEnabled: true });
   assert.equal((await evaluateAutomationsForOutboxEvent(pool, registry, null)).executed, 1);
 });
 
@@ -248,10 +248,10 @@ test("contract mutations replay once, carry current revisions, and persist appro
   assert.equal((await contract("/documents/delete", deletion, agentPat.token)).json().error.approval_ref, proposal.json().error.approval_ref);
 });
 
-test("Jarvis accepts its OAuth audience and isolates it from REST", async () => {
+test("V1 accepts its OAuth audience and isolates it from REST", async () => {
   const exchange = (resource: string) => app.inject({ method: "POST", url: "/api/auth/agent-token",
     headers: { authorization: "Bearer " + agentPat.token }, payload: { resource } });
-  const audience = await exchange("http://localhost:8787/api/jarvis/v1");
+  const audience = await exchange("http://localhost:8787/api/v1");
   assert.equal(audience.statusCode, 200, audience.body);
   const tok = audience.json().access_token as string;
   assert.ok(tok);
@@ -278,12 +278,12 @@ test("concurrent requests with one idempotency key create one document", async (
   assert.deepEqual((await contract("/documents/create", args)).json().data, first.json().data);
 });
 
-test("scoped space discovery and explicit grant matrices handle visible descendants", async () => {
-  const hidden = (await op<{ space: { id: string } }>("space.create", { name: "hidden matrix space", defaultScope: "personal" })).space.id;
+test("tag-based space discovery and explicit grant matrices handle visible descendants", async () => {
+  const hidden = (await op<{ space: { id: string } }>("space.create", { name: "hidden matrix space", defaultTags: ["personal"] })).space.id;
   const create = async (spaceId: string, title: string, options: Record<string, unknown> = {}) =>
     (await op<{ node: { id: string } }>("node.create", { spaceId, title, ...options })).node.id;
   const invisibleParent = await create(personalSpace, "private ancestor");
-  const child = await create(personalSpace, "visible scoped child", { parentId: invisibleParent, scope: "work" });
+  const child = await create(personalSpace, "visible scoped child", { parentId: invisibleParent, tags: ["work"] });
   const workParent = await create(workSpace, "visible ancestor without direct grant");
   const workChild = await create(workSpace, "visible scoped grandchild", { parentId: workParent });
   for (const nodeId of [child, workChild]) {
@@ -298,7 +298,7 @@ test("scoped space discovery and explicit grant matrices handle visible descenda
   assert.ok(!ids.includes(invisibleParent) && !ids.includes(hidden));
 });
 
-test("Jarvis updates to verified documents require L3 approval even at trust level four", async () => {
+test("V1 updates to verified documents require L3 approval even at trust level four", async () => {
   const node = (await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "verified contract target" })).node;
   const verified = await op<{ node: { revision: number } }>("node.setReviewState", { nodeId: node.id, reviewState: "verified" });
   const update = await contract("/documents/update", { ref: ref(node.id), idempotency_key: "verified-review",
@@ -312,7 +312,7 @@ test("Jarvis updates to verified documents require L3 approval even at trust lev
   assert.equal((await pool.query("select risk_class from proposals where id = $1", [proposalId])).rows[0].risk_class, 3);
 });
 
-test("scoped and delegated metadata reads hide private targets and redact stale source titles", async () => {
+test("tag-restricted and delegated metadata reads hide private targets and redact stale source titles", async () => {
   const hiddenTitle = "private-metadata-marker";
   const { node: secret } = await op<{ node: { id: string } }>("node.create", { spaceId: personalSpace, title: hiddenTitle });
   const { node: scopedSource } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "work source" });
@@ -371,9 +371,10 @@ test("scoped and delegated metadata reads hide private targets and redact stale 
 
 test("delete proposal effects list only descendants visible to both actors", async () => {
   const create = async (title: string, parentId?: string, scope?: string) =>
-    (await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, parentId, scope, title })).node.id;
+    (await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, parentId, tags: scope ? [scope] : undefined, title })).node.id;
   const root = await create("proposal parent");
-  const hiddenChild = await create("private descendant title", root, "personal");
+  const hiddenChild = await create("private descendant title", root, "proposal-private");
+  await op("agent.update", { agentId: agent.id, denyTags: ["proposal-private"] });
   await create("visible grandchild title", hiddenChild, "work");
   const { proposal } = await op<{ proposal: { id: string } }>("node.delete", { nodeId: root }, agent);
   const list = async (viewer: PrincipalRow, actBy?: PrincipalRow) => {
@@ -389,9 +390,10 @@ test("delete proposal effects list only descendants visible to both actors", asy
     assert.doesNotMatch(effects, /private descendant title/);
   }
   assert.match(await list(owner), /private descendant title/);
+  await op("agent.update", { agentId: agent.id, denyTags: [] });
 });
 
-test("MCP task reads recheck narrowed agent scopes for direct and delegated callers", async () => {
+test("MCP task reads recheck narrowed agent tag policies for direct and delegated callers", async () => {
   const create = async (spaceId: string) =>
     (await op<{ node: { id: string } }>("node.create", { spaceId, title: "task target" })).node.id;
   const personal = await create(personalSpace);
@@ -403,7 +405,7 @@ test("MCP task reads recheck narrowed agent scopes for direct and delegated call
     });
     return output.body as { result?: { tasks?: Array<{ id: string }>; task?: { id: string } }; error?: { data?: { code: string } } };
   };
-  await op("agent.update", { agentId: agent.id, allowedScopes: null });
+  await op("agent.update", { agentId: agent.id, allowTags: null });
   try {
     const assign = (title: string, target: { nodeId?: string; spaceId?: string } = {}) =>
       op<{ taskId: string }>("agent.dispatchTask", { agentId: agent.id, title, instruction: title, ...target });
@@ -414,7 +416,7 @@ test("MCP task reads recheck narrowed agent scopes for direct and delegated call
     for (const { taskId } of [privateTask, privateSpaceTask]) {
       assert.equal((await mcp(agent, null, "tasks/get", { taskId })).result?.task?.id, taskId);
     }
-    await op("agent.update", { agentId: agent.id, allowedScopes: ["work"] });
+    await op("agent.update", { agentId: agent.id, allowTags: ["work"] });
     for (const [principal, actBy] of [[agent, null], [agent, owner], [owner, agent]] as const) {
       const result = await mcp(principal, actBy, "tasks/list", { mine: true });
       const listedIds = result.result?.tasks?.map(({ id }) => id);
@@ -429,11 +431,11 @@ test("MCP task reads recheck narrowed agent scopes for direct and delegated call
       }
     }
   } finally {
-    await op("agent.update", { agentId: agent.id, allowedScopes: ["work"] });
+    await op("agent.update", { agentId: agent.id, allowTags: ["work"] });
   }
 });
 
-test("Jarvis search ranks the same window across pages with mixed trust tiers", async () => {
+test("V1 search ranks the same window across pages with mixed trust tiers", async () => {
   const trusted = ulid();
   const term = "windowrankingfixture";
   await pool.query(`insert into nodes (id,workspace_id,space_id,type,title,plain_text,sort_key,created_by,updated_by,review_state,updated_at)
@@ -452,27 +454,29 @@ test("Jarvis search ranks the same window across pages with mixed trust tiers", 
   assert.notEqual(next.json().data.items[0].ref, page.json().data.items[0].ref);
 });
 
-test("inherited tags and collection numbering survive revision restoration and scope filtering", async () => {
+test("inherited tags and collection numbering survive revision restoration and tag filtering", async () => {
   const { node: collection } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, type: "collection", title: "numbered records" });
   await op("collection.updateSchema", { collectionId: collection.id,
     fields: [{ id: "uid", name: "ID", type: "uniqueId", uniqueIdPrefix: "ID-" }],
   });
-  const create = () => op<{ node: { id: string; scope: string; classification: string } }>("record.create", { collectionId: collection.id, values: {} });
+  const create = () => op<{ node: { id: string; tags: string[]; sensitivity: string } }>("record.create", { collectionId: collection.id, values: {} });
   const first = (await create()).node;
-  await op("node.updateProps", { nodeId: first.id, scope: "personal" });
+  await op("node.updateProps", { nodeId: first.id, tags: ["collection-private"] });
+  await op("agent.update", { agentId: agent.id, denyTags: ["collection-private"] });
   const second = (await create()).node;
-  assert.deepEqual([second.scope, second.classification], ["work", "internal"]);
+  assert.deepEqual([second.tags, second.sensitivity], [["work"], "confidential"]);
   const query = (recordId?: string) => op<{ rows: Array<{ id: string; props: { uid: string } }> }>("collection.query", { collectionId: collection.id, recordId }, agent);
   const list = await query();
   assert.deepEqual(list.rows.map(({ id, props }) => [id, props.uid]), [[second.id, "ID-2"]]);
   assert.deepEqual((await query(second.id)).rows, list.rows);
+  await op("agent.update", { agentId: agent.id, denyTags: [] });
   const { node } = await op<{ node: { id: string } }>("node.create", { spaceId: workSpace, title: "restore inherited revision" });
   const snapshot = await op<{ revision: { id: string } }>("node.createRevision", { nodeId: node.id });
   await op("node.updateTitle", { nodeId: node.id, title: "changed title" });
-  const restored = await op<{ node: { scope: string; classification: string; revision: number } }>("node.restoreRevision", {
+  const restored = await op<{ node: { tags: string[]; sensitivity: string; revision: number } }>("node.restoreRevision", {
     nodeId: node.id, revisionId: snapshot.revision.id,
   });
-  assert.deepEqual([restored.node.scope, restored.node.classification, restored.node.revision], ["work", "internal", 3]);
+  assert.deepEqual([restored.node.tags, restored.node.sensitivity, restored.node.revision], [["work"], "confidential", 3]);
 });
 
 test("restoring a pruned relation returns the final revision and tag undo restores inheritance", async () => {
@@ -490,21 +494,21 @@ test("restoring a pruned relation returns the final revision and tag undo restor
   assert.equal(restored.node.props.target, undefined);
   assert.equal(restored.node.revision, deleted.revision + 2);
   const tagged = await op<{ node: { revision: number }; changeId: string }>("node.updateProps", {
-    nodeId: source.id, expectedRevision: restored.node.revision, scope: "personal", classification: "restricted",
+    nodeId: source.id, expectedRevision: restored.node.revision, tags: ["personal"], sensitivity: "restricted",
   });
   await op("change.undo", { changeId: tagged.changeId });
-  const after = await op<{ node: { scope: string; classification: string; revision: number } }>("node.get", { nodeId: source.id });
-  assert.deepEqual([after.node.scope, after.node.classification, after.node.revision], ["work", "internal", tagged.node.revision + 1]);
-  const stored = await pool.query("select scope, classification from nodes where id = $1", [source.id]);
-  assert.deepEqual(stored.rows[0], { scope: null, classification: null });
+  const after = await op<{ node: { tags: string[]; sensitivity: string; revision: number } }>("node.get", { nodeId: source.id });
+  assert.deepEqual([after.node.tags, after.node.sensitivity, after.node.revision], [["work"], "confidential", tagged.node.revision + 1]);
+  const stored = await pool.query("select tags, sensitivity from nodes where id = $1", [source.id]);
+  assert.deepEqual(stored.rows[0], { tags: [], sensitivity: null });
 
   const { session } = await op<{ session: { id: string } }>("session.create", { title: "tag undo" }, agent);
-  const taggedInSession = await registry.execute("node.updateProps", { nodeId: source.id, scope: "mixed", classification: "public" }, {
+  const taggedInSession = await registry.execute("node.updateProps", { nodeId: source.id, tags: ["mixed"], sensitivity: "public" }, {
     ...context(owner), sessionId: session.id,
   }) as { node: { revision: number } };
   await op("session.undo", { sessionId: session.id });
-  const read = await op<{ node: { scope: string; classification: string; revision: number } }>("node.get", { nodeId: source.id });
-  assert.deepEqual([read.node.scope, read.node.classification, read.node.revision], ["work", "internal", taggedInSession.node.revision + 1]);
+  const read = await op<{ node: { tags: string[]; sensitivity: string; revision: number } }>("node.get", { nodeId: source.id });
+  assert.deepEqual([read.node.tags, read.node.sensitivity, read.node.revision], [["work"], "confidential", taggedInSession.node.revision + 1]);
 });
 
 test("live grant revocation invalidates cursors, download tickets, and idempotent replays", async () => {
@@ -531,4 +535,104 @@ test("live grant revocation invalidates cursors, download tickets, and idempoten
   assert.equal(expired.json().error.code, "cursor_expired");
   assert.equal((await download()).statusCode, 403);
   assert.ok([403, 404].includes((await contract("/documents/create", create, agentPat.token)).statusCode));
+});
+
+test("normalizes tag writes, counts inherited tags and renames tags across editable resources", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", {
+    name: "多标签回归", defaultTags: [" #架构 ", "架构"], defaultSensitivity: "confidential",
+  });
+  type TagNode = { id: string; tags: string[]; ownTags: string[]; props: Record<string, unknown>; revision: number; sensitivity: string };
+  const { node } = await op<{ node: TagNode }>("node.create", {
+    spaceId: space.id, title: "tag normalization fixture", props: { tags: [" #架构 ", "##idea", " idea ", " 新　主题 ", " "] },
+  });
+  assert.deepEqual(node.ownTags, ["架构", "idea", "新 主题"]);
+  assert.deepEqual(node.props.tags, node.ownTags);
+  assert.equal(node.sensitivity, "confidential");
+  const duplicate = await op<{ node: TagNode }>("node.duplicate", { nodeId: node.id });
+  assert.deepEqual(duplicate.node.props.tags, node.ownTags);
+  const cleared = await op<{ node: TagNode }>("node.updateProps", { nodeId: duplicate.node.id, props: { tags: null } });
+  assert.deepEqual(cleared.node.tags, ["架构"]);
+  assert.deepEqual(cleared.node.ownTags, []);
+  assert.equal(cleared.node.props.tags, undefined);
+  await assert.rejects(op("node.updateProps", { nodeId: node.id, props: { tags: ["control\ncharacter"] } }), { code: "bad_request" });
+  const memory = await op<{ memoryId: string }>("memory.upsert", {
+    spaceId: space.id, kind: "fact", content: "Tag count fixture", tags: ["架构"], sourceRefs: ["example.dev:capture:voice-9"],
+  });
+  const response = await contract("/tags/list", { query: "架", space_ref: spaceRef(space.id) });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json().data.tags, [{ tag: "架构", nodeCount: 2, memoryCount: 1, totalCount: 3 }]);
+  const nodesOnly = await op<{ tags: unknown[] }>("tag.list", { query: "架", spaceId: space.id, includeMemories: false });
+  assert.deepEqual(nodesOnly.tags, [{ tag: "架构", nodeCount: 2, memoryCount: 0, totalCount: 2 }]);
+  const rename = await op("tag.rename", { fromTag: "#架构", toTag: "idea" });
+  assert.deepEqual(rename, { fromTag: "架构", toTag: "idea", updatedSpaces: 1, updatedNodes: 1, updatedMemories: 1 });
+  const next = await op<{ node: TagNode }>("node.get", { nodeId: node.id });
+  assert.deepEqual(next.node.props.tags, ["idea", "新 主题"]);
+  assert.deepEqual(next.node.tags, next.node.ownTags);
+  assert.equal(next.node.revision, node.revision + 1);
+  const inherited = await op<{ node: TagNode }>("node.get", { nodeId: duplicate.node.id });
+  assert.deepEqual(inherited.node.tags, ["idea"]);
+  assert.deepEqual(inherited.node.ownTags, []);
+  const lookup = await contract("/memories/get", { memory_ref: "syno:memory:" + memory.memoryId, tags: ["idea"] });
+  assert.equal(lookup.statusCode, 200, lookup.body);
+  assert.equal(lookup.json().data.revision, 2);
+  assert.deepEqual(await op("tag.rename", { fromTag: "idea", toTag: null }),
+    { fromTag: "idea", toTag: null, updatedSpaces: 1, updatedNodes: 1, updatedMemories: 1 });
+});
+
+test("deny tags override allow tags for direct and delegated access, including event subscriptions", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", { name: "工作边界", defaultTags: ["工作"] });
+  const title = "tag-policy-boundary-needle";
+  const create = (tags: string[], label = title) => op<{ node: { id: string; tags: string[] } }>("node.create", {
+    spaceId: space.id, title: label, tags,
+  });
+  const { node: sensitive } = await create(["idea", "隐私"]);
+  await create(["idea"]);
+
+  const { node: visible } = await create([], "Visible target");
+  await op("node.setBlocks", { nodeId: sensitive.id, blocks: [{ type: "paragraph", content: [{ type: "text", text: "Visible target",
+    marks: [{ type: "link", attrs: { href: "/p/" + visible.id } }] }] }] });
+  await op("grant.create", { subject: "principal:" + agent.id, object: "workspace:" + workspaceId, relation: "viewer" });
+  const { proposal } = await op<{ proposal: { id: string } }>("proposal.create", {
+    title, changes: [{ op: "node.updateTitle", input: { nodeId: sensitive.id, title } }],
+  });
+  await pool.query(`insert into agent_tasks (id,workspace_id,assignee_agent_id,delegated_by_principal_id,node_id,space_id,title,instructions)
+    values ($1,$2,$3,$4,$5,$6,$7,$7)`, [ulid(), workspaceId, agent.id, ownerId, sensitive.id, space.id, title]);
+  await op("agent.update", { agentId: agent.id, allowTags: ["工作"], denyTags: [] });
+  assert.deepEqual(sensitive.tags, ["idea", "隐私", "工作"]);
+  assert.ok(await op("node.get", { nodeId: sensitive.id }, agent));
+  const links = await op<{ backlinks: Array<{ sourceNodeId: string }> }>("node.backlinks", { nodeId: visible.id }, agent);
+  assert.ok(links.backlinks.some(({ sourceNodeId }) => sourceNodeId === sensitive.id));
+  const page = await contract("/documents/search", { query: title, limit: 1, tags: ["工作", "idea"] }, agentPat.token);
+  assert.equal(page.statusCode, 200, page.body);
+  assert.ok(page.json().data.next_cursor);
+  const subscription = await contract("/events/subscribe", { name: "tag-policy-boundary", tag_filter: ["工作"], idempotency_key: ulid() }, agentPat.token);
+  assert.equal(subscription.statusCode, 200, subscription.body);
+  const subscriptionRef = subscription.json().data.subscription_ref;
+  const before = await contract("/events/read", { subscription_ref: subscriptionRef }, agentPat.token);
+  assert.equal(before.statusCode, 200, before.body);
+  assert.ok(before.json().data.events.some((event: { subject: string }) => event.subject === ref(sensitive.id)));
+  try {
+    await op("agent.update", { agentId: agent.id, denyTags: ["隐私"] });
+    await assert.rejects(op("node.get", { nodeId: sensitive.id }, agent), forbidden);
+    await assert.rejects(op("node.get", { nodeId: sensitive.id }, owner, agent), forbidden);
+    assert.ok(await op("node.get", { nodeId: sensitive.id }));
+    for (const [name, args] of [["search", { query: title }], ["node.query", { tags: ["工作", "idea"] }],
+      ["node.list", { spaceId: space.id }], ["node.backlinks", { nodeId: visible.id }], ["context.pack", { spaceId: space.id, query: title }], ["change.list", {}],
+      ["proposal.list", {}], ["agent.listTasks", {}]] as const) {
+      for (const result of [await op(name, args, agent), await op(name, args, owner, agent)]) {
+        assert.ok(!JSON.stringify(result).includes(sensitive.id), name);
+      }
+    }
+    await assert.rejects(op("proposal.listReviews", { proposalId: proposal.id }, owner, agent), forbidden);
+    const expired = await contract("/documents/search", { query: title, tags: ["工作", "idea"], cursor: page.json().data.next_cursor }, agentPat.token);
+    assert.equal(expired.json().error.code, "cursor_expired");
+    const renew = await contract("/events/subscribe", { name: "tag-policy-boundary", tag_filter: ["工作"], idempotency_key: ulid() }, agentPat.token);
+    assert.equal(renew.statusCode, 200, renew.body);
+    const after = await contract("/events/read", { subscription_ref: subscriptionRef }, agentPat.token);
+    assert.equal(after.statusCode, 200, after.body);
+    assert.ok(after.json().data.events.length > 0);
+    assert.ok(after.json().data.events.every((event: { subject: string }) => event.subject !== ref(sensitive.id)));
+  } finally {
+    await op("agent.update", { agentId: agent.id, allowTags: ["work"], denyTags: [] });
+  }
 });

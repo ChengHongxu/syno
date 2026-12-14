@@ -35,7 +35,7 @@ import { registerPasswordAuthRoutes } from "./password-auth.js";
 import { registerPublicShareRoutes } from "./share.js";
 import { registerPortabilityRoutes } from "./portability.js";
 import { registerSystemOpsRoutes, registerStaticWebRoutes, registerAuditExportRoutes } from "./system-ops.js";
-import { registerJarvisContractRoutes } from "./jarvis-adapter.js";
+import { registerV1ApiRoutes } from "./v1-api.js";
 import { registerBookmarkMetaRoutes } from "./bookmark-meta.js";
 import { createCollab } from "./collab.js";
 import { AgentActivityTracker } from "./presence.js";
@@ -358,7 +358,7 @@ export function buildServer(
     const method = req.method.toUpperCase();
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
     const path = req.url.split("?")[0] ?? "";
-    if (path.startsWith("/api/jarvis/v1/")) return;
+    if (path.startsWith("/api/v1/")) return;
     if (!path.startsWith("/api/") && path !== "/oauth/authorize/decision") return;
     if (req.headers.authorization) return;
     if (!parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME)) return;
@@ -413,7 +413,7 @@ export function buildServer(
       collab.broadcastNodeStateless(nodeId, { type: "proposal-updated", nodeId });
     },
   };
-  registerJarvisContractRoutes(app, cfg, pool, registry, resolveReq, { embeddingProvider, ...collabNotifications });
+  registerV1ApiRoutes(app, cfg, pool, registry, resolveReq, { embeddingProvider, ...collabNotifications });
 
   let healthMigCache: {
     status: Awaited<ReturnType<typeof getMigrationStatus>>;

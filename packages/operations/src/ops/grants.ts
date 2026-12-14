@@ -568,14 +568,14 @@ export const grantMatrix = defineOp({
           const ancRes = await c.query<RawMatrixNode>(
             `with recursive anc as (
                select p.id, p.workspace_id, p.space_id, p.parent_id, p.type, p.title,
-                      p.review_state, p.sort_key, p.scope, false as has_explicit, 0 as depth, array[p.id] as visited
+                      p.review_state, p.sort_key, p.tags, false as has_explicit, 0 as depth, array[p.id] as visited
                  from nodes p
                 where p.workspace_id = $1
                   and p.deleted_at is null
                   and p.id = any($2::text[])
                union all
                select gp.id, gp.workspace_id, gp.space_id, gp.parent_id, gp.type, gp.title,
-                      gp.review_state, gp.sort_key, gp.scope, false as has_explicit, anc.depth + 1, anc.visited || gp.id
+                      gp.review_state, gp.sort_key, gp.tags, false as has_explicit, anc.depth + 1, anc.visited || gp.id
                  from nodes gp
                  join anc on gp.id = anc.parent_id
                 where gp.workspace_id = $1
@@ -586,7 +586,7 @@ export const grantMatrix = defineOp({
              select a.id, a.space_id, a.parent_id, a.type, a.title, a.review_state, a.sort_key, a.has_explicit
                from (
                  select distinct on (id)
-                        id, workspace_id, space_id, parent_id, type, title, review_state, sort_key, scope, has_explicit
+                        id, workspace_id, space_id, parent_id, type, title, review_state, sort_key, tags, has_explicit
                    from anc
                   order by id
                ) a

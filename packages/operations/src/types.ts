@@ -40,6 +40,7 @@ export interface Target {
    * 仅用于操作内部已逐行执行 ACL 过滤或仅读写主体自身数据的跨空间操作（如收件箱）。
    */
   anyScope?: boolean;
+  useResultingTags?: boolean;
 }
 
 /**
@@ -78,9 +79,8 @@ export interface OpContext {
   embeddingProvider?: EmbeddingProviderLike | null;
   /** 可选请求取消信号（用于 MCP notifications/cancelled 或客户端断连中断） */
   signal?: AbortSignal;
-  /** Document-only scoped pagination for the Jarvis HTTP contract. */
-  documentSearch?: { scopes: import("@syno/db").Scope[]; limit: number; offset: number };
-  memoryMutationScope?: import("@syno/db").Scope;
+  /** Document-only scoped pagination for the V1 HTTP contract. */
+  documentSearch?: { limit: number; offset: number };
   /** 可选长任务进度回调（用于 MCP notifications/progress 与 Agent 在线步骤流） */
   reportProgress?: (progress: number, total?: number, message?: string) => void;
   /**

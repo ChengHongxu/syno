@@ -34,8 +34,8 @@ import {
   spaceAddGuideline,
   spaceCreate,
   spaceUpdate,
-  workspaceGetJarvisManaged,
-  workspaceSetJarvisManaged,
+  workspaceGetAutomationPolicy,
+  workspaceSetAutomationPolicy,
   spaceDeleteGuideline,
   spaceList,
   spaceListGuidelines,
@@ -53,7 +53,8 @@ import {
   recordUpdate,
 } from "./ops/collections.js";
 import { search } from "./ops/search.js";
-import { memoryUpsert, memoryList, memoryGet, memoryReview, memoryInvalidate, memoryDelete } from "./ops/memories.js";
+import { tagList, tagRename } from "./ops/tags.js";
+import { memoryUpsert, memoryList, memoryGet, memoryReview, memoryInvalidate, memoryDelete, memoryPromoteToNode } from "./ops/memories.js";
 export { MIN_TRUST_TIERS } from "./epistemic.js";
 import { contextPack } from "./epistemic.js";
 import {
@@ -216,11 +217,15 @@ export * from "./types.js";
 export * from "@syno/blocks";
 export {
   assertAccess,
-  assertScope,
+  assertTags,
   assertExpectedRevision,
   effectiveNodeTagsSql,
-  ScopeSchema,
-  ClassificationSchema,
+  TagsSchema,
+  TagMatchSchema,
+  ExternalRefSchema,
+  subjectAllowsTagsSql,
+  normalizeTags,
+  SensitivitySchema,
   RevisionSchema,
   assertDelegatedAccess,
   accessSubjects,
@@ -536,8 +541,8 @@ const ALL: AnyOp[] = [
   spaceList,
   spaceCreate,
   spaceUpdate,
-  workspaceGetJarvisManaged,
-  workspaceSetJarvisManaged,
+  workspaceGetAutomationPolicy,
+  workspaceSetAutomationPolicy,
   workspaceSetAgentsFrozen,
   workspaceGetAgentsFrozen,
   spaceAddGuideline,
@@ -576,6 +581,9 @@ const ALL: AnyOp[] = [
   memoryReview,
   memoryInvalidate,
   memoryDelete,
+  memoryPromoteToNode,
+  tagList,
+  tagRename,
   contextPack,
   changeList,
   changeVerify,

@@ -2,10 +2,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button, Input, Modal, Tag, Textarea } from "@syno/ui";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { callOp, SynoApiError } from "../lib/api.ts";
-import { CONTENT_SCOPES, SCOPE_LABELS } from "../lib/scope-labels.ts";
 import type { InboxSpaceOption } from "./inbox-space.ts";
 import {
-  CLASSIFICATION_LABELS, MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, VISIBILITY_LABELS,
+  SENSITIVITY_LABELS, MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, VISIBILITY_LABELS,
   conflictingMemoryIds, formatMemorySource, memoryStatusLabel, type MemoryItem,
 } from "./memory-inbox.ts";
 import styles from "./MemoryInboxSection.module.css";
@@ -39,7 +38,7 @@ function localExpiry(value: string | null) {
 
 function memoryDraft(item: MemoryItem) {
   return {
-    content: item.content, scope: item.scope, visibility: item.visibility, classification: item.classification,
+    content: item.content, tags: item.tags.join(","), visibility: item.visibility, sensitivity: item.sensitivity,
     semanticKey: item.semanticKey ?? "", validTo: localExpiry(item.validTo),
     botPrincipalId: item.botPrincipalId ?? "", spaceId: item.spaceId ?? "",
   };
@@ -117,6 +116,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
       ...(correcting ? { correctActive: true } : {}),
       ...(supersedeConflicts ? { supersedeConflicts: true } : {}),
       ...draft,
+      tags: draft.tags.split(","),
       content: draft.content === item.content ? item.content : draft.content.trim(),
       semanticKey: draft.semanticKey === item.semanticKey ? item.semanticKey : (draft.semanticKey.trim() || null),
       botPrincipalId: draft.visibility === "bot" ? draft.botPrincipalId : null,
@@ -142,7 +142,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
   return (
     <article className={styles.detail} aria-label="记忆详情">
       <div className={styles.tags}>
-        <Tag size="sm" color="teal">{SCOPE_LABELS[item.scope]}</Tag>
+        {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">{tag}</Tag>)}
         <Tag size="sm">{MEMORY_KIND_LABELS[item.kind]}</Tag>
         <Tag size="sm">{memoryStatusLabel(item)}</Tag>
       </div>
@@ -153,17 +153,9 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
             <Textarea value={draft.content} onChange={(event) => change("content", event.target.value)} rows={4}
               maxLength={8000} disabled={busy} required />
           </label>
-          <div className={styles.field} role="group" aria-label="内容标签">
-            <span>内容标签</span>
-            <div className={styles.scopeFilters}>
-              {CONTENT_SCOPES.map((scope) => (
-                <Button key={scope} type="button" size="sm" variant="ghost" disabled={busy}
-                  aria-pressed={draft.scope === scope} onClick={() => change("scope", scope)}>
-                  {SCOPE_LABELS[scope]}
-                </Button>
-              ))}
-            </div>
-          </div>
+          <label className={styles.field}>内容标签（逗号分隔）
+            <input value={draft.tags} disabled={busy} onChange={(event) => change("tags", event.target.value)} />
+          </label>
           <div className={styles.fields}>
             <label className={styles.field}>可见范围
               <select value={draft.visibility} onChange={(event) => change("visibility", event.target.value as MemoryItem["visibility"])} disabled={busy}>
@@ -171,8 +163,8 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
               </select>
             </label>
             <label className={styles.field}>信息级别
-              <select value={draft.classification} onChange={(event) => change("classification", event.target.value as MemoryItem["classification"])} disabled={busy}>
-                {Object.entries(CLASSIFICATION_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              <select value={draft.sensitivity} onChange={(event) => change("sensitivity", event.target.value as MemoryItem["sensitivity"])} disabled={busy}>
+                {Object.entries(SENSITIVITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
             {draft.visibility === "bot" && (
@@ -240,7 +232,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
         </dd>
         <dt>有效期</dt><dd>{formatDateTime.format(new Date(item.validFrom))} 至 {item.validTo ? formatDateTime.format(new Date(item.validTo)) : "长期"}</dd>
         {!editing && <><dt>可见范围</dt><dd>{VISIBILITY_LABELS[item.visibility]}</dd>
-          <dt>信息级别</dt><dd>{CLASSIFICATION_LABELS[item.classification]}</dd></>}
+          <dt>信息级别</dt><dd>{SENSITIVITY_LABELS[item.sensitivity]}</dd></>}
         {item.invalidationReason && <><dt>失效原因</dt><dd>{item.invalidationReason}</dd></>}
         {item.reviewReason && <><dt>审核说明</dt><dd>{item.reviewReason}</dd></>}
       </dl>

@@ -17,7 +17,7 @@ import { appendDeletionLedger, OperationRegistry, type OpContext } from "@syno/o
 import { canonicalJson, sha256Hex, ulid } from "@syno/shared";
 import { buildServer } from "./http.js";
 import { mintToken, resolveBearer } from "./auth.js";
-import { registerJarvisContractRoutes } from "./jarvis-adapter.js";
+import { registerV1ApiRoutes } from "./v1-api.js";
 import type { Config } from "./config.js";
 import { createBackup, inspectBackup, restoreBackup } from "../../../scripts/lib/ops-backup.js";
 
@@ -247,7 +247,7 @@ test("当前数据库备份、SHA-256 篡改防护、恢复到新库及审计验
   const server = buildServer(cfg, dstPool, registry);
   try {
     const restoredNode = (
-      await dstPool.query<{ title: string }>("select title from nodes where id = $1", [createdDocId])
+      await withReadClient(dstPool, workspaceId, (c) => c.query<{ title: string }>("select title from nodes where id = $1", [createdDocId]))
     ).rows[0];
     assert.equal(restoredNode?.title, "容灾演练文档");
 
@@ -326,7 +326,7 @@ test("external ledger prevents resurrection of purged documents and deleted memo
     mcpResource: "https://syno.example.com/mcp", collabPath: "/collab", collabDebounceMs: 2000, collabVerbose: false });
   const eventRouter = (databaseUrl: string, pool: pg.Pool) => {
     const server = Fastify();
-    registerJarvisContractRoutes(server, config(databaseUrl), pool, registry,
+    registerV1ApiRoutes(server, config(databaseUrl), pool, registry,
       (req, audience) => resolveBearer(pool, req.headers.authorization, audience), {});
     return server;
   };
@@ -334,9 +334,9 @@ test("external ledger prevents resurrection of purged documents and deleted memo
   const restoredServer = eventRouter(targetOwnerUrl, dst);
   const contract = async (server: typeof sourceServer, path: string, payload: Record<string, unknown>,
     actor = token, expectedStatus = 200) => {
-    const response = await server.inject({ method: "POST", url: "/api/jarvis/v1" + path,
+    const response = await server.inject({ method: "POST", url: "/api/v1" + path,
       headers: { authorization: "Bearer " + actor.token },
-      payload: { request_id: ulid(), correlation_id: "backup-regression", scope: "mixed", idempotency_key: ulid(), ...payload } });
+      payload: { request_id: ulid(), correlation_id: "backup-regression", idempotency_key: ulid(), ...payload } });
     assert.equal(response.statusCode, expectedStatus, response.body);
     return response.json().data;
   };
@@ -347,8 +347,8 @@ test("external ledger prevents resurrection of purged documents and deleted memo
       await c.query("insert into workspaces (id,slug,name) values ($1,$1,'Deletion replay')", [workspaceId]);
       const owner = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
         values ($1,$2,'human','owner','Owner') returning *`, [ownerId, workspaceId])).rows[0]!;
-      await c.query(`insert into principals (id,workspace_id,kind,handle,display_name,owner_id,allowed_scopes)
-        values ($1,$2,'agent','bot','Bot',$3,array['mixed'])`, [botId, workspaceId, ownerId]);
+      await c.query(`insert into principals (id,workspace_id,kind,handle,display_name,owner_id,allow_tags)
+        values ($1,$2,'agent','bot','Bot',$3,null)`, [botId, workspaceId, ownerId]);
       await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
         values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3),
           ($4,$2,'principal:'||$5,'viewer','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId, ulid(), botId]);
@@ -375,7 +375,7 @@ test("external ledger prevents resurrection of purged documents and deleted memo
     assert.ok(!existsSync(ledgerPath));
     await op("memory.review", { memoryId, expectedRevision: 1, decision: "confirm", visibility: "owner", botPrincipalId: null });
     const { memoryId: laterMemoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", content: "Created after backup",
-      sourceRefs: ["bothub:execution:backup"], expectedRevision: 0 });
+      sourceRefs: ["ext:task:backup"], expectedRevision: 0 });
     await op("node.move", { nodeId: moved.id, parentId: null });
     await op("node.delete", { nodeId: doc.id });
     await op("node.emptyTrash", { spaceId: space.id });
@@ -414,6 +414,8 @@ test("external ledger prevents resurrection of purged documents and deleted memo
         and (content_scrubbed_at is null or after_doc is not null or inverse is not null or payload->>'scrubbed' <> 'true')`,
       [[doc.id, child.id], memoryId])).rowCount, 0);
     });
+    await contract(restoredServer, "/events/subscribe", subscribe);
+    await contract(restoredServer, "/events/subscribe", subscribe, botToken);
     const read = await contract(restoredServer, "/events/read", { subscription_ref: subscription.subscription_ref });
     assert.equal(read.events.length, 4);
     const botRead = await contract(restoredServer, "/events/read", { subscription_ref: botSubscription.subscription_ref }, botToken);
@@ -482,7 +484,7 @@ test("no-migrate verifies legacy audits and refuses matching deletion replay bef
     await admin.query(`create database ${targetName} owner ${owner}`);
     const legacyUrl = databaseUrl(sourceOwnerUrl, legacyName);
     const targetUrl = databaseUrl(targetOwnerUrl, targetName);
-    await migrate(legacyUrl, () => {}, { targetVersion: "0035_scope_revision_and_idempotency.sql" });
+    await migrate(legacyUrl, () => {}, { targetVersion: "0035_tags_revision_and_idempotency.sql" });
     const legacy = new pg.Pool({ connectionString: legacyUrl });
     const target = new pg.Pool({ connectionString: targetUrl });
     const workspaceId = ulid();
@@ -508,7 +510,7 @@ test("no-migrate verifies legacy audits and refuses matching deletion replay bef
       const backup = await createBackup({ databaseUrl: legacyUrl, outDir: directory, filesDir: join(directory, "files"),
         deletionLedgerPath: ledgerPath, log: () => {} });
       const entry = { workspaceId, resourceId: nodeId, resourceKind: "document" as const, deletionRef: "syno:deletion:" + ulid(),
-        revision: "2", scope: "mixed" as const, classification: "personal" as const, spaceId, deletedBy: principalId, deletedAt: new Date(), reason: null };
+        revision: "2", tags: ["mixed"], sensitivity: "normal" as const, spaceId, deletedBy: principalId, deletedAt: new Date(), reason: null };
       await appendDeletionLedger(ledgerPath, [{ ...entry, workspaceId: ulid(), deletionRef: "syno:deletion:" + ulid() }]);
       const restored = await restoreBackup({ ...args, archivePath: backup.archivePath });
       assert.equal(restored.replayedDeletions, 0);

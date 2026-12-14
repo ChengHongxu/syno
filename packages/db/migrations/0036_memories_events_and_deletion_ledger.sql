@@ -1,9 +1,9 @@
 create table if not exists memories (
   id text primary key,
   workspace_id text not null references workspaces(id) on delete cascade,
-  scope text not null default 'mixed' check (scope in ('personal', 'work', 'mixed')),
+  tags text[] not null default '{}'::text[],
   visibility text not null default 'owner' check (visibility in ('owner', 'bot', 'project')),
-  classification text not null default 'personal' check (classification in ('public', 'personal', 'internal', 'restricted')),
+  sensitivity text not null default 'normal' check (sensitivity in ('public', 'normal', 'confidential', 'restricted')),
   owner_principal_id text not null references principals(id),
   bot_principal_id text references principals(id) on delete set null,
   space_id text references spaces(id) on delete set null,
@@ -32,7 +32,8 @@ create table if not exists memories (
   check (visibility <> 'project' or space_id is not null),
   check (valid_to is null or valid_to >= valid_from)
 );
-create index if not exists memories_status_scope_idx on memories (workspace_id, status, scope, updated_at desc);
+create index if not exists memories_status_idx on memories (workspace_id, status, updated_at desc);
+create index if not exists memories_ws_tags_gin_idx on memories using gin (tags);
 create index if not exists memories_owner_status_idx on memories (workspace_id, owner_principal_id, status, updated_at desc);
 create index if not exists memories_semantic_idx on memories (workspace_id, semantic_key) where semantic_key is not null;
 
@@ -42,9 +43,9 @@ create table if not exists memory_revisions (
   workspace_id text not null references workspaces(id) on delete cascade,
   revision bigint not null,
   status text not null,
-  scope text not null,
+  tags text[] not null default '{}'::text[],
   visibility text not null,
-  classification text not null,
+  sensitivity text not null,
   bot_principal_id text,
   space_id text,
   kind text not null,
@@ -78,8 +79,8 @@ create table if not exists domain_events (
   revision bigint not null,
   correlation_id text,
   request_id text,
-  scope text not null check (scope in ('personal', 'work', 'mixed')),
-  classification text not null check (classification in ('public', 'personal', 'internal', 'restricted')),
+  tags text[] not null default '{}'::text[],
+  sensitivity text not null check (sensitivity in ('public', 'normal', 'confidential', 'restricted')),
   space_id text,
   source_refs jsonb not null default '[]'::jsonb,
   data jsonb not null default '{}'::jsonb,
@@ -97,8 +98,7 @@ create table if not exists event_subscriptions (
   principal_id text not null references principals(id) on delete cascade,
   act_by_principal_id text references principals(id) on delete cascade,
   name text not null,
-  request_scope text not null default 'mixed' check (request_scope in ('personal', 'work', 'mixed')),
-  scope_filter text check (scope_filter is null or scope_filter in ('personal', 'work', 'mixed')),
+  tag_filter text[],
   types text[],
   acked_seq bigint not null default 0,
   grant_epoch bigint not null default 1,
@@ -108,7 +108,7 @@ create table if not exists event_subscriptions (
 );
 create index if not exists event_subscriptions_principal_idx on event_subscriptions (workspace_id, principal_id);
 create unique index if not exists event_subscriptions_name_idx
-  on event_subscriptions (workspace_id, principal_id, coalesce(act_by_principal_id, ''), request_scope, name);
+  on event_subscriptions (workspace_id, principal_id, coalesce(act_by_principal_id, ''), name);
 
 create table if not exists deleted_resources (
   workspace_id text not null references workspaces(id) on delete cascade,
@@ -118,8 +118,8 @@ create table if not exists deleted_resources (
   deletion_ref text not null unique,
   deleted_revision bigint not null,
   space_id text,
-  scope text not null check (scope in ('personal', 'work', 'mixed')),
-  classification text not null check (classification in ('public', 'personal', 'internal', 'restricted')),
+  tags text[] not null default '{}'::text[],
+  sensitivity text not null check (sensitivity in ('public', 'normal', 'confidential', 'restricted')),
   deleted_by text not null,
   reason text,
   consumer_acks jsonb not null default '{}'::jsonb,
@@ -152,3 +152,10 @@ begin
     grant usage, select on sequence domain_events_seq_seq to syno_app;
   end if;
 end $$;
+
+drop trigger if exists memory_tags_epoch on memories;
+create trigger memory_tags_epoch after update on memories for each row when (
+  old.tags is distinct from new.tags or old.sensitivity is distinct from new.sensitivity
+  or old.visibility is distinct from new.visibility or old.owner_principal_id is distinct from new.owner_principal_id
+  or old.bot_principal_id is distinct from new.bot_principal_id or old.space_id is distinct from new.space_id
+) execute function bump_workspace_grant_epoch();

@@ -343,19 +343,19 @@ export const changeUndo = defineOp({
     }
 
     if (restoresProps) {
-      const changedSince = (key: "scope" | "classification") => key in row.payload && row.payload[key] !== nodeRow[key];
+      const changedSince = (key: "tags" | "sensitivity") => key in row.payload && JSON.stringify(row.payload[key]) !== JSON.stringify(nodeRow[key]);
       if (!input.force && (canonicalJson(row.payload.after) !== canonicalJson(nodeRow.props) ||
-          changedSince("scope") || changedSince("classification"))) {
+          changedSince("tags") || changedSince("sensitivity"))) {
         throw new AppError("conflict", "Node properties changed after this edit");
       }
-      await restoreNodeProps(c, ctx, nodeRow, { props: inv.props!, scope: inv.scope, classification: inv.classification });
+      await restoreNodeProps(c, ctx, nodeRow, { props: inv.props!, tags: inv.tags, sensitivity: inv.sensitivity });
       const undoChange = await recordChange(c, ctx, {
         op: "change.undo", riskClass: 2, nodeId: targetNodeId,
         payload: { undoOf: row.id, revertedChangeId: row.id, targetOp: row.op, nodeId: targetNodeId,
-          after: inv.props, ...(inv.scope === undefined ? {} : { scope: inv.scope }),
-          ...(inv.classification === undefined ? {} : { classification: inv.classification }) },
+          after: inv.props, ...(inv.tags === undefined ? {} : { tags: inv.tags }),
+          ...(inv.sensitivity === undefined ? {} : { sensitivity: inv.sensitivity }) },
         inverse: { kind: "node.updateProps", nodeId: targetNodeId, props: nodeRow.props,
-          scope: nodeRow.scope, classification: nodeRow.classification },
+          tags: nodeRow.tags, sensitivity: nodeRow.sensitivity },
       });
       return { ok: true, nodeId: targetNodeId, revertedChangeId: row.id, undoChangeId: undoChange.id, skippedBlocks: [] };
     }

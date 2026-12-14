@@ -52,7 +52,7 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   "node.edges",
   "appearance.get",
   "workspace.getAgentsFrozen",
-  "workspace.getJarvisManaged",
+  "workspace.getAutomationPolicy",
 ]);
 
 const MEM_TTL_MS: Record<string, number> = {
@@ -152,9 +152,9 @@ function invalidateAfterWrite(access: CacheAccess | null, name: string, body: un
   } else if (name.startsWith("grant.") || name.startsWith("workspace.")) {
     opsToInvalidate.push("space.list", "principal.list");
     memToInvalidate.push("space.list", "principal.list");
-    if (name === "workspace.setJarvisManaged") {
-      opsToInvalidate.push("workspace.getJarvisManaged");
-      memToInvalidate.push("workspace.getJarvisManaged");
+    if (name === "workspace.setAutomationPolicy") {
+      opsToInvalidate.push("workspace.getAutomationPolicy");
+      memToInvalidate.push("workspace.getAutomationPolicy");
     }
   }
 

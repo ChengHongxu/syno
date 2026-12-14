@@ -21,6 +21,7 @@ import {
 } from "@syno/blocks";
 import { getSchema, validateTree } from "@syno/editor";
 import { defineOp } from "../types.js";
+import { accessSubjects, subjectAllowsTagsSql, subjectParams, normalizeTags, syncTagProps, assertNodeTags } from "../policy.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
@@ -241,6 +242,11 @@ async function loadActiveNode(c: PoolClient, workspaceId: string, nodeId: string
   return row;
 }
 
+function revisionTagPolicySql(subjects: string[]) {
+  const tags = `merge_distinct_tags(tags_from_props(r.props), (select s.default_tags from spaces s where s.id = $2))`;
+  return subjects.map((subject) => subjectAllowsTagsSql(subject, "r.workspace_id", tags)).join(" and ");
+}
+
 export const nodeListRevisions = defineOp({
   name: "node.listRevisions",
   title: "查询页面历史版本列表",
@@ -259,7 +265,8 @@ export const nodeListRevisions = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
+    const node = await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const denyRead = (await loadBulkDenyReadByNode(c, ctx.principal, [input.nodeId], ctx.actByPrincipal)).get(input.nodeId);
 
     const res = await c.query<RevisionQueryRow>(
@@ -274,10 +281,11 @@ export const nodeListRevisions = defineOp({
               r.created_at
          from node_revisions r
          left join principals p on p.id = r.author_id
-        where r.workspace_id = $1 and r.node_id = $2
+        where r.workspace_id = $1 and r.node_id = $3
+          and (${revisionTagPolicySql(subjectParams(subjects, 5))})
         order by r.created_at desc, r.id desc
-        limit $3`,
-      [ctx.principal.workspace_id, input.nodeId, input.limit],
+        limit $4`,
+      [ctx.principal.workspace_id, node.space_id, input.nodeId, input.limit, ...subjects],
     );
 
     return {
@@ -305,7 +313,8 @@ export const nodeGetRevision = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
+    const node = await loadActiveNode(c, ctx.principal.workspace_id, input.nodeId);
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const denyRead = (await loadBulkDenyReadByNode(c, ctx.principal, [input.nodeId], ctx.actByPrincipal)).get(input.nodeId);
 
     const res = await c.query<RevisionQueryRow>(
@@ -320,8 +329,9 @@ export const nodeGetRevision = defineOp({
               r.created_at
          from node_revisions r
          left join principals p on p.id = r.author_id
-        where r.id = $1 and r.workspace_id = $2 and r.node_id = $3`,
-      [input.revisionId, ctx.principal.workspace_id, input.nodeId],
+        where r.workspace_id = $1 and r.id = $4 and r.node_id = $3
+          and (${revisionTagPolicySql(subjectParams(subjects, 5))})`,
+      [ctx.principal.workspace_id, node.space_id, input.nodeId, input.revisionId, ...subjects],
     );
     const row = res.rows[0];
     if (!row) {
@@ -475,6 +485,9 @@ export const nodeRestoreRevision = defineOp({
     });
 
     // 2. 写回 nodes（同步维护 plain_text 检索纯文本列）
+    const snapshotTags = targetRev.props?.tags;
+    const tags = normalizeTags(typeof snapshotTags === "string" ? snapshotTags.split(",") : snapshotTags);
+    const props = syncTagProps(row.props ?? {}, tags);
     const plainText = treeText(restoredTree);
     const updated = await c.query<NodeRow>(
       `update nodes
@@ -482,11 +495,15 @@ export const nodeRestoreRevision = defineOp({
               doc = $3::jsonb,
               plain_text = $4,
               updated_by = $5,
+              props = $6::jsonb,
+              tags = $7,
               updated_at = now()
         where id = $1
         returning ${RETURNING_NODE}`,
-      [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id],
+      [input.nodeId, targetRev.title, JSON.stringify(restoredTree), plainText, ctx.principal.id, JSON.stringify(props), tags],
     );
+
+    await assertNodeTags(c, ctx, [input.nodeId]);
 
     // 3. 同步出链、提及与在线 Yjs 房间
     await syncNodeLinks(c, ctx.principal.workspace_id, input.nodeId, restoredTree, ctx.principal.id);
@@ -525,7 +542,7 @@ export const nodeRestoreRevision = defineOp({
       nodeId: input.nodeId,
       title: targetRev.title,
       doc: restoredTree,
-      props: row.props ?? {},
+      props,
       authorId: ctx.principal.id,
       reason: "restore",
       createdAt: restoreTs,

@@ -1,16 +1,15 @@
 import { SynoApiError } from "../lib/api.ts";
-import type { ContentScope } from "../lib/scope-labels.ts";
 import { matchesItemSpace } from "./inbox-space.ts";
 
 export const MEMORY_KIND_LABELS = {
   fact: "事实", preference: "偏好", episode: "经历", "procedure-reference": "经验方法",
 };
 export const VISIBILITY_LABELS = { owner: "仅自己可见", bot: "指定助手可见", project: "空间共享" };
-export const CLASSIFICATION_LABELS = { public: "公开", personal: "个人", internal: "内部", restricted: "受限" };
+export const SENSITIVITY_LABELS = { public: "公开", normal: "普通", confidential: "保密", restricted: "受限" };
 
 export type MemoryStatus = "candidate" | "active" | "superseded" | "rejected";
 export type MemoryTab = "candidate" | "active" | "history";
-export type ScopeFilter = "all" | ContentScope;
+export type ScopeFilter = string;
 
 export const MEMORY_STATUS_LABELS = {
   candidate: "待确认", active: "生效中", history: "历史记录", superseded: "已失效", rejected: "已驳回",
@@ -29,9 +28,9 @@ export interface MemoryItem {
   status: MemoryStatus;
   kind: keyof typeof MEMORY_KIND_LABELS;
   content: string;
-  scope: ContentScope;
+  tags: readonly string[];
   visibility: keyof typeof VISIBILITY_LABELS;
-  classification: keyof typeof CLASSIFICATION_LABELS;
+  sensitivity: keyof typeof SENSITIVITY_LABELS;
   evidenceKind: "observation" | "inference";
   producerPrincipalId: string;
   producerKind: "human" | "agent" | "service";
@@ -51,16 +50,16 @@ export interface MemoryItem {
 export function memoryListFilters(status: MemoryStatus, scope: ScopeFilter, spaceFilter: string) {
   return {
     status,
-    ...(scope === "all" ? {} : { scope, includeMixed: false }),
+    ...(scope === "all" ? {} : { tags: [scope] }),
     ...(spaceFilter === "all" ? {} : { spaceId: spaceFilter }),
     includeOutOfWindow: true,
     ...(status === "candidate" ? { reviewableOnly: true } : {}),
   };
 }
 
-export function matchesMemoryFilters(item: Pick<MemoryItem, "status" | "scope" | "spaceId">, tab: MemoryTab, scope: ScopeFilter, spaceFilter: string) {
+export function matchesMemoryFilters(item: Pick<MemoryItem, "status" | "tags" | "spaceId">, tab: MemoryTab, scope: ScopeFilter, spaceFilter: string) {
   return MEMORY_TAB_STATUSES[tab].includes(item.status)
-    && (scope === "all" || scope === item.scope)
+    && (scope === "all" || item.tags.includes(scope))
     && matchesItemSpace(item.spaceId, spaceFilter);
 }
 
@@ -73,13 +72,8 @@ export function memoryStatusLabel(item: Pick<MemoryItem, "status" | "validFrom" 
   return MEMORY_STATUS_LABELS[item.status];
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  "bothub:execution": "任务执行",
-  "lifelog:observation": "生活记录",
-};
-
 export function formatMemorySource(ref: string, getNodePath?: (nodeId: string) => string | undefined) {
-  const match = /^([a-z][a-z0-9_-]*):([a-z][a-z0-9_-]*):([A-Za-z0-9._-]+)$/.exec(ref);
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):([a-zA-Z0-9_.-]+):([^:\s]+)$/.exec(ref);
   if (!match) return { label: ref, nodeId: null };
   const [, provider, kind, id] = match;
   const type = provider + ":" + kind;
@@ -88,7 +82,7 @@ export function formatMemorySource(ref: string, getNodePath?: (nodeId: string) =
     return { label: getNodePath?.(id!) || "文档 · " + shortId, nodeId: id! };
   }
   if (type === "syno:manual") return { label: "手动记录", nodeId: null };
-  return { label: (SOURCE_LABELS[type] ?? provider + " " + kind) + " · " + shortId, nodeId: null };
+  return { label: (provider + " " + kind) + " · " + shortId, nodeId: null };
 }
 
 export function conflictingMemoryIds(error: unknown): string[] {

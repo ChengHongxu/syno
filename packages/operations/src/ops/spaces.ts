@@ -1,16 +1,16 @@
-import type { Scope, Classification } from "@syno/db";
+import type { Sensitivity } from "@syno/db";
 import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import { defineOp } from "../types.js";
 import { recordChange } from "../audit.js";
-import { lockWorkspaceSetting, accessSubjects, assertScope, ClassificationSchema, ScopeSchema, visibleSpaceSql, hasWorkspaceRelation } from "../policy.js";
+import { lockWorkspaceSetting, accessSubjects, assertTags, SensitivitySchema, TagsSchema, visibleSpaceSql, hasWorkspaceRelation } from "../policy.js";
 
 export interface SpaceView {
   id: string;
   name: string;
   sortKey: string;
-  defaultScope: Scope;
-  defaultClassification: Classification;
+  defaultTags: string[];
+  defaultSensitivity: Sensitivity;
   createdAt: string;
 }
 
@@ -41,8 +41,8 @@ export const spaceList = defineOp({
   mcp: true,
   async execute(_input, ctx, c) {
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const res = await c.query<{ id: string; name: string; sort_key: string; created_at: Date; default_scope: Scope; default_classification: Classification }>(
-      `select s.id, s.name, s.sort_key, s.created_at, s.default_scope, s.default_classification
+    const res = await c.query<{ id: string; name: string; sort_key: string; created_at: Date; default_tags: string[]; default_sensitivity: Sensitivity }>(
+      `select s.id, s.name, s.sort_key, s.created_at, s.default_tags, s.default_sensitivity
          from spaces s
         where s.workspace_id = $1
           and ${visibleSpaceSql(subjects.map((_, i) => `$${i + 2}`))}
@@ -54,8 +54,8 @@ export const spaceList = defineOp({
         id: r.id,
         name: r.name,
         sortKey: r.sort_key,
-        defaultScope: r.default_scope,
-        defaultClassification: r.default_classification,
+        defaultTags: r.default_tags,
+        defaultSensitivity: r.default_sensitivity,
         createdAt: r.created_at.toISOString(),
       })),
     };
@@ -70,8 +70,8 @@ export const spaceCreate = defineOp({
     "Agent 创建时仅获得 editor 权限，其人类责任人（owner）自动成为该空间 owner。中风险操作。",
   input: z.object({
     name: z.string().min(1).max(200),
-    defaultScope: ScopeSchema.default("mixed"),
-    defaultClassification: ClassificationSchema.default("personal"),
+    defaultTags: TagsSchema.default([]),
+    defaultSensitivity: SensitivitySchema.default("normal"),
   }),
   output: z.object({ space: z.custom<SpaceView>() }),
   relation: "editor",
@@ -80,7 +80,7 @@ export const spaceCreate = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    await assertScope(c, ctx.principal, ctx.actByPrincipal, input.defaultScope);
+    await assertTags(c, ctx.principal, ctx.actByPrincipal, input.defaultTags);
     const id = ulid();
     const last = await c.query<{ sort_key: string }>(
       "select sort_key from spaces where workspace_id = $1 order by sort_key collate \"C\" desc limit 1",
@@ -89,9 +89,9 @@ export const spaceCreate = defineOp({
     const sortKey = keyBetween(last.rows[0]?.sort_key ?? null, null);
 
     await c.query(
-      `insert into spaces (id, workspace_id, name, sort_key, created_by, default_scope, default_classification)
+      `insert into spaces (id, workspace_id, name, sort_key, created_by, default_tags, default_sensitivity)
        values ($1,$2,$3,$4,$5,$6,$7)`,
-      [id, ctx.principal.workspace_id, input.name, sortKey, ctx.principal.id, input.defaultScope, input.defaultClassification],
+      [id, ctx.principal.workspace_id, input.name, sortKey, ctx.principal.id, input.defaultTags, input.defaultSensitivity],
     );
     if (ctx.principal.kind === "agent") {
       // 红线约束：Agent 绝不可获得 owner 权限；仅授予 editor，并由其人类 owner 接管空间 owner
@@ -420,8 +420,8 @@ export const spaceDeleteGuideline = defineOp({
 export const spaceUpdate = defineOp({
   name: "space.update",
   title: "Update space defaults",
-  description: "Set the default scope and classification for nodes in a space.",
-  input: z.object({ spaceId: z.string(), defaultScope: ScopeSchema.optional(), defaultClassification: ClassificationSchema.optional() }),
+  description: "Set the default tags and sensitivity for nodes in a space.",
+  input: z.object({ spaceId: z.string(), defaultTags: TagsSchema.optional(), defaultSensitivity: SensitivitySchema.optional() }),
   output: z.object({ space: z.custom<SpaceView>() }),
   relation: "owner",
   target: (input) => ({ type: "space", id: input.spaceId }),
@@ -430,55 +430,55 @@ export const spaceUpdate = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    // The space_scope_epoch trigger bumps the workspace grant epoch when a default changes.
-    const result = await c.query<{ id: string; name: string; sort_key: string; default_scope: Scope; default_classification: Classification; created_at: Date }>(
-      `update spaces set default_scope = coalesce($2, default_scope),
-          default_classification = coalesce($3, default_classification) where id = $1 returning *`,
-      [input.spaceId, input.defaultScope ?? null, input.defaultClassification ?? null],
+    // The space_tags_epoch trigger bumps the workspace grant epoch when a default changes.
+    const result = await c.query<{ id: string; name: string; sort_key: string; default_tags: string[]; default_sensitivity: Sensitivity; created_at: Date }>(
+      `update spaces set default_tags = coalesce($2, default_tags),
+          default_sensitivity = coalesce($3, default_sensitivity) where id = $1 returning *`,
+      [input.spaceId, input.defaultTags ?? null, input.defaultSensitivity ?? null],
     );
     const row = result.rows[0];
     if (!row) throw new AppError("not_found", "空间不存在");
     await recordChange(c, ctx, { op: "space.update", riskClass: 2, nodeId: null, payload: input, inverse: null });
-    return { space: { id: row.id, name: row.name, sortKey: row.sort_key, defaultScope: row.default_scope,
-      defaultClassification: row.default_classification, createdAt: row.created_at.toISOString() } };
+    return { space: { id: row.id, name: row.name, sortKey: row.sort_key, defaultTags: row.default_tags,
+      defaultSensitivity: row.default_sensitivity, createdAt: row.created_at.toISOString() } };
   },
 });
 
 const workspaceTarget = (_input: unknown, ctx: import("../types.js").OpContext) =>
   ({ type: "workspace" as const, id: ctx.principal.workspace_id });
-const jarvisManagedOutput = z.object({ workspaceId: z.string(), jarvisManaged: z.boolean() });
+const automationPolicyOutput = z.object({ workspaceId: z.string(), scheduledDispatchEnabled: z.boolean() });
 
-export const workspaceGetJarvisManaged = defineOp({
-  name: "workspace.getJarvisManaged",
-  title: "Read Jarvis managed mode",
-  description: "Read whether Jarvis manages this workspace's agent scheduling.",
-  input: z.object({}), output: jarvisManagedOutput.extend({ canManage: z.boolean() }),
+export const workspaceGetAutomationPolicy = defineOp({
+  name: "workspace.getAutomationPolicy",
+  title: "Read scheduled dispatch policy",
+  description: "Read whether scheduled agent dispatch is enabled.",
+  input: z.object({}), output: automationPolicyOutput.extend({ canManage: z.boolean() }),
   relation: "viewer", target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0, reversible: false, mcp: false,
   async execute(_input, ctx, c) {
     const workspaceId = ctx.principal.workspace_id;
-    const result = await c.query<{ jarvis_managed: boolean }>("select jarvis_managed from workspaces where id = $1", [workspaceId]);
+    const result = await c.query<{ scheduled_dispatch_enabled: boolean }>("select scheduled_dispatch_enabled from workspaces where id = $1", [workspaceId]);
     const canManage = ctx.principal.kind === "human" && await hasWorkspaceRelation(c, ctx.principal, "owner")
       && (!ctx.actByPrincipal || await hasWorkspaceRelation(c, ctx.actByPrincipal, "owner"));
-    return { workspaceId, jarvisManaged: result.rows[0]!.jarvis_managed, canManage };
+    return { workspaceId, scheduledDispatchEnabled: result.rows[0]!.scheduled_dispatch_enabled, canManage };
   },
 });
 
-export const workspaceSetJarvisManaged = defineOp({
-  name: "workspace.setJarvisManaged",
-  title: "Set Jarvis managed mode",
-  description: "Enable or disable Jarvis management of scheduled agent dispatch.",
-  input: z.object({ jarvisManaged: z.boolean() }), output: jarvisManagedOutput,
+export const workspaceSetAutomationPolicy = defineOp({
+  name: "workspace.setAutomationPolicy",
+  title: "Set scheduled dispatch policy",
+  description: "Enable or disable scheduled agent dispatch.",
+  input: z.object({ scheduledDispatchEnabled: z.boolean() }), output: automationPolicyOutput,
   relation: "owner", target: workspaceTarget, baseRisk: 2, reversible: true, mcp: false, humanOnly: true,
   async execute(input, ctx, c) {
     const workspaceId = ctx.principal.workspace_id;
-    await lockWorkspaceSetting(c, workspaceId, "jarvis_managed", true);
-    const previous = await c.query<{ jarvis_managed: boolean }>("select jarvis_managed from workspaces where id = $1", [workspaceId]);
-    await c.query("update workspaces set jarvis_managed = $2 where id = $1", [workspaceId, input.jarvisManaged]);
+    await lockWorkspaceSetting(c, workspaceId, "scheduled_dispatch_enabled", true);
+    const previous = await c.query<{ scheduled_dispatch_enabled: boolean }>("select scheduled_dispatch_enabled from workspaces where id = $1", [workspaceId]);
+    await c.query("update workspaces set scheduled_dispatch_enabled = $2 where id = $1", [workspaceId, input.scheduledDispatchEnabled]);
     await recordChange(c, ctx, {
-      op: "workspace.setJarvisManaged", riskClass: 2, nodeId: null, payload: input,
-      inverse: { kind: "workspace.setJarvisManaged", jarvisManaged: previous.rows[0]!.jarvis_managed },
+      op: "workspace.setAutomationPolicy", riskClass: 2, nodeId: null, payload: input,
+      inverse: { kind: "workspace.setAutomationPolicy", scheduledDispatchEnabled: previous.rows[0]!.scheduled_dispatch_enabled },
     });
-    return { workspaceId, jarvisManaged: input.jarvisManaged };
+    return { workspaceId, scheduledDispatchEnabled: input.scheduledDispatchEnabled };
   },
 });

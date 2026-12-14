@@ -1,4 +1,4 @@
-import type { Scope, Classification } from "@syno/db";
+import type { Sensitivity } from "@syno/db";
 import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { NodeMetaRow, NodeRow } from "@syno/db";
@@ -21,12 +21,14 @@ import {
   accessSubjects,
   assertDelegatedAccess,
   hasWorkspaceRelation,
-  assertScope,
-  assertNodeScopes,
+  assertTags,
+  normalizeTags,
+  syncTagProps,
+  assertNodeTags,
   assertExpectedRevision,
   effectiveNodeTagsSql,
-  ScopeSchema,
-  ClassificationSchema,
+  TagsSchema,
+  SensitivitySchema,
   RevisionSchema,
   allSubjectsEditNodeSql,
   allSubjectsViewNodeSql,
@@ -82,11 +84,11 @@ const lastNodeListSweepByPool = new WeakMap<import("pg").Pool, Map<string, numbe
 /** 节点列表/回收站查询专用轻量列集合（显式跳过大字段 doc 与 plain_text，避免拉取 TOAST 数据） */
 const nodeTags = effectiveNodeTagsSql("n");
 const returnedNodeTags = effectiveNodeTagsSql("nodes");
-export const RETURNING_NODE = `*, ${returnedNodeTags.scope} as scope, ${returnedNodeTags.classification} as classification`;
+export const RETURNING_NODE = `*, ${returnedNodeTags.tags} as effective_tags, ${returnedNodeTags.sensitivity} as effective_sensitivity`;
 
 const NODE_META_COLS = `
-  n.id, n.workspace_id, n.space_id, n.revision,
-  ${nodeTags.scope} as scope, ${nodeTags.classification} as classification, n.parent_id, n.type, n.title, n.props,
+  n.id, n.workspace_id, n.space_id, n.revision, n.tags, n.sensitivity,
+  ${nodeTags.tags} as effective_tags, ${nodeTags.sensitivity} as effective_sensitivity, n.parent_id, n.type, n.title, n.props,
   n.sort_key, n.created_by, n.updated_by, n.review_state, n.verified_by,
   n.verified_at, n.review_due_at, n.deleted_at, n.created_at, n.updated_at
 `;
@@ -154,8 +156,9 @@ export interface NodeView {
   props: Record<string, unknown>;
   reviewState: string;
   revision: number;
-  scope: Scope;
-  classification: Classification;
+  ownTags: string[];
+  tags: string[];
+  sensitivity: Sensitivity;
   epistemicTier?: EpistemicTier;
   staleReason?: string | null;
   taintedByNodeId?: string | null;
@@ -170,6 +173,8 @@ export interface NodeView {
 export function toNodeView(
   r: NodeMetaRowWithEpistemic & {
     excerpt?: string | null;
+    effective_tags?: string[];
+    effective_sensitivity?: Sensitivity;
     epistemic_tier?: EpistemicTier;
   },
 ): NodeView {
@@ -185,8 +190,9 @@ export function toNodeView(
     props: r.props,
     reviewState: r.review_state,
     revision: Number(r.revision),
-    scope: r.scope ?? "mixed",
-    classification: r.classification ?? "personal",
+    ownTags: r.tags ?? [],
+    tags: r.effective_tags ?? r.tags ?? [],
+    sensitivity: r.effective_sensitivity ?? r.sensitivity ?? "normal",
     ...(r.epistemic_tier !== undefined ? { epistemicTier: r.epistemic_tier } : {}),
     ...(staleReason !== undefined ? { staleReason } : {}),
     ...(r.tainted_by_node_id !== undefined ? { taintedByNodeId: r.tainted_by_node_id } : {}),
@@ -407,13 +413,13 @@ export const nodeCreate = defineOp({
     title: z.string().max(500).default(""),
     blocks: z.array(InputBlockSchema).optional().describe("初始块（仅 doc 有效）"),
     props: z.record(z.string(), z.unknown()).optional(),
-    scope: ScopeSchema.nullable().optional(),
-    classification: ClassificationSchema.nullable().optional(),
+    tags: TagsSchema.nullable().optional(),
+    sensitivity: SensitivitySchema.nullable().optional(),
   }),
   output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
   target: (input) =>
-    input.parentId ? { type: "node", id: input.parentId } : { type: "space", id: input.spaceId! },
+    input.parentId ? { type: "node", id: input.parentId } : { type: "space", id: input.spaceId!, useResultingTags: true },
   baseRisk: 1,
   reversible: true,
   mcp: true,
@@ -430,8 +436,10 @@ export const nodeCreate = defineOp({
       }
     }
     if (!spaceId) throw new AppError("bad_request", "无法确定目标空间");
-    const space = await c.query<{ default_scope: Scope }>("select default_scope from spaces where id = $1", [spaceId]);
-    await assertScope(c, ctx.principal, ctx.actByPrincipal, input.scope ?? space.rows[0]!.default_scope);
+    const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [spaceId]);
+    const tags = normalizeTags(input.tags === undefined ? input.props?.tags : input.tags);
+    const props = syncTagProps(input.props ?? {}, tags);
+    await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0]!.default_tags]);
 
     const tree: BlockTree | null =
       input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
@@ -441,13 +449,13 @@ export const nodeCreate = defineOp({
     }
     const id = ulid();
     const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
-    const plainText = buildNodePlainText(tree, input.props ?? {});
+    const plainText = buildNodePlainText(tree, props);
     const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
 
     const res = withPlainText
       ? await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, scope, classification)
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, tags, sensitivity)
            values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11,$12,$13)
            returning ${RETURNING_NODE}`,
           [
@@ -457,18 +465,18 @@ export const nodeCreate = defineOp({
             input.parentId ?? null,
             input.type,
             input.title,
-            JSON.stringify(input.props ?? {}),
+            JSON.stringify(props),
             tree ? JSON.stringify(tree) : null,
             plainText,
             sortKey,
             ctx.principal.id,
-            input.scope ?? null,
-            input.classification ?? null,
+            tags,
+            input.sensitivity ?? null,
           ],
         )
       : await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, scope, classification)
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, tags, sensitivity)
            values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10,$11,$12)
            returning ${RETURNING_NODE}`,
           [
@@ -478,12 +486,12 @@ export const nodeCreate = defineOp({
             input.parentId ?? null,
             input.type,
             input.title,
-            JSON.stringify(input.props ?? {}),
+            JSON.stringify(props),
             tree ? JSON.stringify(tree) : null,
             sortKey,
             ctx.principal.id,
-            input.scope ?? null,
-            input.classification ?? null,
+            tags,
+            input.sensitivity ?? null,
           ],
         );
 
@@ -507,8 +515,8 @@ export const nodeCreate = defineOp({
         title: input.title,
         spaceId,
         parentId: input.parentId ?? null,
-        scope: input.scope ?? null,
-        classification: input.classification ?? null,
+        tags: tags,
+        sensitivity: input.sensitivity ?? null,
         blockCount: tree ? Object.keys(tree.blocks).length : 0,
       },
       inverse: { kind: "node.delete", nodeId: id },
@@ -1001,7 +1009,7 @@ export const nodeMove = defineOp({
         ctx.principal,
         ctx.actByPrincipal,
         "editor",
-        parentId ? { type: "node", id: parentId } : { type: "space", id: spaceId },
+        parentId ? { type: "node", id: parentId } : { type: "space", id: spaceId, useResultingTags: true },
       );
     }
 
@@ -1049,8 +1057,8 @@ export const nodeMove = defineOp({
       );
       const ids = subtree.rows.map((node) => node.id);
       movedIds = ids;
-      await assertNodeScopes(c, ctx, ids);
-      await assertNodeScopes(c, ctx, ids, spaceId);
+      await assertNodeTags(c, ctx, ids);
+      await assertNodeTags(c, ctx, ids, spaceId);
     }
 
     const updated = await c.query<NodeRow>(
@@ -1187,19 +1195,20 @@ function rekeyBlockTree(tree: BlockTree): BlockTree {
 
 export interface NodePropsInverse {
   props: Record<string, unknown>;
-  scope?: Scope | null;
-  classification?: Classification | null;
+  tags?: string[] | null;
+  sensitivity?: Sensitivity | null;
 }
 
 export async function restoreNodeProps(c: import("pg").PoolClient, ctx: OpContext, row: NodeRow, inverse: NodePropsInverse) {
-  const scope = inverse.scope === undefined ? row.scope : inverse.scope;
-  const classification = inverse.classification === undefined ? row.classification : inverse.classification;
+  const tags = normalizeTags(inverse.tags === undefined ? inverse.props.tags : inverse.tags);
+  const props = syncTagProps(inverse.props, tags);
+  const sensitivity = inverse.sensitivity === undefined ? row.sensitivity : inverse.sensitivity;
   await c.query(
-    `update nodes set props = $2::jsonb, plain_text = $3, scope = $4, classification = $5,
+    `update nodes set props = $2::jsonb, plain_text = $3, tags = $4, sensitivity = $5,
         updated_by = $6, updated_at = now() where id = $1`,
-    [row.id, JSON.stringify(inverse.props), buildNodePlainText(row.doc, inverse.props), scope, classification, ctx.principal.id],
+    [row.id, JSON.stringify(props), buildNodePlainText(row.doc, props), tags, sensitivity, ctx.principal.id],
   );
-  await assertNodeScopes(c, ctx, [row.id]);
+  await assertNodeTags(c, ctx, [row.id]);
   (ctx.externalMetaUpdates ??= []).push({ nodeId: row.id, editorId: ctx.principal.id });
 }
 
@@ -1213,8 +1222,8 @@ export const nodeUpdateProps = defineOp({
     nodeId: z.string(),
     expectedRevision: RevisionSchema.optional(),
     props: z.record(z.string(), z.unknown()).default({}),
-    scope: ScopeSchema.nullable().optional(),
-    classification: ClassificationSchema.nullable().optional(),
+    tags: TagsSchema.nullable().optional(),
+    sensitivity: SensitivitySchema.nullable().optional(),
   }),
   output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
@@ -1225,12 +1234,13 @@ export const nodeUpdateProps = defineOp({
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId, true);
     assertExpectedRevision(row, input.expectedRevision);
-    if (input.scope !== undefined) {
-      const space = await c.query<{ default_scope: Scope }>("select default_scope from spaces where id = $1", [row.space_id]);
-      await assertScope(c, ctx.principal, ctx.actByPrincipal, input.scope ?? space.rows[0]!.default_scope);
+    const tagInput = input.tags === undefined ? input.props.tags : input.tags;
+    const tags = tagInput === undefined ? row.tags : normalizeTags(tagInput);
+    if (tagInput !== undefined) {
+      const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [row.space_id]);
+      await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0]!.default_tags]);
     }
-    const scope = input.scope === undefined ? row.scope : input.scope;
-    const classification = input.classification === undefined ? row.classification : input.classification;
+    const sensitivity = input.sensitivity === undefined ? row.sensitivity : input.sensitivity;
     for (const key of Object.keys(input.props)) {
       if (key === "schema") {
         throw new AppError("bad_request", "请通过 collection.updateSchema 修改集合字段结构");
@@ -1249,8 +1259,9 @@ export const nodeUpdateProps = defineOp({
       row.props && typeof row.props === "object" && !Array.isArray(row.props)
         ? { ...row.props }
         : {};
-    const nextProps: Record<string, unknown> = { ...beforeProps };
+    const nextProps = syncTagProps(beforeProps, tags);
     for (const [key, value] of Object.entries(input.props)) {
+      if (key === "tags") continue;
       if (value === null) {
         delete nextProps[key];
       } else {
@@ -1260,14 +1271,14 @@ export const nodeUpdateProps = defineOp({
     const plainText = buildNodePlainText(row.doc, nextProps);
     const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
       ? await c.query<NodeRow>(
-          `update nodes set props = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now(), scope = $5, classification = $6
+          `update nodes set props = $2::jsonb, plain_text = $3, updated_by = $4, updated_at = now(), tags = $5, sensitivity = $6
             where id = $1 returning ${RETURNING_NODE}`,
-          [input.nodeId, JSON.stringify(nextProps), plainText, ctx.principal.id, scope, classification],
+          [input.nodeId, JSON.stringify(nextProps), plainText, ctx.principal.id, tags, sensitivity],
         )
       : await c.query<NodeRow>(
-          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now(), scope = $4, classification = $5
+          `update nodes set props = $2::jsonb, updated_by = $3, updated_at = now(), tags = $4, sensitivity = $5
             where id = $1 returning ${RETURNING_NODE}`,
-          [input.nodeId, JSON.stringify(nextProps), ctx.principal.id, scope, classification],
+          [input.nodeId, JSON.stringify(nextProps), ctx.principal.id, tags, sensitivity],
         );
     if (!ctx.fromCollab) {
       (ctx.externalMetaUpdates ??= []).push({
@@ -1279,8 +1290,8 @@ export const nodeUpdateProps = defineOp({
       op: "node.updateProps",
       riskClass: 1,
       nodeId: input.nodeId,
-      payload: { nodeId: input.nodeId, before: beforeProps, after: nextProps, patch: input.props, scope, classification },
-      inverse: { kind: "node.updateProps", nodeId: input.nodeId, props: beforeProps, scope: row.scope, classification: row.classification },
+      payload: { nodeId: input.nodeId, before: beforeProps, after: nextProps, patch: input.props, tags, sensitivity },
+      inverse: { kind: "node.updateProps", nodeId: input.nodeId, props: beforeProps, tags: row.tags, sensitivity: row.sensitivity },
     });
     return { node: toNodeView(updated.rows[0]!), changeId: change.id };
   },
@@ -1297,10 +1308,11 @@ export const nodeUpdateDocument = defineOp({
     blocks: z.array(InputBlockSchema).optional(),
     patches: z.array(BlockPatchSchema).min(1).max(200).optional(),
     props: z.record(z.string(), z.unknown()).optional(),
-    classification: ClassificationSchema.optional(),
+    tags: TagsSchema.nullable().optional(),
+    sensitivity: SensitivitySchema.nullable().optional(),
     rationale: z.string().max(2000).optional(),
   }).refine((i) => !(i.blocks && i.patches) &&
-    (i.title !== undefined || i.blocks || i.patches || i.props || i.classification)),
+    (i.title !== undefined || i.blocks || i.patches || i.props || i.tags !== undefined || i.sensitivity !== undefined)),
   output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
   target: (input) => ({ type: "node", id: input.nodeId }),
@@ -1311,13 +1323,13 @@ export const nodeUpdateDocument = defineOp({
     const row = await loadNode(c, input.nodeId, true);
     assertExpectedRevision(row, input.expectedRevision);
     if (row.type !== "doc") throw new AppError("not_found", "Document does not exist");
-    const { nodeId, title, props, classification, blocks, patches, rationale } = input;
+    const { nodeId, title, props, tags, sensitivity, blocks, patches, rationale } = input;
     let result;
     ctx.deferDocumentEvents = true;
     try {
       if (title !== undefined) result = await nodeUpdateTitle.execute({ nodeId, title }, ctx, c);
-      if (props !== undefined || classification !== undefined) {
-        result = await nodeUpdateProps.execute({ nodeId, props: props ?? {}, classification }, ctx, c);
+      if (props !== undefined || tags !== undefined || sensitivity !== undefined) {
+        result = await nodeUpdateProps.execute({ nodeId, props: props ?? {}, tags, sensitivity }, ctx, c);
       }
       if (blocks) result = await nodeSetBlocks.execute({ nodeId, blocks, rationale }, ctx, c);
       if (patches) result = await nodePatchBlocks.execute({ nodeId, patches, rationale }, ctx, c);
@@ -1352,13 +1364,10 @@ export const nodeDuplicate = defineOp({
       ctx.principal,
       ctx.actByPrincipal,
       "editor",
-      src.parent_id ? { type: "node", id: src.parent_id } : { type: "space", id: src.space_id },
+      src.parent_id ? { type: "node", id: src.parent_id } : { type: "space", id: src.space_id, useResultingTags: true },
     );
     const nextTitle = input.title ?? `${src.title || "无标题"}（副本）`;
-    const baseProps: Record<string, unknown> =
-      src.props && typeof src.props === "object" && !Array.isArray(src.props)
-        ? structuredClone(src.props)
-        : {};
+    const baseProps = syncTagProps(structuredClone(src.props), normalizeTags(src.tags));
     delete baseProps.favorite;
     if (baseProps.pageStyle && typeof baseProps.pageStyle === "object" && !Array.isArray(baseProps.pageStyle)) {
       (baseProps.pageStyle as Record<string, unknown>).locked = false;
@@ -1381,7 +1390,7 @@ export const nodeDuplicate = defineOp({
     const res = withPlainText
       ? await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, scope, classification)
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, tags, sensitivity)
            values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11,$12,$13)
            returning ${RETURNING_NODE}`,
           [
@@ -1396,13 +1405,13 @@ export const nodeDuplicate = defineOp({
             plainText,
             sortKey,
             ctx.principal.id,
-            src.scope,
-            src.classification,
+            src.tags,
+            src.sensitivity,
           ],
         )
       : await c.query<NodeRow>(
           `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, scope, classification)
+            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, tags, sensitivity)
            values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10,$11,$12)
            returning ${RETURNING_NODE}`,
           [
@@ -1416,8 +1425,8 @@ export const nodeDuplicate = defineOp({
             clonedDoc ? JSON.stringify(clonedDoc) : null,
             sortKey,
             ctx.principal.id,
-            src.scope,
-            src.classification,
+            src.tags,
+            src.sensitivity,
           ],
         );
 
@@ -1559,7 +1568,7 @@ export const nodeDelete = defineOp({
       [input.nodeId, ctx.principal.id],
     );
     const deletedIds = deleted.rows.map((r) => r.id);
-    await assertNodeScopes(c, ctx, deletedIds);
+    await assertNodeTags(c, ctx, deletedIds);
     // 出链索引同步清理；入链（别人指向这些节点）保留，恢复后自动生效
     await clearDeletedRecordRelations(c, ctx, deletedIds);
     await clearOutgoingLinks(c, deletedIds);
@@ -1699,7 +1708,7 @@ export const nodeRestore = defineOp({
       [input.nodeId, row.deleted_at_exact, ctx.principal.id, promoteToRoot, newRootSortKey],
     );
     const restoredIds = restored.rows.map((r) => r.id);
-    await assertNodeScopes(c, ctx, restoredIds);
+    await assertNodeTags(c, ctx, restoredIds);
     const restoredRoot = restored.rows.find((r) => r.id === input.nodeId);
     if (!restoredRoot) throw new AppError("internal", "恢复节点失败");
 
@@ -1747,7 +1756,7 @@ async function permanentlyDeleteNode(c: import("pg").PoolClient, ctx: OpContext,
     [nodeId, ctx.principal.workspace_id],
   );
   const purgedIds = subtree.rows.map((row) => row.id);
-  await assertNodeScopes(c, ctx, purgedIds);
+  await assertNodeTags(c, ctx, purgedIds);
   const deletionRef = await projectDocumentDeletions(c, ctx, purgedIds, true, nodeId);
   await c.query("delete from grants where workspace_id = $1 and object = any($2::text[])",
     [ctx.principal.workspace_id, purgedIds.map((id) => `node:${id}`)]);
@@ -1870,7 +1879,7 @@ export const nodeEmptyTrash = defineOp({
       }
       rootIds = editableIds.filter((id) => !strictDescendants.has(id));
       purgedIds = [...purgedSet];
-      await assertNodeScopes(c, ctx, purgedIds);
+      await assertNodeTags(c, ctx, purgedIds);
       await projectDocumentDeletions(c, ctx, purgedIds, true);
 
       if (purgedIds.length > 0) {

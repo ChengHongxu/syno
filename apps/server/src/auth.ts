@@ -301,7 +301,7 @@ function oauthAudienceMatches(
     return allowed.includes(normalizeResourceUrl(oauthResource));
   }
   const resource = normalizeResourceUrl(oauthResource);
-  if (resource.endsWith("/mcp") || resource.endsWith("/api/jarvis/v1")) {
+  if (resource.endsWith("/mcp") || resource.endsWith("/api/v1")) {
     // Route-specific OAuth audiences are isolated from the general REST API.
     return false;
   }

@@ -215,8 +215,8 @@ export const sessionUndo = defineOp({
         sortKey?: string;
         title?: string;
         props?: NodePropsInverse["props"];
-        scope?: NodePropsInverse["scope"];
-        classification?: NodePropsInverse["classification"];
+        tags?: NodePropsInverse["tags"];
+        sensitivity?: NodePropsInverse["sensitivity"];
         reviewState?: string;
         reviewDueAt?: string | null;
         nodeIds?: string[];
@@ -337,7 +337,7 @@ export const sessionUndo = defineOp({
           continue;
         }
         await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "node", id: node.id, includeDeleted: true });
-        await restoreNodeProps(c, ctx, node, { props: inv.props, scope: inv.scope, classification: inv.classification });
+        await restoreNodeProps(c, ctx, node, { props: inv.props, tags: inv.tags, sensitivity: inv.sensitivity });
         reverted++;
       } else if (inv.kind === "node.setReviewState" && inv.nodeId && typeof inv.reviewState === "string") {
         await c.query(

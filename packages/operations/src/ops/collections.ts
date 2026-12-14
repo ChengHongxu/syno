@@ -22,7 +22,7 @@ import type { NodeRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
-import { accessSubjects, assertNodeScopes, assertScope, assertExpectedRevision, nodeScopesAllowedSql, RevisionSchema, assertDelegatedAccess, allSubjectsViewNodeSql, subjectParams } from "../policy.js";
+import { accessSubjects, assertNodeTags, normalizeTags, TagsSchema, syncTagProps, assertExpectedRevision, nodeTagsAllowedSql, RevisionSchema, assertDelegatedAccess, allSubjectsViewNodeSql, subjectParams } from "../policy.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { RETURNING_NODE, toNodeView, type NodeView } from "./nodes.js";
 
@@ -2294,7 +2294,7 @@ export const collectionQuery = defineOp({
     const { fields, templates, savedViews } = await loadCollection(c, input.collectionId);
     const hasUniqueId = fields.some((f) => f.type === "uniqueId");
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const scopeFilter = nodeScopesAllowedSql(subjects.map((_, i) => `$${i + 2}`), "n");
+    const tagPolicy = nodeTagsAllowedSql(subjects.map((_, i) => `$${i + 2}`), "n");
     const collectionParams = [input.collectionId, ...subjects];
 
     // 单记录精确查询（O(1)，不受分页上限限制，供记录全页视图使用）
@@ -2302,7 +2302,7 @@ export const collectionQuery = defineOp({
       const singleRes = await c.query<RecordListRow>(
         `select ${RECORD_SELECT_COLS} from nodes n
           where id = $${collectionParams.length + 1} and parent_id = $1 and type = 'record' and deleted_at is null
-            and ${scopeFilter} limit 1`,
+            and ${tagPolicy} limit 1`,
         [...collectionParams, input.recordId],
       );
       const seqById = new Map<string, number>();
@@ -2338,20 +2338,20 @@ export const collectionQuery = defineOp({
       hasUniqueId
         ? {
             cte: `with numbered as (
-              select ${RECORD_SELECT_COLS}, n.workspace_id, n.space_id, n.scope,
+              select ${RECORD_SELECT_COLS}, n.workspace_id, n.space_id, n.tags,
                      row_number() over (order by created_at asc, id asc)::int as seq_num
                 from nodes n
                where parent_id = $1 and type = 'record' and deleted_at is null
             ) `,
             from: "numbered n",
             selectCols: `${RECORD_SELECT_COLS}, seq_num`,
-            baseWhere: scopeFilter,
+            baseWhere: tagPolicy,
           }
         : {
             cte: "",
             from: "nodes n",
             selectCols: RECORD_SELECT_COLS,
-            baseWhere: `parent_id = $1 and type = 'record' and deleted_at is null and ${scopeFilter}`,
+            baseWhere: `parent_id = $1 and type = 'record' and deleted_at is null and ${tagPolicy}`,
           };
 
     // 无筛选无排序：走原生 sort_key keyset 分页，只查当前页（且不拉取 doc 大字段）
@@ -2385,7 +2385,7 @@ export const collectionQuery = defineOp({
 
       const countRes = await c.query<{ n: string }>(
         `select count(*)::text as n from nodes n where parent_id = $1 and type = 'record'
-          and deleted_at is null and ${scopeFilter}`,
+          and deleted_at is null and ${tagPolicy}`,
         collectionParams,
       );
 
@@ -2742,6 +2742,8 @@ export const recordCreate = defineOp({
   input: z.object({
     collectionId: z.string(),
     values: z.record(z.string(), z.unknown()).default({}),
+    tags: TagsSchema.nullable().optional(),
+    props: z.object({ tags: TagsSchema.nullable().optional() }).optional(),
     templateId: z.string().optional().describe("可选：套用的记录模板 ID，自动填充预设字段与正文"),
     bodyMarkdown: z.string().max(50_000).optional().describe("可选：记录详情页初始 Markdown 正文"),
   }),
@@ -2757,9 +2759,6 @@ export const recordCreate = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const { row: collection, fields, templates } = await loadCollection(c, input.collectionId);
-    const space = await c.query<{ default_scope: import("@syno/db").Scope }>(
-      "select default_scope from spaces where id = $1", [collection.space_id]);
-    await assertScope(c, ctx.principal, ctx.actByPrincipal, space.rows[0]!.default_scope);
     let mergedValues: Record<string, unknown> = { ...input.values };
     let bodyMd = input.bodyMarkdown ?? "";
     if (input.templateId) {
@@ -2775,7 +2774,9 @@ export const recordCreate = defineOp({
         bodyMd = tpl.bodyMarkdown;
       }
     }
-    const props = normalizeRecordProps(fields, mergedValues);
+    const values = normalizeRecordProps(fields, mergedValues);
+    const tagInput = input.tags === undefined ? input.props?.tags : input.tags;
+    const props = syncTagProps(values, normalizeTags(tagInput === undefined ? values.tags : tagInput));
     const title = deriveTitle(fields, props, "未命名记录");
     const sortKey = await nextSortKey(c, input.collectionId);
     const parsedTree = bodyMd.trim()
@@ -2822,6 +2823,7 @@ export const recordCreate = defineOp({
           ],
         );
     const created = res.rows[0]!;
+    await assertNodeTags(c, ctx, [created.id]);
     await syncRecordRelationEdges(c, ctx.principal.workspace_id, created.id, fields, props, ctx.principal.id);
     await syncBidirectionalRelations(
       c,
@@ -2879,7 +2881,9 @@ export const recordUpdate = defineOp({
   input: z.object({
     recordId: z.string(),
     expectedRevision: RevisionSchema.optional(),
-    values: z.record(z.string(), z.unknown()),
+    values: z.record(z.string(), z.unknown()).default({}),
+    tags: TagsSchema.nullable().optional(),
+    props: z.object({ tags: TagsSchema.nullable().optional() }).optional(),
   }),
   output: z.object({
     record: z.custom<RecordView>(),
@@ -2901,20 +2905,23 @@ export const recordUpdate = defineOp({
 
     // 合并而不是覆盖：只传改动的字段，其余保留
     const before = { ...row.props };
+    const tagInput = input.tags === undefined ? input.props?.tags : input.tags;
     const merged = { ...before };
     const patch = normalizeRecordProps(fields, input.values);
     for (const [key] of Object.entries(input.values)) {
       if (patch[key] === undefined) delete merged[key];
     }
     Object.assign(merged, patch);
+    const nextProps = syncTagProps(merged, normalizeTags(tagInput === undefined ? merged.tags : tagInput));
 
-    const title = deriveTitle(fields, merged, row.title);
+    const title = deriveTitle(fields, nextProps, row.title);
     const updated = await c.query<NodeRow>(
       `update nodes set props = $2::jsonb, title = $3, updated_by = $4, updated_at = now()
         where id = $1 returning *`,
-      [input.recordId, JSON.stringify(merged), title, ctx.principal.id],
+      [input.recordId, JSON.stringify(nextProps), title, ctx.principal.id],
     );
-    await syncRecordRelationEdges(c, ctx.principal.workspace_id, input.recordId, fields, merged, ctx.principal.id);
+    await assertNodeTags(c, ctx, [input.recordId]);
+    await syncRecordRelationEdges(c, ctx.principal.workspace_id, input.recordId, fields, nextProps, ctx.principal.id);
     await syncBidirectionalRelations(
       c,
       ctx,
@@ -2922,14 +2929,14 @@ export const recordUpdate = defineOp({
       row.parent_id,
       fields,
       before,
-      merged,
+      nextProps,
     );
 
     await recordChange(c, ctx, {
       op: "record.update",
       riskClass: 1,
       nodeId: input.recordId,
-      payload: { recordId: input.recordId, before, after: merged },
+      payload: { recordId: input.recordId, before, after: nextProps },
       inverse: { kind: "record.update", recordId: input.recordId, values: before },
     });
 
@@ -3257,7 +3264,7 @@ export const collectionUpdateSchema = defineOp({
         "select id, props from nodes where parent_id = $1 and type = 'record' and deleted_at is null",
         [input.collectionId],
       );
-      await assertNodeScopes(c, ctx, res.rows.map((record) => record.id));
+      await assertNodeTags(c, ctx, res.rows.map((record) => record.id));
       for (const rec of res.rows) {
         const next = { ...rec.props };
         let dirty = false;

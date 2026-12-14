@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, EmptyState, Modal, Tag, Textarea } from "@syno/ui";
 import { callOp } from "../lib/api.ts";
-import { CONTENT_SCOPES, SCOPE_LABELS, type ContentScope } from "../lib/scope-labels.ts";
 import { MemoryInboxDetail, type MemoryPrincipal } from "./MemoryInboxDetail.tsx";
 import type { InboxSpaceOption } from "./inbox-space.ts";
 import {
@@ -155,14 +154,10 @@ export default function MemoryInboxSection(props: Props) {
           ))}
         </div>
         <Button type="button" size="sm" variant="secondary" onClick={() => setCreating(true)}>+ 记录记忆</Button>
-        <div className={styles.scopeFilters} role="group" aria-label="按标签筛选记忆">
-          {(["all", ...CONTENT_SCOPES] as const).map((value) => (
-            <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={scope === value}
-              onClick={() => changeFilters(tab, value)}>
-              {value === "all" ? "全部" : SCOPE_LABELS[value]}
-            </Button>
-          ))}
-        </div>
+        <label className={styles.field}>按标签筛选
+          <input defaultValue={scope === "all" ? "" : scope}
+            onBlur={(event) => changeFilters(tab, event.target.value.trim() || "all")} />
+        </label>
       </div>
 
       <div className={styles.split} data-detail={Boolean(selected) || undefined}>
@@ -177,7 +172,7 @@ export default function MemoryInboxSection(props: Props) {
                       data-memory-id={item.memoryId} onClick={() => setSelectedId(item.memoryId)}>
                       <span className={styles.preview}>{item.content}</span>
                       <span className={styles.tags}>
-                        <Tag size="sm" color="teal">{SCOPE_LABELS[item.scope]}</Tag>
+                        {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">{tag}</Tag>)}
                         <span>{MEMORY_KIND_LABELS[item.kind]}</span>
                         {statusLabel !== MEMORY_STATUS_LABELS[tab] && <Tag size="sm">{statusLabel}</Tag>}
                       </span>
@@ -235,7 +230,7 @@ function CreateMemory({ token, scopeFilter, spaceFilter, onClose, onCreated }: {
   onCreated: (id: string) => void;
 }) {
   const [content, setContent] = useState("");
-  const [scope, setScope] = useState<ContentScope>(scopeFilter === "all" ? "mixed" : scopeFilter);
+  const [scope, setScope] = useState(scopeFilter === "all" ? "" : scopeFilter);
   const [kind, setKind] = useState<MemoryItem["kind"]>("fact");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -249,7 +244,7 @@ function CreateMemory({ token, scopeFilter, spaceFilter, onClose, onCreated }: {
     setError(null);
     try {
       const { memoryId } = await callOp<{ memoryId: string }>("memory.upsert", {
-        content: content.trim(), scope, kind, sourceRefs: [sourceRef],
+        content: content.trim(), tags: scope.split(","), kind, sourceRefs: [sourceRef],
         ...(spaceFilter === "all" ? {} : { spaceId: spaceFilter }),
       }, token);
       onCreated(memoryId);
@@ -267,10 +262,8 @@ function CreateMemory({ token, scopeFilter, spaceFilter, onClose, onCreated }: {
           <Textarea value={content} onChange={(event) => setContent(event.target.value)} rows={4} maxLength={8000} required autoFocus disabled={busy} />
         </label>
         <div className={styles.fields}>
-          <label className={styles.field}>内容标签
-            <select value={scope} onChange={(event) => setScope(event.target.value as ContentScope)} disabled={busy}>
-              {CONTENT_SCOPES.map((value) => <option key={value} value={value}>{SCOPE_LABELS[value]}</option>)}
-            </select>
+          <label className={styles.field}>内容标签（逗号分隔）
+            <input value={scope} onChange={(event) => setScope(event.target.value)} disabled={busy} />
           </label>
           <label className={styles.field}>类型
             <select value={kind} onChange={(event) => setKind(event.target.value as MemoryItem["kind"])} disabled={busy}>

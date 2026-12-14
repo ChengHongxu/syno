@@ -35,10 +35,10 @@ const context = (actor: Actor, delegated?: Actor): OpContext => ({ principal: pr
 const op = <T>(name: string, input: unknown, actor: Actor = "owner", delegated?: Actor) =>
   registry.execute(name, input, context(actor, delegated)) as Promise<T>;
 const contract = (path: string, payload: Record<string, unknown>, actor: Actor = "owner") => app.inject({
-  url: "/api/jarvis/v1" + path, method: "POST", headers: { authorization: "Bearer " + tokens[actor].token },
-  payload: { request_id: ulid(), correlation_id: "batch2", scope: "personal", idempotency_key: ulid(), ...payload },
+  url: "/api/v1" + path, method: "POST", headers: { authorization: "Bearer " + tokens[actor].token },
+  payload: { request_id: ulid(), correlation_id: "batch2", idempotency_key: ulid(), ...payload },
 });
-const evidence = ["bothub:execution:diagnose"];
+const evidence = ["ext:task:diagnose"];
 const memoryId = (ref: string) => ref.split(":")[2]!;
 const data = async (response: ReturnType<typeof contract>) => {
   const reply = await response;
@@ -46,7 +46,7 @@ const data = async (response: ReturnType<typeof contract>) => {
   return reply.json().data;
 };
 const create = (fields: Record<string, unknown> = {}, actor: Actor = "owner") => data(contract("/memories/upsert", {
-  kind: "fact", content: "Persistent fact " + ulid(), source_refs: evidence, expected_version: 0, ...fields,
+  kind: "fact", tags: ["personal"], content: "Persistent fact " + ulid(), source_refs: evidence, expected_version: 0, ...fields,
 }, actor));
 const review = (ref: string, fields: Record<string, unknown> = {}) => contract("/memories/review", {
   memory_ref: ref, expected_version: 1, decision: "confirm", ...fields,
@@ -54,7 +54,7 @@ const review = (ref: string, fields: Record<string, unknown> = {}) => contract("
 
 before(async () => {
   await mkdir(".tmp", { recursive: true });
-  directory = await mkdtemp(join(".tmp", "jarvis-memory-"));
+  directory = await mkdtemp(join(".tmp", "v1-memory-"));
   process.env.SYNO_DELETION_LEDGER_PATH = join(directory, "deletion-ledger.ndjson");
   await admin.connect();
   await admin.query("create database " + dbName);
@@ -65,14 +65,14 @@ before(async () => {
     for (const actor of actors) {
       const human = actor === "owner";
       const id = ulid();
-      principals[actor] = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name,owner_id,allowed_scopes)
+      principals[actor] = (await c.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name,owner_id,allow_tags)
         values ($1,$2,$3,$4,$4,$5,$6) returning *`,
       [id, workspaceId, human ? "human" : "agent", actor, human ? null : principals.owner.id, human ? null : ["personal"]])).rows[0]!;
       await c.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
         values ($1,$2,'principal:'||$3,$4,'workspace:'||$2,$5)`, [ulid(), workspaceId, id, human ? "owner" : "viewer", principals.owner.id]);
       await c.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','test',$3)", [ulid(), id, tokens[actor].hash]);
     }
-    await c.query("insert into spaces (id,workspace_id,name,sort_key,created_by,default_scope) values ($1,$2,'Personal','a0',$3,'personal')",
+    await c.query("insert into spaces (id,workspace_id,name,sort_key,created_by,default_tags) values ($1,$2,'Personal','a0',$3,array['personal'])",
       [spaceId, workspaceId, principals.owner.id]);
   });
   const cfg = loadConfig({ DATABASE_URL: dbUrl.href, PUBLIC_BASE_URL: "http://localhost:8787" });
@@ -94,7 +94,7 @@ after(async () => {
 });
 
 test("IT-00 diagnosis frames 8 and 9 preserve the request and event on retry", async () => {
-  const frame = { schema_version: "1.0", correlation_id: "corr-fixture", scope: "personal", classification: "internal",
+  const frame = { schema_version: "1.0", correlation_id: "corr-fixture", tags: ["personal"], sensitivity: "confidential",
     type: "syno.upsert_memory", request_id: "req-memory", idempotency_key: "candidate-disk",
     data: { kind: "episode", status: "candidate", content: "合成节点复检为 93%，未做清理。", source_refs: evidence, expected_version: 0 } };
   const result = await data(contract("/memories/upsert", frame, "botA"));
@@ -110,7 +110,7 @@ test("IT-00 diagnosis frames 8 and 9 preserve the request and event on retry", a
   const event = read.events[0];
   assert.match(event.event_id, /^[A-Za-z0-9_-]{1,96}$/);
   for (const at of [event.occurred_at, event.recorded_at]) assert.equal(new Date(at).toISOString(), at);
-  assert.deepEqual(event, { schema_version: "1.0", correlation_id: "corr-fixture", scope: "personal", classification: "internal",
+  assert.deepEqual(event, { schema_version: "1.0", correlation_id: "corr-fixture", tags: ["personal"], sensitivity: "confidential",
     type: "syno.memory.updated", event_id: result.event_id, source: "syno", subject: result.memory_ref, revision: 1,
     occurred_at: event.occurred_at, recorded_at: event.recorded_at, source_refs: evidence,
     data: { request_id: "req-memory", status: "candidate" } });
@@ -134,7 +134,7 @@ test("0036 reruns cleanly and forces RLS on every lifecycle table", async () => 
     assert.equal((await runtime.query("select 1 from memories")).rowCount, 0);
     assert.equal((await withWorkspaceClient(runtime, workspaceId, (c) => c.query("select 1 from memories"))).rowCount, 1);
     const result = await registry.execute("memory.upsert", { kind: "episode", content: "Runtime role can publish an event",
-      sourceRefs: evidence, scope: "work" }, { ...context("owner"), pool: runtime });
+      sourceRefs: evidence, tags: ["work"] }, { ...context("owner"), pool: runtime });
     assert.equal((result as { status: string }).status, "candidate");
   } finally {
     await runtime.end();
@@ -145,7 +145,7 @@ test("IT-04 owner and two-bot isolation, duplicate candidates, historical ACL an
   const secret = await create({ content: "candidate-unique-needle" }, "botA");
   const duplicate = await create({ content: "candidate-unique-needle" }, "botB");
   assert.deepEqual(duplicate, secret);
-  const bot = await create({ visibility: "bot", bot_ref: "syno:principal:" + principals.botB.id }, "botB");
+  const bot = await create({ visibility: "bot", bot_principal_ref: "syno:principal:" + principals.botB.id }, "botB");
   await assert.rejects(op("memory.get", { memoryId: memoryId(bot.memory_ref) }, "botA"), { code: "not_found" });
   await assert.rejects(op("memory.get", { memoryId: memoryId(secret.memory_ref) }, "botA"), { code: "not_found" });
   assert.deepEqual((await data(contract("/memories/list", { status: "candidate" }, "botA"))).items, []);
@@ -220,7 +220,7 @@ test("subscription read, acknowledgement, replay, epoch revocation and receipt",
   assert.equal((await receipt()).status, "complete");
   const replay = await data(contract("/events/replay", { subscription_ref: sub.subscription_ref, from_seq: 0 }));
   assert.deepEqual(replay.events.find((item: { event_id: string }) => item.event_id === event.event_id), event);
-  await workspace((c) => c.query("update principals set allowed_scopes = '{}' where id = $1", [principals.botA.id]));
+  await workspace((c) => c.query("update principals set allow_tags = '{}' where id = $1", [principals.botA.id]));
   const expired = await contract("/events/read", { subscription_ref: sub.subscription_ref, cursor: read.next_cursor });
   assert.equal(expired.statusCode, 409);
   assert.equal(expired.json().error.code, "cursor_expired");
@@ -290,15 +290,15 @@ test("mixed audit formulas detect tampering and verify after irreversible docume
   assert.deepEqual(delivery.rows, [{ request_body: { scrubbed: true }, response_excerpt: null }]);
 });
 
-test("project scope, candidate CAS, cursor filters and invalidation use current access", async () => {
+test("project tags, candidate CAS, cursor filters and invalidation use current access", async () => {
   const candidate = await create({ visibility: "project", space_ref: "syno:space:" + spaceId, semantic_key: "project-test" });
   const update = { memory_ref: candidate.memory_ref, expected_version: 1, kind: "fact", content: "updated project fact", source_refs: evidence };
   const updated = await data(contract("/memories/upsert", update));
   assert.equal(updated.revision, 2);
   assert.equal((await contract("/memories/upsert", update)).statusCode, 409);
   await data(review(candidate.memory_ref, { expected_version: 2 }));
-  const scopeDenied = await contract("/memories/list", { scope: "work" }, "botB");
-  assert.equal(scopeDenied.statusCode, 403);
+  const scopeDenied = await contract("/memories/list", { tags: ["work"] }, "botB");
+  assert.deepEqual(scopeDenied.json().data.items, []);
   assert.equal((await data(contract("/memories/list", { semantic_key: "project-test" }, "botB"))).items[0].content, update.content);
   const first = await data(contract("/memories/list", { limit: 1 }));
   assert.ok(first.next_cursor);
@@ -311,7 +311,7 @@ test("project scope, candidate CAS, cursor filters and invalidation use current 
   assert.deepEqual((await data(contract("/memories/list", { semantic_key: "project-test" }, "botB"))).items, []);
 });
 
-test("Jarvis document mutations emit redacted events and permanently delete trashed documents", async () => {
+test("V1 document mutations emit redacted events and permanently delete trashed documents", async () => {
   const doc = await data(contract("/documents/create", { space_ref: "syno:space:" + spaceId,
     title: "private document title", markdown: "private document body" }));
   const updated = await data(contract("/documents/update", { ref: doc.ref, expected_version: doc.revision,
@@ -395,7 +395,7 @@ test("workspace reviewers inherit project approval and inbox counts across owner
     registry.execute(name, input, { ...context("owner"), principal }) as Promise<T>;
   const count = async (principal: PrincipalRow, name: string) => (await execute<{ counts: { memoryCandidates: number } }>(principal, name, {})).counts.memoryCandidates;
   const before = await count(principals.owner, "inbox.summary");
-  const make = (content: string) => execute<{ memoryId: string }>(creator, "memory.upsert", { kind: "fact", scope: "personal",
+  const make = (content: string) => execute<{ memoryId: string }>(creator, "memory.upsert", { kind: "fact", tags: ["personal"],
     visibility: "project", spaceId, content, sourceRefs: evidence });
   const first = await make("Workspace owner approval");
   const second = await make("Workspace approver inherited approval");
@@ -411,9 +411,9 @@ test("session undo preserves a space containing a project memory", async () => {
   const sessionId = ulid();
   await workspace((c) => c.query(`insert into agent_sessions (id,workspace_id,principal_id,title,status)
     values ($1,$2,$3,'Space creation','closed')`, [sessionId, workspaceId, principals.botB.id]));
-  const result = await registry.execute("space.create", { name: "Project memories", defaultScope: "personal" },
+  const result = await registry.execute("space.create", { name: "Project memories", defaultTags: ["personal"] },
     { ...context("owner"), sessionId }) as { space: { id: string } };
-  const { memoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", scope: "personal", visibility: "project",
+  const { memoryId } = await op<{ memoryId: string }>("memory.upsert", { kind: "fact", tags: ["personal"], visibility: "project",
     spaceId: result.space.id, content: "A project memory prevents space removal", sourceRefs: evidence });
   const undo = await op<{ reverted: number; skipped: number }>("session.undo", { sessionId });
   assert.deepEqual([undo.reverted, undo.skipped], [0, 1]);
@@ -423,7 +423,7 @@ test("session undo preserves a space containing a project memory", async () => {
 test("human management can list and erase active memories outside their validity window", async () => {
   async function confirmTimedMemory(content: string, validFrom: string, validTo?: string) {
     const candidate = await op<{ memoryId: string; revision: number }>("memory.upsert", {
-      kind: "fact", scope: "personal", visibility: "bot", botPrincipalId: principals.botB.id, spaceId,
+      kind: "fact", tags: ["personal"], visibility: "bot", botPrincipalId: principals.botB.id, spaceId,
       content, sourceRefs: evidence, validFrom, validTo,
     });
     const active = await op<{ revision: number; status: string }>("memory.review", {
@@ -452,10 +452,45 @@ test("human management can list and erase active memories outside their validity
     const pack = await op<{ memories: Array<{ memoryId: string }> }>("context.pack", { spaceId }, actor);
     assert.deepEqual(fixtureMatches(pack.memories), [current.memoryId]);
   }
-  const jarvis = await data(contract("/memories/list", { status: "active", space_ref: "syno:space:" + spaceId }, "botB"));
-  assert.deepEqual(fixtureMatches(jarvis.items.map((item: { memory_ref: string }) => ({ memoryId: memoryId(item.memory_ref) }))), [current.memoryId]);
+  const automationPolicy = await data(contract("/memories/list", { status: "active", space_ref: "syno:space:" + spaceId }, "botB"));
+  assert.deepEqual(fixtureMatches(automationPolicy.items.map((item: { memory_ref: string }) => ({ memoryId: memoryId(item.memory_ref) }))), [current.memoryId]);
 
   const erased = await op<{ status: string }>("memory.delete", { memoryId: expired.memoryId, expectedRevision: expired.revision });
   assert.equal(erased.status, "deleted");
   assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: true })).memories), [current.memoryId, future.memoryId].sort());
+});
+
+test("memory tag policy protects project recall and promotion copies tags and evidence", async () => {
+  const tags = ["personal", "idea", "隐私"];
+  const content = "Promoted memory observation\nAdditional details";
+  const { memory_ref: ref } = await create({ tags, content, visibility: "project", sensitivity: "restricted",
+    space_ref: "syno:space:" + spaceId });
+  await data(review(ref));
+  const request = { memory_ref: ref, tags: ["idea", "personal"] };
+  assert.deepEqual((await data(contract("/memories/get", request, "botB"))).tags, tags);
+  const published = await op<{ node: { id: string; ownTags: string[]; sensitivity: string }; memoryId: string }>("memory.promoteToNode", {
+    memoryId: memoryId(ref), spaceId, title: "Promoted note",
+  });
+  assert.equal(published.memoryId, memoryId(ref));
+  assert.deepEqual(published.node.ownTags, tags);
+  assert.equal(published.node.sensitivity, "restricted");
+  const note = await data(contract("/documents/get", { ref: "syno:document:" + published.node.id, include_markdown: true }));
+  assert.match(note.markdown, /Promoted memory observation/);
+  assert.match(note.markdown, /Additional details/);
+  assert.ok(note.markdown.includes(evidence[0]!));
+  await workspace((c) => c.query("update principals set deny_tags = array['隐私'] where id = $1", [principals.botB.id]));
+  try {
+    assert.equal((await contract("/memories/get", request, "botB")).statusCode, 404);
+    for (const [name, args] of [["memory.list", { tags: ["idea"] }], ["context.pack", { spaceId, tags: ["idea"] }]] as const) {
+      assert.ok(!JSON.stringify(await op(name, args, "botB")).includes(memoryId(ref)));
+      assert.ok(!JSON.stringify(await op(name, args, "owner", "botB")).includes(memoryId(ref)));
+    }
+    const sub = await data(contract("/events/subscribe", { name: "memory-tag-deny", tag_filter: ["idea"],
+      types: ["syno.memory.updated"] }, "botB"));
+    const events = await data(contract("/events/read", { subscription_ref: sub.subscription_ref }, "botB"));
+    assert.ok(events.events.every((event: { subject: string }) => event.subject !== ref));
+    assert.equal((await data(contract("/memories/get", request))).sensitivity, "restricted");
+  } finally {
+    await workspace((c) => c.query("update principals set deny_tags = '{}' where id = $1", [principals.botB.id]));
+  }
 });

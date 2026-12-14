@@ -316,12 +316,12 @@ async function assertScheduleAllowed(
   c: PoolClient, workspaceId: string, trigger: AutomationTriggerType, action: AutomationActionType,
 ) {
   if (trigger !== "schedule" || action !== "dispatch_agent") return;
-  await lockWorkspaceSetting(c, workspaceId, "jarvis_managed");
-  const result = await c.query<{ jarvis_managed: boolean }>(
-    "select jarvis_managed from workspaces where id = $1", [workspaceId],
+  await lockWorkspaceSetting(c, workspaceId, "scheduled_dispatch_enabled");
+  const result = await c.query<{ scheduled_dispatch_enabled: boolean }>(
+    "select scheduled_dispatch_enabled from workspaces where id = $1", [workspaceId],
   );
-  if (result.rows[0]?.jarvis_managed) {
-    throw new AppError("conflict", "Jarvis manages scheduled agent dispatch in this workspace");
+  if (result.rows[0]?.scheduled_dispatch_enabled === false) {
+    throw new AppError("conflict", "Scheduled agent dispatch is disabled in this workspace");
   }
 }
 
@@ -610,7 +610,7 @@ export const automationRun = defineOp({
         await assertScheduleAllowed(c, wsId, rule.trigger_type, rule.action_type);
       } catch (error) {
         if (!(error instanceof AppError) || error.code !== "conflict") throw error;
-        throw new AppError("not_found", "Jarvis manages scheduled agent dispatch in this workspace");
+        throw new AppError("not_found", "Scheduled agent dispatch is disabled in this workspace");
       }
     }
 
@@ -1004,7 +1004,7 @@ export async function evaluateAutomationsForOutboxEvent(
     : await withSystemRead(pool, (c) => c.query<AutomationRuleRow>(
           `select r.* from automation_rules r join workspaces w on w.id = r.workspace_id
             where r.enabled and r.trigger_type = 'schedule' and r.next_run_at <= now()
-              and (not w.jarvis_managed or r.action_type <> 'dispatch_agent')
+              and (w.scheduled_dispatch_enabled or r.action_type <> 'dispatch_agent')
             order by r.next_run_at, r.id limit 50`,
       ));
   const failures: unknown[] = [];

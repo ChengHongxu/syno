@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { Scope } from "@syno/db";
 import { defineOp } from "../types.js";
 import { normalizeAgentQuota, type AgentQuota } from "./agents.js";
 
@@ -11,7 +10,8 @@ export interface PrincipalView {
   email?: string | null;
   ownerId: string | null;
   agentKind: string | null;
-  allowedScopes?: Scope[] | null;
+  allowTags?: string[] | null;
+  denyTags?: string[];
   externalRef?: string | null;
   trustLevel: number;
   quota?: AgentQuota;
@@ -50,7 +50,8 @@ export const principalList = defineOp({
       email: string | null;
       owner_id: string | null;
       agent_kind: string | null;
-      allowed_scopes: Scope[] | null;
+      allow_tags: string[] | null;
+      deny_tags: string[];
       external_ref: string | null;
       trust_level: number;
       quota: Record<string, unknown>;
@@ -60,7 +61,7 @@ export const principalList = defineOp({
       last_active_at: Date | null;
       created_at: Date;
     }>(
-      `select p.id, p.kind, p.handle, p.display_name, p.email, p.owner_id, p.agent_kind, p.allowed_scopes, p.external_ref,
+      `select p.id, p.kind, p.handle, p.display_name, p.email, p.owner_id, p.agent_kind, p.allow_tags, p.deny_tags, p.external_ref,
               p.trust_level, p.quota, p.status, p.created_at,
               (select max(c.created_at) from changes c where c.principal_id = p.id) as last_active_at,
               (select count(*)::int from changes c where c.principal_id = p.id and c.created_at >= now() - interval '1 hour') as writes_last_hour,
@@ -80,7 +81,7 @@ export const principalList = defineOp({
         email: r.email,
         ownerId: r.owner_id,
         agentKind: r.agent_kind,
-        ...(r.kind === "agent" ? { allowedScopes: r.allowed_scopes, externalRef: r.external_ref } : {}),
+        ...(r.kind !== "human" ? { allowTags: r.allow_tags, denyTags: r.deny_tags, externalRef: r.external_ref } : {}),
         trustLevel: r.trust_level,
         quota: normalizeAgentQuota(r.quota),
         writesLastHour: r.writes_last_hour,

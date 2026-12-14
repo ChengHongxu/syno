@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { onTransactionCommit, type Classification, type Scope } from "@syno/db";
+import { onTransactionCommit, type Sensitivity } from "@syno/db";
 import { sha256Hex, ulid } from "@syno/shared";
 import type { PoolClient } from "pg";
 import { recordChange, scrubDeletedResourceArtifacts } from "./audit.js";
@@ -22,8 +22,8 @@ export type DeletionRecord = {
   resourceId: string;
   deletionRef: string;
   revision: string;
-  scope: Scope;
-  classification: Classification;
+  tags: string[];
+  sensitivity: Sensitivity;
   deletedBy: string;
   reason: string | null;
   deletedAt: Date | string;
@@ -33,7 +33,7 @@ export type DeletionRecord = {
 export async function listDeletedResources(c: PoolClient) {
   return (await c.query<DeletionRecord>(`select d.workspace_id as "workspaceId", d.resource_kind as "resourceKind",
     d.resource_id as "resourceId", d.deletion_ref as "deletionRef", d.deleted_revision as revision,
-    d.scope, d.classification, d.space_id as "spaceId", d.visibility, d.owner_principal_id as "ownerPrincipalId",
+    d.tags, d.sensitivity, d.space_id as "spaceId", d.visibility, d.owner_principal_id as "ownerPrincipalId",
     d.bot_principal_id as "botPrincipalId", d.deleted_by as "deletedBy", d.reason, d.deleted_at as "deletedAt",
     case when e.event_id is not null then jsonb_strip_nulls(jsonb_build_object(
       'id', e.event_id, 'correlationId', e.correlation_id, 'requestId', e.request_id)) end as event
@@ -101,12 +101,12 @@ export async function exportDeletionLedger(path: string, records: DeletionRecord
 
 export async function upsertDeletedResource(c: PoolClient, record: DeletionRecord) {
   const row = await c.query(`insert into deleted_resources (workspace_id, resource_ref, resource_kind,
-      resource_id, deletion_ref, deleted_revision, scope, classification, deleted_by, reason, deleted_at,
+      resource_id, deletion_ref, deleted_revision, tags, sensitivity, deleted_by, reason, deleted_at,
       space_id, visibility, owner_principal_id, bot_principal_id)
     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
     on conflict (workspace_id, resource_ref) do update set
       deletion_ref = excluded.deletion_ref, deleted_revision = excluded.deleted_revision,
-      scope = excluded.scope, classification = excluded.classification, deleted_by = excluded.deleted_by,
+      tags = excluded.tags, sensitivity = excluded.sensitivity, deleted_by = excluded.deleted_by,
       reason = excluded.reason, deleted_at = excluded.deleted_at, space_id = excluded.space_id,
       visibility = excluded.visibility, owner_principal_id = excluded.owner_principal_id, bot_principal_id = excluded.bot_principal_id,
       consumer_acks = case when deleted_resources.deletion_ref = excluded.deletion_ref
@@ -115,7 +115,7 @@ export async function upsertDeletedResource(c: PoolClient, record: DeletionRecor
       or (excluded.deletion_ref = deleted_resources.deletion_ref and excluded.deleted_revision = deleted_resources.deleted_revision
         and deleted_resources.visibility is null and excluded.visibility is not null)`,
   [record.workspaceId, resourceRef(record.resourceKind, record.resourceId), record.resourceKind, record.resourceId, record.deletionRef,
-    record.revision, record.scope, record.classification, record.deletedBy, record.reason, record.deletedAt, record.spaceId ?? null,
+    record.revision, record.tags, record.sensitivity, record.deletedBy, record.reason, record.deletedAt, record.spaceId ?? null,
     record.visibility ?? null, record.ownerPrincipalId ?? null, record.botPrincipalId ?? null]);
   return Boolean(row.rowCount);
 }
@@ -125,7 +125,7 @@ export async function eraseMemoryContent(c: PoolClient, workspaceId: string, mem
   // The ledger retains the ACL when a referenced principal or space is absent from the backup.
   await c.query(`update memories m set status = 'deleted', content = '', content_hash = $3, source_refs = '[]'::jsonb,
     semantic_key = null, confidence = null, review_reason = null, invalidation_reason = null,
-    scope = d.scope, classification = d.classification,
+    tags = d.tags, sensitivity = d.sensitivity,
     visibility = case when (d.visibility = 'bot' and bot.id is null) or (d.visibility = 'project' and s.id is null)
       then 'owner' else coalesce(d.visibility, m.visibility) end,
     owner_principal_id = coalesce(p.id, m.owner_principal_id),
@@ -142,8 +142,8 @@ export async function eraseMemoryContent(c: PoolClient, workspaceId: string, mem
 
 async function emitDeletionEvent(c: PoolClient, record: DeletionRecord, id: string) {
   await emitDomainEvent(c, { workspaceId: record.workspaceId, type: "syno.resource.deleted",
-    resourceKind: record.resourceKind, resourceId: record.resourceId, revision: record.revision, scope: record.scope,
-    classification: record.classification, spaceId: record.spaceId, eventId: id, occurredAt: record.deletedAt,
+    resourceKind: record.resourceKind, resourceId: record.resourceId, revision: record.revision, tags: record.tags,
+    sensitivity: record.sensitivity, spaceId: record.spaceId, eventId: id, occurredAt: record.deletedAt,
     correlationId: record.event?.correlationId, requestId: record.event?.requestId, data: { deletion_ref: record.deletionRef } });
 }
 
@@ -160,13 +160,13 @@ export async function restoreDeletionEvent(c: PoolClient, record: DeletionRecord
 }
 
 export async function recordPermanentDeletion(c: PoolClient, ctx: OpContext, input: {
-  id: string; kind: ResourceKind; revision: string; scope: Scope; classification: Classification;
+  id: string; kind: ResourceKind; revision: string; tags: string[]; sensitivity: Sensitivity;
   reason?: string; emit?: boolean; deletedAt?: Date;
 } & DeletionAccess) {
   const workspaceId = ctx.principal.workspace_id;
   const record: DeletionRecord = {
     workspaceId, resourceKind: input.kind, resourceId: input.id,
-    deletionRef: "syno:deletion:" + ulid(), revision: input.revision, scope: input.scope, classification: input.classification,
+    deletionRef: "syno:deletion:" + ulid(), revision: input.revision, tags: input.tags, sensitivity: input.sensitivity,
     deletedBy: ctx.principal.id, reason: input.reason ?? null, deletedAt: input.deletedAt ?? new Date(), spaceId: input.spaceId,
     visibility: input.visibility, ownerPrincipalId: input.ownerPrincipalId, botPrincipalId: input.botPrincipalId,
     event: input.emit === false ? null : { id: ulid(), correlationId: ctx.correlationId, requestId: ctx.requestId },
@@ -199,12 +199,12 @@ export async function projectDocumentDeletions(c: PoolClient, ctx: OpContext, id
   for (const row of rows) {
     if (permanent) {
       const record = await recordPermanentDeletion(c, ctx, { id: row.id, kind: "document", revision: String(BigInt(row.revision) + 1n),
-        scope: row.scope, classification: row.classification, spaceId: row.space_id, emit: row.type === "doc" });
+        tags: row.tags, sensitivity: row.sensitivity, spaceId: row.space_id, emit: row.type === "doc" });
       if (row.id === ids[0]) rootDeletionRef = record?.deletionRef;
     } else if (row.type === "doc") {
       const deletionRef = "syno:deletion:" + ulid();
       await emitDomainEvent(c, { workspaceId, type: "syno.resource.deleted",
-        resourceKind: "document", resourceId: row.id, revision: row.revision, scope: row.scope, classification: row.classification,
+        resourceKind: "document", resourceId: row.id, revision: row.revision, tags: row.tags, sensitivity: row.sensitivity,
         spaceId: row.space_id, correlationId: ctx.correlationId, requestId: ctx.requestId, data: { deletion_ref: deletionRef } });
     }
   }

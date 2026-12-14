@@ -8,7 +8,9 @@ import { listVisibleMemories, memoryFragmentSchema, memoryView } from "./ops/mem
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError, ulid } from "@syno/shared";
 import { defineOp } from "./types.js";
-import { accessSubjects, allSubjectsViewNodeSql, allSubjectsViewSpaceSql, subjectParams, visibleNodeRefSql } from "./policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, allSubjectsViewSpaceSql, subjectParams, visibleNodeRefSql,
+  TagsSchema, TagMatchSchema, effectiveNodeTagsSql, tagsMatchSql,
+} from "./policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree } from "./block-acl.js";
 import { recordPropsToPlainText } from "./plain-text.js";
 import { queryOneHopNeighborNodeIds } from "./links.js";
@@ -348,6 +350,8 @@ export const contextPack = defineOp({
   input: z.object({
     query: z.string().max(400).optional().describe("可选检索主题，用于语义与关键词召回相关文档"),
     includeMemories: z.boolean().default(true),
+    tags: TagsSchema.optional(),
+    tagMatch: TagMatchSchema.default("all"),
     nodeId: z.string().min(1).optional().describe("可选种子节点 ID，将同时收集该节点与其 1-hop 邻接图谱"),
     spaceId: z.string().min(1).optional().describe("可选空间 ID，限定检索范围并加载该空间协作准则"),
     tokenBudget: z
@@ -412,6 +416,7 @@ export const contextPack = defineOp({
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const viewers = subjectParams(subjects, 3);
     const canViewNode = allSubjectsViewNodeSql(viewers, "n");
+    const tagFilter = tagsMatchSql(effectiveNodeTagsSql("n").tags, "$" + (subjects.length + 3), "$" + (subjects.length + 4));
     const canViewSpace = allSubjectsViewSpaceSql(viewers, "sg.space_id", "$1");
     const candidates = new Map<string, ContextCandidateMeta>();
 
@@ -461,6 +466,8 @@ export const contextPack = defineOp({
           spaceId: input.spaceId,
           mode: "hybrid",
           minTrustTier: input.minTrustTier,
+          tags: input.tags,
+          tagMatch: input.tagMatch,
         },
         ctx,
         c,
@@ -477,7 +484,7 @@ export const contextPack = defineOp({
             and n.deleted_at is null
             and n.type in ('doc', 'record')
             and ($2::text is null or n.space_id = $2)
-            and ${canViewNode}
+            and ${canViewNode} and ${tagFilter}
           order by case n.review_state
                      when 'verified' then 0
                      when 'reviewed' then 1
@@ -486,7 +493,7 @@ export const contextPack = defineOp({
                    end,
                    n.updated_at desc
           limit 20`,
-        [wsId, input.spaceId ?? null, ...subjects],
+        [wsId, input.spaceId ?? null, ...subjects, input.tags ?? [], input.tagMatch],
       );
       for (let i = 0; i < fallbackRes.rows.length; i++) {
         registerCandidate(fallbackRes.rows[i]!.id, "search", i);
@@ -508,8 +515,8 @@ export const contextPack = defineOp({
           where n.workspace_id = $1
             and n.id = any($2::text[])
             and n.deleted_at is null
-            and ${canViewNode}`,
-        [wsId, candidateIds, ...subjects],
+            and ${canViewNode} and ${tagFilter}`,
+        [wsId, candidateIds, ...subjects, input.tags ?? [], input.tagMatch],
       );
       hydratedRows = res.rows;
     }
@@ -703,7 +710,7 @@ export const contextPack = defineOp({
 
     const memories: Array<z.infer<typeof memoryFragmentSchema> & { estimatedTokens: number }> = [];
     if (input.includeMemories && usedTokens < budget) {
-      const rows = await listVisibleMemories(c, ctx, { status: "active", includeMixed: true, includeOutOfWindow: false, spaceId: input.spaceId, limit: 100 });
+      const rows = await listVisibleMemories(c, ctx, { status: "active", tags: input.tags, tagMatch: input.tagMatch, includeOutOfWindow: false, spaceId: input.spaceId, limit: 100 });
       for (const row of rows.slice(0, 100)) {
         const estimatedTokens = estimateTokenCount(row.content);
         if (usedTokens + estimatedTokens > budget) {

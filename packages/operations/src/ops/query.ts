@@ -11,7 +11,7 @@ import { z } from "zod";
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { accessSubjects, nodeViewerAclExistsSql } from "../policy.js";
+import { accessSubjects, nodeViewerAclExistsSql, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, normalizeTags } from "../policy.js";
 import {
   expandedHiddenSet,
   loadBulkDenyReadByNode,
@@ -104,6 +104,8 @@ export const nodeQuery = defineOp({
     types: z.array(z.string().min(1)).max(20).optional(),
     reviewStates: z.array(z.string().min(1)).max(10).optional(),
     tag: z.string().trim().min(1).max(120).optional(),
+    tags: TagsSchema.optional(),
+    tagMatch: TagMatchSchema.default("all"),
     propFilters: z.array(PropFilterSchema).max(20).optional(),
     updatedAfter: z.string().optional(),
     updatedBefore: z.string().optional(),
@@ -195,25 +197,16 @@ export const nodeQuery = defineOp({
       baseConds.push(`n.review_state = any($${baseParams.length}::text[])`);
     }
 
+    const effectiveTags = effectiveNodeTagsSql("n").tags;
+    if (input.tags?.length) {
+      baseConds.push(tagsMatchSql(effectiveTags, "$" + baseParams.push(input.tags), "$" + baseParams.push(input.tagMatch)));
+    }
     if (input.tag) {
-      const normalizedTag = input.tag.trim().replace(/^#/, "").toLowerCase();
-      if (normalizedTag) {
-        baseParams.push(normalizedTag);
-        const tagIdx = baseParams.length;
-        baseConds.push(
-          `(
-            (jsonb_typeof(n.props->'tags') = 'array' and exists (
-              select 1 from jsonb_array_elements_text(n.props->'tags') as tg(val)
-               where lower(ltrim(trim(tg.val), '#')) = $${tagIdx}
-            ))
-            or (jsonb_typeof(n.props->'tags') = 'string' and exists (
-              select 1 from unnest(string_to_array(n.props->>'tags', ',')) as tg(val)
-               where lower(ltrim(trim(tg.val), '#')) = $${tagIdx}
-            ))
-            or (jsonb_typeof(n.props->'tag') = 'string'
-                and lower(ltrim(trim(n.props->>'tag'), '#')) = $${tagIdx})
-          )`,
-        );
+      const [tag] = normalizeTags([input.tag]);
+      if (tag) {
+        const param = "$" + baseParams.push(tag.toLowerCase());
+        baseConds.push(`(exists (select 1 from unnest(${effectiveTags}) as t(tag) where lower(t.tag) = ${param})
+          or lower(ltrim(trim(n.props->>'tag'), '#')) = ${param})`);
       }
     }
 

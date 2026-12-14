@@ -3,7 +3,7 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { accessSubjects, subjectParams, effectiveNodeTagsSql, ScopeSchema, ClassificationSchema, hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, subjectParams, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, SensitivitySchema, hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree, subjectsForPrincipal } from "../block-acl.js";
 import { recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
@@ -110,6 +110,9 @@ export const search = defineOp({
     query: z.string().min(1).max(200),
     limit: z.number().int().min(1).max(50).default(10),
     spaceId: z.string().optional(),
+    tags: TagsSchema.optional(),
+    tagMatch: TagMatchSchema.optional(),
+    sensitivity: SensitivitySchema.optional(),
     mode: z.enum(["hybrid", "keyword", "semantic"]).default("hybrid"),
     minTrustTier: z
       .enum(MIN_TRUST_TIERS)
@@ -121,8 +124,8 @@ export const search = defineOp({
       z.object({
         nodeId: z.string(),
         revision: z.number().optional(),
-        scope: ScopeSchema.optional(),
-        classification: ClassificationSchema.optional(),
+        tags: z.array(z.string()).optional(),
+        sensitivity: SensitivitySchema.optional(),
         title: z.string(),
         spaceId: z.string(),
         updatedAt: z.string(),
@@ -226,9 +229,14 @@ export const search = defineOp({
       const actorAcl = scopedActors.map((actor) =>
         nodeViewerAclExistsSql(`$${params.push(subjectOf(actor.id))}`, "n", false, "$1"),
       ).join(" and ") || "true";
-      const aclSql = page
-        ? `(${actorAcl}) and n.type = 'doc' and ${effectiveNodeTagsSql("n").scope} = any($${params.push(page.scopes)}::text[])`
-        : actorAcl;
+      const nodeMetadata = effectiveNodeTagsSql("n");
+      const filters = [actorAcl];
+      if (page) filters.push("n.type = 'doc'");
+      if (input.tags?.length) {
+        filters.push(tagsMatchSql(nodeMetadata.tags, `$${params.push(input.tags)}`, `$${params.push(input.tagMatch ?? "all")}`));
+      }
+      if (input.sensitivity) filters.push(`${nodeMetadata.sensitivity} = $${params.push(input.sensitivity)}`);
+      const aclSql = filters.map((filter) => `(${filter})`).join(" and ");
       const ctes: string[] = [];
 
       if (useLexical) {
@@ -637,8 +645,8 @@ export const search = defineOp({
       [ctx.principal.workspace_id, staleIds, ...subjects],
     )).rows.map(({ id, reason }) => [id, reason]) : []);
     const tags = effectiveNodeTagsSql("n");
-    const metadata = page ? (await c.query<{ id: string; revision: string; scope: import("@syno/db").Scope; classification: import("@syno/db").Classification }>(
-      `select n.id, n.revision, ${tags.scope} as scope, ${tags.classification} as classification
+    const metadata = selected.length ? (await c.query<{ id: string; revision: string; tags: string[]; sensitivity: import("@syno/db").Sensitivity }>(
+      `select n.id, n.revision, ${tags.tags} as tags, ${tags.sensitivity} as sensitivity
          from nodes n where n.workspace_id = $1 and n.id = any($2::text[])`,
       [ctx.principal.workspace_id, selected.map(({ r }) => r.id)],
     )).rows : [];
