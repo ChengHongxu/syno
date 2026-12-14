@@ -22,7 +22,7 @@ import type { NodeRow } from "@syno/db";
 import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
-import { accessSubjects, assertNodeTags, normalizeTags, TagsSchema, syncTagProps, assertExpectedRevision, nodeTagsAllowedSql, RevisionSchema, assertDelegatedAccess, allSubjectsViewNodeSql, subjectParams } from "../policy.js";
+import { accessSubjects, assertNodeTags, resolveTagProps, TagsSchema, assertExpectedRevision, nodeTagsAllowedSql, RevisionSchema, assertDelegatedAccess, allSubjectsViewNodeSql, subjectParams } from "../policy.js";
 import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { RETURNING_NODE, toNodeView, type NodeView } from "./nodes.js";
 
@@ -2776,7 +2776,7 @@ export const recordCreate = defineOp({
     }
     const values = normalizeRecordProps(fields, mergedValues);
     const tagInput = input.tags === undefined ? input.props?.tags : input.tags;
-    const props = syncTagProps(values, normalizeTags(tagInput === undefined ? values.tags : tagInput));
+    const { props } = resolveTagProps(values, tagInput);
     const title = deriveTitle(fields, props, "未命名记录");
     const sortKey = await nextSortKey(c, input.collectionId);
     const parsedTree = bodyMd.trim()
@@ -2912,7 +2912,7 @@ export const recordUpdate = defineOp({
       if (patch[key] === undefined) delete merged[key];
     }
     Object.assign(merged, patch);
-    const nextProps = syncTagProps(merged, normalizeTags(tagInput === undefined ? merged.tags : tagInput));
+    const { props: nextProps } = resolveTagProps(merged, tagInput);
 
     const title = deriveTitle(fields, nextProps, row.title);
     const updated = await c.query<NodeRow>(

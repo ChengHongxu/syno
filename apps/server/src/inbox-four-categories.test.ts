@@ -1,6 +1,7 @@
 /**
  * M3 收件箱四类（待批提案、提及、过期知识、失败任务）全链路集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -45,7 +46,7 @@ type InboxListOut = {
 };
 
 async function ctxFor(principalId: string, sessionId: string | null = null): Promise<OpContext> {
-  const row = await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId]);
+  const row = await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId]);
   return {
     principal: row.rows[0]!,
     credentialId: null,
@@ -72,21 +73,24 @@ before(async () => {
   humanId = ulid();
   guestId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'收件箱四类验收')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'收件箱四类验收')", [
     workspaceId,
     `inbox4-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','owner','林负责人','active')",
     [humanId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
 
   // guest 只有主空间 viewer 权限，无权查看保密空间
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','guest','外部顾问','active')",
     [guestId, workspaceId],
   );

@@ -16,9 +16,9 @@ import { isIP } from "node:net";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AppError, ulid } from "@syno/shared";
-import { defineOp, type RiskClass } from "../types.js";
+import { defineOp, type OpContext, type RiskClass } from "../types.js";
 import { recordChange } from "../audit.js";
-import { nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, subjectParams, visibleProposalTargetsSql } from "../policy.js";
 import { assessOpRisk } from "../risk.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "../trust.js";
 import { isPrivateOrReservedIp, validateWebhookTargetUrl } from "../webhook-dispatch.js";
@@ -207,11 +207,12 @@ function toAppView(r: McpAppExtensionRow): McpAppExtensionView {
 
 async function renderBuiltinWidgetHtml(
   c: PoolClient,
-  workspaceId: string,
-  principalId: string,
+  ctx: OpContext,
   app: McpAppExtensionView,
 ): Promise<string> {
-  const subject = subjectOf(principalId);
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+  const viewers = subjectParams(subjects, 2);
+  const params = [ctx.principal.workspace_id, ...subjects];
   const statsRes = await c.query<{
     total: number;
     verified: number;
@@ -227,16 +228,16 @@ async function renderBuiltinWidgetHtml(
        from nodes n
       where n.workspace_id = $1
         and n.deleted_at is null
-        and ${nodeViewerAclExistsSql("$2", "n")}`,
-    [workspaceId, subject],
+        and ${allSubjectsViewNodeSql(viewers, "n")}`,
+    params,
   );
   const stats = statsRes.rows[0] ?? { total: 0, verified: 0, reviewed: 0, draft: 0, stale: 0 };
 
   const propRes = await c.query<{ open_count: number }>(
     `select count(*)::int as open_count
-       from proposals
-      where workspace_id = $1 and status = 'open'`,
-    [workspaceId],
+       from proposals p
+      where p.workspace_id = $1 and p.status = 'open' and ${visibleProposalTargetsSql(viewers, "p.id")}`,
+    params,
   );
   const openProposals = propRes.rows[0]?.open_count ?? 0;
 
@@ -595,7 +596,7 @@ export const mcpAppFetchUi = defineOp({
     const cspHeader = buildMcpAppCsp(app.cspPolicy);
 
     if (app.serverUrl.startsWith("builtin://")) {
-      const html = await renderBuiltinWidgetHtml(c, wsId, ctx.principal.id, app);
+      const html = await renderBuiltinWidgetHtml(c, ctx, app);
       return {
         app,
         html,

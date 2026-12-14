@@ -224,6 +224,8 @@ export {
   TagMatchSchema,
   ExternalRefSchema,
   subjectAllowsTagsSql,
+  spaceItemAclSql,
+  tagsMatchSql,
   normalizeTags,
   SensitivitySchema,
   RevisionSchema,

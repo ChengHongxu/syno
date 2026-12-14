@@ -1,6 +1,7 @@
 /**
  * N1：node.updateProps 与 node.duplicate 契约测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -36,19 +37,22 @@ before(async () => {
   const viewerId = ulid();
   const spaceId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'N1 测试')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'N1 测试')", [
     workspaceId,
     `n1-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','ed','编辑者','active')",
     [editorId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','vw','只读者','active')",
     [viewerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'默认空间',$3,$4)",
     [spaceId, workspaceId, "a0", editorId],
   );
@@ -59,7 +63,8 @@ before(async () => {
     [`principal:${viewerId}`, "viewer", `space:${spaceId}`],
     [`principal:${viewerId}`, "viewer", `workspace:${workspaceId}`],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, subject, relation, object, editorId],
     );
@@ -181,7 +186,8 @@ test("node.duplicate 复制同级节点、标题加（副本）、保留样式�
   assert.ok(got.text.includes("章节标题"));
   assert.ok(got.text.includes("N1 副本正文内容验证"));
 
-  const changes = await pool.query<{ op: string }>(
+  const changes = await queryFixture<{ op: string }>(
+    pool,
     "select op from changes where node_id = $1",
     [res.node.id],
   );

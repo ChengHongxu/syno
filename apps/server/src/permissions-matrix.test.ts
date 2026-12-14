@@ -7,6 +7,7 @@
  * - 保密空间在 grant.matrix / grant.list / space.list / node.list 中对外部受限协作者零泄露
  * - OpenAPI 契约导出与哈希审计链完整性（change.verify）
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -37,7 +38,7 @@ let commenterId: string;
 let approverId: string;
 
 async function runAs(principalId: string, op: string, input: Record<string, unknown>, sessionId: string | null = null) {
-  const p = (await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])).rows[0]!;
+  const p = (await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])).rows[0]!;
   const ctx: OpContext = {
     principal: p,
     credentialId: null,
@@ -64,7 +65,7 @@ before(async () => {
   commenterId = ulid();
   approverId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'同知权限验收空间')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'同知权限验收空间')", [
     workspaceId,
     `acl-${workspaceId.toLowerCase()}`,
   ]);
@@ -75,19 +76,22 @@ before(async () => {
     [commenterId, "commenter", "评论专员"],
     [approverId, "approver", "风控审批员"],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human',$3,$4,'active')",
       [id, workspaceId, handle, name],
     );
   }
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'研发公共空间','a0',$3), ($4,$2,'董事会保密空间','a1',$3)",
     [mainSpaceId, workspaceId, ownerId, secretSpaceId],
   );
 
   // owner 仅在 workspace 级挂载 owner，验证其自动向下继承到所有空间与节点并可执行 grant.create
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
     [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
   );

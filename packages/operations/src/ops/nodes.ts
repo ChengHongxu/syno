@@ -22,8 +22,7 @@ import {
   assertDelegatedAccess,
   hasWorkspaceRelation,
   assertTags,
-  normalizeTags,
-  syncTagProps,
+  resolveTagProps,
   assertNodeTags,
   assertExpectedRevision,
   effectiveNodeTagsSql,
@@ -399,6 +398,17 @@ async function loadNode(c: import("pg").PoolClient, nodeId: string, lock = false
   return row;
 }
 
+const NodeCreateSchema = z.object({
+  spaceId: z.string().optional().describe("目标空间 ID；省略时用 parentId 所在空间"),
+  parentId: z.string().optional().describe("父节点 ID；省略则创建在空间根下"),
+  type: NodeTypeSchema.default("doc"),
+  title: z.string().max(500).default(""),
+  blocks: z.array(InputBlockSchema).optional().describe("初始块（仅 doc 有效）"),
+  props: z.record(z.string(), z.unknown()).optional(),
+  tags: TagsSchema.nullable().optional(),
+  sensitivity: SensitivitySchema.nullable().optional(),
+});
+
 export const nodeCreate = defineOp({
   name: "node.create",
   title: "创建节点",
@@ -406,16 +416,7 @@ export const nodeCreate = defineOp({
     "在工作空间中创建一篇文档（type=doc）或一条结构化记录（type=record，需指定 parentId 指向集合）。" +
     "创建文档时可用 blocks 一次性写入初始块。若不确定应该放在哪个空间，先用 space.list 查看。" +
     "这是可逆的低风险操作，会记录审计。",
-  input: z.object({
-    spaceId: z.string().optional().describe("目标空间 ID；省略时用 parentId 所在空间"),
-    parentId: z.string().optional().describe("父节点 ID；省略则创建在空间根下"),
-    type: NodeTypeSchema.default("doc"),
-    title: z.string().max(500).default(""),
-    blocks: z.array(InputBlockSchema).optional().describe("初始块（仅 doc 有效）"),
-    props: z.record(z.string(), z.unknown()).optional(),
-    tags: TagsSchema.nullable().optional(),
-    sensitivity: SensitivitySchema.nullable().optional(),
-  }),
+  input: NodeCreateSchema,
   output: z.object({ node: z.custom<NodeView>(), changeId: z.string() }),
   relation: "editor",
   target: (input) =>
@@ -423,119 +424,124 @@ export const nodeCreate = defineOp({
   baseRisk: 1,
   reversible: true,
   mcp: true,
-  async execute(input, ctx, c) {
-    if (!input.spaceId && !input.parentId) {
-      throw new AppError("bad_request", "spaceId 与 parentId 至少提供一个");
-    }
-    let spaceId = input.spaceId;
-    if (input.parentId) {
-      const parent = await loadNode(c, input.parentId);
-      spaceId = parent.space_id;
-      if (input.type === "record" && parent.type !== "collection") {
-        throw new AppError("bad_request", "记录（record）只能创建在集合（collection）下");
-      }
-    }
-    if (!spaceId) throw new AppError("bad_request", "无法确定目标空间");
-    const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [spaceId]);
-    const tags = normalizeTags(input.tags === undefined ? input.props?.tags : input.tags);
-    const props = syncTagProps(input.props ?? {}, tags);
-    await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0]!.default_tags]);
-
-    const tree: BlockTree | null =
-      input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
-    if (tree) {
-      stampAgentProvenance(tree, Object.keys(tree.blocks), ctx, "node.create");
-      assertOpenable(tree);
-    }
-    const id = ulid();
-    const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
-    const plainText = buildNodePlainText(tree, props);
-    const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
-
-    const res = withPlainText
-      ? await c.query<NodeRow>(
-          `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, tags, sensitivity)
-           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11,$12,$13)
-           returning ${RETURNING_NODE}`,
-          [
-            id,
-            ctx.principal.workspace_id,
-            spaceId,
-            input.parentId ?? null,
-            input.type,
-            input.title,
-            JSON.stringify(props),
-            tree ? JSON.stringify(tree) : null,
-            plainText,
-            sortKey,
-            ctx.principal.id,
-            tags,
-            input.sensitivity ?? null,
-          ],
-        )
-      : await c.query<NodeRow>(
-          `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, tags, sensitivity)
-           values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10,$11,$12)
-           returning ${RETURNING_NODE}`,
-          [
-            id,
-            ctx.principal.workspace_id,
-            spaceId,
-            input.parentId ?? null,
-            input.type,
-            input.title,
-            JSON.stringify(props),
-            tree ? JSON.stringify(tree) : null,
-            sortKey,
-            ctx.principal.id,
-            tags,
-            input.sensitivity ?? null,
-          ],
-        );
-
-    let newlyMentionedAgents: NewlyMentionedAgent[] = [];
-    if (tree) {
-      await syncNodeLinks(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
-      const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
-      newlyMentionedAgents = mentionRes.newlyMentionedAgents;
-    }
-    if (input.type === "doc" && input.title.trim()) {
-      await bindUncreatedEdges(c, ctx.principal.workspace_id, id, input.title);
-    }
-
-    const change = await recordChange(c, ctx, {
-      op: "node.create",
-      riskClass: 1,
-      nodeId: id,
-      payload: {
-        nodeId: id,
-        type: input.type,
-        title: input.title,
-        spaceId,
-        parentId: input.parentId ?? null,
-        tags: tags,
-        sensitivity: input.sensitivity ?? null,
-        blockCount: tree ? Object.keys(tree.blocks).length : 0,
-      },
-      inverse: { kind: "node.delete", nodeId: id },
-    });
-
-    if (newlyMentionedAgents.length > 0) {
-      await emitAgentMentionOutboxEvents(c, {
-        workspaceId: ctx.principal.workspace_id,
-        changeId: change.id,
-        nodeId: id,
-        actorId: ctx.principal.id,
-        actorKind: ctx.principal.kind,
-        mentions: newlyMentionedAgents,
-      });
-    }
-
-    return { node: toNodeView(res.rows[0]!), changeId: change.id };
-  },
+  execute: createNode,
 });
+
+export async function createNode(
+  input: z.output<typeof NodeCreateSchema>, ctx: OpContext, c: import("pg").PoolClient,
+  promotedFromMemory?: { memoryId: string; revision: number },
+) {
+  if (!input.spaceId && !input.parentId) {
+    throw new AppError("bad_request", "spaceId 与 parentId 至少提供一个");
+  }
+  let spaceId = input.spaceId;
+  if (input.parentId) {
+    const parent = await loadNode(c, input.parentId);
+    spaceId = parent.space_id;
+    if (input.type === "record" && parent.type !== "collection") {
+      throw new AppError("bad_request", "记录（record）只能创建在集合（collection）下");
+    }
+  }
+  if (!spaceId) throw new AppError("bad_request", "无法确定目标空间");
+  const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [spaceId]);
+  const { tags, props } = resolveTagProps(input.props ?? {}, input.tags);
+  await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0]!.default_tags]);
+
+  const tree: BlockTree | null =
+    input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
+  if (tree) {
+    stampAgentProvenance(tree, Object.keys(tree.blocks), ctx, "node.create");
+    assertOpenable(tree);
+  }
+  const id = ulid();
+  const sortKey = await nextSortKey(c, spaceId, input.parentId ?? null);
+  const plainText = buildNodePlainText(tree, props);
+  const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
+
+  const res = withPlainText
+    ? await c.query<NodeRow>(
+        `insert into nodes
+          (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by, tags, sensitivity)
+         values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$11,$12,$13)
+         returning ${RETURNING_NODE}`,
+        [
+          id,
+          ctx.principal.workspace_id,
+          spaceId,
+          input.parentId ?? null,
+          input.type,
+          input.title,
+          JSON.stringify(props),
+          tree ? JSON.stringify(tree) : null,
+          plainText,
+          sortKey,
+          ctx.principal.id,
+          tags,
+          input.sensitivity ?? null,
+        ],
+      )
+    : await c.query<NodeRow>(
+        `insert into nodes
+          (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by, tags, sensitivity)
+         values ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$10,$11,$12)
+         returning ${RETURNING_NODE}`,
+        [
+          id,
+          ctx.principal.workspace_id,
+          spaceId,
+          input.parentId ?? null,
+          input.type,
+          input.title,
+          JSON.stringify(props),
+          tree ? JSON.stringify(tree) : null,
+          sortKey,
+          ctx.principal.id,
+          tags,
+          input.sensitivity ?? null,
+        ],
+      );
+
+  let newlyMentionedAgents: NewlyMentionedAgent[] = [];
+  if (tree) {
+    await syncNodeLinks(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
+    const mentionRes = await syncNodeMentions(c, ctx.principal.workspace_id, id, tree, ctx.principal.id);
+    newlyMentionedAgents = mentionRes.newlyMentionedAgents;
+  }
+  if (input.type === "doc" && input.title.trim()) {
+    await bindUncreatedEdges(c, ctx.principal.workspace_id, id, input.title);
+  }
+
+  const change = await recordChange(c, ctx, {
+    op: "node.create",
+    riskClass: 1,
+    nodeId: id,
+    payload: {
+      nodeId: id,
+      type: input.type,
+      title: input.title,
+      spaceId,
+      parentId: input.parentId ?? null,
+      tags,
+      ...(promotedFromMemory && { promotedFromMemory }),
+      sensitivity: input.sensitivity ?? null,
+      blockCount: tree ? Object.keys(tree.blocks).length : 0,
+    },
+    inverse: { kind: "node.delete", nodeId: id },
+  });
+
+  if (newlyMentionedAgents.length > 0) {
+    await emitAgentMentionOutboxEvents(c, {
+      workspaceId: ctx.principal.workspace_id,
+      changeId: change.id,
+      nodeId: id,
+      actorId: ctx.principal.id,
+      actorKind: ctx.principal.kind,
+      mentions: newlyMentionedAgents,
+    });
+  }
+
+  return { node: toNodeView(res.rows[0]!), changeId: change.id };
+}
 
 export const nodeGet = defineOp({
   name: "node.get",
@@ -1200,8 +1206,7 @@ export interface NodePropsInverse {
 }
 
 export async function restoreNodeProps(c: import("pg").PoolClient, ctx: OpContext, row: NodeRow, inverse: NodePropsInverse) {
-  const tags = normalizeTags(inverse.tags === undefined ? inverse.props.tags : inverse.tags);
-  const props = syncTagProps(inverse.props, tags);
+  const { tags, props } = resolveTagProps(inverse.props, inverse.tags);
   const sensitivity = inverse.sensitivity === undefined ? row.sensitivity : inverse.sensitivity;
   await c.query(
     `update nodes set props = $2::jsonb, plain_text = $3, tags = $4, sensitivity = $5,
@@ -1234,12 +1239,8 @@ export const nodeUpdateProps = defineOp({
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId, true);
     assertExpectedRevision(row, input.expectedRevision);
-    const tagInput = input.tags === undefined ? input.props.tags : input.tags;
-    const tags = tagInput === undefined ? row.tags : normalizeTags(tagInput);
-    if (tagInput !== undefined) {
-      const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [row.space_id]);
-      await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0]!.default_tags]);
-    }
+    const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [row.space_id]);
+    const defaultTags = space.rows[0]!.default_tags;
     const sensitivity = input.sensitivity === undefined ? row.sensitivity : input.sensitivity;
     for (const key of Object.keys(input.props)) {
       if (key === "schema") {
@@ -1259,15 +1260,17 @@ export const nodeUpdateProps = defineOp({
       row.props && typeof row.props === "object" && !Array.isArray(row.props)
         ? { ...row.props }
         : {};
-    const nextProps = syncTagProps(beforeProps, tags);
+    const patched = { ...beforeProps };
     for (const [key, value] of Object.entries(input.props)) {
-      if (key === "tags") continue;
       if (value === null) {
-        delete nextProps[key];
+        delete patched[key];
       } else {
-        nextProps[key] = value;
+        patched[key] = value;
       }
     }
+    const { tags, props: nextProps } = resolveTagProps(patched, input.tags);
+    await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...defaultTags]);
+    const beforeTags = [...new Set([...row.tags, ...defaultTags])];
     const plainText = buildNodePlainText(row.doc, nextProps);
     const updated = (await hasNodesPlainTextColumn(c, ctx.pool))
       ? await c.query<NodeRow>(
@@ -1290,7 +1293,7 @@ export const nodeUpdateProps = defineOp({
       op: "node.updateProps",
       riskClass: 1,
       nodeId: input.nodeId,
-      payload: { nodeId: input.nodeId, before: beforeProps, after: nextProps, patch: input.props, tags, sensitivity },
+      payload: { nodeId: input.nodeId, before: beforeProps, beforeTags, after: nextProps, patch: input.props, tags, sensitivity },
       inverse: { kind: "node.updateProps", nodeId: input.nodeId, props: beforeProps, tags: row.tags, sensitivity: row.sensitivity },
     });
     return { node: toNodeView(updated.rows[0]!), changeId: change.id };
@@ -1367,7 +1370,7 @@ export const nodeDuplicate = defineOp({
       src.parent_id ? { type: "node", id: src.parent_id } : { type: "space", id: src.space_id, useResultingTags: true },
     );
     const nextTitle = input.title ?? `${src.title || "无标题"}（副本）`;
-    const baseProps = syncTagProps(structuredClone(src.props), normalizeTags(src.tags));
+    const { props: baseProps, tags } = resolveTagProps(structuredClone(src.props), src.tags);
     delete baseProps.favorite;
     if (baseProps.pageStyle && typeof baseProps.pageStyle === "object" && !Array.isArray(baseProps.pageStyle)) {
       (baseProps.pageStyle as Record<string, unknown>).locked = false;
@@ -1405,7 +1408,7 @@ export const nodeDuplicate = defineOp({
             plainText,
             sortKey,
             ctx.principal.id,
-            src.tags,
+            tags,
             src.sensitivity,
           ],
         )
@@ -1425,7 +1428,7 @@ export const nodeDuplicate = defineOp({
             clonedDoc ? JSON.stringify(clonedDoc) : null,
             sortKey,
             ctx.principal.id,
-            src.tags,
+            tags,
             src.sensitivity,
           ],
         );

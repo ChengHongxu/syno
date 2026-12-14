@@ -6,6 +6,7 @@
  * 4. change.verify（verifyAuditChain 分页校验）在正常链路与篡改场景下结果准确
  * 5. node.updateTitle / node.updateProps 事务提交后触发 onExternalMetaChange
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -44,7 +45,7 @@ async function runAs<T = unknown>(
   },
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -71,24 +72,27 @@ before(async () => {
   memberId = ulid();
   agentId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-c7-${workspaceId.slice(-6).toLowerCase()}`,
     "Commit 7 测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, email, agent_kind, owner_id, trust_level, status)
      values ($1, $2, 'human', 'owner', '负责人', 'owner@c7.test', null, null, 4, 'active'),
             ($3, $2, 'human', 'reader', '成员', 'reader@c7.test', null, null, 0, 'active'),
             ($4, $2, 'agent', 'claude-bot', 'Claude 助手', null, 'claude-code', $1, 3, 'active')`,
     [ownerId, workspaceId, memberId, agentId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '研发知识库', 'a0', $3)`,
     [spaceId, workspaceId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'viewer', $8, $5),
@@ -127,7 +131,7 @@ test("1. plain_text 在 create / setBlocks / patchBlocks / duplicate / restoreRe
   const nodeId = created.node.id;
 
   const readPlain = async (id: string) =>
-    (await pool.query<{ plain_text: string | null }>("select plain_text from nodes where id = $1", [id]))
+    (await queryFixture<{ plain_text: string | null }>(pool, "select plain_text from nodes where id = $1", [id]))
       .rows[0]?.plain_text ?? null;
 
   assert.equal(await readPlain(nodeId), "初版纯文本内容");
@@ -235,7 +239,7 @@ test("2. search 不误命中 JSON 键名，支持中文词检索、deny_read 脱
   assert.equal(memberSecret.hits.length, 0, "deny_read 块内容不得在搜索中泄露给被拒绝主体");
 
   // 模拟尚未回填 plain_text 的 legacy 行，依然可检索且不误命中 JSON 键名
-  await pool.query("update nodes set plain_text = null where id = $1", [doc.node.id]);
+  await queryFixture(pool, "update nodes set plain_text = null where id = $1", [doc.node.id]);
   const legacyHit = await runAs<{ hits: Array<{ nodeId: string }> }>(ownerId, "search", {
     query: "异步队列压测",
     spaceId,
@@ -357,12 +361,13 @@ test("5. change.verify 分页哈希链校验正常通过并能检出篡改", asy
 
   // 篡改最早一条记录的 hash 并验证检出断裂，随后恢复以保持库干净
   const first = (
-    await pool.query<{ id: string; seq: string; hash: string }>(
+    await queryFixture<{ id: string; seq: string; hash: string }>(
+      pool,
       "select id, seq, hash from changes where workspace_id = $1 order by seq asc limit 1",
       [workspaceId],
     )
   ).rows[0]!;
-  await pool.query("update changes set hash = $1 where id = $2", ["0".repeat(64), first.id]);
+  await queryFixture(pool, "update changes set hash = $1 where id = $2", ["0".repeat(64), first.id]);
   try {
     const broken = await runAs<{ ok: boolean; brokenAtSeq: string | null; headHash: string | null }>(
       ownerId,
@@ -373,6 +378,6 @@ test("5. change.verify 分页哈希链校验正常通过并能检出篡改", asy
     assert.equal(broken.brokenAtSeq, first.seq);
     assert.equal(broken.headHash, okRes.headHash);
   } finally {
-    await pool.query("update changes set hash = $1 where id = $2", [first.hash, first.id]);
+    await queryFixture(pool, "update changes set hash = $1 where id = $2", [first.hash, first.id]);
   }
 });

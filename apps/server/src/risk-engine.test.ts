@@ -8,6 +8,7 @@
  * 4. 影响面（blastRadius）：单次删除 ≥5 个块、移动含 ≥3 个子页面的目录，L3 Agent 同样抬升 L3 进提案
  * 5. 动态不可逆（reversibility）：新增列保持 L1 直通；删掉已有数据的列抬升 L3 进提案，批准后真正生效且审计链记录抬升后的 L3
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -56,7 +57,7 @@ type ProposalRowView = {
 };
 
 async function ctxFor(principalId: string): Promise<OpContext> {
-  const row = await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId]);
+  const row = await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId]);
   return {
     principal: row.rows[0]!,
     credentialId: null,
@@ -81,19 +82,22 @@ before(async () => {
   workspaceId = ulid();
   humanId = ulid();
   spaceId = ulid();
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'风险分级验收')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'风险分级验收')", [
     workspaceId,
     `risk-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','owner','负责人','active')",
     [humanId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'知识库','a0',$3)",
     [spaceId, workspaceId, humanId],
   );
@@ -370,7 +374,8 @@ test("动态不可逆（reversibility）：新增字段保持 L1 直通；删掉
   };
   assert.equal(afterApprove.rows[0]!.props.owner_name, undefined);
 
-  const changes = await pool.query<{ risk_class: number; status: string }>(
+  const changes = await queryFixture<{ risk_class: number; status: string }>(
+    pool,
     "select risk_class, status from changes where proposal_id = $1 order by seq",
     [dropCol.proposal.id],
   );

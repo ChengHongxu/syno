@@ -1,6 +1,7 @@
 /**
  * Phase 1 后端集合多视图持久化、双向关联同步、SQL 下推筛选/排序与超 200 行游标分页集成测试（真实 PostgreSQL）。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -38,7 +39,7 @@ async function runAs<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -62,22 +63,25 @@ before(async () => {
   spaceId = ulid();
   ownerId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-p1-${workspaceId.slice(-6).toLowerCase()}`,
     "Phase 1 数据库测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '负责人', 'active')`,
     [ownerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '产品研发', 'a0', $3)`,
     [spaceId, workspaceId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5)`,
     [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
@@ -300,7 +304,7 @@ test("Phase 1: 双向关联（bidirectional relation）自动建反向列与记�
 
   await runAs(ownerId, "node.delete", { nodeId: projectsCol.node.id });
   assert.equal(await readMirror(), undefined);
-  await pool.query(`update nodes set deleted_at = '2026-01-01 00:00:00.123456+00'::timestamptz
+  await queryFixture(pool, `update nodes set deleted_at = '2026-01-01 00:00:00.123456+00'::timestamptz
     where id = any($1::text[])`, [[projectsCol.node.id, p1.record.id]]);
   const restored = await runAs<{ restoredIds: string[] }>(ownerId, "node.restore", { nodeId: projectsCol.node.id });
   assert.deepEqual(new Set(restored.restoredIds), new Set([projectsCol.node.id, p1.record.id]));
@@ -343,7 +347,8 @@ test("Phase 1: 超 200 行游标分页、SQL 下推筛选/排序、OR filterGrou
     prevKey = sortKey;
     const tier = tiers[(i - 1) % 3]!;
     const createdAt = new Date(baseTime + i * 1000);
-    await pool.query(
+    await queryFixture(
+      pool,
       `insert into nodes (id, workspace_id, space_id, parent_id, type, title, props, sort_key, created_by, updated_by, created_at, updated_at)
        values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7,$8,$8,$9,$9)`,
       [
@@ -456,7 +461,7 @@ test("Phase 1: 超 200 行游标分页、SQL 下推筛选/排序、OR filterGrou
   );
 
   const numberRow = orRes.rows[0]!;
-  await pool.query(`update nodes set props = jsonb_set(props, '{score}', to_jsonb($2::text)) where id = $1`,
+  await queryFixture(pool, `update nodes set props = jsonb_set(props, '{score}', to_jsonb($2::text)) where id = $1`,
     [numberRow.id, "\t 01\u00a0"]);
   const numericFilter = { field: "score", op: "eq", value: 1 };
   const sql = await runAs<{ rows: RecordView[] }>(ownerId, "collection.query", {

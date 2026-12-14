@@ -543,6 +543,9 @@ export async function inspectBackup(archivePath: string): Promise<InspectBackupR
 }
 
 async function replayDeletions(c: PoolClient, records: DeletionRecord[]) {
+  const workspaceIds = [...new Set(records.map(({ workspaceId }) => workspaceId))];
+  const { rows: epochs } = await c.query<{ id: string; grant_epoch: string }>(
+    "select id, grant_epoch from workspaces where id = any($1::text[])", [workspaceIds]);
   const documents = new Map<string, string[]>();
   for (const record of records) {
     await upsertDeletedResource(c, record);
@@ -557,17 +560,17 @@ async function replayDeletions(c: PoolClient, records: DeletionRecord[]) {
     await scrubDeletedResourceArtifacts(c, workspaceId, resourceKind, resourceId);
   }
   for (const [workspaceId, ids] of documents) {
-    const originalEpoch = (await c.query<{ grant_epoch: string }>("select grant_epoch from workspaces where id = $1", [workspaceId])).rows[0]!.grant_epoch;
     await c.query(`update nodes set parent_id = null where workspace_id = $1 and parent_id = any($2::text[])
       and not (id = any($2::text[]))`, [workspaceId, ids]);
     await c.query("delete from grants where workspace_id = $1 and object = any($2::text[])",
       [workspaceId, ids.map((id) => "node:" + id)]);
     await c.query("delete from nodes where workspace_id = $1 and id = any($2::text[])", [workspaceId, ids]);
-    // Replay can bump the epoch when it detaches nodes or removes grants. Previously current
-    // subscriptions can resume from their ack position with a fresh cursor and live ACL checks.
+  }
+  // Keep previously current subscriptions resumable with a fresh cursor and live ACL checks.
+  for (const { id, grant_epoch } of epochs) {
     await c.query(`update event_subscriptions s set grant_epoch = w.grant_epoch, updated_at = now()
       from workspaces w where w.id = $1 and s.workspace_id = w.id and s.grant_epoch = $2 and w.grant_epoch <> $2`,
-    [workspaceId, originalEpoch]);
+    [id, grant_epoch]);
   }
   for (const record of records) await restoreDeletionEvent(c, record);
   return records.length;

@@ -99,6 +99,7 @@ create table if not exists event_subscriptions (
   act_by_principal_id text references principals(id) on delete cascade,
   name text not null,
   tag_filter text[],
+  tag_match text not null default 'any' check (tag_match in ('any', 'all')),
   types text[],
   acked_seq bigint not null default 0,
   grant_epoch bigint not null default 1,

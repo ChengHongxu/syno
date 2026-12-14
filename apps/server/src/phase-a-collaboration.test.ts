@@ -6,6 +6,7 @@
  * 4. change.undo 单条正文变更一键回滚、防二次撤销、Agent/viewer 权限拦截与审计哈希链保持完整
  * 5. 协作 WebSocket 房间实时广播：Agent 写入推送富元数据 external-doc-updated；提案创建/处理推送 proposal-updated
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -112,12 +113,13 @@ before(async () => {
   trustedAgentToken = `syno_pat_tag_${ulid()}`;
   guardedAgentToken = `syno_pat_gag_${ulid()}`;
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'Phase A 测试空间')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'Phase A 测试空间')", [
     workspaceId,
     `phase-a-${workspaceId.slice(-8).toLowerCase()}`,
   ]);
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, email, agent_kind, owner_id, trust_level, status)
      values ($1, $2, 'human', 'owner', '负责人', 'owner@pa.test', null, null, 4, 'active'),
             ($3, $2, 'human', 'viewer', '普通成员', 'viewer@pa.test', null, null, 0, 'active'),
@@ -134,18 +136,21 @@ before(async () => {
     [trustedAgentId, trustedAgentToken],
     [guardedAgentId, guardedAgentToken],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into credentials (id, principal_id, kind, label, token_hash) values ($1,$2,'pat','test',$3)",
       [ulid(), pid, sha256Hex(tok)],
     );
   }
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'主空间','a0',$3)",
     [spaceId, workspaceId, ownerId],
   );
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $7),
             ($5, $2, $6, 'viewer', $8, $7),
@@ -484,7 +489,7 @@ test("4. change.undo 撤销单条 L1 Agent 修改并保持审计链完整性", a
   );
   assert.equal(got.status, 200);
   assert.equal(got.body.doc.blocks[b1]?.content[0]?.text, "稳定原文");
-  const ptRow = await pool.query<{ plain_text: string }>("select plain_text from nodes where id = $1", [nid]);
+  const ptRow = await queryFixture<{ plain_text: string }>(pool, "select plain_text from nodes where id = $1", [nid]);
   assert.equal(ptRow.rows[0]?.plain_text.trim(), "稳定原文");
 
   // 二次撤销同一条变更应报错

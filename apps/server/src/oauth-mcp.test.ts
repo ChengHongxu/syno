@@ -1,6 +1,7 @@
 /**
  * M3 OAuth 2.1 + DCR（动态客户端注册）+ PKCE S256 + RFC 8707/9728 + MCP 安装即授权端到端集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -43,7 +44,7 @@ function pkceChallenge(verifier: string): string {
 
 async function runAsHuman<T = unknown>(op: string, input: Record<string, unknown>): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [humanId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [humanId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -80,22 +81,25 @@ before(async () => {
   isolatedSpaceId = ulid();
   humanId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-oa-${workspaceId.slice(-6).toLowerCase()}`,
     "OAuth 安装即授权测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'admin', '空间管理员', 'active')`,
     [humanId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5)`,
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '公开协作区', 'a0', $3),
             ($4, $2, '核心机密区', 'a1', $3)`,
@@ -104,7 +108,8 @@ before(async () => {
 
   const minted = mintToken();
   humanPat = minted.token;
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'pat', '管理员 PAT', $3)`,
     [ulid(), humanId, minted.hash],

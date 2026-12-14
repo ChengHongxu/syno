@@ -2,6 +2,7 @@
  * Phase 2 Epistemic Retrieval, H1/H2 Semantic Chunking, Record Props Indexing,
  * Dependency Cascade Staleness & Context Pack Compiler 集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -72,7 +73,7 @@ async function runAs<T = unknown>(
   opts?: { embeddingProvider?: EmbeddingProviderLike | null },
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -104,24 +105,27 @@ before(async () => {
   ownerId = ulid();
   agentId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-p2-${workspaceId.slice(-6).toLowerCase()}`,
     "Phase 2 知识检索测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, email, agent_kind, owner_id, trust_level, status)
      values ($1, $2, 'human', 'owner', '架构负责人', 'owner@p2.test', null, null, 4, 'active'),
             ($3, $2, 'agent', 'research-bot', '研究助手', null, 'claude-code', $1, 3, 'active')`,
     [ownerId, workspaceId, agentId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '研发知识库', 'a0', $4),
             ($3, $2, '董事会机密库', 'a1', $4)`,
     [spaceAId, workspaceId, spaceBId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $8, $5)`,
@@ -180,11 +184,12 @@ test("1. 超长文档（>8,000 字多 H1/H2 章节）产出多条 node_chunks �
   assert.equal(syncRes.failed, 0);
 
   // 验证 node_chunks 落库多块且同时维护了向后兼容的 node_embeddings
-  const chunksRes = await pool.query<{
+  const chunksRes = await queryFixture<{
     chunk_index: number;
     heading_path: string;
     content: string;
   }>(
+    pool,
     "select chunk_index, heading_path, content from node_chunks where node_id = $1 order by chunk_index asc",
     [docId],
   );
@@ -196,7 +201,8 @@ test("1. 超长文档（>8,000 字多 H1/H2 章节）产出多条 node_chunks �
     "应存在 6000 字之后的深层章节分块",
   );
 
-  const embRes = await pool.query<{ node_id: string }>(
+  const embRes = await queryFixture<{ node_id: string }>(
+    pool,
     "select node_id from node_embeddings where node_id = $1",
     [docId],
   );
@@ -228,7 +234,8 @@ test("1. 超长文档（>8,000 字多 H1/H2 章节）产出多条 node_chunks �
     blocks: [{ id: "P_SHORT", type: "paragraph", text: "精简后的单段运维概要。" }],
   });
   await syncPendingNodeEmbeddings(pool, mockProvider, { workspaceId, nodeIds: [docId] });
-  const shrunkChunks = await pool.query<{ cnt: string }>(
+  const shrunkChunks = await queryFixture<{ cnt: string }>(
+    pool,
     "select count(*)::text as cnt from node_chunks where node_id = $1",
     [docId],
   );
@@ -266,7 +273,8 @@ test("2. 集合记录（record）结构化 props 属性值进入检索索引且�
     },
   });
 
-  const plainRow = await pool.query<{ plain_text: string | null }>(
+  const plainRow = await queryFixture<{ plain_text: string | null }>(
+    pool,
     "select plain_text from nodes where id = $1",
     [rec.node.id],
   );
@@ -535,7 +543,8 @@ test("4. 依赖感知级联过期（Cascade Staleness）与人工复核清除污
   assert.equal(gotDraft.node.reviewState, "draft");
 
   // 验证 outbox_events 写入了 node.taintedStale 事件
-  const outboxRes = await pool.query<{ op: string; node_id: string }>(
+  const outboxRes = await queryFixture<{ op: string; node_id: string }>(
+    pool,
     "select op, node_id from outbox_events where workspace_id = $1 and op = 'node.taintedStale'",
     [workspaceId],
   );
@@ -570,7 +579,8 @@ test("4. 依赖感知级联过期（Cascade Staleness）与人工复核清除污
 
 test("5. context.pack 遵守 ACL、block_acl、tokenBudget、可信度优先级并加载空间协作准则", async () => {
   // 写入 spaceA（启用 + 禁用）和 spaceB（无权空间）的协作准则
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into space_guidelines (id, workspace_id, space_id, title, rule_text, created_by, enabled)
      values ($1, $2, $3, '术语统一规范', '所有限流指标统一以 QPS 与 P99 毫秒为单位。', $5, true),
             ($6, $2, $3, '已废弃旧规则', '这条禁用准则不应返回。', $5, false),

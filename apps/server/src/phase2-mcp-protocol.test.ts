@@ -6,6 +6,7 @@
  * 4. 人机双向在线态（POST /api/presence/heartbeat、GET /api/presence { agents, humans, all }、MCP syno_presence_list 与 syno://workspace/{id}/presence + ACL 隔离）
  * 5. 短时效 Agent Token Exchange（POST /api/auth/agent-token、act:<humanId> 委托、last_used_ip/ua、失活自动冻结、非 verified 过期节点巡检写入 node.expiredStale outbox）
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -140,30 +141,35 @@ before(async () => {
   pool = new pg.Pool({ connectionString: testDbUrl });
   registry = new OperationRegistry();
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into workspaces (id, slug, name) values ($1, $2, $3), ($4, $5, $6)",
     [wsId, "p2-mcp-ws", "Phase 2 MCP 测试空间", otherWsId, "p2-other-ws", "隔离工作空间"],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '工作空间负责人', 'active'),
             ($3, $4, 'human', 'other-human', '其他空间人类', 'active')`,
     [ownerId, wsId, otherWsHumanId, otherWsId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, trust_level, status)
      values ($1, $2, 'agent', 'agent1', '一线协作助手', $3, 0, 'active'),
             ($4, $2, 'agent', 'agent2', '受限观察助手', $3, 0, 'active'),
             ($5, $6, 'agent', 'other-agent', '其他空间助手', $7, 0, 'active')`,
     [agent1Id, wsId, ownerId, agent2Id, otherWsAgentId, otherWsId, otherWsHumanId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '公共研发区', 'a0', $4),
             ($3, $2, '机密战略区', 'a1', $4)`,
     [spacePublicId, wsId, spacePrivateId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $8, $5),
@@ -189,7 +195,8 @@ before(async () => {
   agent1Token = mAgent1.token;
   agent2Token = mAgent2.token;
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'pat', 'owner', $3),
             ($4, $5, 'pat', 'agent1', $6),
@@ -197,7 +204,7 @@ before(async () => {
     [ulid(), ownerId, mOwner.hash, ulid(), agent1Id, mAgent1.hash, ulid(), agent2Id, mAgent2.hash],
   );
 
-  ownerRow = (await pool.query<PrincipalRow>("select * from principals where id = $1", [ownerId])).rows[0]!;
+  ownerRow = (await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [ownerId])).rows[0]!;
 
   const cfg: Config = {
     port: 0,
@@ -581,7 +588,8 @@ test("3. MCP Tasks 扩展（tasks/list / get / update / cancel + 隔离 + Presen
   const task1Id = ulid();
   const task2Id = ulid();
   const otherWsTaskId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into agent_tasks
       (id, workspace_id, assignee_agent_id, delegated_by_principal_id, invoker_human_id, node_id, space_id, title, instructions, status)
      values
@@ -883,7 +891,8 @@ test("5. 短时效 Agent Token Exchange（act_by 委托）、凭据 IP/UA 追踪
   assert.equal(resolvedAuth?.actByPrincipal?.id, ownerId);
 
   const credRow = (
-    await pool.query<{ last_used_ip: string | null; last_used_ua: string | null }>(
+    await queryFixture<{ last_used_ip: string | null; last_used_ua: string | null }>(
+      pool,
       "select last_used_ip, last_used_ua from credentials where id = $1",
       [exchBody.credential_id],
     )
@@ -892,7 +901,8 @@ test("5. 短时效 Agent Token Exchange（act_by 委托）、凭据 IP/UA 追踪
   assert.equal(credRow.last_used_ua, "SynoAgentRuntime/2.1");
 
   const agentActiveRow = (
-    await pool.query<{ last_active_at: Date | null }>(
+    await queryFixture<{ last_active_at: Date | null }>(
+      pool,
       "select last_active_at from principals where id = $1",
       [agent1Id],
     )
@@ -929,7 +939,8 @@ test("5. 短时效 Agent Token Exchange（act_by 委托）、凭据 IP/UA 追踪
   assert.equal(selfExchBody.act_by, null);
 
   // 失活自动冻结策略：agent2 超过 inactivity_freeze_days 未活跃 -> 鉴权拒绝返回 403
-  await pool.query(
+  await queryFixture(
+    pool,
     `update principals
         set inactivity_freeze_days = 7,
             last_active_at = now() - interval '10 days'
@@ -960,7 +971,8 @@ test("5. 短时效 Agent Token Exchange（act_by 委托）、凭据 IP/UA 追踪
       ownerCtx(),
     )) as { node: { id: string } }
   ).node.id;
-  await pool.query(
+  await queryFixture(
+    pool,
     `update nodes
         set review_state = 'draft',
             review_due_at = now() - interval '2 hours'
@@ -972,7 +984,8 @@ test("5. 短时效 Agent Token Exchange（act_by 委托）、凭据 IP/UA 追踪
   assert.ok(sweepRes.sweptNodes >= 1);
 
   const afterNode = (
-    await pool.query<{ review_state: string; stale_reason: string | null }>(
+    await queryFixture<{ review_state: string; stale_reason: string | null }>(
+      pool,
       "select review_state, stale_reason from nodes where id = $1",
       [expNodeId],
     )
@@ -980,7 +993,8 @@ test("5. 短时效 Agent Token Exchange（act_by 委托）、凭据 IP/UA 追踪
   assert.equal(afterNode.review_state, "stale");
   assert.equal(afterNode.stale_reason, "review_due_at_expired");
 
-  const outboxRes = await pool.query<{ op: string; node_id: string }>(
+  const outboxRes = await queryFixture<{ op: string; node_id: string }>(
+    pool,
     "select op, node_id from outbox_events where workspace_id = $1 and node_id = $2 and op = 'node.expiredStale'",
     [wsId, expNodeId],
   );

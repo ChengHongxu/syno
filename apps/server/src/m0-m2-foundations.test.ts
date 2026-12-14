@@ -5,6 +5,7 @@
  * 3. M2 session.undo 补齐 file.upload / file.delete / space.create / node.delete 反链恢复 + 哈希链校验
  * 4. M1 中文分词检索（Intl.Segmenter） + 本地镜像外部编辑保护与「导入提案」生成
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -145,9 +146,10 @@ test("1. M0 首次启动 bootstrap 创建首个管理员账号 + Argon2id 密码
 
 test("2. M2 Agent 配额限流 + MCP 在线状态 + 外部修改同步 node_collab + session.undo 全覆盖", async () => {
   // 给管理员签发一个 PAT 用于管理操作
-  const humanRow = (await pool.query<PrincipalRow>("select * from principals where kind = 'human' limit 1")).rows[0]!;
+  const humanRow = (await queryFixture<PrincipalRow>(pool, "select * from principals where kind = 'human' limit 1")).rows[0]!;
   const humanPat = mintToken(PAT_PREFIX);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into credentials (id, principal_id, kind, label, token_hash) values ($1, $2, 'pat', 'test', $3)",
     [ulid(), humanRow.id, humanPat.hash],
   );
@@ -461,8 +463,8 @@ test("2. M2 Agent 配额限流 + MCP 在线状态 + 外部修改同步 node_coll
 test("3. M1 中文分词检索 + 本地镜像外部编辑保护与导入提案", async () => {
   assert.deepEqual(tokenizeQuery("设计看板"), ["设计", "看板"]);
 
-  const humanRow = (await pool.query<PrincipalRow>("select * from principals where kind = 'human' limit 1")).rows[0]!;
-  const spaceRow = (await pool.query<{ id: string }>("select id from spaces order by created_at asc limit 1")).rows[0]!;
+  const humanRow = (await queryFixture<PrincipalRow>(pool, "select * from principals where kind = 'human' limit 1")).rows[0]!;
+  const spaceRow = (await queryFixture<{ id: string }>(pool, "select id from spaces order by created_at asc limit 1")).rows[0]!;
 
   // 创建一篇正文里「设计」与「看板」分开出现的文档
   await registry.execute(

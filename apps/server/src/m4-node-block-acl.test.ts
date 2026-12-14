@@ -6,6 +6,7 @@
  * - deny_write 锁定块防修改/删除，同时放行同文档其他普通块的局部编辑
  * - blockAcl.remove 移除例外与审计链完整性校验
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -39,7 +40,7 @@ async function runAs<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -65,24 +66,27 @@ before(async () => {
   collabHumanId = ulid();
   agentId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-m4-bacl-${workspaceId.slice(-6).toLowerCase()}`,
     "M4 块级权限测试工作空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, trust_level, status)
      values ($1, $4, 'human', 'owner', '负责人', null, 3, 'active'),
             ($2, $4, 'human', 'partner', '协作成员', null, 3, 'active'),
             ($3, $4, 'agent', 'summary-bot', '纪要整理助手', $1, 3, 'active')`,
     [ownerId, collabHumanId, agentId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '经营管理区', 'a0', $3)`,
     [spaceId, workspaceId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $8, $5)`,

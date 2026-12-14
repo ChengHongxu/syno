@@ -8,6 +8,7 @@
  *    经 node.setBlocks 持久化与公开分享页 GET /s/:token SSR 200 渲染验证；
  * 4. GET /api/bookmark-meta 鉴权与 SSRF 安全降级（私网/回环/云元数据地址返回 HTTP 200 + fetched: false）。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -82,11 +83,12 @@ before(async () => {
   viewerId = ulid();
   ownerToken = `syno_pat_${ulid()}${ulid()}`;
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'N6A 测试')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'N6A 测试')", [
     workspaceId,
     `n6a-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status) values
       ($1,$5,'human','owner','空间管理员','active'),
       ($2,$5,'human','commenter1','评论者甲','active'),
@@ -94,11 +96,13 @@ before(async () => {
       ($4,$5,'human','viewer','只读访客','active')`,
     [ownerId, commenter1Id, commenter2Id, viewerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash) values ($1,$2,'pat','owner-pat',$3)`,
     [ulid(), ownerId, sha256Hex(ownerToken)],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'研发文档空间','a0',$3)`,
     [spaceId, workspaceId, ownerId],
   );
@@ -114,7 +118,8 @@ before(async () => {
     [viewerId, "viewer", `workspace:${workspaceId}`],
   ];
   for (const [pid, rel, obj] of grants) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, `principal:${pid}`, rel, obj, ownerId],
     );

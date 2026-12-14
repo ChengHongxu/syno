@@ -6,6 +6,7 @@
  *    resources/subscribe + GET /mcp SSE + 撤权停推 + DELETE /mcp、
  *    tools/call inline SSE notifications/progress、notifications/cancelled -32800 与跨主体隔离）。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -297,28 +298,32 @@ before(async () => {
   pool = new pg.Pool({ connectionString: testDbUrl });
   registry = new OperationRegistry();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     wsId,
     "phase-c-ws",
     "Phase C 测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '测试负责人', 'active')`,
     [ownerId, wsId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status)
      values ($1, $2, 'agent', 'agent1', '协同检索助手', $3, 'active'),
             ($4, $2, 'agent', 'agent2', '其他观察者', $3, 'active')`,
     [agentId, wsId, ownerId, otherAgentId],
   );
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1, $2, '工程研发', 'a0', $4), ($3, $2, '私密财务', 'a1', $4)",
     [spaceAId, wsId, spaceBId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $8, $5),
@@ -344,7 +349,8 @@ before(async () => {
   agentToken = mAgent.token;
   otherAgentToken = mOther.token;
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'pat', 'owner', $3),
             ($4, $5, 'pat', 'agent1', $6),
@@ -352,7 +358,7 @@ before(async () => {
     [ulid(), ownerId, mOwner.hash, ulid(), agentId, mAgent.hash, ulid(), otherAgentId, mOther.hash],
   );
 
-  ownerRow = (await pool.query<PrincipalRow>("select * from principals where id = $1", [ownerId])).rows[0]!;
+  ownerRow = (await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [ownerId])).rows[0]!;
 
   const cfg: Config = {
     port: 0,
@@ -485,7 +491,8 @@ test("1. Hybrid Search v2: 增量向量索引 + RRF(k=60) 融合排序 + block_a
   assert.equal(pass2ByIds.skipped, 5);
 
   // 验证加锁前受限块确实进入了初始向量
-  const preAclEmb = await pool.query<{ embedding: number[] }>(
+  const preAclEmb = await queryFixture<{ embedding: number[] }>(
+    pool,
     "select embedding from node_embeddings where node_id = $1",
     [docBlockAclId],
   );
@@ -503,7 +510,8 @@ test("1. Hybrid Search v2: 增量向量索引 + RRF(k=60) 融合排序 + block_a
     ctx,
   );
 
-  const staleRowCheck = await pool.query<{ cnt: string }>(
+  const staleRowCheck = await queryFixture<{ cnt: string }>(
+    pool,
     "select count(*)::text as cnt from node_embeddings where node_id = $1",
     [docBlockAclId],
   );
@@ -513,7 +521,8 @@ test("1. Hybrid Search v2: 增量向量索引 + RRF(k=60) 融合排序 + block_a
   const pass3 = await syncPendingNodeEmbeddings(pool, mockEmbeddingProvider, { workspaceId: wsId });
   assert.equal(pass3.indexed, 1);
 
-  const postAclEmb = await pool.query<{ embedding: number[] }>(
+  const postAclEmb = await queryFixture<{ embedding: number[] }>(
+    pool,
     "select embedding from node_embeddings where node_id = $1",
     [docBlockAclId],
   );

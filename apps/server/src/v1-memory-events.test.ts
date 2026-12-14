@@ -474,6 +474,9 @@ test("memory tag policy protects project recall and promotion copies tags and ev
   assert.equal(published.memoryId, memoryId(ref));
   assert.deepEqual(published.node.ownTags, tags);
   assert.equal(published.node.sensitivity, "restricted");
+  const audit = await workspace((c) => c.query("select payload from changes where node_id = $1 and op = 'node.create'", [published.node.id]));
+  assert.deepEqual(audit.rows[0]?.payload.promotedFromMemory, { memoryId: memoryId(ref), revision: 2 });
+  assert.ok(!JSON.stringify(audit.rows[0]?.payload).includes("Additional details"));
   const note = await data(contract("/documents/get", { ref: "syno:document:" + published.node.id, include_markdown: true }));
   assert.match(note.markdown, /Promoted memory observation/);
   assert.match(note.markdown, /Additional details/);
@@ -490,6 +493,69 @@ test("memory tag policy protects project recall and promotion copies tags and ev
     const events = await data(contract("/events/read", { subscription_ref: sub.subscription_ref }, "botB"));
     assert.ok(events.events.every((event: { subject: string }) => event.subject !== ref));
     assert.equal((await data(contract("/memories/get", request))).sensitivity, "restricted");
+  } finally {
+    await workspace((c) => c.query("update principals set deny_tags = '{}' where id = $1", [principals.botB.id]));
+  }
+});
+
+test("all-tag subscriptions keep their filter across read, replay, ack, and receipts after a purge", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", { name: "Untagged deletion space" });
+  const make = async (tags: string[]) => data(contract("/documents/create", {
+    title: "Deletion fixture", tags, space_ref: "syno:space:" + space.id,
+  }));
+  const matching = await make(["personal", "purge-fixture"]);
+  const partial = await make(["personal"]);
+  const subscribe = (name: string, tag_match?: "all") => data(contract("/events/subscribe", {
+    name, ...(tag_match ? { tag_filter: ["personal", "purge-fixture"], tag_match } : { tags: ["personal", "purge-fixture"] }),
+    types: ["syno.resource.deleted"],
+  }, "botB"));
+  await subscribe("purge-all", "all");
+  await subscribe("purge-any");
+  const purge = (doc: { ref: string; revision: number }) => data(contract("/documents/delete", {
+    ref: doc.ref, expected_version: doc.revision, permanent: true,
+  }));
+  const one = await purge(matching);
+  const two = await purge(partial);
+  const all = await subscribe("purge-all", "all");
+  const any = await subscribe("purge-any");
+  const { events, next_cursor } = await data(contract("/events/read", { subscription_ref: all.subscription_ref, cursor: all.cursor }, "botB"));
+  assert.deepEqual(events.map((event: { subject: string }) => event.subject), [matching.ref]);
+  const anyEvents = await data(contract("/events/read", { subscription_ref: any.subscription_ref, cursor: any.cursor }, "botB"));
+  const fixtureEvents = anyEvents.events.filter((event: { subject: string }) => [matching.ref, partial.ref].includes(event.subject));
+  assert.deepEqual(fixtureEvents.map((event: { subject: string }) => event.subject), [matching.ref, partial.ref]);
+  assert.deepEqual((await data(contract("/events/replay", { subscription_ref: all.subscription_ref, cursor: all.cursor }, "botB"))).events, events);
+  const denied = { subscription_ref: all.subscription_ref, event_id: fixtureEvents[1].event_id };
+  assert.equal((await contract("/events/ack", denied, "botB")).statusCode, 404);
+  assert.equal((await contract("/events/replay", { subscription_ref: all.subscription_ref, after_event_id: denied.event_id }, "botB")).statusCode, 404);
+  await data(contract("/events/ack", { subscription_ref: all.subscription_ref, cursor: next_cursor }, "botB"));
+  const receipt = (deletion_ref: string) => data(contract("/deletions/receipt", { deletion_ref }, "botB"));
+  assert.ok((await receipt(one.deletion_ref)).consumers.some((entry: { subscription_ref: string; status: string }) =>
+    entry.subscription_ref === all.subscription_ref && entry.status === "complete"));
+  assert.ok((await receipt(two.deletion_ref)).consumers.every((entry: { subscription_ref: string }) => entry.subscription_ref !== all.subscription_ref));
+});
+
+test("project memories use the space grant and effective item tags for submit, list, get, and events", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", { name: "Untagged project memory space" });
+  const space_ref = "syno:space:" + space.id;
+  const submitted = await create({ visibility: "project", space_ref }, "botB");
+  const lookup = { memory_ref: submitted.memory_ref };
+  assert.equal((await data(contract("/memories/get", lookup, "botB"))).status, "candidate");
+  assert.equal((await data(contract("/memories/list", { status: "candidate", space_ref }, "botB"))).items[0].memory_ref, submitted.memory_ref);
+  await data(review(submitted.memory_ref));
+  const sub = await data(contract("/events/subscribe", { name: "project-grant", tag_filter: ["personal"], types: ["syno.memory.updated"] }, "botB"));
+  assert.ok((await data(contract("/events/read", { subscription_ref: sub.subscription_ref, cursor: sub.cursor }, "botB"))).events
+    .some((event: { subject: string }) => event.subject === submitted.memory_ref));
+
+  await op("space.update", { spaceId: space.id, defaultTags: ["personal"] });
+  const inherited = await create({ visibility: "project", space_ref, tags: ["inheritance-fixture"] }, "botB");
+  assert.equal((await data(contract("/memories/get", { memory_ref: inherited.memory_ref, tags: ["personal"] }, "botB"))).memory_ref, inherited.memory_ref);
+  await workspace((c) => c.query("update principals set deny_tags = array['private-default'] where id = $1", [principals.botB.id]));
+  try {
+    await op("space.update", { spaceId: space.id, defaultTags: ["personal", "private-default"] });
+    assert.equal((await contract("/memories/get", lookup, "botB")).statusCode, 404);
+    const denied = await contract("/memories/upsert", { visibility: "project", space_ref, tags: ["personal"],
+      kind: "fact", content: "Denied by inherited tag", source_refs: evidence }, "botB");
+    assert.equal(denied.statusCode, 403, denied.body);
   } finally {
     await workspace((c) => c.query("update principals set deny_tags = '{}' where id = $1", [principals.botB.id]));
   }

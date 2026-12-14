@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { migrate, type PrincipalRow } from "@syno/db";
+import { queryFixture } from "./test-fixtures.js";
 import { evaluateAutomationsForOutboxEvent, OperationRegistry, type OpContext } from "@syno/operations";
 import { AppError, ulid } from "@syno/shared";
 import { mintToken } from "./auth.js";
@@ -18,6 +19,8 @@ dbUrl.pathname = "/" + dbName;
 base.pathname = "/postgres";
 const admin = new pg.Client({ connectionString: base.href });
 let pool: pg.Pool;
+const fixtureQuery = <T extends pg.QueryResultRow = pg.QueryResultRow>(sql: string, params?: unknown[]) =>
+  queryFixture<T>(pool, sql, params);
 let app: ReturnType<typeof buildServer>["app"];
 const registry = new OperationRegistry();
 const workspaceId = ulid();
@@ -49,11 +52,11 @@ before(async () => {
   await migrate(dbUrl.href, () => {});
   pool = new pg.Pool({ connectionString: dbUrl.href });
   // 0035 is safe to rerun as well as being applied during normal migration.
-  await pool.query(readFileSync(new URL("../../../packages/db/migrations/0035_tags_revision_and_idempotency.sql", import.meta.url), "utf8"));
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$1,'Batch 1')", [workspaceId]);
-  owner = (await pool.query<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
+  await fixtureQuery(readFileSync(new URL("../../../packages/db/migrations/0035_tags_revision_and_idempotency.sql", import.meta.url), "utf8"));
+  await fixtureQuery("insert into workspaces (id, slug, name) values ($1,$1,'Batch 1')", [workspaceId]);
+  owner = (await fixtureQuery<PrincipalRow>(`insert into principals (id,workspace_id,kind,handle,display_name)
     values ($1,$2,'human','admin','Admin') returning *`, [ownerId, workspaceId])).rows[0]!;
-  await pool.query(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+  await fixtureQuery(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
     values ($1,$2,'principal:'||$3,'owner','workspace:'||$2,$3)`, [ulid(), workspaceId, ownerId]);
   const created = await op<{ agent: { id: string; externalRef: string; allowTags: string[] } }>("agent.create", {
     handle: "work-agent", displayName: "Work Agent", initialRelation: "editor", trustLevel: 4,
@@ -61,10 +64,10 @@ before(async () => {
   });
   assert.deepEqual(created.agent.allowTags, ["work"]);
   assert.equal(created.agent.externalRef, "ext:agent:work-agent");
-  agent = (await pool.query<PrincipalRow>("select * from principals where id = $1", [created.agent.id])).rows[0]!;
-  agentGrantId = (await pool.query<{ id: string }>("select id from grants where subject = $1 and relation = 'editor'", ["principal:" + agent.id])).rows[0]!.id;
+  agent = (await fixtureQuery<PrincipalRow>("select * from principals where id = $1", [created.agent.id])).rows[0]!;
+  agentGrantId = (await fixtureQuery<{ id: string }>("select id from grants where subject = $1 and relation = 'editor'", ["principal:" + agent.id])).rows[0]!.id;
   for (const [principal, pat] of [[owner, ownerPat], [agent, agentPat]] as const) {
-    await pool.query("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','test',$3)", [ulid(), principal.id, pat.hash]);
+    await fixtureQuery("insert into credentials (id,principal_id,kind,label,token_hash) values ($1,$2,'pat','test',$3)", [ulid(), principal.id, pat.hash]);
   }
   const createSpace = async (defaultTags: string, defaultSensitivity: string) =>
     (await op<{ space: { id: string } }>("space.create", { name: defaultTags, defaultTags: [defaultTags], defaultSensitivity })).space.id;
@@ -84,14 +87,14 @@ after(async () => {
 });
 
 test("0035 enables and forces workspace RLS for the idempotency ledger", async () => {
-  const result = await pool.query(`select relrowsecurity, relforcerowsecurity from pg_class where oid = 'idempotency_records'::regclass`);
+  const result = await fixtureQuery(`select relrowsecurity, relforcerowsecurity from pg_class where oid = 'idempotency_records'::regclass`);
   assert.deepEqual(result.rows, [{ relrowsecurity: true, relforcerowsecurity: true }]);
   assert.equal((await op<{ scheduledDispatchEnabled: boolean }>("workspace.getAutomationPolicy", {})).scheduledDispatchEnabled, true);
 });
 
 test("changing the default space tags bumps the grant epoch exactly once", async () => {
   const { space } = await op<{ space: { id: string } }>("space.create", { name: "Scope settings" });
-  const epoch = async () => BigInt((await pool.query<{ grant_epoch: string }>(
+  const epoch = async () => BigInt((await fixtureQuery<{ grant_epoch: string }>(
     "select grant_epoch from workspaces where id = $1", [workspaceId],
   )).rows[0]!.grant_epoch);
   const previous = await epoch();
@@ -104,11 +107,11 @@ test("changing the default space tags bumps the grant epoch exactly once", async
 });
 
 test("members granted access only to a space can read scheduled dispatch policy", async () => {
-  const viewer = (await pool.query<PrincipalRow>(
+  const viewer = (await fixtureQuery<PrincipalRow>(
     "insert into principals (id, workspace_id, kind, handle, display_name) values ($1, $2, 'human', 'space-viewer', 'Space Viewer') returning *",
     [ulid(), workspaceId],
   )).rows[0]!;
-  await pool.query(
+  await fixtureQuery(
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1, $2, $3, 'viewer', $4, $5)",
     [ulid(), workspaceId, "principal:" + viewer.id, "space:" + workSpace, owner.id],
   );
@@ -207,7 +210,7 @@ test("managed workspaces skip existing scheduled dispatch and reject enabling ne
     actionType: "dispatch_agent", actionConfig: { agentId: agent.id, title: "Scheduled test", instruction: "Check work" } };
   const existing = (await op<{ rule: { id: string } }>("automation.create", rule)).rule;
   await op("workspace.setAutomationPolicy", { scheduledDispatchEnabled: false });
-  await pool.query("update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [existing.id]);
+  await fixtureQuery("update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [existing.id]);
   const conflict = (error: unknown) => error instanceof AppError && error.code === "conflict";
   await assert.rejects(op("automation.create", rule), conflict);
   await assert.rejects(op("automation.update", { ruleId: existing.id, enabled: true }), conflict);
@@ -273,7 +276,7 @@ test("concurrent requests with one idempotency key create one document", async (
     assert.ok([200, 409].includes(response.statusCode), response.body);
     if (response.statusCode === 200) assert.deepEqual(response.json().data, first.json().data);
   }
-  const rows = await pool.query("select id from nodes where title = $1", [args.title]);
+  const rows = await fixtureQuery("select id from nodes where title = $1", [args.title]);
   assert.equal(rows.rowCount, 1);
   assert.deepEqual((await contract("/documents/create", args)).json().data, first.json().data);
 });
@@ -305,11 +308,11 @@ test("V1 updates to verified documents require L3 approval even at trust level f
     expected_version: verified.node.revision, title: "should await approval", markdown: "Updated body" }, agentPat.token);
   assert.equal(update.statusCode, 409, update.body);
   assert.equal(update.json().error.code, "approval_required");
-  const row = await pool.query("select title, revision from nodes where id = $1", [node.id]);
-  assert.equal(row.rows[0].title, "verified contract target");
-  assert.equal(Number(row.rows[0].revision), verified.node.revision);
+  const row = await fixtureQuery("select title, revision from nodes where id = $1", [node.id]);
+  assert.equal(row.rows[0]!.title, "verified contract target");
+  assert.equal(Number(row.rows[0]!.revision), verified.node.revision);
   const proposalId = String(update.json().error.approval_ref).split(":").at(-1);
-  assert.equal((await pool.query("select risk_class from proposals where id = $1", [proposalId])).rows[0].risk_class, 3);
+  assert.equal((await fixtureQuery("select risk_class from proposals where id = $1", [proposalId])).rows[0]!.risk_class, 3);
 });
 
 test("tag-restricted and delegated metadata reads hide private targets and redact stale source titles", async () => {
@@ -323,9 +326,9 @@ test("tag-restricted and delegated metadata reads hide private targets and redac
   await op("node.setReviewState", { nodeId: secret.id, reviewState: "verified" });
   await op("node.setBlocks", { nodeId: secret.id, blocks: [{ type: "paragraph", text: "Source was updated" }] });
   const reason = "引用的上游知识源已变更，需复核";
-  const raw = await pool.query("select review_state, stale_reason from nodes where id = $1", [dependent.id]);
-  assert.equal(raw.rows[0].review_state, "stale");
-  assert.match(raw.rows[0].stale_reason, new RegExp(hiddenTitle));
+  const raw = await fixtureQuery("select review_state, stale_reason from nodes where id = $1", [dependent.id]);
+  assert.equal(raw.rows[0]!.review_state, "stale");
+  assert.match(raw.rows[0]!.stale_reason, new RegExp(hiddenTitle));
   const get = await op<{ node: { staleReason: string } }>("node.get", { nodeId: dependent.id }, owner, agent);
   assert.equal(get.node.staleReason, reason);
   const edited = await op<{ node: { staleReason: string } }>("node.updateProps", {
@@ -350,7 +353,7 @@ test("tag-restricted and delegated metadata reads hide private targets and redac
   const { session } = await op<{ session: { id: string } }>("session.create", { title: hiddenTitle }, agent);
   await assert.rejects(op("session.fail", { sessionId: session.id, nodeId: secret.id, errorMessage: hiddenTitle }, owner, agent), forbidden);
   await op("session.fail", { sessionId: session.id, nodeId: secret.id, errorMessage: hiddenTitle });
-  await pool.query(`insert into agent_tasks (id, workspace_id, assignee_agent_id, delegated_by_principal_id, node_id, space_id, title, instructions)
+  await fixtureQuery(`insert into agent_tasks (id, workspace_id, assignee_agent_id, delegated_by_principal_id, node_id, space_id, title, instructions)
     values ($1,$3,$4,$5,$6,$7,$8,$8), ($2,$3,$4,$5,null,$7,$8,$8), ($9,$3,$4,$5,$10,$11,'visible task','visible task')`,
   [ulid(), ulid(), workspaceId, agent.id, ownerId, secret.id, personalSpace, hiddenTitle, ulid(), scopedSource.id, workSpace]);
   await op("grant.create", { subject: "principal:" + agent.id, object: "node:" + secret.id, relation: "viewer" });
@@ -438,7 +441,7 @@ test("MCP task reads recheck narrowed agent tag policies for direct and delegate
 test("V1 search ranks the same window across pages with mixed trust tiers", async () => {
   const trusted = ulid();
   const term = "windowrankingfixture";
-  await pool.query(`insert into nodes (id,workspace_id,space_id,type,title,plain_text,sort_key,created_by,updated_by,review_state,updated_at)
+  await fixtureQuery(`insert into nodes (id,workspace_id,space_id,type,title,plain_text,sort_key,created_by,updated_by,review_state,updated_at)
     select fixture.id,$1,$2,'doc',$4,$4,'V',$3,$3,fixture.state,fixture.updated_at
     from (select $5::text as id,'verified' as state,now() - interval '1 year' as updated_at
           union all select $5 || '-' || n,'draft', now() - n * interval '1 second' from generate_series(1,25) n) fixture`,
@@ -499,7 +502,7 @@ test("restoring a pruned relation returns the final revision and tag undo restor
   await op("change.undo", { changeId: tagged.changeId });
   const after = await op<{ node: { tags: string[]; sensitivity: string; revision: number } }>("node.get", { nodeId: source.id });
   assert.deepEqual([after.node.tags, after.node.sensitivity, after.node.revision], [["work"], "confidential", tagged.node.revision + 1]);
-  const stored = await pool.query("select tags, sensitivity from nodes where id = $1", [source.id]);
+  const stored = await fixtureQuery("select tags, sensitivity from nodes where id = $1", [source.id]);
   assert.deepEqual(stored.rows[0], { tags: [], sensitivity: null });
 
   const { session } = await op<{ session: { id: string } }>("session.create", { title: "tag undo" }, agent);
@@ -529,7 +532,7 @@ test("live grant revocation invalidates cursors, download tickets, and idempoten
   assert.match(exported.json().data.manifest[0].sha256, /^[a-f0-9]{64}$/);
   const download = () => app.inject({ url: exported.json().data.download_path, headers: { authorization: "Bearer " + agentPat.token } });
   assert.match((await download()).body, /# Visible/);
-  await pool.query("delete from grants where id = $1", [agentGrantId]);
+  await fixtureQuery("delete from grants where id = $1", [agentGrantId]);
   const expired = await contract("/documents/search", { ...search, cursor }, agentPat.token);
   assert.equal(expired.statusCode, 409, expired.body);
   assert.equal(expired.json().error.code, "cursor_expired");
@@ -595,7 +598,7 @@ test("deny tags override allow tags for direct and delegated access, including e
   const { proposal } = await op<{ proposal: { id: string } }>("proposal.create", {
     title, changes: [{ op: "node.updateTitle", input: { nodeId: sensitive.id, title } }],
   });
-  await pool.query(`insert into agent_tasks (id,workspace_id,assignee_agent_id,delegated_by_principal_id,node_id,space_id,title,instructions)
+  await fixtureQuery(`insert into agent_tasks (id,workspace_id,assignee_agent_id,delegated_by_principal_id,node_id,space_id,title,instructions)
     values ($1,$2,$3,$4,$5,$6,$7,$7)`, [ulid(), workspaceId, agent.id, ownerId, sensitive.id, space.id, title]);
   await op("agent.update", { agentId: agent.id, allowTags: ["工作"], denyTags: [] });
   assert.deepEqual(sensitive.tags, ["idea", "隐私", "工作"]);
@@ -634,5 +637,67 @@ test("deny tags override allow tags for direct and delegated access, including e
     assert.ok(after.json().data.events.every((event: { subject: string }) => event.subject !== ref(sensitive.id)));
   } finally {
     await op("agent.update", { agentId: agent.id, allowTags: ["work"], denyTags: [] });
+  }
+});
+
+test("document mutation replays require the original destination and target to remain editable", async () => {
+  const { space } = await op<{ space: { id: string } }>("space.create", { name: "Replay permissions", defaultTags: ["work"] });
+  const make = (title: string) => op<{ node: { id: string; revision: number } }>("node.create", { spaceId: space.id, title });
+  const { node: parent } = await make("Replay parent");
+  const { node: target } = await make("Replay update target");
+  const grant = await fixtureQuery<{ id: string }>(`insert into grants (id,workspace_id,subject,relation,object,granted_by)
+    values ($1,$2,$3,'editor',$4,$5) returning id`, [ulid(), workspaceId, "principal:" + agent.id, "space:" + space.id, ownerId]);
+  const grantId = grant.rows[0]!.id;
+  const commands = [
+    ["/documents/create", { space_ref: spaceRef(space.id), title: "Replay root creation", idempotency_key: ulid() }, 200],
+    ["/documents/create", { parent_ref: ref(parent.id), title: "Replay creation", idempotency_key: ulid() }, 200],
+    ["/documents/update", { ref: ref(target.id), title: "Replay updated", expected_version: target.revision, idempotency_key: ulid() }, 200],
+    ["/documents/delete", { ref: ref(target.id), expected_version: target.revision + 1, idempotency_key: ulid() }, 409],
+  ] as const;
+  for (const [path, args, status] of commands) {
+    const first = await contract(path, args, agentPat.token);
+    assert.equal(first.statusCode, status, first.body);
+    assert.equal((await contract(path, args, agentPat.token)).statusCode, status);
+  }
+  await fixtureQuery("delete from grants where id = $1", [grantId]);
+  for (const [path, args] of commands) {
+    const replay = await contract(path, args, agentPat.token);
+    assert.equal(replay.statusCode, 403, replay.body);
+  }
+});
+
+test("audit, inbox, and delegated widgets hide restricted data after a tag is removed", async () => {
+  const { node } = await op<{ node: { id: string } }>("node.create", {
+    spaceId: workSpace, title: "Visible after retagging", props: { tags: ["audit-private"], confidential: "old private metadata" },
+  });
+  const { node: hidden } = await op<{ node: { id: string } }>("node.create", {
+    spaceId: workSpace, title: "Still hidden", tags: ["audit-private"],
+  });
+  const { proposal } = await op<{ proposal: { id: string } }>("proposal.create", {
+    changes: [{ op: "node.updateTitle", input: { nodeId: hidden.id, title: "Hidden proposal" } }],
+  });
+  const { app: widget } = await op<{ app: { id: string } }>("mcpApp.register", {
+    name: "Tag policy widget", serverUrl: "builtin://syno", uiResourceUri: "ui://syno/kpi",
+  });
+  await op("agent.update", { agentId: agent.id, denyTags: ["audit-private"] });
+  try {
+    const { changeId } = await op<{ changeId: string }>("node.updateProps", {
+      nodeId: node.id, props: { tags: null, confidential: null },
+    });
+    assert.ok(await op("node.get", { nodeId: node.id }, agent));
+    const human = await op<{ changes: Array<{ id: string; payload: { beforeTags?: string[] } }> }>("change.list", { nodeId: node.id });
+    assert.deepEqual(human.changes.find((change) => change.id === changeId)?.payload.beforeTags, ["audit-private", "work"]);
+    const { changes } = await op<{ changes: Array<{ id: string }> }>("change.list", {}, agent);
+    assert.ok(changes.every((change) => change.id !== changeId));
+    const { proposals } = await op<{ proposals: Array<{ id: string }> }>("proposal.list", { status: "open", limit: 100 }, owner, agent);
+    assert.ok(proposals.every(({ id }) => id !== proposal.id));
+    const { counts } = await op<{ counts: { proposals: number } }>("inbox.summary", {}, owner, agent);
+    assert.equal(counts.proposals, proposals.length);
+    const { html } = await op<{ html: string }>("mcpApp.fetchUi", { appId: widget.id }, owner, agent);
+    const { total } = await op<{ total: number }>("node.query", {}, owner, agent);
+    assert.ok(html.includes('<div class="label">可见节点总数</div><div class="value">' + total + '</div>'));
+    assert.ok(html.includes('<div class="label">待审批提案</div><div class="value">' + proposals.length + '</div>'));
+  } finally {
+    await op("agent.update", { agentId: agent.id, denyTags: [] });
   }
 });

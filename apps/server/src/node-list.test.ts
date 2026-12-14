@@ -4,6 +4,7 @@
  * 盯住的是边界：sort_key 只在同级内唯一，跨父节点的全空间列表里
  * 两个节点可以同键。游标若只带 sortKey，同键的后一个会被漏掉。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -36,15 +37,17 @@ before(async () => {
   const workspaceId = ulid();
   const principalId = ulid();
   const spaceId = ulid();
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'分页测试')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'分页测试')", [
     workspaceId,
     `list-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','a','甲','active')",
     [principalId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'笔记',$3,$4)",
     [spaceId, workspaceId, "a0", principalId],
   );
@@ -52,7 +55,8 @@ before(async () => {
     ["owner", `space:${spaceId}`],
     ["viewer", `workspace:${workspaceId}`],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, `principal:${principalId}`, relation, object, principalId],
     );
@@ -61,7 +65,8 @@ before(async () => {
   // 两个不同父节点下各放一个同 sort_key 的节点：这是游标最容易漏的边界
   const folder = ulid();
   for (const [id, parent] of [[ulid(), null], [folder, null], [ulid(), folder]] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       `insert into nodes
         (id, workspace_id, space_id, parent_id, type, title, props, sort_key, created_by, updated_by)
        values ($1,$2,$3,$4,'doc',$5,'{}'::jsonb,'m',$6,$6)`,
@@ -113,10 +118,11 @@ test("不带游标时第一页仍是 sort_key 顺序的开头", async () => {
 });
 
 test("最近更新按时间和节点 ID 倒序返回摘要，忽略目录游标", async () => {
-  const { rows } = await pool.query<{ id: string; space_id: string }>("select id, space_id from nodes order by id");
+  const { rows } = await queryFixture<{ id: string; space_id: string }>(pool, "select id, space_id from nodes order by id");
   const [first, second, third] = rows;
   assert.ok(first && second && third);
-  await pool.query(
+  await queryFixture(
+    pool,
     "update nodes set updated_at = case when id = $1 then '2026-01-01'::timestamptz else '2026-02-01'::timestamptz end, plain_text = id",
     [first.id],
   );
@@ -132,15 +138,18 @@ test("最近更新按时间和节点 ID 倒序返回摘要，忽略目录游标"
 
   const viewerId = ulid();
   const { workspace_id: workspaceId, id: ownerId } = ctx.principal;
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','reader','读者','active')",
     [viewerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
     [ulid(), workspaceId, `principal:${viewerId}`, `space:${third.space_id}`, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into block_acl (id, workspace_id, node_id, block_id, subject, effect, created_by) values ($1,$2,$3,$4,$5,'deny_read',$6)",
     [ulid(), workspaceId, third.id, ulid(), `principal:${viewerId}`, ownerId],
   );

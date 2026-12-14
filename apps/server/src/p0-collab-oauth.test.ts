@@ -6,6 +6,7 @@
  * 4. P0-5：CIMD 真实抓取、SSRF 防护（含 DNS 解析）、64 KiB 限制与严格元数据校验；
  * 5. P0-5：DCR /oauth/register 按 IP 限流（429）与 /oauth/revoke 审计哈希链完整。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -63,7 +64,7 @@ function pkceChallenge(verifier: string): string {
 }
 
 async function loadPrincipal(id: string): Promise<PrincipalRow> {
-  const res = await pool.query<PrincipalRow>("select * from principals where id = $1", [id]);
+  const res = await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [id]);
   return res.rows[0]!;
 }
 
@@ -106,7 +107,7 @@ async function createTestDoc(
 }
 
 async function readNodeDoc(nodeId: string): Promise<BlockTree> {
-  const res = await pool.query<{ doc: BlockTree }>("select doc from nodes where id = $1", [nodeId]);
+  const res = await queryFixture<{ doc: BlockTree }>(pool, "select doc from nodes where id = $1", [nodeId]);
   return res.rows[0]!.doc;
 }
 
@@ -181,12 +182,13 @@ before(async () => {
   restrictedHumanToken = `syno_pat_${ulid()}${ulid()}`;
   midSessionHumanToken = `syno_pat_${ulid()}${ulid()}`;
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, 'P0 安全测试空间')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, 'P0 安全测试空间')", [
     workspaceId,
     `p0-co-${workspaceId.slice(-6).toLowerCase()}`,
   ]);
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $4, 'human', 'owner', '管理员', 'active'),
             ($2, $4, 'human', 'restricted-ed', '受限编辑者', 'active'),
@@ -194,13 +196,15 @@ before(async () => {
     [ownerId, restrictedHumanId, midSessionHumanId, workspaceId],
   );
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, agent_kind, trust_level, status)
      values ($1, $2, 'agent', 'collab-bot', '测试 Agent', $3, 'mcp-test', 0, 'active')`,
     [agentId, workspaceId, ownerId],
   );
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'pat', 'owner', $3),
             ($4, $5, 'pat', 'agent', $6),
@@ -222,7 +226,8 @@ before(async () => {
     ],
   );
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1, $2, '协作安全区', 'a0', $3)",
     [spaceId, workspaceId, ownerId],
   );
@@ -239,7 +244,8 @@ before(async () => {
     [midSessionHumanId, "editor", `space:${spaceId}`],
   ];
   for (const [pid, rel, obj] of grants) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1, $2, $3, $4, $5, $6)",
       [ulid(), workspaceId, `principal:${pid}`, rel, obj, ownerId],
     );
@@ -379,7 +385,7 @@ test("P0-3.3: Agent 不能落库；协作撤权剔除连接并回滚尚未落库
   editParagraph(agentYDoc, 1, "Agent 提议的修改内容");
 
   const agentPrincipal = await loadPrincipal(agentId);
-  const agentCredential = (await pool.query<{ id: string }>("select id from credentials where principal_id = $1", [agentId])).rows[0]!.id;
+  const agentCredential = (await queryFixture<{ id: string }>(pool, "select id from credentials where principal_id = $1", [agentId])).rows[0]!.id;
   await assert.rejects(persistDocument(
     { pool, registry, schema },
     { nodeId: proposalNodeId, ydoc: agentYDoc, principal: agentPrincipal, credentialId: agentCredential },
@@ -454,8 +460,8 @@ test("Bearer session saves collaborative text after a concurrent title change", 
   const { nodeId } = await createTestDoc("会话编辑", "第一段", "第二段");
   const token = `syno_ses_${ulid()}${ulid()}`;
   const credentialId = ulid();
-  await pool.query("insert into credentials (id,principal_id,kind,token_hash) values ($1,$2,'password',$1)", [credentialId, ownerId]);
-  await pool.query(`insert into human_sessions (id,credential_id,principal_id,session_token_hash,expires_at)
+  await queryFixture(pool, "insert into credentials (id,principal_id,kind,token_hash) values ($1,$2,'password',$1)", [credentialId, ownerId]);
+  await queryFixture(pool, `insert into human_sessions (id,credential_id,principal_id,session_token_hash,expires_at)
     values ($1,$2,$3,$4,now()+interval '1 day')`, [ulid(), credentialId, ownerId, sha256Hex(token)]);
   const client = connectCollab(nodeId, token);
   try {
@@ -465,7 +471,7 @@ test("Bearer session saves collaborative text after a concurrent title change", 
     await new Promise((resolve) => setTimeout(resolve, 150));
     await flushCollab({ hocuspocus: collab.hocuspocus });
     assert.match(treeAllText(await readNodeDoc(nodeId)), /正文与标题并发/);
-    assert.equal((await pool.query("select title from nodes where id=$1", [nodeId])).rows[0]?.title, "新标题");
+    assert.equal((await queryFixture(pool, "select title from nodes where id=$1", [nodeId])).rows[0]?.title, "新标题");
   } finally {
     client.provider.destroy();
   }
@@ -491,7 +497,7 @@ test("P0-3.4: persistDocument 与 diffTrees 联动：仅变更 lastEdit 或 prov
     });
   });
 
-  const ownerCredential = (await pool.query<{ id: string }>("select id from credentials where principal_id = $1 and kind = 'pat'", [ownerId])).rows[0]!.id;
+  const ownerCredential = (await queryFixture<{ id: string }>(pool, "select id from credentials where principal_id = $1 and kind = 'pat'", [ownerId])).rows[0]!.id;
   const first = await persistDocument(
     { pool, registry, schema },
     { nodeId, ydoc, principal: ownerPrincipal, credentialId: ownerCredential, rationale: "仅更新元数据" },
@@ -706,7 +712,8 @@ test("P0-5.1: CIMD 真实抓取与严格校验（拒绝不可达/伪造/错配/S
     assert.equal(await resolveBearer(pool, `Bearer ${accessToken}`, MCP_RESOURCE), null);
 
     // 检查审计记录与工作空间哈希链完整
-    const revokeAudit = await pool.query<{ op: string }>(
+    const revokeAudit = await queryFixture<{ op: string }>(
+      pool,
       "select op from changes where workspace_id = $1 and op in ('oauth.token.issue', 'oauth.revoke')",
       [workspaceId],
     );

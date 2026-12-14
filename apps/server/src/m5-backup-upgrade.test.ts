@@ -4,7 +4,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -414,8 +414,6 @@ test("external ledger prevents resurrection of purged documents and deleted memo
         and (content_scrubbed_at is null or after_doc is not null or inverse is not null or payload->>'scrubbed' <> 'true')`,
       [[doc.id, child.id], memoryId])).rowCount, 0);
     });
-    await contract(restoredServer, "/events/subscribe", subscribe);
-    await contract(restoredServer, "/events/subscribe", subscribe, botToken);
     const read = await contract(restoredServer, "/events/read", { subscription_ref: subscription.subscription_ref });
     assert.equal(read.events.length, 4);
     const botRead = await contract(restoredServer, "/events/read", { subscription_ref: botSubscription.subscription_ref }, botToken);
@@ -449,6 +447,19 @@ test("external ledger prevents resurrection of purged documents and deleted memo
       await contract(restoredServer, "/events/ack", { subscription_ref: subscription.subscription_ref, event_id: event.event_id });
       assert.equal((await contract(restoredServer, "/deletions/receipt", receiptInput)).status, "complete");
     }
+
+    const memoryOnlyDir = join(workDir, "memory-only");
+    await mkdir(memoryOnlyDir);
+    const memoryOnlyArchive = join(memoryOnlyDir, "before.tar.gz");
+    await cp(first.archivePath, memoryOnlyArchive);
+    const memoryOnlyLedger = join(memoryOnlyDir, "memory-only.ndjson");
+    await writeFile(memoryOnlyLedger, memoryDeletions.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    const memoryOnly = await restoreBackup({ archivePath: memoryOnlyArchive, databaseUrl: targetOwnerUrl,
+      deletionLedgerPath: memoryOnlyLedger, filesDir: join(workDir, "memory-only-files"), log: () => {} });
+    assert.equal(memoryOnly.replayedDeletions, 2);
+    const resumed = await contract(restoredServer, "/events/read", { subscription_ref: subscription.subscription_ref });
+    assert.deepEqual(resumed.events.map((event: { subject: string }) => event.subject).sort(),
+      [memoryRef, "syno:memory:" + laterMemoryId].sort());
   } finally {
     await sourceServer.close();
     await restoredServer.close();

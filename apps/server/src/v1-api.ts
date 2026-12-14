@@ -5,8 +5,8 @@ import { z } from "zod";
 import { withReadClient, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { markdownToInput, treeToMarkdown } from "@syno/editor";
 import {
-  assertDelegatedAccess, assertTags, SensitivitySchema, effectiveNodeTagsSql, isBlockTree,
-  MIN_TRUST_TIERS, RevisionSchema, TagsSchema, TagMatchSchema, ExternalRefSchema, subjectAllowsTagsSql, type OpContext, type OperationRegistry,
+  assertDelegatedAccess, assertTags, SensitivitySchema, spaceItemAclSql, tagsMatchSql, isBlockTree,
+  MIN_TRUST_TIERS, RevisionSchema, TagsSchema, TagMatchSchema, ExternalRefSchema, subjectAllowsTagsSql, type OpContext, type OperationRegistry, type Relation,
   MemoryUpsertSchema, MemoryListSchema, MemoryReviewSchema, MemoryInvalidateSchema, MemoryDeleteSchema,
   assertMemoryMutationAccess, canReadDeletedMemory, memoryView, readVisibleMemory, sourceRefsAreLive,
   accessSubjects, subjectParams, allSubjectsViewNodeSql,
@@ -28,7 +28,7 @@ const identifier = z.string().min(1).max(128).refine((value) => value.trim().len
 const documentRef = z.string().regex(/^syno:document:[A-Za-z0-9_-]{1,128}$/);
 const spaceRef = z.string().regex(/^syno:space:[A-Za-z0-9_-]{1,128}$/);
 const refId = (ref?: string) => ref?.split(":")[2];
-const common = z.object({ request_id: identifier, correlation_id: identifier, tags: TagsSchema.optional(), tag_match: TagMatchSchema.default("all"), sensitivity: SensitivitySchema.optional(), actor_ref: ExternalRefSchema.optional() });
+const common = z.object({ request_id: identifier, correlation_id: identifier, tags: TagsSchema.optional(), tag_match: TagMatchSchema.optional(), sensitivity: SensitivitySchema.optional(), actor_ref: ExternalRefSchema.optional() });
 const mutating = common.extend({ idempotency_key: identifier, rationale: z.string().max(2000).optional() });
 const content = { markdown: z.string().optional(), blocks: z.array(z.unknown()).optional() };
 const searchInput = common.extend({
@@ -53,7 +53,7 @@ type Common = z.infer<typeof common>;
 type Mutation = z.infer<typeof mutating>;
 type ItemFilter = Pick<Common, "tags" | "tag_match" | "sensitivity">;
 type RequestIds = { request_id: string | null; correlation_id: string | null };
-type StoredResult = { data?: unknown; error?: ContractErrorData; targets?: string[]; ticket?: ExportTicket };
+type StoredResult = { data?: unknown; error?: ContractErrorData; targets?: string[]; creationSpaceId?: string; ticket?: ExportTicket };
 type ContractErrorData = { code: string; message: string; retryable: boolean; current_version?: number; approval_ref?: string;
   conflictingMemoryIds?: string[] };
 type ResolveReq = (req: FastifyRequest, audience?: string | string[]) => Promise<AuthResult | null>;
@@ -155,7 +155,7 @@ const replayInput = eventInput.extend({ from_seq: z.number().int().nonnegative()
     .filter((value) => value !== undefined).length <= 1);
 const receiptInput = common.extend({ deletion_ref: deletionRef });
 
-type Subscription = { id: string; tag_filter: string[] | null; types: DomainEventType[] | null;
+type Subscription = { id: string; tag_filter: string[] | null; tag_match: "any" | "all"; types: DomainEventType[] | null;
   acked_seq: string; grant_epoch: string; cursor_version: string };
 
 function memoryEditArgs(input: z.infer<typeof memoryReviewInput> | z.infer<typeof memoryUpsertInput>) {
@@ -176,35 +176,33 @@ function memoryContractItem(item: ReturnType<typeof memoryView>) {
 
 type EventAccess = Pick<DomainEventRow, "type" | "resource_kind" | "resource_id" | "tags" | "sensitivity" | "space_id" | "revision" | "data" | "source_refs">;
 
-async function canReadEvent(c: PoolClient, ctx: OpContext, event: EventAccess, filter?: ItemFilter) {
+async function documentTombstoneAllows(c: PoolClient, ctx: OpContext, event: EventAccess, relation: Relation) {
+  const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+  const access = spaceItemAclSql(subjectParams(subjects, 5), relation, "d.space_id", "d.workspace_id", "d.tags");
+  const { rowCount } = await c.query(`select 1 from deleted_resources d where d.workspace_id = $1
+    and d.resource_kind = 'document' and d.resource_id = $2 and d.deletion_ref = $3 and d.deleted_revision = $4
+    and ${access}`, [ctx.principal.workspace_id, event.resource_id, event.data.deletion_ref, event.revision, ...subjects]);
+  return Boolean(rowCount);
+}
+
+async function canReadEvent(c: PoolClient, ctx: OpContext, event: EventAccess) {
   try {
-    if (!matchesTags(filter?.tags, event.tags, filter?.tag_match) ||
-        (filter?.sensitivity !== undefined && event.sensitivity !== filter.sensitivity)) return false;
-    if (event.type === "syno.resource.deleted" && event.resource_kind === "memory") {
-      return await canReadDeletedMemory(c, ctx, event.resource_id, event.data.deletion_ref);
-    }
-    await assertTags(c, ctx.principal, ctx.actByPrincipal, event.tags);
     if (event.type === "syno.resource.deleted") {
-      const live = await c.query<{ deleted_at: Date | null; revision: string }>(
+      if (event.resource_kind === "memory") return await canReadDeletedMemory(c, ctx, event.resource_id, event.data.deletion_ref);
+      const { rows: [node] } = await c.query<{ deleted_at: Date | null; revision: string }>(
         "select deleted_at, revision from nodes where workspace_id = $1 and id = $2", [ctx.principal.workspace_id, event.resource_id]);
-      const node = live.rows[0];
-      if (node) {
-        if (!node.deleted_at || node.revision !== event.revision) return false;
-        await checkTarget(c, ctx, event.resource_id, true);
-      } else {
-        const recorded = await c.query("select 1 from deleted_resources where workspace_id = $1 and deletion_ref = $2",
-          [ctx.principal.workspace_id, event.data.deletion_ref]);
-        if (!event.space_id || !recorded.rowCount) return false;
-        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: event.space_id });
-      }
+      if (!node) return await documentTombstoneAllows(c, ctx, event, "viewer");
+      if (!node.deleted_at || node.revision !== event.revision) return false;
+      await assertTags(c, ctx.principal, ctx.actByPrincipal, event.tags);
+      await checkTarget(c, ctx, event.resource_id, { includeDeleted: true });
       return true;
     }
-    if (event.resource_kind === "document") await checkTarget(c, ctx, event.resource_id);
-    else {
-      // The event projection stores the revision's evidence references verbatim.
+    await assertTags(c, ctx.principal, ctx.actByPrincipal, event.tags);
+    if (event.resource_kind === "memory") {
       await readVisibleMemory(c, ctx, event.resource_id, Number(event.revision));
       return true;
     }
+    await checkTarget(c, ctx, event.resource_id);
     return await sourceRefsAreLive(c, ctx, event.source_refs);
   } catch (error) {
     if (error instanceof AppError && (error.code === "forbidden" || error.code === "not_found")) return false;
@@ -219,10 +217,14 @@ function eventEnvelope(event: DomainEventRow) {
     source_refs: event.source_refs };
 }
 
-function matchesTags(filter: string[] | undefined, actual: string[], mode: "any" | "all" = "all") {
-  return !filter?.length || (mode === "any"
-    ? filter.some((tag) => actual.includes(tag)) : filter.every((tag) => actual.includes(tag)));
+async function matchesItem(c: PoolClient, item: { tags: string[]; sensitivity: string }, filter?: ItemFilter) {
+  if (filter?.sensitivity !== undefined && item.sensitivity !== filter.sensitivity) return false;
+  if (!filter?.tags?.length) return true;
+  const { rows: [match] } = await c.query<{ matches: boolean }>(`select ${tagsMatchSql("$1", "$2", "$3")} as matches`,
+    [item.tags, filter.tags, filter.tag_match ?? "all"]);
+  return match!.matches;
 }
+
 async function grantEpoch(c: PoolClient, ctx: OpContext) {
   const result = await c.query<{ grant_epoch: string }>("select grant_epoch from workspaces where id = $1", [ctx.principal.workspace_id]);
   return result.rows[0]!.grant_epoch;
@@ -243,25 +245,23 @@ async function verifyActor(c: PoolClient, ctx: OpContext, actorRef?: string) {
     ctx.actByPrincipal = actBy;
   }
 }
-async function checkTarget(c: PoolClient, ctx: OpContext, id: string, includeDeleted = false, lock = false) {
-  const metadata = effectiveNodeTagsSql("n");
-  // Check visibility before locking or examining a target supplied by the caller.
-  await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id, includeDeleted });
-  const result = await c.query<{ tags: string[]; space_id: string; deleted_at: Date | null }>(
-    `select ${metadata.tags} as tags, n.space_id, n.deleted_at from nodes n
-      where n.workspace_id = $1 and n.id = $2 and n.type = 'doc' ${lock ? "for update of n" : ""}`,
-    [ctx.principal.workspace_id, id],
+async function checkTarget(c: PoolClient, ctx: OpContext, id: string,
+  { relation = "viewer", includeDeleted = false, lock = false }:
+    { relation?: Relation; includeDeleted?: boolean; lock?: boolean } = {}) {
+  const target = { type: "node" as const, id, includeDeleted };
+  await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, relation, target);
+  const { rows: [row] } = await c.query<{ space_id: string; deleted_at: Date | null }>(
+    `select n.space_id, n.deleted_at from nodes n where n.workspace_id = $1 and n.id = $2 and n.type = 'doc'
+      ${lock ? "for update of n" : ""}`, [ctx.principal.workspace_id, id],
   );
-  const row = result.rows[0];
   if (!row || (row.deleted_at && !includeDeleted)) throw new AppError("not_found", "Document not found");
-  if (lock) await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "node", id, includeDeleted });
+  if (lock) await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, relation, target);
   return row;
 }
 async function readDoc(registry: OperationRegistry, c: PoolClient, ctx: OpContext, id: string, filter?: ItemFilter): Promise<Doc> {
   const result = await registry.execute("node.get", { nodeId: id }, ctx, (run) => run(c)) as Doc;
   if (result.node.type !== "doc") throw new AppError("not_found", "Document not found");
-  if (!matchesTags(filter?.tags, result.node.tags, filter?.tag_match) ||
-      (filter?.sensitivity !== undefined && result.node.sensitivity !== filter.sensitivity)) {
+  if (!await matchesItem(c, result.node, filter)) {
     throw new AppError("not_found", "Document not found");
   }
   return result;
@@ -357,22 +357,22 @@ export function registerV1ApiRoutes(
       } catch (error) { return routeError(error, req, reply, ids, signal); }
     });
   };
-  const read = <T>(input: Common, ctx: OpContext, run: (c: PoolClient) => Promise<T>) =>
-    withReadClient(pool, ctx.principal.workspace_id, async (c) => {
+  const transaction = <T>(mode: "read" | "write", ctx: OpContext, actorRef: string | undefined,
+    run: (c: PoolClient) => Promise<T>) =>
+    (mode === "read" ? withReadClient : withWorkspaceClient)(pool, ctx.principal.workspace_id, async (c) => {
       await c.query("set local statement_timeout = '9s'");
-      await verifyActor(c, ctx, input.actor_ref);
+      await verifyActor(c, ctx, actorRef);
       return run(c);
     });
+  const read = <T>(input: Common, ctx: OpContext, run: (c: PoolClient) => Promise<T>) => transaction("read", ctx, input.actor_ref, run);
+  const write = <T>(input: Common, ctx: OpContext, run: (c: PoolClient) => Promise<T>) => transaction("write", ctx, input.actor_ref, run);
   const mutate = async (
     name: string, op: string, input: Mutation, args: Record<string, unknown>, ctx: OpContext,
     setup: (c: PoolClient) => Promise<void>, map: (output: unknown) => StoredResult,
     reverify?: (c: PoolClient, stored: StoredResult) => Promise<void>,
-    actorRef: string | null | undefined = input.actor_ref,
   ): Promise<StoredResult> => {
     // Registry side effects run after this wrapper commits both the write and the ledger.
-    return await registry.execute(op, args, ctx, (run) => withWorkspaceClient(pool, ctx.principal.workspace_id, async (c) => {
-      await c.query("set local statement_timeout = '9s'");
-      await verifyActor(c, ctx, actorRef ?? undefined);
+    return await registry.execute(op, args, ctx, (run) => write(input, ctx, async (c) => {
       return ledger(c, ctx, input, name, async () => {
         await setup(c);
         await c.query("savepoint v1_mutation");
@@ -392,8 +392,7 @@ export function registerV1ApiRoutes(
         return map(output);
       }, async (stored) => {
         if (reverify) return reverify(c, stored);
-        for (const id of stored.targets ?? []) await checkTarget(c, ctx, id, name === "DeleteDocument");
-        if (!stored.targets?.length) await setup(c);
+        await setup(c);
       });
     })) as StoredResult;
   };
@@ -480,19 +479,25 @@ export function registerV1ApiRoutes(
       });
 
     };
-    return resolveSpace().then(() => mutate("CreateDocument", "node.create", input, args, ctx, async (c) => {
-        if (parentId) {
-        const parent = await checkTarget(c, ctx, parentId, false, true);
-        if (args.spaceId && args.spaceId !== parent.space_id) throw new AppError("bad_request", "Parent belongs to another space");
+    const checkDestination = async (c: PoolClient, spaceId: string | undefined, lock: boolean) => {
+      if (parentId) {
+        const parent = await checkTarget(c, ctx, parentId, { relation: "editor", lock });
+        if (spaceId && spaceId !== parent.space_id) throw new AppError("bad_request", "Parent belongs to another space");
       } else {
-        if (!args.spaceId) throw new AppError("not_found", "No writable space");
-        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "space", id: args.spaceId, useResultingTags: true });
+        if (!spaceId) throw new AppError("not_found", "No writable space");
+        await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "space", id: spaceId, useResultingTags: true });
       }
-    }, (output) => {
-      const created = output as { node: Doc["node"]; changeId: string };
-      return { data: { ref: "syno:document:" + created.node.id, revision: created.node.revision,
-        change_ref: "syno:change:" + created.changeId }, targets: [created.node.id] };
-    }));
+    };
+    return resolveSpace().then(() => mutate("CreateDocument", "node.create", input, args, ctx,
+      (c) => checkDestination(c, args.spaceId, true), (output) => {
+        const created = output as { node: Doc["node"]; changeId: string };
+        return { data: { ref: "syno:document:" + created.node.id, revision: created.node.revision,
+          change_ref: "syno:change:" + created.changeId }, targets: [created.node.id], creationSpaceId: args.spaceId };
+      }, async (c, stored) => {
+        const id = stored.targets?.[0];
+        const doc = id ? await checkTarget(c, ctx, id, { relation: "editor" }) : undefined;
+        await checkDestination(c, parentId ? refId(input.space_ref) : stored.creationSpaceId ?? doc?.space_id ?? args.spaceId, false);
+      }));
   });
 
   post("/documents/update", updateInput, (input, ctx) => {
@@ -501,7 +506,7 @@ export function registerV1ApiRoutes(
       props: input.props, patches: input.patches, rationale: input.rationale,
       blocks: input.markdown === undefined ? input.blocks : markdownToInput(input.markdown) };
     return mutate("UpdateDocument", "node.updateDocument", input, args, ctx,
-      async (c) => { await checkTarget(c, ctx, nodeId, false, true); }, (output) => {
+      async (c) => { await checkTarget(c, ctx, nodeId, { relation: "editor", lock: true }); }, (output) => {
         const changed = output as { node: Doc["node"]; changeId: string };
         return { data: { ref: input.ref, revision: changed.node.revision, change_ref: "syno:change:" + changed.changeId }, targets: [nodeId] };
       });
@@ -511,26 +516,21 @@ export function registerV1ApiRoutes(
     const nodeId = refId(input.ref)!;
     return mutate("DeleteDocument", "node.delete", input, { nodeId, expectedRevision: input.expected_version,
       permanent: input.permanent, rationale: input.rationale }, ctx,
-    async (c) => { await checkTarget(c, ctx, nodeId, input.permanent, true); }, (output) => {
+    async (c) => { await checkTarget(c, ctx, nodeId, { relation: "editor", includeDeleted: input.permanent, lock: true }); }, (output) => {
       const deleted = output as { count: number; revision: number; deletionRef?: string };
       return { data: { ref: input.ref, deleted: true, deleted_count: deleted.count, revision: deleted.revision,
         ...(deleted.deletionRef ? { deletion_ref: deleted.deletionRef } : {}) }, targets: [nodeId] };
     }, async (c, stored) => {
-      if (!input.permanent || stored.error) { await checkTarget(c, ctx, nodeId, true); return; }
+      if (!input.permanent || stored.error) { await checkTarget(c, ctx, nodeId, { relation: "editor", includeDeleted: true }); return; }
       const event = (await c.query<DomainEventRow>(`select * from domain_events where workspace_id = $1
         and subject_ref = $2 and data->>'deletion_ref' = $3`,
       [ctx.principal.workspace_id, input.ref, (stored.data as { deletion_ref: string }).deletion_ref])).rows[0];
-      if (!event || !await canReadEvent(c, ctx, event, input)) throw new AppError("forbidden", "Document deletion is unavailable");
-      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", { type: "space", id: event.space_id! });
+      if (!event || !await documentTombstoneAllows(c, ctx, event, "editor")) {
+        throw new AppError("forbidden", "Document deletion is unavailable");
+      }
     });
   });
 
-  const write = <T>(input: Common, ctx: OpContext, run: (c: PoolClient) => Promise<T>) =>
-    withWorkspaceClient(pool, ctx.principal.workspace_id, async (c) => {
-      await c.query("set local statement_timeout = '9s'");
-      await verifyActor(c, ctx, input.actor_ref);
-      return run(c);
-    });
   const cursorBinding = async (c: PoolClient, ctx: OpContext, query: unknown) => ({
     ws: ctx.principal.workspace_id, principal: ctx.principal.id, actBy: ctx.actByPrincipal?.id ?? null,
     queryHash: sha256Hex(canonicalJson(query)), epoch: await grantEpoch(c, ctx),
@@ -598,34 +598,40 @@ export function registerV1ApiRoutes(
     if (!row) throw new AppError("not_found", "Subscription is unavailable");
     return row;
   };
-  const subscriptionBinding = async (c: PoolClient, ctx: OpContext, input: Common, sub: Subscription) => {
+  const subscriptionBinding = async (c: PoolClient, ctx: OpContext, input: ItemFilter, sub: Subscription) => {
     const binding = await cursorBinding(c, ctx, { operation: "ReadEvents", subscription: sub.id, version: sub.cursor_version,
-      tags: input.tags, tagMatch: input.tag_match, sensitivity: input.sensitivity });
+      ...subscriptionFilter(sub, input) });
     if (binding.epoch !== sub.grant_epoch) throw contractError(409, "cursor_expired", "Subscription grant epoch changed");
     return binding;
   };
-  const subscriptionAllows = (sub: Subscription, event: EventAccess) =>
-    (sub.tag_filter === null || sub.tag_filter.some((tag) => event.tags.includes(tag))) &&
-    (!sub.types || sub.types.includes(event.type));
-  const selectEvents = (c: PoolClient, ctx: OpContext, sub: Subscription, start: string, limit: number, end?: string) => {
+  function subscriptionFilter(sub: Subscription, input?: ItemFilter): ItemFilter {
+    return { tags: input?.tags ?? sub.tag_filter ?? undefined, tag_match: input?.tag_match ?? sub.tag_match,
+      sensitivity: input?.sensitivity };
+  }
+  const subscriptionAllows = async (c: PoolClient, sub: Subscription, event: EventAccess, input?: ItemFilter) =>
+    (!sub.types || sub.types.includes(event.type)) && await matchesItem(c, event, subscriptionFilter(sub)) &&
+    (!input || await matchesItem(c, event, subscriptionFilter(sub, input)));
+  const selectEvents = (c: PoolClient, ctx: OpContext, sub: Subscription, input: ItemFilter, start: string, limit: number, end?: string) => {
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const viewers = subjectParams(subjects, 7);
-    const tagPolicy = viewers.map((subject) => subjectAllowsTagsSql(subject, "e.workspace_id", "e.tags")).join(" and ");
+    const filter = subscriptionFilter(sub, input);
+    const viewers = subjectParams(subjects, 11);
     return c.query<DomainEventRow>(`select e.* from domain_events e where e.workspace_id = $1 and e.seq > $2::bigint
-      and ($3::text[] is null or e.tags && $3) and ($4::text[] is null or e.type = any($4))
-      and ($5::bigint is null or e.seq <= $5) and (${tagPolicy})
+      and ${tagsMatchSql("e.tags", "$3", "$7")} and ($4::text[] is null or e.type = any($4))
+      and ($5::bigint is null or e.seq <= $5)
+      and ${tagsMatchSql("e.tags", "$8", "$9")} and ($10::text is null or e.sensitivity = $10)
       and (e.type <> 'syno.document.updated' or exists (select 1 from nodes n where n.workspace_id = e.workspace_id
         and n.id = e.resource_id and n.deleted_at is null and (${allSubjectsViewNodeSql(viewers, "n")})))
-      order by e.seq limit $6`, [ctx.principal.workspace_id, start, sub.tag_filter, sub.types, end ?? null, limit, ...subjects]);
+      order by e.seq limit $6`, [ctx.principal.workspace_id, start, sub.tag_filter, sub.types, end ?? null, limit,
+      sub.tag_match, filter.tags ?? null, filter.tag_match, filter.sensitivity ?? null, ...subjects]);
   };
   const readEvents = async (c: PoolClient, ctx: OpContext, sub: Subscription, input: Common, start: string, limit: number) => {
     const events = [];
     let last = start;
     while (events.length < limit) {
-      const batch = (await selectEvents(c, ctx, sub, last, 100)).rows;
+      const batch = (await selectEvents(c, ctx, sub, input, last, 100)).rows;
       for (const event of batch) {
         last = event.seq;
-        if (await canReadEvent(c, ctx, event, input)) events.push(eventEnvelope(event));
+        if (await canReadEvent(c, ctx, event)) events.push(eventEnvelope(event));
         if (events.length === limit) break;
       }
       if (batch.length < 100) break;
@@ -641,24 +647,27 @@ export function registerV1ApiRoutes(
 
   post("/events/subscribe", subscribeInput, (input, ctx) => write(input, ctx, async (c) => {
     const filter = input.tag_filter === undefined ? input.tags ?? null : input.tag_filter;
+    const match = input.tag_match ?? "any";
     const types = input.types ? [...new Set(input.types)].sort() : null;
     return ledger(c, ctx, input, "SubscribeChanges", async () => {
       const epoch = await grantEpoch(c, ctx);
       const sub = (await c.query<Subscription>(`insert into event_subscriptions (id, workspace_id, principal_id, act_by_principal_id,
-          name, tag_filter, types, grant_epoch) values ($1,$2,$3,$4,$5,$6,$7,$8)
+          name, tag_filter, tag_match, types, grant_epoch) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
         on conflict (workspace_id, principal_id, (coalesce(act_by_principal_id, '')), name) do update set
-          tag_filter = excluded.tag_filter, types = excluded.types, grant_epoch = excluded.grant_epoch, updated_at = now(),
+          tag_filter = excluded.tag_filter, tag_match = excluded.tag_match, types = excluded.types,
+          grant_epoch = excluded.grant_epoch, updated_at = now(),
           cursor_version = event_subscriptions.cursor_version + 1,
           acked_seq = case when event_subscriptions.tag_filter is distinct from excluded.tag_filter or
+            event_subscriptions.tag_match is distinct from excluded.tag_match or
             event_subscriptions.types is distinct from excluded.types then 0 else event_subscriptions.acked_seq end
         returning *`, [ulid(), ctx.principal.workspace_id, ctx.principal.id, ctx.actByPrincipal?.id ?? null,
-        input.name, filter, types, epoch])).rows[0]!;
-      const binding = await subscriptionBinding(c, ctx, input, sub);
+        input.name, filter, match, types, epoch])).rows[0]!;
+      const binding = await subscriptionBinding(c, ctx, { sensitivity: input.sensitivity }, sub);
       return { data: { subscription_ref: "syno:subscription:" + sub.id, cursor: cursorAt(binding, sub.acked_seq) } };
     }, async (stored) => {
       const data = stored.data as { subscription_ref: string; cursor: string };
       const sub = await loadSubscription(c, ctx, data.subscription_ref);
-      cursorPosition(await subscriptionBinding(c, ctx, input, sub), data.cursor);
+      cursorPosition(await subscriptionBinding(c, ctx, { sensitivity: input.sensitivity }, sub), data.cursor);
     });
   }));
 
@@ -677,7 +686,9 @@ export function registerV1ApiRoutes(
     if (input.cursor !== undefined) start = cursorPosition(binding, input.cursor);
     if (input.after_event_id !== undefined) {
       const event = await eventById(c, ctx, input.after_event_id);
-      if (!subscriptionAllows(sub, event) || !await canReadEvent(c, ctx, event, input)) throw new AppError("not_found", "Event is unavailable");
+      if (!await subscriptionAllows(c, sub, event, input) || !await canReadEvent(c, ctx, event)) {
+        throw new AppError("not_found", "Event is unavailable");
+      }
       start = event.seq;
     }
     const { events, last } = await readEvents(c, ctx, sub, input, start, input.limit);
@@ -689,17 +700,17 @@ export function registerV1ApiRoutes(
     const binding = await subscriptionBinding(c, ctx, input, sub);
     const cursorEnd = input.cursor === undefined ? undefined : cursorPosition(binding, input.cursor);
     const event = input.event_id === undefined ? undefined : await eventById(c, ctx, input.event_id);
-    if (event && (!subscriptionAllows(sub, event) || !await canReadEvent(c, ctx, event, input))) {
+    if (event && (!await subscriptionAllows(c, sub, event, input) || !await canReadEvent(c, ctx, event))) {
       throw new AppError("not_found", "Event is unavailable");
     }
     return ledger(c, ctx, input, "Ack", async () => {
       const end = event?.seq ?? cursorEnd ?? sub.acked_seq;
       let start = sub.acked_seq;
       while (BigInt(start) < BigInt(end)) {
-        const batch = (await selectEvents(c, ctx, { ...sub, types: ["syno.resource.deleted"] }, start, 100, end)).rows;
+        const batch = (await selectEvents(c, ctx, { ...sub, types: ["syno.resource.deleted"] }, input, start, 100, end)).rows;
         if (!sub.types || sub.types.includes("syno.resource.deleted")) {
           for (const event of batch) {
-            if (!await canReadEvent(c, ctx, event, input)) continue;
+            if (!await canReadEvent(c, ctx, event)) continue;
             await c.query(`update deleted_resources set consumer_acks = jsonb_set(consumer_acks, array[$3::text], to_jsonb(now()))
               where workspace_id = $1 and deletion_ref = $2 and not (consumer_acks ? $3)`,
               [ctx.principal.workspace_id, event.data.deletion_ref, sub.id]);
@@ -726,13 +737,15 @@ export function registerV1ApiRoutes(
       tags: row.tags, sensitivity: row.sensitivity, space_id: row.space_id, revision: row.deleted_revision,
       data: { deletion_ref: input.deletion_ref }, source_refs: [],
     } : undefined);
-    if (!row || !event || !await canReadEvent(c, ctx, event, input)) throw new AppError("not_found", "Deletion receipt is unavailable");
+    if (!row || !event || !await matchesItem(c, row, input) || !await canReadEvent(c, ctx, event)) {
+      throw new AppError("not_found", "Deletion receipt is unavailable");
+    }
     const subscriptions = await c.query<Subscription & { principal_id: string; act_by_principal_id: string | null }>(`select s.*
       from event_subscriptions s join principals p on p.id = s.principal_id
       where s.workspace_id = $1 and p.status = 'active' and s.created_at <= $2 order by s.id`, [workspaceId, row.deleted_at]);
     const consumers = [];
     for (const sub of subscriptions.rows) {
-      if (!subscriptionAllows(sub, event)) continue;
+      if (!await subscriptionAllows(c, sub, event)) continue;
       const actors = (await c.query<PrincipalRow>("select * from principals where workspace_id = $1 and id = any($2::text[]) and status = 'active'",
         [workspaceId, [sub.principal_id, sub.act_by_principal_id].filter(Boolean)])).rows;
       const principal = actors.find((actor) => actor.id === sub.principal_id);
@@ -790,9 +803,7 @@ export function registerV1ApiRoutes(
     }
     return files;
   };
-  post("/exports/markdown", exportInput, (input, ctx) => withWorkspaceClient(pool, ctx.principal.workspace_id, async (c) => {
-    await c.query("set local statement_timeout = '9s'");
-    await verifyActor(c, ctx, input.actor_ref);
+  post("/exports/markdown", exportInput, (input, ctx) => write(input, ctx, async (c) => {
     return ledger(c, ctx, input, EXPORT_OP, async () => {
       // A consistent export snapshot also applies to the manifest's grant epoch.
       const epoch = await grantEpoch(c, ctx);
@@ -827,9 +838,7 @@ export function registerV1ApiRoutes(
     const signal = AbortSignal.any([req.signal, AbortSignal.timeout(10_000)]);
     try {
       const ctx = await authenticate(req, signal);
-      const bundle = await withReadClient(pool, ctx.principal.workspace_id, async (c) => {
-        await c.query("set local statement_timeout = '9s'");
-        await verifyActor(c, ctx);
+      const bundle = await transaction("read", ctx, undefined, async (c) => {
         const stored = await c.query<{ ticket: ExportTicket }>(`select response_body->'ticket' as ticket
           from idempotency_records where workspace_id = $1 and principal_id = $2 and op_name = $3
             and status = 'completed' and response_body->'ticket'->>'id' = $4`,

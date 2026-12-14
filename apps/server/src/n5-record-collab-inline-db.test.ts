@@ -5,6 +5,7 @@
  * 2. inlineDatabase 块经 node.setBlocks / node.patchBlocks 完整持久化（collectionId/viewType/linked/viewConfig 无损）；
  * 3. 公开分享页 SSR 渲染含 inlineDatabase 块的文档（范围内集合表格预览 + 范围外优雅降级）以及直接分享 record 节点（标题 + 属性 + 正文）。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -120,23 +121,26 @@ before(async () => {
   ownerToken = `syno_pat_${ulid()}${ulid()}`;
   viewerToken = `syno_pat_${ulid()}${ulid()}`;
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'N5A 测试')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'N5A 测试')", [
     workspaceId,
     `n5a-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status) values
       ($1,$3,'human','owner','负责人','active'),
       ($2,$3,'human','viewer','只读访客','active')`,
     [ownerId, viewerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash) values
       ($1,$2,'pat','owner-pat',$3),
       ($4,$5,'pat','viewer-pat',$6)`,
     [ulid(), ownerId, sha256Hex(ownerToken), ulid(), viewerId, sha256Hex(viewerToken)],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by) values
       ($1,$3,'公共项目空间','a0',$4),
       ($2,$3,'保密财务空间','a1',$4)`,
@@ -151,7 +155,8 @@ before(async () => {
     [viewerId, "viewer", `workspace:${workspaceId}`],
   ];
   for (const [pid, rel, obj] of grants) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, `principal:${pid}`, rel, obj, ownerId],
     );
@@ -199,7 +204,8 @@ test("1. record 节点 Yjs 协作编辑（NULL 播种 + H2/待办/强调块落�
   });
 
   // 给 viewer 授予集合级 viewer（无写权限）
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
     [ulid(), workspaceId, `principal:${viewerId}`, `node:${collectionId}`, ownerId],
   );
@@ -211,7 +217,7 @@ test("1. record 节点 Yjs 协作编辑（NULL 播种 + H2/待办/强调块落�
   });
   const recordId = rec.record.id;
 
-  const initialRow = await pool.query<{ doc: unknown }>("select doc from nodes where id = $1", [recordId]);
+  const initialRow = await queryFixture<{ doc: unknown }>(pool, "select doc from nodes where id = $1", [recordId]);
   assert.equal(initialRow.rows[0]!.doc, null, "新建无正文记录的 nodes.doc 应为 NULL");
 
   // 合法 editor 通过真实 Hocuspocus WebSocket 连接 record 节点
@@ -280,7 +286,8 @@ test("1. record 节点 Yjs 协作编辑（NULL 播种 + H2/待办/强调块落�
   );
 
   // 审计表留下 node.setBlocks 记录
-  const changesRes = await pool.query<{ op: string; payload: { rationale?: string } }>(
+  const changesRes = await queryFixture<{ op: string; payload: { rationale?: string } }>(
+    pool,
     "select op, payload from changes where node_id = $1 order by seq",
     [recordId],
   );

@@ -9,6 +9,7 @@
  * 7. Appearance Prefs（appearance.get/update + CSS 注入拦截 + 有效令牌与快捷键持久化）
  * 8. Extensible OperationRegistry（register / unregister / use middleware 与 MCP 工具缓存失效）
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -97,28 +98,32 @@ before(async () => {
   pool = new pg.Pool({ connectionString: testDbUrl });
   registry = new OperationRegistry();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     wsId,
     "p3-ext-ws",
     "Phase 3 扩展生态测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '工作空间管理员', 'active')`,
     [ownerId, wsId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, trust_level, status)
      values ($1, $2, 'agent', 'helper-bot', '研发助手', $3, 1, 'active')`,
     [agentId, wsId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '公开研发区', 'a0', $4),
             ($3, $2, '机密高管区', 'a1', $4)`,
     [spacePublicId, wsId, spacePrivateId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $8, $5)`,
@@ -139,15 +144,16 @@ before(async () => {
   ownerToken = mOwner.token;
   agentToken = mAgent.token;
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'pat', 'owner', $3),
             ($4, $5, 'pat', 'agent', $6)`,
     [ulid(), ownerId, mOwner.hash, ulid(), agentId, mAgent.hash],
   );
 
-  ownerRow = (await pool.query<PrincipalRow>("select * from principals where id = $1", [ownerId])).rows[0]!;
-  agentRow = (await pool.query<PrincipalRow>("select * from principals where id = $1", [agentId])).rows[0]!;
+  ownerRow = (await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [ownerId])).rows[0]!;
+  agentRow = (await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [agentId])).rows[0]!;
 
   const cfg: Config = {
     port: 0,
@@ -513,7 +519,8 @@ test("3. automation.create / run（set_prop & dispatch_agent）/ listRuns 与 Ou
   assert.equal(agentRun.status, "success");
   assert.ok(agentRun.summary.includes("helper-bot"));
 
-  const tasksRes = await pool.query<{ id: string; title: string; assignee_agent_id: string }>(
+  const tasksRes = await queryFixture<{ id: string; title: string; assignee_agent_id: string }>(
+    pool,
     "select id, title, assignee_agent_id from agent_tasks where workspace_id = $1 and node_id = $2",
     [wsId, docBetaId],
   );
@@ -585,11 +592,13 @@ test("3. automation.create / run（set_prop & dispatch_agent）/ listRuns 与 Ou
 
 test("Worker claims an authorized cron rule once across instances", async () => {
   const editorId = ulid();
-  const editor = (await pool.query<PrincipalRow>(
+  const editor = (await queryFixture<PrincipalRow>(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1,$2,'human','cron-editor','Cron editor','active') returning *`, [editorId, wsId],
   )).rows[0]!;
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id,workspace_id,subject,relation,object,granted_by)
      values ($1,$2,$3,'editor',$4,$5)`, [ulid(), wsId, `principal:${editorId}`, `space:${spacePublicId}`, ownerId],
   );
@@ -603,11 +612,12 @@ test("Worker claims an authorized cron rule once across instances", async () => 
   await registry.execute("automation.update", {
     ruleId: cron.rule.id, actionConfig: { nodeId: docBetaId, key: "cron", value: "editor" },
   }, makeCtx(editor));
-  await pool.query("update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [cron.rule.id]);
+  await queryFixture(pool, "update automation_rules set next_run_at = now() - interval '1 minute' where id = $1", [cron.rule.id]);
   const first = createWorker(pool);
   const second = createWorker(pool);
   await Promise.all([first.runOutboxOnce(), second.runOutboxOnce()]);
-  const result = await pool.query<{ future: boolean; execution_principal_id: string; runs: number }>(
+  const result = await queryFixture<{ future: boolean; execution_principal_id: string; runs: number }>(
+    pool,
     `select next_run_at > now() as future, execution_principal_id,
       (select count(*)::int from automation_runs where rule_id = r.id and status = 'success') as runs
      from automation_rules r where id = $1`, [cron.rule.id],
@@ -630,19 +640,20 @@ test("Worker retries only the failed rule when an Outbox event matches multiple 
   }
   const write = await registry.execute("node.updateProps", { nodeId: docBetaId, props: { seed: true } }, makeCtx(ownerRow));
   assert.ok(write);
-  const event = (await pool.query<{ id: string }>(
+  const event = (await queryFixture<{ id: string }>(
+    pool,
     "select id from outbox_events where op = 'node.updateProps' and node_id = $1 order by seq desc limit 1", [docBetaId],
   )).rows[0]!;
   const worker = createWorker(pool, { outboxBatchSize: 500 });
   await worker.runOutboxOnce();
-  assert.equal((await pool.query("select status from outbox_events where id=$1", [event.id])).rows[0]?.status, "pending");
+  assert.equal((await queryFixture(pool, "select status from outbox_events where id=$1", [event.id])).rows[0]?.status, "pending");
   await registry.execute("automation.update", {
     ruleId: ruleIds[1], actionConfig: { key: "second", value: true },
   }, makeCtx(ownerRow));
-  await pool.query("update outbox_events set retry_at = now() where id = $1", [event.id]);
+  await queryFixture(pool, "update outbox_events set retry_at = now() where id = $1", [event.id]);
   await worker.runOutboxOnce();
-  assert.equal((await pool.query("select status from outbox_events where id=$1", [event.id])).rows[0]?.status, "processed");
-  const runs = await pool.query("select rule_id, status from automation_runs where trigger_event_id=$1 order by rule_id", [event.id]);
+  assert.equal((await queryFixture(pool, "select status from outbox_events where id=$1", [event.id])).rows[0]?.status, "processed");
+  const runs = await queryFixture(pool, "select rule_id, status from automation_runs where trigger_event_id=$1 order by rule_id", [event.id]);
   assert.deepEqual(runs.rows, ruleIds.sort().map((rule_id) => ({ rule_id, status: "success" })));
 });
 
@@ -655,9 +666,10 @@ test("Cron advances after action failure and still reaches subsequent due rules"
     }, makeCtx(ownerRow)) as { rule: { id: string } };
     ruleIds.push(rule.id);
   }
-  await pool.query("update automation_rules set next_run_at = now() - interval '1 minute' where id=any($1::text[])", [ruleIds]);
+  await queryFixture(pool, "update automation_rules set next_run_at = now() - interval '1 minute' where id=any($1::text[])", [ruleIds]);
   await createWorker(pool).runOutboxOnce();
-  const runs = await pool.query<{ rule_id: string; status: string; advanced: boolean }>(
+  const runs = await queryFixture<{ rule_id: string; status: string; advanced: boolean }>(
+    pool,
     `select a.rule_id, a.status, r.next_run_at > now() as advanced from automation_runs a
        join automation_rules r on r.id=a.rule_id where r.id=any($1::text[])`, [ruleIds],
   );
@@ -689,13 +701,14 @@ test("Worker retries a durable automation webhook using the same run ID", async 
     assert.equal(run.status, "pending");
     const worker = createWorker(pool);
     await worker.runOutboxOnce();
-    const event = await pool.query<{ status: string; attempts: number }>(
+    const event = await queryFixture<{ status: string; attempts: number }>(
+      pool,
       `update outbox_events set retry_at = now() where op = 'automation.webhook.delivery' and payload->'body'->>'runId' = $1
        returning status, attempts`, [run.id],
     );
     assert.deepEqual(event.rows[0], { status: "pending", attempts: 1 });
     await createWorker(pool).runOutboxOnce();
-    const final = await pool.query<{ status: string }>("select status from automation_runs where id = $1", [run.id]);
+    const final = await queryFixture<{ status: string }>(pool, "select status from automation_runs where id = $1", [run.id]);
     assert.equal(final.rows[0]?.status, "success");
     assert.deepEqual(deliveries, [run.id, run.id]);
   } finally {

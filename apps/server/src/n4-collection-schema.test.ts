@@ -8,13 +8,14 @@
  * 4. relation + rollup（含日期 min/max/values 与数值 sum）+ formula 联动计算正常（无 [object Object]）；
  * 5. collection.props.views 视图配置（groupBy / calculations / kanbanGroupBy / filter / sort / visibleFields / columnWidths）持久化无阻碍。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { migrate, type PrincipalRow } from "@syno/db";
+import { migrate, withSystemClient, type PrincipalRow } from "@syno/db";
 import {
   assessOpRisk,
   OperationRegistry,
@@ -45,7 +46,7 @@ async function runAs<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -69,22 +70,25 @@ before(async () => {
   spaceId = ulid();
   ownerId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-n4-${workspaceId.slice(-6).toLowerCase()}`,
     "N4 集合 Schema 升级测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '负责人', 'active')`,
     [ownerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '研发空间', 'a0', $3)`,
     [spaceId, workspaceId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5)`,
     [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
@@ -142,7 +146,8 @@ test("N4-A: 13 列完整 Schema、改色不丢数据/不误升风险、date 区�
 
   // 插入一条模拟文件记录用于 file 字段
   const fileId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into files (id, workspace_id, name, mime, size, sha256, storage_path, uploaded_by)
      values ($1, $2, 'spec-n4.pdf', 'application/pdf', 2048, $3, $4, $5)`,
     [fileId, workspaceId, "a".repeat(64), `test/${fileId}`, ownerId],
@@ -319,8 +324,7 @@ test("N4-A: 13 列完整 Schema、改色不丢数据/不误升风险、date 区�
   });
 
   // 检查风控引擎：仅改颜色不抬升风险等级（保持 baseRisk = 1）
-  const c = await pool.connect();
-  try {
+  await withSystemClient(pool, async (c) => {
     const ownerRow = (await c.query<PrincipalRow>("select * from principals where id = $1", [ownerId])).rows[0]!;
     const updateOp = registry.get("collection.updateSchema")!;
     const riskRes = await assessOpRisk(
@@ -339,9 +343,7 @@ test("N4-A: 13 列完整 Schema、改色不丢数据/不误升风险、date 区�
     assert.equal(riskRes.risk, 1);
     assert.equal(riskRes.elevated, false);
     assert.deepEqual(riskRes.reasons, []);
-  } finally {
-    c.release();
-  }
+  });
 
   await runAs(ownerId, "collection.updateSchema", {
     collectionId: mainCol.node.id,

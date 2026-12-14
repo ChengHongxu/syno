@@ -21,7 +21,7 @@ import {
 } from "@syno/blocks";
 import { getSchema, validateTree } from "@syno/editor";
 import { defineOp } from "../types.js";
-import { accessSubjects, subjectAllowsTagsSql, subjectParams, normalizeTags, syncTagProps, assertNodeTags } from "../policy.js";
+import { accessSubjects, subjectAllowsTagsSql, subjectParams, resolveTagProps, assertNodeTags } from "../policy.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
@@ -486,8 +486,8 @@ export const nodeRestoreRevision = defineOp({
 
     // 2. 写回 nodes（同步维护 plain_text 检索纯文本列）
     const snapshotTags = targetRev.props?.tags;
-    const tags = normalizeTags(typeof snapshotTags === "string" ? snapshotTags.split(",") : snapshotTags);
-    const props = syncTagProps(row.props ?? {}, tags);
+    const { tags, props } = resolveTagProps(row.props ?? {},
+      typeof snapshotTags === "string" ? snapshotTags.split(",") : snapshotTags ?? null);
     const plainText = treeText(restoredTree);
     const updated = await c.query<NodeRow>(
       `update nodes

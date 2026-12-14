@@ -1,6 +1,7 @@
 /**
  * M5-2 全库导出（md + json + 附件 .zip）与 Notion 导出包（.zip）导入集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -38,7 +39,7 @@ async function runAs<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -73,29 +74,33 @@ before(async () => {
   spaceId = ulid();
   ownerId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     "m5-port-ws",
     "M5 导入导出空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '架构师', 'active')`,
     [ownerId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5)`,
     [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1, $2, $3, 'a0', $4)",
     [spaceId, workspaceId, "工程知识库", ownerId],
   );
 
   const minted = mintToken();
   ownerToken = minted.token;
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into credentials (id, principal_id, kind, label, token_hash) values ($1, $2, 'pat', 'test', $3)",
     [ulid(), ownerId, minted.hash],
   );
@@ -227,7 +232,8 @@ test("Notion 嵌套 .zip 导入（层级文档 + 附件重写 + 双链重写 + C
 
   // 校验文档父子层级、图片 URL 重写、双链重写与集合字段推断
   const allNodes = (
-    await pool.query<{ id: string; parent_id: string | null; type: string; title: string; doc: BlockTree | null; props: Record<string, unknown> }>(
+    await queryFixture<{ id: string; parent_id: string | null; type: string; title: string; doc: BlockTree | null; props: Record<string, unknown> }>(
+      pool,
       "select id, parent_id, type, title, doc, props from nodes where workspace_id = $1 and deleted_at is null",
       [workspaceId],
     )

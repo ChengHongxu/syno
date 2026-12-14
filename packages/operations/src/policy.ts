@@ -29,6 +29,11 @@ export function syncTagProps(props: Record<string, unknown>, tags: string[]) {
   return next;
 }
 
+export function resolveTagProps(props: Record<string, unknown>, explicitTags?: unknown) {
+  const tags = normalizeTags(explicitTags === undefined ? props.tags : explicitTags);
+  return { tags, props: syncTagProps(props, tags) };
+}
+
 export function tagsMatchSql(item: string, filter: string, mode: string) {
   return `(coalesce(cardinality(${filter}::text[]), 0) = 0 or (case when ${mode} = 'any' then ${item} && ${filter}::text[] else ${item} @> ${filter}::text[] end))`;
 }
@@ -45,7 +50,7 @@ export function assertExpectedRevision(row: { revision: string }, expected?: num
 export function effectiveNodeTagsSql(alias: string, spaceId = `${alias}.space_id`) {
   const spaceDefault = (column: string) => `(select tag_space.${column} from spaces tag_space where tag_space.id = ${spaceId})`;
   return {
-    tags: `merge_distinct_tags(${alias}.tags, ${spaceDefault("default_tags")})`,
+    tags: `merge_distinct_tags(${alias}.tags, ${spaceDefaultTagsSql(spaceId, `${alias}.workspace_id`)})`,
     sensitivity: `coalesce(${alias}.sensitivity, ${spaceDefault("default_sensitivity")}, 'normal')`,
   };
 }
@@ -347,12 +352,25 @@ export function spaceViewerAclExistsSql(
   return spaceAclExistsSql(subjectParam, "viewer", spaceExpr, workspaceExpr);
 }
 
-export function spaceAclExistsSql(subjectParam: string, needed: Relation, spaceExpr: string, workspaceExpr: string): string {
-  const grant = grantExistsSql(subjectParam, ALL_RELATIONS.filter((relation) => relationImplies(relation, needed)), workspaceExpr,
-    `g.object in ('workspace:' || ${workspaceExpr}, 'space:' || (${spaceExpr}))`);
-  const tags = `(select tag_space.default_tags from spaces tag_space
-    where tag_space.id = (${spaceExpr}) and tag_space.workspace_id = ${workspaceExpr})`;
-  return `(${grant} and ${subjectAllowsTagsSql(subjectParam, workspaceExpr, tags)})`;
+export function spaceDefaultTagsSql(space: string, workspace: string) {
+  return `(select tag_space.default_tags from spaces tag_space
+    where tag_space.id = (${space}) and tag_space.workspace_id = ${workspace})`;
+}
+
+export function spaceGrantExistsSql(subject: string, needed: Relation, space: string, workspace: string): string {
+  return grantExistsSql(subject, ALL_RELATIONS.filter((relation) => relationImplies(relation, needed)), workspace,
+    `g.object in ('workspace:' || ${workspace}, 'space:' || (${space}))`);
+}
+
+export function spaceItemAclSql(subjects: string[], needed: Relation, space: string, workspace: string, tags: string) {
+  return `exists (select 1 from spaces item_space where item_space.id = (${space}) and item_space.workspace_id = ${workspace}
+    and ${subjects.map((subject) => `(${spaceGrantExistsSql(subject, needed, "item_space.id", workspace)}
+      and ${subjectAllowsTagsSql(subject, workspace, tags)})`).join(" and ")})`;
+}
+
+export function spaceAclExistsSql(subject: string, needed: Relation, space: string, workspace: string): string {
+  return `(${spaceGrantExistsSql(subject, needed, space, workspace)}
+    and ${subjectAllowsTagsSql(subject, workspace, spaceDefaultTagsSql(space, workspace))})`;
 }
 
 export function accessSubjects(
@@ -472,7 +490,11 @@ export function visibleChangeTargetSql(subjects: string[], alias: string): strin
   const primary = visibleTargetSql(subjects, workspace, node, space, true);
   const previousSpace = `${payload}#>>'{from,spaceId}'`;
   const previous = visibleTargetSql(subjects, workspace, "null::text", previousSpace);
-  return `(${primary} and ${previous})`;
+  const beforeTags = `case when jsonb_typeof(${payload}->'beforeTags') = 'array'
+    then array(select jsonb_array_elements_text(${payload}->'beforeTags')) end`;
+  const beforeAllowed = subjects.map((subject) => subjectAllowsTagsSql(subject, workspace, beforeTags)).join(" and ");
+  return `(${primary} and ${previous} and (jsonb_typeof(${payload}->'beforeTags') is distinct from 'array'
+    or (${beforeAllowed || "true"})))`;
 }
 
 export function visibleProposalTargetsSql(subjects: string[], proposalId: string): string {

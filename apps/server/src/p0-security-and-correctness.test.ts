@@ -12,6 +12,7 @@
  * 5. Hygiene: 空间级 approver 可审批本空间提案、不能越权审批其他空间或工作空间级提案；
  *             proposal.approve/reject 不再暴露在 MCP 工具中；node.createRevision 为 L1 可逆操作不抬升 L3。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -43,7 +44,7 @@ let l0EditorAgentId: string;
 let l3EditorAgentId: string;
 
 async function ctxFor(principalId: string): Promise<OpContext> {
-  const row = await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId]);
+  const row = await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId]);
   return {
     principal: row.rows[0]!,
     credentialId: null,
@@ -69,17 +70,19 @@ before(async () => {
   ownerId = ulid();
   spaceApproverId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, 'P0 安全与正确性验收')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, 'P0 安全与正确性验收')", [
     workspaceId,
     `p0-sec-${workspaceId.slice(-6).toLowerCase()}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $3, 'human', 'owner', '空间管理员', 'active'),
             ($2, $3, 'human', 'space-approver', '空间 A 审批人', 'active')`,
     [ownerId, spaceApproverId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1, $2, $3, 'owner', $4, $5)",
     [ulid(), workspaceId, `principal:${ownerId}`, `workspace:${workspaceId}`, ownerId],
   );
@@ -164,7 +167,8 @@ test("2. P0-2：Agent 调用 space.create 仅获 editor，人类 owner 获 space
   });
   const newSpaceId = created.space.id;
 
-  const grantsRes = await pool.query<{ subject: string; relation: string }>(
+  const grantsRes = await queryFixture<{ subject: string; relation: string }>(
+    pool,
     `select subject, relation from grants
       where workspace_id = $1 and object = $2
       order by subject, relation`,
@@ -186,7 +190,8 @@ test("2. P0-2：Agent 调用 space.create 仅获 editor，人类 owner 获 space
   // 数据库层 CHECK 约束：禁止插入 owner_id 为空的 Agent
   await assert.rejects(
     () =>
-      pool.query(
+      queryFixture(
+        pool,
         `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status)
          values ($1, $2, 'agent', 'orphan-agent', '无主 Agent', null, 'active')`,
         [ulid(), workspaceId],
@@ -205,7 +210,8 @@ test("3. P0-6：agent.create 默认授予 viewer 最小权限，支持 spaceIds 
     })
   ).agent.id;
 
-  const defaultGrants = await pool.query<{ relation: string; object: string }>(
+  const defaultGrants = await queryFixture<{ relation: string; object: string }>(
+    pool,
     "select relation, object from grants where workspace_id = $1 and subject = $2",
     [workspaceId, `principal:${defaultAgentId}`],
   );
@@ -265,7 +271,8 @@ test("4. P0-4 (patchBlocks)：并发修改未触碰块无缝共存；同块漂�
   });
 
   // 校验 base_snapshots 已入库
-  const snapRow = await pool.query<{ base_snapshots: Record<string, { nodeId: string; blockHashes: Record<string, string> }> | null }>(
+  const snapRow = await queryFixture<{ base_snapshots: Record<string, { nodeId: string; blockHashes: Record<string, string> }> | null }>(
+    pool,
     "select base_snapshots from proposals where id = $1",
     [prop.proposal.id],
   );
@@ -506,7 +513,8 @@ test("6. Ops Hygiene：空间级 approver 审批范围、MCP 移除 proposal_app
   );
   assert.ok(revRes.revision?.id);
   assert.equal(revRes.proposal, undefined);
-  const revisionAudit = await pool.query<{ risk_class: number; inverse: unknown }>(
+  const revisionAudit = await queryFixture<{ risk_class: number; inverse: unknown }>(
+    pool,
     "select risk_class, inverse from changes where op = 'node.createRevision' and payload->>'revisionId' = $1",
     [revRes.revision.id],
   );

@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AppError } from "@syno/shared";
 import { defineOp, type OpContext } from "../types.js";
-import { accessSubjects, allSubjectsViewNodeSql, assertDelegatedAccess, hasWorkspaceRelation, subjectOf, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, assertDelegatedAccess, hasWorkspaceRelation, subjectOf, subjectParams, visibleChangeTargetSql, visibleNodeRefSql, visibleProposalTargetsSql } from "../policy.js";
 import { recordChange } from "../audit.js";
 import { countMemoryCandidatesBySpace } from "./memories.js";
 import { expandedHiddenSet, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
@@ -104,7 +104,6 @@ function inboxVisibility(scoped: string[], start: number) {
   const subjects = subjectParams(scoped, start);
   return {
     node: (alias: string) => allSubjectsViewNodeSql(subjects, alias),
-    proposal: subjects.map((subject) => `p.author_id = substring(${subject}::text from 11)`).join(" and ") || "true",
   };
 }
 
@@ -149,6 +148,7 @@ async function computeInboxCounts(
   const workspaceId = ctx.principal.workspace_id;
   const access = inboxVisibility(scope.scoped, 3);
   const params = [workspaceId, ctx.principal.id, ...scope.scoped];
+  const viewers = subjectParams(scope.subjects, params.length + 1);
   const failedAccess = failedSessionVisibility(scope.scoped, scope.subjects, params.length + 1);
   const unreadMentionsSql = `from node_mentions m join nodes n on n.id = m.source_node_id
     where m.workspace_id = $1 and m.target_principal_id = $2 and m.read_at is null
@@ -156,7 +156,7 @@ async function computeInboxCounts(
   const res = await c.query<{ proposals: number; mentions: number; stale: number; failed_tasks: number }>(
     `select
        (select count(*)::int from proposals p
-         where p.workspace_id = $1 and p.status = 'open' and ${access.proposal}) as proposals,
+         where p.workspace_id = $1 and p.status = 'open' and ${visibleProposalTargetsSql(viewers, "p.id")}) as proposals,
        (select count(*)::int ${unreadMentionsSql}) as mentions,
        (select count(*)::int from nodes n where n.workspace_id = $1
          and n.deleted_at is null and ${STALE_NODE_SQL} and ${access.node("n")}) as stale,

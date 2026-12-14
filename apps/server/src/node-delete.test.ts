@@ -4,6 +4,7 @@
  * 盯住的是子孙：软删除不走外键级联，子节点若漏标 deleted_at，
  * 父节点没了它却还能被 node.get / 侧栏查到。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -38,15 +39,17 @@ before(async () => {
   const workspaceId = ulid();
   const principalId = ulid();
   const spaceId = ulid();
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'删除测试')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'删除测试')", [
     workspaceId,
     `delete-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','a','甲','active')",
     [principalId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'笔记',$3,$4)",
     [spaceId, workspaceId, "a0", principalId],
   );
@@ -54,7 +57,8 @@ before(async () => {
     ["owner", `space:${spaceId}`],
     ["viewer", `workspace:${workspaceId}`],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, `principal:${principalId}`, relation, object, principalId],
     );
@@ -65,7 +69,8 @@ before(async () => {
     [child, folder, "a"],
     [sibling, null, "b"],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       `insert into nodes
         (id, workspace_id, space_id, parent_id, type, title, props, sort_key, created_by, updated_by)
        values ($1,$2,$3,$4,'doc',$5,'{}'::jsonb,$6,$7,$7)`,
@@ -106,14 +111,15 @@ test("删除父节点连带子孙一起软删除，兄弟节点不受影响，�
 
   await assert.rejects(registry.execute("node.get", { nodeId: child }, ctx));
 
-  const changes = await pool.query<{ op: string; risk_class: number }>(
+  const changes = await queryFixture<{ op: string; risk_class: number }>(
+    pool,
     "select op, risk_class from changes where node_id = $1",
     [folder],
   );
   assert.deepEqual(changes.rows, [{ op: "node.delete", risk_class: 3 }]);
 
   // 行还在，只是标了 deleted_at：恢复不需要从备份找
-  const rows = await pool.query("select id from nodes where id = any($1) and deleted_at is not null", [
+  const rows = await queryFixture(pool, "select id from nodes where id = any($1) and deleted_at is not null", [
     [folder, child],
   ]);
   assert.equal(rows.rowCount, 2);

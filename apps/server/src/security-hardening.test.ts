@@ -4,6 +4,7 @@
  * block_acl (deny_read) 全通道脱敏、敏感字段分享隔离、凭据 ACL+审计链、文件下载 XSS+ACL、
  * Presence ACL、Session 归属校验、CSRF 同源校验、登录与分享解锁限流、改密校验与会话轮换。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -50,7 +51,7 @@ async function runAs<T = unknown>(
   sessionId: string | null = null,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -89,26 +90,29 @@ before(async () => {
   memberId = ulid();
   agentId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-sec-${workspaceId.slice(-6).toLowerCase()}`,
     "安全加固测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, email, owner_id, trust_level, status)
      values ($1, $2, 'human', 'owner', '管理员', 'owner@sec.test', null, 0, 'active'),
             ($3, $2, 'human', 'member', '普通成员', 'member@sec.test', null, 0, 'active'),
             ($4, $2, 'agent', 'sec-agent', '测试助手', null, $1, 2, 'active')`,
     [ownerId, workspaceId, memberId, agentId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '公开研发空间', 'a0', $3),
             ($4, $2, '机密财务空间', 'a1', $3)`,
     [spaceAId, workspaceId, ownerId, spaceBId],
   );
   // owner: 工作空间 owner；member: 仅空间 A viewer；agent: 空间 A editor
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'viewer', $8, $5),
@@ -133,7 +137,8 @@ before(async () => {
   memberPat = mM.token;
   const aM = mintToken();
   agentPat = aM.token;
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'pat', 'owner-pat', $3),
             ($4, $5, 'pat', 'member-pat', $6),
@@ -210,7 +215,8 @@ test("1. MCP mcpNameMap 严格过滤 mcp: false 操作，且 humanOnly 操作禁
 
 test("2. OAuth 受众隔离（MCP 令牌禁止调 REST）与 Scope 强制校验", async () => {
   const clientId = `client_${ulid()}`;
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into oauth_clients (client_id, client_name, redirect_uris, registration_kind, token_endpoint_auth_method)
      values ($1, 'Scope Test', '["http://localhost:9999/cb"]'::jsonb, 'dcr', 'none')`,
     [clientId],
@@ -219,12 +225,14 @@ test("2. OAuth 受众隔离（MCP 令牌禁止调 REST）与 Scope 强制校验"
   const mintOAuth = async (scope: string) => {
     const tok = mintToken(OAUTH_ACCESS_PREFIX);
     const credId = ulid();
-    await pool.query(
+    await queryFixture(
+      pool,
       `insert into credentials (id, principal_id, kind, label, token_hash, expires_at)
        values ($1, $2, 'oauth', 'test-oauth', $3, now() + interval '1 hour')`,
       [credId, agentId, tok.hash],
     );
-    await pool.query(
+    await queryFixture(
+      pool,
       `insert into oauth_tokens (credential_id, client_id, workspace_id, principal_id, authorized_by, resource, scope, refresh_token_hash, refresh_expires_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, now() + interval '7 days')`,
       [credId, clientId, workspaceId, agentId, ownerId, MCP_RESOURCE, scope, sha256Hex(ulid())],
@@ -392,7 +400,8 @@ test("4. node.move 与 node.duplicate 校验目标父容器 ACL，且 duplicate 
     blocks: [{ type: "paragraph", text: "子页块正文" }],
   });
   // 仅给 member 对 childB 单节点 editor，不给 parentB 或 spaceB 权限
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'editor', $4, $5)`,
     [ulid(), workspaceId, `principal:${memberId}`, `node:${childB.id}`, ownerId],
@@ -593,7 +602,8 @@ test("6. 凭据管理 ACL 与审计 hash 链完整入账", async () => {
   });
   assert.equal(revoked.statusCode, 200);
 
-  const ops = await pool.query<{ op: string }>(
+  const ops = await queryFixture<{ op: string }>(
+    pool,
     "select op from changes where workspace_id = $1 and op in ('credential.create', 'credential.revoke')",
     [workspaceId],
   );
@@ -723,7 +733,8 @@ test("8. Presence 节点 ACL 过滤、x-syno-session 归属校验与 Cookie CSRF
   // Cookie CSRF 拦截：仅带 Cookie 且 Origin 跨站时返回 403
   const pwHash = await hashPassword("Password123!");
   const pwCredId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into credentials (id, principal_id, kind, label, token_hash)
      values ($1, $2, 'password', 'pw', $3)`,
     [pwCredId, ownerId, pwHash],
@@ -891,7 +902,7 @@ test("委托下载要求 Agent 和委托人看见同一个附件引用节点", a
   const { node } = await reference(spaceBId);
   const grant = async (principalId: string, spaceId: string) => {
     const id = ulid();
-    await pool.query(`insert into grants (id, workspace_id, subject, relation, object, granted_by)
+    await queryFixture(pool, `insert into grants (id, workspace_id, subject, relation, object, granted_by)
       values ($1, $2, $3, 'viewer', $4, $5)`, [id, workspaceId, `principal:${principalId}`, `space:${spaceId}`, ownerId]);
     return id;
   };
@@ -915,22 +926,22 @@ test("委托下载要求 Agent 和委托人看见同一个附件引用节点", a
       assert.equal(read.headers["x-syno-op-mutated"], undefined);
     }
   } finally {
-    await pool.query("delete from grants where id = any($1::text[])", [[agentGrant, memberGrant]]);
+    await queryFixture(pool, "delete from grants where id = any($1::text[])", [[agentGrant, memberGrant]]);
   }
 });
 
 test("工作空间临时 owner 授权过期后无法导出审计", async () => {
   const grantId = ulid();
-  await pool.query(`insert into grants (id, workspace_id, subject, relation, object, granted_by, expires_at)
+  await queryFixture(pool, `insert into grants (id, workspace_id, subject, relation, object, granted_by, expires_at)
     values ($1, $2, $3, 'owner', $4, $5, now() + interval '1 hour')`,
     [grantId, workspaceId, `principal:${memberId}`, `workspace:${workspaceId}`, ownerId]);
   const exportAudit = () => app.inject({ url: "/api/export/audit", headers: { authorization: `Bearer ${memberPat}` } });
   try {
     assert.equal((await exportAudit()).statusCode, 200);
-    await pool.query("update grants set expires_at = now() - interval '1 minute' where id = $1", [grantId]);
+    await queryFixture(pool, "update grants set expires_at = now() - interval '1 minute' where id = $1", [grantId]);
     assert.equal((await exportAudit()).statusCode, 403);
   } finally {
-    await pool.query("delete from grants where id = $1", [grantId]);
+    await queryFixture(pool, "delete from grants where id = $1", [grantId]);
   }
 });
 
@@ -941,11 +952,11 @@ test("同一邮箱可用各租户的密码登录，状态仅返回会话所属�
   const email = "multi-workspace@sec.test";
   const passwords = ["FirstTestPassword", "SecondTestPassword", "ExpiredTestPassword"];
   const hashes = await Promise.all(passwords.map(hashPassword));
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$1,'另一工作区')", [otherWorkspace]);
-  await pool.query(`insert into principals (id, workspace_id, kind, handle, display_name, email)
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$1,'另一工作区')", [otherWorkspace]);
+  await queryFixture(pool, `insert into principals (id, workspace_id, kind, handle, display_name, email)
     values ($1,$2,'human','same-email','甲',$5), ($3,$4,'human','same-email','乙',$5)`,
     [firstUser, workspaceId, secondUser, otherWorkspace, email]);
-  await pool.query(`insert into credentials (id, principal_id, kind, token_hash, created_at, expires_at)
+  await queryFixture(pool, `insert into credentials (id, principal_id, kind, token_hash, created_at, expires_at)
     values ($1,$2,'password',$3,now() - interval '2 minutes',null),
            ($4,$5,'password',$6,now() - interval '1 minute',null),
            ($7,$5,'password',$8,now(),now() - interval '1 second')`,

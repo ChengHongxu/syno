@@ -2,6 +2,7 @@
  * M4 关系物化（edges）、块级引用（((blockId)) / /p/nodeId#blockId）、同步嵌入块（embedBlock）、
  * 未创建页（uncreated -> 自动绑定）与跨空间 ACL 隔离集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -37,7 +38,7 @@ async function runAs<T = unknown>(
   sessionId: string | null = null,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -63,24 +64,27 @@ before(async () => {
   ownerId = ulid();
   viewerId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-m4-edges-${workspaceId.slice(-6).toLowerCase()}`,
     "M4 关系图谱测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '负责人', 'active'),
             ($3, $2, 'human', 'public-reader', '公开读者', 'active')`,
     [ownerId, workspaceId, viewerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $3, '研发公开区', 'a0', $4),
             ($2, $3, '核心机密区', 'a1', $4)`,
     [publicSpaceId, secretSpaceId, workspaceId, ownerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'viewer', $8, $5)`,

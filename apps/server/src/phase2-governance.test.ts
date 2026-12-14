@@ -8,6 +8,7 @@
  * 6. block_acl 全通道补漏（comment.resolve/delete、portability edges.json、proposal-partial、change.undo deny_write）+ 评论 @agent 唤醒 + 评论撤销
  * 7. 块级 3-Way Merge Undo（保留人类并发编辑 + undoOf 去重）+ 审计链外部锚点 + 公开分享/已验证集合 L3 风险抬升
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -175,21 +176,19 @@ after(async () => {
 test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async () => {
   // The projection is maintained explicitly.
   const refreshProjection = async () => {
-    const client = await pool.connect();
-    try {
+    await withSystemClient(pool, async (client) => {
       assert.ok(await syncEffectiveAccessForWorkspace(client, wsA) >= 1);
-    } finally {
-      client.release();
-    }
+    });
   };
   await refreshProjection();
-  const pea1 = await pool.query<{
+  const pea1 = await queryFixture<{
     object_type: string;
     object_id: string;
     relation_rank: number;
     has_commenter: boolean;
     has_approver: boolean;
   }>(
+    pool,
     `select object_type, object_id, relation_rank, has_commenter, has_approver
        from principal_effective_access
       where workspace_id = $1 and principal_id = $2`,
@@ -210,7 +209,8 @@ test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async (
     name: "物化投影验证空间",
   });
   await refreshProjection();
-  const ownerPea = await pool.query<{ object_id: string; relation_rank: number }>(
+  const ownerPea = await queryFixture<{ object_id: string; relation_rank: number }>(
+    pool,
     `select object_id, relation_rank from principal_effective_access
       where workspace_id = $1 and principal_id = $2 and object_type = 'space' and object_id = $3`,
     [wsA, ownerId, createdSp.space.id],
@@ -219,7 +219,8 @@ test("1. principal_effective_access 物化投影 + PG RLS 隔离生效", async (
 
   await refreshProjection();
 
-  const policy = await pool.query<{ cnt: string }>(
+  const policy = await queryFixture<{ cnt: string }>(
+    pool,
     `select count(*)::text as cnt from pg_class c
       where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and c.relforcerowsecurity`,
   );
@@ -282,12 +283,13 @@ test("2. D11 防困惑代理人（Invoker ∩ Agent）+ act_by 审计 + service 
     },
   );
 
-  const actAudit = await pool.query<{
+  const actAudit = await queryFixture<{
     principal_id: string;
     act_by: string | null;
     ip_addr: string | null;
     user_agent: string | null;
   }>(
+    pool,
     `select principal_id, act_by, ip_addr, user_agent
        from changes
       where workspace_id = $1 and node_id = $2 and op = 'node.updateTitle'
@@ -326,7 +328,8 @@ test("2. D11 防困惑代理人（Invoker ∩ Agent）+ act_by 审计 + service 
 
   // service 主体收敛：禁止调用 humanOnly，且 L2 操作遵循信任阶梯走提案
   const svcId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, trust_level, status)
      values ($1, $2, 'service', 'ci-svc', 'CI 服务账号', 0, 'active')`,
     [svcId, wsA],
@@ -712,7 +715,7 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     })
   ).agent;
 
-  await pool.query("update spaces set critic_agent_id = $2 where id = $1", [spaceAId, criticBot.id]);
+  await queryFixture(pool, "update spaces set critic_agent_id = $2 where id = $1", [spaceAId, criticBot.id]);
 
   const doc = (
     await execAs<{ node: { id: string } }>(ownerId, "node.create", {
@@ -722,7 +725,8 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
     })
   ).node.id;
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into space_guidelines (id,workspace_id,space_id,title,rule_text,created_by) values ($1,$2,$3,$4,$5,$6)",
     [ulid(), wsA, spaceAId, "接口规则", "禁止：破坏性修改", ownerId],
   );
@@ -735,12 +739,14 @@ test("5. Critic Agent 只读初审批注 + 空间协作准则（含 proposal.rej
   const worker = createWorker(pool, { outboxBatchSize: 500 });
   await worker.runOutboxOnce();
   await worker.runOutboxOnce();
-  const tasks = await pool.query<{ scope_grant: { relation: string } }>(
+  const tasks = await queryFixture<{ scope_grant: { relation: string } }>(
+    pool,
     "select scope_grant from agent_tasks where review_proposal_id = $1 and assignee_agent_id = $2",
     [prop.proposal.id, criticBot.id],
   );
   assert.deepEqual(tasks.rows.map((task) => task.scope_grant.relation), ["viewer"]);
-  const dispatch = await pool.query<{ task_id: string }>(
+  const dispatch = await queryFixture<{ task_id: string }>(
+    pool,
     `select payload->>'taskId' as task_id from outbox_events
       where op = 'agent.dispatchTask' and payload->>'proposalId' = $1`, [prop.proposal.id],
   );
@@ -930,7 +936,8 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
     blockId: "vis-1",
     body: "请 @comment-bot 协助补充数据口径",
   });
-  const outboxEv = await pool.query<{ op: string; payload: Record<string, unknown> }>(
+  const outboxEv = await queryFixture<{ op: string; payload: Record<string, unknown> }>(
+    pool,
     `select op, payload from outbox_events
       where workspace_id = $1 and op = 'agent.mention' and node_id = $2
       order by created_at desc limit 1`,
@@ -938,7 +945,8 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   );
   assert.equal(outboxEv.rows.length, 1);
   assert.equal(outboxEv.rows[0]!.payload["agentId"], mentionBot.id);
-  const bothSources = await pool.query<{ source: string }>(
+  const bothSources = await queryFixture<{ source: string }>(
+    pool,
     `select source from node_mentions where source_node_id = $1 and target_principal_id = $2 and block_id = 'vis-1'
      order by source`, [docA, mentionBot.id],
   );
@@ -946,7 +954,8 @@ test("6. 评论 @agent 唤醒、评论 block_acl 防泄露、评论会话撤销�
   await execAs(ownerId, "node.patchBlocks", {
     nodeId: docA, patches: [{ op: "update", blockId: "vis-1", text: "正文重新索引" }],
   });
-  const mention = await pool.query<{ source: string }>(
+  const mention = await queryFixture<{ source: string }>(
+    pool,
     "select source from node_mentions where source_node_id = $1 and target_principal_id = $2 and block_id = 'vis-1'",
     [docA, mentionBot.id],
   );
@@ -1120,7 +1129,7 @@ test("7. 3-Way Merge Undo + deny_write 保护 + 审计锚点 + 公开分享与�
   const missingBaseline = await execAs<{ changeId: string }>(ownerId, "node.patchBlocks", {
     nodeId: doc, patches: [{ op: "update", blockId: "u-b", text: "B2-human" }],
   });
-  await pool.query("update changes set after_doc = null where id = $1", [missingBaseline.changeId]);
+  await queryFixture(pool, "update changes set after_doc = null where id = $1", [missingBaseline.changeId]);
   await assert.rejects(execAs(ownerId, "change.undo", { changeId: missingBaseline.changeId }), /缺少可验证的后态快照/);
 
   // session.undo 应识别 payload->>'undoOf' 并跳过已被 change.undo 撤回的 patchA

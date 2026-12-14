@@ -7,6 +7,7 @@
  * 3. record.update 与 collection.updateSchema 字段级部分接受：接受普通字段修改而跳过敏感列改值、接受新增列而跳过删含数据列。
  * 4. 多变更提案跨卡片+子项混合部分接受，以及全选 selections 自动归一为 approved；哈希审计链全程完整。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -55,7 +56,7 @@ type ProposalListOut = {
 };
 
 async function ctxFor(principalId: string, sessionId: string | null = null): Promise<OpContext> {
-  const row = await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId]);
+  const row = await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId]);
   return {
     principal: row.rows[0]!,
     credentialId: null,
@@ -81,15 +82,17 @@ before(async () => {
   workspaceId = ulid();
   humanId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'部分接受验收')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'部分接受验收')", [
     workspaceId,
     `partial-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','owner','负责人','active')",
     [humanId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
@@ -400,7 +403,7 @@ test("多变更提案混合部分接受 + 全选自动归一为 approved + 哈�
   assert.equal(res.resolution.skippedCount, 2);
 
   // 历史会议纪要未被删除
-  const victimRow = await pool.query<{ deleted_at: Date | null }>("select deleted_at from nodes where id = $1", [
+  const victimRow = await queryFixture<{ deleted_at: Date | null }>(pool, "select deleted_at from nodes where id = $1", [
     keepVictim,
   ]);
   assert.equal(victimRow.rows[0]!.deleted_at, null);

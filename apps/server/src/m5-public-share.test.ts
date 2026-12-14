@@ -1,6 +1,7 @@
 /**
  * M5 公开分享页（SSR / SEO / 密码解锁 / 有效期 / 空间分享 / 访客评论 / 附件隔离）集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -45,7 +46,7 @@ async function runAs<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -81,18 +82,20 @@ before(async () => {
   ownerId = ulid();
   agentId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-m5-share-${workspaceId.slice(-6).toLowerCase()}`,
     "M5 分享验收空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status)
      values ($1, $2, 'human', 'owner', '产品负责人', null, 'active'),
             ($3, $2, 'agent', 'helper', '协作助手', $1, 'active')`,
     [ownerId, workspaceId, agentId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $4, $5)`,
@@ -106,7 +109,8 @@ before(async () => {
       `principal:${agentId}`,
     ],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1, $2, $3, 'a0', $4)",
     [spaceId, workspaceId, "公开知识库", ownerId],
   );
@@ -386,7 +390,7 @@ test("空间分享：密码保护、解锁 Cookie、改密即时失效、撤销�
     targetId: rootDocId,
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
-  await pool.query("update share_links set expires_at = now() - interval '1 minute' where id = $1", [
+  await queryFixture(pool, "update share_links set expires_at = now() - interval '1 minute' where id = $1", [
     expShare.share.id,
   ]);
   const expiredRes = await server.app.inject({ method: "GET", url: `/s/${expShare.share.token}` });

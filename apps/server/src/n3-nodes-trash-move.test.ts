@@ -2,6 +2,7 @@
  * N3-A：node.move（精确同级排序/防循环/跨空间级联）、node.listTrash、node.restore（父节点已删自动提根）、
  * node.purge（彻底删除）以及公开分享页 icon / cover / toc 块 SSR 集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -38,7 +39,7 @@ async function execAs<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<T> {
   const row = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: row,
@@ -75,17 +76,19 @@ before(async () => {
   editorId = ulid();
   limitedViewerId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'N3 测试工作区')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'N3 测试工作区')", [
     workspaceId,
     `n3-${workspaceId.slice(-6).toLowerCase()}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1,$2,'human','ed','编辑者','active'),
             ($3,$2,'human','lv','受限只读','active')`,
     [editorId, workspaceId, limitedViewerId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1,$2,'空间 A','a0',$4),
             ($3,$2,'空间 B','b0',$4)`,
@@ -98,7 +101,8 @@ before(async () => {
     [`principal:${editorId}`, "viewer", `workspace:${workspaceId}`],
     [`principal:${limitedViewerId}`, "viewer", `space:${spaceB}`],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, subject, relation, object, editorId],
     );
@@ -150,7 +154,8 @@ test("node.move 同级 beforeId / afterId 精确排序且无 sort_key 碰撞", a
   assert.deepEqual(await listRootIds(spaceA), [c, b, a, d]);
 
   // 校验所有同级节点 sort_key 互不重复
-  const keyRes = await pool.query<{ sort_key: string }>(
+  const keyRes = await queryFixture<{ sort_key: string }>(
+    pool,
     "select sort_key from nodes where id = any($1::text[])",
     [[a, b, c, d]],
   );
@@ -208,7 +213,8 @@ test("node.move Reparent 嵌套、递归防循环与跨空间级联更新子孙 
   assert.equal(movedSpace.node.spaceId, spaceB);
   assert.equal(movedSpace.node.parentId, null);
 
-  const subRes = await pool.query<{ id: string; space_id: string }>(
+  const subRes = await queryFixture<{ id: string; space_id: string }>(
+    pool,
     "select id, space_id from nodes where id = any($1::text[])",
     [[root, child, grand]],
   );
@@ -302,7 +308,8 @@ test("node.purge：仅允许彻底删除回收站节点，级联硬删子孙并�
     parentId: p,
     title: "待彻底销毁子页",
   })).node.id;
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
     [ulid(), workspaceId, `principal:${limitedViewerId}`, `node:${c}`, editorId],
   );
@@ -324,10 +331,10 @@ test("node.purge：仅允许彻底删除回收站节点，级联硬删子孙并�
   });
   assert.ok(!trashAfter.nodes.some((n) => n.id === p || n.id === c));
 
-  const dbCheck = await pool.query("select id from nodes where id = any($1::text[])", [[p, c]]);
+  const dbCheck = await queryFixture(pool, "select id from nodes where id = any($1::text[])", [[p, c]]);
   assert.equal(dbCheck.rowCount, 0);
 
-  const grantCheck = await pool.query("select id from grants where object = $1", [`node:${c}`]);
+  const grantCheck = await queryFixture(pool, "select id from grants where object = $1", [`node:${c}`]);
   assert.equal(grantCheck.rowCount, 0);
 });
 
@@ -487,7 +494,8 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
     title: "清空测试-B只读区",
   })).node.id;
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
     [ulid(), workspaceId, `principal:${limitedViewerId}`, `node:${childA}`, editorId],
   );
@@ -499,7 +507,8 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
 
   // 3. 部分权限主体：spaceA 为 editor，spaceB 仅为 viewer
   const partialEditorId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1,$2,'human','pe','部分编辑者','active')`,
     [partialEditorId, workspaceId],
@@ -508,7 +517,8 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
     ["editor", `space:${spaceA}`],
     ["viewer", `space:${spaceB}`],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, `principal:${partialEditorId}`, relation, object, editorId],
     );
@@ -525,11 +535,12 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
   assert.equal(filteredEmpty.skippedCount, 1);
 
   // 节点级授权已随清空一起清理
-  const grantLeft = await pool.query("select id from grants where object = $1", [`node:${childA}`]);
+  const grantLeft = await queryFixture(pool, "select id from grants where object = $1", [`node:${childA}`]);
   assert.equal(grantLeft.rowCount, 0);
 
   // 未匹配的 keepA 与只读的 docB 必须完好保留在回收站
-  const dbCheck = await pool.query<{ id: string }>(
+  const dbCheck = await queryFixture<{ id: string }>(
+    pool,
     "select id from nodes where id = any($1::text[])",
     [[parentA, childA, extraA, keepA, docB]],
   );
@@ -537,12 +548,14 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
 
   // 4. Agent 调用 node.emptyTrash 必须走 L3 审批提案，不可直接清空
   const agentId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, owner_id, status, trust_level)
      values ($1,$2,'agent','trash-bot','回收站助手',$3,'active',4)`,
     [agentId, workspaceId, editorId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'editor',$4,$5)",
     [ulid(), workspaceId, `principal:${agentId}`, `space:${spaceA}`, editorId],
   );
@@ -553,7 +566,7 @@ test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联
   );
   assert.equal(agentRes.proposal?.status, "pending_approval");
   assert.equal(agentRes.proposal?.riskClass, 3);
-  const keepStillThere = await pool.query("select id from nodes where id = $1", [keepA]);
+  const keepStillThere = await queryFixture(pool, "select id from nodes where id = $1", [keepA]);
   assert.equal(keepStillThere.rowCount, 1);
 
   // 5. 人类 owner 全量清空整个工作区回收站（跨空间、多条记录一次清空）

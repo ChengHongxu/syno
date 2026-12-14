@@ -1,6 +1,7 @@
 /**
  * M3 事件订阅（Outbox → Webhook + 过滤 DSL）与 M2 session.undo 完整反向重放集成测试。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -51,7 +52,7 @@ async function runAs<T = unknown>(
   sessionId: string | null = null,
 ): Promise<T> {
   const p = (
-    await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId])
+    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
   ).rows[0]!;
   const ctx: OpContext = {
     principal: p,
@@ -106,22 +107,25 @@ before(async () => {
   spaceId = ulid();
   humanId = ulid();
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1, $2, $3)", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1, $2, $3)", [
     workspaceId,
     `ws-wh-${workspaceId.slice(-6).toLowerCase()}`,
     "事件订阅测试空间",
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
      values ($1, $2, 'human', 'owner', '负责人', 'active')`,
     [humanId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5)`,
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into spaces (id, workspace_id, name, sort_key, created_by)
      values ($1, $2, '研发知识库', 'a0', $3)`,
     [spaceId, workspaceId, humanId],
@@ -218,7 +222,8 @@ test("Outbox → 过滤 DSL 精确唤醒 + 失败重试恢复", async () => {
   assert.equal(receivedHooks.length, 0); // 第一次 502
 
   // 把 next_retry_at 拨回过去，触发立即重试
-  await pool.query(
+  await queryFixture(
+    pool,
     "update webhook_deliveries set next_retry_at = now() - interval '1 second' where status = 'failed'",
   );
   const flush3 = await processOutboxBatch(pool);

@@ -5,6 +5,7 @@
  * 3. agent.dispatchTask：humanOnly / 已启用 Agent 校验 / 审计 hash 链 / outbox_events / 持久 task:* 收件箱提及 / Webhook 过滤计数
  * 4. 后续正文 node.setBlocks 编辑保留 task:* 任务提及，不误删手动派发的任务
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -68,12 +69,13 @@ before(async () => {
   ownerToken = `syno_pat_own_${ulid()}`;
   activeAgentToken = `syno_pat_ag_${ulid()}`;
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'Phase B 测试空间')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'Phase B 测试空间')", [
     workspaceId,
     `phase-b-${workspaceId.slice(-8).toLowerCase()}`,
   ]);
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, email, agent_kind, owner_id, trust_level, status)
      values ($1, $2, 'human', 'owner', '负责人', 'owner@pb.test', null, null, 4, 'active'),
             ($3, $2, 'agent', 'helper-bot', '协作助手', null, 'claude-code', $1, 3, 'active'),
@@ -85,18 +87,21 @@ before(async () => {
     [ownerId, ownerToken],
     [activeAgentId, activeAgentToken],
   ] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into credentials (id, principal_id, kind, label, token_hash) values ($1,$2,'pat','test',$3)",
       [ulid(), pid, sha256Hex(tok)],
     );
   }
 
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'主空间','a0',$3)",
     [spaceId, workspaceId, ownerId],
   );
 
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into grants (id, workspace_id, subject, relation, object, granted_by)
      values ($1, $2, $3, 'owner', $4, $5),
             ($6, $2, $7, 'editor', $8, $5)`,
@@ -113,7 +118,8 @@ before(async () => {
   );
 
   // 预置一条订阅 op:agent.* 的启用中 Webhook 与一条禁用中的 Webhook
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into webhook_subscriptions
        (id, workspace_id, name, description, target_url, signing_secret, filter_dsl, filter_ast, enabled, allow_local, created_by)
      values
@@ -157,7 +163,8 @@ test("1. @agent 提及在 node.create / setBlocks / patchBlocks 写入 agent.men
   assert.equal(createRes.status, 200);
   const docId = createRes.body.node.id;
 
-  const evAfterCreate = await pool.query<{ op: string; change_id: string; payload: Record<string, unknown> }>(
+  const evAfterCreate = await queryFixture<{ op: string; change_id: string; payload: Record<string, unknown> }>(
+    pool,
     "select op, change_id, payload from outbox_events where node_id = $1 and op = 'agent.mention'",
     [docId],
   );
@@ -172,7 +179,8 @@ test("1. @agent 提及在 node.create / setBlocks / patchBlocks 写入 agent.men
   });
   assert.equal(editSameBlock.status, 200);
 
-  const evAfterReEdit = await pool.query<{ id: string }>(
+  const evAfterReEdit = await queryFixture<{ id: string }>(
+    pool,
     "select id from outbox_events where node_id = $1 and op = 'agent.mention'",
     [docId],
   );
@@ -196,7 +204,8 @@ test("1. @agent 提及在 node.create / setBlocks / patchBlocks 写入 agent.men
   });
   assert.equal(humanPatch.status, 200);
 
-  const evFinal = await pool.query<{ payload: Record<string, unknown> }>(
+  const evFinal = await queryFixture<{ payload: Record<string, unknown> }>(
+    pool,
     "select payload from outbox_events where node_id = $1 and op = 'agent.mention' order by seq",
     [docId],
   );
@@ -248,7 +257,8 @@ test("2. agent.dispatchTask：审计链、Outbox、持久 task:* 提及与权限
   assert.equal(okRes.body.matchedWebhooks, 1, "只统计启用的匹配 Webhook");
 
   // 验证 Outbox 存在 agent.dispatchTask 事件且挂到合法 changeId
-  const outboxRes = await pool.query<{ op: string; change_id: string; node_id: string }>(
+  const outboxRes = await queryFixture<{ op: string; change_id: string; node_id: string }>(
+    pool,
     "select op, change_id, node_id from outbox_events where change_id = $1",
     [okRes.body.changeId],
   );

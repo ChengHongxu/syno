@@ -4,11 +4,11 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { recordChange } from "../audit.js";
 import { eraseMemoryContent, recordPermanentDeletion } from "../deletion-ledger.js";
-import { nodeCreate, type NodeView } from "./nodes.js";
+import { createNode, type NodeView } from "./nodes.js";
 import { emitDomainEvent, resourceRef } from "../domain-events.js";
 import {
-  accessSubjects, allSubjectsViewNodeSql, allSubjectsViewSpaceSql, allSubjectsViewWorkspaceSql, allSubjectsWorkspaceAclSql,
-  assertDelegatedAccess, assertTags, spaceAclExistsSql,
+  accessSubjects, allSubjectsViewNodeSql, allSubjectsViewWorkspaceSql, allSubjectsWorkspaceAclSql,
+  assertDelegatedAccess, assertTags, spaceDefaultTagsSql, spaceItemAclSql,
   SensitivitySchema, RevisionSchema, TagsSchema, TagMatchSchema, tagsMatchSql, ExternalRefSchema, subjectAllowsTagsSql, subjectParams,
 } from "../policy.js";
 import { defineOp, type OpContext } from "../types.js";
@@ -121,7 +121,23 @@ export function bindMemoryActor(ctx: OpContext, params: unknown[]) {
   return { subjectSql, actor, actBy, kind: ctx.principal.kind };
 }
 
-function memoryAccessSql(actor: ReturnType<typeof bindMemoryActor>, m: string) {
+function effectiveMemoryTagsSql(alias: string) {
+  return `case when ${alias}.visibility = 'project' then merge_distinct_tags(${alias}.tags,
+    ${spaceDefaultTagsSql(alias + ".space_id", alias + ".workspace_id")}) else ${alias}.tags end`;
+}
+
+function projectMemoryAclSql(subjects: string[], relation: "viewer" | "approver", alias: string, tags = effectiveMemoryTagsSql(alias)) {
+  return spaceItemAclSql(subjects, relation, alias + ".space_id", alias + ".workspace_id", tags);
+}
+
+async function loadEffectiveMemoryTags(c: PoolClient, row: MemoryRow): Promise<string[]> {
+  if (row.visibility !== "project") return row.tags;
+  const { rows } = await c.query<{ tags: string[] }>(`select merge_distinct_tags($3, ${spaceDefaultTagsSql("$2", "$1")}) as tags`,
+    [row.workspace_id, row.space_id, row.tags]);
+  return rows[0]!.tags;
+}
+
+function memoryAccessSql(actor: ReturnType<typeof bindMemoryActor>, m: string, deletion = false) {
   const { subjectSql, kind, actor: principal, actBy } = actor;
   const directOwner = `${m}.owner_principal_id = ${principal} and ${actBy}::text is null`;
   const owner = kind === "human" ? directOwner
@@ -129,10 +145,10 @@ function memoryAccessSql(actor: ReturnType<typeof bindMemoryActor>, m: string) {
       and (${allSubjectsViewWorkspaceSql(subjectSql, m + ".workspace_id")})` : "false";
   const bot = kind === "human" ? directOwner : kind === "agent"
     ? `${m}.bot_principal_id = ${principal} and (${actBy}::text is null or ${m}.owner_principal_id = ${actBy})` : "false";
-  return `(${subjectSql.map((s) => subjectAllowsTagsSql(s, m + ".workspace_id", m + ".tags")).join(" and ")})
-    and case ${m}.visibility when 'owner' then (${owner}) when 'bot' then (${bot})
-      when 'project' then ${m}.space_id is not null and
-        (${allSubjectsViewSpaceSql(subjectSql, m + ".space_id", m + ".workspace_id")})
+  const allowed = subjectSql.map((s) => subjectAllowsTagsSql(s, m + ".workspace_id", m + ".tags")).join(" and ");
+  return `case ${m}.visibility when 'owner' then ((${allowed}) and (${owner}))
+      when 'bot' then ((${allowed}) and (${bot}))
+      when 'project' then ${projectMemoryAclSql(subjectSql, "viewer", m, deletion ? m + ".tags" : undefined)}
       else false end
     and (${principal}::text is not null and (${actBy}::text is null or ${actBy}::text <> ''))`;
 }
@@ -178,7 +194,7 @@ export async function readVisibleMemory(c: PoolClient, ctx: OpContext, memoryId:
         m.producer_kind, m.reviewed_by, m.reviewed_at, m.review_reason, m.invalidation_reason, m.superseded_by_id,
         m.deleted_at, m.created_at, m.updated_at
       from memories m where m.workspace_id = $1 and m.id = $2
-        and ${tagsMatchSql("m.tags", "$4", "$5")} and ${liveMemorySql(actor, "m")}
+        and ${tagsMatchSql(effectiveMemoryTagsSql("m"), "$4", "$5")} and ${liveMemorySql(actor, "m")}
     ), snapshot as (
       select m.id, m.workspace_id, r.tags, r.visibility, r.sensitivity, m.owner_principal_id,
         r.bot_principal_id, r.space_id, r.kind, r.evidence_kind, r.semantic_key, r.content, m.content_hash,
@@ -213,7 +229,7 @@ export async function canReadDeletedMemory(c: PoolClient, ctx: OpContext, memory
       case when d.visibility is null then coalesce(d.space_id, m.space_id) else d.space_id end
     where d.workspace_id = $1 and d.resource_ref = $2 and d.deletion_ref = $3 and d.resource_kind = 'memory'
   ) select 1 from deletion_access a where ${tagsMatchSql("a.tags", "$4", "$5")}
-    and ${memoryAccessSql(actor, "a")}`, params);
+    and ${memoryAccessSql(actor, "a", true)}`, params);
   return Boolean(result.rowCount);
 }
 
@@ -238,7 +254,7 @@ export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: 
     ? (ctx.principal.kind === "human" ? reviewAuthorizationSql(actor, "m") : "false") : "true";
   return (await c.query<MemoryRow & { cursor_time: string }>(`select m.*,
       to_char(m.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_time from memories m
-    where m.workspace_id = $1 and ${tagsMatchSql("m.tags", "$2", "$3")}
+    where m.workspace_id = $1 and ${tagsMatchSql(effectiveMemoryTagsSql("m"), "$2", "$3")}
       and ($13::text is null or m.sensitivity = $13)
       and m.status = any($4::text[]) and ($5::text is null or m.kind = $5)
       and ($6::text is null or m.semantic_key = $6) and ($7::text is null or m.space_id = $7)
@@ -251,11 +267,10 @@ export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: 
 
 function reviewAuthorizationSql(actor: ReturnType<typeof bindMemoryActor>, m: string) {
   const workspace = m + ".workspace_id";
-  const space = m + ".space_id";
   const owner = `${actor.actBy}::text is null and ${m}.owner_principal_id = ${actor.actor}`;
   const workspaceOwner = allSubjectsWorkspaceAclSql(actor.subjectSql, "owner", workspace);
-  const approval = actor.subjectSql.map((subject) => spaceAclExistsSql(subject, "approver", space, workspace)).join(" and ");
-  const projectViewer = allSubjectsViewSpaceSql(actor.subjectSql, space, workspace);
+  const approval = projectMemoryAclSql(actor.subjectSql, "approver", m);
+  const projectViewer = projectMemoryAclSql(actor.subjectSql, "viewer", m);
   return `case when ${m}.visibility = 'project'
     then ((${owner} or ${workspaceOwner} or (${approval})) and (${projectViewer}))
     else (${owner} or ${workspaceOwner}) end`;
@@ -272,20 +287,28 @@ export async function countMemoryCandidatesBySpace(c: PoolClient, ctx: OpContext
 }
 
 async function assertCanReview(c: PoolClient, ctx: OpContext, row: MemoryRow) {
-  await assertTags(c, ctx.principal, ctx.actByPrincipal, row.tags);
+  if (row.visibility !== "project") await assertTags(c, ctx.principal, ctx.actByPrincipal, row.tags);
   if (ctx.principal.kind !== "human") throw new AppError("forbidden", "Memory reviewer permission required");
-  const params: unknown[] = [row.workspace_id, row.owner_principal_id, row.visibility, row.space_id];
+  const params: unknown[] = [row.workspace_id, row.owner_principal_id, row.visibility, row.space_id, row.tags];
   const actor = bindMemoryActor(ctx, params);
-  const result = await c.query(`select 1 from (values ($1::text, $2::text, $3::text, $4::text))
-    m(workspace_id, owner_principal_id, visibility, space_id) where ${reviewAuthorizationSql(actor, "m")}`, params);
+  const result = await c.query(`select 1 from (values ($1::text, $2::text, $3::text, $4::text, $5::text[]))
+    m(workspace_id, owner_principal_id, visibility, space_id, tags) where ${reviewAuthorizationSql(actor, "m")}`, params);
   if (!result.rowCount) throw new AppError("forbidden", "Memory reviewer permission required");
 }
 
 async function assertWriteVisibility(c: PoolClient, ctx: OpContext, fields: MemoryFields) {
-  await assertTags(c, ctx.principal, ctx.actByPrincipal, fields.tags);
-  if (fields.visibility === "project" && !fields.space_id) throw new AppError("bad_request", "Project memory requires a space");
-  if (fields.space_id) {
-    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: fields.space_id });
+  if (fields.visibility === "project") {
+    if (!fields.space_id) throw new AppError("bad_request", "Project memory requires a space");
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const tags = `merge_distinct_tags($3, ${spaceDefaultTagsSql("$2", "$1")})`;
+    const access = await c.query(`select 1 where ${spaceItemAclSql(subjectParams(subjects, 4), "viewer", "$2", "$1", tags)}`,
+      [ctx.principal.workspace_id, fields.space_id, fields.tags, ...subjects]);
+    if (!access.rowCount) throw new AppError("forbidden", "Project memory is outside the principal's access");
+  } else {
+    await assertTags(c, ctx.principal, ctx.actByPrincipal, fields.tags);
+    if (fields.space_id) {
+      await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "viewer", { type: "space", id: fields.space_id });
+    }
   }
   if (fields.visibility === "bot") {
     if (!fields.bot_principal_id) throw new AppError("bad_request", "Bot memory requires a bot principal");
@@ -412,7 +435,7 @@ export async function recordMemoryUpdate(c: PoolClient, ctx: OpContext, row: Mem
   await recordChange(c, ctx, { op, riskClass: 1, nodeId: null, memoryId: row.id,
     payload: { memoryId: row.id, revision: Number(row.revision), status: row.status }, inverse: null });
   const eventId = await emitDomainEvent(c, { workspaceId: row.workspace_id, type: "syno.memory.updated",
-    resourceKind: "memory", resourceId: row.id, revision: row.revision, tags: row.tags, sensitivity: row.sensitivity,
+    resourceKind: "memory", resourceId: row.id, revision: row.revision, tags: await loadEffectiveMemoryTags(c, row), sensitivity: row.sensitivity,
     sourceRefs: row.source_refs, spaceId: row.space_id, correlationId: ctx.correlationId, requestId: ctx.requestId, data: { status: row.status } });
   return { memoryId: row.id, status: row.status, revision: Number(row.revision), eventId };
 }
@@ -583,7 +606,7 @@ export const memoryDelete = defineOp({
     const deletedAt = new Date();
     await recordChange(c, ctx, { op: "memory.delete", riskClass: 2, nodeId: null, memoryId: row.id,
       payload: { scrubbed: true, resourceRef: resourceRef("memory", row.id) }, inverse: null });
-    const record = await recordPermanentDeletion(c, ctx, { id: row.id, kind: "memory", revision: String(revision), tags: row.tags,
+    const record = await recordPermanentDeletion(c, ctx, { id: row.id, kind: "memory", revision: String(revision), tags: await loadEffectiveMemoryTags(c, row),
       sensitivity: row.sensitivity, visibility: row.visibility, ownerPrincipalId: row.owner_principal_id,
       botPrincipalId: row.bot_principal_id, spaceId: row.space_id, reason: input.reason, deletedAt });
     if (!record) throw new AppError("conflict", "Memory is already deleted");
@@ -601,7 +624,7 @@ export const memoryPromoteToNode = defineOp({
   baseRisk: 1, reversible: false, humanOnly: true, mcp: false,
   async execute(input, ctx, c) {
     const memory = await readVisibleMemory(c, ctx, input.memoryId);
-    const { node } = await nodeCreate.execute({
+    const { node } = await createNode({
       type: "doc", spaceId: input.spaceId,
       title: input.title ?? memory.content.split(/\r?\n/, 1)[0]!.slice(0, 100),
       tags: memory.tags, sensitivity: memory.sensitivity,
@@ -610,7 +633,7 @@ export const memoryPromoteToNode = defineOp({
         { type: "paragraph", text: "Sources" },
         ...memory.source_refs.map((text) => ({ type: "paragraph", text })),
       ],
-    }, ctx, c);
+    }, ctx, c, { memoryId: memory.id, revision: Number(memory.revision) });
     return { node, memoryId: memory.id };
   },
 });

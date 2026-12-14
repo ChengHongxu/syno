@@ -11,6 +11,7 @@
  *
  * 每次运行建一个临时库，结束时删除。设 SYNO_KEEP_TEST_DB=1 可保留，便于事后用 psql 复核。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -44,7 +45,7 @@ type TrustStatus = { trustLevel: number; autoExecuteL2: boolean; approvals: numb
 
 /** 每次调用都重新从库里读主体——服务端每个请求也是这样，避免拿着过期的 trust_level */
 async function ctxFor(principalId: string): Promise<OpContext> {
-  const row = await pool.query<PrincipalRow>("select * from principals where id = $1", [principalId]);
+  const row = await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId]);
   return {
     principal: row.rows[0]!,
     credentialId: null,
@@ -59,7 +60,7 @@ const asHuman = async (op: string, input: unknown) => registry.execute(op, input
 const asAgent = async (op: string, input: unknown) => registry.execute(op, input, await ctxFor(agentId));
 
 async function spaceCount(): Promise<number> {
-  const r = await pool.query<{ n: string }>("select count(*) as n from spaces where workspace_id = $1", [workspaceId]);
+  const r = await queryFixture<{ n: string }>(pool, "select count(*) as n from spaces where workspace_id = $1", [workspaceId]);
   return Number(r.rows[0]!.n);
 }
 
@@ -78,23 +79,27 @@ before(async () => {
   humanId = ulid();
   const spaceId = ulid();
   docId = ulid();
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'信任阶梯验收')", [
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'信任阶梯验收')", [
     workspaceId,
     `trust-${workspaceId}`,
   ]);
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','owner','验收人','active')",
     [humanId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
     [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'笔记',$3,$4)",
     [spaceId, workspaceId, "a0", humanId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into nodes (id, workspace_id, space_id, parent_id, type, title, props, sort_key, created_by, updated_by)
      values ($1,$2,$3,null,'doc','被大量引用的设计文档','{}'::jsonb,'a',$4,$4)`,
     [docId, workspaceId, spaceId, humanId],
@@ -127,7 +132,8 @@ test("L0 Agent 的 L2 操作进提案，不执行", async () => {
   assert.equal(res.proposal.status, "pending_approval");
   assert.equal(await spaceCount(), before, "提案未批准前不应建出空间");
 
-  const ch = await pool.query<{ status: string; proposal_id: string; principal_id: string }>(
+  const ch = await queryFixture<{ status: string; proposal_id: string; principal_id: string }>(
+    pool,
     "select status, proposal_id, principal_id from changes where proposal_id = $1",
     [res.proposal.id],
   );
@@ -137,8 +143,8 @@ test("L0 Agent 的 L2 操作进提案，不执行", async () => {
 test("Agent 删除文档（L3）进提案；驳回后文档仍在，理由回传给 Agent", async () => {
   const res = (await asAgent("node.delete", { nodeId: docId })) as ProposalResult;
   assert.equal(res.proposal.status, "pending_approval");
-  const node = await pool.query("select deleted_at from nodes where id = $1", [docId]);
-  assert.equal(node.rows[0].deleted_at, null);
+  const node = await queryFixture(pool, "select deleted_at from nodes where id = $1", [docId]);
+  assert.equal(node.rows[0]!.deleted_at, null);
 
   await asHuman("proposal.reject", { proposalId: res.proposal.id, reason: "  这篇被 40 处引用，别删，改成归档  " });
 
@@ -150,8 +156,8 @@ test("Agent 删除文档（L3）进提案；驳回后文档仍在，理由回传
   assert.equal(p.rationale, null, "驳回理由不应覆盖 rationale");
   assert.equal(p.reviewerName, "验收人");
 
-  const after = await pool.query("select deleted_at from nodes where id = $1", [docId]);
-  assert.equal(after.rows[0].deleted_at, null);
+  const after = await queryFixture(pool, "select deleted_at from nodes where id = $1", [docId]);
+  assert.equal(after.rows[0]!.deleted_at, null);
 });
 
 test("Agent 不能批准提案，也不能改自己的信任等级", async () => {
@@ -171,7 +177,7 @@ test("作者被暂停后批准失败，提案保持待审；恢复后可批准�
   await asHuman("agent.update", { agentId, status: "suspended" });
   try {
     await assert.rejects(asHuman("proposal.approve", { proposalId: pid }), { code: "forbidden", message: /提案作者已停用/ });
-    const still = await pool.query<{ status: string }>("select status from proposals where id = $1", [pid]);
+    const still = await queryFixture<{ status: string }>(pool, "select status from proposals where id = $1", [pid]);
     assert.equal(still.rows[0]!.status, "open");
   } finally {
     await asHuman("agent.update", { agentId, status: "active" });
@@ -182,12 +188,14 @@ test("作者被暂停后批准失败，提案保持待审；恢复后可批准�
   assert.equal(res.promoted, null);
   assert.equal(await spaceCount(), before + 1);
 
-  const applied = await pool.query<{ principal_id: string }>(
+  const applied = await queryFixture<{ principal_id: string }>(
+    pool,
     "select principal_id from changes where proposal_id = $1 and op = 'space.create' and status = 'applied'",
     [pid],
   );
   assert.deepEqual(applied.rows, [{ principal_id: agentId }], "重放的变更应记在提案作者名下");
-  const approveAudit = await pool.query<{ principal_id: string }>(
+  const approveAudit = await queryFixture<{ principal_id: string }>(
+    pool,
     "select principal_id from changes where op = 'proposal.approve' and payload->>'proposalId' = $1",
     [pid],
   );
@@ -206,7 +214,8 @@ test("累计批准 10 次（驳回 1 次）→ 自动升到 L3", async () => {
   }
   assert.deepEqual(last, { agentId, from: 0, to: 3, approvals: 10, rejections: 1 });
 
-  const promoteAudit = await pool.query<{ principal_id: string }>(
+  const promoteAudit = await queryFixture<{ principal_id: string }>(
+    pool,
     "select principal_id from changes where op = 'agent.trust.promote' and payload->>'agentId' = $1",
     [agentId],
   );
@@ -241,7 +250,8 @@ test("一键降级到 L0：统计清零，L2 重新进提案", async () => {
   assert.equal(s.rejections, 0);
   assert.ok(s.resetAt, "降级应写入 trust_reset_at");
 
-  const demoteAudit = await pool.query<{ principal_id: string }>(
+  const demoteAudit = await queryFixture<{ principal_id: string }>(
+    pool,
     "select principal_id from changes where op = 'agent.trust.demote' and payload->>'agentId' = $1",
     [agentId],
   );
@@ -254,7 +264,7 @@ test("一键降级到 L0：统计清零，L2 重新进提案", async () => {
 });
 
 test("提案标题写明对象、去向与影响面", async () => {
-  const sid = (await pool.query<{ id: string }>("select id from spaces where workspace_id = $1 order by sort_key limit 1", [workspaceId])).rows[0]!.id;
+  const sid = (await queryFixture<{ id: string }>(pool, "select id from spaces where workspace_id = $1 order by sort_key limit 1", [workspaceId])).rows[0]!.id;
   const folder = ((await asHuman("node.create", { spaceId: sid, title: "归档夹" })) as { node: { id: string } }).node.id;
   await asHuman("node.create", { parentId: folder, title: "旧记录" });
 
@@ -271,7 +281,7 @@ test("提案标题写明对象、去向与影响面", async () => {
 test("提案带上 Agent 的理由与逐条影响说明", async () => {
   type Effect = { kind: string; text: string };
   type Described = ProposalItem & { changes: { op: string; effects: Effect[] }[] };
-  const sid = (await pool.query<{ id: string }>("select id from spaces where workspace_id = $1 order by sort_key limit 1", [workspaceId])).rows[0]!.id;
+  const sid = (await queryFixture<{ id: string }>(pool, "select id from spaces where workspace_id = $1 order by sort_key limit 1", [workspaceId])).rows[0]!.id;
   const create = async (input: Record<string, unknown>) =>
     ((await asHuman("node.create", { spaceId: sid, ...input })) as { node: { id: string } }).node.id;
 

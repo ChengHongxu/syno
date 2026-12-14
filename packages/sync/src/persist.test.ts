@@ -4,11 +4,12 @@
  */
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { ulid } from "@syno/shared";
+import { migrate, withSystemClient } from "@syno/db";
 import { getSchema } from "@syno/editor";
 import { normalizeTree } from "@syno/blocks";
 import { OperationRegistry } from "@syno/operations";
@@ -36,52 +37,52 @@ before(async () => {
   // 复用上一轮失败留下的库会在第一条就炸，而且看不出真正的失败原因
   await admin.query(`drop database if exists ${TEST_DB} with (force)`);
   await admin.query(`create database ${TEST_DB}`);
-  pool = new pg.Pool({ connectionString: baseUrl.replace(/\/[^/]+$/, `/${TEST_DB}`) });
-
-  // 每个测试库独立建 schema：直接跑迁移文件，避免依赖迁移器的状态。
-  // 按文件名全量执行 —— 手写清单会随新增迁移漂移，测试跑到一半才发现缺表
-  const dir = join(here, "..", "..", "db", "migrations");
-  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-  for (const f of files) {
-    await pool.query(readFileSync(join(dir, f), "utf8"));
-  }
+  const databaseUrl = baseUrl.replace(/\/[^/]+$/, `/${TEST_DB}`);
+  await migrate(databaseUrl, () => {});
+  pool = new pg.Pool({ connectionString: databaseUrl });
 
   workspaceId = ulid();
   spaceId = ulid();
   humanId = ulid();
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,$3)", [
-    workspaceId,
-    `test-${workspaceId}`,
-    "测试空间",
-  ]);
-  await pool.query("insert into principals (id, workspace_id, kind, handle, display_name) values ($1,$2,'human',$3,$3)", [
-    humanId,
-    workspaceId,
-    "tester",
-  ]);
-  await pool.query("insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'测试',$3,$4)", [
-    spaceId,
-    workspaceId,
-    "a0",
-    humanId,
-  ]);
-  await pool.query(
-    "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
-    [ulid(), workspaceId, `principal:${humanId}`, `space:${spaceId}`, humanId],
-  );
-  // 工作空间级操作（change.list / change.verify）需要 workspace 上的 viewer
-  await pool.query(
-    "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
-    [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
-  );
-  credentialId = ulid();
-  await pool.query("insert into credentials (id, principal_id, kind, token_hash) values ($1,$2,'pat',$1)", [credentialId, humanId]);
+  await withSystemClient(pool, async (c) => {
+    await c.query("insert into workspaces (id, slug, name) values ($1,$2,$3)", [
+      workspaceId,
+      `test-${workspaceId}`,
+      "测试空间",
+    ]);
+    await c.query("insert into principals (id, workspace_id, kind, handle, display_name) values ($1,$2,'human',$3,$3)", [
+      humanId,
+      workspaceId,
+      "tester",
+    ]);
+    await c.query("insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'测试',$3,$4)", [
+      spaceId,
+      workspaceId,
+      "a0",
+      humanId,
+    ]);
+    await c.query(
+      "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'owner',$4,$5)",
+      [ulid(), workspaceId, `principal:${humanId}`, `space:${spaceId}`, humanId],
+    );
+    // 工作空间级操作（change.list / change.verify）需要 workspace 上的 viewer
+    await c.query(
+      "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,'viewer',$4,$5)",
+      [ulid(), workspaceId, `principal:${humanId}`, `workspace:${workspaceId}`, humanId],
+    );
+    credentialId = ulid();
+    await c.query("insert into credentials (id, principal_id, kind, token_hash) values ($1,$2,'pat',$1)", [credentialId, humanId]);
+  });
   registry = new OperationRegistry();
 });
 
 after(async () => {
-  await pool?.end();
-  await admin?.end();
+  try {
+    await pool?.end();
+    if (pool) await admin.query(`drop database if exists ${TEST_DB} with (force)`);
+  } finally {
+    await admin.end();
+  }
 });
 
 async function makeDoc(title: string, text: string): Promise<{ nodeId: string; ydoc: ReturnType<typeof treeToYDoc> }> {

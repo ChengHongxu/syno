@@ -2,6 +2,7 @@
  * 协作层端到端：真实 WebSocket、真实 Postgres、真实审计。
  * 证明「两个人同时打字 → 收敛 → 落进块树 → changes 里有记录」整条链路是通的。
  */
+import { queryFixture } from "./test-fixtures.js";
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -48,21 +49,25 @@ before(async () => {
   principalId = ulid();
   token = `syno_pat_${ulid()}${ulid()}`;
 
-  await pool.query("insert into workspaces (id, slug, name) values ($1,$2,'协作测试')", [workspaceId, `collab-${workspaceId}`]);
-  await pool.query(
+  await queryFixture(pool, "insert into workspaces (id, slug, name) values ($1,$2,'协作测试')", [workspaceId, `collab-${workspaceId}`]);
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','a','甲','active')",
     [principalId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into credentials (id, principal_id, kind, label, token_hash) values ($1,$2,'pat','test',$3)",
     [ulid(), principalId, sha256Hex(token)],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into spaces (id, workspace_id, name, sort_key, created_by) values ($1,$2,'协作',$3,$4)",
     [spaceId, workspaceId, "a0", principalId],
   );
   for (const [relation, object] of [["owner", `space:${spaceId}`], ["viewer", `workspace:${workspaceId}`]] as const) {
-    await pool.query(
+    await queryFixture(
+      pool,
       "insert into grants (id, workspace_id, subject, relation, object, granted_by) values ($1,$2,$3,$4,$5,$6)",
       [ulid(), workspaceId, `principal:${principalId}`, relation, object, principalId],
     );
@@ -148,7 +153,8 @@ function waitSynced(provider: HocuspocusProvider, ms = 5000): Promise<void> {
 }
 
 async function nodeDoc(): Promise<BlockTree> {
-  const res = await pool.query<{ doc: BlockTree }>(
+  const res = await queryFixture<{ doc: BlockTree }>(
+    pool,
     "select doc from nodes where id = $1",
     [nodeId],
   );
@@ -159,7 +165,8 @@ const allText = (doc: Awaited<ReturnType<typeof nodeDoc>>) =>
   doc.root.map((id) => doc.blocks[id]!.content.map((n) => n.text ?? "").join("")).join("\n");
 
 test("两个客户端并发编辑不同段落 → 收敛、落库、审计有记录", async () => {
-  const revision = async () => Number((await pool.query<{ revision: string }>(
+  const revision = async () => Number((await queryFixture<{ revision: string }>(
+    pool,
     "select revision from nodes where id = $1", [nodeId])).rows[0]!.revision);
   const beforeRevision = await revision();
   const a = connect();
@@ -185,7 +192,8 @@ test("两个客户端并发编辑不同段落 → 收敛、落库、审计有记
   assert.match(text, /甲写的第一段/);
   assert.match(text, /乙写的第二段/);
 
-  const changes = await pool.query<{ op: string; payload: { rationale?: string } }>(
+  const changes = await queryFixture<{ op: string; payload: { rationale?: string } }>(
+    pool,
     "select op, payload from changes where node_id = $1 order by seq",
     [nodeId],
   );
@@ -217,11 +225,13 @@ async function muteHookErrors<T>(run: () => Promise<T>): Promise<T> {
 test("没有写权限的 token 连不上", async () => {
   const otherId = ulid();
   const otherToken = `syno_pat_${ulid()}${ulid()}`;
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into principals (id, workspace_id, kind, handle, display_name, status) values ($1,$2,'human','b','乙','active')",
     [otherId, workspaceId],
   );
-  await pool.query(
+  await queryFixture(
+    pool,
     "insert into credentials (id, principal_id, kind, label, token_hash) values ($1,$2,'pat','test',$3)",
     [ulid(), otherId, sha256Hex(otherToken)],
   );
@@ -252,7 +262,8 @@ test("没有写权限的 token 连不上", async () => {
 
 test("协作握手区分凭据失效与文档加载错误", async () => {
   const collectionId = ulid();
-  await pool.query(
+  await queryFixture(
+    pool,
     `insert into nodes (id, workspace_id, space_id, type, title, sort_key, created_by, updated_by)
      values ($1,$2,$3,'collection','协作测试集合','a1',$4,$4)`,
     [collectionId, workspaceId, spaceId, principalId],
@@ -322,7 +333,7 @@ test("syncExternalDoc 增量合并：不覆写未改动块且通知在线连接"
     });
   });
 
-  await pool.query("update nodes set doc = $2::jsonb, updated_at = clock_timestamp() where id = $1", [
+  await queryFixture(pool, "update nodes set doc = $2::jsonb, updated_at = clock_timestamp() where id = $1", [
     nodeId,
     JSON.stringify(externalTree),
   ]);
