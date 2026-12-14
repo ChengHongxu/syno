@@ -815,3 +815,13 @@
     transition: none;
   }
 }
+
+.tagBar {
+  padding: var(--space-sm) var(--space-lg);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.memoryContent {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

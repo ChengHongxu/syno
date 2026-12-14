@@ -53,12 +53,14 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   "appearance.get",
   "workspace.getAgentsFrozen",
   "workspace.getAutomationPolicy",
+  "tag.list",
 ]);
 
 const MEM_TTL_MS: Record<string, number> = {
   "principal.list": 30_000,
   "space.list": 10_000,
   "appearance.get": 10_000,
+  "tag.list": 5_000,
 };
 
 const inFlight = new Map<string, Promise<unknown>>();
@@ -130,6 +132,10 @@ function invalidateAfterWrite(access: CacheAccess | null, name: string, body: un
 
   const opsToInvalidate: string[] = [];
   const memToInvalidate: string[] = [];
+  if (/^(tag|node|record|space|memory)\./.test(name)) {
+    opsToInvalidate.push("tag.list");
+    memToInvalidate.push("tag.list");
+  }
   if (name.startsWith("node.")) {
     opsToInvalidate.push("node.list", "collection.query", "inbox.summary", "node.backlinks");
   } else if (name.startsWith("record.") || name.startsWith("collection.")) {
@@ -137,11 +143,15 @@ function invalidateAfterWrite(access: CacheAccess | null, name: string, body: un
   } else if (name.startsWith("space.")) {
     opsToInvalidate.push("space.list", "node.list");
     memToInvalidate.push("space.list");
+  } else if (name === "tag.rename") {
+    opsToInvalidate.push("node.get", "node.list", "space.list", "collection.query");
+    memToInvalidate.push("space.list");
   } else if (name.startsWith("proposal.")) {
     opsToInvalidate.push("inbox.summary", "node.list", "collection.query");
   } else if (name.startsWith("memory.")) {
     opsToInvalidate.push("inbox.summary", "memory.list");
     memToInvalidate.push("memory.list");
+    if (name === "memory.promoteToNode") opsToInvalidate.push("node.list", "node.backlinks");
   } else if (name.startsWith("comment.")) {
     opsToInvalidate.push("inbox.summary");
   } else if (name.startsWith("agent.") || name.startsWith("principal.")) {

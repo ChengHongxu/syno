@@ -44,6 +44,7 @@ export interface WorkspaceSettingsModalProps {
   onChangeTheme?: (pref: ThemePref) => void;
   spaces?: Array<{ id: string; name: string }>;
   onRefreshSpaces?: () => void;
+  onTagsChanged?: () => void;
   onClose: () => void;
   onPickVault: () => void;
   onNavigateNode: (nodeId: string) => void;
@@ -284,6 +285,7 @@ export default function WorkspaceSettingsModal({
   onChangeTheme,
   spaces,
   onRefreshSpaces,
+  onTagsChanged,
   onClose,
   onPickVault,
   onNavigateNode,
@@ -451,6 +453,7 @@ export default function WorkspaceSettingsModal({
                   spaceName={spaceName}
                   spaces={spaces}
                   onRefreshSpaces={onRefreshSpaces}
+                  onTagsChanged={onTagsChanged}
                   onOpenTab={(nextTab) => setTab(nextTab)}
                 />
               )}

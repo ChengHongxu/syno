@@ -911,6 +911,7 @@ export const nodePatchBlocks = defineOp({
     nodeId: z.string(),
     expectedRevision: RevisionSchema.optional(),
     patches: z.array(BlockPatchSchema).min(1).max(200).describe("按顺序应用的块级补丁"),
+    captureTags: TagsSchema.optional().describe("速记本追加条目时一并合并的标签"),
     rationale: z.string().max(2000).optional().describe("为什么做这次修改；会进入审计与提案"),
     expectedUpdatedAt: z
       .string()
@@ -939,7 +940,7 @@ export const nodePatchBlocks = defineOp({
     }
     ctx.reportProgress?.(1, 3, `校验 ${input.patches.length} 条块级补丁`);
 
-    const row = await loadNode(c, input.nodeId, true);
+    let row = await loadNode(c, input.nodeId, true);
     assertExpectedRevision(row, input.expectedRevision);
     if (row.type !== "doc" && row.type !== "record") {
       throw new AppError("bad_request", "只有 doc 或 record 类型节点有块树");
@@ -965,6 +966,18 @@ export const nodePatchBlocks = defineOp({
     }
     ctx.reportProgress?.(2, 3, "写入块树并更新链接索引");
     stampAgentProvenance(after, [...diff.added, ...diff.changed], ctx, "node.patchBlocks", input.rationale);
+
+    if (input.captureTags?.length) {
+      if (row.props?.captureInbox !== true || row.type !== "doc" || ctx.principal.kind !== "human" || ctx.actByPrincipal) {
+        throw new AppError("forbidden", "仅可在速记本中追加速记标签");
+      }
+      const tags = [...new Set([...row.tags, ...input.captureTags])];
+      if (tags.length > 50) throw new AppError("bad_request", "速记本最多可保存 50 个标签");
+      if (tags.length !== row.tags.length) {
+        await nodeUpdateProps.execute({ nodeId: row.id, props: {}, tags }, ctx, c);
+        row = await loadNode(c, row.id, true);
+      }
+    }
 
     return writeNodeBlocks(c, ctx, row, before, after, diff, "node.patchBlocks", input.rationale, { patches: input.patches });
   },

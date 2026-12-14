@@ -10,6 +10,7 @@
 export interface InboxSpaceOption {
   id: string;
   name: string;
+  defaultTags?: string[];
 }
 
 export interface OrderedInboxSpaceOption extends InboxSpaceOption {

@@ -15,6 +15,7 @@ import ProposalDiff, {
 } from "./ProposalDiff.tsx";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import type { InitialMemoryState } from "./memory-inbox.ts";
 import MemoryInboxSection from "./MemoryInboxSection.tsx";
 import {
   computeFilteredInboxCounts,
@@ -138,6 +139,7 @@ export interface ProposalInboxProps {
   activeSpaceId?: string | null;
   initialTab?: CategoryTab;
   initialTabVersion?: number;
+  initialMemoryState?: InitialMemoryState;
   getNodePath?: (nodeId: string) => string | undefined;
   onApplied?: () => void;
   onNavigateNode?: (nodeId: string, blockId?: string | null) => void;
@@ -195,6 +197,7 @@ export default function ProposalInbox({
   activeSpaceId,
   initialTab,
   initialTabVersion,
+  initialMemoryState,
   getNodePath,
   onApplied,
   onNavigateNode,
@@ -367,7 +370,8 @@ export default function ProposalInbox({
   const onMemoryMutated = useCallback(() => {
     setMemoryRefreshVersion((version) => version + 1);
     void loadAll();
-  }, [loadAll]);
+    onApplied?.();
+  }, [loadAll, onApplied]);
 
   /* ── 按空间过滤四类数据与计数 ── */
   const filteredOpenProposals = useMemo(
@@ -981,6 +985,8 @@ export default function ProposalInbox({
         <MemoryInboxSection
           token={token}
           spaces={spaces}
+          activeSpaceId={activeSpaceId}
+          initialMemoryState={initialMemoryState}
           spaceFilter={spaceFilter}
           getNodePath={getNodePath}
           onNavigateNode={onNavigateNode}

@@ -9,6 +9,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import type { AgentDispatchDetail } from "../layout/shell/types.ts";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import { formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView } from "./agent-tasks.ts";
+import { TagInput } from "../components/TagInput.tsx";
 import styles from "./AgentPage.module.css";
 
 const AgentQuickStartModal = lazy(() => import("./AgentQuickStartModal.tsx"));
@@ -25,6 +26,7 @@ interface AgentView {
   displayName: string;
   agentKind: string | null;
   allowTags: string[] | null;
+  denyTags?: string[];
   externalRef: string | null;
   ownerId: string;
   trustLevel: number;
@@ -1633,10 +1635,13 @@ function initial(name: string): string {
 /* ── Create ───────────────────────────────────────────────────── */
 
 interface ScopeFieldsProps {
+  token: string;
   allowTags: string[] | null;
+  denyTags: string[];
   externalRef: string;
   disabled: boolean;
-  onScopesChange: (scopes: string[] | null) => void;
+  onAllowTagsChange: (tags: string[] | null) => void;
+  onDenyTagsChange: (tags: string[]) => void;
   onExternalRefChange: (ref: string) => void;
 }
 
@@ -1644,37 +1649,50 @@ function normalizeExternalRef(ref: string) {
   return ref.trim() || null;
 }
 
-function AgentScopeFields({ allowTags, externalRef, disabled, onScopesChange, onExternalRefChange }: ScopeFieldsProps) {
+function AgentScopeFields({ token, allowTags, denyTags, externalRef, disabled,
+  onAllowTagsChange, onDenyTagsChange, onExternalRefChange }: ScopeFieldsProps) {
   return (
     <>
-      <label className={styles.field}>
-        <span className={styles.label}>可见内容标签</span>
-        <select className={styles.input} value={allowTags === null ? "all" : "limited"} disabled={disabled}
-          onChange={(event) => onScopesChange(event.target.value === "all" ? null : [])}>
-          <option value="all">不限标签</option>
-          <option value="limited">限定标签</option>
-        </select>
-      </label>
-      {allowTags !== null && (
-        <Input label="允许标签（逗号分隔）" value={allowTags.join(",")} disabled={disabled}
-          onChange={(event) => onScopesChange(event.target.value.split(","))} />
-      )}
-      <Input label="外部成员绑定（可选）" placeholder="ext:agent:ops" value={externalRef} maxLength={512}
+      <fieldset className={styles.tagPolicy} disabled={disabled}>
+        <legend className={styles.label}>允许标签白名单</legend>
+        <label className={styles.tagChoice}>
+          <input type="radio" name="agent-allow-tags" checked={allowTags === null} onChange={() => onAllowTagsChange(null)} />
+          不限标签（默认）
+        </label>
+        <label className={styles.tagChoice}>
+          <input type="radio" name="agent-allow-tags" checked={allowTags !== null} onChange={() => onAllowTagsChange([])} />
+          仅允许访问包含以下任一标签的内容
+        </label>
+        {allowTags !== null && (
+          <TagInput token={token} label="允许标签" value={allowTags} disabled={disabled} onChange={onAllowTagsChange} />
+        )}
+      </fieldset>
+      <div className={styles.field}>
+        <span className={styles.label}>屏蔽标签黑名单</span>
+        <TagInput token={token} label="屏蔽标签" placeholder="添加屏蔽标签…" value={denyTags} disabled={disabled}
+          onChange={onDenyTagsChange} />
+        <span className={styles.hint}>带有任一屏蔽标签的笔记或记忆（即使同时带有允许标签）对该 Agent 一律不可见</span>
+      </div>
+      <Input label="外部身份标识（可选）" placeholder="ext:agent:researcher" value={externalRef} maxLength={512}
         disabled={disabled} onChange={(event) => onExternalRefChange(event.target.value)} />
     </>
   );
 }
 
 function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; token: string; onUpdated: (agent: AgentView) => void }) {
-  const [scopeDraft, setScopeDraft] = useState<string[] | null>();
+  const [allowDraft, setAllowDraft] = useState<string[] | null>();
+  const [denyDraft, setDenyDraft] = useState<string[]>();
   const [refDraft, setRefDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const allowTags = scopeDraft === undefined ? agent.allowTags ?? null : scopeDraft;
+  const allowTags = allowDraft === undefined ? agent.allowTags ?? null : allowDraft;
+  const denyTags = denyDraft ?? agent.denyTags ?? [];
   const externalRef = refDraft ?? agent.externalRef ?? "";
   const normalizedRef = normalizeExternalRef(externalRef);
-  const scopeChanged = JSON.stringify(allowTags) !== JSON.stringify(agent.allowTags ?? null);
+  const allowChanged = JSON.stringify(allowTags) !== JSON.stringify(agent.allowTags ?? null);
+  const denyChanged = JSON.stringify(denyTags) !== JSON.stringify(agent.denyTags ?? []);
+  const scopeChanged = allowChanged || denyChanged;
   const refChanged = normalizedRef !== (agent.externalRef ?? null);
 
   async function save(event: React.FormEvent) {
@@ -1686,11 +1704,13 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
     try {
       const data = await callOp<{ agent: AgentView }>("agent.update", {
         agentId: agent.id,
-        ...(scopeChanged ? { allowTags } : {}),
+        ...(allowChanged ? { allowTags } : {}),
+        ...(denyChanged ? { denyTags } : {}),
         ...(refChanged ? { externalRef: normalizedRef } : {}),
       }, token);
       onUpdated(data.agent);
-      setScopeDraft(undefined);
+      setAllowDraft(undefined);
+      setDenyDraft(undefined);
       setRefDraft(undefined);
       setMessage("已保存。");
     } catch (err) {
@@ -1704,8 +1724,9 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
     <section className={styles.section}>
       <h3 className={styles.sectionTitle}>可见内容与外部绑定</h3>
       <form className={styles.form} onSubmit={(event) => void save(event)}>
-        <AgentScopeFields allowTags={allowTags} externalRef={externalRef} disabled={busy}
-          onScopesChange={(scopes) => { setMessage(""); setScopeDraft(scopes); }}
+        <AgentScopeFields token={token} allowTags={allowTags} denyTags={denyTags} externalRef={externalRef} disabled={busy}
+          onAllowTagsChange={(tags) => { setMessage(""); setAllowDraft(tags); }}
+          onDenyTagsChange={(tags) => { setMessage(""); setDenyDraft(tags); }}
           onExternalRefChange={(ref) => { setMessage(""); setRefDraft(ref); }} />
         {error && <p className={styles.errorText} role="alert">{error}</p>}
         {message && <p className={styles.hint} role="status">{message}</p>}
@@ -1729,7 +1750,8 @@ function CreateAgentForm({
   const [handle, setHandle] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [agentKind, setAgentKind] = useState("");
-  const [allowTags, setAllowedScopes] = useState<string[] | null>(null);
+  const [allowTags, setAllowTags] = useState<string[] | null>(null);
+  const [denyTags, setDenyTags] = useState<string[]>([]);
   const [externalRef, setExternalRef] = useState("");
   const [initialRelation, setInitialRelation] = useState<"viewer" | "commenter" | "editor">("viewer");
   const [trustLevel, setTrustLevel] = useState(0);
@@ -1746,6 +1768,7 @@ function CreateAgentForm({
         displayName,
         agentKind: agentKind || undefined,
         allowTags,
+        denyTags,
         externalRef: normalizeExternalRef(externalRef),
         initialRelation,
         trustLevel,
@@ -1817,8 +1840,8 @@ function CreateAgentForm({
 
       <TrustStagePicker value={trustLevel} label="初始信任等级" disabled={submitting} onChange={setTrustLevel} />
 
-      <AgentScopeFields allowTags={allowTags} externalRef={externalRef} disabled={submitting}
-        onScopesChange={setAllowedScopes} onExternalRefChange={setExternalRef} />
+      <AgentScopeFields token={token} allowTags={allowTags} denyTags={denyTags} externalRef={externalRef} disabled={submitting}
+        onAllowTagsChange={setAllowTags} onDenyTagsChange={setDenyTags} onExternalRefChange={setExternalRef} />
 
       <div className={styles.formActions}>
         <button type="button" className={styles.cancelBtn} onClick={onCancel}>取消</button>

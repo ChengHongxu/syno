@@ -186,3 +186,10 @@
   .split[data-detail] .listPane, .split:not([data-detail]) .detailPane { display: none; }
   .detailPane .back { display: inline-flex; margin: var(--space-sm) var(--space-md) 0; }
 }
+
+.tagFilters:has(button) {
+  max-height: calc(var(--control-md) * 4);
+  overflow-y: auto;
+  padding: var(--space-xs);
+  margin-block-end: var(--space-sm);
+}

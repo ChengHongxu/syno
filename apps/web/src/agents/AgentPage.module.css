@@ -1319,3 +1319,20 @@
     margin-inline-start: 0;
   }
 }
+
+.tagPolicy {
+  display: grid;
+  gap: var(--space-sm);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-sm) 0 0;
+  border: 0;
+}
+
+.tagChoice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}

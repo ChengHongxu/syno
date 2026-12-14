@@ -3,12 +3,14 @@ import { Modal } from "@syno/ui";
 import { FileDocIcon, TableIcon } from "../components/icons.tsx";
 import { SearchIcon } from "./shell/icons.tsx";
 import { formatRelativeTimeZh, readPageIcon } from "../lib/page-identity.ts";
-import { selectAllPages, type PageFilter, type PageSort } from "./all-pages.ts";
-import type { NavNode } from "./shell/types.ts";
+import { rankPageTags, selectAllPages, type PageFilter, type PageSort } from "./all-pages.ts";
+import { TagFilters } from "../components/TagFilters.tsx";
+import type { NavNode, SpaceRow } from "./shell/types.ts";
 import styles from "./AllPagesModal.module.css";
 
 interface Props {
   nodes: NavNode[];
+  spaces: SpaceRow[];
   spaceName: string;
   onClose: () => void;
   onOpenNode: (nodeId: string) => void;
@@ -20,12 +22,16 @@ const FILTERS = [
   ["collection", "数据库"],
 ] as const;
 
-export default function AllPagesModal({ nodes, spaceName, onClose, onOpenNode }: Props) {
+export default function AllPagesModal({ nodes, spaces, spaceName, onClose, onOpenNode }: Props) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PageFilter>("all");
   const [sortBy, setSortBy] = useState<PageSort>("updatedAt");
 
-  const filtered = useMemo(() => selectAllPages(nodes, query, filter, sortBy), [nodes, query, filter, sortBy]);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const defaults = useMemo(() => new Map(spaces.map((space) => [space.id, space.defaultTags ?? []])), [spaces]);
+  const topTags = useMemo(() => rankPageTags(nodes, defaults).slice(0, 15), [nodes, defaults]);
+  const filtered = useMemo(() => selectAllPages(nodes, query, filter, sortBy, selectedTags, defaults),
+    [nodes, query, filter, sortBy, selectedTags, defaults]);
 
   const openNode = (nodeId: string) => {
     onOpenNode(nodeId);
@@ -89,6 +95,8 @@ export default function AllPagesModal({ nodes, spaceName, onClose, onOpenNode }:
           <option value="title">按标题</option>
         </select>
       </div>
+
+      <TagFilters tags={topTags} selected={selectedTags} onChange={setSelectedTags} />
 
       <p className={styles.summary} aria-live="polite">
         {filtered.length} 个页面

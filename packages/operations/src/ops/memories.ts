@@ -36,6 +36,7 @@ export const MemoryUpsertSchema = z.object({
 export const MemoryListSchema = z.object({
   tags: TagsSchema.optional(), tagMatch: TagMatchSchema.default("all"), sensitivity: SensitivitySchema.optional(), status: MemoryStatusSchema.optional(),
   kind: MemoryKindSchema.optional(), semanticKey: semanticKey.optional(), spaceId: id.optional(),
+  query: z.string().max(200).trim().optional(),
   includeOutOfWindow: z.boolean().default(false), reviewableOnly: z.boolean().optional(),
   asOf: datetime.optional(), limit: z.number().int().min(1).max(100).default(20), cursor: z.string().max(2048).optional(),
 });
@@ -248,7 +249,7 @@ export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: 
   const params: unknown[] = [ctx.principal.workspace_id, input.tags ?? null, input.tagMatch, statuses,
     input.kind ?? null, input.semanticKey ?? null, input.spaceId ?? null, input.asOf ?? null,
     after?.updatedAt ?? null, after?.id ?? null, input.limit + 1,
-    includesOutOfWindow(ctx, input), input.sensitivity ?? null];
+    includesOutOfWindow(ctx, input), input.sensitivity ?? null, input.query ?? ""];
   const actor = bindMemoryActor(ctx, params);
   const reviewAccess = input.reviewableOnly
     ? (ctx.principal.kind === "human" ? reviewAuthorizationSql(actor, "m") : "false") : "true";
@@ -256,6 +257,10 @@ export async function listVisibleMemories(c: PoolClient, ctx: OpContext, input: 
       to_char(m.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_time from memories m
     where m.workspace_id = $1 and ${tagsMatchSql(effectiveMemoryTagsSql("m"), "$2", "$3")}
       and ($13::text is null or m.sensitivity = $13)
+      and ($14::text = '' or strpos(lower(m.content), lower($14)) > 0
+        or strpos(lower(m.semantic_key), lower($14)) > 0
+        or exists (select 1 from unnest(${effectiveMemoryTagsSql("m")}) t(tag)
+          where strpos(lower(t.tag), lower($14)) > 0))
       and m.status = any($4::text[]) and ($5::text is null or m.kind = $5)
       and ($6::text is null or m.semantic_key = $6) and ($7::text is null or m.space_id = $7)
       and ($12::boolean or (m.valid_from <= coalesce($8::timestamptz, now())
@@ -630,8 +635,13 @@ export const memoryPromoteToNode = defineOp({
       tags: memory.tags, sensitivity: memory.sensitivity,
       blocks: [
         ...memory.content.split(/\r?\n/).map((text) => ({ type: "paragraph", text })),
-        { type: "paragraph", text: "Sources" },
-        ...memory.source_refs.map((text) => ({ type: "paragraph", text })),
+        { type: "heading", props: { level: 2 }, text: "来源出处" },
+        ...memory.source_refs.map((ref) => {
+          const docId = /^syno:document:([^:]+)$/.exec(ref)?.[1];
+          if (!docId) return { type: "paragraph", text: ref };
+          return { type: "paragraph", content: [{ type: "text" as const, text: ref,
+            marks: [{ type: "link", attrs: { href: "/p/" + encodeURIComponent(docId) } }] }] };
+        }),
       ],
     }, ctx, c, { memoryId: memory.id, revision: Number(memory.revision) });
     return { node, memoryId: memory.id };

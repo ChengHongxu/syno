@@ -107,7 +107,7 @@ export const search = defineOp({
     "在当前身份可访问的范围内检索文档标题、正文与集合记录结构化属性，支持关键词、H1/H2 分块语义向量及 RRF(k=60) 混合检索，按可信层级（verified > reviewed > human_draft > agent_unreviewed > stale）加权排序。" +
     "回答「某个主题在哪里被记录过」时首选此工具；结果已严格按权限过滤，不会返回无权访问的内容。",
   input: z.object({
-    query: z.string().min(1).max(200),
+    query: z.string().max(200),
     limit: z.number().int().min(1).max(50).default(10),
     spaceId: z.string().optional(),
     tags: TagsSchema.optional(),
@@ -163,6 +163,8 @@ export const search = defineOp({
     const minTrustTier: MinTrustTier = input.minTrustTier ?? "any";
     const terms = tokenizeQuery(input.query);
     const whole = input.query.trim().toLowerCase();
+    const tagOnly = whole === "" && Boolean(input.tags?.length);
+    if (!input.query && !tagOnly) throw new AppError("bad_request", "请输入搜索关键词或标签");
     const actors = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id
       ? [ctx.principal, ctx.actByPrincipal] : [ctx.principal];
     const page = ctx.documentSearch;
@@ -171,13 +173,13 @@ export const search = defineOp({
     const windowSize = offset + limit + (page ? 1 : 0);
     let candidateLimit = page ? 200 : Math.min(windowSize * 10, 200);
 
-    const bm25Ready = await hasParadeDbBm25(c, ctx.pool);
+    const bm25Ready = !tagOnly && await hasParadeDbBm25(c, ctx.pool);
     const trustFilterSql = buildTrustPushdownSql(minTrustTier, "n");
 
     let queryVec: number[] | null = null;
     let pgVectorReady = false;
     let chunksReady = false;
-    const provider = input.mode !== "keyword" ? (ctx.embeddingProvider ?? null) : null;
+    const provider = !tagOnly && input.mode !== "keyword" ? (ctx.embeddingProvider ?? null) : null;
 
     if (provider && (await hasNodeEmbeddingsTable(c, ctx.pool))) {
       pgVectorReady = await hasPgVectorColumn(c, ctx.pool);
@@ -206,7 +208,7 @@ export const search = defineOp({
     const useSemantic = input.mode !== "keyword" && queryVec !== null && provider !== null;
     const useLexical = input.mode !== "semantic" && terms.length > 0;
 
-    if (!useLexical && !useSemantic) {
+    if (!useLexical && !useSemantic && !tagOnly) {
       const fallbackEngine: SearchEngine =
         input.mode === "semantic" ? "vector" : bm25Ready ? "bm25" : "trgm";
       return {
@@ -239,7 +241,17 @@ export const search = defineOp({
       const aclSql = filters.map((filter) => `(${filter})`).join(" and ");
       const ctes: string[] = [];
 
-      if (useLexical) {
+      if (tagOnly) {
+        ctes.push(`lexical as (
+          select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
+                 n.review_state, n.stale_reason, up.kind as updated_by_kind,
+                 0 as rank_score, row_number() over (order by n.updated_at desc, n.id) as lex_rank
+            from nodes n left join principals up on up.id = n.updated_by
+           where n.workspace_id = $1 and n.deleted_at is null and n.type <> 'record'
+             and ($2::text is null or n.space_id = $2) ${trustFilterSql} and ${aclSql}
+           order by n.updated_at desc, n.id limit ${candidateLimit}
+        )`);
+      } else if (useLexical) {
         if (allowBm25) {
           params.push(terms.join(" AND "));
           const bm25Idx = params.length;
@@ -542,7 +554,7 @@ export const search = defineOp({
         const hasSemantic = r.vec_rank !== null;
         const hasLexicalHit = useLexical && r.lex_rank !== null && lexicalVerified;
 
-        if (!hasLexicalHit && !hasSemantic) {
+        if (!tagOnly && !hasLexicalHit && !hasSemantic) {
           return [];
         }
 
@@ -551,7 +563,10 @@ export const search = defineOp({
         let lexicalScore = 0;
         let titleRrfBoost = 0;
 
-        if (hasLexicalHit) {
+        if (tagOnly) {
+          matchIn = "title";
+          hit = findFirstVisibleBlock(tree);
+        } else if (hasLexicalHit) {
           const blockHit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
           const propsSnippet = !blockHit ? findPropsSnippet(propsText, whole, terms) : null;
           hit = blockHit ?? (propsSnippet ? { blockId: null, snippet: propsSnippet } : null);
@@ -591,7 +606,7 @@ export const search = defineOp({
         const matchSource: "keyword" | "semantic" | "hybrid" =
           hasLexicalHit && hasSemantic
             ? "hybrid"
-            : hasLexicalHit
+            : hasLexicalHit || tagOnly
               ? "keyword"
               : "semantic";
 

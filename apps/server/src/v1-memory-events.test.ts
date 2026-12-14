@@ -460,11 +460,54 @@ test("human management can list and erase active memories outside their validity
   assert.deepEqual(fixtureMatches((await list({ includeOutOfWindow: true })).memories), [current.memoryId, future.memoryId].sort());
 });
 
+test("tag-only search and quick capture keep inherited and captured tags searchable", async () => {
+  const { node } = await op<{ node: { id: string } }>("node.create", {
+    type: "doc", spaceId, title: "Capture fixture", props: { captureInbox: true }, tags: ["玩乐"],
+  });
+  const { node: captured } = await op<{ node: { ownTags: string[]; props: { tags: string[] } } }>("node.patchBlocks", {
+    nodeId: node.id, captureTags: ["玩乐", "Batch B capture"],
+    patches: [{ op: "insert", block: { type: "paragraph", text: "A captured thought" } }],
+  });
+  assert.deepEqual(captured.ownTags, ["玩乐", "Batch B capture"]);
+  assert.deepEqual(captured.props.tags, captured.ownTags);
+  const find = (tags: string[], actor: Actor = "owner") => op<{ hits: Array<{ nodeId: string; tags: string[] }> }>("search", {
+    query: "", tags, tagMatch: "all",
+  }, actor);
+  const { hits } = await find(["personal", "Batch B capture"], "botB");
+  assert.deepEqual(hits.map((hit) => hit.nodeId), [node.id]);
+  assert.ok(hits[0]?.tags.includes("personal"));
+  assert.deepEqual((await find(["Batch B capture", "工作"])).hits, []);
+});
+
+test("memory text search finds matching active and currently valid memories before limiting", async () => {
+  const older = await create({ content: "Observation: Quartz Relay", tags: ["工作", "读书"] });
+  await data(review(older.memory_ref));
+  const semantic = await create({ content: "Another observation", semantic_key: "quartz relay documentation", tags: ["工作", "读书"] });
+  await data(review(semantic.memory_ref));
+  const tag = await create({ content: "Tagged observation", tags: ["工作", "读书", "Quartz Relay"] });
+  await data(review(tag.memory_ref));
+  const expired = await create({ content: "Expired Quartz Relay", valid_from: "2020-01-01T00:00:00Z",
+    valid_to: "2021-01-01T00:00:00Z", tags: ["工作", "读书"] });
+  await data(review(expired.memory_ref));
+  await create({ content: "Candidate Quartz Relay", tags: ["工作", "读书"] });
+  for (let index = 0; index < 8; index++) {
+    const newer = await create({ content: "Unrelated observation " + index, tags: ["工作", "读书"] });
+    await data(review(newer.memory_ref));
+  }
+  const { memories } = await op<{ memories: Array<{ memoryId: string }> }>("memory.list", {
+    status: "active", query: " QUARTZ RELAY ", tags: ["工作", "读书"], tagMatch: "all", limit: 8,
+  });
+  assert.deepEqual(new Set(memories.map(({ memoryId }) => memoryId)), new Set([
+    older.memory_ref, semantic.memory_ref, tag.memory_ref,
+  ].map(memoryId)));
+});
+
 test("memory tag policy protects project recall and promotion copies tags and evidence", async () => {
   const tags = ["personal", "idea", "隐私"];
   const content = "Promoted memory observation\nAdditional details";
+  const { node: source } = await op<{ node: { id: string } }>("node.create", { type: "doc", spaceId, title: "Source note" });
   const { memory_ref: ref } = await create({ tags, content, visibility: "project", sensitivity: "restricted",
-    space_ref: "syno:space:" + spaceId });
+    space_ref: "syno:space:" + spaceId, source_refs: [...evidence, "syno:document:" + source.id] });
   await data(review(ref));
   const request = { memory_ref: ref, tags: ["idea", "personal"] };
   assert.deepEqual((await data(contract("/memories/get", request, "botB"))).tags, tags);
@@ -481,6 +524,10 @@ test("memory tag policy protects project recall and promotion copies tags and ev
   assert.match(note.markdown, /Promoted memory observation/);
   assert.match(note.markdown, /Additional details/);
   assert.ok(note.markdown.includes(evidence[0]!));
+  assert.ok(note.markdown.includes("来源出处"));
+  assert.ok(note.markdown.includes("(/p/" + source.id + ")"));
+  const { backlinks } = await op<{ backlinks: Array<{ sourceNodeId: string; kind: string }> }>("node.backlinks", { nodeId: source.id });
+  assert.ok(backlinks.some((edge) => edge.sourceNodeId === published.node.id && edge.kind === "references"));
   await workspace((c) => c.query("update principals set deny_tags = array['隐私'] where id = $1", [principals.botB.id]));
   try {
     assert.equal((await contract("/memories/get", request, "botB")).statusCode, 404);

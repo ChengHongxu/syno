@@ -18,6 +18,7 @@ export interface OfflineCaptureItem extends QueueEntry {
   preferredInboxId: string | null;
   captureKind: CaptureKind;
   text: string;
+  tags?: string[];
   sourceUrl?: string;
   sourceTitle?: string;
 }
@@ -181,6 +182,7 @@ export function listOfflineQueue(principalId: string, storage?: StorageLike): Of
           preferredInboxId: typeof obj.preferredInboxId === "string" ? obj.preferredInboxId : null,
           captureKind: obj.captureKind === "todo" || obj.captureKind === "quote" ? obj.captureKind : "note",
           text: obj.text,
+          tags: Array.isArray(obj.tags) ? obj.tags.filter((tag): tag is string => typeof tag === "string") : undefined,
           sourceUrl: typeof obj.sourceUrl === "string" ? obj.sourceUrl : undefined,
           sourceTitle: typeof obj.sourceTitle === "string" ? obj.sourceTitle : undefined,
         });

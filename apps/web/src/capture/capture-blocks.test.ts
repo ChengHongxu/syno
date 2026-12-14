@@ -6,9 +6,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeTree } from "@syno/blocks";
 import { getSchema, treeToDoc, validateTree, treeToMarkdown } from "@syno/editor";
-import { buildCaptureBlocks, readCaptureParams, captureIsEmpty } from "./capture-blocks.ts";
+import { buildCaptureBlocks, readCaptureParams, captureIsEmpty, prepareCaptureDraft } from "./capture-blocks.ts";
 
 const NOW = new Date(2026, 10, 19, 9, 5);
+
+test("merges selected and inline tags and writes them in each capture header", () => {
+  for (const kind of ["note", "todo", "quote"] as const) {
+    const draft = prepareCaptureDraft({ kind, text: "#idea 内容 #工作", tags: ["玩乐", "idea"] });
+    assert.equal(draft.text, "内容");
+    assert.deepEqual(draft.tags, ["玩乐", "idea", "工作"]);
+    assert.match(JSON.stringify(buildCaptureBlocks(draft)), /#玩乐 #idea #工作/);
+  }
+});
 
 function project(blocks: ReturnType<typeof buildCaptureBlocks>) {
   const tree = normalizeTree(blocks as never, "p_test");

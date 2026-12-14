@@ -7,6 +7,8 @@
  * - 无自定义属性时收敛为极轻量的「+ 添加属性」芯片，保持纯净写作画布。
  */
 import { useEffect, useMemo, useState } from "react";
+import { TagInput } from "../components/TagInput.tsx";
+import { normalizeTags } from "../lib/tags.ts";
 import styles from "./PagePropertiesBar.module.css";
 
 export type PagePropType = "text" | "tags" | "number" | "date" | "checkbox";
@@ -21,6 +23,7 @@ const PROP_TYPE_LABELS: Record<PagePropType, string> = {
 
 /** 属于系统内部元信息的键名，不在一等属性栏中暴露 */
 export const INTERNAL_NODE_PROP_KEYS: ReadonlySet<string> = new Set([
+  "tags",
   "pageStyle",
   "icon",
   "cover",
@@ -73,9 +76,12 @@ function formatPreviewValue(value: unknown, kind: PagePropType): string {
 }
 
 export interface PagePropertiesBarProps {
+  token: string;
+  ownTags?: unknown;
+  spaceDefaultTags?: string[];
   props: Record<string, unknown> | undefined;
   readOnly?: boolean;
-  onUpdateProps: (patch: Record<string, unknown>) => void;
+  onUpdateProps: (patch: Record<string, unknown>) => void | Promise<void>;
 }
 
 interface PropertyRowEditorProps {
@@ -262,7 +268,7 @@ function PropertyRowEditor({
 }
 
 export default function PagePropertiesBar({
-  props,
+  props, token, ownTags, spaceDefaultTags,
   readOnly = false,
   onUpdateProps,
 }: PagePropertiesBarProps) {
@@ -280,6 +286,7 @@ export default function PagePropertiesBar({
 
   const [expanded, setExpanded] = useState(() => entries.length > 0 && entries.length <= 5);
   const [adding, setAdding] = useState(false);
+  const [savingTags, setSavingTags] = useState(false);
   const [newKey, setNewKey] = useState("");
   const [newType, setNewType] = useState<PagePropType>("text");
   const [newValue, setNewValue] = useState("");
@@ -350,11 +357,29 @@ export default function PagePropertiesBar({
     resetAddForm();
   };
 
+  async function updateTags(tags: string[]) {
+    setSavingTags(true);
+    try {
+      await onUpdateProps({ tags: tags.length ? tags : null });
+    } finally {
+      setSavingTags(false);
+    }
+  }
+
+  const tagRow = (
+    <div className={styles.tagRow}>
+      <span className={styles.tagLabel}># 标签</span>
+      <TagInput token={token} value={normalizeTags(ownTags)} inheritedTags={spaceDefaultTags}
+        readOnly={readOnly} busy={savingTags} placeholder="+ 添加标签"
+        onChange={(tags) => void updateTags(tags)} />
+    </div>
+  );
+
   if (entries.length === 0 && !adding) {
-    if (readOnly) return null;
     return (
       <div className={styles.bar} data-testid="page-properties-bar" data-properties-empty="true">
-        <div className={styles.emptyRow}>
+        {tagRow}
+        {!readOnly && <div className={styles.emptyRow}>
           <button
             type="button"
             className={styles.addChip}
@@ -363,7 +388,7 @@ export default function PagePropertiesBar({
           >
             <span>+ 添加属性</span>
           </button>
-        </div>
+        </div>}
       </div>
     );
   }
@@ -382,7 +407,7 @@ export default function PagePropertiesBar({
           setNewKey(e.target.value);
           if (formError) setFormError(null);
         }}
-        placeholder="属性名（如 tags / 状态 / 负责人）"
+        placeholder="属性名（如 状态 / 负责人）"
         aria-label="属性名"
         autoFocus
       />
@@ -448,6 +473,7 @@ export default function PagePropertiesBar({
   if (entries.length === 0) {
     return (
       <div className={styles.bar} data-testid="page-properties-bar">
+        {tagRow}
         {addFormNode}
       </div>
     );
@@ -455,6 +481,7 @@ export default function PagePropertiesBar({
 
   return (
     <section className={styles.bar} aria-label="页面属性" data-testid="page-properties-bar">
+      {tagRow}
       <div className={styles.card}>
         <div className={styles.header}>
           <button

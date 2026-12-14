@@ -5,11 +5,14 @@ export const MEMORY_KIND_LABELS = {
   fact: "事实", preference: "偏好", episode: "经历", "procedure-reference": "经验方法",
 };
 export const VISIBILITY_LABELS = { owner: "仅自己可见", bot: "指定助手可见", project: "空间共享" };
-export const SENSITIVITY_LABELS = { public: "公开", normal: "普通", confidential: "保密", restricted: "受限" };
+export const SENSITIVITY_LABELS = { public: "公开", normal: "普通", confidential: "***", restricted: "严格受限" };
 
 export type MemoryStatus = "candidate" | "active" | "superseded" | "rejected";
 export type MemoryTab = "candidate" | "active" | "history";
-export type ScopeFilter = string;
+export interface InitialMemoryState {
+  tab: "active" | "candidate";
+  memoryId?: string;
+}
 
 export const MEMORY_STATUS_LABELS = {
   candidate: "待确认", active: "生效中", history: "历史记录", superseded: "已失效", rejected: "已驳回",
@@ -47,19 +50,19 @@ export interface MemoryItem {
   supersededByMemoryId: string | null;
 }
 
-export function memoryListFilters(status: MemoryStatus, scope: ScopeFilter, spaceFilter: string) {
+export function memoryListFilters(status: MemoryStatus, tags: readonly string[], spaceFilter: string) {
   return {
     status,
-    ...(scope === "all" ? {} : { tags: [scope] }),
+    ...(tags.length ? { tags, tagMatch: "all" as const } : {}),
     ...(spaceFilter === "all" ? {} : { spaceId: spaceFilter }),
     includeOutOfWindow: true,
     ...(status === "candidate" ? { reviewableOnly: true } : {}),
   };
 }
 
-export function matchesMemoryFilters(item: Pick<MemoryItem, "status" | "tags" | "spaceId">, tab: MemoryTab, scope: ScopeFilter, spaceFilter: string) {
+export function matchesMemoryFilters(item: Pick<MemoryItem, "status" | "tags" | "spaceId">, tab: MemoryTab, tags: readonly string[], spaceFilter: string, defaultTags: readonly string[] = []) {
   return MEMORY_TAB_STATUSES[tab].includes(item.status)
-    && (scope === "all" || item.tags.includes(scope))
+    && tags.every((tag) => item.tags.includes(tag) || defaultTags.includes(tag))
     && matchesItemSpace(item.spaceId, spaceFilter);
 }
 

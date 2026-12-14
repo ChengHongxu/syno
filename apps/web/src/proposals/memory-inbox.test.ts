@@ -18,25 +18,26 @@ test("外部来源和手动记录显示可读标签", () => {
   assert.deepEqual(formatMemorySource("ext:capture:meal_9"), { label: "ext capture · meal_9", nodeId: null });
   assert.deepEqual(formatMemorySource("syno:manual:1234"), { label: "手动记录", nodeId: null });
   assert.deepEqual(formatMemorySource("other:record:1234"), { label: "other record · 1234", nodeId: null });
+  assert.deepEqual(formatMemorySource("ad-hoc:reference:0123456789abcdefghij"), { label: "ad-hoc reference · 01234567…ghij", nodeId: null });
 });
 
 test("记忆管理请求应用精确标签和空间筛选，并包含有效期之外的项目", () => {
-  assert.deepEqual(memoryListFilters("candidate", "work", "sp-team"), {
-    status: "candidate", tags: ["work"], spaceId: "sp-team", includeOutOfWindow: true, reviewableOnly: true,
+  assert.deepEqual(memoryListFilters("candidate", ["work", "idea"], "sp-team"), {
+    status: "candidate", tags: ["work", "idea"], tagMatch: "all", spaceId: "sp-team", includeOutOfWindow: true, reviewableOnly: true,
   });
-  assert.deepEqual(memoryListFilters("active", "all", "all"), { status: "active", includeOutOfWindow: true });
-  assert.deepEqual(memoryListFilters("superseded", "mixed", "all"), { status: "superseded", tags: ["mixed"], includeOutOfWindow: true });
-  assert.deepEqual(memoryListFilters("rejected", "all", "sp-team"), { status: "rejected", spaceId: "sp-team", includeOutOfWindow: true });
+  assert.deepEqual(memoryListFilters("active", [], "all"), { status: "active", includeOutOfWindow: true });
+  assert.deepEqual(memoryListFilters("superseded", ["mixed"], "all"), { status: "superseded", tags: ["mixed"], tagMatch: "all", includeOutOfWindow: true });
+  assert.deepEqual(memoryListFilters("rejected", [], "sp-team"), { status: "rejected", spaceId: "sp-team", includeOutOfWindow: true });
 });
 
 test("筛选切换保留仍在当前范围内的记忆", () => {
   const item = { status: "active", tags: ["work"], spaceId: "sp-team" } as const;
-  assert.equal(matchesMemoryFilters(item, "active", "work", "all"), true);
-  assert.equal(matchesMemoryFilters(item, "active", "all", "sp-team"), true);
-  assert.equal(matchesMemoryFilters(item, "active", "mixed", "sp-team"), false);
-  assert.equal(matchesMemoryFilters(item, "active", "all", "sp-other"), false);
-  assert.equal(matchesMemoryFilters(item, "candidate", "work", "sp-team"), false);
-  assert.equal(matchesMemoryFilters({ ...item, status: "superseded" }, "history", "work", "sp-team"), true);
+  assert.equal(matchesMemoryFilters(item, "active", ["work", "idea"], "all", ["idea"]), true);
+  assert.equal(matchesMemoryFilters(item, "active", [], "sp-team"), true);
+  assert.equal(matchesMemoryFilters(item, "active", ["work", "mixed"], "sp-team"), false);
+  assert.equal(matchesMemoryFilters(item, "active", [], "sp-other"), false);
+  assert.equal(matchesMemoryFilters(item, "candidate", ["work"], "sp-team"), false);
+  assert.equal(matchesMemoryFilters({ ...item, status: "superseded" }, "history", ["work"], "sp-team"), true);
 });
 
 test("已确认记忆在开始时间生效，到截止时间标为已到期", () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Button, Input, Modal, Tag, Textarea } from "@syno/ui";
+import { TagInput } from "../components/TagInput.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { callOp, SynoApiError } from "../lib/api.ts";
 import type { InboxSpaceOption } from "./inbox-space.ts";
@@ -23,6 +24,7 @@ interface Props {
   item: MemoryItem;
   token: string;
   spaces: InboxSpaceOption[];
+  activeSpaceId?: string | null;
   principals: MemoryPrincipal[];
   getNodePath?: (nodeId: string) => string | undefined;
   onNavigateNode?: (nodeId: string) => void;
@@ -38,13 +40,13 @@ function localExpiry(value: string | null) {
 
 function memoryDraft(item: MemoryItem) {
   return {
-    content: item.content, tags: item.tags.join(","), visibility: item.visibility, sensitivity: item.sensitivity,
+    content: item.content, tags: item.tags, visibility: item.visibility, sensitivity: item.sensitivity,
     semanticKey: item.semanticKey ?? "", validTo: localExpiry(item.validTo),
     botPrincipalId: item.botPrincipalId ?? "", spaceId: item.spaceId ?? "",
   };
 }
 
-export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath, onNavigateNode, onMutated, onReload }: Props) {
+export function MemoryInboxDetail({ item, token, spaces, activeSpaceId, principals, getNodePath, onNavigateNode, onMutated, onReload }: Props) {
   const [edits, setEdits] = useState<Partial<ReturnType<typeof memoryDraft>>>({});
   const [correcting, setCorrecting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -54,6 +56,8 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
   const [conflicts, setConflicts] = useState<string[]>([]);
   const [dialog, setDialog] = useState<"reject" | "invalidate" | "delete" | null>(null);
   const [reason, setReason] = useState("");
+  const [promotionSpace, setPromotionSpace] = useState<string | null>(null);
+  const targetSpace = promotionSpace ?? item.spaceId ?? activeSpaceId ?? spaces[0]?.id;
   const candidate = item.status === "candidate";
   const active = item.status === "active";
   const editing = candidate || (active && correcting);
@@ -116,13 +120,32 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
       ...(correcting ? { correctActive: true } : {}),
       ...(supersedeConflicts ? { supersedeConflicts: true } : {}),
       ...draft,
-      tags: draft.tags.split(","),
+
       content: draft.content === item.content ? item.content : draft.content.trim(),
       semanticKey: draft.semanticKey === item.semanticKey ? item.semanticKey : (draft.semanticKey.trim() || null),
       botPrincipalId: draft.visibility === "bot" ? draft.botPrincipalId : null,
       spaceId: draft.spaceId || null,
       validTo: draft.validTo === localExpiry(item.validTo) ? item.validTo : draft.validTo ? new Date(draft.validTo).toISOString() : null,
     }, true);
+  }
+
+  async function promote() {
+    if (!targetSpace || busy) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const { node } = await callOp<{ node: { id: string } }>("memory.promoteToNode", {
+        memoryId: item.memoryId, spaceId: targetSpace,
+      }, token);
+      onMutated();
+      onNavigateNode?.(node.id);
+    } catch (err) {
+      setError(err instanceof SynoApiError && err.code === "forbidden"
+        ? "无法在目标空间创建笔记，或这条记忆的来源已无法访问。"
+        : "转为笔记失败，请重试。");
+    } finally {
+      setSaving(false);
+    }
   }
 
   function submitReason(event: FormEvent) {
@@ -142,7 +165,7 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
   return (
     <article className={styles.detail} aria-label="记忆详情">
       <div className={styles.tags}>
-        {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">{tag}</Tag>)}
+        {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">#{tag}</Tag>)}
         <Tag size="sm">{MEMORY_KIND_LABELS[item.kind]}</Tag>
         <Tag size="sm">{memoryStatusLabel(item)}</Tag>
       </div>
@@ -153,9 +176,10 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
             <Textarea value={draft.content} onChange={(event) => change("content", event.target.value)} rows={4}
               maxLength={8000} disabled={busy} required />
           </label>
-          <label className={styles.field}>内容标签（逗号分隔）
-            <input value={draft.tags} disabled={busy} onChange={(event) => change("tags", event.target.value)} />
-          </label>
+          <div className={styles.field}>内容标签
+            <TagInput token={token} value={draft.tags} disabled={busy} label="内容标签"
+              onChange={(tags) => change("tags", tags)} />
+          </div>
           <div className={styles.fields}>
             <label className={styles.field}>可见范围
               <select value={draft.visibility} onChange={(event) => change("visibility", event.target.value as MemoryItem["visibility"])} disabled={busy}>
@@ -237,8 +261,8 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
         {item.reviewReason && <><dt>审核说明</dt><dd>{item.reviewReason}</dd></>}
       </dl>
 
-      <section className={styles.sources} aria-label="出处来源">
-        <h3>出处来源</h3>
+      <section className={styles.sources} aria-label="来源出处">
+        <h3>来源出处</h3>
         {item.sourceRefs.length > 0 ? (
           <ul className={styles.tags}>
             {item.sourceRefs.map((ref) => {
@@ -254,6 +278,20 @@ export function MemoryInboxDetail({ item, token, spaces, principals, getNodePath
           </ul>
         ) : <p>暂无出处</p>}
       </section>
+
+      {!correcting && targetSpace && onNavigateNode && (
+        <div className={styles.actions}>
+          {spaces.length > 1 && (
+            <label className={styles.field}>笔记保存到
+              <select value={targetSpace} disabled={busy} onChange={(event) => setPromotionSpace(event.target.value)}>
+                {!spaces.some((space) => space.id === targetSpace) && <option value={targetSpace}>记忆所属空间</option>}
+                {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
+              </select>
+            </label>
+          )}
+          <Button type="button" variant="secondary" disabled={busy || stale} onClick={() => void promote()}>转为笔记</Button>
+        </div>
+      )}
 
       {active && !correcting && (
         <div className={styles.actions}>

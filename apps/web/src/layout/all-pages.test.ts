@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { selectAllPages } from "./all-pages.ts";
+import { rankPageTags, selectAllPages } from "./all-pages.ts";
 import type { NavNode } from "./shell/types.ts";
 
 const pages: NavNode[] = [
@@ -12,6 +12,20 @@ const pages: NavNode[] = [
 test("sorts by recent edits and keeps dates with missing metadata at the end", () => {
   assert.deepEqual(selectAllPages(pages, "", "all", "updatedAt").map((page) => page.id), ["db", "doc", "untitled"]);
   assert.deepEqual(pages.map((page) => page.id), ["doc", "db", "untitled"]);
+});
+
+test("requires all selected tags, including inherited tags, and counts each tag once per page", () => {
+  const tagged: NavNode[] = [
+    { ...pages[0]!, spaceId: "team", props: { tags: ["#工作", "idea"] } },
+    { ...pages[1]!, spaceId: "team", tags: ["生活"] },
+    { ...pages[2]!, tags: ["idea"] },
+  ];
+  const defaults = new Map([["team", ["工作", "读书"]]]);
+  assert.deepEqual(selectAllPages(tagged, "project", "all", "title", ["读书", "idea"], defaults).map(({ id }) => id), ["doc"]);
+  assert.deepEqual(selectAllPages(tagged, "", "all", "title", ["生活", "idea"], defaults), []);
+  const ranked = rankPageTags(tagged, defaults);
+  assert.deepEqual(new Set(ranked.slice(0, 3)), new Set(["工作", "读书", "idea"]));
+  assert.equal(ranked.at(-1), "生活");
 });
 
 test("combines title and type filters with natural title ordering", () => {

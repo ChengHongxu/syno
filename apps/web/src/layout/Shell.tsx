@@ -5,6 +5,7 @@ import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type P
 import { enqueueOfflineItem, isLikelyNetworkError } from "../lib/offline-queue.ts";
 import { XIcon } from "../components/icons.tsx";
 import type { PendingInlineComment } from "./CommentsDrawer.tsx";
+import type { InitialMemoryState } from "../proposals/memory-inbox.ts";
 import type { CategoryTab as InboxCategoryTab, InboxCounts } from "../proposals/ProposalInbox.tsx";
 import {
   applyThemePref,
@@ -264,6 +265,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [inboxTabRequest, setInboxTabRequest] = useState<{
     tab: InboxCategoryTab;
     version: number;
+    memory?: InitialMemoryState;
   } | null>(null);
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>({ proposals: 0, memoryCandidates: 0, mentions: 0, stale: 0, failedTasks: 0, total: 0 });
   const [verifyDueDays, setVerifyDueDays] = useState(90);
@@ -343,7 +345,7 @@ export default function Shell({ token, onLogout }: Props) {
     setInboxOpen(false);
     setInboxTabRequest(null);
   }, []);
-  const openInbox = useCallback((tab?: InboxCategoryTab) => {
+  const openInbox = useCallback((tab?: InboxCategoryTab, memory?: InitialMemoryState) => {
     clearActiveNode();
     setRightPanel(null);
     setSearchOpen(false);
@@ -352,7 +354,7 @@ export default function Shell({ token, onLogout }: Props) {
     setCreateOpen(false);
     setDrawerOpen(false);
     if (tab) {
-      setInboxTabRequest((prev) => ({ tab, version: (prev?.version ?? 0) + 1 }));
+      setInboxTabRequest((prev) => ({ tab, version: (prev?.version ?? 0) + 1, memory }));
     } else {
       setInboxTabRequest(null);
     }
@@ -1328,11 +1330,13 @@ export default function Shell({ token, onLogout }: Props) {
             {inboxOpen ? (
               <Suspense fallback={<PaneSkeleton label="正在载入收件箱" widths={[75, 82, 60]} />}>
                 <ProposalInbox
+                  key={inboxTabRequest?.memory ? inboxTabRequest.version : "inbox"}
                   token={token}
                   spaces={spaces}
                   activeSpaceId={defaultSpaceId}
                   initialTab={inboxTabRequest?.tab}
                   initialTabVersion={inboxTabRequest?.version}
+                  initialMemoryState={inboxTabRequest?.memory}
                   onApplied={refreshNodes}
                   getNodePath={getInboxNodePath}
                   onNavigateNode={navigateWithOptionalBlock}
@@ -1384,6 +1388,7 @@ export default function Shell({ token, onLogout }: Props) {
                       token={token}
                       initialNodeMeta={initialEditorMeta?.m}
                       initialNodeMetaFresh={initialEditorMeta?.f}
+                      spaceDefaultTags={spaces.find((space) => space.id === activeNode.spaceId)?.defaultTags}
                       onTitleChange={onEditorTitle}
                       onOpenNode={openById}
                       onNodesChanged={refreshNodes}
@@ -1596,6 +1601,7 @@ export default function Shell({ token, onLogout }: Props) {
             searchInitialMode={searchInitialMode}
             searchOpenSeq={searchOpenSeq}
             onCloseSearch={() => setSearchOpen(false)}
+            onPickMemory={(memoryId) => openInbox("memories", { tab: "active", memoryId })}
             onCreateDoc={() => void createDoc()}
             onCreateCollection={() => void createCollection()}
             onToggleFullWidth={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}

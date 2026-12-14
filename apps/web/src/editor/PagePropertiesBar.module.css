@@ -372,3 +372,16 @@
     opacity: 1;
   }
 }
+
+.tagRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  margin-block-end: var(--space-sm);
+}
+
+.tagLabel {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}

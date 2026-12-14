@@ -131,6 +131,7 @@ export async function flushOfflineQueue(opts: FlushOptions): Promise<FlushOfflin
             {
               kind: item.captureKind,
               text: item.text,
+              tags: item.tags,
               sourceUrl: item.sourceUrl,
               sourceTitle: item.sourceTitle,
             },
@@ -138,12 +139,13 @@ export async function flushOfflineQueue(opts: FlushOptions): Promise<FlushOfflin
           );
           const patches = blocks.map((block) => ({ op: "insert", block }));
           const rationale = `离线快速捕获同步：${CAPTURE_KIND_LABEL[item.captureKind]}`;
+          const append = { patches, rationale, ...(item.tags?.length ? { captureTags: item.tags } : {}) };
 
           let targetId = item.preferredInboxId;
           let patched = false;
           if (targetId) {
             try {
-              await call("node.patchBlocks", { nodeId: targetId, patches, rationale }, opts.token);
+              await call("node.patchBlocks", { nodeId: targetId, ...append }, opts.token);
               patched = true;
             } catch (patchErr) {
               if (!isNotFoundApiError(patchErr)) throw patchErr;
@@ -153,7 +155,7 @@ export async function flushOfflineQueue(opts: FlushOptions): Promise<FlushOfflin
           if (!patched) {
             const discovered = await findSpaceInbox(call, item.spaceId, opts.token);
             if (discovered) {
-              await call("node.patchBlocks", { nodeId: discovered, patches, rationale }, opts.token);
+              await call("node.patchBlocks", { nodeId: discovered, ...append }, opts.token);
               targetId = discovered;
             } else {
               const created = await call<{ node: { id: string } }>(
@@ -163,6 +165,7 @@ export async function flushOfflineQueue(opts: FlushOptions): Promise<FlushOfflin
                   type: "doc",
                   title: CAPTURE_INBOX_TITLE,
                   props: { [CAPTURE_INBOX_PROP]: true },
+                  ...(item.tags?.length ? { tags: item.tags } : {}),
                   blocks,
                 },
                 opts.token,

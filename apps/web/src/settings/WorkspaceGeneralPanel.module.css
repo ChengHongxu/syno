@@ -276,10 +276,9 @@
   gap: var(--space-xs);
   color: var(--ink-2);
   font-size: var(--text-xs);
-  white-space: nowrap;
+  flex-wrap: wrap;
+  min-width: 0;
 }
-
-.spaceMetaActions .scopeField select { height: var(--control-sm); }
 
 .guidelineBtn {
   height: var(--control-sm);
@@ -498,4 +497,9 @@
   }
 
   .spaceRow { flex-wrap: wrap; }
+}
+
+.tagCount {
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }

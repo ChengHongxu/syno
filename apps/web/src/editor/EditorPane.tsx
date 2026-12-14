@@ -111,6 +111,7 @@ interface Props {
   pageStyle?: PageStyle;
   /** 外层受控节点 props（图标、封面等变更立即双向同步） */
   nodeProps?: Record<string, unknown>;
+  spaceDefaultTags?: string[];
   /** 更新节点 props（图标、封面等）回调；缺省时由编辑器内部直接调 node.updateProps */
   onUpdateProps?: (patch: Record<string, unknown>) => Promise<void> | void;
   /** 正文字数变化时回调给顶栏 ⋯ 菜单底部展示 */
@@ -222,6 +223,7 @@ const EditorPane = memo(function EditorPane({
   onPresenceChange,
   pageStyle,
   nodeProps,
+  spaceDefaultTags,
   onUpdateProps,
   onWordCountChange,
   onMetaLoaded,
@@ -368,8 +370,7 @@ const EditorPane = memo(function EditorPane({
   const handleUpdateProps = useCallback(
     (patch: Record<string, unknown>) => {
       if (onUpdateProps) {
-        void onUpdateProps(patch);
-        return;
+        return onUpdateProps(patch);
       }
       const prev = nodeMetaRef.current?.props ?? {};
       const next: Record<string, unknown> = { ...prev };
@@ -378,7 +379,7 @@ const EditorPane = memo(function EditorPane({
         else next[k] = v;
       }
       setNodeMeta((cur) => (cur ? { ...cur, props: next } : cur));
-      void callOp<{ node: NodeMeta }>("node.updateProps", { nodeId, props: patch }, token)
+      return callOp<{ node: NodeMeta }>("node.updateProps", { nodeId, props: patch }, token)
         .then((res) => {
           setNodeMeta((cur) =>
             cur ? { ...cur, props: res.node.props, updatedAt: res.node.updatedAt } : res.node,
@@ -902,7 +903,10 @@ const EditorPane = memo(function EditorPane({
             />
             <Suspense fallback={null}>
               <PagePropertiesBar
+                token={token}
                 props={effectiveProps}
+                ownTags={effectiveProps?.tags}
+                spaceDefaultTags={spaceDefaultTags}
                 readOnly={isLocked}
                 onUpdateProps={handleUpdateProps}
               />

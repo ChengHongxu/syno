@@ -139,6 +139,7 @@ export interface ShellModalsProps {
   searchInitialMode: SearchFilterMode;
   searchOpenSeq: number;
   onCloseSearch: () => void;
+  onPickMemory: (memoryId: string) => void;
   onCreateDoc: () => void;
   onCreateCollection: () => void;
   onToggleFullWidth: () => void;
@@ -230,6 +231,7 @@ export default function ShellModals(props: ShellModalsProps) {
     searchInitialMode,
     searchOpenSeq,
     onCloseSearch,
+    onPickMemory,
     onCreateDoc,
     onCreateCollection,
     onToggleFullWidth,
@@ -433,6 +435,7 @@ export default function ShellModals(props: ShellModalsProps) {
       {allPagesOpen && (
         <AllPagesModal
           nodes={allPagesNodes}
+          spaces={spaces}
           spaceName={spaceName}
           onClose={onCloseAllPages}
           onOpenNode={onOpenById}
@@ -450,6 +453,7 @@ export default function ShellModals(props: ShellModalsProps) {
           nodes={nodes}
           commands={paletteCommands}
           onClose={onCloseSearch}
+          onPickMemory={onPickMemory}
           onPick={(id, blockId) => {
             onCloseSearch();
             onOpenById(id, blockId);
@@ -516,6 +520,7 @@ export default function ShellModals(props: ShellModalsProps) {
           themePref={themePref}
           onChangeTheme={onChangeTheme}
           onRefreshSpaces={onRefreshSpaces}
+          onTagsChanged={onRefreshNodes}
           initialTab={settingsState.tab}
           initialObject={settingsState.object}
           initialPrincipalId={settingsState.principalId}

@@ -9,6 +9,8 @@
  *   摘录 → blockquote › paragraph（正文）+ paragraph（来源链接）
  */
 
+import { extractCaptureTags, normalizeTags } from "../lib/tags.ts";
+
 export type CaptureKind = "note" | "todo" | "quote";
 
 export const CAPTURE_KIND_LABEL: Record<CaptureKind, string> = {
@@ -66,13 +68,23 @@ function safeUrl(raw: string | undefined): string | null {
 export interface CaptureDraft {
   kind: CaptureKind;
   text: string;
+  tags?: string[];
   /** 摘录来源（分享进来的网页地址等），只接受 http/https */
   sourceUrl?: string;
   sourceTitle?: string;
 }
 
+export function prepareCaptureDraft(draft: CaptureDraft): CaptureDraft & { tags: string[] } {
+  const inline = extractCaptureTags(draft.text);
+  return { ...draft, text: inline.text, tags: normalizeTags([...(draft.tags ?? []), ...inline.tags]) };
+}
+
 export function buildCaptureBlocks(draft: CaptureDraft, now = new Date()): CaptureInputBlock[] {
   const stamp = `${captureStamp(now)} · ${CAPTURE_KIND_LABEL[draft.kind]}`;
+  const header: Inline[] = [{ type: "text", text: stamp, marks: ["bold"] }];
+  if (draft.tags?.length) {
+    header.push({ type: "text", text: " · " + draft.tags.map((tag) => "#" + tag).join(" "), marks: ["code"] });
+  }
   const body = linesToInline(draft.text.trim());
   const url = safeUrl(draft.sourceUrl);
 
@@ -83,6 +95,7 @@ export function buildCaptureBlocks(draft: CaptureDraft, now = new Date()): Captu
       .map((l) => l.replace(/^\s*(?:[-*]\s*)?(?:\[\s?\]\s*)?/, "").trim())
       .filter(Boolean);
     return [
+      ...(draft.tags?.length ? [{ type: "paragraph", content: header }] : []),
       {
         type: "taskList",
         children: items.map((t) => ({
@@ -96,7 +109,7 @@ export function buildCaptureBlocks(draft: CaptureDraft, now = new Date()): Captu
 
   if (draft.kind === "quote") {
     const children: CaptureInputBlock[] = [{ type: "paragraph", content: body }];
-    const source: Inline[] = [{ type: "text", text: `${stamp}`, marks: ["bold"] }];
+    const source = header;
     if (url) {
       source.push({ type: "text", text: " · " });
       source.push({
@@ -111,7 +124,7 @@ export function buildCaptureBlocks(draft: CaptureDraft, now = new Date()): Captu
     return [{ type: "blockquote", children }];
   }
 
-  const content: Inline[] = [{ type: "text", text: stamp, marks: ["bold"] }];
+  const content = header;
   if (body.length) content.push({ type: "hardBreak" }, ...body);
   if (url) {
     content.push({ type: "hardBreak" });

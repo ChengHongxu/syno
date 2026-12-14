@@ -1,4 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { TagInput } from "../components/TagInput.tsx";
+import { normalizeTag } from "../lib/tags.ts";
+import { useWorkspaceTags } from "../lib/useWorkspaceTags.ts";
 import { Button } from "@syno/ui";
 import { callOp, SynoApiError } from "../lib/api.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -29,8 +32,9 @@ export interface WorkspaceGeneralPanelProps {
   token: string;
   spaceId: string | null;
   spaceName: string;
-  spaces?: Array<{ id: string; name: string }>;
+  spaces?: SpaceItem[];
   onRefreshSpaces?: () => void;
+  onTagsChanged?: () => void;
   onOpenTab?: (tab: "export" | "import" | "members" | "permissions") => void;
 }
 
@@ -40,13 +44,34 @@ export default function WorkspaceGeneralPanel({
   spaceName,
   spaces: initialSpaces,
   onRefreshSpaces,
+  onTagsChanged,
   onOpenTab,
 }: WorkspaceGeneralPanelProps) {
   const [spaceList, setSpaceList] = useState<SpaceItem[]>(() => initialSpaces ?? []);
   const [humanCount, setHumanCount] = useState<number | null>(null);
   const [agentCount, setAgentCount] = useState<number | null>(null);
   const [newSpaceName, setNewSpaceName] = useState("");
-  const [newSpaceScope, setNewSpaceScope] = useState("");
+  const [newSpaceTags, setNewSpaceTags] = useState<string[]>([]);
+  const [tagSearch, setTagSearch] = useState("");
+  const [tagVersion, setTagVersion] = useState(0);
+  const tagNeedle = tagSearch.trim().replace(/^#+\s*/, "");
+  const { tags: countedTags, error: tagListError } = useWorkspaceTags(token, 200, tagVersion, tagNeedle);
+  const tags = useMemo(() => {
+    const visible = new Map(countedTags.map((summary) => [summary.tag, summary]));
+    const needle = tagNeedle.toLocaleLowerCase();
+    for (const space of spaceList) {
+      for (const tag of space.defaultTags ?? []) {
+        if (!visible.has(tag) && tag.toLocaleLowerCase().includes(needle)) {
+          visible.set(tag, { tag, nodeCount: 0, memoryCount: 0, totalCount: 0 });
+        }
+      }
+    }
+    return [...visible.values()];
+  }, [countedTags, spaceList, tagNeedle]);
+  const [tagEdit, setTagEdit] = useState<{ from: string; to: string } | null>(null);
+  const [tagRemoval, setTagRemoval] = useState<string | null>(null);
+  const [tagBusy, setTagBusy] = useState(false);
+  const [tagFeedback, setTagFeedback] = useState<{ message: string; error?: boolean } | null>(null);
   const [updatingSpaceId, setUpdatingSpaceId] = useState<string | null>(null);
   const [readOnlySpaces, setReadOnlySpaces] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
@@ -56,9 +81,9 @@ export default function WorkspaceGeneralPanel({
   const [freezeBusy, setFreezeBusy] = useState(false);
   const [freezeConfirmOpen, setFreezeConfirmOpen] = useState(false);
   const [freezeError, setFreezeError] = useState<string | null>(null);
-  const [automationPolicy, setV1] = useState<{ scheduledDispatchEnabled: boolean; canManage: boolean } | null>(null);
-  const [automationPolicyBusy, setV1Busy] = useState(false);
-  const [automationPolicyError, setV1Error] = useState<string | null>(null);
+  const [automationPolicy, setAutomationPolicy] = useState<{ scheduledDispatchEnabled: boolean; canManage: boolean } | null>(null);
+  const [automationPolicyBusy, setAutomationPolicyBusy] = useState(false);
+  const [automationPolicyError, setAutomationPolicyError] = useState<string | null>(null);
   const [guidelinesSpace, setGuidelinesSpace] = useState<{ id: string; name: string } | null>(null);
   const mutationGeneration = useRef({ spaces: 0, automationPolicy: 0 });
 
@@ -108,54 +133,55 @@ export default function WorkspaceGeneralPanel({
       // 若接口受限，保留外部传入的空间列表
     });
 
-    setV1(null);
-    setV1Error(null);
+    setAutomationPolicy(null);
+    setAutomationPolicyError(null);
     void callOp<{ scheduledDispatchEnabled: boolean; canManage: boolean }>("workspace.getAutomationPolicy", {}, token)
       .then((state) => {
-        if (current && generation.automationPolicy === mutationGeneration.current.automationPolicy) setV1(state);
+        if (current && generation.automationPolicy === mutationGeneration.current.automationPolicy) setAutomationPolicy(state);
       })
       .catch((err: unknown) => {
         if (current && generation.automationPolicy === mutationGeneration.current.automationPolicy) {
-          setV1Error(err instanceof SynoApiError && err.code === "forbidden"
-            ? "当前权限无法查看托管状态。" : "无法读取托管状态。");
+          setAutomationPolicyError(err instanceof SynoApiError && err.code === "forbidden"
+            ? "当前权限无法查看定时派单状态。" : "无法读取定时派单状态。");
         }
       });
     return () => { current = false; };
   }, [token]);
 
-  async function toggleV1() {
+  async function toggleAutomationPolicy() {
     if (!automationPolicy?.canManage || automationPolicyBusy) return;
-    setV1Busy(true);
-    setV1Error(null);
+    setAutomationPolicyBusy(true);
+    setAutomationPolicyError(null);
     try {
       const next = await callOp<{ scheduledDispatchEnabled: boolean }>("workspace.setAutomationPolicy", { scheduledDispatchEnabled: !automationPolicy.scheduledDispatchEnabled }, token);
       mutationGeneration.current.automationPolicy += 1;
-      setV1({ ...automationPolicy, scheduledDispatchEnabled: next.scheduledDispatchEnabled });
+      setAutomationPolicy({ ...automationPolicy, scheduledDispatchEnabled: next.scheduledDispatchEnabled });
     } catch (err) {
       if (err instanceof SynoApiError && err.code === "forbidden") {
         mutationGeneration.current.automationPolicy += 1;
-        setV1({ ...automationPolicy, canManage: false });
+        setAutomationPolicy({ ...automationPolicy, canManage: false });
       } else {
-        setV1Error("无法更新派发状态，请重试。");
+        setAutomationPolicyError("无法更新派发状态，请重试。");
       }
     } finally {
-      setV1Busy(false);
+      setAutomationPolicyBusy(false);
     }
   }
 
   async function handleCreateSpace(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = newSpaceName.trim();
-    if (!trimmed) return;
+    if (!trimmed || creating || tagBusy) return;
     setCreating(true);
     setError(null);
     setStatusMsg(null);
     try {
-      const data = await callOp<{ space: SpaceItem }>("space.create", { name: trimmed, defaultTags: newSpaceScope.split(",") }, token);
+      const data = await callOp<{ space: SpaceItem }>("space.create", { name: trimmed, defaultTags: newSpaceTags }, token);
       mutationGeneration.current.spaces += 1;
       setSpaceList((prev) => [...prev, data.space]);
       setNewSpaceName("");
-      setNewSpaceScope("");
+      setNewSpaceTags([]);
+      setTagVersion((version) => version + 1);
       setStatusMsg(`已创建空间「${data.space.name}」`);
       onRefreshSpaces?.();
     } catch (err) {
@@ -165,8 +191,8 @@ export default function WorkspaceGeneralPanel({
     }
   }
 
-  async function updateSpaceScope(space: SpaceItem, defaultTags: string[]) {
-    if (updatingSpaceId || space.defaultTags?.join(",") === defaultTags.join(",")) return;
+  async function updateSpaceTags(space: SpaceItem, defaultTags: string[]) {
+    if (updatingSpaceId || tagBusy) return;
     setUpdatingSpaceId(space.id);
     setError(null);
     setStatusMsg(null);
@@ -174,17 +200,42 @@ export default function WorkspaceGeneralPanel({
       const data = await callOp<{ space: SpaceItem }>("space.update", { spaceId: space.id, defaultTags }, token);
       mutationGeneration.current.spaces += 1;
       setSpaceList((list) => list.map((item) => item.id === space.id ? data.space : item));
-      setStatusMsg("已更新「" + space.name + "」的默认归属");
+      setTagVersion((version) => version + 1);
+      setStatusMsg("已更新「" + space.name + "」的默认标签");
       onRefreshSpaces?.();
     } catch (err) {
       if (err instanceof SynoApiError && err.code === "forbidden") {
         setReadOnlySpaces((ids) => [...ids, space.id]);
-        setError("当前权限无法修改此空间的默认归属。");
+        setError("当前权限无法修改此空间的默认标签。");
       } else {
-        setError("更新空间的默认归属失败，请重试。");
+        setError("更新空间的默认标签失败，请重试。");
       }
     } finally {
       setUpdatingSpaceId(null);
+    }
+  }
+
+  async function renameTag(fromTag: string, toTag: string | null) {
+    if (tagBusy || creating || updatingSpaceId) return;
+    setTagBusy(true);
+    setTagFeedback(null);
+    try {
+      const result = await callOp<{ updatedSpaces: number; updatedNodes: number; updatedMemories: number }>(
+        "tag.rename", { fromTag, toTag }, token,
+      );
+      const generation = ++mutationGeneration.current.spaces;
+      setTagEdit(null);
+      setTagVersion((version) => version + 1);
+      onRefreshSpaces?.();
+      onTagsChanged?.();
+      void callOp<{ spaces: SpaceItem[] }>("space.list", {}, token).then((response) => {
+        if (generation === mutationGeneration.current.spaces) setSpaceList(response.spaces);
+      }).catch(() => {});
+      setTagFeedback({ message: `已更新 ${result.updatedSpaces} 个空间、${result.updatedNodes} 篇文档、${result.updatedMemories} 条记忆。` });
+    } catch (err) {
+      setTagFeedback({ message: err instanceof Error ? err.message : "无法更新标签，请重试。", error: true });
+    } finally {
+      setTagBusy(false);
     }
   }
 
@@ -275,16 +326,17 @@ export default function WorkspaceGeneralPanel({
         </section>
 
         <section className={styles.section} aria-labelledby="general-automationPolicy-heading">
-          <h3 id="general-automationPolicy-heading" className={styles.sectionTitle}>定时派发</h3>
+          <h3 id="general-automationPolicy-heading" className={styles.sectionTitle}>内置定时 Agent 派单</h3>
           <div className={styles.freezeCard}>
             <div className={styles.kvInfo}>
               {automationPolicy && <span className={styles.kvLabel}>{automationPolicy.scheduledDispatchEnabled ? "派发已开启" : "派发已关闭"}</span>}
-              <span className={styles.kvHint}>控制本工作区是否运行定时智能体派发任务。</span>
+              <span className={styles.kvHint}>开启后工作空间按计划自动触发定时 Agent 任务；暂停后仅响应手动或外部 API 触发。</span>
               {automationPolicy && !automationPolicy.canManage && <span className={styles.kvHint}>仅工作区所有者可修改。</span>}
             </div>
             {automationPolicy?.canManage && (
-              <Button type="button" variant="secondary" size="sm" disabled={automationPolicyBusy} onClick={() => void toggleV1()}>
-                {automationPolicyBusy ? "更新中…" : automationPolicy.scheduledDispatchEnabled ? "关闭派发" : "开启派发"}
+              <Button type="button" variant="secondary" size="sm" role="switch" aria-label="内置定时 Agent 派单"
+                aria-checked={automationPolicy.scheduledDispatchEnabled} disabled={automationPolicyBusy} onClick={() => void toggleAutomationPolicy()}>
+                {automationPolicyBusy ? "更新中…" : automationPolicy.scheduledDispatchEnabled ? "暂停派单" : "开启派单"}
               </Button>
             )}
           </div>
@@ -306,19 +358,21 @@ export default function WorkspaceGeneralPanel({
               maxLength={200}
               disabled={creating}
             />
-            <label className={styles.scopeField}>默认标签（逗号分隔）
-              <input className={styles.input} value={newSpaceScope} disabled={creating}
-                onChange={(event) => setNewSpaceScope(event.target.value)} />
-            </label>
+            <div className={styles.scopeField}>
+              <span>空间默认继承标签</span>
+              <TagInput token={token} value={newSpaceTags} disabled={creating || tagBusy} label="新空间的默认标签"
+                onChange={setNewSpaceTags} />
+            </div>
             <button
               type="submit"
               className={styles.primaryBtn}
-              disabled={creating || !newSpaceName.trim()}
+              disabled={creating || tagBusy || !newSpaceName.trim()}
             >
               {creating ? "创建中…" : "新建空间"}
             </button>
           </form>
 
+          <p className={styles.kvHint}>放入该空间的文档自动继承这些标签（可留空）</p>
           {error && (
             <div className={styles.errorBox} role="alert">{error}</div>
           )}
@@ -337,13 +391,12 @@ export default function WorkspaceGeneralPanel({
                       {active && <span className={styles.currentBadge}>当前空间</span>}
                     </div>
                     <div className={styles.spaceMetaActions}>
-                      {s.defaultTags && (
-                        <label className={styles.scopeField}>默认标签（逗号分隔）
-                          <input key={s.defaultTags.join(",")} className={styles.input} aria-label={s.name + "的默认标签"}
-                            defaultValue={s.defaultTags.join(",")} disabled={updatingSpaceId !== null || readOnlySpaces.includes(s.id)}
-                            onBlur={(event) => void updateSpaceScope(s, event.target.value.split(","))} />
-                        </label>
-                      )}
+                      <div className={styles.scopeField}>
+                        <span>默认继承标签</span>
+                        <TagInput token={token} value={s.defaultTags ?? []} label={s.name + "的默认标签"}
+                          disabled={updatingSpaceId !== null || tagBusy} readOnly={readOnlySpaces.includes(s.id)}
+                          onChange={(next) => void updateSpaceTags(s, next)} />
+                      </div>
                       {s.createdAt && (
                         <span className={styles.spaceDate}>
                           创建于 {new Date(s.createdAt).toLocaleDateString("zh-CN")}
@@ -366,6 +419,52 @@ export default function WorkspaceGeneralPanel({
             <p className={styles.emptyText}>当前工作区暂无可展示的空间。</p>
           )}
         </section>
+
+        <section className={styles.section} aria-labelledby="general-tags-heading">
+          <h3 id="general-tags-heading" className={styles.sectionTitle}>工作区标签管理</h3>
+          <input type="search" className={styles.input} value={tagSearch} maxLength={200}
+            onChange={(event) => setTagSearch(event.target.value)} placeholder="查找标签…" aria-label="查找工作区标签" />
+          {tagListError && <p className={styles.errorBox} role="alert">无法加载标签，请稍后重试。</p>}
+          {tagFeedback && <p className={tagFeedback.error ? styles.errorBox : styles.statusBox}
+            role={tagFeedback.error ? "alert" : "status"}>{tagFeedback.message}</p>}
+          {tags.length ? (
+            <ul className={styles.spaceList} aria-label="工作区标签">
+              {tags.map(({ tag, nodeCount, memoryCount }) => (
+                <li className={styles.spaceRow} key={tag}>
+                  <span className={styles.tagCount}>#{tag} · {nodeCount} 篇文档 / {memoryCount} 条记忆</span>
+                  {tagEdit?.from === tag ? (
+                    <form className={styles.spaceMetaActions} onSubmit={(event) => {
+                      event.preventDefault();
+                      const to = normalizeTag(tagEdit.to);
+                      if (to && to !== tag) void renameTag(tag, to);
+                    }}>
+                      <input className={styles.input} value={tagEdit.to} aria-label={"#" + tag + " 的新名称"} autoFocus
+                        disabled={tagBusy} onChange={(event) => setTagEdit({ from: tag, to: event.target.value })} />
+                      <Button type="submit" size="sm" variant="secondary" disabled={tagBusy || creating || Boolean(updatingSpaceId) || !normalizeTag(tagEdit.to) || normalizeTag(tagEdit.to) === tag}>保存</Button>
+                      <Button type="button" size="sm" disabled={tagBusy} onClick={() => setTagEdit(null)}>取消</Button>
+                    </form>
+                  ) : (
+                    <div className={styles.spaceMetaActions}>
+                      <Button type="button" size="sm" variant="secondary" disabled={tagBusy}
+                        onClick={() => { setTagFeedback(null); setTagEdit({ from: tag, to: tag }); }}>重命名/合并</Button>
+                      <Button type="button" size="sm" variant="ghost" disabled={tagBusy || creating || Boolean(updatingSpaceId)}
+                        onClick={() => setTagRemoval(tag)}>移除标签</Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : !tagListError && <p className={styles.emptyText}>{tagSearch ? "没有匹配的标签。" : "暂无标签。"}</p>}
+        </section>
+        {tagRemoval !== null && (
+          <ConfirmDialog open danger title="移除标签" confirmLabel="移除标签"
+            message={`从你可以编辑的文档、记忆和空间默认标签中移除 #${tagRemoval}。`}
+            onCancel={() => setTagRemoval(null)} onConfirm={() => {
+              const tag = tagRemoval;
+              setTagRemoval(null);
+              void renameTag(tag, null);
+            }} />
+        )}
 
         {/* 快捷迁移与导出入口 */}
         {onOpenTab && (

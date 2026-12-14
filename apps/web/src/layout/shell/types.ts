@@ -11,12 +11,14 @@ export interface NavNode {
   reviewState?: string;
   excerpt?: string;
   props?: Record<string, unknown>;
+  tags?: string[];
   updatedAt?: string;
 }
 
 export interface SpaceRow {
   id: string;
   name: string;
+  defaultTags?: string[];
 }
 
 /** 顶栏下方的提示：一句结论，必要时附逐条明细和修改建议 */

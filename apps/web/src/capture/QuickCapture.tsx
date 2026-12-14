@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { TagInput } from "../components/TagInput.tsx";
+import { MAX_TAGS } from "../lib/tags.ts";
 import { callOp } from "../lib/api.ts";
 import { enqueueOfflineItem, isLikelyNetworkError } from "../lib/offline-queue.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
@@ -6,6 +8,7 @@ import { BoltIcon, XIcon } from "../components/icons.tsx";
 import {
   buildCaptureBlocks,
   captureIsEmpty,
+  prepareCaptureDraft,
   CAPTURE_INBOX_PROP,
   CAPTURE_INBOX_TITLE,
   CAPTURE_KIND_LABEL,
@@ -69,6 +72,7 @@ export default function QuickCapture({
   const [text, setText] = useState(initial?.text ?? "");
   const [sourceUrl, setSourceUrl] = useState(initial?.sourceUrl ?? "");
   const [sourceTitle, setSourceTitle] = useState(initial?.sourceTitle ?? "");
+  const [tags, setTags] = useState(initial?.tags ?? []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
@@ -90,7 +94,7 @@ export default function QuickCapture({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const draft: CaptureDraft = { kind, text, sourceUrl, sourceTitle };
+  const draft = prepareCaptureDraft({ kind, text, sourceUrl, sourceTitle, tags });
   const empty = captureIsEmpty(draft);
 
   async function findInbox(): Promise<{ id: string; title: string } | null> {
@@ -120,6 +124,10 @@ export default function QuickCapture({
   async function submit(e?: FormEvent) {
     e?.preventDefault();
     if (empty || saving) return;
+    if (draft.tags.length > MAX_TAGS) {
+      setError("最多添加 50 个标签");
+      return;
+    }
     if (!spaceId) {
       setError("工作空间还没加载好，请稍后再试。");
       return;
@@ -138,7 +146,8 @@ export default function QuickCapture({
           spaceId,
           preferredInboxId: localInbox?.id ?? null,
           captureKind: kind,
-          text,
+          text: draft.text,
+          tags: draft.tags,
           sourceUrl: sourceUrl || undefined,
           sourceTitle: sourceTitle || undefined,
         });
@@ -149,6 +158,7 @@ export default function QuickCapture({
       setQueuedCount((n) => n + 1);
       setError(null);
       setText("");
+      setTags([]);
       setSourceUrl("");
       setSourceTitle("");
       onQueued?.();
@@ -173,6 +183,7 @@ export default function QuickCapture({
           {
             nodeId: existingInbox.id,
             patches: blocks.map((block) => ({ op: "insert", block })),
+            ...(draft.tags.length ? { captureTags: draft.tags } : {}),
             rationale: `快速捕获：${CAPTURE_KIND_LABEL[kind]}`,
           },
           token,
@@ -187,6 +198,7 @@ export default function QuickCapture({
             type: "doc",
             title: CAPTURE_INBOX_TITLE,
             props: { [CAPTURE_INBOX_PROP]: true },
+            tags: draft.tags,
             blocks,
           },
           token,
@@ -202,6 +214,7 @@ export default function QuickCapture({
         count: (prev?.count ?? 0) + 1,
       }));
       setText("");
+      setTags([]);
       setSourceUrl("");
       setSourceTitle("");
     } catch (err) {
@@ -267,6 +280,8 @@ export default function QuickCapture({
             rows={kind === "todo" ? 5 : 4}
             aria-label={`${CAPTURE_KIND_LABEL[kind]}内容`}
           />
+
+          <TagInput token={token} value={tags} onChange={setTags} disabled={saving} label="速记标签" />
 
           {kind !== "todo" && (
             <div className={styles.sourceRow}>

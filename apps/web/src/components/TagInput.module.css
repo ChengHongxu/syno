@@ -1,0 +1,116 @@
+.tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.chip,
+.inherited,
+.filter {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  gap: var(--space-xs);
+  padding: var(--space-2xs) var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  color: var(--ink-2);
+  background: var(--surface-sunk);
+  overflow-wrap: anywhere;
+}
+
+.inherited {
+  border-style: dashed;
+  color: var(--ink-3);
+  background: transparent;
+}
+
+.filter,
+.remove {
+  cursor: pointer;
+  font: inherit;
+}
+
+.filter:hover,
+.filter[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--ink);
+  border-color: var(--focus);
+}
+
+.remove {
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  padding: 0 var(--space-2xs);
+  color: var(--ink-2);
+  background: transparent;
+  border-radius: var(--radius-pill);
+}
+
+.remove:hover {
+  background: var(--hover);
+}
+
+.entry {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-sm);
+  padding: var(--space-2xs) var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+}
+
+.input:focus-visible,
+.filter:focus-visible,
+.remove:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.suggestions {
+  position: absolute;
+  inset: calc(100% + var(--space-xs)) auto auto 0;
+  z-index: var(--z-popover);
+  min-width: 100%;
+  width: max-content;
+  max-width: min(100vw, 18rem);
+  padding: var(--space-xs);
+  margin: 0;
+  list-style: none;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.suggestions li {
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.suggestions li:hover,
+.suggestions li[aria-selected="true"] {
+  background: var(--hover);
+}
+
+.error {
+  color: var(--danger);
+  font-size: var(--text-xs);
+}

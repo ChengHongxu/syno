@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, EmptyState, Modal, Tag, Textarea } from "@syno/ui";
+import { TagInput } from "../components/TagInput.tsx";
+import { TagFilters } from "../components/TagFilters.tsx";
+import { useWorkspaceTags } from "../lib/useWorkspaceTags.ts";
 import { callOp } from "../lib/api.ts";
 import { MemoryInboxDetail, type MemoryPrincipal } from "./MemoryInboxDetail.tsx";
 import type { InboxSpaceOption } from "./inbox-space.ts";
 import {
   MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, MEMORY_STATUS_LABELS, MEMORY_TAB_STATUSES,
   matchesMemoryFilters, memoryListFilters, memoryStatusLabel,
-  type MemoryItem, type MemoryStatus, type MemoryTab, type ScopeFilter,
+  SENSITIVITY_LABELS, type InitialMemoryState, type MemoryItem, type MemoryStatus, type MemoryTab,
 } from "./memory-inbox.ts";
 import styles from "./MemoryInboxSection.module.css";
 
@@ -20,6 +23,8 @@ interface Props {
   token: string;
   spaces: InboxSpaceOption[];
   spaceFilter: string;
+  activeSpaceId?: string | null;
+  initialMemoryState?: InitialMemoryState;
   getNodePath?: (nodeId: string) => string | undefined;
   onNavigateNode?: (nodeId: string) => void;
   refreshVersion: number;
@@ -36,16 +41,16 @@ type Pages = Partial<Record<MemoryStatus, Page>>;
 interface MemoryQuery {
   token: string;
   tab: MemoryTab;
-  scope: ScopeFilter;
+  tags: readonly string[];
   spaceFilter: string;
 }
 
-async function loadPages({ token, tab, scope, spaceFilter }: MemoryQuery, previous: Pages) {
+async function loadPages({ token, tab, tags, spaceFilter }: MemoryQuery, previous: Pages) {
   const pages = await Promise.all(MEMORY_TAB_STATUSES[tab].map(async (status) => {
     const current = previous[status];
     if (current && !current.nextCursor) return [status, current] as const;
     const page = await callOp<Page>("memory.list", {
-      ...memoryListFilters(status, scope, spaceFilter),
+      ...memoryListFilters(status, tags, spaceFilter),
       ...(current?.nextCursor ? { cursor: current.nextCursor } : {}),
     }, token);
     return [status, { ...page, memories: [...(current?.memories ?? []), ...page.memories] }] as const;
@@ -54,17 +59,20 @@ async function loadPages({ token, tab, scope, spaceFilter }: MemoryQuery, previo
 }
 
 export default function MemoryInboxSection(props: Props) {
-  const { token, spaceFilter, refreshVersion, onMutated, spaces, getNodePath, onNavigateNode } = props;
-  const [tab, setTab] = useState<MemoryTab>("candidate");
-  const [scope, setScope] = useState<ScopeFilter>("all");
+  const { token, spaceFilter, activeSpaceId, initialMemoryState, refreshVersion, onMutated, spaces, getNodePath, onNavigateNode } = props;
+  const [tab, setTab] = useState<MemoryTab>(initialMemoryState?.tab ?? "candidate");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const { tags: workspaceTags } = useWorkspaceTags(token, 100, refreshVersion);
   const [principals, setPrincipals] = useState<MemoryPrincipal[]>([]);
   const [creating, setCreating] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialMemoryState?.memoryId ?? null);
+  const requestedId = useRef(initialMemoryState?.memoryId);
   const [result, setResult] = useState<{ query: MemoryQuery; pages: Pages } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const query = useMemo(() => ({ token, tab, scope, spaceFilter }), [token, tab, scope, spaceFilter]);
+  const query = useMemo(() => ({ token, tab, tags: selectedTags, spaceFilter }), [token, tab, selectedTags, spaceFilter]);
+  const spaceTags = useMemo(() => new Map(spaces.map((space) => [space.id, space.defaultTags])), [spaces]);
   const listSeqRef = useRef(0);
   const loadedDepth = useRef({ query, depth: 1 });
   const lastSpace = useRef(spaceFilter);
@@ -74,10 +82,11 @@ export default function MemoryInboxSection(props: Props) {
   const items = useMemo(() => {
     if (result?.query.token !== token) return [];
     const visible = Object.values(result.pages).flatMap((page) => page.memories)
-      .filter((item) => matchesMemoryFilters(item, tab, scope, spaceFilter));
+      .filter((item) => result.query === query || matchesMemoryFilters(item, tab, selectedTags, spaceFilter,
+        item.visibility === "project" ? spaceTags.get(item.spaceId ?? "") : undefined));
     return [...new Map(visible.map((item) => [item.memoryId, item])).values()]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.memoryId.localeCompare(a.memoryId));
-  }, [result, token, tab, scope, spaceFilter]);
+  }, [result, token, tab, selectedTags, spaceFilter, spaceTags, query]);
   const selected = items.find((item) => item.memoryId === selectedId);
 
   const loadList = useCallback(async (previous?: Pages) => {
@@ -92,6 +101,14 @@ export default function MemoryInboxSection(props: Props) {
         if (seq !== listSeqRef.current) return;
         pages = await loadPages(query, pages);
       }
+      const id = requestedId.current;
+      if (id && tab === "active" && !query.tags.length && query.spaceFilter === "all" &&
+        !pages.active?.memories.some((item) => item.memoryId === id)) {
+        const item = await callOp<MemoryItem>("memory.get", { memoryId: id }, token).catch(() => null);
+        if (item?.status === "active" && pages.active) {
+          pages = { ...pages, active: { ...pages.active, memories: [...pages.active.memories, item] } };
+        }
+      }
       if (seq !== listSeqRef.current) return;
       loadedDepth.current = { query, depth: previous ? depth + 1 : depth };
       setResult({ query, pages });
@@ -101,7 +118,7 @@ export default function MemoryInboxSection(props: Props) {
     } finally {
       if (seq === listSeqRef.current) setLoading(false);
     }
-  }, [query]);
+  }, [query, tab, token]);
 
   useEffect(() => {
     void loadList();
@@ -111,6 +128,7 @@ export default function MemoryInboxSection(props: Props) {
   useEffect(() => {
     if (lastSpace.current === spaceFilter) return;
     lastSpace.current = spaceFilter;
+    requestedId.current = undefined;
     if (!selected) setSelectedId(null);
   }, [spaceFilter, selected]);
 
@@ -130,14 +148,15 @@ export default function MemoryInboxSection(props: Props) {
     return () => { current = false; };
   }, [token]);
 
-  function changeFilters(nextTab: MemoryTab, nextScope: ScopeFilter) {
-    if (nextTab === tab && nextScope === scope) return;
-    if (!selected || !matchesMemoryFilters(selected, nextTab, nextScope, spaceFilter)) setSelectedId(null);
+  function changeFilters(nextTab: MemoryTab, nextTags: string[]) {
+    if (nextTab === tab && nextTags === selectedTags) return;
+    requestedId.current = undefined;
     setTab(nextTab);
-    setScope(nextScope);
+    setSelectedTags(nextTags);
   }
 
   function backToList() {
+    requestedId.current = undefined;
     focusOnBack.current = selectedId;
     setSelectedId(null);
   }
@@ -148,16 +167,16 @@ export default function MemoryInboxSection(props: Props) {
         <div className={styles.filters} role="group" aria-label="记忆状态">
           {(Object.keys(MEMORY_TAB_STATUSES) as MemoryTab[]).map((value) => (
             <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={tab === value}
-              onClick={() => changeFilters(value, scope)}>
+              onClick={() => changeFilters(value, selectedTags)}>
               {MEMORY_STATUS_LABELS[value]}
             </Button>
           ))}
         </div>
         <Button type="button" size="sm" variant="secondary" onClick={() => setCreating(true)}>+ 记录记忆</Button>
-        <label className={styles.field}>按标签筛选
-          <input defaultValue={scope === "all" ? "" : scope}
-            onBlur={(event) => changeFilters(tab, event.target.value.trim() || "all")} />
-        </label>
+      </div>
+      <div className={styles.tagFilters}>
+        <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags}
+          onChange={(tags) => changeFilters(tab, tags)} resetLabel="全部" />
       </div>
 
       <div className={styles.split} data-detail={Boolean(selected) || undefined}>
@@ -169,10 +188,10 @@ export default function MemoryInboxSection(props: Props) {
                 return (
                   <li key={item.memoryId}>
                     <button type="button" className={styles.item} aria-current={item === selected || undefined}
-                      data-memory-id={item.memoryId} onClick={() => setSelectedId(item.memoryId)}>
+                      data-memory-id={item.memoryId} onClick={() => { requestedId.current = undefined; setSelectedId(item.memoryId); }}>
                       <span className={styles.preview}>{item.content}</span>
                       <span className={styles.tags}>
-                        {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">{tag}</Tag>)}
+                        {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">#{tag}</Tag>)}
                         <span>{MEMORY_KIND_LABELS[item.kind]}</span>
                         {statusLabel !== MEMORY_STATUS_LABELS[tab] && <Tag size="sm">{statusLabel}</Tag>}
                       </span>
@@ -199,7 +218,7 @@ export default function MemoryInboxSection(props: Props) {
           {selected ? (
             <>
               <Button type="button" size="sm" variant="ghost" className={styles.back} onClick={backToList}>返回列表</Button>
-              <MemoryInboxDetail key={selected.memoryId} item={selected} token={token} spaces={spaces} principals={principals}
+              <MemoryInboxDetail key={selected.memoryId} item={selected} token={token} spaces={spaces} activeSpaceId={activeSpaceId} principals={principals}
                 getNodePath={getNodePath} onNavigateNode={onNavigateNode} onMutated={onMutated}
                 onReload={() => setRetry((value) => value + 1)} />
             </>
@@ -208,12 +227,13 @@ export default function MemoryInboxSection(props: Props) {
       </div>
 
       {creating && (
-        <CreateMemory token={token} scopeFilter={scope} spaceFilter={spaceFilter} onClose={() => setCreating(false)}
+        <CreateMemory token={token} initialTags={selectedTags} spaceFilter={spaceFilter} onClose={() => setCreating(false)}
           onCreated={(memoryId) => {
             listSeqRef.current += 1;
             setCreating(false);
             setTab("candidate");
-            setScope("all");
+            requestedId.current = undefined;
+            setSelectedTags([]);
             setSelectedId(memoryId);
             onMutated();
           }} />
@@ -222,15 +242,16 @@ export default function MemoryInboxSection(props: Props) {
   );
 }
 
-function CreateMemory({ token, scopeFilter, spaceFilter, onClose, onCreated }: {
+function CreateMemory({ token, initialTags, spaceFilter, onClose, onCreated }: {
   token: string;
-  scopeFilter: ScopeFilter;
+  initialTags: string[];
   spaceFilter: string;
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
   const [content, setContent] = useState("");
-  const [scope, setScope] = useState(scopeFilter === "all" ? "" : scopeFilter);
+  const [tags, setTags] = useState(initialTags);
+  const [sensitivity, setSensitivity] = useState<MemoryItem["sensitivity"]>("normal");
   const [kind, setKind] = useState<MemoryItem["kind"]>("fact");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -244,7 +265,7 @@ function CreateMemory({ token, scopeFilter, spaceFilter, onClose, onCreated }: {
     setError(null);
     try {
       const { memoryId } = await callOp<{ memoryId: string }>("memory.upsert", {
-        content: content.trim(), tags: scope.split(","), kind, sourceRefs: [sourceRef],
+        content: content.trim(), tags, kind, sensitivity, sourceRefs: [sourceRef],
         ...(spaceFilter === "all" ? {} : { spaceId: spaceFilter }),
       }, token);
       onCreated(memoryId);
@@ -261,9 +282,14 @@ function CreateMemory({ token, scopeFilter, spaceFilter, onClose, onCreated }: {
         <label className={styles.field}>记忆内容
           <Textarea value={content} onChange={(event) => setContent(event.target.value)} rows={4} maxLength={8000} required autoFocus disabled={busy} />
         </label>
+        <div className={styles.field}>内容标签
+          <TagInput token={token} value={tags} onChange={setTags} disabled={busy} label="内容标签" />
+        </div>
         <div className={styles.fields}>
-          <label className={styles.field}>内容标签（逗号分隔）
-            <input value={scope} onChange={(event) => setScope(event.target.value)} disabled={busy} />
+          <label className={styles.field}>信息级别
+            <select value={sensitivity} onChange={(event) => setSensitivity(event.target.value as MemoryItem["sensitivity"])} disabled={busy}>
+              {Object.entries(SENSITIVITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
           </label>
           <label className={styles.field}>类型
             <select value={kind} onChange={(event) => setKind(event.target.value as MemoryItem["kind"])} disabled={busy}>
