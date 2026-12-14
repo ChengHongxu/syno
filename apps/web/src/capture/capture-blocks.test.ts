@@ -13,7 +13,7 @@ const NOW = new Date(2026, 10, 19, 9, 5);
 test("merges selected and inline tags and writes them in each capture header", () => {
   for (const kind of ["note", "todo", "quote"] as const) {
     const draft = prepareCaptureDraft({ kind, text: "#idea 内容 #工作", tags: ["玩乐", "idea"] });
-    assert.equal(draft.text, "内容");
+    assert.equal(draft.text, " 内容 ");
     assert.deepEqual(draft.tags, ["玩乐", "idea", "工作"]);
     assert.match(JSON.stringify(buildCaptureBlocks(draft)), /#玩乐 #idea #工作/);
   }

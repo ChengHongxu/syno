@@ -193,6 +193,7 @@ export interface ShellModalsProps {
 
   onOpenById: (nodeId: string, blockId?: string | null) => void;
   onRefreshNodes: () => void;
+  onTagsChanged: () => void;
   onRefreshInboxCount: () => void;
   onNotice: (notice: Notice) => void;
 }
@@ -270,6 +271,7 @@ export default function ShellModals(props: ShellModalsProps) {
     onCloseGraph,
     onOpenById,
     onRefreshNodes,
+    onTagsChanged,
     onRefreshInboxCount,
     onNotice,
   } = props;
@@ -520,7 +522,7 @@ export default function ShellModals(props: ShellModalsProps) {
           themePref={themePref}
           onChangeTheme={onChangeTheme}
           onRefreshSpaces={onRefreshSpaces}
-          onTagsChanged={onRefreshNodes}
+          onTagsChanged={onTagsChanged}
           initialTab={settingsState.tab}
           initialObject={settingsState.object}
           initialPrincipalId={settingsState.principalId}

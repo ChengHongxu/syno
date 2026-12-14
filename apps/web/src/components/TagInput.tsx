@@ -23,10 +23,9 @@ export function TagInput({ token, value, onChange, inheritedTags = [], placehold
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [error, setError] = useState("");
-  const needle = normalizeTag(draft);
-  const { tags } = useWorkspaceTags(open && !readOnly && !disabled ? token : null, 100, 0, needle);
+  const { tags } = useWorkspaceTags(open && !readOnly && !disabled ? token : null, 100, 0, draft);
   const suggestions = tags.map(({ tag }) => tag).filter((tag) =>
-    !value.includes(tag) && !inheritedTags.includes(tag) && tag.toLocaleLowerCase().includes(needle.toLocaleLowerCase()),
+    !value.includes(tag) && !inheritedTags.includes(tag),
   ).slice(0, 7);
   const expanded = open && !disabled && suggestions.length > 0;
 

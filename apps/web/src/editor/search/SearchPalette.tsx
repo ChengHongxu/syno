@@ -82,6 +82,12 @@ type PaletteRow =
   | { kind: "memory"; group: string; memory: MemoryItem }
   | { kind: "command"; group: string; command: PaletteCommand };
 
+function rowKey(row: PaletteRow): string {
+  if (row.kind === "command") return "cmd:" + row.command.id;
+  if (row.kind === "memory") return "memory:" + row.memory.memoryId;
+  return "hit:" + row.hit.nodeId + ":" + (row.hit.blockId ?? "t");
+}
+
 interface PreviewCacheEntry {
   openSeq?: number;
   status: "loaded" | "error";
@@ -135,7 +141,7 @@ export default function SearchPalette({
   const [hits, setHits] = useState<Hit[]>([]);
   const [searchEngine, setSearchEngine] = useState<string | null>(null);
   const [allRecents, setAllRecents] = useState<Hit[]>([]);
-  const [active, setActive] = useState(0);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -152,7 +158,7 @@ export default function SearchPalette({
   // 开启新一轮检索时在提交前重置，避免预览请求读到上一轮的结果和选中项。
   if (open !== opening.open || openSeq !== opening.openSeq || initialFilterMode !== opening.initialFilterMode) {
     setOpening({ open, openSeq, initialFilterMode });
-    setActive(0);
+    setActiveKey(null);
     if (open) {
       setQuery("");
       setSelectedTags([]);
@@ -262,6 +268,7 @@ export default function SearchPalette({
   // 检索（防抖，支持按空间过滤）
   useEffect(() => {
     if (!open) return;
+    setActiveKey(null);
     setHits([]);
     setMemories([]);
     setSearchEngine(null);
@@ -284,7 +291,15 @@ export default function SearchPalette({
         ...(selectedSpaceId ? { spaceId: selectedSpaceId } : {}),
         ...(activeTags.length ? { tags: activeTags, tagMatch: "all" as const } : {}),
       };
-      const docs = hasSearch ? callOp<{ hits: Hit[]; engine?: string }>(
+      let pending = Number(hasSearch) + Number(effectiveMode === "all");
+      const settle = () => {
+        if (!cancelled && --pending === 0) setLoading(false);
+      };
+      const fail = (message: string) => {
+        if (!cancelled) setError((current) => current ? current + "，" + message : message);
+      };
+
+      if (hasSearch) void callOp<{ hits: Hit[]; engine?: string }>(
         "search",
         {
           query: effectiveQuery.slice(0, 200),
@@ -294,24 +309,18 @@ export default function SearchPalette({
           ...(verifiedOnly ? { minTrustTier: "verified" as const } : {}),
         },
         token,
-      ) : Promise.resolve({ hits: [] as Hit[], engine: undefined });
-      const activeMemories = effectiveMode === "all" ? callOp<{ memories: MemoryItem[] }>("memory.list", {
+      ).then(({ hits, engine }) => {
+        if (cancelled) return;
+        setHits(hits);
+        setSearchEngine(effectiveQuery ? engine ?? null : null);
+      }, () => fail("文档检索失败")).finally(settle);
+
+      if (effectiveMode === "all") void callOp<{ memories: MemoryItem[] }>("memory.list", {
         status: "active", limit: 8, ...filters,
         ...(effectiveQuery ? { query: effectiveQuery.slice(0, 200) } : {}),
-      }, token) : Promise.resolve({ memories: [] as MemoryItem[] });
-      void Promise.allSettled([docs, activeMemories]).then(([documents, memoryResults]) => {
-        if (cancelled) return;
-        if (documents.status === "fulfilled") {
-          setHits(documents.value.hits);
-          setSearchEngine(effectiveQuery ? documents.value.engine ?? null : null);
-        }
-        if (memoryResults.status === "fulfilled") setMemories(memoryResults.value.memories);
-        if (documents.status === "rejected" || memoryResults.status === "rejected") {
-          setError(documents.status === "rejected" ? "文档检索失败" : "记忆检索失败");
-        }
-        setActive(0);
-        setLoading(false);
-      });
+      }, token).then(({ memories }) => {
+        if (!cancelled) setMemories(memories);
+      }, () => fail("记忆检索失败")).finally(settle);
     }, 180);
 
     return () => {
@@ -369,12 +378,16 @@ export default function SearchPalette({
     return out;
   }, [effectiveMode, effectiveQuery, hasSearch, recents, hits, memories, activeTags.length, matchedCommands]);
 
+  const active = Math.max(0, rows.findIndex((row) => rowKey(row) === activeKey));
+  const activeRow = rows[active] ?? null;
   useEffect(() => {
-    setActive(0);
-  }, [rows.length, effectiveQuery, effectiveMode, selectedSpaceId, verifiedOnly]);
+    if (activeRow && (activeRow.kind === "memory" || (hasSearch && activeRow.kind === "hit"))) {
+      const key = rowKey(activeRow);
+      if (key !== activeKey) setActiveKey(key);
+    }
+  }, [activeKey, activeRow, hasSearch]);
 
   const previewActive = canShowPreview && previewEnabled;
-  const activeRow = rows[active] ?? null;
   const activeHitNodeId = activeRow?.kind === "hit" ? activeRow.hit.nodeId : null;
   const activeHitFallbackTitle = activeRow?.kind === "hit" ? activeRow.hit.title : "";
   const activeNode = activeHitNodeId ? nodeMap.get(activeHitNodeId) : undefined;
@@ -455,7 +468,7 @@ export default function SearchPalette({
       window.clearTimeout(timer);
     };
   }, [
-    open, openSeq, previewActive, active, activeHitNodeId, activeHitFallbackTitle,
+    open, openSeq, previewActive, activeHitNodeId, activeHitFallbackTitle,
     targetUpdatedAt, isCollection, previewKey, previewCache, cacheAccess, token,
   ]);
 
@@ -502,30 +515,29 @@ export default function SearchPalette({
     if (e.key === "ArrowDown") {
       e.preventDefault();
       keyboardNavigation.current = true;
-      if (rows.length > 0) setActive((i) => (i + 1) % rows.length);
+      if (rows.length > 0) setActiveKey(rowKey(rows[(active + 1) % rows.length]!));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       keyboardNavigation.current = true;
-      if (rows.length > 0) setActive((i) => (i - 1 + rows.length) % rows.length);
+      if (rows.length > 0) setActiveKey(rowKey(rows[(active - 1 + rows.length) % rows.length]!));
     } else if (e.key === "Enter" && isInput) {
-      const current = rows[active];
-      if (current) {
+      if (activeRow) {
         e.preventDefault();
-        executeRow(current);
+        executeRow(activeRow);
       }
     }
   }
 
   function selectHoveredRow(index: number) {
     keyboardNavigation.current = false;
-    setActive(index);
+    setActiveKey(rowKey(rows[index]!));
   }
 
   // 键盘导航时把当前选中项滚进可视区
   useEffect(() => {
     const activeEl = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
     activeEl?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  }, [active, activeRow]);
 
   const buildBreadcrumb = useCallback(
     (nodeId: string, hitSpaceId?: string): string => {
@@ -726,7 +738,7 @@ export default function SearchPalette({
 
         {effectiveMode !== "commands" && (workspaceTags.length > 0 || activeTags.length > 0) && (
           <div className={styles.tagBar}>
-            <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} persistentTags={parsed.tags}
+            <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} activeTags={activeTags} persistentTags={parsed.tags}
               onChange={(next) => { setSelectedTags(next); inputRef.current?.focus(); }}
               onReset={() => { setSelectedTags([]); setQuery(parsed.text); inputRef.current?.focus(); }} />
           </div>
@@ -741,7 +753,7 @@ export default function SearchPalette({
             aria-label="检索与命令结果"
           >
             {error && <p className={styles.hint} role="status">{error}</p>}
-            {!error && rows.length === 0 && (
+            {(!error || loading) && rows.length === 0 && (
               <EmptyState>
                 {loading
                   ? "检索中…"
@@ -755,13 +767,8 @@ export default function SearchPalette({
             {rows.map((row, i) => {
                 const prevGroup = i > 0 ? rows[i - 1]?.group : null;
                 const showGroup = row.group !== prevGroup;
-                const key =
-                  row.kind === "command"
-                    ? `cmd:${row.command.id}`
-                    : row.kind === "memory" ? `memory:${row.memory.memoryId}`
-                      : `hit:${row.hit.nodeId}:${row.hit.blockId ?? "t"}`;
                 return (
-                  <Fragment key={key}>
+                  <Fragment key={rowKey(row)}>
                     {showGroup && <p className={styles.groupLabel}>{row.group}</p>}
                     {row.kind === "command" ? (
                       <button

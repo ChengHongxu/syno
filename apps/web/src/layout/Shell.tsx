@@ -262,6 +262,8 @@ export default function Shell({ token, onLogout }: Props) {
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [tagRefreshVersion, setTagRefreshVersion] = useState(0);
+  const tagRefreshSeq = useRef(0);
   const [inboxTabRequest, setInboxTabRequest] = useState<{
     tab: InboxCategoryTab;
     version: number;
@@ -1047,6 +1049,28 @@ export default function Shell({ token, onLogout }: Props) {
     );
   }, []);
 
+  const handleTagsChanged = useStable(async () => {
+    const seq = ++tagRefreshSeq.current;
+    setTagRefreshVersion(seq);
+    refreshNodes();
+    const nodeId = activeNodeIdRef.current;
+    if (!nodeId) return;
+    const navigation = navigationVersion.current;
+    try {
+      const { node } = await callOp<{ node: Pick<NavNode, "props" | "tags" | "updatedAt"> }>(
+        "node.get", { nodeId, includeDoc: false }, token, { fresh: true },
+      );
+      if (seq !== tagRefreshSeq.current || navigation !== navigationVersion.current) return;
+      const { props, tags, updatedAt } = node;
+      setActiveNode((current) => current?.id === nodeId ? { ...current, props, tags, updatedAt } : current);
+      freshNodeMetaRef.current.delete(nodeId);
+      const cached = getCachedDocMeta(nodeId);
+      if (cached) putCachedDocMeta({ ...cached, props, updatedAt });
+    } catch (error) {
+      if (seq === tagRefreshSeq.current && navigation === navigationVersion.current) reportConnectionFailure(error);
+    }
+  });
+
   const handleEditorSaved = useCallback(() => {
     const nowIso = new Date().toISOString();
     setActiveNode((cur) => (cur ? { ...cur, updatedAt: nowIso } : cur));
@@ -1337,6 +1361,7 @@ export default function Shell({ token, onLogout }: Props) {
                   initialTab={inboxTabRequest?.tab}
                   initialTabVersion={inboxTabRequest?.version}
                   initialMemoryState={inboxTabRequest?.memory}
+                  tagRefreshVersion={tagRefreshVersion}
                   onApplied={refreshNodes}
                   getNodePath={getInboxNodePath}
                   onNavigateNode={navigateWithOptionalBlock}
@@ -1640,6 +1665,7 @@ export default function Shell({ token, onLogout }: Props) {
             onCloseGraph={() => setGraphState((prev) => ({ ...prev, open: false }))}
             onOpenById={navigateWithOptionalBlock}
             onRefreshNodes={refreshNodes}
+            onTagsChanged={handleTagsChanged}
             onRefreshInboxCount={refreshInboxCount}
             onNotice={setNotice}
           />

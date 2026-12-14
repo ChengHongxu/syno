@@ -1,3 +1,4 @@
+import { hasAllTags } from "../lib/tags.ts";
 import { SynoApiError } from "../lib/api.ts";
 import { matchesItemSpace } from "./inbox-space.ts";
 
@@ -62,8 +63,8 @@ export function memoryListFilters(status: MemoryStatus, tags: readonly string[],
 
 export function matchesMemoryFilters(item: Pick<MemoryItem, "status" | "tags" | "spaceId">, tab: MemoryTab, tags: readonly string[], spaceFilter: string, defaultTags: readonly string[] = []) {
   return MEMORY_TAB_STATUSES[tab].includes(item.status)
-    && tags.every((tag) => item.tags.includes(tag) || defaultTags.includes(tag))
-    && matchesItemSpace(item.spaceId, spaceFilter);
+    && matchesItemSpace(item.spaceId, spaceFilter)
+    && (!tags.length || hasAllTags(new Set([...item.tags, ...defaultTags]), tags));
 }
 
 export function memoryStatusLabel(item: Pick<MemoryItem, "status" | "validFrom" | "validTo" | "supersededByMemoryId">, now = Date.now()) {

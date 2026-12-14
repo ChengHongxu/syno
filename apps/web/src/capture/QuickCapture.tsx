@@ -15,15 +15,8 @@ import {
   type CaptureDraft,
   type CaptureKind,
 } from "./capture-blocks.ts";
+import { findCaptureInbox, loadCaptureInbox, type InboxCandidate } from "./capture-inbox.ts";
 import styles from "./QuickCapture.module.css";
-
-interface InboxCandidate {
-  id: string;
-  spaceId?: string;
-  title: string;
-  type?: string;
-  props?: Record<string, unknown>;
-}
 
 interface Props {
   token: string;
@@ -85,6 +78,7 @@ export default function QuickCapture({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
@@ -96,30 +90,6 @@ export default function QuickCapture({
 
   const draft = prepareCaptureDraft({ kind, text, sourceUrl, sourceTitle, tags });
   const empty = captureIsEmpty(draft);
-
-  async function findInbox(): Promise<{ id: string; title: string } | null> {
-    const local = nodes.find(
-      (n) =>
-        n.type === "doc" &&
-        n.props?.[CAPTURE_INBOX_PROP] === true &&
-        (!spaceId || !n.spaceId || n.spaceId === spaceId),
-    );
-    if (local) return { id: local.id, title: local.title.trim() || CAPTURE_INBOX_TITLE };
-    // 侧栏可能还没载完（或速记本刚被别处建出来），向服务端再确认一遍
-    if (!spaceId) return null;
-    let after: { sortKey: string; id: string } | undefined;
-    for (let i = 0; i < 20; i++) {
-      const page = await callOp<{
-        nodes: InboxCandidate[];
-        nextCursor: { sortKey: string; id: string } | null;
-      }>("node.list", { spaceId, limit: 200, after }, token);
-      const hit = page.nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
-      if (hit) return { id: hit.id, title: hit.title.trim() || CAPTURE_INBOX_TITLE };
-      if (!page.nextCursor) break;
-      after = page.nextCursor;
-    }
-    return null;
-  }
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
@@ -133,12 +103,7 @@ export default function QuickCapture({
       return;
     }
 
-    const localInbox = nodes.find(
-      (n) =>
-        n.type === "doc" &&
-        n.props?.[CAPTURE_INBOX_PROP] === true &&
-        (!spaceId || !n.spaceId || n.spaceId === spaceId),
-    );
+    const localInbox = findCaptureInbox(nodes, spaceId);
     const saveOfflineDraft = () => {
       try {
         enqueueOfflineItem(principalId, {
@@ -173,7 +138,7 @@ export default function QuickCapture({
     setError(null);
     try {
       const blocks = buildCaptureBlocks(draft);
-      const existingInbox = await findInbox();
+      const existingInbox = localInbox ?? await loadCaptureInbox(callOp, spaceId, token);
       let targetId: string;
       let targetTitle: string;
       let created = false;
@@ -189,7 +154,7 @@ export default function QuickCapture({
           token,
         );
         targetId = existingInbox.id;
-        targetTitle = existingInbox.title;
+        targetTitle = existingInbox.title?.trim() || CAPTURE_INBOX_TITLE;
       } else {
         const res = await callOp<{ node: { id: string; title?: string } }>(
           "node.create",

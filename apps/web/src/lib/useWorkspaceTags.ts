@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { callOp } from "./api.ts";
-import type { WorkspaceTag } from "./tags.ts";
+import { trimTagText, type WorkspaceTag } from "./tags.ts";
 
-export function useWorkspaceTags(token: string | null, limit = 100, version = 0, query = "") {
+export function useWorkspaceTags(token: string | null, limit = 100, version = 0, input = "") {
+  const query = trimTagText(input);
   const [result, setResult] = useState<{ token: string; query: string; tags: WorkspaceTag[] }>();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (!token) return;
+    if (!token || query.length > 200) return;
     let cancelled = false;
     setError(null);
     const timer = setTimeout(() => {
@@ -21,5 +22,5 @@ export function useWorkspaceTags(token: string | null, limit = 100, version = 0,
       clearTimeout(timer);
     };
   }, [token, limit, version, query]);
-  return { tags: result?.token === token && result.query === query ? result.tags : [], error };
+  return { tags: result?.token === token && result.query === query ? result.tags : [], query, error };
 }

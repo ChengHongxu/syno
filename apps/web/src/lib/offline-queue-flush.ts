@@ -1,3 +1,4 @@
+import { loadCaptureInbox } from "../capture/capture-inbox.ts";
 import { SynoApiError } from "./api.ts";
 import {
   CAPTURE_INBOX_PROP,
@@ -26,25 +27,6 @@ export interface FlushOfflineResult {
 
 const completedWrites = new Map<string, Set<string>>();
 const inflightFlush = new Map<string, Promise<FlushOfflineResult>>();
-
-async function findSpaceInbox(
-  callOpFn: QueueCallOp,
-  spaceId: string,
-  token: string,
-): Promise<string | null> {
-  let after: { sortKey: string; id: string } | undefined;
-  for (let i = 0; i < 20; i++) {
-    const page = await callOpFn<{
-      nodes: Array<{ id: string; type?: string; props?: Record<string, unknown> }>;
-      nextCursor: { sortKey: string; id: string } | null;
-    }>("node.list", { spaceId, limit: 200, after, excludeTypes: ["record"] }, token);
-    const hit = page.nodes.find((n) => n.type === "doc" && n.props?.[CAPTURE_INBOX_PROP] === true);
-    if (hit) return hit.id;
-    if (!page.nextCursor) break;
-    after = page.nextCursor;
-  }
-  return null;
-}
 
 function isNotFoundApiError(err: unknown): boolean {
   if (err instanceof SynoApiError) {
@@ -153,7 +135,7 @@ export async function flushOfflineQueue(opts: FlushOptions): Promise<FlushOfflin
             }
           }
           if (!patched) {
-            const discovered = await findSpaceInbox(call, item.spaceId, opts.token);
+            const discovered = (await loadCaptureInbox(call, item.spaceId, opts.token))?.id;
             if (discovered) {
               await call("node.patchBlocks", { nodeId: discovered, ...append }, opts.token);
               targetId = discovered;

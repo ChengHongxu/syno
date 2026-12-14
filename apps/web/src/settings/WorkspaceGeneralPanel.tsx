@@ -54,8 +54,7 @@ export default function WorkspaceGeneralPanel({
   const [newSpaceTags, setNewSpaceTags] = useState<string[]>([]);
   const [tagSearch, setTagSearch] = useState("");
   const [tagVersion, setTagVersion] = useState(0);
-  const tagNeedle = tagSearch.trim().replace(/^#+\s*/, "");
-  const { tags: countedTags, error: tagListError } = useWorkspaceTags(token, 200, tagVersion, tagNeedle);
+  const { tags: countedTags, query: tagNeedle, error: tagListError } = useWorkspaceTags(token, 200, tagVersion, tagSearch);
   const tags = useMemo(() => {
     const visible = new Map(countedTags.map((summary) => [summary.tag, summary]));
     const needle = tagNeedle.toLocaleLowerCase();

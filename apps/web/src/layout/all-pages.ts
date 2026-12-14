@@ -1,4 +1,4 @@
-import { normalizeTags } from "../lib/tags.ts";
+import { hasAllTags, normalizeTags } from "../lib/tags.ts";
 import type { NavNode } from "./shell/types.ts";
 
 export type PageFilter = "all" | "doc" | "collection";
@@ -31,10 +31,9 @@ export function selectAllPages(
   return nodes
     .filter((node) => {
       const type = node.type === "collection" ? "collection" : "doc";
-      const tags = selectedTags.length ? pageTags(node, defaults) : null;
-      return (!tags || selectedTags.every((tag) => tags.has(tag)))
-        && (filter === "all" || filter === type)
-        && (node.title || "无标题").toLocaleLowerCase().includes(needle);
+      return (filter === "all" || filter === type)
+        && (node.title || "无标题").toLocaleLowerCase().includes(needle)
+        && (!selectedTags.length || hasAllTags(pageTags(node, defaults), selectedTags));
     })
     .sort(sortBy === "title"
       ? (a, b) => titleCollator.compare(a.title || "无标题", b.title || "无标题")

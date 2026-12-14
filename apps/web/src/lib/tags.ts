@@ -1,7 +1,11 @@
 export const MAX_TAGS = 50;
 
+export function trimTagText(value: string): string {
+  return value.trim().replace(/^(?:#\s*)+/u, "").replace(/\s+/gu, " ");
+}
+
 export function normalizeTag(value: string): string {
-  const tag = value.trim().replace(/^(?:#\s*)+/u, "").replace(/\s+/gu, " ");
+  const tag = trimTagText(value);
   return /\p{Cc}/u.test(value) || [...tag].length > 64 ? "" : tag;
 }
 
@@ -11,28 +15,68 @@ export function normalizeTags(input: unknown): string[] {
   return [...new Set(tags.filter(Boolean))];
 }
 
-const TAG_TOKEN = /(?<!\S)#(?:"([^"]+)"|([^#"\s,，。！？；、]+))/gu;
+const TAG_TOKEN = /(?<!\S)#(?:"([^"\r\n]*)("|(?=[\r\n]|$))|([^"\s,，。！？；、]+))/gu;
+
+interface TagSpan {
+  start: number;
+  end: number;
+  tag: string;
+  quoted: boolean;
+}
+
+function tagSpans(text: string): TagSpan[] {
+  return Array.from(text.matchAll(TAG_TOKEN), (match) => {
+    const [raw, quoted, closingQuote, bare] = match;
+    const start = match.index;
+    const value = closingQuote ? quoted : bare;
+    const tag = value && (closingQuote || !value.includes("#")) ? normalizeTag(value) : "";
+    return { start, end: start + raw.length, tag, quoted: quoted !== undefined };
+  });
+}
+
+function withoutTags(text: string, spans: readonly TagSpan[]) {
+  let body = "";
+  let cursor = 0;
+  const tags = new Set<string>();
+  for (const { start, end, tag } of spans) {
+    body += text.slice(cursor, start);
+    cursor = end;
+    tags.add(tag);
+  }
+  return { text: body + text.slice(cursor), tags: [...tags] };
+}
 
 export function parseTagQuery(query: string): { text: string; tags: string[] } {
-  const tags: string[] = [];
-  const text = query.replace(TAG_TOKEN, (token, quoted: string | undefined, bare: string | undefined) => {
-    const tag = normalizeTag(quoted ?? bare ?? "");
-    if (!tag) return token;
-    tags.push(tag);
-    return "";
-  });
-  return { text: text.trim().replace(/\s+/gu, " "), tags: [...new Set(tags)] };
+  const { text, tags } = withoutTags(query, tagSpans(query).filter(({ tag }) => Boolean(tag)));
+  return { text: text.trim().replace(/\s+/gu, " "), tags };
 }
 
 export function extractCaptureTags(text: string): { text: string; tags: string[] } {
-  const edgeTags = /^(?:#[^#\s,，。！？；、]+(?:\s+|$))+|(?:^|\s+)(?:#[^#\s,，。！？；、]+\s*)+$/gu;
-  const tags: string[] = [];
-  const body = text.trim().replace(edgeTags, (part) => {
-    const parsed = parseTagQuery(part);
-    tags.push(...parsed.tags);
-    return parsed.text;
-  });
-  return { text: body.trim(), tags: [...new Set(tags)] };
+  const spans = tagSpans(text).filter(({ end, tag, quoted }) =>
+    tag && !quoted && (end === text.length || /\s/u.test(text[end]!)),
+  );
+  let left = 0;
+  let start = 0;
+  for (const span of spans) {
+    if (/\S/u.test(text.slice(start, span.start))) break;
+    left += 1;
+    start = span.end;
+  }
+
+  let right = spans.length;
+  let end = text.length;
+  while (right > left) {
+    const span = spans[right - 1]!;
+    if (/\S/u.test(text.slice(span.end, end))) break;
+    right -= 1;
+    end = span.start;
+  }
+
+  return withoutTags(text, [...spans.slice(0, left), ...spans.slice(right)]);
+}
+
+export function hasAllTags(tags: ReadonlySet<string>, selected: readonly string[]): boolean {
+  return selected.every((tag) => tags.has(tag));
 }
 
 export interface WorkspaceTag {

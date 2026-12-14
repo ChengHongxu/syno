@@ -905,7 +905,6 @@ const EditorPane = memo(function EditorPane({
               <PagePropertiesBar
                 token={token}
                 props={effectiveProps}
-                ownTags={effectiveProps?.tags}
                 spaceDefaultTags={spaceDefaultTags}
                 readOnly={isLocked}
                 onUpdateProps={handleUpdateProps}

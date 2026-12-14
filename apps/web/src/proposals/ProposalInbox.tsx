@@ -140,6 +140,7 @@ export interface ProposalInboxProps {
   initialTab?: CategoryTab;
   initialTabVersion?: number;
   initialMemoryState?: InitialMemoryState;
+  tagRefreshVersion?: number;
   getNodePath?: (nodeId: string) => string | undefined;
   onApplied?: () => void;
   onNavigateNode?: (nodeId: string, blockId?: string | null) => void;
@@ -198,6 +199,7 @@ export default function ProposalInbox({
   initialTab,
   initialTabVersion,
   initialMemoryState,
+  tagRefreshVersion = 0,
   getNodePath,
   onApplied,
   onNavigateNode,
@@ -990,7 +992,7 @@ export default function ProposalInbox({
           spaceFilter={spaceFilter}
           getNodePath={getNodePath}
           onNavigateNode={onNavigateNode}
-          refreshVersion={memoryRefreshVersion}
+          refreshVersion={memoryRefreshVersion + tagRefreshVersion}
           onMutated={onMemoryMutated}
         />
       )}

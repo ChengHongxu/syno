@@ -77,7 +77,6 @@ function formatPreviewValue(value: unknown, kind: PagePropType): string {
 
 export interface PagePropertiesBarProps {
   token: string;
-  ownTags?: unknown;
   spaceDefaultTags?: string[];
   props: Record<string, unknown> | undefined;
   readOnly?: boolean;
@@ -268,7 +267,7 @@ function PropertyRowEditor({
 }
 
 export default function PagePropertiesBar({
-  props, token, ownTags, spaceDefaultTags,
+  props, token, spaceDefaultTags,
   readOnly = false,
   onUpdateProps,
 }: PagePropertiesBarProps) {
@@ -369,7 +368,7 @@ export default function PagePropertiesBar({
   const tagRow = (
     <div className={styles.tagRow}>
       <span className={styles.tagLabel}># 标签</span>
-      <TagInput token={token} value={normalizeTags(ownTags)} inheritedTags={spaceDefaultTags}
+      <TagInput token={token} value={normalizeTags(props?.tags)} inheritedTags={spaceDefaultTags}
         readOnly={readOnly} busy={savingTags} placeholder="+ 添加标签"
         onChange={(tags) => void updateTags(tags)} />
     </div>
