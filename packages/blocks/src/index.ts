@@ -1,7 +1,7 @@
 /**
  * 块树：持久真相。
  *
- * 设计约束（见 docs/02-architecture.md §3.2）：
+ * 设计约束（见 docs/developer/architecture.md §1 & §3）：
  * - 块 ID 由应用层生成（ULID），不用任何 CRDT 的 element id。
  * - 只允许浅层嵌套，深度上限 8。
  * - 输入用嵌套 JSON（对 Agent 友好），存储用扁平 map（对 diff 友好）。

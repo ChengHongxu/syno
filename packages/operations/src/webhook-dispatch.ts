@@ -1,5 +1,5 @@
 /**
- * Outbox 消费与 Webhook 安全投递器（docs/02-architecture.md §6.5 & §9）。
+ * Outbox 消费与 Webhook 安全投递器（docs/developer/architecture.md & docs/agent-integration.md）。
  *
  * 三条安全与可靠性边界：
  * 1. 防 SSRF：默认拒绝回环、私网、链路本地与元数据网段（含 DNS 解析后校验与禁止 HTTP 30x 跳转绕过）；

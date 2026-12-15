@@ -1,7 +1,7 @@
 /**
  * 关系物化（edges）与内部链接索引的写入和查询。
  *
- * 对应 docs/02-architecture.md `3.1 与 docs/04-roadmap.md M4：
+ * 对应 docs/developer/architecture.md §3：
  * - 双链（references）、块级引用（block_ref）、同步嵌入块（embeds）、
  *   未创建页目标（uncreated）随块树保存实时物化到 edges（同时同步维护 node_links 保持兼容）。
  * - 集合记录的 relation 字段值随 record.create / record.update 实时物化为 rel_field 边。

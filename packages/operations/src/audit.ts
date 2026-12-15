@@ -106,7 +106,7 @@ export async function recordChange(
   const row = res.rows[0];
   if (!row) throw new Error("change insert returned no row");
 
-  // 事务性 Outbox（docs/02-architecture.md §6.5）：
+  // 事务性 Outbox（docs/developer/architecture.md）：
   // 与业务变更同事务写入 outbox_events，供异步 Webhook 投递器按过滤 DSL 唤醒外部 Runtime。
   // 排除 webhook.* 自身配置变更，避免管理动作反向触发投递风暴。
   if (!input.op.startsWith("webhook.") && !input.memoryId) {

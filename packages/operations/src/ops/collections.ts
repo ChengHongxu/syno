@@ -1,7 +1,7 @@
 /**
  * 集合（collection）与记录（record）。
  *
- * 结构约定见 docs/02-architecture.md `3.3：
+ * 结构约定见 docs/developer/architecture.md §3：
  *   collection.props.schema = { fields: [{ id, name, type, options? }] }
  *   record 是 type='record' 的 node，parent_id 指向 collection，
  *   props 就是字段值（JSONB）。

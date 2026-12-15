@@ -1,5 +1,5 @@
 /**
- * M3 OAuth 2.1 + DCR（动态客户端注册）与 MCP 远程接入「安装即授权」（docs/02-architecture.md §6.1）。
+ * OAuth 2.1 + DCR（动态客户端注册）与 MCP 远程接入「安装即授权」（docs/developer/architecture.md & docs/agent-integration.md）。
  *
  * 严格实现的标准与安全边界：
  * 1. RFC 9728 Protected Resource Metadata：`GET /.well-known/oauth-protected-resource`

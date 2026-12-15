@@ -2,7 +2,7 @@
 /**
  * scripts/lint-design-tokens.ts — 设计令牌静态扫描（里程碑 D0）
  *
- * 规则来源：docs/08-design-system-parity-roadmap.md §3「设计基准（D0 产出，全里程碑共同遵守）」
+ * 规则来源：docs/developer/design-system.md §2「令牌单一真相源与量化约束」
  *   §3.1 字号阶梯（禁止裸值、禁止半像素）
  *   §3.2 间距阶梯（4px 栅格，废除 3/5/7/9/10/11/14/18）
  *   §3.4 颜色语义（全仓禁止新增 hex，CodeBlockView 语法色为例外）
@@ -103,7 +103,7 @@ function printHelp(): void {
   --top <n>       打印违规最多的前 n 个文件（默认 10）
   --limit <n>     每类规则打印的条目上限（默认 5）
 
-规则来源：docs/08-design-system-parity-roadmap.md §3 设计基准`);
+规则来源：docs/developer/design-system.md §2 令牌与量化约束`);
 }
 
 /* ------------------------------ 文件遍历 ------------------------------ */
@@ -442,7 +442,7 @@ function main(): void {
   const status = total === 0 ? "PASS" : "FAIL";
 
   // —— 文本报告 ——
-  console.log("设计令牌扫描（D0）· 规则来源 docs/08-design-system-parity-roadmap.md §3");
+  console.log("设计令牌扫描 · 规则来源 docs/developer/design-system.md §2");
   console.log(
     `扫描 ${cssFiles.length} 个 CSS 文件（${LINT_ROOTS.join(", ")}/**/*.module.css；tokens.css 仅作定义源）`,
   );

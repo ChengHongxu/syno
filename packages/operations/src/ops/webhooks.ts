@@ -1,5 +1,5 @@
 /**
- * 事件订阅（Webhook）管理与演练操作（docs/02-architecture.md §6.5）。
+ * 事件订阅（Webhook）管理与演练操作（docs/developer/architecture.md & docs/agent-integration.md）。
  */
 import { z } from "zod";
 import { withReadClient, withWorkspaceClient } from "@syno/db";

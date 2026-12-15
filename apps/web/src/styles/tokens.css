@@ -1,5 +1,5 @@
 /* Syno Design System Tokens - 完整版本
-   基于 docs/03-design.md
+   基于 docs/developer/design-system.md
    Phase B：按 Notion 实测值校准（.tmp/notion-specs/GAP.md 2.5，T-01..T-23） */
 @layer theme, system-dark, user-theme;
 @import './tokens.dark.css' layer(theme);

@@ -9,7 +9,7 @@ import { countMemoryCandidatesBySpace } from "./memories.js";
 import { expandedHiddenSet, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
 
 /**
- * 自动时效巡检（docs/01-product-thesis.md）：
+ * 自动时效巡检（docs/user-guide.md & docs/developer/architecture.md）：
  * 凡声明了 review_due_at 且已到期的未删除节点，自动降级为 review_state = 'stale' 进入收件箱。
  */
 export async function sweepExpiredNodes(c: PoolClient, workspaceId: string): Promise<number> {

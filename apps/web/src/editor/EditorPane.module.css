@@ -159,7 +159,7 @@
   padding-bottom: 8px;  /* 推断：6 块包裹 + 2 编辑区 */
 }
 
-/* 块级懒渲染（M5-5，docs/02-architecture.md「ProseMirror 无虚拟滚动」的对策）：
+/* 块级懒渲染（docs/developer/architecture.md 编辑器性能对策）：
    视口外的顶层块跳过样式计算、布局与绘制，DOM 和 ProseMirror 状态原样保留 ——
    查找（⌘F）、选区、协作增量、块引用定位都不受影响，只是不画。
    contain-intrinsic-size 的 auto 让块渲染过一次后记住真实高度，滚动条不跳；

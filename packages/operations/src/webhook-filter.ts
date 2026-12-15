@@ -1,5 +1,5 @@
 /**
- * 事件订阅过滤 DSL（docs/02-architecture.md §6.5）。
+ * 事件订阅过滤 DSL（docs/agent-integration.md §5）。
  *
  * 目标：让外部 Agent Runtime 只在关心的领域变化时被唤醒，不被全库噪声刷屏。
  *
