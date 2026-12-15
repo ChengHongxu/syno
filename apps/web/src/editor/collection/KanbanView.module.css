@@ -357,7 +357,7 @@
 .columnBody {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm); /* 09 最后一张卡到「+ 新页面」间距 8 */
+  gap: var(--space-sm);
   padding: 0 var(--space-sm) var(--space-sm); /* 09 padding 0 8px 8px -> 内部 180 宽 */
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
@@ -430,7 +430,6 @@
   outline: none;
 }
 
-/* 09：属性行每行 28 高，x = 卡片左 + 6，不显示属性名，12px/18px */
 .cardProps {
   display: flex;
   flex-direction: column;
@@ -440,18 +439,28 @@
 .propRow {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-xs);
-  min-height: 28px; /* 09 属性行 28 高 */
-  padding: calc(var(--space-xs) + var(--space-2xs) / 2) var(--space-xs);
-  box-sizing: border-box;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--ink-2);
-  overflow: hidden;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: 24px;
+  padding-block: var(--space-2xs);
+  font-size: var(--text-xs);
 }
 
+.propName {
+  flex-shrink: 0;
+  max-width: 45%;
+  color: var(--ink-2);
+}
+
+.propValue {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.propName,
 .propText {
   min-width: 0;
   overflow: hidden;
@@ -468,6 +477,11 @@
   border-radius: calc(var(--radius-sm) - 1px);
   background: var(--accent);
   color: var(--paper);
+}
+
+.cardCheck[data-checked="false"] {
+  background: transparent;
+  border: 1px solid var(--ink-3);
 }
 
 /* ---------------- 卡片 hover 工具条（D-34：右上角 2×28×24，radius 4，shadow.card） ---------------- */
@@ -519,7 +533,7 @@
   outline-offset: -2px;
 }
 
-/* ---------------- 列底「+ 新页面」与末尾「新建群组」（D-36） ---------------- */
+/* ---------------- 列底「+ 新建」与末尾「新建群组」（D-36） ---------------- */
 
 /* 09：180×40，padding 0 10px，radius 10px，1px 描边，15px */
 .newPageBtn {

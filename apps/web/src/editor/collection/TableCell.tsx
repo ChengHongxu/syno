@@ -6,6 +6,7 @@ import { UrlOpen, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { FileCell } from "./FileCell.tsx";
 import { RelationPicker } from "./RelationPicker.tsx";
 import { DateValue, FormulaCellValue, OptionValue, formatDate } from "./PropertyCells.tsx";
+import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import { DEFAULT_STATUS_OPTIONS, type NormalizedOption } from "./optionUtils.ts";
 
 export interface CollectionPrincipal {
@@ -103,7 +104,7 @@ export function TableCell({
           id={cellInputId}
           name={cellInputName}
           initial={typeof raw === "string" ? raw : ""}
-          placeholder="无标题"
+          placeholder={UNTITLED_PAGE_LABEL}
           onCommit={(v) => save(v)}
           label={field.name}
         />

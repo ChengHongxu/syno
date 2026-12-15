@@ -23,6 +23,8 @@ import {
   normalizeOptions,
   type CalcType,
   type NormalizedOption,
+  NEW_RECORD_LABEL,
+  recordDisplayTitle,
 } from "./optionUtils.ts";
 
 export { FieldSettingsModal } from "./TableFieldSettingsModal.tsx";
@@ -217,7 +219,7 @@ export default function TableView({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return rows;
     return rows.filter((r) => {
-      if ((r.title || "").toLowerCase().includes(q)) return true;
+      if (recordDisplayTitle(r).toLowerCase().includes(q)) return true;
       return shown.some((f) => {
         const v = r.props[f.id];
         if (v === undefined || v === null) return false;
@@ -732,7 +734,7 @@ export default function TableView({
                         disabled={adding}
                         type="button"
                       >
-                        <PlusIcon /> 新建记录
+                        {adding ? "创建中…" : NEW_RECORD_LABEL}
                       </Button>
                     </div>
                   </EmptyState>
@@ -753,7 +755,7 @@ export default function TableView({
                     disabled={adding}
                     type="button"
                   >
-                    <PlusIcon /> {adding ? "创建中…" : "新建"}
+                    {adding ? "创建中…" : NEW_RECORD_LABEL}
                   </Button>
                 </td>
               </tr>
@@ -929,7 +931,7 @@ const TableDataRow = memo(function TableDataRow({
           className={styles.rowCheck}
           checked={isChecked}
           onChange={() => onToggleSelect(row.id)}
-          aria-label={`选择 ${row.title || "无标题"}`}
+          aria-label={`选择 ${recordDisplayTitle(row)}`}
           data-testid="row-select-checkbox"
         />
       </td>
@@ -952,7 +954,7 @@ const TableDataRow = memo(function TableDataRow({
                 size="sm"
                 className={styles.openBtn}
                 onClick={() => onTogglePeek(row)}
-                aria-label={isPeek ? "关闭侧边预览" : `打开 ${row.title || "无标题"}`}
+                aria-label={isPeek ? "关闭侧边预览" : `打开 ${recordDisplayTitle(row)}`}
                 data-testid="row-open-btn"
                 type="button"
               >
@@ -1030,7 +1032,7 @@ function GroupSection({
               {group.rows.length}
             </span>
             <Button type="button" variant="ghost" size="sm" disabled={adding} onClick={onAddInGroup}>
-              + 新建
+              {NEW_RECORD_LABEL}
             </Button>
           </div>
         </td>
@@ -1053,14 +1055,6 @@ const ICON = {
   strokeLinejoin: "round" as const,
   "aria-hidden": true,
 };
-
-function PlusIcon() {
-  return (
-    <svg {...ICON}>
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
 
 function OpenIcon() {
   return (

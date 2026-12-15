@@ -1,7 +1,8 @@
 import { DatabaseToolbar, ToolButton } from "./DatabaseToolbar.tsx";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { stableStringify } from "../../lib/idb-cache.ts";
 import { callOp } from "../../lib/api.ts";
+import { navigate, useRoute } from "../../router/router.ts";
 import styles from "./CollectionPane.module.css";
 import TableView, { FieldSettingsModal, type CollectionPrincipal } from "./TableView.tsx";
 import KanbanView from "./KanbanView.tsx";
@@ -11,9 +12,11 @@ import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { TypeIcon } from "./PropertyCells.tsx";
 import { TemplateSplitButton, type RecordTemplateItem } from "./TemplateManagerModal.tsx";
 import {
+  collectionPageRoute,
   createDefaultSavedViews,
   readCollectionViewsProps,
   readSavedViews,
+  resolveCollectionView,
   type CalcType,
   type CollectionViewsProps,
   type SavedViewFilterRule,
@@ -215,6 +218,10 @@ export default function CollectionPane({
   onOpenFullCollection?: (collectionId: string) => void;
   onOpenRecordFullPage?: (recordId: string) => void;
 }) {
+  const route = useRoute();
+  const pageRoute = collectionPageRoute(route, collectionId, inline);
+  const selectionRequest = useRef(0);
+  useLayoutEffect(() => () => { selectionRequest.current++; }, [route]);
   const useLocalViewConfig = Boolean(onViewConfigChange);
   const legacyViews = useMemo(
     () =>
@@ -232,39 +239,39 @@ export default function CollectionPane({
   const viewsDirtyRef = useRef(false);
   const confirmedViewsRef = useRef(savedViews);
   const lastSavedAt = useRef(0);
-  const saveQueue = useRef(Promise.resolve());
+  const saveQueue = useRef<Promise<SavedViewSpec[] | undefined>>(Promise.resolve(undefined));
   const saveTimerRef = useRef<number | undefined>(undefined);
+  const [pendingViewIds, setPendingViewIds] = useState<string[]>([]);
 
-  const [activeViewId, setActiveViewId] = useState<string>(() => {
-    const list = readSavedViews(nodeProps) ?? createDefaultSavedViews(legacyViews);
+  const [localViewId, setLocalViewId] = useState<string>(() => {
     if (initialView) {
-      const matched = list.find((v) => v.layout === initialView);
+      const matched = savedViews.find((v) => v.layout === initialView);
       if (matched) return matched.id;
     }
     if (!inline) {
       const stored = loadStoredViewId(collectionId);
-      if (stored && list.some((v) => v.id === stored)) return stored;
+      if (stored) return stored;
     }
-    return list[0]!.id;
+    return savedViews[0]!.id;
   });
 
   useEffect(() => {
     if (!initialView) return;
     const list = savedViewsRef.current;
-    const cur = list.find((v) => v.id === activeViewId);
+    const cur = list.find((v) => v.id === localViewId);
     if (cur?.layout === initialView) return;
     const matched = list.find((v) => v.layout === initialView);
-    if (matched) setActiveViewId(matched.id);
-  }, [initialView, activeViewId]);
+    if (matched) setLocalViewId(matched.id);
+  }, [initialView, localViewId]);
 
   const syncSavedViews = useCallback((incoming: SavedViewSpec[]) => {
     if (!incoming.length) return;
     confirmedViewsRef.current = incoming;
+    setPendingViewIds((pending) => pending.length ? [] : pending);
     const current = savedViewsRef.current;
     if (stableStringify(incoming) === stableStringify(current)) return;
     savedViewsRef.current = incoming;
     setSavedViews(incoming);
-    setActiveViewId((cur) => (incoming.some((v) => v.id === cur) ? cur : incoming[0]!.id));
   }, []);
 
   const incomingViews = stableStringify(readSavedViews(nodeProps));
@@ -274,7 +281,17 @@ export default function CollectionPane({
     if (incoming) syncSavedViews(incoming);
   }, [incomingViews, syncSavedViews]);
 
-  const activeView = savedViews.find((v) => v.id === activeViewId) ?? savedViews[0]!;
+  // 保存队列仍包含待确认的视图，工具栏与路由只使用已确认的视图。
+  const selectableViews = pendingViewIds.length
+    ? savedViews.filter((view) => !pendingViewIds.includes(view.id))
+    : savedViews;
+  const activeView = resolveCollectionView(selectableViews, localViewId, pageRoute?.viewId);
+  const activeViewId = activeView.id;
+  useEffect(() => {
+    if (nodeProps && pageRoute && !pageRoute.viewId) {
+      navigate({ ...pageRoute, viewId: activeViewId }, { replace: true });
+    }
+  }, [nodeProps, pageRoute, activeViewId]);
   const view: CollectionView = activeView.layout;
   const filterKey = stableStringify(extractFiltersFromView(activeView));
   const { filters, combinator: filterCombinator } = useMemo<ReturnType<typeof extractFiltersFromView>>(
@@ -351,9 +368,9 @@ export default function CollectionPane({
           });
         }
         viewsDirtyRef.current = false;
-        return;
+        return Promise.resolve(viewsToSave);
       }
-      saveQueue.current = saveQueue.current.then(async () => {
+      const save = saveQueue.current.then(async () => {
         const { savedViews: confirmed } = await callOp<{ savedViews: SavedViewSpec[] }>(
           "collection.saveViews", { collectionId, savedViews: viewsToSave }, token,
         );
@@ -363,14 +380,24 @@ export default function CollectionPane({
           viewsDirtyRef.current = false;
           syncSavedViews(confirmed);
           setToolbarError(null);
+        } else {
+          setPendingViewIds((pending) => {
+            const unconfirmed = pending.filter((id) => !confirmed.some((view) => view.id === id));
+            return unconfirmed.length === pending.length ? pending : unconfirmed;
+          });
         }
+        return confirmed;
       })
         .catch((err) => {
-          if (savedViewsRef.current !== viewsToSave) return;
-          viewsDirtyRef.current = false;
-          syncSavedViews(confirmedViewsRef.current);
-          setToolbarError(err instanceof Error ? err.message : "保存视图配置失败");
+          if (savedViewsRef.current === viewsToSave) {
+            viewsDirtyRef.current = false;
+            syncSavedViews(confirmedViewsRef.current);
+            setToolbarError(err instanceof Error ? err.message : "保存视图配置失败");
+          }
+          return undefined;
         });
+      saveQueue.current = save;
+      return save;
     },
     [activeViewId, collectionId, onViewConfigChange, syncSavedViews, token, useLocalViewConfig],
   );
@@ -383,12 +410,9 @@ export default function CollectionPane({
       viewsDirtyRef.current = true;
       savedViewsRef.current = next;
       setSavedViews(next);
-      if (immediate) {
-        flushSavedViews(next);
-      } else {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = window.setTimeout(() => flushSavedViews(savedViewsRef.current), 260);
-      }
+      if (immediate) return flushSavedViews(next);
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => flushSavedViews(savedViewsRef.current), 260);
     },
     [flushSavedViews],
   );
@@ -533,10 +557,9 @@ export default function CollectionPane({
     updateActiveView((cur) => ({ ...cur, hideEmpty: next }), true);
   }
 
-  function handleSelectView(viewId: string) {
-    const target = savedViewsRef.current.find((v) => v.id === viewId);
-    if (!target) return;
-    setActiveViewId(target.id);
+  function selectView(target: SavedViewSpec, replace: boolean) {
+    selectionRequest.current++;
+    setLocalViewId(target.id);
     setPop(null);
     if (isInlineView(target.layout)) {
       onViewChange?.(target.layout);
@@ -548,22 +571,35 @@ export default function CollectionPane({
         /* ignore */
       }
     }
+    if (pageRoute) navigate({ ...pageRoute, viewId: target.id }, { replace });
+  }
+
+  function handleSelectView(viewId: string) {
+    const target = selectableViews.find((v) => v.id === viewId);
+    if (target && target.id !== activeViewId) selectView(target, false);
+  }
+
+  function selectViewAfterSave(
+    save: Promise<SavedViewSpec[] | undefined> | undefined,
+    viewId: string,
+    replace: boolean,
+  ) {
+    const request = ++selectionRequest.current;
+    const href = location.href;
+    void save?.then((confirmed) => {
+      if (request !== selectionRequest.current || href !== location.href) return;
+      if (!confirmed?.some((view) => view.id === viewId)) return;
+      const target = savedViewsRef.current.find((view) => view.id === viewId);
+      if (target) selectView(target, replace);
+    });
   }
 
   function handleCreateView(viewName: string, layout: CollectionView) {
     const id = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const nextView: SavedViewSpec = { id, name: viewName, layout };
-    commitSavedViews((prev) => [...prev, nextView], true);
-    setActiveViewId(id);
-    setPop(null);
-    if (isInlineView(layout)) onViewChange?.(layout);
-    if (!inline) {
-      try {
-        localStorage.setItem(activeViewStorageKey(collectionId), id);
-      } catch {
-        /* ignore */
-      }
-    }
+    if (!useLocalViewConfig) setPendingViewIds((pending) => [...pending, id]);
+    const save = commitSavedViews((prev) => [...prev, nextView], true);
+    selectViewAfterSave(save, id, false);
   }
 
   function handleRenameView(viewId: string, nextName: string) {
@@ -574,13 +610,10 @@ export default function CollectionPane({
   }
 
   function handleDeleteView(viewId: string) {
-    if (savedViewsRef.current.length <= 1) return;
-    const remaining = savedViewsRef.current.filter((v) => v.id !== viewId);
-    commitSavedViews(() => remaining, true);
-    if (activeViewId === viewId && remaining[0]) {
-      setActiveViewId(remaining[0].id);
-      if (isInlineView(remaining[0].layout)) onViewChange?.(remaining[0].layout);
-    }
+    const fallback = selectableViews.find((view) => view.id !== viewId);
+    if (!fallback) return;
+    const save = commitSavedViews((prev) => prev.filter((view) => view.id !== viewId), true);
+    if (activeViewId === viewId) selectViewAfterSave(save, fallback.id, true);
   }
 
   function showBar(next: boolean) {
@@ -763,7 +796,7 @@ export default function CollectionPane({
       <div className={styles.head}>
         <DatabaseToolbar
           key={collectionId}
-          views={savedViews}
+          views={selectableViews}
           activeViewId={activeView.id}
           onSelectView={handleSelectView}
           onCreateView={handleCreateView}
@@ -773,8 +806,6 @@ export default function CollectionPane({
           {/* 筛选 */}
           <span className={styles.anchor}>
             <ToolButton
-              type="button"
-              className={styles.toolBtn}
               data-active={filters.length > 0 ? "true" : undefined}
               data-pop-anchor="tool-filter"
               aria-haspopup="dialog"
@@ -818,8 +849,6 @@ export default function CollectionPane({
           {/* 排序 */}
           <span className={styles.anchor}>
             <ToolButton
-              type="button"
-              className={styles.toolBtn}
               data-active={sorts.length > 0 ? "true" : undefined}
               data-pop-anchor="tool-sort"
               aria-haspopup="dialog"
@@ -861,14 +890,13 @@ export default function CollectionPane({
           {/* 分组（表格 & 看板） */}
           <span className={styles.anchor}>
             <ToolButton
-              type="button"
-              className={styles.toolBtn}
               data-active={groupSupported && groupActive ? "true" : undefined}
               data-pop-anchor="tool-group"
               data-testid="toolbar-group-btn"
               aria-haspopup="menu"
               aria-expanded={pop?.kind === "group"}
               aria-label={activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组"}
+              label="分组"
               title={
                 groupSupported
                   ? activeGroupFieldName
@@ -884,11 +912,14 @@ export default function CollectionPane({
             {groupSupported && activeGroupFieldName && (
               <button
                 type="button"
-                className={styles.conditionPill}
+                className={`${styles.conditionPill} ${styles.groupPill}`}
+                data-pop-anchor="tool-group"
+                aria-haspopup={view === "kanban" ? "menu" : undefined}
+                aria-expanded={view === "kanban" ? pop?.kind === "group" : undefined}
                 onClick={() => (view === "table" ? handleGroupBy(null) : clickGroup())}
               >
-                分组: {activeGroupFieldName}
-                {view === "table" ? " ×" : " ⌄"}
+                <span className={styles.groupPillLabel}>分组：{activeGroupFieldName}</span>
+                <span aria-hidden="true">{view === "table" ? "×" : "⌄"}</span>
               </button>
             )}
             {pop?.kind === "group" && (
@@ -1012,10 +1043,9 @@ export default function CollectionPane({
             </div>
           ) : (
             <ToolButton
-              type="button"
-              className={styles.toolBtn}
               data-active={searchQuery.trim() ? "true" : undefined}
               aria-label="搜索"
+              label="搜索"
               title="表内搜索"
               onClick={() => {
                 setSearchOpen(true);
@@ -1028,10 +1058,9 @@ export default function CollectionPane({
 
           {/* 属性设置按钮 */}
           <ToolButton
-            type="button"
-            className={styles.toolBtn}
             aria-haspopup="dialog"
             aria-label="属性设置"
+            label="属性"
             title="属性与列显示设置"
             data-testid="toolbar-properties-btn"
             disabled={fields.length === 0}

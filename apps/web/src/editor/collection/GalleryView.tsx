@@ -11,6 +11,8 @@ import {
   getPrimaryFieldId,
   isDateObject,
   type NormalizedOption,
+  NEW_RECORD_LABEL,
+  recordDisplayTitle,
 } from "./optionUtils.ts";
 import styles from "./GalleryView.module.css";
 
@@ -167,7 +169,7 @@ export default function GalleryView({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return records;
     return records.filter((r) => {
-      if ((r.title || "").toLowerCase().includes(q)) return true;
+      if (recordDisplayTitle(r).toLowerCase().includes(q)) return true;
       return allFields.some((f) => {
         const v = r.props[f.id];
         if (v === undefined || v === null) return false;
@@ -287,13 +289,13 @@ export default function GalleryView({
                       <img src={coverUrl} alt="" loading="lazy" className={styles.coverImg} />
                     ) : (
                       <div className={styles.coverPlaceholder} aria-hidden="true">
-                        <span className={styles.coverGlyph}>{(rec.title || "无").slice(0, 1)}</span>
+                        <span className={styles.coverGlyph}>{recordDisplayTitle(rec).slice(0, 1)}</span>
                       </div>
                     )}
                   </div>
                 )}
                 <div className={styles.cardBody}>
-                  <div className={styles.cardTitle}>{rec.title || "无标题"}</div>
+                  <div className={styles.cardTitle}>{recordDisplayTitle(rec)}</div>
                   {previewFields.length > 0 && (
                     <div className={styles.cardProps}>
                       {previewFields.map((pf) => (
@@ -318,8 +320,7 @@ export default function GalleryView({
             disabled={creating}
             onClick={() => void handleCreateRecord()}
           >
-            <span className={styles.addCardPlus} aria-hidden="true">+</span>
-            <span>{creating ? "创建中…" : "新建记录"}</span>
+            {creating ? "创建中…" : NEW_RECORD_LABEL}
           </button>
         </div>
       )}

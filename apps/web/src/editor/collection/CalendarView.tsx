@@ -12,6 +12,8 @@ import {
   parseDateFieldValue,
   serializeDateFieldValue,
   type NormalizedOption,
+  NEW_RECORD_LABEL,
+  recordDisplayTitle,
 } from "./optionUtils.ts";
 import styles from "./CalendarView.module.css";
 
@@ -328,7 +330,7 @@ export default function CalendarView({
           f.type === "url"),
     );
     return records.filter((r) => {
-      if ((r.title || "").toLowerCase().includes(q)) return true;
+      if (recordDisplayTitle(r).toLowerCase().includes(q)) return true;
       return textFields.some((f) => String(r.props[f.id] ?? "").toLowerCase().includes(q));
     });
   }, [records, allFields, searchQuery]);
@@ -468,7 +470,7 @@ export default function CalendarView({
                 }}
                 onClick={() => setPeekId(r.id)}
               >
-                <span className={styles.eventTitle}>{r.title || "无标题"}</span>
+                <span className={styles.eventTitle}>{recordDisplayTitle(r)}</span>
               </button>
             ))}
           </div>
@@ -515,16 +517,18 @@ export default function CalendarView({
               >
                 <div className={styles.dayTop}>
                   <span className={styles.dayNum} title={cell.ymd}>
-                    {cell.dayOfMonth === 1 ? `${Number(cell.ymd.slice(5, 7))}月1日` : cell.dayOfMonth}
+                    {cell.dayOfMonth === 1 && <span className={styles.dayMonthLabel}>{Number(cell.ymd.slice(5, 7))}月</span>}
+                    {cell.dayOfMonth}
+                    {cell.dayOfMonth === 1 && <span className={styles.dayMonthLabel}>日</span>}
                   </span>
                   <button
                     type="button"
                     className={styles.addDayBtn}
                     aria-label={`在 ${cell.ymd} 新建记录`}
-                    title={`在 ${cell.ymd} 新建记录`}
+                    title={NEW_RECORD_LABEL}
                     onClick={() => void createOnDate(cell.ymd)}
                   >
-                    +
+                    +<span className={styles.addDayLabel}>{NEW_RECORD_LABEL.slice(1)}</span>
                   </button>
                 </div>
                 <div className={styles.events}>
@@ -552,7 +556,7 @@ export default function CalendarView({
                         }}
                         onClick={() => setPeekId(rec.id)}
                       >
-                        <span className={styles.eventTitle}>{rec.title || "无标题"}</span>
+                        <span className={styles.eventTitle}>{recordDisplayTitle(rec)}</span>
                         {dateMeta && <span className={styles.eventMeta}>{dateMeta}</span>}
                         {badgeFields.length > 0 && (
                           <span className={styles.eventBadges}>

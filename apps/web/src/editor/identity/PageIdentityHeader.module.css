@@ -15,15 +15,25 @@
 
 .coverImg {
   display: block;
-  width: 100%;
-  height: 100%;
   object-fit: cover;
   pointer-events: none;
 }
 
+.coverImg,
 .coverFill {
   width: 100%;
   height: 100%;
+  filter: var(--cover-filter, none);
+}
+
+:global([data-theme="dark"]) .coverBanner {
+  --cover-filter: brightness(0.62);
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="light"])) .coverBanner {
+    --cover-filter: brightness(0.62);
+  }
 }
 
 .coverLoading {

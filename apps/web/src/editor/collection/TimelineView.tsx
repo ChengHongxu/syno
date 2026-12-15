@@ -13,6 +13,8 @@ import {
   parseDateFieldValue,
   type NormalizedOption,
   type VividTagColor,
+  NEW_RECORD_LABEL,
+  recordDisplayTitle,
 } from "./optionUtils.ts";
 import styles from "./TimelineView.module.css";
 
@@ -175,7 +177,7 @@ export default function TimelineView({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return records;
     return records.filter((r) => {
-      if ((r.title || "").toLowerCase().includes(q)) return true;
+      if (recordDisplayTitle(r).toLowerCase().includes(q)) return true;
       return allFields.some((f) => {
         const v = r.props[f.id];
         if (v === undefined || v === null) return false;
@@ -517,7 +519,7 @@ export default function TimelineView({
                 className={styles.unscheduledPill}
                 onClick={() => setPeekId(r.id)}
               >
-                {r.title || "无标题"}
+                {recordDisplayTitle(r)}
               </button>
             ))}
           </div>
@@ -574,6 +576,7 @@ export default function TimelineView({
               </div>
             ) : (
               scheduled.map((item) => {
+                const title = recordDisplayTitle(item.record);
                 const winEndExclusive = timelineWindow.endMs;
                 const barEndExclusive = item.endMs + DAY_MS;
                 const inRange = barEndExclusive > timelineWindow.startMs && item.startMs < winEndExclusive;
@@ -593,10 +596,10 @@ export default function TimelineView({
                       type="button"
                       className={styles.sidebarCell}
                       onClick={() => setPeekId(item.record.id)}
-                      title={`${item.record.title || "无标题"}（${rangeTip}）`}
+                      title={`${title}（${rangeTip}）`}
                     >
                       <span className={styles.rowDot} data-color={item.tone} aria-hidden="true" />
-                      <span className={styles.rowTitle}>{item.record.title || "无标题"}</span>
+                      <span className={styles.rowTitle}>{title}</span>
                     </button>
                     <div className={styles.trackCell} style={{ width: trackWidthPx }}>
                       {inRange && (
@@ -606,10 +609,10 @@ export default function TimelineView({
                           data-color={item.tone}
                           data-testid="timeline-bar"
                           style={{ left: leftPx, width: widthPx }}
-                          title={`${item.record.title || "无标题"} · ${rangeTip}`}
+                          title={`${title} · ${rangeTip}`}
                           onClick={() => setPeekId(item.record.id)}
                         >
-                          <span className={styles.barText}>{item.record.title || "无标题"}</span>
+                          <span className={styles.barText}>{title}</span>
                         </button>
                       )}
                     </div>
@@ -625,7 +628,7 @@ export default function TimelineView({
                 disabled={creating}
                 onClick={() => void createOnToday()}
               >
-                {creating ? "创建中…" : "+ 新建排期记录"}
+                {creating ? "创建中…" : NEW_RECORD_LABEL}
               </button>
             </div>
           </div>

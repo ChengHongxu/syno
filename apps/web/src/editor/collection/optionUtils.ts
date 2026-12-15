@@ -1,6 +1,10 @@
 /**
  * 集合属性、选项颜色、状态分组、日期值解析、主标题列识别与列尾统计的纯函数工具库。
  */
+import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
+import type { ParsedRoute } from "../../router/router.ts";
+
+export const NEW_RECORD_LABEL = "+ 新建";
 
 export const ALL_FIELD_TYPES = [
   "text",
@@ -259,6 +263,22 @@ export function getPrimaryFieldId(
   const firstText = fields.find((f) => f.type === "text");
   if (firstText) return firstText.id;
   return fields[0]?.id ?? null;
+}
+
+type RecordTitleSource = { title: string; props?: Record<string, unknown> };
+
+export function recordTitleValue({ title, props }: RecordTitleSource, fieldId?: string): string {
+  const value = fieldId ? props?.[fieldId] : undefined;
+  if (typeof value === "string" && value.trim()) return value;
+  if (!title.trim()) return "";
+  // 旧记录创建时会在节点标题里保存兜底值，字段里显式输入的同名标题仍应保留。
+  if ((title === "未命名记录" || title === UNTITLED_PAGE_LABEL) &&
+      !Object.values(props ?? {}).includes(title)) return "";
+  return title;
+}
+
+export function recordDisplayTitle(record: RecordTitleSource): string {
+  return recordTitleValue(record) || UNTITLED_PAGE_LABEL;
 }
 
 /* ------------------------------ 日期时间 + 区间解析 ------------------------------ */
@@ -611,6 +631,15 @@ export interface SavedViewSpec {
   calculations?: Record<string, CalcType>;
   columnWidths?: Record<string, number>;
   hideEmpty?: boolean;
+}
+
+export function collectionPageRoute(route: ParsedRoute, collectionId: string, inline: boolean) {
+  if (!inline && route.kind === "page" && route.nodeId === collectionId) return route;
+}
+
+export function resolveCollectionView(views: SavedViewSpec[], localViewId: string, routeViewId?: string): SavedViewSpec {
+  return views.find((view) => view.id === routeViewId) ??
+    views.find((view) => view.id === localViewId) ?? views[0]!;
 }
 
 export function createDefaultSavedViews(legacy?: CollectionViewsProps): SavedViewSpec[] {

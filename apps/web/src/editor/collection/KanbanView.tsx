@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { callOp } from "../../lib/api.ts";
+import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import { EmptyState } from '@syno/ui';
 import styles from "./KanbanView.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
@@ -17,6 +18,8 @@ import {
   isDateObject,
   normalizeOptions,
   type NormalizedOption,
+  NEW_RECORD_LABEL,
+  recordDisplayTitle,
 } from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
@@ -232,7 +235,7 @@ export default function KanbanView({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return records;
     return records.filter((r) => {
-      if ((r.title || "").toLowerCase().includes(q)) return true;
+      if (recordDisplayTitle(r).toLowerCase().includes(q)) return true;
       return fields.some((f) => {
         const v = r.props[f.id];
         if (v === undefined || v === null) return false;
@@ -456,7 +459,7 @@ export default function KanbanView({
     };
   }, [touchPointer, handleDrop, stopAutoScroll, updateAutoScroll]);
 
-  /** D-36：点击「+ 新页面」或列头「+」立即在该分组下新建一条记录，并自动进入卡片标题编辑 */
+  /** 在当前分组下新建记录并进入卡片标题编辑 */
   const handleCreate = useCallback(async (colId: string, columnValue: string | null) => {
     if (creatingCol) return;
     setCreatingCol(colId);
@@ -480,7 +483,7 @@ export default function KanbanView({
       setNotice(null);
       onRecordsChanged?.();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "新建页面失败");
+      setNotice(err instanceof Error ? err.message : "新建记录失败");
     } finally {
       setCreatingCol(null);
     }
@@ -608,8 +611,7 @@ export default function KanbanView({
               className={styles.outlineBtn}
               onClick={() => void handleCreate(allCols[0]?.id ?? "__ungrouped__", allCols[0]?.value ?? null)}
             >
-              <PlusSvg />
-              <span>新建页面</span>
+              {NEW_RECORD_LABEL}
             </button>
           </div>
         </div>
@@ -934,8 +936,8 @@ function KanbanColumn({
             type="button"
             className={styles.headBtn}
             disabled={creating}
-            aria-label={`在「${column.label}」中新建页面`}
-            title="新建页面"
+            aria-label={`${NEW_RECORD_LABEL}（${column.label}）`}
+            title={NEW_RECORD_LABEL}
             onClick={() => void onCreate()}
           >
             <PlusSvg />
@@ -974,8 +976,7 @@ function KanbanColumn({
             disabled={creating}
             onClick={() => void onCreate()}
           >
-            <PlusSvg />
-            <span>{creating ? "创建中…" : "新页面"}</span>
+            {creating ? "创建中…" : NEW_RECORD_LABEL}
           </button>
         </div>
       )}
@@ -1002,15 +1003,16 @@ interface KanbanCardProps {
   onDelete: () => Promise<void>;
 }
 
-/** 渲染卡片上的单个属性值（09：28 高行、不显示属性名、字号 12/18） */
+/** 渲染卡片上的单个属性值 */
 function renderCardProp(field: Field, value: unknown): ReactNode {
   if (value === undefined || value === null || value === "") return null;
   if (field.type === "checkbox") {
-    return value === true ? (
-      <span className={styles.cardCheck} aria-label={`${field.name}：已勾选`}>
-        <CheckSvg />
+    const checked = value === true;
+    return (
+      <span className={styles.cardCheck} data-checked={checked} role="img" aria-label={checked ? "已勾选" : "未勾选"}>
+        {checked && <CheckSvg />}
       </span>
-    ) : null;
+    );
   }
   if (field.type === "status") {
     const label = String(value);
@@ -1127,8 +1129,9 @@ function KanbanCard({
 
   const propRows = fields
     .filter((f) => f.id !== groupField && f.id !== titleFieldId)
-    .map((f) => ({ id: f.id, node: renderCardProp(f, record.props[f.id]) }))
+    .map((f) => ({ id: f.id, name: f.name, node: renderCardProp(f, record.props[f.id]) }))
     .filter((x) => x.node !== null);
+  const title = recordDisplayTitle(record);
 
   return (
     <div
@@ -1235,19 +1238,20 @@ function KanbanCard({
             }
           }}
           onBlur={() => void onRename(draft)}
-          placeholder="未命名记录"
+          placeholder={UNTITLED_PAGE_LABEL}
           aria-label="卡片标题"
           autoFocus
         />
       ) : (
-        <button type="button" className={styles.cardTitle} aria-label={`打开 ${record.title || "未命名记录"}`}>{record.title || "未命名记录"}</button>
+        <button type="button" className={styles.cardTitle} aria-label={`打开 ${title}`}>{title}</button>
       )}
 
       {propRows.length > 0 && (
         <div className={styles.cardProps}>
           {propRows.map((row) => (
             <div key={row.id} className={styles.propRow}>
-              {row.node}
+              <span className={styles.propName} title={row.name}>{row.name}</span>
+              <span className={styles.propValue}>{row.node}</span>
             </div>
           ))}
         </div>

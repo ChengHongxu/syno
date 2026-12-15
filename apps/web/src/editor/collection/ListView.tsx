@@ -9,6 +9,8 @@ import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
   normalizeOptions,
   type NormalizedOption,
+  recordDisplayTitle,
+  NEW_RECORD_LABEL,
 } from "./optionUtils.ts";
 
 interface Props extends ViewQueryProps {
@@ -113,7 +115,7 @@ export default function ListView({
       (f) => f.type === "text" || f.type === "url" || f.type === "person" || f.type === "status" || f.type === "select",
     );
     return records.filter((r) => {
-      if ((r.title || "").toLowerCase().includes(q)) return true;
+      if (recordDisplayTitle(r).toLowerCase().includes(q)) return true;
       return textFields.some((f) => String(r.props[f.id] ?? "").toLowerCase().includes(q));
     });
   }, [records, fields, searchQuery]);
@@ -241,7 +243,7 @@ export default function ListView({
       {visible.length === 0 ? (
         <div className={styles.state}>
           {records.length === 0 && !filterActive && !searchQuery.trim() ? (
-            <p>数据库里还没有记录，点击右上角「新建」添加第一条。</p>
+            <p>数据库里还没有记录，点击右上角「{NEW_RECORD_LABEL}」添加第一条。</p>
           ) : (
             <>
               <p>没有匹配的记录</p>
@@ -281,10 +283,10 @@ export default function ListView({
                 className={styles.check}
                 checked={selected.has(r.id)}
                 onChange={() => toggle(r.id)}
-                aria-label={`选择 ${r.title || "无标题"}`}
+                aria-label={`选择 ${recordDisplayTitle(r)}`}
               />
               <button className={styles.rowMain} type="button" onClick={() => setPeekId(r.id)}>
-                <span className={styles.title}>{r.title || "无标题"}</span>
+                <span className={styles.title}>{recordDisplayTitle(r)}</span>
                 <span className={styles.badges}>
                   {badgeFields.map((f) => (
                     <CardBadge key={f.id} field={f} value={r.props[f.id]} relationTitles={relationTitles} />

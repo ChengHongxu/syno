@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
+import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import type { DocMeta, PageStyle } from "../../lib/doc-cache.ts";
 import { readPageCover, readPageIcon, serializePageCover } from "../../lib/page-identity.ts";
 import type { PresenceEntry } from "../EditorPane.tsx";
@@ -9,7 +10,7 @@ import { PageCoverBanner, PageIdentityControls } from "../identity/PageIdentityH
 import { AddFieldPopover } from "./AddFieldPopover.tsx";
 import { TypeIcon } from "./PropertyCells.tsx";
 import { PeekControl, PeekTitle, type Field, type RecordRow } from "./RecordPeek.tsx";
-import { getPrimaryFieldId, type NormalizedOption } from "./optionUtils.ts";
+import { getPrimaryFieldId, recordTitleValue, type NormalizedOption } from "./optionUtils.ts";
 import styles from "./RecordFullPage.module.css";
 
 interface Props {
@@ -200,14 +201,7 @@ export default function RecordFullPage({
     [fields, titleField?.id],
   );
 
-  const initialTitle = useMemo(() => {
-    if (!record) return "";
-    if (titleField) {
-      const fromProp = record.props[titleField.id];
-      if (typeof fromProp === "string" && fromProp !== "") return fromProp;
-    }
-    return record.title === "未命名记录" ? "" : record.title;
-  }, [record, titleField]);
+  const initialTitle = record ? recordTitleValue(record, titleField?.id) : "";
 
   const saveFieldValue = useCallback(
     async (fieldId: string, value: unknown): Promise<boolean> => {
@@ -237,7 +231,7 @@ export default function RecordFullPage({
     async (raw: string): Promise<boolean> => {
       if (!record || isLocked) return false;
       const trimmed = raw.trim();
-      const expectedTitle = trimmed || "未命名记录";
+      const expectedTitle = trimmed || UNTITLED_PAGE_LABEL;
       try {
         if (titleField) {
           const res = await callOp<{ record: RecordRow }>(
@@ -369,7 +363,7 @@ export default function RecordFullPage({
           <>
             {isLocked ? (
               <h1 className={styles.titleReadonly} data-testid="record-full-title">
-                {initialTitle || "无标题"}
+                {initialTitle || UNTITLED_PAGE_LABEL}
               </h1>
             ) : (
               <PeekTitle

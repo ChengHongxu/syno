@@ -4,11 +4,12 @@ import type { CollectionView } from "./CollectionPane.tsx";
 import { SAVED_VIEW_LAYOUTS, VIEW_LAYOUT_LABELS, type SavedViewSpec } from "./optionUtils.ts";
 import styles from "./CollectionPane.module.css";
 
-export function ToolButton({ title, children, ...props }: ButtonProps & { title: string }) {
+export function ToolButton({ title, label = title, children, ...props }: ButtonProps & { title: string; label?: string }) {
   return (
     <Tooltip label={title}>
-      <IconButton size="sm" type="button" aria-label={title} {...props}>
+      <IconButton size="sm" type="button" aria-label={title} className={styles.toolBtn} {...props}>
         {children}
+        <span className={styles.toolLabel}>{label}</span>
       </IconButton>
     </Tooltip>
   );
