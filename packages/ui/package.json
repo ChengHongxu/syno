@@ -11,7 +11,8 @@
     "./styles": "./src/styles/index.css"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test src/*.test.ts"
   },
   "dependencies": {
     "react": "^19.0.0",

@@ -18,7 +18,7 @@
     "syno:upgrade": "tsx scripts/upgrade.ts",
     "bootstrap": "tsx scripts/bootstrap.ts",
     "typecheck": "tsc -b --pretty false && pnpm --filter @syno/ui typecheck && pnpm --filter @syno/web typecheck && pnpm --filter @syno/sdk typecheck",
-    "test": "pnpm --filter @syno/shared test && pnpm --filter @syno/blocks test && pnpm --filter @syno/editor test && pnpm --filter @syno/operations test && pnpm --filter @syno/sync test && pnpm --filter @syno/sdk test && pnpm --filter @syno/web test",
+    "test": "pnpm --filter @syno/shared test && pnpm --filter @syno/blocks test && pnpm --filter @syno/editor test && pnpm --filter @syno/operations test && pnpm --filter @syno/sync test && pnpm --filter @syno/sdk test && pnpm --filter @syno/ui test && pnpm --filter @syno/web test",
     "test:server": "node --import tsx --test apps/server/src/*.test.ts",
     "lint:design": "tsx scripts/lint-design-tokens.ts",
     "verify:frontend": "tsx scripts/verify-frontend.ts",
