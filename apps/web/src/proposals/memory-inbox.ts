@@ -1,11 +1,12 @@
 import { hasAllTags } from "../lib/tags.ts";
 import { SynoApiError } from "../lib/api.ts";
+import { SPACE_LABEL } from "../lib/domain-labels.ts";
 import { matchesItemSpace } from "./inbox-space.ts";
 
 export const MEMORY_KIND_LABELS = {
   fact: "事实", preference: "偏好", episode: "经历", "procedure-reference": "经验方法",
 };
-export const VISIBILITY_LABELS = { owner: "仅自己可见", bot: "指定助手可见", project: "空间共享" };
+export const VISIBILITY_LABELS = { owner: "仅自己可见", bot: "指定助手可见", project: `${SPACE_LABEL}共享` };
 export const SENSITIVITY_LABELS = { public: "公开", normal: "普通", confidential: "***", restricted: "严格受限" };
 
 export type MemoryStatus = "candidate" | "active" | "superseded" | "rejected";
@@ -49,6 +50,15 @@ export interface MemoryItem {
   reviewReason: string | null;
   invalidationReason: string | null;
   supersededByMemoryId: string | null;
+}
+
+export function mergeMemoryItems(previous: readonly MemoryItem[], incoming: readonly MemoryItem[]) {
+  const byId = new Map(previous.map((item) => [item.memoryId, item]));
+  for (const item of incoming) {
+    const existing = byId.get(item.memoryId);
+    if (!existing || item.revision >= existing.revision) byId.set(item.memoryId, item);
+  }
+  return [...byId.values()];
 }
 
 export function memoryListFilters(status: MemoryStatus, tags: readonly string[], spaceFilter: string) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SynoApiError } from "../lib/api.ts";
-import { conflictingMemoryIds, formatMemorySource, matchesMemoryFilters, memoryListFilters, memoryStatusLabel } from "./memory-inbox.ts";
+import { conflictingMemoryIds, formatMemorySource, matchesMemoryFilters, memoryListFilters, memoryStatusLabel, mergeMemoryItems, type MemoryItem } from "./memory-inbox.ts";
 
 test("文档来源使用节点路径并保留导航 ID", () => {
   const nodeId = "01KAA123456789ABCDEFGHIJKP";
@@ -54,4 +54,14 @@ test("只有携带冲突记忆 ID 的冲突响应能触发替代操作", () => {
   assert.deepEqual(conflictingMemoryIds(new SynoApiError("conflict", "Overlapping memories", 409, ids)), ["old-1", "old-2"]);
   assert.deepEqual(conflictingMemoryIds(new SynoApiError("conflict", "Revision changed", 409, { currentRevision: 2 })), []);
   assert.deepEqual(conflictingMemoryIds(new SynoApiError("forbidden", "Forbidden", 403, ids)), []);
+});
+
+test("分页结果与直达记忆按 ID 合并并保留最新版本", () => {
+  const item = (memoryId: string, revision = 1) => ({ memoryId, revision } as MemoryItem);
+  const first = Array.from({ length: 20 }, (_, index) => item(`memory-${index}`));
+  const direct = [...first, item("memory-20", 2)];
+  const merged = mergeMemoryItems(direct, [item("memory-19"), item("memory-20")]);
+  assert.equal(merged.length, 21);
+  assert.equal(merged.at(-1)?.revision, 2);
+  assert.equal(mergeMemoryItems(merged, [item("memory-20", 3)]).at(-1)?.revision, 3);
 });

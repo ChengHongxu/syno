@@ -1,18 +1,27 @@
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
-import { EmptyState, Button, Input, Modal, Tag } from "@syno/ui";
+import { Badge, Button, Checkbox, EmptyState, Input, Modal, SpaceFilterControl, Tabs, type BadgeTone } from "@syno/ui";
 import { useState, useEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
-import { callOp, SynoApiError } from "../lib/api.ts";
+import { callOp, invalidateOpCache, SynoApiError } from "../lib/api.ts";
+import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
+// Keep these inbox-only formatters out of the entry chunk that already uses the common labels.
+import { formatAgentTrustLevel, formatRiskEscalation, formatRiskLevel } from "../lib/domain-labels.ts?inbox";
+import { AppLink } from "../router/AppLink.tsx";
+import { navigate, useRoute } from "../router/router.ts";
+import { ALL_SPACES, failedSessionRetryError, firstPendingCategory, inboxViewRoute, readInboxView, proposalWindowCount, recordedTrustLevel, trustScopeKey } from "./inbox-view.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff, {
   ProposalResolutionView,
   ProposalReviewsSection,
   buildProposalSelections,
   collectSelectableUnits,
+  useInboxDocument,
   type ChangeDescription,
   type ProposalResolution,
   type ProposalReview,
   type ProposalStaleConflict,
 } from "./ProposalDiff.tsx";
+import { invalidateInboxDocuments, type InboxDocuments } from "./inbox-documents.ts";
+import { operationLabel } from "./operation-labels.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import type { InitialMemoryState } from "./memory-inbox.ts";
@@ -27,29 +36,24 @@ import {
   type InboxCountsLike,
 } from "./inbox-space.ts";
 
-function ArrowUpRightIcon() {
-  return (
-    <svg
-      width={14}
-      height={14}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path d="M7 17 17 7" />
-      <path d="M7 7h10v10" />
-    </svg>
-  );
+const STATUS_TONES: Record<string, BadgeTone> = {
+  approved: "success", applied: "success", partial: "info", rejected: "danger",
+  failed: "danger", unread: "info", stale: "warning",
+};
+
+function StatusBadge({ status, children }: { status: string; children: string }) {
+  return <Badge tone={STATUS_TONES[status]}>{children}</Badge>;
 }
 
-function StatusTag({ status, children }: { status: string; children: string }) {
-  const colors = { approved: "green", applied: "green", partial: "blue", rejected: "red", failed: "red", unread: "blue", stale: "orange" } as const;
-  return <Tag size="sm" color={colors[status as keyof typeof colors] ?? "gray"}>{children}</Tag>;
+function RiskBadge({ riskClass, baseRisk, riskReasons }: Pick<Proposal, "riskClass" | "baseRisk" | "riskReasons">) {
+  const risk = formatRiskLevel(riskClass);
+  return <Badge tone={risk?.tone} title={riskReasons.join("；") || undefined}>
+    {riskClass > baseRisk ? formatRiskEscalation(baseRisk, riskClass) : risk?.label ?? "未知风险"}
+  </Badge>;
+}
+
+function AgentsTaskQueueLink() {
+  return <AppLink to={{ kind: "agents", view: "tasks" }} className={styles.textLink}>前往人工派发任务队列 ↗</AppLink>;
 }
 
 interface Proposal {
@@ -138,7 +142,6 @@ export interface ProposalInboxProps {
   spaces?: InboxSpaceOption[];
   activeSpaceId?: string | null;
   initialTab?: CategoryTab;
-  initialTabVersion?: number;
   initialMemoryState?: InitialMemoryState;
   tagRefreshVersion?: number;
   getNodePath?: (nodeId: string) => string | undefined;
@@ -160,22 +163,19 @@ const STATUS_LABEL: Record<string, string> = {
   applied: "已执行",
 };
 
-const OP_LABEL: Record<string, string> = {
-  "node.create": "创建文档",
-  "node.setBlocks": "覆盖正文",
-  "node.patchBlocks": "块级修改",
-  "node.updateTitle": "修改标题",
-  "node.setReviewState": "设置审阅状态",
-  "node.move": "移动节点",
-  "node.delete": "删除节点",
-  "node.restore": "恢复节点",
-  "record.create": "新建记录",
-  "record.update": "修改记录",
-  "collection.updateSchema": "修改数据库字段",
-  "file.upload": "上传文件",
-  "file.delete": "删除文件",
-  "proposal.create": "提交提案",
-};
+function readableFailureText(text: string, failedOp: string | null) {
+  return text.replace(/\b[a-zA-Z][\w]*\.[a-zA-Z][\w]*\b/g, (name) =>
+    operationLabel(name) ?? (name === failedOp ? "该操作" : name));
+}
+
+interface ApproveResult {
+  appliedCount: number;
+  resolution: ProposalResolution | null;
+  promoted: { agentId: string; spaceId?: string; from: number; to: number; approvals: number } | null;
+}
+
+const OPEN_PROPOSAL_LIMIT = 50;
+const RECENT_PROPOSAL_LIMIT = 60;
 
 const CRITIC_VERDICT_LABEL: Record<ProposalReview["verdict"], string> = {
   pass: "初审通过",
@@ -197,7 +197,6 @@ export default function ProposalInbox({
   spaces = [],
   activeSpaceId,
   initialTab,
-  initialTabVersion,
   initialMemoryState,
   tagRefreshVersion = 0,
   getNodePath,
@@ -205,32 +204,28 @@ export default function ProposalInbox({
   onNavigateNode,
   onCountsChange,
 }: ProposalInboxProps) {
-  const initialTabRef = useRef<CategoryTab | undefined>(initialTab);
-  initialTabRef.current = initialTab;
-  const [category, setCategory] = useState<CategoryTab>(initialTab ?? "proposals");
-  const [spaceFilter, setSpaceFilter] = useState<string>("all");
+  const route = useRoute();
+  const view = readInboxView(route, initialTab);
+  const { category, spaceFilter } = view;
+  const [previousView, setPreviousView] = useState(view);
+  const [memorySpaceFilter, setMemorySpaceFilter] = useState<string | null>(null);
+  const [documents, setDocuments] = useState<InboxDocuments>(() => new Map());
+  const [promotions, setPromotions] = useState<{ token: string; levels: Map<string, number> }>();
 
   const orderedSpaceOptions = useMemo(
-    () => orderInboxSpaceOptions(spaces, activeSpaceId),
+    () => orderInboxSpaceOptions(spaces, activeSpaceId).map((space) => ({
+      ...space,
+      name: space.isCurrent ? `${space.name}（当前${SPACE_LABEL}）` : space.name,
+    })),
     [spaces, activeSpaceId],
   );
-  const activeFilterSpaceName = useMemo(
-    () => (spaceFilter === "all" ? null : spaces.find((s) => s.id === spaceFilter)?.name ?? null),
-    [spaceFilter, spaces],
-  );
+  const activeFilterSpaceName = spaces.find((space) => space.id === spaceFilter)?.name;
+  const filterSpaceLabel = activeFilterSpaceName ? `${SPACE_LABEL}「${activeFilterSpaceName}」` : `链接指定的${SPACE_LABEL}`;
 
-  useEffect(() => {
-    if (spaceFilter !== "all" && spaces.length > 0 && !spaces.some((s) => s.id === spaceFilter)) {
-      setSpaceFilter("all");
-    }
-  }, [spaceFilter, spaces]);
-
-  useEffect(() => {
-    if (initialTab) {
-      setCategory(initialTab);
-      setMobilePane("list");
-    }
-  }, [initialTab, initialTabVersion]);
+  function setSpaceFilter(nextSpace: string) {
+    if (nextSpace === spaceFilter) return;
+    navigate(inboxViewRoute(category, nextSpace), category === "memories" ? { state: history.state } : undefined);
+  }
 
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -270,6 +265,7 @@ export default function ProposalInbox({
   const [proposalFilter, setProposalFilter] = useState<ProposalFilter>("open");
   const [openProposals, setOpenProposals] = useState<Proposal[]>([]);
   const [resolvedProposals, setResolvedProposals] = useState<Proposal[]>([]);
+  const [recentProposalCount, setRecentProposalCount] = useState(0);
   const [checkedProposalIds, setCheckedProposalIds] = useState<Set<string>>(new Set());
   const proposalListRef = useRef<HTMLUListElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
@@ -283,7 +279,7 @@ export default function ProposalInbox({
 
   // 过期知识分栏状态
   const [selectedStaleNodeId, setSelectedStaleNodeId] = useState<string | null>(null);
-  const [checkedStaleIds, setCheckedStaleIds] = useState<Set<string>>(new Set());
+  const [checkedStaleIds, setCheckedStaleIds] = useState<ReadonlySet<string>>(() => new Set());
   const [extendDays, setExtendDays] = useState<number>(90);
 
   // 失败任务分栏状态
@@ -299,6 +295,28 @@ export default function ProposalInbox({
   const [memoryRefreshVersion, setMemoryRefreshVersion] = useState(0);
   const loadSeqRef = useRef(0);
 
+  const [dialogState, setDialogState] = useState<
+    | { kind: "approve"; proposal: Proposal }
+    | { kind: "force_approve"; proposal: Proposal; partial: boolean }
+    | { kind: "batch"; action: "approve" | "reject"; proposals: Proposal[] }
+    | null
+  >(null);
+  const [rejectModal, setRejectModal] = useState<{ proposalId: string; title: string } | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectSaveAsGuideline, setRejectSaveAsGuideline] = useState(false);
+  const [rejectGuidelineTitle, setRejectGuidelineTitle] = useState("");
+
+  if (previousView.category !== category || previousView.spaceFilter !== spaceFilter) {
+    setPreviousView(view);
+    setMobilePane("list");
+    setActionError(null);
+    setCheckedStaleIds(new Set());
+    setCheckedProposalIds(new Set());
+    setDialogState(null);
+    setRejectModal(null);
+  }
+  if (category === "memories" && memorySpaceFilter !== spaceFilter) setMemorySpaceFilter(spaceFilter);
+
   const loadAll = useCallback(async (isInitial = false) => {
     const seq = ++loadSeqRef.current;
     if (isInitial) setLoading(true);
@@ -312,10 +330,10 @@ export default function ProposalInbox({
           staleNodes: StaleNodeInboxItem[];
           failedTasks: FailedTaskInboxItem[];
         }>("inbox.list", { includeReadMentions: true, includeAckedTasks: true, limit: 60 }, token),
-        callOp<{ proposals: Proposal[] }>("proposal.list", { status: "open", limit: 50 }, token).catch(
+        callOp<{ proposals: Proposal[] }>("proposal.list", { status: "open", limit: OPEN_PROPOSAL_LIMIT }, token).catch(
           () => ({ proposals: [] as Proposal[] }),
         ),
-        callOp<{ proposals: Proposal[] }>("proposal.list", { limit: 60 }, token).catch(
+        callOp<{ proposals: Proposal[] }>("proposal.list", { limit: RECENT_PROPOSAL_LIMIT }, token).catch(
           () => ({ proposals: [] as Proposal[] }),
         ),
       ]);
@@ -332,27 +350,8 @@ export default function ProposalInbox({
       const openIds = new Set(openData.proposals.map((proposal) => proposal.id));
       setCheckedProposalIds((prev) => new Set([...prev].filter((id) => openIds.has(id))));
       setResolvedProposals(recentData.proposals.filter((p) => p.status !== "open"));
-
-      // 首次打开收件箱时，若未显式指定分栏，则优先切到首个非空待办分栏；
-      // 若调用方显式指定了 initialTab（例如首页「过期知识提醒」直达 stale），始终停留在目标分栏。
-      if (isInitial && !initialTabRef.current) {
-        if (inboxData.counts.proposals > 0) setCategory("proposals");
-        else if ((inboxData.counts.memoryCandidates ?? 0) > 0) setCategory("memories");
-        else if (inboxData.counts.mentions > 0) setCategory("mentions");
-        else if (inboxData.counts.stale > 0) setCategory("stale");
-        else if (inboxData.counts.failedTasks > 0) setCategory("failedTasks");
-      }
-
-      // 同步过期知识多选集合（剔除已复盘消失的节点，首次默认全选待复盘项）
-      setCheckedStaleIds((prev) => {
-        const validIds = new Set(inboxData.staleNodes.map((s) => s.nodeId));
-        if (isInitial) return validIds;
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (validIds.has(id)) next.add(id);
-        }
-        return next;
-      });
+      setRecentProposalCount(recentData.proposals.length);
+      setCheckedStaleIds(new Set());
     } catch (e) {
       if (seq === loadSeqRef.current) {
         const message = e instanceof Error ? e.message : String(e);
@@ -418,6 +417,12 @@ export default function ProposalInbox({
       filteredFailedTasks,
     ],
   );
+
+  useEffect(() => {
+    if (route.kind === "inbox" && !route.category && !loading && !loadError) {
+      navigate(inboxViewRoute(firstPendingCategory(displayCounts), spaceFilter), { replace: true });
+    }
+  }, [route, loading, loadError, displayCounts, spaceFilter]);
 
   /* ── 提案分栏派生状态 ── */
   const activeProposals =
@@ -492,6 +497,38 @@ export default function ProposalInbox({
     return visibleFailedTasks[0] ?? null;
   }, [visibleFailedTasks, selectedSessionId]);
 
+  const failureSummary = selectedTask ? readableFailureText(selectedTask.errorMessage, selectedTask.failedOp) : "";
+  const failedOpLabel = selectedTask?.failedOp ? operationLabel(selectedTask.failedOp) : undefined;
+  const needsTrust = category === "proposals" && Boolean(selectedProposal) || category === "failedTasks" && Boolean(selectedTask);
+  const [principalTrust, setPrincipalTrust] = useState<{ token: string; levels: Map<string, number> }>();
+  useEffect(() => {
+    if (!needsTrust || principalTrust?.token === token) return;
+    let active = true;
+    void callOp<{ principals: Array<{ id: string; kind: string; trustLevel: number }> }>("principal.list", {}, token)
+      .then(({ principals }) => {
+        if (active) setPrincipalTrust({ token, levels: new Map(principals.filter((principal) => principal.kind === "agent")
+          .map((principal) => [principal.id, principal.trustLevel])) });
+      }).catch(() => {});
+    return () => { active = false; };
+  }, [needsTrust, principalTrust?.token, token]);
+  const trustSubject = category === "proposals" && selectedProposal
+    ? { agentId: selectedProposal.authorId, spaceId: spaceFilter !== ALL_SPACES ? spaceFilter
+      : (selectedProposal.spaceIds?.length ?? 0) > 1 ? undefined : selectedProposal.spaceIds?.[0] ?? selectedProposal.spaceId }
+    : category === "failedTasks" && selectedTask ? { agentId: selectedTask.agentId, spaceId: selectedTask.spaceId } : null;
+  const trustLabel = trustSubject && formatAgentTrustLevel(recordedTrustLevel(
+    promotions?.token === token ? promotions.levels : undefined,
+    trustSubject.agentId, trustSubject.spaceId,
+    principalTrust?.token === token ? principalTrust.levels.get(trustSubject.agentId) : undefined,
+  ))?.label;
+
+  const previewNode = category === "stale" && (!isMobile || mobilePane === "detail") ? selectedStale : null;
+  const stalePreview = useInboxDocument(documents, token, previewNode?.nodeId);
+
+  function invalidateDocuments(nodeIds?: string[]) {
+    invalidateOpCache(token, ["node.get"]);
+    setDocuments((previous) => invalidateInboxDocuments(previous, token, nodeIds));
+  }
+
   /* ── 提案动作 ── */
   function toggleUnit(unitId: string) {
     setSelectedUnits((prev) => {
@@ -512,17 +549,6 @@ export default function ProposalInbox({
       return next;
     });
   }
-
-  const [dialogState, setDialogState] = useState<
-    | { kind: "approve"; proposal: Proposal }
-    | { kind: "force_approve"; proposal: Proposal; partial: boolean }
-    | { kind: "batch"; action: "approve" | "reject"; proposals: Proposal[] }
-    | null
-  >(null);
-  const [rejectModal, setRejectModal] = useState<{ proposalId: string; title: string } | null>(null);
-  const [rejectReason, setRejectReason] = useState("");
-  const [rejectSaveAsGuideline, setRejectSaveAsGuideline] = useState(false);
-  const [rejectGuidelineTitle, setRejectGuidelineTitle] = useState("");
 
   useEffect(() => {
     if (category !== "proposals" || !selectedProposal || activeProposals.length < 2 || dialogState || rejectModal) return;
@@ -560,11 +586,25 @@ export default function ProposalInbox({
     });
   }
 
-  function requestFullApproval(proposal: Proposal, force = false) {
-    return callOp<{
-      appliedCount: number;
-      promoted: { from: number; to: number; approvals: number } | null;
-    }>("proposal.approve", { proposalId: proposal.id, ...(force ? { force: true } : {}) }, token);
+  async function requestApproval(proposal: Proposal, options: {
+    force?: boolean;
+    selections?: ReturnType<typeof buildProposalSelections>;
+    reason?: string;
+  } = {}) {
+    const result = await callOp<ApproveResult>("proposal.approve", { proposalId: proposal.id, ...options }, token);
+    if (result.appliedCount > 0) {
+      const nodeIds = proposal.changes.flatMap((change) => change.targetNodeId ? [change.targetNodeId] : []);
+      if (proposal.targetNodeId) nodeIds.push(proposal.targetNodeId);
+      invalidateDocuments(nodeIds.length > 0 ? nodeIds : undefined);
+    }
+    if (result.promoted) {
+      const { agentId, spaceId, to } = result.promoted;
+      setPromotions((previous) => ({
+        token,
+        levels: new Map(previous?.token === token ? previous.levels : undefined).set(trustScopeKey(agentId, spaceId), to),
+      }));
+    }
+    return result;
   }
 
   async function executeBatch(action: "approve" | "reject", proposals: Proposal[]) {
@@ -575,7 +615,7 @@ export default function ProposalInbox({
     try {
       for (const proposal of proposals) {
         try {
-          if (action === "approve") await requestFullApproval(proposal);
+          if (action === "approve") await requestApproval(proposal);
           else await callOp("proposal.reject", { proposalId: proposal.id }, token);
           succeeded.add(proposal.id);
         } catch (error) {
@@ -596,10 +636,10 @@ export default function ProposalInbox({
     setActionLoading(true);
     setActionError(null);
     try {
-      const res = await requestFullApproval(proposal, force);
+      const res = await requestApproval(proposal, force ? { force: true } : undefined);
       setNotice(
         res.promoted
-          ? `已批准。${proposal.authorName} 累计获批 ${res.promoted.approvals} 次，信任等级自动从 L${res.promoted.from} 升到 L${res.promoted.to}，此后 L2 操作免审批（可在 Agent 页一键降级）。`
+          ? `已批准。${proposal.authorName} 在${res.promoted.spaceId ? "该空间" : WORKSPACE_LABEL}累计获批 ${res.promoted.approvals} 次，信任等级已从 ${formatAgentTrustLevel(res.promoted.from)?.label ?? "未知"} 升为 ${formatAgentTrustLevel(res.promoted.to)?.label ?? "未知"}。`
           : `${force ? "已强制覆盖批准" : "已批准"}提案「${proposal.title}」，共执行 ${res.appliedCount} 项变更。`,
       );
       onApplied?.();
@@ -629,20 +669,11 @@ export default function ProposalInbox({
     setActionLoading(true);
     setActionError(null);
     try {
-      const res = await callOp<{
-        status: "approved" | "partial";
-        appliedCount: number;
-        resolution: ProposalResolution | null;
-      }>(
-        "proposal.approve",
-        {
-          proposalId: proposal.id,
-          selections,
-          reason: partialNote.trim() || undefined,
-          ...(force ? { force: true } : {}),
-        },
-        token,
-      );
+      const res = await requestApproval(proposal, {
+        selections,
+        reason: partialNote.trim() || undefined,
+        ...(force ? { force: true } : {}),
+      });
       const acceptedN = res.resolution?.acceptedCount ?? selectedUnits.size;
       const skippedN = res.resolution?.skippedCount ?? allUnitIds.length - selectedUnits.size;
       setNotice(
@@ -689,7 +720,7 @@ export default function ProposalInbox({
       );
       setNotice(
         res.guidelineIds && res.guidelineIds.length > 0
-          ? `已驳回该提案，并将驳回理由沉淀为本空间协作准则（共 ${res.guidelineIds.length} 条）。`
+          ? `已驳回该提案，并将驳回理由沉淀为本${SPACE_LABEL}协作准则（共 ${res.guidelineIds.length} 条）。`
           : "已驳回该提案，理由已回传给提交者。",
       );
       await loadAll();
@@ -798,27 +829,62 @@ export default function ProposalInbox({
   }
 
   async function reverifyNodes(nodeIds: string[]) {
-    if (nodeIds.length === 0) return;
+    if (nodeIds.length === 0 || actionLoading) return;
+    setActionLoading(true);
+    setActionError(null);
+    let updated = 0;
+    let reviewDueAt = "";
+    let error: string | undefined;
+    let completed = false;
+    try {
+      // The review operation accepts at most 50 pages per request.
+      for (let index = 0; index < nodeIds.length; index += 50) {
+        const batch = nodeIds.slice(index, index + 50);
+        const result = await callOp<{ updated: number; reviewDueAt: string }>(
+          "inbox.reverifyStale", { nodeIds: batch, extendDays }, token,
+        );
+        updated += result.updated;
+        reviewDueAt = result.reviewDueAt;
+        completed = true;
+      }
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+      if (completed) {
+        setCheckedStaleIds(new Set());
+        const due = new Date(reviewDueAt).toLocaleDateString("zh-CN");
+        setNotice(updated ? `已确认 ${updated} 篇页面完成复盘，下次复盘限期为 ${due}。` : "所选页面已无需复盘。");
+        onApplied?.();
+        await loadAll();
+      }
+      if (error) setActionError(`复盘确认未完成。${error}`);
+      setActionLoading(false);
+    }
+  }
+
+  /* ── 异常执行动作 ── */
+  async function retryFailedTask(task: FailedTaskInboxItem) {
+    if (actionLoading || task.acknowledgedAt) return;
     setActionLoading(true);
     setActionError(null);
     try {
-      const res = await callOp<{ updated: number; reviewDueAt: string }>(
-        "inbox.reverifyStale",
-        { nodeIds, extendDays },
-        token,
+      const { sessionId } = await callOp<{ taskId: string; sessionId: string }>(
+        "inbox.retryFailedSession", { sessionId: task.sessionId }, token,
       );
-      const dueStr = new Date(res.reviewDueAt).toLocaleDateString("zh-CN");
-      setNotice(`已完成 ${res.updated} 篇页面的复盘确认，重新签署为「已验证」，下次复盘限期顺延至 ${dueStr}。`);
-      onApplied?.();
+      invalidateOpCache(token, ["agent.listTasks"]);
+      const acknowledgedAt = new Date().toISOString();
+      setFailedTasks((items) => items.map((item) => item.sessionId === sessionId ? { ...item, acknowledgedAt } : item));
+      setNotice(`已向 ${task.agentName} 派发复查，并归档原异常告警。可在人工派发任务队列中查看进度。`);
       await loadAll();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
+    } catch (error) {
+      const code = error instanceof SynoApiError ? error.code : undefined;
+      if (code === "conflict" || code === "not_found") await loadAll();
+      setActionError(failedSessionRetryError(code));
     } finally {
       setActionLoading(false);
     }
   }
 
-  /* ── 失败任务动作 ── */
   async function undoFailedTask(task: FailedTaskInboxItem) {
     setActionLoading(true);
     setActionError(null);
@@ -828,8 +894,9 @@ export default function ProposalInbox({
         { sessionId: task.sessionId },
         token,
       );
+      if (res.reverted > 0) invalidateDocuments();
       setNotice(
-        `已一键回滚失败任务「${task.title}」的 ${res.reverted} 处变更${
+        `已回滚异常会话「${readableFailureText(task.title, task.failedOp)}」的 ${res.reverted} 处变更${
           res.skipped > 0 ? `（跳过 ${res.skipped} 处不可逆变更）` : ""
         }，并自动归档该告警。`,
       );
@@ -850,8 +917,8 @@ export default function ProposalInbox({
       const res = await callOp<{ updated: number }>("inbox.ackFailedTask", payload, token);
       setNotice(
         sessionIds
-          ? "已确认归档该失败任务。"
-          : `已将 ${res.updated} 条失败任务全部确认归档。`,
+          ? "已确认归档该异常告警。"
+          : `已将 ${res.updated} 条异常告警全部确认归档。`,
       );
       await loadAll();
     } catch (e) {
@@ -879,12 +946,24 @@ export default function ProposalInbox({
     () => filteredFailedTasks.filter((t) => !t.acknowledgedAt).map((t) => t.sessionId),
     [filteredFailedTasks],
   );
-  const selectedProposalTargetNodeId =
-    selectedProposal?.targetNodeId ??
-    selectedProposal?.changes.find((c) => c.targetNodeId)?.targetNodeId;
+  const selectedProposalTargetNodeId = selectedProposal?.targetNodeId;
 
-  const isFilteredBySpace = spaceFilter !== "all" && Boolean(activeFilterSpaceName);
-  const hasMultipleSpaces = spaces.length > 1;
+  const isFilteredBySpace = spaceFilter !== ALL_SPACES;
+  // inbox.list and inbox.summary use the same counts query. proposal.list has no space or cursor parameter.
+  const openWindow = proposalWindowCount(displayCounts.proposals, openProposals.length, OPEN_PROPOSAL_LIMIT, counts.proposals);
+  const resolvedWindow = proposalWindowCount(filteredResolvedProposals.length, recentProposalCount, RECENT_PROPOSAL_LIMIT);
+  const partialOpenCount = isFilteredBySpace && openWindow.truncated;
+  const openCount = partialOpenCount ? openWindow.label : displayCounts.proposals;
+  const emptyProposalMessage = proposalFilter === "open"
+    ? isFilteredBySpace && openWindow.truncated
+      ? `最近 ${OPEN_PROPOSAL_LIMIT} 份待审批提案中，${filterSpaceLabel}无记录。`
+      : !isFilteredBySpace && counts.proposals > 0
+        ? "待审批提案列表暂不可用。"
+        : `${isFilteredBySpace ? filterSpaceLabel : ""}暂无待审批提案`
+    : resolvedWindow.truncated
+      ? `最近 ${RECENT_PROPOSAL_LIMIT} 份提案中，${isFilteredBySpace ? filterSpaceLabel : ""}无已处理记录。`
+      : `${isFilteredBySpace ? filterSpaceLabel : ""}暂无已处理提案记录`;
+  const showSpaceFilter = spaces.length > 0 || isFilteredBySpace;
   const confirmAction = dialogState?.kind === "batch"
     ? (dialogState.action === "approve" ? "批量批准" : "批量拒绝")
     : dialogState?.kind === "force_approve" ? "强制覆盖批准" : "批准";
@@ -900,43 +979,26 @@ export default function ProposalInbox({
         <div className={styles.headerLeft}>
           <h2>收件箱</h2>
           {!loading && !loadError && (
-            <span
-              className={styles.badge}
+            <Badge
               data-testid="inbox-header-badge"
-              aria-label={`${displayCounts.total} 条待处理`}
+              aria-label={`${partialOpenCount ? "至少 " : ""}${displayCounts.total} 条待处理`}
             >
-              {displayCounts.total}
-            </span>
+              {displayCounts.total}{partialOpenCount && "+"}
+            </Badge>
           )}
         </div>
-        <div className={styles.headerActions}>
-          {!loading && !loadError && hasMultipleSpaces && (
-            <select
-              id="inbox-space-filter"
-              name="inboxSpaceFilter"
-              className={styles.spaceSelect}
-              aria-label="按空间筛选收件箱"
-              data-testid="inbox-space-filter"
-              value={spaceFilter}
-              onChange={(e) => {
-                setSpaceFilter(e.target.value);
-                setCheckedProposalIds(new Set());
-                setSelectedProposalId(null);
-                setSelectedMentionId(null);
-                setSelectedStaleNodeId(null);
-                setSelectedSessionId(null);
-                setMobilePane("list");
-              }}
-            >
-              <option value="all">全部空间（{counts.total}）</option>
-              {orderedSpaceOptions.map((sp) => (
-                <option key={sp.id} value={sp.id}>
-                  {sp.name}{sp.isCurrent ? "（当前空间）" : ""}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+        {showSpaceFilter && (
+          <div className={styles.headerActions} data-testid="inbox-space-filter">
+            <SpaceFilterControl
+              aria-label={`按${SPACE_LABEL}筛选收件箱`}
+              spaces={isFilteredBySpace && !activeFilterSpaceName
+                ? [...orderedSpaceOptions, { id: spaceFilter, name: filterSpaceLabel }]
+                : orderedSpaceOptions}
+              value={isFilteredBySpace ? spaceFilter : null}
+              onChange={(id) => setSpaceFilter(id ?? ALL_SPACES)}
+            />
+          </div>
+        )}
       </header>
 
       {loading ? (
@@ -955,11 +1017,11 @@ export default function ProposalInbox({
       <div className={styles.categoryBar} role="tablist" aria-label="收件箱分类">
         {(
           [
-            { id: "proposals", label: "待批提案", count: displayCounts.proposals },
+            { id: "proposals", label: "待批提案", count: openCount },
             { id: "memories", label: "记忆", count: displayCounts.memoryCandidates ?? 0 },
             { id: "mentions", label: "提及", count: displayCounts.mentions },
             { id: "stale", label: "过期知识", count: displayCounts.stale },
-            { id: "failedTasks", label: "失败任务", count: displayCounts.failedTasks },
+            { id: "failedTasks", label: "异常执行", count: displayCounts.failedTasks },
           ] as const
         ).map((tab) => (
           <Button variant="ghost" size="sm"
@@ -969,27 +1031,22 @@ export default function ProposalInbox({
             aria-selected={category === tab.id}
             className={styles.categoryTab}
             data-active={category === tab.id || undefined}
-            onClick={() => {
-              setCategory(tab.id);
-              setActionError(null);
-              setMobilePane("list");
-            }}
+            onClick={() => { if (tab.id !== category) navigate(inboxViewRoute(tab.id, spaceFilter)); }}
           >
             <span>{tab.label}</span>
-            <span className={styles.categoryCount}>
-              {tab.count}
-            </span>
+            <Badge>{tab.count}</Badge>
           </Button>
         ))}
       </div>
 
-      {category === "memories" && (
+      {memorySpaceFilter !== null && (
         <MemoryInboxSection
+          hidden={category !== "memories"}
           token={token}
           spaces={spaces}
           activeSpaceId={activeSpaceId}
           initialMemoryState={initialMemoryState}
-          spaceFilter={spaceFilter}
+          spaceFilter={memorySpaceFilter}
           getNodePath={getNodePath}
           onNavigateNode={onNavigateNode}
           refreshVersion={memoryRefreshVersion + tagRefreshVersion}
@@ -1000,36 +1057,16 @@ export default function ProposalInbox({
       {/* 各分栏上下文筛选与批量操作工具条 */}
       {category === "proposals" && (
         <div className={styles.subBar}>
-          <div className={styles.filterTabs} role="tablist" aria-label="提案状态筛选">
-            <Button variant="ghost" size="sm"
-              type="button"
-              role="tab"
-              aria-selected={proposalFilter === "open"}
-              className={styles.filterTab}
-              data-active={proposalFilter === "open" || undefined}
-              onClick={() => {
-                setProposalFilter("open");
-                setSelectedProposalId(null);
-                setMobilePane("list");
-              }}
-            >
-              待处理
-            </Button>
-            <Button variant="ghost" size="sm"
-              type="button"
-              role="tab"
-              aria-selected={proposalFilter === "resolved"}
-              className={styles.filterTab}
-              data-active={proposalFilter === "resolved" || undefined}
-              onClick={() => {
-                setProposalFilter("resolved");
-                setSelectedProposalId(null);
-                setMobilePane("list");
-              }}
-            >
-              已处理
-            </Button>
-          </div>
+          <Tabs aria-label="提案状态筛选" value={proposalFilter}
+            options={[
+              { value: "open", label: <>待处理 <Badge>{openCount}</Badge></> },
+              { value: "resolved", label: <>已处理 <Badge>{resolvedWindow.label}</Badge></> },
+            ]}
+            onChange={(next) => {
+              setProposalFilter(next);
+              setSelectedProposalId(null);
+              setMobilePane("list");
+            }} />
           {proposalFilter === "open" && selectedForBatch.length > 0 && (
             <div className={styles.subActions}>
               <span className={styles.subSummary}>已选 {selectedForBatch.length} 份</span>
@@ -1060,77 +1097,43 @@ export default function ProposalInbox({
 
       {category === "mentions" && (
         <div className={styles.subBar}>
-          <div className={styles.filterTabs} role="tablist" aria-label="提及筛选">
-            <Button variant="ghost" size="sm"
-              type="button"
-              role="tab"
-              aria-selected={mentionFilter === "unread"}
-              className={styles.filterTab}
-              data-active={mentionFilter === "unread" || undefined}
-              onClick={() => {
-                setMentionFilter("unread");
-                setSelectedMentionId(null);
-              }}
-            >
-              未读 ({displayCounts.mentions})
-            </Button>
-            <Button variant="ghost" size="sm"
-              type="button"
-              role="tab"
-              aria-selected={mentionFilter === "all"}
-              className={styles.filterTab}
-              data-active={mentionFilter === "all" || undefined}
-              onClick={() => {
-                setMentionFilter("all");
-                setSelectedMentionId(null);
-              }}
-            >
-              全部 ({filteredMentions.length})
-            </Button>
-          </div>
+          <Tabs aria-label="提及筛选" value={mentionFilter}
+            options={[
+              { value: "unread", label: "未读", count: filteredUnreadMentionIds.length },
+              { value: "all", label: "全部", count: filteredMentions.length },
+            ]}
+            onChange={(next) => {
+              setMentionFilter(next);
+              setSelectedMentionId(null);
+              setMobilePane("list");
+            }} />
           <Button
             type="button"
             variant="secondary" size="sm"
-            disabled={actionLoading || displayCounts.mentions === 0}
+            disabled={actionLoading || filteredUnreadMentionIds.length === 0}
             onClick={() =>
               void markMentionRead(
-                spaceFilter === "all" ? undefined : filteredUnreadMentionIds,
+                spaceFilter === ALL_SPACES ? undefined : filteredUnreadMentionIds,
               )
             }
           >
-            {isFilteredBySpace ? "当前空间标为已读" : "全部标为已读"}
+            {isFilteredBySpace ? `当前${SPACE_LABEL}标为已读` : "全部标为已读"}
           </Button>
         </div>
       )}
 
       {category === "stale" && (
         <div className={styles.subBar}>
-          <label className={styles.batchCheckLabel}>
-            <input
-              type="checkbox"
-              className={styles.checkbox}
-              checked={allStaleChecked}
-              disabled={filteredStaleNodes.length === 0}
-              onChange={(e) => {
-                if (e.target.checked) {
-                  setCheckedStaleIds((prev) => {
-                    const next = new Set(prev);
-                    for (const s of filteredStaleNodes) next.add(s.nodeId);
-                    return next;
-                  });
-                } else {
-                  setCheckedStaleIds((prev) => {
-                    const next = new Set(prev);
-                    for (const s of filteredStaleNodes) next.delete(s.nodeId);
-                    return next;
-                  });
-                }
-              }}
-            />
-            <span>
+          <div className={styles.subActions}>
+            <Button type="button" variant="secondary" size="sm"
+              disabled={actionLoading || filteredStaleNodes.length === 0}
+              onClick={() => setCheckedStaleIds(new Set(allStaleChecked ? [] : filteredStaleNodes.map((item) => item.nodeId)))}>
+              {allStaleChecked ? "取消全选" : "全选本页"}
+            </Button>
+            <span className={styles.subSummary} role="status">
               已选 {visibleCheckedStaleIds.length} / {filteredStaleNodes.length} 篇
             </span>
-          </label>
+          </div>
           <div className={styles.subActions}>
             <label className={styles.selectLabel}>
               <span>顺延</span>
@@ -1159,47 +1162,33 @@ export default function ProposalInbox({
 
       {category === "failedTasks" && (
         <div className={styles.subBar}>
-          <div className={styles.filterTabs} role="tablist" aria-label="失败任务筛选">
-            <Button variant="ghost" size="sm"
-              type="button"
-              role="tab"
-              aria-selected={failedFilter === "unacked"}
-              className={styles.filterTab}
-              data-active={failedFilter === "unacked" || undefined}
-              onClick={() => {
-                setFailedFilter("unacked");
-                setSelectedSessionId(null);
-              }}
-            >
-              待处理 ({displayCounts.failedTasks})
-            </Button>
-            <Button variant="ghost" size="sm"
-              type="button"
-              role="tab"
-              aria-selected={failedFilter === "all"}
-              className={styles.filterTab}
-              data-active={failedFilter === "all" || undefined}
-              onClick={() => {
-                setFailedFilter("all");
-                setSelectedSessionId(null);
-              }}
-            >
-              全部 ({filteredFailedTasks.length})
-            </Button>
-          </div>
+          <Tabs aria-label="异常执行筛选" value={failedFilter}
+            options={[
+              { value: "unacked", label: "待处理", count: filteredUnackedSessionIds.length },
+              { value: "all", label: "全部", count: filteredFailedTasks.length },
+            ]}
+            onChange={(next) => {
+              setFailedFilter(next);
+              setSelectedSessionId(null);
+              setMobilePane("list");
+            }} />
           <Button
             type="button"
             variant="secondary" size="sm"
-            disabled={actionLoading || displayCounts.failedTasks === 0}
+            disabled={actionLoading || filteredUnackedSessionIds.length === 0}
             onClick={() =>
               void ackFailedTasks(
-                spaceFilter === "all" ? undefined : filteredUnackedSessionIds,
+                spaceFilter === ALL_SPACES ? undefined : filteredUnackedSessionIds,
               )
             }
           >
-            {isFilteredBySpace ? "当前空间全部归档" : "全部确认归档"}
+            {isFilteredBySpace ? `当前${SPACE_LABEL}全部归档` : "全部确认归档"}
           </Button>
         </div>
+      )}
+
+      {category === "failedTasks" && (
+        <p className={styles.failureIntro}>此处汇总 Agent 自主会话异常执行告警。<AgentsTaskQueueLink /></p>
       )}
 
       {notice && (
@@ -1235,25 +1224,18 @@ export default function ProposalInbox({
         (activeProposals.length === 0 ? (
           <EmptyState>
             <div className={styles.emptyActionWrap}>
-              <span>
-                {isFilteredBySpace
-                  ? proposalFilter === "open"
-                    ? `空间「${activeFilterSpaceName}」暂无待审批提案`
-                    : `空间「${activeFilterSpaceName}」暂无已处理提案记录`
-                  : proposalFilter === "open"
-                    ? "暂无待审批提案"
-                    : "暂无已处理提案记录"}
-              </span>
+              <span>{emptyProposalMessage}</span>
               {isFilteredBySpace &&
                 (proposalFilter === "open" ? openProposals.length : resolvedProposals.length) > 0 && (
                   <Button
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setSpaceFilter("all")}
+                    onClick={() => setSpaceFilter(ALL_SPACES)}
                   >
-                    查看全部空间（
-                    {proposalFilter === "open" ? openProposals.length : resolvedProposals.length}）
+                    查看全部{SPACE_LABEL}（
+                    {proposalFilter === "open" ? counts.proposals
+                      : proposalWindowCount(resolvedProposals.length, recentProposalCount, RECENT_PROPOSAL_LIMIT).label}）
                   </Button>
                 )}
             </div>
@@ -1285,55 +1267,9 @@ export default function ProposalInbox({
                     }}
                   >
                     <div className={styles.itemHeader}>
-                      <h3 className={styles.itemTitle}>
-                        <button type="button" className={styles.itemButton} data-control-kind="card"
-                          aria-current={p.id === selectedProposal?.id ? "true" : undefined}
-                          title="↑ / K 上一条，↓ / J 下一条">{p.title}</button>
-                      </h3>
-                      {p.status === "open" && p.stale && (
-                        <span className={styles.staleMiniTag} data-testid="inbox-item-stale">
-                          存在冲突
-                        </span>
-                      )}
-                      {p.reviews && p.reviews.length > 0 && (
-                        <span
-                          className={styles.criticMiniTag}
-                          data-verdict={p.reviews[0]!.verdict}
-                          data-testid="inbox-item-critic"
-                        >
-                          {CRITIC_VERDICT_LABEL[p.reviews[0]!.verdict] ?? p.reviews[0]!.verdict}
-                        </span>
-                      )}
-                      {p.status === "open" ? (
-                        <span
-                          className={styles.risk}
-                          data-level={p.riskClass}
-                          title={
-                            p.riskClass > p.baseRisk
-                              ? `由 L${p.baseRisk} 自动抬升${p.riskReasons.length ? `：${p.riskReasons.join("；")}` : ""}`
-                              : p.riskReasons.length
-                                ? p.riskReasons.join("；")
-                                : undefined
-                          }
-                        >
-                          {p.riskClass > p.baseRisk ? `L${p.baseRisk}→L${p.riskClass}` : `L${p.riskClass}`}
-                        </span>
-                      ) : (
-                        <StatusTag status={p.status}>
-                          {STATUS_LABEL[p.status] ?? p.status}
-                        </StatusTag>
-                      )}
-                    </div>
-                    {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
-                    <div className={styles.itemFoot}>
-                      <p className={styles.time}>
-                        <span className={styles.spaceChip} data-testid="inbox-item-space">{spaceLabel}</span>
-                        <span>{p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}</span>
-                      </p>
                       {p.status === "open" && (
-                        <input
-                          type="checkbox"
-                          className={styles.checkbox}
+                        <Checkbox
+                          className={styles.itemCheckbox}
                           aria-label={`选择提案 ${p.title}`}
                           checked={checkedProposalIds.has(p.id)}
                           disabled={actionLoading}
@@ -1342,7 +1278,29 @@ export default function ProposalInbox({
                           onTouchStart={(event) => event.stopPropagation()}
                         />
                       )}
+                      <h3 className={styles.itemTitle}>
+                        <button type="button" className={styles.itemButton} data-control-kind="card"
+                          aria-current={p.id === selectedProposal?.id ? "true" : undefined}
+                          title="↑ / K 上一条，↓ / J 下一条">{p.title}</button>
+                      </h3>
                     </div>
+                    <div className={styles.itemMeta}>
+                      {p.status === "open" && p.stale && (
+                        <Badge tone="warning" data-testid="inbox-item-stale">存在冲突</Badge>
+                      )}
+                      {p.reviews?.[0] && (
+                        <Badge tone={p.reviews[0].verdict === "pass" ? "success" : p.reviews[0].verdict === "warn" ? "warning" : "danger"}
+                          data-testid="inbox-item-critic">{CRITIC_VERDICT_LABEL[p.reviews[0].verdict]}</Badge>
+                      )}
+                      {p.status === "open" ? <RiskBadge {...p} /> : (
+                        <StatusBadge status={p.status}>{STATUS_LABEL[p.status] ?? p.status}</StatusBadge>
+                      )}
+                    </div>
+                    {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
+                    <p className={styles.time}>
+                      <span className={styles.spaceChip} data-testid="inbox-item-space">{spaceLabel}</span>
+                      <span>{p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}</span>
+                    </p>
                   </div>
                 );
                 return (
@@ -1435,17 +1393,10 @@ export default function ProposalInbox({
                         </Button>
                       </>
                     )}
-                    {selectedProposalTargetNodeId && onNavigateNode && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className={styles.openDocBtn}
-                        onClick={() => onNavigateNode(selectedProposalTargetNodeId)}
-                      >
-                        <span>打开原文档</span>
-                        <ArrowUpRightIcon />
-                      </Button>
+                    {selectedProposalTargetNodeId && !selectedProposal.changes.some((change) => change.targetNodeId) && (
+                      <AppLink className={styles.textLink} to={{ kind: "shortPage", nodeId: selectedProposalTargetNodeId }}>
+                        打开原文档 ↗
+                      </AppLink>
                     )}
                   </div>
                 </div>
@@ -1454,28 +1405,19 @@ export default function ProposalInbox({
                     <>
                       <dt>处理结果</dt>
                       <dd>
-                        <StatusTag status={selectedProposal.status}>
+                        <StatusBadge status={selectedProposal.status}>
                           {STATUS_LABEL[selectedProposal.status] ?? selectedProposal.status}
-                        </StatusTag>
+                        </StatusBadge>
                       </dd>
                     </>
                   )}
-                  <dt>所属空间</dt>
+                  <dt>所属{SPACE_LABEL}</dt>
                   <dd data-testid="inbox-detail-space">
-                    {formatProposalSpaceLabel(selectedProposal, "工作空间")}
+                    {formatProposalSpaceLabel(selectedProposal, WORKSPACE_LABEL)}
                   </dd>
                   <dt>风险等级</dt>
                   <dd className={styles.riskMeta}>
-                    <div className={styles.riskHeadline}>
-                      <span className={styles.risk} data-level={selectedProposal.riskClass}>
-                        L{selectedProposal.riskClass}
-                      </span>
-                      {selectedProposal.riskClass > selectedProposal.baseRisk && (
-                        <span className={styles.riskElevated}>
-                          由 L{selectedProposal.baseRisk} 自动抬升
-                        </span>
-                      )}
-                    </div>
+                    <div><RiskBadge {...selectedProposal} /></div>
                     {selectedProposal.riskReasons.length > 0 && (
                       <ul className={styles.riskReasons} aria-label="风险判定依据">
                         {selectedProposal.riskReasons.map((reason, idx) => (
@@ -1487,7 +1429,10 @@ export default function ProposalInbox({
                     )}
                   </dd>
                   <dt>提交人</dt>
-                  <dd>{selectedProposal.authorName}</dd>
+                  <dd>
+                    {selectedProposal.authorName}{" "}
+                    {trustLabel && <Badge tone="agent">{trustLabel}</Badge>}
+                  </dd>
                   <dt>提交时间</dt>
                   <dd>{new Date(selectedProposal.createdAt).toLocaleString("zh-CN")}</dd>
                   {selectedProposal.reviewerName && (
@@ -1547,6 +1492,8 @@ export default function ProposalInbox({
                     <ProposalReviewsSection reviews={selectedProposal.reviews} />
 
                     <ProposalDiff
+                      token={token}
+                      documents={documents}
                       changes={selectedProposal.changes}
                       getNodePath={getNodePath}
                       selectable={isSelectable}
@@ -1598,8 +1545,8 @@ export default function ProposalInbox({
               <span>
                 {isFilteredBySpace
                   ? mentionFilter === "unread"
-                    ? `空间「${activeFilterSpaceName}」暂无未读提及`
-                    : `空间「${activeFilterSpaceName}」暂无提及记录`
+                    ? `${filterSpaceLabel}暂无未读提及`
+                    : `${filterSpaceLabel}暂无提及记录`
                   : mentionFilter === "unread"
                     ? "没有未读提及。队友或 Agent 在文档中 @你 时会出现在这里。"
                     : "暂无提及记录"}
@@ -1610,9 +1557,9 @@ export default function ProposalInbox({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setSpaceFilter("all")}
+                    onClick={() => setSpaceFilter(ALL_SPACES)}
                   >
-                    查看全部空间（{mentionFilter === "unread" ? counts.mentions : mentions.length}）
+                    查看全部{SPACE_LABEL}（{mentionFilter === "unread" ? counts.mentions : mentions.length}）
                   </Button>
                 )}
             </div>
@@ -1635,9 +1582,9 @@ export default function ProposalInbox({
                     <h3 className={styles.itemTitle}>
                       <button type="button" className={styles.itemButton} data-control-kind="card">{m.sourceTitle}</button>
                     </h3>
-                    <StatusTag status={m.readAt ? "read" : "unread"}>
+                    <StatusBadge status={m.readAt ? "read" : "unread"}>
                       {m.readAt ? "已读" : "未读"}
-                    </StatusTag>
+                    </StatusBadge>
                   </div>
                   {m.snippet && <p className={styles.rationale}>{m.snippet}</p>}
                   <p className={styles.time}>
@@ -1669,10 +1616,10 @@ export default function ProposalInbox({
                 <dl className={styles.meta}>
                   <dt>状态</dt>
                   <dd>
-                    <StatusTag status={selectedMention.readAt ? "read" : "unread"}
+                    <StatusBadge status={selectedMention.readAt ? "read" : "unread"}
                     >
                       {selectedMention.readAt ? "已读" : "未读"}
-                    </StatusTag>
+                    </StatusBadge>
                   </dd>
                   <dt>提及人</dt>
                   <dd>
@@ -1681,7 +1628,7 @@ export default function ProposalInbox({
                     )}
                     {selectedMention.authorName}
                   </dd>
-                  <dt>所属空间</dt>
+                  <dt>所属{SPACE_LABEL}</dt>
                   <dd>{selectedMention.spaceName}</dd>
                   <dt>更新时间</dt>
                   <dd>{new Date(selectedMention.updatedAt).toLocaleString("zh-CN")}</dd>
@@ -1728,7 +1675,7 @@ export default function ProposalInbox({
             <div className={styles.emptyActionWrap}>
               <span>
                 {isFilteredBySpace
-                  ? `空间「${activeFilterSpaceName}」暂无过期知识`
+                  ? `${filterSpaceLabel}暂无过期知识`
                   : "暂无过期知识。到达复盘限期或人工标记过期的页面会在此汇总提醒。"}
               </span>
               {isFilteredBySpace && staleNodes.length > 0 && (
@@ -1736,9 +1683,9 @@ export default function ProposalInbox({
                   type="button"
                   variant="secondary"
                   size="sm"
-                  onClick={() => setSpaceFilter("all")}
+                  onClick={() => setSpaceFilter(ALL_SPACES)}
                 >
-                  查看全部空间（{staleNodes.length}）
+                  查看全部{SPACE_LABEL}（{staleNodes.length}）
                 </Button>
               )}
             </div>
@@ -1757,9 +1704,9 @@ export default function ProposalInbox({
                   }}
                 >
                   <div className={styles.itemHeader}>
-                    <input
-                      type="checkbox"
-                      className={styles.checkbox}
+                    <Checkbox
+                      className={styles.itemCheckbox}
+                      disabled={actionLoading}
                       checked={checkedStaleIds.has(s.nodeId)}
                       onChange={() => toggleStaleCheck(s.nodeId)}
                       onClick={(e) => e.stopPropagation()}
@@ -1768,9 +1715,9 @@ export default function ProposalInbox({
                     <h3 className={styles.itemTitle}>
                       <button type="button" className={styles.itemButton} data-control-kind="card">{s.title}</button>
                     </h3>
-                    <StatusTag status="stale">
+                    <StatusBadge status="stale">
                       已过期
-                    </StatusTag>
+                    </StatusBadge>
                   </div>
                   <p className={styles.rationale}>{s.reason}</p>
                   <p className={styles.time}>
@@ -1803,9 +1750,20 @@ export default function ProposalInbox({
                   <div className={styles.cardLabel}>过期提醒原因</div>
                   <p className={styles.cardText}>{selectedStale.reason}</p>
                 </div>
+                <section className={styles.previewCard} aria-label="页面正文预览">
+                  <h4 className={styles.cardLabel}>页面正文预览</h4>
+                  {stalePreview.loading ? <p className={styles.cardText} role="status">正在读取正文…</p>
+                    : stalePreview.error ? <div className={styles.subActions}>
+                      <p className={styles.cardText}>无法读取正文。页面可能已移动或当前账号无权访问。</p>
+                      <Button type="button" size="sm" variant="secondary" onClick={stalePreview.retry}>重新读取</Button>
+                    </div> : <p className={styles.previewText}>
+                      {stalePreview.document?.text.trim() || "此页面暂无可预览的正文。"}
+                    </p>}
+                </section>
+
 
                 <dl className={styles.meta}>
-                  <dt>所属空间</dt>
+                  <dt>所属{SPACE_LABEL}</dt>
                   <dd>{selectedStale.spaceName}</dd>
                   <dt>引用影响</dt>
                   <dd>
@@ -1843,7 +1801,7 @@ export default function ProposalInbox({
                     onClick={() => void reverifyNodes([selectedStale.nodeId])}
                     disabled={actionLoading}
                   >
-                    复盘确认并顺延 {extendDays} 天
+                    确认已复盘并顺延 {extendDays} 天
                   </Button>
                   {onNavigateNode && (
                     <Button
@@ -1852,7 +1810,7 @@ export default function ProposalInbox({
                       onClick={() => onNavigateNode(selectedStale.nodeId)}
                       disabled={actionLoading}
                     >
-                      打开页面核对正文
+                      打开页面编辑
                     </Button>
                   )}
                 </div>
@@ -1869,11 +1827,11 @@ export default function ProposalInbox({
               <span>
                 {isFilteredBySpace
                   ? failedFilter === "unacked"
-                    ? `空间「${activeFilterSpaceName}」暂无待处理的失败任务`
-                    : `空间「${activeFilterSpaceName}」暂无失败任务记录`
+                    ? `${filterSpaceLabel}暂无待处理的异常告警`
+                    : `${filterSpaceLabel}暂无异常执行记录`
                   : failedFilter === "unacked"
-                    ? "没有待处理的失败任务。Agent 会话异常中断时会在此汇总告警。"
-                    : "暂无失败任务记录"}
+                    ? "没有待处理的异常告警。"
+                    : "暂无异常执行记录"}
               </span>
               {isFilteredBySpace &&
                 (failedFilter === "unacked" ? counts.failedTasks : failedTasks.length) > 0 && (
@@ -1881,9 +1839,9 @@ export default function ProposalInbox({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => setSpaceFilter("all")}
+                    onClick={() => setSpaceFilter(ALL_SPACES)}
                   >
-                    查看全部空间（{failedFilter === "unacked" ? counts.failedTasks : failedTasks.length}）
+                    查看全部{SPACE_LABEL}（{failedFilter === "unacked" ? counts.failedTasks : failedTasks.length}）
                   </Button>
                 )}
             </div>
@@ -1903,14 +1861,14 @@ export default function ProposalInbox({
                 >
                   <div className={styles.itemHeader}>
                     <h3 className={styles.itemTitle}>
-                      <button type="button" className={styles.itemButton} data-control-kind="card">{t.title}</button>
+                      <button type="button" className={styles.itemButton} data-control-kind="card">{readableFailureText(t.title, t.failedOp)}</button>
                     </h3>
-                    <StatusTag status={t.acknowledgedAt ? "acked" : "failed"}
+                    <StatusBadge status={t.acknowledgedAt ? "acked" : "failed"}
                     >
                       {t.acknowledgedAt ? "已归档" : "失败告警"}
-                    </StatusTag>
+                    </StatusBadge>
                   </div>
-                  <p className={styles.rationale}>{t.errorMessage}</p>
+                  <p className={styles.rationale}>{readableFailureText(t.errorMessage, t.failedOp)}</p>
                   <p className={styles.time}>
                     <span className={styles.spaceChip} data-testid="inbox-item-space">
                       {t.spaceName ?? "全局任务"}
@@ -1940,52 +1898,50 @@ export default function ProposalInbox({
                     ← 返回列表
                   </button>
                 )}
-                <h3>{selectedTask.title}</h3>
+                <h3>{readableFailureText(selectedTask.title, selectedTask.failedOp)}</h3>
+                <p className={styles.failureDescription}>Agent 自主会话异常执行告警</p>
                 <div className={styles.errorCard}>
-                  <div className={styles.cardLabel}>任务异常中止原因</div>
-                  <p className={styles.cardText}>{selectedTask.errorMessage}</p>
-                  {selectedTask.failedOp && (
-                    <p className={styles.cardSubText}>
-                      中断于操作：{OP_LABEL[selectedTask.failedOp] ?? selectedTask.failedOp}（
-                      <code>{selectedTask.failedOp}</code>）
-                    </p>
+                  <div className={styles.cardLabel}>会话中止原因</div>
+                  <p className={styles.cardText}>{failureSummary}</p>
+                  {failedOpLabel && !failureSummary.includes(failedOpLabel) && (
+                    <p className={styles.cardSubText}>出错操作　{failedOpLabel}</p>
+                  )}
+                  {(selectedTask.failedOp || failureSummary !== selectedTask.errorMessage) && (
+                    <details className={styles.technicalDetails} key={selectedTask.sessionId}>
+                      <summary>技术详情</summary>
+                      {selectedTask.failedOp && <code>{selectedTask.failedOp}</code>}
+                      {failureSummary !== selectedTask.errorMessage && (
+                        <p className={styles.cardSubText}>{selectedTask.errorMessage}</p>
+                      )}
+                    </details>
                   )}
                 </div>
 
                 <dl className={styles.meta}>
                   <dt>处理状态</dt>
                   <dd>
-                    <StatusTag status={selectedTask.acknowledgedAt ? "acked" : "failed"}
+                    <StatusBadge status={selectedTask.acknowledgedAt ? "acked" : "failed"}
                     >
                       {selectedTask.acknowledgedAt ? "已确认归档" : "待处理"}
-                    </StatusTag>
+                    </StatusBadge>
                   </dd>
-                  <dt>所属空间</dt>
+                  <dt>所属{SPACE_LABEL}</dt>
                   <dd data-testid="inbox-detail-space">
-                    {selectedTask.spaceName ?? "工作空间（全局任务）"}
+                    {selectedTask.spaceName ?? `${WORKSPACE_LABEL}（全局会话）`}
                   </dd>
                   <dt>执行主体</dt>
                   <dd>
                     <span className={styles.agentMiniTag}>AI</span>
                     {selectedTask.agentName}（@{selectedTask.agentHandle}）
+                    {trustLabel && <Badge tone="agent">{trustLabel}</Badge>}
                   </dd>
                   <dt>涉及页面</dt>
                   <dd>
                     {selectedTask.targetNodeId && selectedTask.targetNodeTitle ? (
-                      onNavigateNode ? (
-                        <Button
-                          type="button"
-                          variant="ghost" size="sm"
-                          onClick={() => onNavigateNode(selectedTask.targetNodeId!)}
-                        >
-                          {selectedTask.targetNodeTitle}
-                        </Button>
-                      ) : (
-                        selectedTask.targetNodeTitle
-                      )
-                    ) : (
-                      "未关联具体页面"
-                    )}
+                      <AppLink className={styles.textLink} to={{ kind: "shortPage", nodeId: selectedTask.targetNodeId }}>
+                        {selectedTask.targetNodeTitle} ↗
+                      </AppLink>
+                    ) : "未关联可打开的页面"}
                   </dd>
                   <dt>可逆写入</dt>
                   <dd>
@@ -2007,6 +1963,11 @@ export default function ProposalInbox({
                 </dl>
 
                 <div className={styles.actions}>
+                  {!selectedTask.acknowledgedAt && (
+                    <Button type="button" variant="primary" size="sm" onClick={() => void retryFailedTask(selectedTask)} disabled={actionLoading}>
+                      重试 / 派发复查
+                    </Button>
+                  )}
                   {!selectedTask.acknowledgedAt && selectedTask.reversibleChangeCount > 0 && (
                     <Button
                       type="button"
@@ -2025,16 +1986,6 @@ export default function ProposalInbox({
                       disabled={actionLoading}
                     >
                       确认归档
-                    </Button>
-                  )}
-                  {selectedTask.targetNodeId && onNavigateNode && (
-                    <Button
-                      type="button"
-                      variant="secondary" size="sm"
-                      onClick={() => onNavigateNode(selectedTask.targetNodeId!)}
-                      disabled={actionLoading}
-                    >
-                      查看涉及页面
                     </Button>
                   )}
                 </div>
@@ -2104,21 +2055,19 @@ export default function ProposalInbox({
             可填写驳回理由，系统会回传给提交者（Agent）供其修改后重新提交。
           </p>
           <Input
-            label={rejectSaveAsGuideline ? "驳回理由（将保存为空间协作准则正文，必填）" : "驳回理由（可选）"}
+            label={rejectSaveAsGuideline ? `驳回理由（将保存为${SPACE_LABEL}协作准则正文，必填）` : "驳回理由（可选）"}
             placeholder="说明需要修改的原因或团队约定…"
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             maxLength={500}
           />
           <label className={styles.guidelineCheckRow}>
-            <input
-              type="checkbox"
-              className={styles.checkbox}
+            <Checkbox
               checked={rejectSaveAsGuideline}
               data-testid="reject-save-guideline-checkbox"
               onChange={(e) => setRejectSaveAsGuideline(e.target.checked)}
             />
-            <span>同时将驳回理由沉淀为本空间协作准则</span>
+            <span>同时将驳回理由沉淀为本{SPACE_LABEL}协作准则</span>
           </label>
           {rejectSaveAsGuideline && (
             <div className={styles.guidelineExtra}>
@@ -2135,7 +2084,7 @@ export default function ProposalInbox({
               />
               {!rejectReason.trim() && (
                 <span className={styles.guidelineHint}>
-                  请先填写上方驳回理由，再确认驳回并沉淀为本空间协作准则。
+                  请先填写上方驳回理由，再确认驳回并沉淀为本{SPACE_LABEL}协作准则。
                 </span>
               )}
             </div>

@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import {
   computeFilteredInboxCounts,
   formatProposalSpaceLabel,
@@ -52,7 +53,7 @@ describe("inbox-space (全局收件箱空间标识与筛选)", () => {
     assert.equal(formatProposalSpaceLabel({ spaceNames: ["笔记"] }), "笔记");
     assert.equal(formatProposalSpaceLabel({ spaceNames: ["笔记", "MyVault"] }), "笔记 · MyVault");
     assert.equal(formatProposalSpaceLabel({ spaceName: null, spaceNames: [] }), "全局");
-    assert.equal(formatProposalSpaceLabel({ spaceName: null }, "工作空间"), "工作空间");
+    assert.equal(formatProposalSpaceLabel({ spaceName: null }, WORKSPACE_LABEL), "工作区");
   });
 
   it("computeFilteredInboxCounts 在 all 时使用服务端计数，按空间筛选时按过滤结果重新汇总", () => {
