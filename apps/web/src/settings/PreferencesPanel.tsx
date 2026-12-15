@@ -1,3 +1,4 @@
+import { RadioGroup } from "@syno/ui";
 import { useCallback, useEffect, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import {
@@ -6,6 +7,7 @@ import {
   isThemePresetId,
   readSavedAppearance,
   readThemePref,
+  resolveEffectiveTheme,
   sanitizeCustomTokens,
   type ThemePref,
   type ThemePresetId,
@@ -19,6 +21,7 @@ import {
   type CommandId,
 } from "../lib/commands.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
+import { getThemePresetTokens } from "../lib/theme-appearance.ts";
 import styles from "./PreferencesPanel.module.css";
 import sharedStyles from "./SettingsPanelShared.module.css";
 
@@ -34,41 +37,11 @@ const THEME_OPTIONS: Array<{ id: ThemePref; label: string }> = [
   { id: "dark", label: "深色" },
 ];
 
-const THEME_PACKS: ReadonlyArray<{
-  id: ThemePresetId;
-  name: string;
-  desc: string;
-  paperPreview: string;
-  accentPreview: string;
-}> = [
-  {
-    id: "paper-ink",
-    name: "纸与墨（默认）",
-    desc: "暖白画布与深墨正文，经典克制",
-    paperPreview: "#fdfcfb",
-    accentPreview: "#2383e2",
-  },
-  {
-    id: "nordic-slate",
-    name: "北欧石板",
-    desc: "清冷石板灰底与澄澈群青强调",
-    paperPreview: "#f7f9fb",
-    accentPreview: "#2563eb",
-  },
-  {
-    id: "forest-sage",
-    name: "森林鼠尾草",
-    desc: "低饱和草木浅绿与舒缓阅读对比",
-    paperPreview: "#f6f9f6",
-    accentPreview: "#2d6a4f",
-  },
-  {
-    id: "warm-parchment",
-    name: "暖羊皮纸",
-    desc: "温和羊皮纸底色与棕褐墨迹",
-    paperPreview: "#fbf6ec",
-    accentPreview: "#9a5b13",
-  },
+const THEME_PACKS: ReadonlyArray<{ id: ThemePresetId; name: string; desc: string }> = [
+  { id: "paper-ink", name: "纸与墨（默认）", desc: "暖白画布与深墨正文，经典克制" },
+  { id: "nordic-slate", name: "北欧石板", desc: "清冷石板灰底与澄澈群青强调" },
+  { id: "forest-sage", name: "森林鼠尾草", desc: "低饱和草木浅绿与舒缓阅读对比" },
+  { id: "warm-parchment", name: "暖羊皮纸", desc: "温和羊皮纸底色与棕褐墨迹" },
 ];
 
 const ACCENT_PRESETS: ReadonlyArray<{ label: string; value: string; swatch: string }> = [
@@ -88,15 +61,13 @@ const AGENT_COLOR_PRESETS: ReadonlyArray<{ label: string; value: string; swatch:
   { label: "紫罗兰", value: "#7c3aed", swatch: "#7c3aed" },
 ];
 
-const FONT_PRESETS: ReadonlyArray<{ id: string; label: string; value: string }> = [
-  { id: "default", label: "系统默认无衬线", value: "" },
+const FONT_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
+  { label: "系统默认无衬线", value: "" },
   {
-    id: "serif",
     label: "人文衬线",
     value: "'Source Serif 4', 'Noto Serif SC', Georgia, serif",
   },
   {
-    id: "mono",
     label: "等宽技术风",
     value: "'JetBrains Mono', 'SF Mono', monospace",
   },
@@ -255,6 +226,16 @@ export default function PreferencesPanel({
   }, [recordingId, keyOverrides, themePreset, customTokens, persistAppearance]);
 
   const activeTheme = themePref ?? localTheme;
+  const [systemTheme, setSystemTheme] = useState(() => resolveEffectiveTheme("system"));
+  const previewTheme = activeTheme === "system" ? systemTheme : activeTheme;
+  useEffect(() => {
+    const preference = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!preference) return;
+    const sync = () => setSystemTheme(preference.matches ? "dark" : "light");
+    sync();
+    preference.addEventListener("change", sync);
+    return () => preference.removeEventListener("change", sync);
+  }, []);
   const effectiveBindings = resolveEffectiveKeybindings(keyOverrides);
 
   function handleThemeSelect(next: ThemePref) {
@@ -302,10 +283,10 @@ export default function PreferencesPanel({
   }
 
   return (
-    <section className={styles.panel} role="region" aria-label="偏好设置">
+    <section className={styles.panel} role="region" aria-label="偏好与快捷键">
       <div className={styles.body}>
         <header className={styles.pageIntro}>
-          <h2 className={styles.pageTitle}>偏好设置</h2>
+          <h2 className={styles.pageTitle}>偏好与快捷键</h2>
           <p className={styles.pageDesc}>
             设置明暗外观、主题配色方案与个人快捷键（自动同步至账户）
           </p>
@@ -335,30 +316,14 @@ export default function PreferencesPanel({
               <span className={styles.rowLabel}>明暗模式</span>
               <span className={styles.rowHint}>选择同知在此设备上的明暗显示模式</span>
             </div>
-            <div className={styles.segmented} role="radiogroup" aria-label="外观主题">
-              {THEME_OPTIONS.map((opt) => {
-                const selected = activeTheme === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className={styles.segBtn}
-                    data-active={selected ? "true" : undefined}
-                    onClick={() => handleThemeSelect(opt.id)}
-                  >
-                    <ThemeIcon kind={opt.id} />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <RadioGroup<ThemePref> aria-label="外观主题" value={activeTheme} onChange={handleThemeSelect}
+              options={THEME_OPTIONS.map(({ id, label }) => ({ value: id, label: <><ThemeIcon kind={id} />{label}</> }))} />
           </div>
 
           <div className={styles.presetGrid} role="radiogroup" aria-label="主题包预设">
             {THEME_PACKS.map((pack) => {
               const active = themePreset === pack.id;
+              const tokens = getThemePresetTokens(pack.id, previewTheme);
               return (
                 <button
                   key={pack.id}
@@ -372,13 +337,11 @@ export default function PreferencesPanel({
                 >
                   <span
                     className={styles.presetSwatch}
-                    style={{ backgroundColor: pack.paperPreview }}
+                    style={{ backgroundColor: tokens["--paper"] ?? (previewTheme === "dark" ? "#191919" : "#fdfcfb"), color: tokens["--ink"] }}
                     aria-hidden
                   >
-                    <span
-                      className={styles.presetDot}
-                      style={{ backgroundColor: pack.accentPreview }}
-                    />
+                    <span>Aa</span>
+                    <span className={styles.presetDot} style={{ backgroundColor: tokens["--accent"] ?? "#2383e2" }} />
                   </span>
                   <span className={styles.presetInfo}>
                     <span className={styles.presetName}>{pack.name}</span>
@@ -456,24 +419,9 @@ export default function PreferencesPanel({
               <span className={styles.rowLabel}>默认正文字体</span>
               <span className={styles.rowHint}>设置阅读文档时使用的字体</span>
             </div>
-            <div className={styles.segmented} role="radiogroup" aria-label="正文字体">
-              {FONT_PRESETS.map((opt) => {
-                const active = (customTokens["--font-body"] ?? "") === opt.value;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    className={styles.segBtn}
-                    data-active={active ? "true" : undefined}
-                    onClick={() => handleTokenChange("--font-body", opt.value)}
-                  >
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <RadioGroup aria-label="正文字体" value={customTokens["--font-body"] ?? ""}
+              options={FONT_PRESETS.map(({ label, value }) => ({ label, value }))}
+              onChange={(value) => handleTokenChange("--font-body", value)} />
           </div>
         </section>
 

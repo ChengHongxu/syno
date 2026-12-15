@@ -1,0 +1,142 @@
+.panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-xl) var(--space-2xl);
+  color: var(--ink);
+}
+
+.stack, .section, .list {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.stack {
+  align-content: start;
+  gap: var(--space-xl);
+}
+
+.title, .sectionTitle, .hint, .feedback, .list, .details {
+  margin: 0;
+}
+
+.title {
+  font-size: var(--text-xl);
+  font-weight: 650;
+}
+
+.sectionTitle {
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.section {
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--hairline);
+}
+
+.hint, .feedback, .link {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  color: var(--ink-2);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.form, .list {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.fields {
+  display: grid;
+  gap: var(--space-md);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.form > button {
+  justify-self: start;
+}
+
+.list {
+  list-style: none;
+  padding: 0;
+  gap: var(--space-sm);
+}
+
+.row, .confirm {
+  min-width: 0;
+  padding: var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+.row > .confirm, .row > .form {
+  flex: 1 0 100%;
+}
+
+.actions, .rowTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.rowTitle {
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.link {
+  color: var(--ink);
+  text-underline-offset: var(--space-2xs);
+  text-decoration: underline;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-sm) var(--space-lg);
+  font-size: var(--text-md);
+}
+
+.details dt {
+  color: var(--ink-2);
+}
+
+.details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.confirm {
+  display: grid;
+  gap: var(--space-sm);
+  background: var(--surface-sunk);
+}
+
+.confirm > :global(.modal-footer) {
+  padding: 0;
+  border: 0;
+}
+
+@media (max-width: 767px) {
+  .panel {
+    padding: var(--space-lg);
+  }
+}

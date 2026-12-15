@@ -168,7 +168,6 @@
 
 .input { composes: inputBase inputHeight inputFocus from "./SettingsPanelShared.module.css"; }
 
-.select { composes: inputBase inputHeight inputFocus from "./SettingsPanelShared.module.css"; }
 
 .list { composes: list from "./SettingsPanelShared.module.css"; }
 
@@ -183,3 +182,22 @@
 .cardDesc { composes: cardDesc from "./SettingsPanelShared.module.css"; }
 
 .empty { composes: empty from "./SettingsPanelShared.module.css"; }
+
+.policyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+}
+
+.policyTitle {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.policyHint {
+  margin: var(--space-xs) 0 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}

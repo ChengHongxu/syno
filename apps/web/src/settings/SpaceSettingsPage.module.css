@@ -1,0 +1,25 @@
+.page {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.body {
+  width: min(100%, 880px);
+  margin-inline: auto;
+  padding: var(--space-xl) clamp(var(--space-lg), 5vw, var(--space-3xl));
+}
+
+.tags {
+  display: grid;
+  align-content: start;
+  gap: var(--space-xs);
+  font-size: var(--text-sm);
+}
+
+.danger {
+  border-color: var(--danger);
+}

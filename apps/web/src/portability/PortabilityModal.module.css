@@ -80,42 +80,10 @@
 }
 
 .tabs {
-  display: flex;
-  gap: var(--space-xs);
   padding: var(--space-sm) var(--space-lg) 0;
   border-bottom: 1px solid var(--hairline);
   background: var(--surface-sunk);
   flex-shrink: 0;
-}
-
-.tab {
-  height: var(--control-lg);
-  border: none;
-  background: transparent;
-  padding: 0 var(--space-md);
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--ink-2);
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-}
-
-.tab:hover {
-  color: var(--ink);
-}
-
-.tab[data-active="true"] {
-  color: var(--ink);
-  font-weight: 600;
-  border-bottom-color: var(--tab-active);
-}
-
-.tab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
 
 .body {
@@ -211,26 +179,6 @@
   line-height: 1.5;
 }
 
-.compactSelect {
-  width: 240px;
-  max-width: 100%;
-  height: var(--control-md);
-  padding: 0 var(--space-sm);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--hairline);
-  background: var(--paper);
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  flex-shrink: 0;
-}
-
-.compactSelect:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-  border-color: var(--accent);
-}
-
 .metaPills {
   display: flex;
   align-items: center;
@@ -239,16 +187,6 @@
   flex-shrink: 0;
 }
 
-.metaPill {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--space-2xs) var(--space-sm);
-  border-radius: var(--radius-pill);
-  background: var(--surface-sunk);
-  border: 1px solid var(--hairline);
-  font-size: var(--text-2xs);
-  color: var(--ink-2);
-}
 
 /* 可折叠导出包目录结构 */
 .disclosure {

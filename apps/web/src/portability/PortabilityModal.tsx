@@ -1,7 +1,10 @@
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { useEffect, useRef, useState } from "react";
-import { Select } from "@syno/ui";
+import { Badge, Checkbox, Select, Tabs, type TabOption } from "@syno/ui";
 import { DatePickerPopover } from "../editor/collection/DatePickerPopover.tsx";
+import { OPERATION_RISK_LEVELS as RISK_CLASS_META, SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
+import { useOpQuery } from "../state/queryStore.ts";
+import { resolveImportSpace } from "./import-target.ts";
 import { authHeaders } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import styles from "./PortabilityModal.module.css";
@@ -63,16 +66,29 @@ interface SystemOpsStatus {
 
 export interface PortabilityModalProps {
   token: string;
-  spaceId: string;
+  spaceId: string | null;
   spaceName: string;
-  initialTab?: "export" | "notion" | "ops" | "audit";
+  spaces?: Array<{ id: string; name: string; archivedAt?: string | null }>;
+  initialTab?: PortabilityTab | "import";
   onClose: () => void;
-  onImported: (rootNodeId: string | null) => void;
-  onPickVault?: () => void;
+  onImported: (rootNodeId: string | null, targetSpaceId: string) => void;
+  onPickVault?: (targetSpaceId: string) => void;
   busyImport?: boolean;
   embedded?: boolean;
   hideTabs?: boolean;
 }
+
+type PortabilityTab = "export" | "notion" | "ops" | "audit";
+
+const DATA_TABS: TabOption<PortabilityTab>[] = [
+  { value: "notion", label: "导入" },
+  { value: "export", label: "全库导出" },
+];
+const STANDALONE_TABS: TabOption<PortabilityTab>[] = [
+  ...DATA_TABS,
+  { value: "ops", label: "备份与升级" },
+  { value: "audit", label: "审计导出" },
+];
 
 function UploadCloudIcon() {
   return (
@@ -130,6 +146,7 @@ export function PortabilityModal({
   token,
   spaceId,
   spaceName,
+  spaces: initialSpaces,
   initialTab = "export",
   onClose,
   onImported,
@@ -138,10 +155,14 @@ export function PortabilityModal({
   embedded = false,
   hideTabs = false,
 }: PortabilityModalProps) {
-  const [tab, setTab] = useState<"export" | "notion" | "ops" | "audit">(initialTab);
+  const [tab, setTab] = useState<PortabilityTab>(initialTab === "import" ? "notion" : initialTab);
+  const spaceQuery = useOpQuery<{ spaces: NonNullable<PortabilityModalProps["spaces"]> }>("space.list", {}, token);
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const importSpaces = spaceQuery.data?.spaces ?? initialSpaces ?? (spaceId ? [{ id: spaceId, name: spaceName || spaceId }] : []);
+  const { spaces: activeSpaces, target: importTarget } = resolveImportSpace(importSpaces, targetId, spaceId);
 
   useEffect(() => {
-    setTab(initialTab);
+    setTab(initialTab === "import" ? "notion" : initialTab);
     setError(null);
   }, [initialTab]);
 
@@ -159,6 +180,11 @@ export function PortabilityModal({
   const [importResult, setImportResult] = useState<NotionImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
+  const folderTargetRef = useRef<string | null>(null);
+  const [folderProgress, setFolderProgress] = useState("");
+  const [folderResult, setFolderResult] = useState<{ summary: string; warnings: string[] }>();
+  const importBusy = importing || busyImport;
 
   // 备份与升级运维状态
   const [opsStatus, setOpsStatus] = useState<SystemOpsStatus | null>(null);
@@ -178,7 +204,7 @@ export function PortabilityModal({
   const [auditFrom, setAuditFrom] = useState("");
   const [auditTo, setAuditTo] = useState("");
   const [auditOpFilter, setAuditOpFilter] = useState("");
-  const [auditMinRisk, setAuditMinRisk] = useState<"" | "0" | "1" | "2" | "3" | "4">("");
+  const [auditMinRisk, setAuditMinRisk] = useState("");
   const [auditExporting, setAuditExporting] = useState(false);
   const [auditDone, setAuditDone] = useState<string | null>(null);
 
@@ -284,7 +310,7 @@ export function PortabilityModal({
     setExportDone(null);
     try {
       const params = new URLSearchParams({ blockIds });
-      if (exportScope === "space") params.set("spaceId", spaceId);
+      if (exportScope === "space" && spaceId) params.set("spaceId", spaceId);
       const res = await fetch(`/api/export/workspace.zip?${params.toString()}`, {
         method: "GET",
         headers: authHeaders(token),
@@ -320,6 +346,8 @@ export function PortabilityModal({
   }
 
   async function handleImportNotion() {
+    const targetSpaceId = importTarget?.id;
+    if (importBusy || !targetSpaceId) return;
     if (!selectedFile) {
       setError("请先选择 Notion 导出的 .zip 压缩包");
       return;
@@ -327,9 +355,10 @@ export function PortabilityModal({
     setImporting(true);
     setError(null);
     setImportResult(null);
+    setFolderResult(undefined);
     try {
       const params = new URLSearchParams({
-        spaceId,
+        spaceId: targetSpaceId,
         fileName: selectedFile.name,
         createRoot: String(createRoot),
       });
@@ -350,7 +379,8 @@ export function PortabilityModal({
         throw new Error(data.error?.message ?? `导入失败（HTTP ${res.status}）`);
       }
       setImportResult(data);
-      onImported(data.rootNodeId);
+      setSelectedFile(null);
+      onImported(data.rootNodeId, targetSpaceId);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Notion 导入失败");
     } finally {
@@ -358,8 +388,46 @@ export function PortabilityModal({
     }
   }
 
+  function pickFolder() {
+    const targetSpaceId = importTarget?.id;
+    if (!targetSpaceId || importBusy) return;
+    if (onPickVault) {
+      onPickVault(targetSpaceId);
+      return;
+    }
+    folderTargetRef.current = targetSpaceId;
+    folderRef.current?.click();
+  }
+
+  async function handleImportFolder(files: File[], targetSpaceId: string) {
+    if (!files.length || importBusy) return;
+    setImporting(true);
+    setError(null);
+    setImportResult(null);
+    setFolderResult(undefined);
+    setFolderProgress("正在读取文件夹…");
+    try {
+      const { importVault } = await import("../lib/doc-io.ts");
+      const { imported, skipped, warned } = await importVault(files, targetSpaceId, token,
+        (done, total) => setFolderProgress(`正在导入 ${done}/${total}…`));
+      setFolderResult({
+        summary: `已导入 ${imported.length} 篇文档 · 跳过 ${skipped.length} 个文件 · ${warned.length} 篇有转换提示`,
+        warnings: [
+          ...skipped.map(({ path, reason }) => `${path} · ${reason}`),
+          ...warned.map(({ path, warnings }) => `${path} · ${warnings.map(({ message }) => message).join("；")}`),
+        ],
+      });
+      onImported(imported[0]?.id ?? null, targetSpaceId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "无法导入文件夹。");
+    } finally {
+      setFolderProgress("");
+      setImporting(false);
+    }
+  }
+
   function handlePickedZipFile(file: File | null) {
-    if (!file) return;
+    if (!file || importBusy || !importTarget) return;
     if (!file.name.toLowerCase().endsWith(".zip")) {
       setError("仅支持拖拽或选择 Notion 导出的 .zip 压缩包；本地文件夹请点击下方来源卡片导入");
       return;
@@ -369,14 +437,14 @@ export function PortabilityModal({
     setError(null);
   }
 
-  const tabMeta: Record<"export" | "notion" | "ops" | "audit", { title: string; subtitle: string }> = {
+  const tabMeta: Record<PortabilityTab, { title: string; subtitle: string }> = {
     export: {
       title: "全库导出",
       subtitle: "以开放格式带走全部知识资产（Markdown、CSV、无损 JSON 与原始附件）",
     },
     notion: {
       title: "导入",
-      subtitle: `从 Obsidian、Notion 或本地 Markdown 文件夹导入内容至空间「${spaceName}」`,
+      subtitle: "从 Obsidian、Notion 或本地 Markdown 文件夹导入内容。",
     },
     ops: {
       title: "备份与升级",
@@ -384,7 +452,7 @@ export function PortabilityModal({
     },
     audit: {
       title: "审计导出",
-      subtitle: "导出当前工作空间全部变更审计记录（JSONL / CSV），仅工作空间所有者可操作",
+      subtitle: `导出当前${WORKSPACE_LABEL}全部变更审计记录（JSONL / CSV），仅${WORKSPACE_LABEL}所有者可操作`,
     },
   };
 
@@ -395,13 +463,13 @@ export function PortabilityModal({
       embedded={embedded}
       onClose={onClose}
       drawer
-      label={embedded ? tabMeta[tab].title : "数据导出与迁移"}
+      label={embedded ? tabMeta[tab].title : "数据导入与导出"}
       className={embedded ? `${styles.drawer} ${styles.drawerEmbedded}` : styles.drawer}
     >
       {!embedded && (
         <div className={styles.header}>
           <div className={styles.titleGroup}>
-            <h2 className={styles.title}>{hideTabs ? tabMeta[tab].title : "数据导出与迁移"}</h2>
+            <h2 className={styles.title}>{hideTabs ? tabMeta[tab].title : "数据导入与导出"}</h2>
             <p className={styles.subtitle}>
               {hideTabs
                 ? tabMeta[tab].subtitle
@@ -412,7 +480,7 @@ export function PortabilityModal({
             type="button"
             className={styles.closeBtn}
             onClick={onClose}
-            aria-label="关闭导出与迁移面板"
+            aria-label="关闭数据导入与导出"
           >
             <XIcon size={16} />
           </button>
@@ -420,59 +488,9 @@ export function PortabilityModal({
       )}
 
       {!hideTabs && (
-        <div className={styles.tabs} role="tablist">
-          <button
-            type="button"
-            role="tab"
-            className={styles.tab}
-            data-active={String(tab === "export")}
-            aria-selected={tab === "export"}
-            onClick={() => {
-              setTab("export");
-              setError(null);
-            }}
-          >
-            全库导出
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className={styles.tab}
-            data-active={String(tab === "notion")}
-            aria-selected={tab === "notion"}
-            onClick={() => {
-              setTab("notion");
-              setError(null);
-            }}
-          >
-            导入
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className={styles.tab}
-            data-active={String(tab === "ops")}
-            aria-selected={tab === "ops"}
-            onClick={() => {
-              setTab("ops");
-              setError(null);
-            }}
-          >
-            备份与升级
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className={styles.tab}
-            data-active={String(tab === "audit")}
-            aria-selected={tab === "audit"}
-            onClick={() => {
-              setTab("audit");
-              setError(null);
-            }}
-          >
-            审计导出
-          </button>
+        <div className={styles.tabs}>
+          <Tabs<PortabilityTab> aria-label="数据导入与导出" options={embedded ? DATA_TABS : STANDALONE_TABS} value={tab}
+            onChange={(next) => { setTab(next); setError(null); setDateField(null); }} />
         </div>
       )}
 
@@ -495,42 +513,19 @@ export function PortabilityModal({
           <div className={styles.sectionStack}>
             <div className={styles.kvList}>
               <div className={styles.kvRow}>
-                <div className={styles.kvInfo}>
-                  <label className={styles.kvLabel} htmlFor="export-scope-select">
-                    导出范围
-                  </label>
-                  <span className={styles.kvHint}>选择打包整个工作空间或仅导出当前所在空间</span>
-                </div>
-                <select
-                  id="export-scope-select"
-                  className={styles.compactSelect}
-                  value={exportScope}
-                  onChange={(e) => setExportScope(e.target.value as "workspace" | "space")}
-                >
-                  <option value="workspace">整个工作空间（全部可访问空间）</option>
-                  <option value="space">仅当前空间（{spaceName}）</option>
-                </select>
+                <Select label="导出范围" helperText={`打包整个${WORKSPACE_LABEL}或仅导出当前${SPACE_LABEL}。`}
+                  value={spaceId ? exportScope : "workspace"} onChange={(value) => setExportScope(value as typeof exportScope)} options={[
+                    { value: "workspace", label: `整个${WORKSPACE_LABEL}（全部可访问${SPACE_LABEL}）` },
+                    ...(spaceId ? [{ value: "space", label: `仅当前${SPACE_LABEL}（${spaceName || spaceId}）` }] : []),
+                  ]} />
               </div>
-
               <div className={styles.kvRow}>
-                <div className={styles.kvInfo}>
-                  <label className={styles.kvLabel} htmlFor="export-blockids-select">
-                    Markdown 块 ID 注释
-                  </label>
-                  <span className={styles.kvHint}>控制导出的 Markdown 中是否保留块级引用定位注释</span>
-                </div>
-                <select
-                  id="export-blockids-select"
-                  className={styles.compactSelect}
-                  value={blockIds}
-                  onChange={(e) =>
-                    setBlockIds(e.target.value as "referenced" | "all" | "none")
-                  }
-                >
-                  <option value="referenced">仅被引用的块保留注释（推荐）</option>
-                  <option value="all">每块均附带块 ID 注释</option>
-                  <option value="none">纯净标准 Markdown（无注释）</option>
-                </select>
+                <Select label="Markdown 块 ID 注释" helperText="控制导出的 Markdown 中是否保留块级引用定位注释。"
+                  value={blockIds} onChange={(value) => setBlockIds(value as typeof blockIds)} options={[
+                    { value: "referenced", label: "仅被引用的块保留注释（推荐）" },
+                    { value: "all", label: "每块均附带块 ID 注释" },
+                    { value: "none", label: "标准 Markdown（无注释）" },
+                  ]} />
               </div>
 
               <div className={styles.kvRow}>
@@ -539,9 +534,9 @@ export function PortabilityModal({
                   <span className={styles.kvHint}>严格遵循当前账号的读写与块级脱敏权限</span>
                 </div>
                 <div className={styles.metaPills}>
-                  <span className={styles.metaPill}>Markdown / CSV</span>
-                  <span className={styles.metaPill}>无损 JSON</span>
-                  <span className={styles.metaPill}>原始附件</span>
+                  <Badge>Markdown / CSV</Badge>
+                  <Badge>无损 JSON</Badge>
+                  <Badge>原始附件</Badge>
                 </div>
               </div>
             </div>
@@ -580,6 +575,23 @@ export function PortabilityModal({
         {/* ── 工作区导入（统一 Obsidian / Notion ZIP / Markdown 文件夹） ── */}
         {tab === "notion" && (
           <div className={styles.sectionStack}>
+            <Select label={`目标${SPACE_LABEL}`} value={importTarget?.id ?? ""}
+              placeholder={spaceQuery.loading ? `正在加载${SPACE_LABEL}…` : `暂无活跃${SPACE_LABEL}`}
+              options={activeSpaces.map((space) => ({ value: space.id, label: space.name }))}
+              disabled={importBusy || !activeSpaces.length}
+              onChange={(value) => setTargetId(String(value))} />
+            {Boolean(spaceQuery.error) && <p className={styles.mutedNote} role="alert">无法刷新目标{SPACE_LABEL}列表。</p>}
+            <input type="file" hidden multiple ref={(input) => {
+              input?.setAttribute("webkitdirectory", "");
+              folderRef.current = input;
+            }} onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              const targetSpaceId = folderTargetRef.current;
+              folderTargetRef.current = null;
+              event.currentTarget.value = "";
+              if (targetSpaceId) void handleImportFolder(files, targetSpaceId);
+            }} />
+            {folderProgress && <p className={styles.mutedNote} role="status">{folderProgress}</p>}
             <input
               ref={fileRef}
               type="file"
@@ -598,6 +610,7 @@ export function PortabilityModal({
                 type="button"
                 data-control-kind="card"
                 className={styles.dropzone}
+                disabled={importBusy || !importTarget}
                 data-dragging={dragging ? "true" : undefined}
                 onClick={() => fileRef.current?.click()}
                 onDragEnter={(e) => {
@@ -628,7 +641,7 @@ export function PortabilityModal({
                 </span>
                 <span className={styles.dropHint}>
                   {selectedFile
-                    ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB · 目标空间：${spaceName}`
+                    ? `${Math.max(1, Math.round(selectedFile.size / 1024))} KB${importTarget ? ` · 目标${SPACE_LABEL} ${importTarget.name}` : ""}`
                     : `支持 Markdown & CSV 导出包 · 单包上限 32MB · 自动还原层级、数据库与双链`}
                 </span>
               </button>
@@ -636,8 +649,8 @@ export function PortabilityModal({
               {selectedFile && (
                 <div className={styles.importConfirmBar}>
                   <label className={styles.checkLabel}>
-                    <input
-                      type="checkbox"
+                    <Checkbox
+                      disabled={importBusy}
                       checked={createRoot}
                       onChange={(e) => setCreateRoot(e.target.checked)}
                     />
@@ -647,7 +660,7 @@ export function PortabilityModal({
                     <button
                       type="button"
                       className={styles.ghostBtn}
-                      disabled={importing}
+                      disabled={importBusy || !importTarget}
                       onClick={() => {
                         setSelectedFile(null);
                         setError(null);
@@ -658,10 +671,10 @@ export function PortabilityModal({
                     <button
                       type="button"
                       className={styles.primaryBtn}
-                      disabled={importing}
+                      disabled={importBusy || !importTarget}
                       onClick={() => void handleImportNotion()}
                     >
-                      {importing ? "正在解析并导入…" : "开始导入到当前空间"}
+                      {importing ? "正在解析并导入…" : "开始导入"}
                     </button>
                   </div>
                 </div>
@@ -675,8 +688,8 @@ export function PortabilityModal({
                   type="button"
                   data-control-kind="card"
                   className={styles.sourceCard}
-                  disabled={busyImport || !onPickVault}
-                  onClick={() => onPickVault?.()}
+                  disabled={importBusy || !importTarget}
+                  onClick={pickFolder}
                 >
                   <span className={styles.sourceIcon}>
                     <ObsidianSourceIcon />
@@ -691,7 +704,7 @@ export function PortabilityModal({
                   type="button"
                   data-control-kind="card"
                   className={styles.sourceCard}
-                  disabled={importing}
+                  disabled={importBusy || !importTarget}
                   onClick={() => fileRef.current?.click()}
                 >
                   <span className={styles.sourceIcon}>
@@ -707,20 +720,29 @@ export function PortabilityModal({
                   type="button"
                   data-control-kind="card"
                   className={styles.sourceCard}
-                  disabled={busyImport || !onPickVault}
-                  onClick={() => onPickVault?.()}
+                  disabled={importBusy || !importTarget}
+                  onClick={pickFolder}
                 >
                   <span className={styles.sourceIcon}>
                     <MarkdownFolderIcon />
                   </span>
                   <span className={styles.sourceTitle}>Markdown 文件夹</span>
                   <span className={styles.sourceDesc}>
-                    按本地文件夹层级批量导入 .md 笔记至当前空间
+                    按本地文件夹层级批量导入 .md 笔记
                   </span>
                 </button>
               </div>
             </div>
 
+            {folderResult && (
+              <div className={styles.resultBox} role="status">
+                <p className={styles.resultTitle}>{folderResult.summary}</p>
+                {folderResult.warnings.length > 0 && <ul className={styles.warnList}>
+                  {folderResult.warnings.slice(0, 20).map((warning, index) => <li key={index}>{warning}</li>)}
+                  {folderResult.warnings.length > 20 && <li>另有 {folderResult.warnings.length - 20} 条提示。</li>}
+                </ul>}
+              </div>
+            )}
             {importResult && (
               <div className={styles.resultBox} role="status">
                 <p className={styles.resultTitle}>✓ Notion 导出包导入完成</p>
@@ -915,16 +937,10 @@ export function PortabilityModal({
                   className={styles.select}
                   value={auditMinRisk || "all"}
                   options={[
-                    { value: "all", label: "全部（0–4）" },
-                    { value: "0", label: "0 以上（含只读）" },
-                    { value: "1", label: "1 以上（含低风险）" },
-                    { value: "2", label: "2 以上（含中风险）" },
-                    { value: "3", label: "3 以上（含高风险）" },
-                    { value: "4", label: "4（仅不可逆）" },
+                    { value: "all", label: "全部 (0–3)" },
+                    ...RISK_CLASS_META.map(({ label }, risk) => ({ value: String(risk), label })),
                   ]}
-                  onChange={(value) =>
-                    setAuditMinRisk((value === "all" ? "" : value) as typeof auditMinRisk)
-                  }
+                  onChange={(value) => setAuditMinRisk(value === "all" ? "" : String(value))}
                 />
               </div>
 

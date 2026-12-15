@@ -1,8 +1,10 @@
 /**
  * 工作区设置：页面模板（template.*）与自定义 Prompt / Skill 库（prompt.*）双子标签面板。
  */
+import { Select } from "@syno/ui";
 import { useCallback, useEffect, useId, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
 import sharedStyles from "./SettingsPanelShared.module.css";
 import styles from "./TemplatesPromptsPanel.module.css";
@@ -177,7 +179,7 @@ export default function TemplatesPromptsPanel({
 
   const handleInstantiate = async (tpl: WorkspaceTemplate) => {
     if (!spaceId) {
-      setError("请先选择一个目标工作空间");
+      setError(`请先选择一个目标${SPACE_LABEL}`);
       return;
     }
     setInstBusy(true);
@@ -370,20 +372,10 @@ export default function TemplatesPromptsPanel({
                   </div>
 
                   <div className={styles.field}>
-                    <label className={styles.label} htmlFor="tpl-scope">
-                      作用范围
-                    </label>
-                    <select
-                      id="tpl-scope"
-                      className={styles.select}
-                      value={tplScope}
-                      onChange={(e) => setTplScope(e.target.value as "space" | "workspace")}
-                    >
-                      <option value="workspace">全工作区可用</option>
-                      {spaceId && (
-                        <option value="space">仅当前空间（{spaceName || spaceId}）</option>
-                      )}
-                    </select>
+                    <Select label="作用范围" value={tplScope} onChange={(value) => setTplScope(value as typeof tplScope)} options={[
+                      { value: "workspace", label: `全${WORKSPACE_LABEL}可用` },
+                      ...(spaceId ? [{ value: "space", label: `仅当前${SPACE_LABEL}（${spaceName || spaceId}）` }] : []),
+                    ]} />
                   </div>
 
                   <div className={styles.field}>
@@ -468,7 +460,7 @@ export default function TemplatesPromptsPanel({
                         <div className={styles.cardTitleGroup}>
                           <span className={styles.cardTitle}>{tpl.name}</span>
                           <span className={styles.pill}>
-                            {tpl.spaceId ? "当前空间" : "全工作区"}
+                            {tpl.spaceId ? `当前${SPACE_LABEL}` : `全${WORKSPACE_LABEL}`}
                           </span>
                           {tpl.variables.map((v) => (
                             <span key={v.name} className={styles.slugBadge}>

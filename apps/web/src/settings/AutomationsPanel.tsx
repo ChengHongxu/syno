@@ -1,9 +1,12 @@
 /**
  * 工作区设置：声明式自动化规则面板（automation.list / create / update / delete / run / listRuns）。
  */
+import { Button, Select } from "@syno/ui";
 import { useCallback, useEffect, useState } from "react";
-import { callOp } from "../lib/api.ts";
+import { callOp, SynoApiError } from "../lib/api.ts";
+import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
+import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
 import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
 import styles from "./AutomationsPanel.module.css";
 
@@ -62,6 +65,8 @@ const ACTION_CONFIG_TEMPLATES: Record<ActionType, string> = {
   webhook: '{\n  "targetUrl": "https://example.com/hook"\n}',
 };
 
+type AutomationPolicy = { scheduledDispatchEnabled: boolean; canManage: boolean };
+
 const RUN_STATUS_LABELS: Record<AutomationRun["status"], string> = {
   success: "成功",
   failed: "失败",
@@ -79,6 +84,9 @@ export default function AutomationsPanel({
   spaceId,
   spaceName,
 }: AutomationsPanelProps) {
+  const { data: policy, error: policyReadError } = useOpQuery<AutomationPolicy>("workspace.getAutomationPolicy", {}, token);
+  const [policyBusy, setPolicyBusy] = useState(false);
+  const [policyWriteError, setPolicyWriteError] = useState("");
   const [rules, setRules] = useState<AutomationRule[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
@@ -133,6 +141,25 @@ export default function AutomationsPanel({
     loadRules();
     loadRuns(null);
   }, [loadRules, loadRuns]);
+
+  async function toggleScheduledDispatch() {
+    if (!policy?.canManage || policyBusy) return;
+    setPolicyBusy(true);
+    setPolicyWriteError("");
+    try {
+      const { scheduledDispatchEnabled } = await callOp<Pick<AutomationPolicy, "scheduledDispatchEnabled">>("workspace.setAutomationPolicy", {
+        scheduledDispatchEnabled: !policy.scheduledDispatchEnabled,
+      }, token);
+      getOpQuery<AutomationPolicy>("workspace.getAutomationPolicy", {}, token).updateData((current) => ({
+        ...(current ?? policy), scheduledDispatchEnabled,
+      }));
+    } catch (err) {
+      setPolicyWriteError(err instanceof SynoApiError && err.code === "forbidden"
+        ? `仅${WORKSPACE_LABEL}所有者可修改。` : "无法更新派单状态，请重试。");
+    } finally {
+      setPolicyBusy(false);
+    }
+  }
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,6 +301,22 @@ export default function AutomationsPanel({
           </>}
         />
 
+        <section className={styles.formCard} aria-label="内置定时 Agent 派单">
+          <div className={styles.policyRow}>
+            <div>
+              <h3 className={styles.policyTitle}>内置定时 Agent 派单</h3>
+              <p className={styles.policyHint}>开启后，{WORKSPACE_LABEL}会按计划自动派发内置 Agent 任务。</p>
+              {policy && !policy.canManage && <p className={styles.policyHint}>{policy.scheduledDispatchEnabled ? "派单已开启" : "派单已暂停"} · 仅{WORKSPACE_LABEL}所有者可修改。</p>}
+            </div>
+            {policy?.canManage && (
+              <Button type="button" size="sm" role="switch" aria-label="内置定时 Agent 派单" aria-checked={policy.scheduledDispatchEnabled}
+                loading={policyBusy} onClick={() => void toggleScheduledDispatch()}>{policy.scheduledDispatchEnabled ? "暂停派单" : "开启派单"}</Button>
+            )}
+          </div>
+          {Boolean(policyReadError) && <p className={styles.errorBox} role="alert">无法读取定时派单状态。</p>}
+          {policyWriteError && <p className={styles.errorBox} role="alert">{policyWriteError}</p>}
+        </section>
+
         {notice && <div className={styles.notice}>{notice}</div>}
         {error && (
           <div className={styles.errorBox} role="alert">
@@ -299,58 +342,27 @@ export default function AutomationsPanel({
               </div>
 
               <div className={styles.field}>
-                <label className={styles.label} htmlFor="auto-scope">
-                  作用范围
-                </label>
-                <select
-                  id="auto-scope"
-                  className={styles.select}
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value as "workspace" | "space")}
-                >
-                  <option value="workspace">全工作区</option>
-                  {spaceId && (
-                    <option value="space">当前空间（{spaceName || spaceId}）</option>
-                  )}
-                </select>
+                <Select label="作用范围" value={scope} onChange={(value) => setScope(value as typeof scope)} options={[
+                  { value: "workspace", label: `全${WORKSPACE_LABEL}` },
+                  ...(spaceId ? [{ value: "space", label: `当前${SPACE_LABEL}（${spaceName || spaceId}）` }] : []),
+                ]} />
               </div>
 
               <div className={styles.field}>
-                <label className={styles.label} htmlFor="auto-trigger">
-                  触发方式
-                </label>
-                <select
-                  id="auto-trigger"
-                  className={styles.select}
-                  value={triggerType}
-                  onChange={(e) => setTriggerType(e.target.value as TriggerType)}
-                >
-                  <option value="event">内容变更时</option>
-                  <option value="schedule">按计划定时运行</option>
-                  <option value="manual">手动触发</option>
-                </select>
+                <Select label="触发方式" value={triggerType} onChange={(value) => setTriggerType(value as TriggerType)} options={[
+                  { value: "event", label: "内容变更时" },
+                  { value: "schedule", label: "按计划定时运行" },
+                  { value: "manual", label: "手动触发" },
+                ]} />
               </div>
 
               <div className={styles.field}>
-                <label className={styles.label} htmlFor="auto-action">
-                  执行动作
-                </label>
-                <select
-                  id="auto-action"
-                  className={styles.select}
-                  value={actionType}
-                  onChange={(e) => {
-                    const next = e.target.value as ActionType;
+                <Select label="执行动作" value={actionType} options={Object.entries(ACTION_LABELS).map(([value, label]) => ({ value, label }))}
+                  onChange={(value) => {
+                    const next = value as ActionType;
                     setActionType(next);
                     setActionConfigText(ACTION_CONFIG_TEMPLATES[next]);
-                  }}
-                >
-                  {(Object.keys(ACTION_LABELS) as ActionType[]).map((key) => (
-                    <option key={key} value={key}>
-                      {ACTION_LABELS[key]}
-                    </option>
-                  ))}
-                </select>
+                  }} />
               </div>
 
               {triggerType === "event" && (

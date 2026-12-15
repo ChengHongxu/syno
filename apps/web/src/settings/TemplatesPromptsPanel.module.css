@@ -116,7 +116,6 @@
 
 .input { composes: inputBase inputHeight inputFocus from "./SettingsPanelShared.module.css"; }
 
-.select { composes: inputBase inputHeight inputFocus from "./SettingsPanelShared.module.css"; }
 
 .list { composes: list from "./SettingsPanelShared.module.css"; }
 

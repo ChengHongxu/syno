@@ -99,6 +99,10 @@ const PRESET_PALETTES: Record<ThemePresetId, PresetPalette> = {
   },
 };
 
+export function getThemePresetTokens(preset: ThemePresetId, mode: "light" | "dark"): Readonly<Record<string, string>> {
+  return PRESET_PALETTES[preset][mode];
+}
+
 export function isThemePresetId(raw: unknown): raw is ThemePresetId {
   return (
     raw === "paper-ink" ||

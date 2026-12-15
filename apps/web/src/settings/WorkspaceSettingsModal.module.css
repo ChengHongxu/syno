@@ -1,16 +1,13 @@
-/* 工作区设置双栏弹窗（N1 / U5）— 严格复用 tokens.css 设计系统 */
-
 .frame {
   width: min(1140px, 100%);
 }
 
-.modal {
-  width: min(1140px, 100%);
-  height: min(760px, 88dvh);
+.page {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   display: flex;
   background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-pop);
   overflow: hidden;
   font-family: var(--font-ui);
   color: var(--ink);
@@ -18,19 +15,11 @@
   outline: none;
 }
 
-.modal:focus,
-.modal:focus-visible {
-  outline: none;
-}
-
-:root:not([data-theme="dark"]) .modal {
+.embedded {
+  height: min(760px, 88dvh);
   border: 1px solid var(--hairline);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .modal {
-    border: none;
-  }
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
 }
 
 /* ── 左侧导航栏 ── */
@@ -103,7 +92,8 @@
 .searchInput:focus-visible {
   background: var(--surface);
   border-color: var(--hairline-strong);
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .searchInput::-webkit-search-cancel-button {
@@ -184,6 +174,7 @@
   font-size: var(--text-sm);
   font-weight: 400;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -216,13 +207,14 @@
   background: var(--hover);
 }
 
-.tabBtn[aria-selected="true"] {
+.tabBtn[aria-current="page"] {
   background: var(--hover);
   color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: inset 2px 0 var(--tab-active);
 }
 
-.tabBtn[aria-selected="true"] .tabIcon {
+.tabBtn[aria-current="page"] .tabIcon {
   color: var(--ink);
 }
 
@@ -275,35 +267,6 @@
   font-weight: 500;
 }
 
-.closeBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--control-md);
-  height: var(--control-md);
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
-}
-
-.closeBtn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.closeBtn:active {
-  transform: scale(0.96);
-}
-
-.closeBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .panelHost {
   width: min(100%, 880px);
   align-self: flex-start;
@@ -324,11 +287,12 @@
   color: var(--ink-3);
 }
 
-.noSpaceNotice {
+.legacyNotice {
   padding: var(--space-2xl);
-  text-align: center;
-  font-size: var(--text-sm);
-  color: var(--ink-3);
+}
+
+.legacyNotice a {
+  text-decoration: underline;
 }
 
 /* 窄屏适配：左侧栏折叠为顶部横向导航条 */
@@ -337,11 +301,13 @@
     padding: 0;
   }
 
-  .modal {
-    width: 100%;
+  .page {
+    flex-direction: column;
+  }
+
+  .embedded {
     height: 100dvh;
     border-radius: 0;
-    flex-direction: column;
   }
 
   .sidebar {
