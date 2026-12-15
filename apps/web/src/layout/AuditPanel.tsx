@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { callOp } from "../lib/api.ts";
+import { formatReviewState, UNTITLED_PAGE_LABEL } from "../lib/domain-labels.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { DocumentPanel } from "./DocumentPanel.tsx";
+import { aggregateInspectorActivity, type InspectorActivity } from "./inspector-activity.ts";
 import styles from "./AuditPanel.module.css";
 
 interface PrincipalView {
@@ -49,6 +51,7 @@ export interface AuditPanelProps {
   onClose?: () => void;
   onOpenHistory?: () => void;
   onSelectNode?: (nodeId: string) => void;
+  embeddedTab?: "activity" | "backlinks";
 }
 
 type TabId = "updates" | "backlinks";
@@ -68,7 +71,7 @@ const OP_LABEL: Record<string, string> = {
   "node.setBlocks": "编辑了页面正文",
   "node.patchBlocks": "编辑了页面正文",
   "node.updateProps": "更新了页面属性或设置",
-  "node.setReviewState": "更新了审阅状态",
+  "node.setReviewState": "更新了验证状态",
   "node.move": "移动了页面位置",
   "node.delete": "删除了页面",
   "node.restore": "恢复了页面",
@@ -113,15 +116,23 @@ const OP_LABEL: Record<string, string> = {
   "session.undo": "撤销了最近操作",
 };
 
-const REVIEW_STATE_LABEL: Record<string, string> = {
-  draft: "草稿",
-  in_review: "审阅中",
-  review: "审阅中",
-  approved: "已批准",
-  published: "已发布",
-  archived: "已归档",
-  rejected: "已退回",
-};
+const LEGACY_REVIEW_STATE_LABEL = new Map([
+  ["in_review", "审阅中"],
+  ["review", "审阅中"],
+  ["approved", "已批准"],
+  ["published", "已发布"],
+  ["archived", "已归档"],
+  ["rejected", "已退回"],
+]);
+
+const PROPERTY_LABELS = new Map([
+  ["pageStyle", "页面样式"],
+  ["icon", "图标"],
+  ["cover", "封面"],
+  ["favorite", "收藏"],
+  ["tags", "标签"],
+  ["sensitivity", "敏感级别"],
+]);
 
 function formatNaturalDiff(payload: Record<string, unknown>): string | null {
   const diff = payload["diff"] as
@@ -181,17 +192,20 @@ function describeChange(change: ChangeView): { summary: string; detail: string |
   }
 
   if (change.op === "node.setReviewState") {
-    const rawState =
-      typeof payload["state"] === "string"
-        ? payload["state"]
-        : typeof payload["reviewState"] === "string"
-          ? payload["reviewState"]
-          : "";
-    const stateLabel = rawState ? REVIEW_STATE_LABEL[rawState] : undefined;
+    const rawState = [payload["after"], payload["state"], payload["reviewState"]].find(
+      (value): value is string => typeof value === "string" && value.length > 0,
+    );
+    const stateLabel = rawState && (LEGACY_REVIEW_STATE_LABEL.get(rawState) ?? formatReviewState(rawState).label);
     return {
-      summary: stateLabel ? `将审阅状态设为「${stateLabel}」` : fallbackAction,
+      summary: stateLabel ? `将验证状态设为「${stateLabel}」` : fallbackAction,
       detail: null,
     };
+  }
+
+  if (change.op === "node.updateProps" && payload["patch"] && typeof payload["patch"] === "object") {
+    const keys = Object.keys(payload["patch"]);
+    const detail = keys.length > 0 ? keys.map((key) => PROPERTY_LABELS.get(key) ?? key).join("、") : diffPhrase;
+    return { summary: fallbackAction, detail };
   }
 
   return {
@@ -225,6 +239,10 @@ function formatEntryTime(iso: string): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+const activityRangeTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
 function backlinkKindLabel(kind?: string, targetBlockId?: string | null, fieldName?: string | null): string {
   switch (kind) {
     case "block_ref":
@@ -252,8 +270,13 @@ export default function AuditPanel({
   onClose,
   onOpenHistory,
   onSelectNode,
+  embeddedTab,
 }: AuditPanelProps) {
   const [tab, setTab] = useState<TabId>("updates");
+  const selectedTab = embeddedTab === "activity" ? "updates" : embeddedTab ?? tab;
+  const needsChanges = embeddedTab !== "backlinks";
+  const needsLinks = embeddedTab !== "activity";
+  const hasNode = Boolean(nodeId);
   const [changes, setChanges] = useState<ChangeView[] | null>(null);
   const [principals, setPrincipals] = useState<Map<string, PrincipalView>>(new Map());
   const [changesFailed, setChangesFailed] = useState(false);
@@ -263,15 +286,21 @@ export default function AuditPanel({
   const [linksFailed, setLinksFailed] = useState(false);
 
   useEffect(() => {
+    setPrincipals(new Map());
+    if (!needsChanges || !hasNode) return;
+    let cancelled = false;
     callOp<{ principals: PrincipalView[] }>("principal.list", {}, token)
-      .then((data) => setPrincipals(new Map(data.principals.map((p) => [p.id, p]))))
+      .then((data) => {
+        if (!cancelled) setPrincipals(new Map(data.principals.map((p) => [p.id, p])));
+      })
       .catch(() => {});
-  }, [token]);
+    return () => { cancelled = true; };
+  }, [needsChanges, token, hasNode]);
 
   useEffect(() => {
     setChanges(null);
     setChangesFailed(false);
-    if (!nodeId) return;
+    if (!needsChanges || !nodeId) return;
     let cancelled = false;
     callOp<{ changes: ChangeView[] }>("change.list", { nodeId, limit: 50 }, token)
       .then((data) => {
@@ -283,13 +312,13 @@ export default function AuditPanel({
     return () => {
       cancelled = true;
     };
-  }, [nodeId, token]);
+  }, [needsChanges, nodeId, token]);
 
   useEffect(() => {
     setBacklinks(null);
     setEdges([]);
     setLinksFailed(false);
-    if (!nodeId) return;
+    if (!needsLinks || !nodeId) return;
     let cancelled = false;
     Promise.all([
       callOp<{ backlinks: BacklinkItem[] }>("node.backlinks", { nodeId, limit: 30 }, token),
@@ -308,7 +337,7 @@ export default function AuditPanel({
     return () => {
       cancelled = true;
     };
-  }, [nodeId, token]);
+  }, [needsLinks, nodeId, token]);
 
   const outgoingLinked = useMemo(() => {
     const seen = new Set<string>();
@@ -329,6 +358,32 @@ export default function AuditPanel({
   );
 
   const totalLinksCount = (backlinks?.length ?? 0) + outgoingLinked.length + outgoingUncreated.length;
+
+  const body = (
+    <div className={styles.body} role={embeddedTab ? undefined : "tabpanel"}>
+      {selectedTab === "updates" ? (
+        <UpdatesList
+          changes={changes}
+          principals={principals}
+          nodeId={nodeId}
+          nodeTitle={nodeTitle}
+          failed={changesFailed}
+          onOpenHistory={onOpenHistory}
+        />
+      ) : (
+        <BacklinksTab
+          nodeId={nodeId}
+          backlinks={backlinks}
+          outgoingLinked={outgoingLinked}
+          outgoingUncreated={outgoingUncreated}
+          failed={linksFailed}
+          onSelectNode={onSelectNode}
+        />
+      )}
+    </div>
+  );
+
+  if (embeddedTab) return body;
 
   return (
     <DocumentPanel
@@ -370,27 +425,7 @@ export default function AuditPanel({
         ))}
       </div>
 
-      <div className={styles.body} role="tabpanel">
-        {tab === "updates" ? (
-          <UpdatesList
-            changes={changes}
-            principals={principals}
-            nodeId={nodeId}
-            nodeTitle={nodeTitle}
-            failed={changesFailed}
-            onOpenHistory={onOpenHistory}
-          />
-        ) : (
-          <BacklinksTab
-            nodeId={nodeId}
-            backlinks={backlinks}
-            outgoingLinked={outgoingLinked}
-            outgoingUncreated={outgoingUncreated}
-            failed={linksFailed}
-            onSelectNode={onSelectNode}
-          />
-        )}
-      </div>
+      {body}
     </DocumentPanel>
   );
 }
@@ -411,42 +446,45 @@ function UpdatesList({
   onOpenHistory?: () => void;
 }) {
   const groups = useMemo(() => {
-    if (!changes || changes.length === 0) return [];
+    if (!changes?.length) return [];
     const now = new Date();
     const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const startYesterday = startToday - 86_400_000;
-    const buckets: Record<"今天" | "昨天" | "更早", ChangeView[]> = {
-      今天: [],
-      昨天: [],
-      更早: [],
-    };
-    for (const c of changes) {
-      buckets[getDateBucket(c.createdAt, startToday, startYesterday)].push(c);
+    const startYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+    const sections: { label: string; key: string; items: InspectorActivity<ChangeView>[] }[] = [];
+    for (const item of aggregateInspectorActivity(changes)) {
+      const first = item.kind === "group" ? item.entries[0] : item.entry;
+      const label = getDateBucket(first.createdAt, startToday, startYesterday);
+      const section = sections.at(-1);
+      if (section?.label === label) section.items.push(item);
+      else sections.push({ label, key: first.id, items: [item] });
     }
-    return (["今天", "昨天", "更早"] as const)
-      .filter((label) => buckets[label].length > 0)
-      .map((label) => ({ label, items: buckets[label] }));
+    return sections;
   }, [changes]);
 
   if (!nodeId) return <Empty text="未选中文档。" />;
   if (failed) return <Empty text="页面动态加载失败。" />;
   if (changes === null) return <Empty text="正在加载页面动态…" />;
   if (changes.length === 0) {
-    return <Empty text={`「${nodeTitle || "无标题"}」还没有变更动态。`} />;
+    return <Empty text={`「${nodeTitle || UNTITLED_PAGE_LABEL}」还没有变更动态。`} />;
   }
 
   return (
     <div>
       {groups.map((group) => (
-        <section key={group.label} className={styles.groupSection} aria-label={group.label}>
+        <section key={group.key} className={styles.groupSection} aria-label={group.label}>
           <h3 className={styles.groupHeading}>{group.label}</h3>
           <ul className={styles.list}>
-            {group.items.map((c) => {
+            {group.items.map((item) => {
+              const c = item.kind === "group" ? item.entries[0] : item.entry;
               const who = principals.get(c.principalId);
               const isAgent = who?.kind === "agent";
               const name = who?.displayName ?? "成员";
-              const { summary, detail } = describeChange(c);
-              const timeStr = formatEntryTime(c.createdAt);
+              const { summary, detail } = item.kind === "group"
+                ? { summary: `更新了 ${item.entries.length} 次页面属性或设置`, detail: null }
+                : describeChange(c);
+              const timeStr = item.kind === "group"
+                ? activityRangeTime.formatRange(new Date(item.startedAt), new Date(item.endedAt))
+                : formatEntryTime(c.createdAt);
 
               const content = (
                 <>
@@ -457,13 +495,13 @@ function UpdatesList({
                   >
                     {isAgent ? "AI" : name.slice(0, 1)}
                   </span>
-                  <div className={styles.meta}>
-                    <div className={styles.summaryRow}>
-                      <p className={styles.summaryText}>
+                  <span className={styles.meta}>
+                    <span className={styles.summaryRow}>
+                      <span className={styles.summaryText}>
                         <span className={styles.who}>{name}</span>
                         <span>{summary}</span>
-                      </p>
-                      {onOpenHistory && (
+                      </span>
+                      {onOpenHistory && item.kind === "entry" && (
                         <span className={styles.historyHint}>
                           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                             <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
@@ -478,12 +516,36 @@ function UpdatesList({
                           <span>查看历史</span>
                         </span>
                       )}
-                    </div>
-                    <p className={styles.time}>{timeStr}</p>
-                    {detail && <p className={styles.detailNote}>{detail}</p>}
-                  </div>
+                    </span>
+                    <span className={styles.time}>{timeStr}</span>
+                    {detail && <span className={styles.detailNote}>{detail}</span>}
+                  </span>
                 </>
               );
+
+              if (item.kind === "group") {
+                return (
+                  <li key={c.id} className={styles.listRow}>
+                    <details>
+                      <summary className={`${styles.entryBtn} ${styles.groupToggle}`}>{content}</summary>
+                      <ul className={styles.groupDetails}>
+                        {item.entries.map((entry) => {
+                          const { summary: action, detail: note } = describeChange(entry);
+                          return (
+                            <li key={entry.id}>
+                              <span>{note || action}</span>
+                              <time dateTime={entry.createdAt}>{activityRangeTime.format(new Date(entry.createdAt))}</time>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {onOpenHistory && (
+                        <button type="button" className={styles.groupHistory} onClick={onOpenHistory}>查看历史</button>
+                      )}
+                    </details>
+                  </li>
+                );
+              }
 
               return (
                 <li key={c.id} className={styles.listRow}>
@@ -548,7 +610,7 @@ function BacklinksTab({
                   onClick={() => onSelectNode?.(item.sourceNodeId)}
                 >
                   <span className={styles.linkTopRow}>
-                    <span className={styles.linkTitle}>{item.title || "未命名页面"}</span>
+                    <span className={styles.linkTitle}>{item.title || UNTITLED_PAGE_LABEL}</span>
                     <span className={styles.linkKindPill} data-kind={item.kind ?? "references"}>
                       {backlinkKindLabel(item.kind, item.targetBlockId, item.fieldName)}
                     </span>
@@ -579,7 +641,7 @@ function BacklinksTab({
                 >
                   <span className={styles.linkTopRow}>
                     <span className={styles.linkTitle}>
-                      {edge.counterpartTitle || "未命名页面"}
+                      {edge.counterpartTitle || UNTITLED_PAGE_LABEL}
                     </span>
                     <span className={styles.linkKindPill} data-kind={edge.kind}>
                       {backlinkKindLabel(edge.kind)}
@@ -603,7 +665,7 @@ function BacklinksTab({
             {outgoingUncreated.map((edge, idx) => (
               <li key={`uncreated-${edge.counterpartTitle}-${idx}`} className={styles.linkItemStatic}>
                 <span className={styles.linkTopRow}>
-                  <span className={styles.uncreatedTitle}>{edge.counterpartTitle || "未命名页面"}</span>
+                  <span className={styles.uncreatedTitle}>{edge.counterpartTitle || UNTITLED_PAGE_LABEL}</span>
                   <span className={styles.linkKindPill}>待创建</span>
                 </span>
                 <span className={styles.uncreatedHint}>点击正文中的虚线链接即可创建</span>

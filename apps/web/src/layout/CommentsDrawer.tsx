@@ -31,7 +31,7 @@ export interface PendingInlineComment {
   applyMark: (commentId: string) => void;
 }
 
-interface Props {
+export interface CommentsDrawerProps {
   narrow: boolean;
   token: string;
   nodeId: string | null;
@@ -45,6 +45,8 @@ interface Props {
   onDispatchComment: (instruction: string) => void;
   onOpenCountChange?: (count: number) => void;
   onClose: () => void;
+  embedded?: boolean;
+  active?: boolean;
 }
 
 type FilterTab = "open" | "resolved" | "all";
@@ -67,7 +69,9 @@ export default function CommentsDrawer({
   onOpenCountChange,
   onDispatchComment,
   onClose,
-}: Props) {
+  embedded = false,
+  active = true,
+}: CommentsDrawerProps) {
   const [filter, setFilter] = useState<FilterTab>("open");
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -81,7 +85,6 @@ export default function CommentsDrawer({
   const loadComments = useCallback(async () => {
     if (!nodeId) {
       setComments([]);
-      onOpenCountChange?.(0);
       return;
     }
     setLoading(true);
@@ -98,21 +101,27 @@ export default function CommentsDrawer({
     } finally {
       setLoading(false);
     }
-  }, [nodeId, token, onOpenCountChange]);
+  }, [nodeId, token]);
 
   useEffect(() => {
     void loadComments();
   }, [loadComments]);
 
-  // 有新的行内评论草稿时自动聚焦输入框
   useEffect(() => {
     if (pendingInline && pendingInline.nodeId === nodeId) {
       setInlineDraft("");
-      window.requestAnimationFrame(() => {
-        inlineInputRef.current?.focus();
-      });
     }
   }, [pendingInline, nodeId]);
+
+  // 有新的行内评论草稿时自动聚焦输入框
+  useEffect(() => {
+    if (active && pendingInline && pendingInline.nodeId === nodeId) {
+      const frame = window.requestAnimationFrame(() => {
+        inlineInputRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, [active, pendingInline, nodeId]);
 
   const threads = useMemo(() => {
     const roots: CommentItem[] = [];
@@ -272,13 +281,9 @@ export default function CommentsDrawer({
   const [replyTarget, setReplyTarget] = useState("");
   const hasPending = Boolean(pendingInline && pendingInline.nodeId === nodeId);
 
-  return (
-    <DocumentPanel narrow={narrow} onClose={onClose}
-      className={styles.panel}
-      aria-label="评论面板"
-      data-testid="comments-drawer"
-    >
-      <div className={styles.header}>
+  const content = (
+    <>
+      {!embedded && <div className={styles.header}>
         <div className={styles.titleRow}>
           <CommentIcon size={16} />
           <span>评论</span>
@@ -292,7 +297,7 @@ export default function CommentsDrawer({
         >
           <XIcon size={16} />
         </IconButton>
-      </div>
+      </div>}
 
       <div className={styles.tabs} role="tablist" aria-label="评论筛选">
         {(
@@ -577,6 +582,18 @@ export default function CommentsDrawer({
           </div>
         </div>
       )}
+    </>
+  );
+
+  if (embedded) return (
+    <div className={styles.panel} style={{ border: 0, flex: 1, minHeight: 0 }} data-testid="comments-drawer">
+      {content}
+    </div>
+  );
+
+  return (
+    <DocumentPanel narrow={narrow} onClose={onClose} className={styles.panel} aria-label="评论面板" data-testid="comments-drawer">
+      {content}
     </DocumentPanel>
   );
 }

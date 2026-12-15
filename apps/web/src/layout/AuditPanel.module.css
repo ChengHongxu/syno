@@ -180,6 +180,64 @@
   cursor: pointer;
 }
 
+.groupToggle {
+  list-style: none;
+}
+
+.groupToggle::-webkit-details-marker {
+  display: none;
+}
+
+.groupToggle::after {
+  content: "";
+  flex: none;
+  width: var(--space-6);
+  height: var(--space-6);
+  margin: var(--space-xs) var(--space-xs) 0;
+  border: solid var(--ink-3);
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+details[open] > .groupToggle::after {
+  transform: rotate(225deg);
+}
+
+.groupDetails {
+  margin: 0 var(--space-sm) 0 var(--space-2xl);
+  padding: var(--space-xs) var(--space-sm);
+  border-inline-start: 1px solid var(--hairline);
+  list-style: none;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.groupDetails li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-sm);
+  padding-block: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.groupDetails time {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.groupHistory {
+  margin: var(--space-xs) var(--space-2xl);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.groupHistory:hover {
+  background: var(--hover);
+}
+
 .entryBtn:hover,
 .entryBtn:focus-visible {
   background: var(--hover);

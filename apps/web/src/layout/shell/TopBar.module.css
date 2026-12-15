@@ -1,0 +1,23 @@
+.separator.separator {
+  color: var(--ink-3);
+  margin-inline: var(--space-xs);
+}
+
+.review.review {
+  padding-inline: var(--space-xs);
+}
+
+@media (max-width: 480px) {
+  .hide.hide,
+  .locked > span {
+    display: none;
+  }
+
+  .locked {
+    padding-inline: var(--space-2xs);
+  }
+
+  .comments {
+    justify-content: center;
+  }
+}
