@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrate, type PrincipalRow } from "@syno/db";
-import { OperationRegistry, type OpContext } from "@syno/operations";
+import { OperationRegistry, syncPendingNodeEmbeddings, type OpContext } from "@syno/operations";
 import type { BlockTree } from "@syno/blocks";
 import { ulid } from "@syno/shared";
 
@@ -40,6 +40,7 @@ async function runAs<T = unknown>(
   op: string,
   input: Record<string, unknown>,
   opts?: {
+    embeddingProvider?: OpContext["embeddingProvider"];
     sessionId?: string | null;
     onExternalMetaChange?: (nodeId: string, editorId: string) => void;
   },
@@ -54,6 +55,7 @@ async function runAs<T = unknown>(
     pool,
     traceId: ulid(),
     audit: { audited: false },
+    embeddingProvider: opts?.embeddingProvider,
     onExternalMetaChange: opts?.onExternalMetaChange,
   };
   return (await registry.execute(op, input, ctx)) as T;
@@ -380,4 +382,56 @@ test("5. change.verify 分页哈希链校验正常通过并能检出篡改", asy
   } finally {
     await queryFixture(pool, "update changes set hash = $1 where id = $2", [first.hash, first.id]);
   }
+});
+
+
+test("中文混合检索保留复合词和高置信度语义召回", async () => {
+  async function create(title: string, text: string) {
+    const { node } = await runAs<{ node: { id: string } }>(ownerId, "node.create", {
+      spaceId, title, blocks: [{ type: "paragraph", text }],
+    });
+    return node.id;
+  }
+
+  const titleMatch = await create("长文档", "阅读与维护指南");
+  const bodyMatch = await create("排版笔记", "用目录快速定位长文档内的章节。");
+  const near = await create("巨篇排版", "多章节合订本的阅读导航。");
+  const noise = await create("文档模板", "按团队标准选择项目标题。");
+  const embeddingProvider = {
+    model: "mock-cjk-recall",
+    async embed(texts: string[]) {
+      return texts.map((text) => {
+        if (text === "长文档") return [1, 0];
+        if (text.includes("巨篇排版")) return [0.8, 0.6];
+        return [0.4, Math.sqrt(0.84)];
+      });
+    },
+  };
+  await syncPendingNodeEmbeddings(pool, embeddingProvider, {
+    workspaceId, nodeIds: [titleMatch, bodyMatch, near, noise],
+  });
+
+  async function hits(mode: "hybrid" | "semantic", withEmbeddings: boolean, query = "长文档") {
+    const result = await runAs<{ hits: Array<{ nodeId: string; matchSource: string }> }>(
+      ownerId, "search", { query, spaceId, mode },
+      withEmbeddings ? { embeddingProvider } : undefined,
+    );
+    return result.hits;
+  }
+
+  const degraded = await hits("hybrid", false);
+  assert.deepEqual(new Set(degraded.map((hit) => hit.nodeId)), new Set([titleMatch, bodyMatch]));
+  for (const query of ["「长文档」", "长文档！"]) {
+    const punctuationHits = await hits("hybrid", false, query);
+    assert.deepEqual(new Set(punctuationHits.map((hit) => hit.nodeId)), new Set([titleMatch, bodyMatch]), query);
+  }
+  for (const query of ["长文档，排版", "长文档 ， 排版"]) {
+    assert.deepEqual((await hits("hybrid", false, query)).map((hit) => hit.nodeId), [bodyMatch], query);
+  }
+  const mixed = await hits("hybrid", true);
+  assert.equal(mixed[0]?.nodeId, titleMatch);
+  assert.deepEqual(new Set(mixed.map((hit) => hit.nodeId)), new Set([titleMatch, bodyMatch, near]));
+  assert.equal(mixed.find((hit) => hit.nodeId === near)?.matchSource, "semantic");
+  assert.equal(mixed.find((hit) => hit.nodeId === bodyMatch)?.matchSource, "hybrid");
+  assert.ok((await hits("semantic", true)).some((hit) => hit.nodeId === noise));
 });

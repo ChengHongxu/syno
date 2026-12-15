@@ -1,4 +1,4 @@
-import { CAPTURE_INBOX_PROP } from "./capture-blocks.ts";
+import { CAPTURE_INBOX_PROP } from "./capture-params.ts";
 
 export interface InboxCandidate {
   id: string;
@@ -11,7 +11,7 @@ export interface InboxCandidate {
 type InboxCursor = { sortKey: string; id: string };
 
 export function findCaptureInbox(nodes: readonly InboxCandidate[], spaceId: string) {
-  return nodes.find((node) => node.type === "doc" && node.props?.[CAPTURE_INBOX_PROP] === true
+  return nodes.find((node) => node.type === "doc" && (node.props?.[CAPTURE_INBOX_PROP] === true || node.props?.synoCaptureInbox === true)
     && (!node.spaceId || node.spaceId === spaceId));
 }
 

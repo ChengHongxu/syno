@@ -129,6 +129,19 @@
   flex-wrap: wrap;
 }
 
+.spaceFilters {
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: var(--space-xs) var(--space-lg);
+  border-bottom: 1px solid var(--hairline);
+  scrollbar-width: thin;
+}
+
+.spaceFilters :global(.ui-space-filter) {
+  flex-wrap: nowrap;
+  width: max-content;
+}
+
 .chipGroup {
   display: inline-flex;
   align-items: center;
@@ -167,25 +180,6 @@
   height: 14px;
   background: var(--hairline);
   flex-shrink: 0;
-}
-
-.spaceSelect {
-  height: var(--control-sm);
-  max-width: 168px;
-  padding: 0 var(--space-sm);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill);
-  background: var(--surface-sunk);
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  transition: background-color var(--dur-fast), color var(--dur-fast);
-}
-
-.spaceSelect:hover {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 .verifiedChip {
@@ -436,6 +430,11 @@
   line-height: 1.4;
 }
 
+.hitHeader :global(.ui-shortcut-hint) {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
 .hitTime,
 .cmdHint {
   flex-shrink: 0;
@@ -470,15 +469,29 @@
   width: 300px;
   min-width: 300px;
   border-left: 1px solid var(--hairline);
-  padding: var(--space-lg);
-  overflow-y: auto;
   background: var(--surface);
   display: flex;
   flex-direction: column;
+}
+
+.previewContent {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-md);
-  box-sizing: border-box;
+  padding: var(--space-lg);
   scrollbar-width: thin;
   scrollbar-color: var(--hairline) transparent;
+}
+
+.previewFooter {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--hairline);
+  padding: var(--space-sm) var(--space-lg);
 }
 
 .previewBreadcrumb {
@@ -564,13 +577,9 @@
 }
 
 .previewPending {
-  margin: auto 0 0;
+  margin: 0;
   color: var(--ink-3);
   font-size: var(--text-2xs);
-}
-
-.previewPending + .previewOpenBtn {
-  margin-top: 0;
 }
 
 .previewBlocks {
@@ -669,8 +678,6 @@
 }
 
 .previewOpenBtn {
-  margin-top: auto;
-  align-self: flex-start;
   height: var(--control-md);
   padding: 0 var(--space-md);
   border: 1px solid var(--hairline);

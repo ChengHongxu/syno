@@ -1,9 +1,12 @@
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, useState } from "react";
 import type { ComponentType, MouseEvent, RefObject } from "react";
 import type { BlockIdExport } from "@syno/editor";
+import { findCaptureInbox, loadCaptureInbox } from "../../capture/capture-inbox.ts";
 import type { CaptureDraft } from "../../capture/capture-blocks.ts";
 import {
   AgentIcon,
+  BoltIcon,
+  FileDocIcon,
   MoonIcon,
   SettingsIcon,
   SunIcon,
@@ -14,10 +17,14 @@ import type {
   FilterMode as SearchFilterMode,
   PaletteCommand,
 } from "../../editor/search/SearchPalette.tsx";
-import { invalidateOpCache } from "../../lib/api.ts";
+import { navigate } from "../../router/router.ts";
+import { useWorkspacePresence } from "../../state/presenceStore.ts";
+import { CAPTURE_NOTEBOOK_TITLE, DISPATCH_TASK_LABEL } from "../../lib/domain-labels.ts";
+import { callOp, invalidateOpCache } from "../../lib/api.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
 import { filterNodesBySpace } from "../space-scope.ts";
+import { InboxIcon } from "./icons.tsx";
 import { lazyPanel } from "./lazyPanels.ts";
 import type {
   AgentDispatchDetail,
@@ -256,6 +263,13 @@ export default function ShellModals(props: ShellModalsProps) {
     onNotice,
   } = props;
 
+  const [captureFromPalette, setCaptureFromPalette] = useState(false);
+  const presence = useWorkspacePresence(token);
+  const closeCapture = () => {
+    setCaptureFromPalette(false);
+    onCloseCapture();
+  };
+
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const effectiveTheme = resolveEffectiveTheme(themePref);
     const openSettings = (tab: SettingsTarget["tab"], object: string | null = null) => {
@@ -308,14 +322,49 @@ export default function ShellModals(props: ShellModalsProps) {
       },
       {
         id: "dispatch-agent-task",
-        label: "向 Agent 派发任务…",
+        label: DISPATCH_TASK_LABEL,
         hint: activeNode ? `针对「${activeNode.title || "当前页"}」发起协作` : "向已启用 Agent 发送可审计任务指令",
         icon: <AgentIcon size={16} />,
         keywords: "agent task dispatch mention paifa 派发 任务 委托 助手 智能体",
         run: onOpenAgentDispatch,
       },
       {
+        id: "quick-capture",
+        label: "快速捕获",
+        hint: `将闪念、待办或摘录存入${CAPTURE_NOTEBOOK_TITLE}`,
+        icon: <BoltIcon size={16} />,
+        commandId: "capture.open",
+        keywords: "quick capture kuaibu 快速捕获 速记 闪念 待办 摘录",
+        run: () => setCaptureFromPalette(true),
+      },
+      {
+        id: "open-capture-notebook",
+        label: `打开${CAPTURE_NOTEBOOK_TITLE}`,
+        hint: "整理当前空间捕获的内容",
+        icon: <FileDocIcon size={16} />,
+        keywords: "capture notebook sujiben 速记本 收集箱",
+        run: async () => {
+          try {
+            const notebook = defaultSpaceId && (findCaptureInbox(nodes, defaultSpaceId) ?? await loadCaptureInbox(callOp, defaultSpaceId, token));
+            if (notebook) onOpenById(notebook.id);
+            else setCaptureFromPalette(true);
+          } catch (error) {
+            onNotice({ title: `无法打开${CAPTURE_NOTEBOOK_TITLE}`, hint: error instanceof Error ? error.message : undefined });
+          }
+        },
+      },
+      {
+        id: "open-inbox",
+        label: "打开收件箱",
+        hint: "查看提案、提及、过期知识与失败任务",
+        icon: <InboxIcon />,
+        commandId: "inbox.open",
+        keywords: "inbox shoujianxiang 收件箱",
+        run: () => navigate({ kind: "inbox" }),
+      },
+      {
         id: "open-graph",
+        commandId: "graph.open",
         label: "打开知识图谱",
         hint: "可视化查看页面双向链接与当前页邻域关系",
         icon: <PaletteGraphIcon />,
@@ -371,6 +420,11 @@ export default function ShellModals(props: ShellModalsProps) {
     return list;
   }, [
     themePref,
+    token,
+    nodes,
+    defaultSpaceId,
+    onOpenById,
+    onNotice,
     activeNode,
     activePageStyle.fullWidth,
     onCreateDoc,
@@ -415,18 +469,18 @@ export default function ShellModals(props: ShellModalsProps) {
         />
       )}
 
-      {capture && (
+      {(capture || captureFromPalette) && (
         <QuickCapture
           token={token}
           principalId={principalId}
           spaceId={defaultSpaceId}
           nodes={nodes}
-          initial={capture}
-          onClose={onCloseCapture}
+          initial={capture ?? undefined}
+          onClose={closeCapture}
           onSaved={noop}
           onQueued={onCaptureQueued}
           onOpenInbox={(id) => {
-            onCloseCapture();
+            closeCapture();
             onOpenById(id);
           }}
         />
@@ -522,6 +576,7 @@ export default function ShellModals(props: ShellModalsProps) {
           nodeTitle={agentDispatch.nodeTitle ?? null}
           spaceId={agentDispatch.spaceId ?? null}
           spaceName={agentDispatch.spaceId ? (spaceNameById[agentDispatch.spaceId] ?? spaceName) : ""}
+          presence={presence}
           initialAgentId={agentDispatch.agentId}
           initialInstruction={agentDispatch.instruction}
           onClose={onCloseAgentDispatch}
@@ -530,12 +585,7 @@ export default function ShellModals(props: ShellModalsProps) {
             onRefreshAgents();
             onNotice({
               title: `已向 ${res.agentName} 创建任务 #${res.taskId.slice(-6)}`,
-              hint:
-                res.matchedWebhooks > 0
-                  ? `已写入任务队列并触发 ${res.matchedWebhooks} 个 Webhook`
-                  : res.nodeId
-                    ? "已写入任务队列、审计链与文档待办提及"
-                    : "已写入 Agent 任务队列与审计链",
+              hint: res.nodeId ? "已加入任务队列，并添加到页面待办" : "可在 Agents 的任务队列查看进度",
             });
           }}
         />

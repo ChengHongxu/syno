@@ -1,3 +1,4 @@
+import { Button, DialogFooter } from "@syno/ui";
 import { useEffect, useMemo, useState } from "react";
 import { readPageIcon } from "../lib/page-identity.ts";
 import { FileDocIcon, TableIcon, XIcon } from "../components/icons.tsx";
@@ -178,6 +179,9 @@ export default function MoveNodeModal({ node, nodes, spaceName, onMove, onClose 
             })
           )}
         </div>
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={submitting}>取消</Button>
+        </DialogFooter>
       </div>
     </div>
   );

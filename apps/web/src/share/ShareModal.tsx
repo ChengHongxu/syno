@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import {
   NodePermissionsModal,
@@ -11,6 +11,7 @@ import {
   type Relation,
 } from "../permissions/NodePermissionsModal.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { formatShareActorCounts, getSharePopoverPlacement } from "./ShareModal.helpers.ts";
 import styles from "./ShareModal.module.css";
 
 interface ShareLinkView {
@@ -254,14 +255,48 @@ export function ShareModal({
     return () => window.removeEventListener("mousedown", onDown);
   }, [principalMenuOpen]);
 
-  // 计算弹层锚定位置
-  const popoverStyle = useMemo<React.CSSProperties | undefined>(() => {
-    if (!anchorRect || typeof window === "undefined") return undefined;
-    if (window.innerWidth < 640) return undefined;
-    const popoverW = 460;
-    const top = Math.max(8, Math.min(anchorRect.bottom + 8, window.innerHeight - 240));
-    const right = Math.max(12, Math.min(window.innerWidth - anchorRect.right, window.innerWidth - popoverW - 12));
-    return { top: `${top}px`, right: `${right}px` };
+  const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>();
+  useLayoutEffect(() => {
+    if (!anchorRect) {
+      setPopoverStyle(undefined);
+      return;
+    }
+    const anchor = {
+      top: anchorRect.top,
+      bottom: anchorRect.bottom,
+      rightInset: window.innerWidth - anchorRect.right,
+    };
+    const centerX = (anchorRect.left + anchorRect.right) / 2;
+    const centerY = (anchorRect.top + anchorRect.bottom) / 2;
+    const focused = document.activeElement;
+    const focusedRect = focused?.matches("button, [role=button]") ? focused.getBoundingClientRect() : null;
+    const trigger = focusedRect && focusedRect.left <= centerX && centerX <= focusedRect.right &&
+      focusedRect.top <= centerY && centerY <= focusedRect.bottom
+      ? focused
+      : document.elementsFromPoint(centerX, centerY).find((element) => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return left === anchorRect.left && right === anchorRect.right &&
+          top === anchorRect.top && bottom === anchorRect.bottom;
+      });
+    const sync = () => {
+      const liveRect = trigger?.getBoundingClientRect();
+      const placementAnchor = liveRect?.width && liveRect.height ? {
+        top: liveRect.top,
+        bottom: liveRect.bottom,
+        rightInset: window.innerWidth - liveRect.right,
+      } : anchor;
+      setPopoverStyle(getSharePopoverPlacement(placementAnchor, window.innerWidth, window.innerHeight));
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    // The top bar can remove action labels after the resize event at a breakpoint.
+    const triggerGroup = trigger?.parentElement;
+    const observer = triggerGroup ? new MutationObserver(sync) : null;
+    if (triggerGroup && observer) observer.observe(triggerGroup, { childList: true, subtree: true });
+    return () => {
+      window.removeEventListener("resize", sync);
+      observer?.disconnect();
+    };
   }, [anchorRect]);
 
   // 按 principalId 合并去重直接授权与继承授权（每人/Agent 仅出现一次）
@@ -817,9 +852,12 @@ export function ShareModal({
                       </form>
                     )}
 
+                    <p className={styles.actorCounts}>
+                      {formatShareActorCounts([...directMembers, ...inheritedOnlyMembers])}
+                    </p>
                     {/* 页面直接成员列表（去重后每人仅出现一次） */}
                     {directMembers.length > 0 ? (
-                      <ul className={styles.memberList} aria-label="本页协作成员">
+                      <ul className={styles.memberList} aria-label={`本页直接授权 · ${formatShareActorCounts(directMembers)}`}>
                         {directMembers.map((m) => {
                           const allowedRoles = permData.viewerAllowedRelations.filter(
                             (r) => !(m.kind === "agent" && (r === "owner" || r === "approver")),
@@ -912,7 +950,7 @@ export function ShareModal({
                           <span className={styles.disclosureLeft}>
                             <SpaceUsersIcon />
                             <span className={styles.disclosureText}>
-                              来自空间「{resolvedSpaceName}」的 {inheritedOnlyMembers.length} 位成员
+                              来自空间「{resolvedSpaceName}」 · {formatShareActorCounts(inheritedOnlyMembers)}
                             </span>
                           </span>
                           <span className={styles.disclosureChevron} aria-hidden>

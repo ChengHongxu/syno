@@ -31,6 +31,7 @@ import {
   RevisionSchema,
   allSubjectsEditNodeSql,
   allSubjectsViewNodeSql,
+  nodeAclExistsSql,
   subjectParams,
   subjectOf,
 } from "../policy.js";
@@ -39,6 +40,7 @@ import {
   assertSetBlocksAllowed,
   loadBulkDenyReadByNode,
   redactBlockTree,
+  subjectsForPrincipal,
 } from "../block-acl.js";
 import {
   EMPTY_TREE,
@@ -91,6 +93,8 @@ const NODE_META_COLS = `
   n.sort_key, n.created_by, n.updated_by, n.review_state, n.verified_by,
   n.verified_at, n.review_due_at, n.deleted_at, n.created_at, n.updated_at
 `;
+
+const NODE_EXCERPT_SQL = `left(regexp_replace(left(coalesce(n.plain_text, ''), 400), E'[\\r\\n\\t]+', ' ', 'g'), 160)`;
 
 /**
  * 为 Agent 新增或改动的块自动补齐块级来源元数据（source / tool / rationale），
@@ -212,11 +216,12 @@ export interface TrashNodeView {
   spaceId: string;
   parentId: string | null;
   props: Record<string, unknown>;
+  excerpt?: string;
   deletedAt: string;
   updatedAt: string;
 }
 
-export function toTrashNodeView(r: NodeMetaRow): TrashNodeView {
+export function toTrashNodeView(r: NodeMetaRow & { excerpt?: string | null }): TrashNodeView {
   return {
     id: r.id,
     type: r.type,
@@ -224,6 +229,7 @@ export function toTrashNodeView(r: NodeMetaRow): TrashNodeView {
     spaceId: r.space_id,
     parentId: r.parent_id,
     props: r.props,
+    ...(typeof r.excerpt === "string" ? { excerpt: r.excerpt } : {}),
     deletedAt: (r.deleted_at ?? r.updated_at).toISOString(),
     updatedAt: r.updated_at.toISOString(),
   };
@@ -744,9 +750,7 @@ export const nodeList = defineOp({
     }
     const excludeTypes = input.excludeTypes && input.excludeTypes.length > 0 ? input.excludeTypes : null;
     const wantExcerpt = input.includeExcerpt === true && (await hasNodesPlainTextColumn(c, ctx.pool));
-    const excerptSelect = wantExcerpt
-      ? `, left(regexp_replace(left(coalesce(n.plain_text, ''), 400), E'[\\r\\n\\t]+', ' ', 'g'), 160) as excerpt`
-      : "";
+    const excerptSelect = wantExcerpt ? `, ${NODE_EXCERPT_SQL} as excerpt` : "";
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const viewers = subjectParams(subjects, 8);
     const hasWsViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer", ctx.pool) &&
@@ -1674,10 +1678,11 @@ export const nodeListTrash = defineOp({
   name: "node.listTrash",
   title: "列出回收站节点",
   description:
-    "列出当前工作空间（或指定空间）回收站中已软删除的节点，支持按标题关键字过滤与分页，返回真实总数，按删除时间倒序返回。只读操作。",
+    "列出当前工作区（或指定空间）回收站中已软删除的节点，支持按标题关键字过滤与分页，返回真实总数，按删除时间倒序返回。可附带正文摘要。只读操作。",
   input: z.object({
     spaceId: z.string().optional(),
     query: z.string().max(200).optional(),
+    includeExcerpt: z.boolean().optional(),
     limit: z.number().int().min(1).max(200).default(100),
     offset: z.number().int().min(0).default(0),
   }),
@@ -1718,12 +1723,34 @@ export const nodeListTrash = defineOp({
       filterParams,
     );
     const total = countRes.rows[0]?.total ?? 0;
-    const res = await c.query<NodeMetaRow>(
-      `select ${NODE_META_COLS} from nodes n
+    const wantExcerpt = input.includeExcerpt === true && (await hasNodesPlainTextColumn(c, ctx.pool));
+    const params: unknown[] = [...filterParams, input.limit, input.offset];
+    let excerptSelect = "";
+    if (wantExcerpt) {
+      // The live-node ACL helper resolves human owners through a chain that rejects deleted nodes.
+      // Evaluate the same deny rules and owner exemption in the trash page query instead.
+      const actors = ctx.actByPrincipal && ctx.actByPrincipal.id !== ctx.principal.id
+        ? [ctx.principal, ctx.actByPrincipal]
+        : [ctx.principal];
+      const actorDenials = actors.map((actor, index) => {
+        const subject = `$${params.push(subjectsForPrincipal(actor))}::text[]`;
+        const ownsNode = actor.kind === "human" && actor.status === "active"
+          ? nodeAclExistsSql(`$${index + 4}`, ["owner"], "n", true)
+          : "false";
+        return `(b.subject = any(${subject}) and not (${ownsNode}))`;
+      });
+      excerptSelect = `, case when exists (
+        select 1 from block_acl b
+         where b.workspace_id = n.workspace_id and b.node_id = n.id and b.effect = 'deny_read'
+           and (${actorDenials.join(" or ")})
+       ) then '' else btrim(${NODE_EXCERPT_SQL}) end as excerpt`;
+    }
+    const res = await c.query<NodeMetaRow & { excerpt?: string | null }>(
+      `select ${NODE_META_COLS}${excerptSelect} from nodes n
        ${whereSql}
         order by n.deleted_at desc, n.id desc
         limit $${filterParams.length + 1} offset $${filterParams.length + 2}`,
-      [...filterParams, input.limit, input.offset],
+      params,
     );
     const nodes = res.rows.map(toTrashNodeView);
     return {

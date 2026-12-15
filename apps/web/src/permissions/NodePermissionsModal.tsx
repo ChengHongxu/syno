@@ -94,7 +94,7 @@ const SOURCE_TYPE_RANK: Record<"workspace" | "space" | "node", number> = {
 };
 
 export const SOURCE_TYPE_LABELS: Record<"workspace" | "space" | "node", string> = {
-  workspace: "工作空间",
+  workspace: "工作区",
   space: "所属空间",
   node: "上级页面",
 };
@@ -363,7 +363,7 @@ export function NodePermissionsModal({
       {data && !isBlocksOnly && tab === "node" && (
         <>
           <div className={styles.banner}>
-            页面默认继承上级页面、所属空间与工作空间的权限；也可以在下方为特定成员或 Agent 单独设置访问角色。
+            页面默认继承上级页面、所属空间与工作区的权限；也可以在下方为特定成员或 Agent 单独设置访问角色。
           </div>
 
           {data.viewerCanManage && (

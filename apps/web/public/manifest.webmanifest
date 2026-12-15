@@ -28,7 +28,7 @@
     {
       "name": "快速捕获",
       "short_name": "捕获",
-      "description": "立即记录一条闪念、待办或摘录到收集箱",
+      "description": "立即记录一条闪念、待办或摘录到速记本",
       "url": "/?capture=1"
     }
   ]
