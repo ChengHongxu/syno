@@ -19,6 +19,8 @@ import {
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import type { CategoryTab, InboxCounts } from "../proposals/ProposalInbox.tsx";
 import { formatEditedFull, type NavNode } from "./shell/types.ts";
+import { AppLink } from "../router/AppLink.tsx";
+import { pageRoute } from "./shell/routes.ts";
 import styles from "./HomePane.module.css";
 
 interface Props {
@@ -30,7 +32,6 @@ interface Props {
   agentRefreshKey: number;
   creating: boolean;
   canCreate: boolean;
-  onOpenNode: (nodeId: string) => void;
   onOpenAllPages: () => void;
   onCreateDoc: () => void;
   onCreateCollection: () => void;
@@ -131,7 +132,6 @@ export default function HomePane({
   agentRefreshKey,
   creating,
   canCreate,
-  onOpenNode,
   onOpenAllPages,
   onCreateDoc,
   onCreateCollection,
@@ -179,12 +179,6 @@ export default function HomePane({
   const recentNodes = recent?.spaceId === spaceId ? recent.nodes : localRecents;
   const onlineAgents = presence.filter((entry) => entry.kind === "agent");
   const userName = self?.displayName || self?.handle;
-  const openPage = (event: React.MouseEvent<HTMLAnchorElement>, id: string) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    onOpenNode(id);
-  };
-
   return (
     <div className={styles.home} data-testid="home-pane">
       <header className={styles.hero}>
@@ -232,9 +226,8 @@ export default function HomePane({
                 ? normalizeExcerpt(node.excerpt)
                 : extractStaticExcerpt(node);
               return (
-                <a key={node.id} href={`?n=${encodeURIComponent(node.id)}`} className={styles.docCard}
-                  data-home-node-id={node.id} data-has-cover={String(Boolean(cover))}
-                  onClick={(event) => openPage(event, node.id)}>
+                <AppLink key={node.id} to={pageRoute(node)} className={styles.docCard}
+                  data-home-node-id={node.id} data-has-cover={String(Boolean(cover))}>
                   <div className={styles.cardHeading}>
                     {cover ? (
                       <CoverThumb key={cover.value} cover={cover} token={token} fallback={pageIcon} />
@@ -252,7 +245,7 @@ export default function HomePane({
                     </time>
                     <span className={styles.cardTypeBadge}>{typeLabel}</span>
                   </div>
-                </a>
+                </AppLink>
               );
             })}
           </div>

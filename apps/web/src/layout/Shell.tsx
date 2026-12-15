@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Suspense } from "react";
 import styles from "./Shell.module.css";
-import { callOp } from "../lib/api.ts";
+import { callOp, getOpScopeKey, subscribeOpInvalidation } from "../lib/api.ts";
+import { buildRouteHref, navigate, useRoute } from "../router/router.ts";
+import { useOpQuery } from "../state/queryStore.ts";
+import { createWorkspaceSpace, normalizeWorkspaceRoute, useWorkspaceStore } from "../state/workspaceStore.ts";
 import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type PageStyle } from "../lib/doc-cache.ts";
 import { enqueueOfflineItem, isLikelyNetworkError } from "../lib/offline-queue.ts";
 import { XIcon } from "../components/icons.tsx";
@@ -18,10 +21,7 @@ import { formatRelativeTimeZh, readPageFavorite } from "../lib/page-identity.ts"
 import {
   filterNodesBySpace,
   pickDeleteFallbackNode,
-  readStoredSpaceId,
   resolveBreadcrumbSpaceName,
-  shouldClearActiveNodeOnSpaceSwitch,
-  writeStoredSpaceId,
 } from "./space-scope.ts";
 import type { FilterMode as SearchFilterMode } from "../editor/search/SearchPalette.tsx";
 import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
@@ -44,32 +44,30 @@ import MobileBottomBar from "./shell/MobileBottomBar.tsx";
 import OfflineBanner from "./shell/OfflineBanner.tsx";
 import ShellRail from "./shell/ShellRail.tsx";
 import TopBar from "./shell/TopBar.tsx";
-import { useShellDocIO } from "./shell/useShellDocIO.ts";
+import { useShellDocIO } from "./shell/useShellDocIOState.ts";
 import { useShellOfflineSync } from "./shell/useShellOfflineSync.ts";
 import { useShellPrefetch } from "./shell/useShellPrefetch.ts";
 import { useShellPresence } from "./shell/useShellPresence.ts";
 import { useShellShortcuts } from "./shell/useShellShortcuts.ts";
 import { useShellSwipe } from "./shell/useShellSwipe.ts";
+import { closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute, pageRoute, settingsTab, toInboxCategory, toInboxTab } from "./shell/routes.ts";
 import {
   NARROW,
   NODE_PAGE,
-  RAIL_WIDTH_KEY,
-  clampRailWidth,
   errText,
   formatEditedFull,
   getAncestorIds,
-  readUrlNodeId,
-  syncUrlNodeId,
   type AgentDispatchDetail,
   type NavNode,
   type NodePermTarget,
   type Notice,
   type RightPanelKind,
   type RowMenuState,
-  type SettingsState,
+  type SettingsTarget,
   type ShareTarget,
-  type SpaceRow,
 } from "./shell/types.ts";
+
+const UNLOADED_NODES: NavNode[] = [];
 
 interface Props {
   token: string;
@@ -106,14 +104,14 @@ function useNarrow(): boolean {
 
 /** 三栏骨架：Rail + Canvas + Panel（互斥抽屉） */
 export default function Shell({ token, onLogout }: Props) {
+  const route = useRoute();
+  const background = getBackgroundRoute(route);
+  const activePage = background.kind === "page" || background.kind === "shortPage" ? background : null;
+  const activeNodeId = activePage?.nodeId ?? null;
   const narrow = useNarrow();
   useIdleEditorPrefetch();
   useIdlePanelPrefetch();
-  const EditorPaneComponent = useEditorPaneComponent();
-
-  const [railCollapsed, setRailCollapsed] = useState(() => localStorage.getItem("syno.railCollapsed") === "true");
-  useEffect(() => { localStorage.setItem("syno.railCollapsed", String(railCollapsed)); }, [railCollapsed]);
-  const [railWidth, setRailWidth] = useState<number>(() => clampRailWidth(Number(localStorage.getItem(RAIL_WIDTH_KEY))));
+  const EditorPaneComponent = useEditorPaneComponent(Boolean(activePage));
 
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
   const themePrefRef = useRef(themePref);
@@ -152,8 +150,9 @@ export default function Shell({ token, onLogout }: Props) {
   const canvasScrollRef = useRef<HTMLDivElement>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const collapsed = railCollapsed && !narrow;
-  const [rightPanel, setRightPanel] = useState<RightPanelKind>(null);
+  const [workspacePanel, setWorkspacePanel] = useState<RightPanelKind>(null);
+  const pagePanel = activePage?.kind === "page" ? activePage.panel : undefined;
+  const rightPanel = activePage ? (pagePanel === "audit" || pagePanel === "comments" || pagePanel === "revisions" ? pagePanel : null) : workspacePanel;
   const panelOpen = rightPanel === "audit" || rightPanel === "comments";
 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -165,40 +164,26 @@ export default function Shell({ token, onLogout }: Props) {
   const [autoFocusNodeId, setAutoFocusNodeId] = useState<string | null>(null);
   const [peekCloseSignal, setPeekCloseSignal] = useState(0);
 
-  const [activeNode, setActiveNode] = useState<NavNode | null>(() => {
-    const id = readUrlNodeId();
-    if (!id) return null;
-    const c = getCachedDocMeta(id);
-    return {
-      id,
-      type: "doc",
-      title: c?.title ?? "",
-      spaceId: c?.spaceId ?? "",
-      parentId: null,
-      props: c?.props ?? {},
-      reviewState: c?.reviewState ?? "draft",
-      updatedAt: c?.updatedAt ?? "",
-    };
-  });
-  const navigationVersion = useRef(0);
-  const activeNodeIdRef = useRef<string | null>(null);
-  activeNodeIdRef.current = activeNode?.id ?? null;
-
-  const [nodes, setNodes] = useState<NavNode[]>([]);
-  const nodesRef = useRef<NavNode[]>(nodes);
+  const [resolvedNode, setResolvedNode] = useState<NavNode | null>(null);
+  const [failedNodeId, setFailedNodeId] = useState<string | null>(null);
+  const [nodes, setNodes] = useState(UNLOADED_NODES);
+  const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
+  const knownNode = nodes.find((node) => node.id === activeNodeId);
+  const activeNode = activeNodeId && resolvedNode?.id === activeNodeId ? resolvedNode : knownNode ?? null;
+  const activeNodeIdRef = useRef(activeNodeId);
+  activeNodeIdRef.current = activeNodeId;
+  const activeNodeRef = useRef(activeNode);
+  activeNodeRef.current = activeNode;
+  const setActiveNode = useCallback((update: (node: NavNode | null) => NavNode | null) => {
+    setResolvedNode((previous) => update(previous?.id === activeNodeIdRef.current ? previous : activeNodeRef.current));
+  }, []);
   const freshNodeMetaRef = useRef<Map<string, { meta: DocMeta; at: number }>>(new Map());
-  const [spaces, setSpaces] = useState<SpaceRow[]>([]);
-  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(() => readStoredSpaceId());
-  const activeSpaceIdRef = useRef<string | null>(activeSpaceId);
-  activeSpaceIdRef.current = activeSpaceId;
-  useEffect(() => { writeStoredSpaceId(activeSpaceId); }, [activeSpaceId]);
-
-  const defaultSpaceId = activeSpaceId ?? spaces[0]?.id ?? null;
-  const spaceName = useMemo(
-    () => spaces.find((s) => s.id === activeSpaceId)?.name ?? spaces[0]?.name ?? "工作空间",
-    [spaces, activeSpaceId],
-  );
+  const workspace = useWorkspaceStore(token, ("spaceId" in route ? route.spaceId : undefined) ??
+    (activePage?.kind === "shortPage" ? activeNode?.spaceId : undefined) ??
+    ("spaceId" in background ? background.spaceId : undefined));
+  const { spaces, validatedSpaces, spaceId: defaultSpaceId, spaceName, railWidth, setRailCollapsed, refreshSpaces, spacesError } = workspace;
+  const collapsed = workspace.railCollapsed && !narrow;
   const sidebarNodes = useMemo(
     () => filterNodesBySpace(nodes, defaultSpaceId).filter((node) => node.type !== "record"),
     [nodes, defaultSpaceId],
@@ -217,7 +202,6 @@ export default function Shell({ token, onLogout }: Props) {
 
   const [creating, setCreating] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
-  const [liveTitle, setLiveTitle] = useState<string | null>(null);
   const [wordCount, setWordCount] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const copyTimerRef = useRef<number | undefined>(undefined);
@@ -260,37 +244,34 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
   const [allPagesOpen, setAllPagesOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
-  const [agentsOpen, setAgentsOpen] = useState(false);
-  const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxRoute = background.kind === "inbox" ? background : undefined;
+  const inboxOpen = Boolean(inboxRoute);
+  const agentsOpen = background.kind === "agents";
   const [tagRefreshVersion, setTagRefreshVersion] = useState(0);
   const tagRefreshSeq = useRef(0);
-  const [inboxTabRequest, setInboxTabRequest] = useState<{
-    tab: InboxCategoryTab;
-    version: number;
-    memory?: InitialMemoryState;
-  } | null>(null);
+  const initialMemoryState = inboxRoute?.category === "memories" ? history.state?.memory as InitialMemoryState | undefined : undefined;
+  const inboxQuery = useOpQuery<{ counts: InboxCounts }>("inbox.summary", {}, token);
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>({ proposals: 0, memoryCandidates: 0, mentions: 0, stale: 0, failedTasks: 0, total: 0 });
+  useEffect(() => { if (inboxQuery.data) setInboxCounts(inboxQuery.data.counts); }, [inboxQuery.data]);
+  const refreshInboxCount = inboxQuery.refresh;
   const [verifyDueDays, setVerifyDueDays] = useState(90);
 
-  const [settingsState, setSettingsState] = useState<SettingsState>({
-    open: false,
-    tab: "general",
-    object: null,
-    principalId: null,
+  const settingsRoute = route.kind === "settings" || route.kind === "spaceSettings" ? route : null;
+  const settingsTarget = settingsRoute ? getModalState().settings : undefined;
+  const openSettings = useStable((target: SettingsTarget) => {
+    openModalRoute({ kind: "settings", section: target.tab, spaceId: defaultSpaceId ?? undefined }, route, target);
   });
+  const closeRouteModal = useStable(() => closeModalRoute(defaultSpaceId));
   const [nodePermTarget, setNodePermTarget] = useState<NodePermTarget | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
   const [agentDispatch, setAgentDispatch] = useState<AgentDispatchDetail | null>(null);
   const [agentRefreshKey, setAgentRefreshKey] = useState(0);
   const refreshAgents = useCallback(() => setAgentRefreshKey((key) => key + 1), []);
-  const [graphState, setGraphState] = useState<{ open: boolean; mode: "global" | "local" }>({
-    open: false,
-    mode: "global",
+  const graphRoute = route.kind === "graph" ? route : null;
+  const openGraphModal = useStable((mode: "global" | "local" = "global") => {
+    openModalRoute({ kind: "graph", mode, spaceId: defaultSpaceId ?? undefined, focus: activeNodeId ?? undefined }, route);
   });
-  const openGraphModal = useCallback((mode: "global" | "local" = "global") => {
-    setGraphState({ open: true, mode });
-  }, []);
 
   const { presence, setCollabPresence } = useShellPresence(token, activeNode?.id ?? null);
 
@@ -310,60 +291,41 @@ export default function Shell({ token, onLogout }: Props) {
     token,
     onSyncedNodes: () => refreshNodes(),
     onReconnected: () => {
-      void refreshSpaces();
-      refreshNodes();
-      refreshInboxCount();
+      void refreshSpaces({ fresh: true });
+      refreshNodes(true);
+      void refreshInboxCount({ fresh: true });
     },
     onNotice: setNotice,
   });
 
-  const refreshSpaces = useCallback(() => {
-    return callOp<{ spaces: SpaceRow[] }>("space.list", {}, token)
-      .then((data) => {
-        setSpaces(data.spaces);
-        setActiveSpaceId((prev) => {
-          if (prev && data.spaces.some((s) => s.id === prev)) return prev;
-          return data.spaces[0]?.id ?? null;
-        });
-      })
-      .catch((error) => {
-        reportConnectionFailure(error);
-        if (!isLikelyNetworkError(error)) {
-          setNotice({ title: `加载工作空间失败：${errText(error)}` });
-        }
-      });
-  }, [token, reportConnectionFailure]);
+  useEffect(() => {
+    if (!spacesError) return;
+    reportConnectionFailure(spacesError);
+    if (!isLikelyNetworkError(spacesError)) setNotice({ title: `加载工作空间失败：${errText(spacesError)}` });
+  }, [spacesError, reportConnectionFailure]);
+  useEffect(() => {
+    if (inboxQuery.error) reportConnectionFailure(inboxQuery.error);
+  }, [inboxQuery.error, reportConnectionFailure]);
 
-  const clearActiveNode = useCallback((historyMode: "push" | "replace" | "none" = "push") => {
-    navigationVersion.current += 1;
-    setActiveNode(null);
-    setAgentsOpen(false);
-    setLiveTitle(null);
-    setAutoFocusNodeId(null);
-    if (historyMode !== "none") syncUrlNodeId(null, historyMode);
-  }, []);
-
-  const closeInbox = useCallback(() => {
-    setInboxOpen(false);
-    setInboxTabRequest(null);
-  }, []);
-  const openInbox = useCallback((tab?: InboxCategoryTab, memory?: InitialMemoryState) => {
-    clearActiveNode();
-    setRightPanel(null);
-    setSearchOpen(false);
-    setSettingsState((prev) => ({ ...prev, open: false }));
+  const clearActiveNode = useStable((historyMode: "push" | "replace" = "push") => {
+    setWorkspacePanel(null);
+    setDrawerOpen(false);
+    navigate({ kind: "home", spaceId: defaultSpaceId ?? undefined }, { replace: historyMode === "replace", state: {} });
+  });
+  const closeNavigationMenus = useCallback(() => {
+    setDrawerOpen(false);
+    setWorkspacePanel(null);
     setAccountMenuOpen(false);
     setCreateOpen(false);
-    setDrawerOpen(false);
-    if (tab) {
-      setInboxTabRequest((prev) => ({ tab, version: (prev?.version ?? 0) + 1, memory }));
-    } else {
-      setInboxTabRequest(null);
-    }
-    setInboxOpen(true);
-  }, [clearActiveNode]);
+    setSearchOpen(false);
+    setRowMenu(null);
+  }, []);
+  const openInbox = useStable((tab?: InboxCategoryTab, memory?: InitialMemoryState) => {
+    closeNavigationMenus();
+    navigate({ kind: "inbox", category: toInboxCategory(tab), spaceId: defaultSpaceId ?? undefined }, { state: { memory } });
+  });
 
-  useEffect(() => { void refreshSpaces(); }, [refreshSpaces]);
+  useEffect(closeNavigationMenus, [route.kind, activeNodeId, closeNavigationMenus]);
 
   const spaceNameById = useMemo(
     () => Object.fromEntries(spaces.map((s) => [s.id, s.name])),
@@ -384,7 +346,7 @@ export default function Shell({ token, onLogout }: Props) {
   }, [nodesById, nodeTitleById, spaceNameById]);
 
   const nodesSeqRef = useRef(0);
-  const refreshNodes = useCallback(() => {
+  const refreshNodes = useCallback((fresh = false) => {
     const seq = ++nodesSeqRef.current;
     const all: NavNode[] = [];
     const page = (after?: { sortKey: string; id: string }): Promise<void> =>
@@ -392,6 +354,7 @@ export default function Shell({ token, onLogout }: Props) {
         "node.list",
         { limit: NODE_PAGE, after, excludeTypes: ["record"] },
         token,
+        fresh ? { fresh } : undefined,
       ).then((data) => {
         if (seq !== nodesSeqRef.current) return;
         all.push(...data.nodes);
@@ -400,24 +363,34 @@ export default function Shell({ token, onLogout }: Props) {
       });
     page().catch((e) => {
       if (seq !== nodesSeqRef.current) return;
+      setNodes((previous) => previous === UNLOADED_NODES ? [] : previous);
       reportConnectionFailure(e);
       if (!isLikelyNetworkError(e)) setNotice({ title: `加载文档列表失败：${errText(e)}` });
     });
   }, [token, reportConnectionFailure]);
 
-  const refreshInboxCount = useCallback(() => {
-    callOp<{ counts: InboxCounts }>("inbox.summary", {}, token)
-      .then(({ counts }) => setInboxCounts(counts))
-      .catch(reportConnectionFailure);
-  }, [token, reportConnectionFailure]);
-
   useEffect(() => {
     refreshNodes();
-    refreshInboxCount();
-  }, [refreshNodes, refreshInboxCount]);
+    const scope = getOpScopeKey(token);
+    return subscribeOpInvalidation((changedScope, ops) => {
+      if (scope === changedScope && ops.has("node.list")) refreshNodes();
+    });
+  }, [token, refreshNodes]);
 
   const { onNavHoverPrefetch, cancelNavHoverPrefetch } = useShellPrefetch(token, nodes, activeNode);
 
+  const setRightPanel = useStable((kind: RightPanelKind) => {
+    if (kind === rightPanel) return;
+    if (kind && !rightPanel) setPeekCloseSignal((n) => n + 1);
+    if (activePage && route === background) {
+      const page = activePage.kind === "page" ? activePage : activeNode?.spaceId
+        ? { kind: "page" as const, spaceId: activeNode.spaceId, nodeId: activePage.nodeId, blockId: activePage.blockId }
+        : null;
+      if (page) navigate({ ...page, panel: kind ?? undefined }, { replace: true });
+    } else if (!activePage) {
+      setWorkspacePanel(kind);
+    }
+  });
   const toggleRail = useCallback(() => {
     if (!narrow) {
       setRailCollapsed((v) => !v);
@@ -425,39 +398,25 @@ export default function Shell({ token, onLogout }: Props) {
     }
     setDrawerOpen((v) => !v);
     setRightPanel(null);
-  }, [narrow]);
+  }, [narrow, setRailCollapsed, setRightPanel]);
 
-  const openRightPanel = useCallback(
-    (kind: "audit" | "comments" | "revisions") => {
-      setRightPanel((cur) => {
-        if (cur === null) setPeekCloseSignal((n) => n + 1);
-        return kind;
-      });
-      if (narrow) setDrawerOpen(false);
-    },
-    [narrow],
-  );
-
-  const toggleRightPanel = useCallback(
-    (kind: "audit" | "comments" | "revisions") => {
-      setRightPanel((cur) => {
-        const next = cur === kind ? null : kind;
-        if (next !== null && cur === null) setPeekCloseSignal((n) => n + 1);
-        return next;
-      });
-      if (narrow) setDrawerOpen(false);
-    },
-    [narrow],
-  );
+  const openRightPanel = useCallback((kind: Exclude<RightPanelKind, null>) => {
+    setRightPanel(kind);
+    if (narrow) setDrawerOpen(false);
+  }, [narrow, setRightPanel]);
+  const toggleRightPanel = useCallback((kind: Exclude<RightPanelKind, null>) => {
+    setRightPanel(rightPanel === kind ? null : kind);
+    if (narrow) setDrawerOpen(false);
+  }, [narrow, rightPanel, setRightPanel]);
 
   const togglePanel = useCallback(() => { toggleRightPanel("audit"); }, [toggleRightPanel]);
-  const onPeekChange = useCallback((open: boolean) => { if (open) setRightPanel(null); }, []);
+  const onPeekChange = useCallback((open: boolean) => { if (open) setRightPanel(null); }, [setRightPanel]);
   const closeOverlays = useCallback(() => {
     setDrawerOpen(false);
     setRightPanel(null);
     setAccountMenuOpen(false);
     setCreateOpen(false);
-  }, []);
+  }, [setRightPanel]);
 
   useEffect(() => {
     setActiveCommentId(null);
@@ -490,7 +449,7 @@ export default function Shell({ token, onLogout }: Props) {
     setCapture(draft);
     const url = new URL(window.location.href);
     for (const k of CAPTURE_PARAM_KEYS) url.searchParams.delete(k);
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    navigate(url.href, { replace: true });
   }, []);
 
   useEffect(() => {
@@ -529,7 +488,6 @@ export default function Shell({ token, onLogout }: Props) {
         cur && cur.id === nodeId ? { ...cur, title: nextTitle, updatedAt: opts?.updatedAt ?? cur.updatedAt } : cur,
       );
       if (activeNodeIdRef.current === nodeId) {
-        setLiveTitle(nextTitle);
         if (opts?.pushToEditor) {
           setExternalTitle((prev) => ({ title: nextTitle, version: (prev?.version ?? 0) + 1 }));
         }
@@ -539,87 +497,68 @@ export default function Shell({ token, onLogout }: Props) {
         putCachedDocMeta({ ...cached, title: nextTitle, updatedAt: opts?.updatedAt ?? cached.updatedAt });
       }
     },
-    [],
+    [setActiveNode],
   );
 
-  const selectNode = useStable((
-    node: NavNode,
-    historyMode: "push" | "replace" | "none" = "push",
-    blockId?: string | null,
-  ) => {
-    navigationVersion.current += 1;
-    const sameNode = node.id === activeNodeIdRef.current;
-    if (sameNode) {
-      expandFolders(getAncestorIds(sidebarNodesById, node.id));
-    }
-    setActiveNode(node);
-    setAgentsOpen(false);
-    closeInbox();
-    setLiveTitle(null);
-    setAutoFocusNodeId((cur) => (cur === node.id ? cur : null));
-    setDrawerOpen(false);
-    if (node.spaceId && activeSpaceIdRef.current !== node.spaceId) {
-      setActiveSpaceId(node.spaceId);
-    }
-    if (historyMode !== "none") syncUrlNodeId(node.id, historyMode, blockId);
-    if (sameNode && blockId) window.dispatchEvent(new HashChangeEvent("hashchange"));
+  const selectNode = useStable((node: NavNode, historyMode: "push" | "replace" = "push") => {
+    setResolvedNode(node);
+    closeNavigationMenus();
+    navigate(pageRoute(node), { replace: historyMode === "replace", state: {} });
   });
 
-  const openById = useStable((
-    nodeId: string,
-    historyMode: "push" | "replace" | "none" = "push",
-    blockId?: string | null,
-  ) => {
-    const request = ++navigationVersion.current;
-    const known = nodesRef.current.find((n) => n.id === nodeId)
-      ?? (blockId && activeNode?.id === nodeId ? activeNode : undefined);
-    if (known) {
-      selectNode(known, historyMode, blockId);
-      return;
-    }
-    callOp<{ node: NavNode & Partial<DocMeta> & { type: string; parentId: string | null } }>(
-      "node.get",
-      { nodeId, includeDoc: false },
-      token,
-    )
-      .then((data) => {
-        if (request !== navigationVersion.current) return;
-        const node = data.node;
-        if (node.spaceId && node.type !== "collection") {
-          const meta = { ...node, spaceId: node.spaceId } as DocMeta;
+  const navigateWithOptionalBlock = useStable((nodeId: string, blockId?: string | null) => {
+    const node = nodesRef.current.find((n) => n.id === nodeId) ?? (activeNode?.id === nodeId ? activeNode : { id: nodeId });
+    if (nodeId === activeNodeId) expandFolders(getAncestorIds(sidebarNodesById, nodeId));
+    closeNavigationMenus();
+    const hash = location.hash;
+    navigate(pageRoute(node, blockId), { replace: isModalRoute(route), state: {} });
+    if (nodeId === activeNodeId && blockId && hash === location.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  const openById = useCallback((nodeId: string) => navigateWithOptionalBlock(nodeId), [navigateWithOptionalBlock]);
+
+  const needsNode = Boolean(activeNodeId && !activeNode);
+  useEffect(() => {
+    setResolvedNode((previous) => previous?.id === activeNodeId ? previous : null);
+    setFailedNodeId(null);
+    setAutoFocusNodeId((previous) => previous === activeNodeId ? previous : null);
+  }, [activeNodeId]);
+  useEffect(() => {
+    if (!activeNodeId || !needsNode) return;
+    let alive = true;
+    callOp<{ node: NavNode & Partial<DocMeta> }>("node.get", { nodeId: activeNodeId, includeDoc: false }, token)
+      .then(({ node }) => {
+        if (!alive) return;
+        if (node.spaceId && node.type !== "collection" && node.type !== "record") {
+          const meta = { ...node, spaceId: node.spaceId };
           putCachedDocMeta(meta);
           freshNodeMetaRef.current.set(node.id, { meta, at: Date.now() });
         }
-        setNodes((prev) => (prev.some((n) => n.id === node.id) ? prev : [node, ...prev]));
-        selectNode(node, historyMode, blockId);
+        setResolvedNode(node);
       })
-      .catch((e) => {
-        if (request !== navigationVersion.current) return;
-        reportConnectionFailure(e);
-        if (isLikelyNetworkError(e)) return;
-        if (historyMode !== "push") clearActiveNode("replace");
-        setNotice({ title: `打开文档失败：${errText(e)}`, hint: "文档可能已被删除，或链接里的 ID 有误" });
+      .catch((error: unknown) => {
+        if (!alive) return;
+        reportConnectionFailure(error);
+        if (isLikelyNetworkError(error)) {
+          const cached = getCachedDocMeta(activeNodeId);
+          if (cached) { setResolvedNode({ ...cached, type: "doc" }); return; }
+        }
+        setFailedNodeId(activeNodeId);
+        setNotice({ title: `打开文档失败：${errText(error)}`, hint: "文档可能已被删除，或链接里的 ID 有误" });
       });
-  });
+    return () => { alive = false; };
+  }, [activeNodeId, needsNode, token, reportConnectionFailure]);
 
   useEffect(() => {
-    const initialId = readUrlNodeId();
-    if (initialId) openById(initialId, "replace");
-    const onPopState = () => {
-      const id = readUrlNodeId();
-      if (!id) {
-        closeInbox();
-        clearActiveNode("none");
-      }
-      else openById(id, "none");
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, [token, clearActiveNode, closeInbox, openById]);
-
-  const navigateWithOptionalBlock = useCallback((nodeId: string, blockId?: string | null) => {
-    openById(nodeId, "push", blockId);
-  }, [openById]);
+    if (!validatedSpaces) return;
+    const fallback = normalizeWorkspaceRoute(route, validatedSpaces, activeNode ?? (failedNodeId && failedNodeId === activeNodeId ? null : undefined));
+    if (fallback) {
+      navigate(fallback, { replace: true });
+    } else if (activeNode?.spaceId && activePage && route === background && location.pathname !== "/" &&
+      (activePage.kind === "shortPage" || activePage.spaceId !== activeNode.spaceId) &&
+      validatedSpaces.some((space) => space.id === activeNode.spaceId)) {
+      navigate({ ...activePage, kind: "page", spaceId: activeNode.spaceId }, { replace: true });
+    }
+  }, [activeNode, activeNodeId, activePage, background, failedNodeId, route, validatedSpaces]);
 
   const createDoc = useStable(async () => {
     if (!defaultSpaceId || creating) return;
@@ -655,7 +594,6 @@ export default function Shell({ token, onLogout }: Props) {
       setNodes((prev) => (prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode]));
       setAutoFocusNodeId(createdNode.id);
       selectNode(createdNode, "push");
-      refreshNodes();
     } catch (e) {
       if (isLikelyNetworkError(e)) {
         reportConnectionFailure(e);
@@ -678,7 +616,6 @@ export default function Shell({ token, onLogout }: Props) {
         title: "",
         props: { schema: { fields: DEFAULT_COLLECTION_FIELDS } },
       }, token);
-      refreshNodes();
       selectNode(data.node, "push");
     } catch (e) {
       setNotice({ title: `新建数据库失败：${errText(e)}` });
@@ -708,9 +645,7 @@ export default function Shell({ token, onLogout }: Props) {
     activeNode,
     activeNodeRecord,
     activeHasChildren,
-    liveTitle,
     nodes,
-    refreshNodes,
     selectNode,
     setNotice,
     setSingleExportOpen,
@@ -736,7 +671,6 @@ export default function Shell({ token, onLogout }: Props) {
       setNodes((prev) => (prev.some((n) => n.id === createdNode.id) ? prev : [...prev, createdNode]));
       setAutoFocusNodeId(createdNode.id);
       selectNode(createdNode, "push");
-      refreshNodes();
     } catch (e) {
       setNotice({ title: `新建子页面失败：${errText(e)}` });
     } finally {
@@ -788,7 +722,6 @@ export default function Shell({ token, onLogout }: Props) {
         else clearActiveNode("replace");
       }
       setNodes((prev) => prev.filter((n) => !deletedSet.has(n.id)));
-      refreshNodes();
       setNotice({
         title: `已将「${node.title || "无标题"}」移至回收站`,
         hint: "可随时从侧栏底部「回收站」还原或彻底删除",
@@ -830,17 +763,16 @@ export default function Shell({ token, onLogout }: Props) {
           : node;
         setNodes((prev) => prev.map(updateMovedNode));
         setActiveNode((cur) => cur && updateMovedNode(cur));
-        refreshNodes();
       } catch (e) {
         setNotice({ title: `移动页面失败：${errText(e)}` });
       }
     },
   );
 
-  const docTitle = liveTitle ?? (activeNode?.title || activeNodeRecord?.title || "");
+  const docTitle = activeNode?.title ?? activeNodeRecord?.title ?? "";
 
-  const currentView = inboxOpen ? "inbox" : agentsOpen ? "agents" : activeNode ? "document" : "home";
-  const viewTitle = inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
+  const currentView = inboxOpen ? "inbox" : agentsOpen ? "agents" : activePage ? "document" : "home";
+  const viewTitle = settingsRoute ? "设置" : graphRoute ? "知识图谱" : inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
   const openAgentDispatch = useStable((detail: AgentDispatchDetail = {}) => {
     const nodeId = detail.nodeId === undefined ? (activeNode?.id ?? null) : detail.nodeId;
     const target = nodeId === activeNode?.id ? activeNode : nodesRef.current.find((node) => node.id === nodeId);
@@ -864,8 +796,8 @@ export default function Shell({ token, onLogout }: Props) {
   }, [openAgentDispatch]);
 
   useEffect(() => {
-    document.title = `${activeNode ? docTitle.trim() || "无标题" : viewTitle} — 同知 Syno`;
-  }, [activeNode, viewTitle, docTitle]);
+    document.title = `${activeNode && !settingsRoute && !graphRoute ? docTitle.trim() || "无标题" : viewTitle} — 同知 Syno`;
+  }, [activeNode, viewTitle, docTitle, settingsRoute, graphRoute]);
 
   useEffect(() => { canvasScrollRef.current?.scrollTo(0, 0); }, [currentView]);
 
@@ -881,8 +813,6 @@ export default function Shell({ token, onLogout }: Props) {
     try {
       await callOp("node.setReviewState", { nodeId: activeNode.id, reviewState: next, reviewDueAt }, token);
       setActiveNode((prev) => (prev && prev.id === activeNode.id ? { ...prev, reviewState: next } : prev));
-      refreshNodes();
-      refreshInboxCount();
     } catch (e) {
       setNotice({ title: `设置审阅状态失败：${errText(e)}` });
     } finally {
@@ -925,32 +855,19 @@ export default function Shell({ token, onLogout }: Props) {
     [activeNodeRecord?.spaceId, defaultSpaceId, spaces],
   );
 
-  const switchSpace = useCallback(
-    (spaceId: string) => {
-      const prevSpaceId = activeSpaceIdRef.current ?? spaces[0]?.id ?? null;
-      setActiveSpaceId(spaceId);
-      if (prevSpaceId === spaceId) return;
-      setRowMenu(null);
-      if (shouldClearActiveNodeOnSpaceSwitch(activeNodeRecord, spaceId)) clearActiveNode("push");
-    },
-    [spaces, activeNodeRecord, clearActiveNode],
-  );
+  const switchSpace = useStable((spaceId: string) => {
+    closeNavigationMenus();
+    if (activeNode?.spaceId === spaceId) return;
+    navigate({ kind: "space", spaceId });
+  });
 
-  const handleCreateSpace = useCallback(
-    async (name: string) => {
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      const created = await callOp<{ space: { id: string; name: string } }>("space.create", { name: trimmed }, token);
-      setSpaces((prev) => (prev.some((s) => s.id === created.space.id) ? prev : [...prev, created.space]));
-      setActiveSpaceId(created.space.id);
-      setRowMenu(null);
-      setAccountMenuOpen(false);
-      if (activeNodeIdRef.current) clearActiveNode("push");
-      await refreshSpaces();
-      setNotice({ title: `已创建空间「${created.space.name}」` });
-    },
-    [token, refreshSpaces, clearActiveNode],
-  );
+  const handleCreateSpace = useStable(async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const space = await createWorkspaceSpace(token, trimmed);
+    switchSpace(space.id);
+    setNotice({ title: `已创建空间「${space.name}」` });
+  });
 
   const toggleFavorite = useStable((targetNodeId?: string) => {
     const id = targetNodeId ?? activeNode?.id;
@@ -963,10 +880,8 @@ export default function Shell({ token, onLogout }: Props) {
   const copyPageLink = useStable(async (targetNodeId?: string) => {
     const id = targetNodeId ?? activeNode?.id;
     if (!id) return;
-    const url = new URL(window.location.href);
-    url.pathname = "/";
-    url.searchParams.set("n", id);
-    const text = url.toString();
+    const node = nodesRef.current.find((item) => item.id === id) ?? (activeNode?.id === id ? activeNode : { id });
+    const text = new URL(buildRouteHref(pageRoute(node)), location.origin).href;
     try {
       let copied = false;
       if (navigator.clipboard?.writeText) {
@@ -1019,7 +934,6 @@ export default function Shell({ token, onLogout }: Props) {
     setShowMenu(false);
     try {
       const res = await callOp<{ node: NavNode }>("node.duplicate", { nodeId }, token);
-      refreshNodes();
       selectNode(res.node, "push");
     } catch (e) {
       setNotice({ title: `创建副本失败：${errText(e)}` });
@@ -1034,9 +948,6 @@ export default function Shell({ token, onLogout }: Props) {
   });
 
   const handleEditorMetaLoaded = useCallback((meta: DocMeta) => {
-    if (meta.spaceId && activeNodeIdRef.current === meta.id && activeSpaceIdRef.current !== meta.spaceId) {
-      setActiveSpaceId(meta.spaceId);
-    }
     setActiveNode((cur) =>
       cur && cur.id === meta.id
         ? { ...cur, title: meta.title, spaceId: meta.spaceId, props: meta.props ?? cur.props, updatedAt: meta.updatedAt ?? cur.updatedAt }
@@ -1047,34 +958,32 @@ export default function Shell({ token, onLogout }: Props) {
         n.id === meta.id ? { ...n, title: meta.title, props: meta.props ?? n.props, updatedAt: meta.updatedAt ?? n.updatedAt } : n,
       ),
     );
-  }, []);
+  }, [setActiveNode]);
 
   const handleTagsChanged = useStable(async () => {
     const seq = ++tagRefreshSeq.current;
     setTagRefreshVersion(seq);
-    refreshNodes();
     const nodeId = activeNodeIdRef.current;
     if (!nodeId) return;
-    const navigation = navigationVersion.current;
     try {
       const { node } = await callOp<{ node: Pick<NavNode, "props" | "tags" | "updatedAt"> }>(
         "node.get", { nodeId, includeDoc: false }, token, { fresh: true },
       );
-      if (seq !== tagRefreshSeq.current || navigation !== navigationVersion.current) return;
+      if (seq !== tagRefreshSeq.current || nodeId !== activeNodeIdRef.current) return;
       const { props, tags, updatedAt } = node;
       setActiveNode((current) => current?.id === nodeId ? { ...current, props, tags, updatedAt } : current);
       freshNodeMetaRef.current.delete(nodeId);
       const cached = getCachedDocMeta(nodeId);
       if (cached) putCachedDocMeta({ ...cached, props, updatedAt });
     } catch (error) {
-      if (seq === tagRefreshSeq.current && navigation === navigationVersion.current) reportConnectionFailure(error);
+      if (seq === tagRefreshSeq.current && nodeId === activeNodeIdRef.current) reportConnectionFailure(error);
     }
   });
 
   const handleEditorSaved = useCallback(() => {
     const nowIso = new Date().toISOString();
     setActiveNode((cur) => (cur ? { ...cur, updatedAt: nowIso } : cur));
-  }, []);
+  }, [setActiveNode]);
 
   const handleToggleFolder = useCallback((id: string) => {
     setExpandedFolders((prev) => {
@@ -1090,21 +999,15 @@ export default function Shell({ token, onLogout }: Props) {
   const onOpenSearchAll = useCallback(() => openSearchPalette("all"), [openSearchPalette]);
   const onImportMdRail = useCallback(() => { setDrawerOpen(false); fileInputRef.current?.click(); }, []);
   const onOpenCaptureRail = useCallback(() => { setCapture({}); setDrawerOpen(false); }, []);
-  const goHome = useCallback(() => {
-    closeInbox();
-    clearActiveNode();
-    setRightPanel(null);
-    setDrawerOpen(false);
-  }, [clearActiveNode, closeInbox]);
+  const goHome = useCallback(() => clearActiveNode(), [clearActiveNode]);
   const openAgents = useCallback(() => {
-    goHome();
-    setAgentsOpen(true);
-  }, [goHome]);
+    closeNavigationMenus();
+    navigate({ kind: "agents" });
+  }, [closeNavigationMenus]);
   const onOpenInboxAll = useCallback(() => openInbox(), [openInbox]);
   const onOpenInboxProp = useCallback(() => openInbox("proposals"), [openInbox]);
   const onOpenLocalGraph = useCallback(() => openGraphModal("local"), [openGraphModal]);
   const onOpenTrashRail = useCallback(() => { setTrashOpen(true); setDrawerOpen(false); }, []);
-  const onClearPush = useCallback(() => clearActiveNode("push"), [clearActiveNode]);
   const onToggleComments = useCallback(() => toggleRightPanel("comments"), [toggleRightPanel]);
   const onOpenHistory = useCallback(() => openRightPanel("revisions"), [openRightPanel]);
   const onOpenShareStable = useStable((anchorRect: ShareTarget["anchorRect"]) => {
@@ -1119,7 +1022,7 @@ export default function Shell({ token, onLogout }: Props) {
   const onOpenBlockAcl = useStable(() => { if (activeNode) setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" }); });
   const onOpenPerms = useStable(() => {
     if (!activeNode) return;
-    setSettingsState({ open: true, tab: "permissions", object: `node:${activeNode.id}`, principalId: null });
+    openSettings({ tab: "permissions", object: `node:${activeNode.id}`, principalId: null });
   });
   const onImportMdTop = useCallback(() => { fileInputRef.current?.click(); }, []);
   const onOpenExport = useCallback(() => setSingleExportOpen(true), []);
@@ -1168,11 +1071,11 @@ export default function Shell({ token, onLogout }: Props) {
     capture !== null ||
     shareTarget !== null ||
     nodePermTarget !== null ||
-    settingsState.open ||
+    settingsRoute ||
     trashOpen ||
     agentQuickStartOpen ||
     agentDispatch !== null ||
-    graphState.open ||
+    graphRoute ||
     moveTargetNode !== null ||
     (singleExportOpen && activeNode !== null);
 
@@ -1191,11 +1094,11 @@ export default function Shell({ token, onLogout }: Props) {
       <ShellRail
         narrow={narrow}
         collapsed={collapsed}
-        railWidth={railWidth}
-        onSetRailWidth={setRailWidth}
-        workspaceBtnRef={workspaceBtnRef}
-        spaceName={spaceName}
         defaultSpaceId={defaultSpaceId}
+        spaceName={spaceName}
+        railWidth={railWidth}
+        setRailWidth={workspace.setRailWidth}
+        workspaceBtnRef={workspaceBtnRef}
         accountMenuOpen={accountMenuOpen}
         createOpen={createOpen}
         onSetAccountMenuOpen={setAccountMenuOpen}
@@ -1207,16 +1110,14 @@ export default function Shell({ token, onLogout }: Props) {
         onCreateCollection={createCollection}
         onImportMarkdown={onImportMdRail}
         onOpenCapture={onOpenCaptureRail}
-        onGoHome={goHome}
-        onOpenAgents={openAgents}
-        onOpenInbox={onOpenInboxAll}
+        currentView={currentView}
+        onNavigate={closeNavigationMenus}
         onOpenTrash={onOpenTrashRail}
         activeNodeId={activeNode?.id ?? null}
-        inboxOpen={inboxOpen}
         inboxCounts={inboxCounts}
-        agentsOpen={agentsOpen}
         creating={creating}
         busy={busy}
+        treeReady={nodes !== UNLOADED_NODES}
         sidebarNodes={sidebarNodes}
         sidebarNodesById={sidebarNodesById}
         favoriteNodes={favoriteNodes}
@@ -1225,7 +1126,6 @@ export default function Shell({ token, onLogout }: Props) {
         rowMenu={rowMenu}
         onRowMenu={setRowMenu}
         onToggleFolder={handleToggleFolder}
-        onOpenById={openById}
         onCreateChild={createChild}
         onToggleFavorite={toggleFavorite}
         onCopyLink={copyPageLink}
@@ -1240,7 +1140,7 @@ export default function Shell({ token, onLogout }: Props) {
       />
 
       {/* ── Main ── */}
-      <div className={styles.main} data-panel-open={String(panelOpen)}>
+      <main className={styles.main} data-panel-open={String(panelOpen)}>
         <div className={styles.canvas}>
           <input
             id="syno-import-md-input"
@@ -1294,7 +1194,7 @@ export default function Shell({ token, onLogout }: Props) {
             commentsButtonRef={commentsButton}
             moreButtonRef={moreButton}
             onOpenParent={openById}
-            onClearActiveNode={onClearPush}
+            onClearActiveNode={goHome}
             onTogglePanel={togglePanel}
             onToggleComments={onToggleComments}
             onDispatchAgent={onDispatchCurrent}
@@ -1329,9 +1229,9 @@ export default function Shell({ token, onLogout }: Props) {
             onRetryConflicts={retryConflicts}
             onDiscardConflict={discardConflictItem}
             onReload={() => {
-              void refreshSpaces();
-              refreshNodes();
-              refreshInboxCount();
+              void refreshSpaces({ fresh: true });
+              refreshNodes(true);
+              void refreshInboxCount({ fresh: true });
             }}
           />
 
@@ -1354,13 +1254,12 @@ export default function Shell({ token, onLogout }: Props) {
             {inboxOpen ? (
               <Suspense fallback={<PaneSkeleton label="正在载入收件箱" widths={[75, 82, 60]} />}>
                 <ProposalInbox
-                  key={inboxTabRequest?.memory ? inboxTabRequest.version : "inbox"}
+                  key={initialMemoryState?.memoryId ?? inboxRoute?.category ?? "inbox"}
                   token={token}
                   spaces={spaces}
                   activeSpaceId={defaultSpaceId}
-                  initialTab={inboxTabRequest?.tab}
-                  initialTabVersion={inboxTabRequest?.version}
-                  initialMemoryState={inboxTabRequest?.memory}
+                  initialTab={toInboxTab(inboxRoute?.category)}
+                  initialMemoryState={initialMemoryState}
                   tagRefreshVersion={tagRefreshVersion}
                   onApplied={refreshNodes}
                   getNodePath={getInboxNodePath}
@@ -1441,6 +1340,8 @@ export default function Shell({ token, onLogout }: Props) {
                   )}
                 </EditorBoundary>
               )
+            ) : activePage ? (
+              failedNodeId === activeNodeId ? null : <PaneSkeleton label="正在载入页面" widths={[92, 78, 86]} />
             ) : agentsOpen ? (
               <Suspense fallback={<PaneSkeleton label="正在载入 Agents" widths={[72, 85, 72]} />}>
                 <AgentPage
@@ -1451,7 +1352,7 @@ export default function Shell({ token, onLogout }: Props) {
                   agentRefreshKey={agentRefreshKey}
                   onClose={goHome}
                   onDispatchAgent={onDispatchAgent}
-                  onOpenPermissions={(principalId) => setSettingsState({ open: true, tab: "permissions", object: null, principalId })}
+                  onOpenPermissions={(principalId) => openSettings({ tab: "permissions", object: null, principalId })}
                 />
               </Suspense>
             ) : (
@@ -1465,7 +1366,6 @@ export default function Shell({ token, onLogout }: Props) {
                   agentRefreshKey={agentRefreshKey}
                   creating={creating}
                   canCreate={Boolean(defaultSpaceId)}
-                  onOpenNode={(id) => openById(id)}
                   onOpenAllPages={openAllPages}
                   onCreateDoc={() => void createDoc()}
                   onCreateCollection={() => void createCollection()}
@@ -1570,7 +1470,7 @@ export default function Shell({ token, onLogout }: Props) {
             />
           </Suspense>
         )}
-      </div>
+      </main>
 
       {overlayOpen && <div className={styles.scrim} onClick={closeOverlays} aria-hidden />}
 
@@ -1578,7 +1478,7 @@ export default function Shell({ token, onLogout }: Props) {
         !drawerOpen &&
         !rightPanel &&
         !trashOpen &&
-        !settingsState.open && (
+        !settingsRoute && (
           <MobileBottomBar
             currentView={currentView}
             offlinePendingCount={offlinePendingItems.length}
@@ -1638,8 +1538,11 @@ export default function Shell({ token, onLogout }: Props) {
             onCloseShare={() => setShareTarget(null)}
             nodePermTarget={nodePermTarget}
             onCloseNodePerm={() => setNodePermTarget(null)}
-            settingsState={settingsState}
-            onSetSettingsState={setSettingsState}
+            settings={settingsRoute ? {
+              tab: settingsTab(settingsRoute.section), object: settingsTarget?.object ?? null, principalId: settingsTarget?.principalId ?? null,
+            } : null}
+            onOpenSettings={openSettings}
+            onCloseRouteModal={closeRouteModal}
             onCloseDrawer={() => setDrawerOpen(false)}
             onRefreshSpaces={refreshSpaces}
             onPickVault={() => vaultInputRef.current?.click()}
@@ -1659,14 +1562,10 @@ export default function Shell({ token, onLogout }: Props) {
             singleExportOpen={singleExportOpen}
             onExportDoc={(blockIds, includeSubpages) => void exportDoc(blockIds, includeSubpages)}
             onCloseSingleExport={() => setSingleExportOpen(false)}
-            graphOpen={graphState.open}
-            graphInitialMode={graphState.mode}
+            graph={graphRoute}
             onOpenGraph={openGraphModal}
-            onCloseGraph={() => setGraphState((prev) => ({ ...prev, open: false }))}
             onOpenById={navigateWithOptionalBlock}
-            onRefreshNodes={refreshNodes}
             onTagsChanged={handleTagsChanged}
-            onRefreshInboxCount={refreshInboxCount}
             onNotice={setNotice}
           />
         </Suspense>

@@ -1,4 +1,3 @@
-import type { MarkdownWarning } from "@syno/editor";
 import type { SettingsTab } from "../../settings/WorkspaceSettingsModal.tsx";
 import type { ShareAnchorRect, ShareModalInitialTab } from "../../share/ShareModal.tsx";
 
@@ -47,8 +46,7 @@ export interface RowMenuState {
 
 export type RightPanelKind = "audit" | "comments" | "revisions" | null;
 
-export interface SettingsState {
-  open: boolean;
+export interface SettingsTarget {
   tab: SettingsTab;
   object: string | null;
   principalId: string | null;
@@ -71,8 +69,6 @@ export const NODE_PAGE = 200;
 /** 侧栏渐进披露阈值：超大工作区默认只展开前 15 项根页面 / 子页面 */
 export const SIDEBAR_ROOT_LIMIT = 15;
 export const SIDEBAR_CHILD_LIMIT = 15;
-/** 提示里最多列这么多条明细，其余合并成「等 N 项」 */
-export const NOTICE_ITEMS = 8;
 /** 窄屏断点，与 Shell.module.css 末尾的 @media 一致 */
 export const NARROW = "(max-width: 1023px)";
 
@@ -89,18 +85,6 @@ export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export function capItems(items: string[]): string[] {
-  if (items.length <= NOTICE_ITEMS) return items;
-  return [...items.slice(0, NOTICE_ITEMS), `……等共 ${items.length} 项`];
-}
-
-/** 一条降级说明：现象（次数）：样例 —— 怎么改 */
-export function describeWarning(w: MarkdownWarning): string {
-  const count = w.count > 1 ? `（${w.count} 处）` : "";
-  const sample = w.sample ? `，如「${w.sample}」` : "";
-  return `${w.message}${count}${sample}。${w.hint}`;
-}
-
 export function formatEditedFull(iso?: string): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
@@ -112,42 +96,6 @@ export function formatEditedFull(iso?: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-/** 从地址栏读取当前打开的节点 ID（支持 ?n=<id> 与 /p/<id> 内部链接） */
-export function readUrlNodeId(): string | null {
-  const q = new URLSearchParams(window.location.search).get("n")?.trim();
-  if (q) return q;
-  if (window.location.pathname.startsWith("/p/")) {
-    const seg = window.location.pathname.slice(3).split("/")[0]?.trim();
-    if (seg) return seg;
-  }
-  return null;
-}
-
-/** 将活动节点 ID 同步到地址栏，保证浏览器刷新、前进/后退保持在当前文档或集合 */
-export function syncUrlNodeId(
-  nodeId: string | null,
-  mode: "push" | "replace" = "push",
-  blockId?: string | null,
-): void {
-  const url = new URL(window.location.href);
-  if (url.pathname.startsWith("/p/")) url.pathname = "/";
-  if (nodeId) {
-    url.searchParams.set("n", nodeId);
-  } else {
-    url.searchParams.delete("n");
-  }
-  if (blockId !== undefined) {
-    url.hash = blockId ? `block-${encodeURIComponent(blockId)}` : "";
-  } else if (nodeId !== readUrlNodeId() && url.hash.startsWith("#block-")) {
-    url.hash = "";
-  }
-  const next = `${url.pathname}${url.search}${url.hash}`;
-  const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  if (next === cur) return;
-  if (mode === "replace") window.history.replaceState(null, "", next);
-  else window.history.pushState(null, "", next);
 }
 
 /** 按 parentId 组树。父节点不在页面列表里的当作根。 */
@@ -201,38 +149,6 @@ export function limitTreeEntries(
 ): TreeEntry[] {
   if (showAll || entries.length <= limit) return entries;
   return entries.filter((entry, index) => index < limit || focusPath.has(entry.node.id));
-}
-
-/** 深度优先收集指定节点在当前空间下的所有子文档，供「包含子页面」单文件导出串联 */
-export function collectDescendantDocs(
-  nodes: NavNode[],
-  rootId: string,
-  spaceId?: string,
-): Array<{ node: NavNode; depth: number }> {
-  const childrenMap = new Map<string, NavNode[]>();
-  for (const n of nodes) {
-    if (!n.parentId) continue;
-    if (spaceId && n.spaceId && n.spaceId !== spaceId) continue;
-    const list = childrenMap.get(n.parentId) ?? [];
-    list.push(n);
-    childrenMap.set(n.parentId, list);
-  }
-  const out: Array<{ node: NavNode; depth: number }> = [];
-  const visited = new Set<string>([rootId]);
-  const walk = (parentId: string, depth: number) => {
-    const kids = childrenMap.get(parentId);
-    if (!kids) return;
-    for (const child of kids) {
-      if (visited.has(child.id)) continue;
-      visited.add(child.id);
-      if (child.type !== "collection" && child.type !== "record") {
-        out.push({ node: child, depth });
-      }
-      walk(child.id, depth + 1);
-    }
-  };
-  walk(rootId, 1);
-  return out;
 }
 
 export interface AgentDispatchDetail {

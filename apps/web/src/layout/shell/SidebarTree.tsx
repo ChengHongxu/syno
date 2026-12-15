@@ -3,6 +3,8 @@ import type { CSSProperties, DragEvent, MutableRefObject } from "react";
 import { StarIcon } from "../../components/icons.tsx";
 import { readPageFavorite, readPageIcon } from "../../lib/page-identity.ts";
 import styles from "../Shell.module.css";
+import { AppLink } from "../../router/AppLink.tsx";
+import { pageRoute } from "./routes.ts";
 import {
   ChevronIcon,
   CollectionIcon,
@@ -27,7 +29,6 @@ import {
 } from "./types.ts";
 
 export interface SidebarTreeProps {
-  collapsed: boolean;
   sidebarNodes: NavNode[];
   sidebarNodesById: ReadonlyMap<string, NavNode>;
   favoriteNodes: NavNode[];
@@ -39,7 +40,7 @@ export interface SidebarTreeProps {
   rowMenu: RowMenuState | null;
   onRowMenu: (menu: RowMenuState | null) => void;
   onToggleFolder: (id: string) => void;
-  onOpenById: (id: string) => void;
+  onNavigate: () => void;
   onOpenAllPages: () => void;
   onCreateDoc: () => void;
   onCreateChild: (node: NavNode) => void;
@@ -63,7 +64,6 @@ export interface SidebarTreeProps {
 }
 
 const SidebarTree = memo(function SidebarTree({
-  collapsed,
   sidebarNodes,
   sidebarNodesById,
   favoriteNodes,
@@ -75,7 +75,7 @@ const SidebarTree = memo(function SidebarTree({
   rowMenu,
   onRowMenu,
   onToggleFolder,
-  onOpenById,
+  onNavigate,
   onOpenAllPages,
   onCreateDoc,
   onCreateChild,
@@ -115,7 +115,6 @@ const SidebarTree = memo(function SidebarTree({
     [onMoveNode],
   );
   const onDragEnd = useCallback(() => { dragNodeIdRef.current = null; setDragNodeId(null); setDropTarget(null); }, []);
-  const onSelectRow = useCallback((n: NavNode) => onOpenById(n.id), [onOpenById]);
   const onFavRow = useCallback((n: NavNode) => onToggleFavorite(n.id), [onToggleFavorite]);
   const onCopyRow = useCallback((n: NavNode) => onCopyLink(n.id), [onCopyLink]);
   const onDupRow = useCallback((n: NavNode) => onDuplicate(n.id), [onDuplicate]);
@@ -139,8 +138,6 @@ const SidebarTree = memo(function SidebarTree({
     }
   }, [activeId, filteredNodes, isFiltering]);
 
-  if (collapsed) return null;
-
   return (
     <>
       {favoriteNodes.length > 0 && (
@@ -149,20 +146,20 @@ const SidebarTree = memo(function SidebarTree({
           <ul className={styles.navList} aria-label="收藏夹">
             {favoriteNodes.map((fav) => {
               const favIcon = readPageIcon(fav.props);
+              const displayTitle = fav.title || "无标题";
               return (
                 <li
                   key={fav.id}
                   className={styles.navItem}
                   data-active={activeId === fav.id ? "true" : undefined}
-                  title={fav.title || "无标题"}
                   data-fav-node-id={fav.id}
                 >
-                  <button
-                    type="button"
+                  <AppLink
                     className={styles.navRowBtn}
                     aria-current={activeId === fav.id ? "page" : undefined}
-                    onClick={() => onOpenById(fav.id)}
-                    aria-label={fav.title || "无标题"}
+                    to={pageRoute(fav)}
+                    onClick={onNavigate}
+                    title={displayTitle}
                   >
                     {favIcon ? (
                       <span className={styles.navEmoji} aria-hidden>{favIcon}</span>
@@ -171,8 +168,8 @@ const SidebarTree = memo(function SidebarTree({
                     ) : (
                       <DocIcon className={styles.navIcon} />
                     )}
-                    <span className={styles.navText}>{fav.title || "无标题"}</span>
-                  </button>
+                    <span className={styles.navText}>{displayTitle}</span>
+                  </AppLink>
                   <button
                     type="button"
                     className={styles.rowAction}
@@ -282,7 +279,7 @@ const SidebarTree = memo(function SidebarTree({
                 onDropNode={onDrop}
                 onDragEndNode={onDragEnd}
                 onToggle={onToggleFolder}
-                onSelect={onSelectRow}
+                onSelect={onNavigate}
                 onCreateChild={onCreateChild}
                 onToggleFavorite={onFavRow}
                 onCopyLink={onCopyRow}
@@ -331,7 +328,7 @@ interface TreeRowProps {
   onDropNode: (draggedId: string, targetNode: NavNode, zone: DropZone) => void;
   onDragEndNode: () => void;
   onToggle: (id: string) => void;
-  onSelect: (node: NavNode) => void;
+  onSelect: () => void;
   onCreateChild: (node: NavNode) => void;
   onToggleFavorite: (node: NavNode) => void;
   onCopyLink: (node: NavNode) => void;
@@ -484,7 +481,6 @@ const TreeRow = memo(function TreeRow({
           onDropNode(draggedId, node, zone);
         }}
         onDragEnd={onDragEndNode}
-        title={node.title || "无标题"}
         data-node-id={node.id}
         data-node-type={node.type ?? "doc"}
       >
@@ -508,11 +504,12 @@ const TreeRow = memo(function TreeRow({
         ) : (
           <span className={styles.chevronSpacer} aria-hidden="true" />
         )}
-        <button
-          type="button"
+        <AppLink
           className={styles.navRowBtn}
           aria-current={isActive ? "page" : undefined}
-          onClick={() => onSelect(node)}
+          to={pageRoute(node)}
+          draggable={false}
+          onClick={onSelect}
           onKeyDown={(e) => {
             if (isFiltering || e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "ArrowRight" && hasChildren && folded) {
@@ -523,11 +520,11 @@ const TreeRow = memo(function TreeRow({
               onToggle(node.id);
             }
           }}
-          aria-label={node.title || "无标题"}
+          title={node.title || "无标题"}
         >
           {renderNodeIcon()}
           <span className={styles.navText}>{node.title || "无标题"}</span>
-        </button>
+        </AppLink>
         {folded && (
           <span
             className={styles.childCount}

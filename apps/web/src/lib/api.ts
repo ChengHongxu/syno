@@ -47,6 +47,7 @@ export const CACHEABLE_READ_OPS: ReadonlySet<string> = new Set([
 const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   ...CACHEABLE_READ_OPS,
   "principal.whoami",
+  "agent.listTasks",
   "proposal.list",
   "comment.list",
   "node.edges",
@@ -57,15 +58,27 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
 ]);
 
 const MEM_TTL_MS: Record<string, number> = {
+  "principal.whoami": Infinity,
+  "node.list": 8_000,
+  "agent.list": 10_000,
+  "agent.listTasks": 5_000,
+  "inbox.summary": 8_000,
   "principal.list": 30_000,
   "space.list": 10_000,
   "appearance.get": 10_000,
   "tag.list": 5_000,
 };
 
-const inFlight = new Map<string, Promise<unknown>>();
-const memCache = new Map<string, { op: string; data: unknown; expiresAt: number }>();
-let cacheEpoch = 0;
+type OpPartition = { scope: string; op: string };
+const inFlight = new Map<string, OpPartition & { promise: Promise<unknown> }>();
+const memCache = new Map<string, OpPartition & { data: unknown; expiresAt: number }>();
+const invalidationListeners = new Set<(scope: string | null, ops: ReadonlySet<string>) => void>();
+
+export function subscribeOpInvalidation(listener: (scope: string | null, ops: ReadonlySet<string>) => void) {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
+export let cacheEpoch = 0;
 export let authEpoch = 0;
 let sessionAbort = new AbortController();
 
@@ -126,75 +139,89 @@ function extractTargetNodeIds(body: unknown): string[] {
   return ids;
 }
 
-function invalidateAfterWrite(access: CacheAccess | null, name: string, body: unknown): void {
-  inFlight.clear();
-  cacheEpoch += 1;
-
+function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: string, body: unknown): void {
   const opsToInvalidate: string[] = [];
-  const memToInvalidate: string[] = [];
   if (/^(tag|node|record|space|memory)\./.test(name)) {
     opsToInvalidate.push("tag.list");
-    memToInvalidate.push("tag.list");
   }
   if (name.startsWith("node.")) {
     opsToInvalidate.push("node.list", "collection.query", "inbox.summary", "node.backlinks");
   } else if (name.startsWith("record.") || name.startsWith("collection.")) {
     opsToInvalidate.push("collection.query", "node.list", "inbox.summary");
   } else if (name.startsWith("space.")) {
-    opsToInvalidate.push("space.list", "node.list");
-    memToInvalidate.push("space.list");
+    opsToInvalidate.push("space.list", "node.list", "inbox.summary");
   } else if (name === "tag.rename") {
     opsToInvalidate.push("node.get", "node.list", "space.list", "collection.query");
-    memToInvalidate.push("space.list");
   } else if (name.startsWith("proposal.")) {
-    opsToInvalidate.push("inbox.summary", "node.list", "collection.query");
+    opsToInvalidate.push("inbox.summary", "node.list", "collection.query", "proposal.list");
   } else if (name.startsWith("memory.")) {
     opsToInvalidate.push("inbox.summary", "memory.list");
-    memToInvalidate.push("memory.list");
     if (name === "memory.promoteToNode") opsToInvalidate.push("node.list", "node.backlinks");
-  } else if (name.startsWith("comment.")) {
+  } else if (name === "template.instantiate" || name === "session.undo") {
+    opsToInvalidate.push("node.list");
+  } else if (name === "session.fail") {
     opsToInvalidate.push("inbox.summary");
+  } else if (name.startsWith("comment.")) {
+    opsToInvalidate.push("inbox.summary", "comment.list");
+  } else if (name.startsWith("inbox.")) {
+    opsToInvalidate.push("inbox.summary");
+    if (name === "inbox.reverifyStale") opsToInvalidate.push("node.list");
+  } else if (name === "agent.dispatchTask" || name === "agent.updateTask") {
+    opsToInvalidate.push("agent.listTasks", "inbox.summary");
   } else if (name.startsWith("agent.") || name.startsWith("principal.")) {
     opsToInvalidate.push("agent.list", "principal.list");
-    memToInvalidate.push("principal.list");
+    if (name === "agent.update") opsToInvalidate.push("agent.listTasks");
   } else if (name.startsWith("appearance.")) {
-    memToInvalidate.push("appearance.get");
-  } else if (name.startsWith("grant.") || name.startsWith("workspace.")) {
-    opsToInvalidate.push("space.list", "principal.list");
-    memToInvalidate.push("space.list", "principal.list");
-    if (name === "workspace.setAutomationPolicy") {
-      opsToInvalidate.push("workspace.getAutomationPolicy");
-      memToInvalidate.push("workspace.getAutomationPolicy");
-    }
+    opsToInvalidate.push("appearance.get");
+  } else if (name.startsWith("grant.")) {
+    opsToInvalidate.push("space.list", "principal.list", "node.get", "node.list", "agent.list", "agent.listTasks", "inbox.summary");
+  } else if (name === "workspace.setAgentsFrozen") {
+    opsToInvalidate.push("workspace.getAgentsFrozen");
+  } else if (name === "workspace.setAutomationPolicy") {
+    opsToInvalidate.push("workspace.getAutomationPolicy");
   }
 
-  if (memToInvalidate.length > 0) {
-    for (const [key, entry] of memCache) {
-      if (memToInvalidate.includes(entry.op)) memCache.delete(key);
+  invalidateReadCaches(scope, access, opsToInvalidate, extractTargetNodeIds(body));
+}
+
+export function invalidateOpCache(token: string, ops: readonly string[]): void {
+  invalidateReadCaches(getOpScopeKey(token), getCacheAccess(token) ?? restorePrincipal(token)?.access ?? null, ops);
+}
+
+function invalidateReadCaches(scope: string, access: CacheAccess | null, ops: readonly string[], targetIds: string[] = []): void {
+  cacheEpoch += 1;
+  const invalidated = new Set(ops);
+  if (targetIds.length) invalidated.add("node.get");
+  for (const cache of [memCache, inFlight]) {
+    for (const [key, entry] of cache) {
+      if (entry.scope === scope && invalidated.has(entry.op)) cache.delete(key);
     }
   }
-  if (!access) return;
-  if (opsToInvalidate.length > 0) {
-    void invalidateOps(access, opsToInvalidate);
-  }
-
-  const targetIds = extractTargetNodeIds(body);
-  if (targetIds.length > 0) {
-    const keys: string[] = [];
-    for (const nodeId of targetIds) {
-      keys.push(
+  if (access) {
+    void invalidateOps(access, ops);
+    if (targetIds.length) {
+      const keys = targetIds.flatMap((nodeId) => [
         makeCacheKey(access, "node.get", { nodeId, includeDoc: false }),
         makeCacheKey(access, "node.get", { nodeId, includeDoc: true }),
         makeCacheKey(access, "node.get", { nodeId }),
-      );
+      ]);
+      void deleteCachedKeys(access, keys);
     }
-    void deleteCachedKeys(access, keys);
   }
+  for (const listener of invalidationListeners) listener(scope, invalidated);
 }
 
 export function authHeaders(token: string): Record<string, string> {
   if (!token || token === "cookie") return {};
   return { authorization: `Bearer ${token}` };
+}
+
+export function getOpScopeKey(token: string): string {
+  return JSON.stringify([authEpoch, token, token === "cookie" ? readCookieGeneration() : null]);
+}
+
+export function getOpKey(scope: string, name: string, body: unknown): string {
+  return stableStringify([scope, name, name === "principal.whoami" ? {} : body ?? {}]);
 }
 
 export function callOp<T>(
@@ -204,29 +231,23 @@ export function callOp<T>(
   options?: { fresh: boolean },
 ): Promise<T> {
   const cacheable = CACHEABLE_READ_OPS.has(name);
-  const dedupe = !options?.fresh && DEDUPE_READ_OPS.has(name);
-  const requestAuthEpoch = authEpoch;
+  const dedupe = DEDUPE_READ_OPS.has(name);
+  const fresh = options?.fresh && name !== "principal.whoami";
+  const scope = getOpScopeKey(token);
   const access = getCacheAccess(token);
-  const ttl = access && dedupe ? MEM_TTL_MS[name] ?? 0 : 0;
-  const reqKey = dedupe ? stableStringify([requestAuthEpoch, token, name, body ?? {}]) : "";
+  const ttl = MEM_TTL_MS[name] ?? 0;
+  const reqKey = dedupe ? getOpKey(scope, name, body) : "";
 
-  if (ttl > 0) {
+  if (dedupe && !fresh) {
+    const existing = inFlight.get(reqKey);
+    if (existing) return existing.promise as Promise<T>;
     const hit = memCache.get(reqKey);
-    if (hit && hit.expiresAt > Date.now()) {
-      return Promise.resolve(hit.data as T);
-    }
+    if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.data as T);
     if (hit) memCache.delete(reqKey);
   }
 
-  if (dedupe) {
-    const existing = inFlight.get(reqKey);
-    if (existing) return existing as Promise<T>;
-  }
-
   const epoch = cacheEpoch;
-  const cookieGeneration = token === "cookie" ? readCookieGeneration() : null;
-  const isCurrent = () => requestAuthEpoch === authEpoch &&
-    (token !== "cookie" || cookieGeneration === readCookieGeneration());
+  const isCurrent = () => scope === getOpScopeKey(token);
   const readFallback = (): Promise<T | null> => {
     const scope = isCurrent() ? access ?? restorePrincipal(token)?.access : null;
     return scope ? readOfflineCache<T>(scope, name, body).then((data) => isCurrent() ? data : null) : Promise.resolve(null);
@@ -262,11 +283,14 @@ export function callOp<T>(
       if (!isCurrent()) throw new SynoApiError("unauthorized", "登录状态已变更", 401);
       notifyNetworkLive();
       const currentAccess = access ?? getCacheAccess(token);
-      if (currentAccess && epoch === cacheEpoch) {
-        if (ttl > 0) memCache.set(reqKey, { op: name, data, expiresAt: Date.now() + ttl });
-        if (cacheable) void putCachedOp(currentAccess, name, body, data);
+      const latest = inFlight.get(reqKey)?.promise === promise;
+      if (latest && ttl > 0) {
+        const now = Date.now();
+        for (const [key, entry] of memCache) if (entry.expiresAt <= now) memCache.delete(key);
+        memCache.set(reqKey, { scope, op: name, data, expiresAt: now + ttl });
       }
-      if (res.headers.get("x-syno-op-mutated") === "1") invalidateAfterWrite(currentAccess, name, body);
+      if (latest && currentAccess && epoch === cacheEpoch && cacheable) void putCachedOp(currentAccess, name, body, data);
+      if (res.headers.get("x-syno-op-mutated") === "1") invalidateAfterWrite(currentAccess, scope, name, body);
       return data;
     } catch (err) {
       if (cacheable && isNetworkFailure(err)) {
@@ -279,9 +303,9 @@ export function callOp<T>(
 
   const promise = run();
   if (dedupe) {
-    inFlight.set(reqKey, promise);
+    inFlight.set(reqKey, { scope, op: name, promise });
     const clear = () => {
-      if (inFlight.get(reqKey) === promise) inFlight.delete(reqKey);
+      if (inFlight.get(reqKey)?.promise === promise) inFlight.delete(reqKey);
     };
     promise.then(clear, clear);
   }
@@ -307,7 +331,7 @@ interface CachedPrincipal {
 }
 
 let principalCache: CachedPrincipal | null = null;
-let principalPromise: { token: string; promise: Promise<PrincipalSelf> } | null = null;
+let principalPromise: { scope: string; promise: Promise<PrincipalSelf> } | null = null;
 
 function currentPrincipal(token?: string): CachedPrincipal | null {
   const cached = principalCache;
@@ -356,7 +380,8 @@ export function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
     const offline = restorePrincipal(token);
     if (offline) return Promise.resolve(offline.self);
   }
-  if (principalPromise?.token === token) return principalPromise.promise;
+  const scope = getOpScopeKey(token);
+  if (principalPromise?.scope === scope) return principalPromise.promise;
   const epoch = authEpoch;
   const cookieGeneration = token === "cookie" ? readCookieGeneration() : null;
   const promise = Promise.all([
@@ -392,7 +417,7 @@ export function getPrincipalSelf(token: string): Promise<PrincipalSelf> {
     .finally(() => {
       if (principalPromise?.promise === promise) principalPromise = null;
     });
-  principalPromise = { token, promise };
+  principalPromise = { scope, promise };
   return promise;
 }
 
@@ -409,4 +434,5 @@ export function resetPrincipalCache(): void {
   sessionAbort.abort();
   sessionAbort = new AbortController();
   lastServedFromCache = false;
+  for (const listener of invalidationListeners) listener(null, new Set());
 }
