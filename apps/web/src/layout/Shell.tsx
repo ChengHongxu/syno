@@ -1268,7 +1268,7 @@ export default function Shell({ token, onLogout }: Props) {
             ) : inboxOpen ? (
               <Suspense fallback={<PaneSkeleton label="正在载入收件箱" widths={[75, 82, 60]} />}>
                 <ProposalInbox
-                  key={initialMemoryState?.memoryId ?? inboxRoute?.category ?? "inbox"}
+                  key={initialMemoryState?.memoryId ?? "inbox"}
                   token={token}
                   spaces={spaces}
                   activeSpaceId={defaultSpaceId}

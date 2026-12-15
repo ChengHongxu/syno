@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, Input, Modal, Tag, Textarea } from "@syno/ui";
+import { Badge, Button, Input, Modal, Tag, Textarea } from "@syno/ui";
 import { TagInput } from "../components/TagInput.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { callOp, SynoApiError } from "../lib/api.ts";
+import { SPACE_LABEL } from "../lib/domain-labels.ts";
 import type { InboxSpaceOption } from "./inbox-space.ts";
 import {
   SENSITIVITY_LABELS, MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, VISIBILITY_LABELS,
@@ -141,7 +142,7 @@ export function MemoryInboxDetail({ item, token, spaces, activeSpaceId, principa
       onNavigateNode?.(node.id);
     } catch (err) {
       setError(err instanceof SynoApiError && err.code === "forbidden"
-        ? "无法在目标空间创建笔记，或这条记忆的来源已无法访问。"
+        ? `无法在目标${SPACE_LABEL}创建笔记，或这条记忆的来源已无法访问。`
         : "转为笔记失败，请重试。");
     } finally {
       setSaving(false);
@@ -167,7 +168,7 @@ export function MemoryInboxDetail({ item, token, spaces, activeSpaceId, principa
       <div className={styles.tags}>
         {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">#{tag}</Tag>)}
         <Tag size="sm">{MEMORY_KIND_LABELS[item.kind]}</Tag>
-        <Tag size="sm">{memoryStatusLabel(item)}</Tag>
+        <Badge>{memoryStatusLabel(item)}</Badge>
       </div>
 
       {editing ? (
@@ -202,11 +203,11 @@ export function MemoryInboxDetail({ item, token, spaces, activeSpaceId, principa
                 </select>
               </label>
             )}
-            <label className={styles.field}>{draft.visibility === "project" ? "共享空间" : "所属空间"}
+            <label className={styles.field}>{draft.visibility === "project" ? `共享${SPACE_LABEL}` : `所属${SPACE_LABEL}`}
               <select value={draft.spaceId} onChange={(event) => change("spaceId", event.target.value)} disabled={busy}
                 required={draft.visibility === "project"}>
-                <option value="">{draft.visibility === "project" ? "选择空间" : "无"}</option>
-                {draft.spaceId && !spaces.some((space) => space.id === draft.spaceId) && <option value={draft.spaceId}>当前空间</option>}
+                <option value="">{draft.visibility === "project" ? `选择${SPACE_LABEL}` : "无"}</option>
+                {draft.spaceId && !spaces.some((space) => space.id === draft.spaceId) && <option value={draft.spaceId}>当前{SPACE_LABEL}</option>}
                 {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
               </select>
             </label>
@@ -284,7 +285,7 @@ export function MemoryInboxDetail({ item, token, spaces, activeSpaceId, principa
           {spaces.length > 1 && (
             <label className={styles.field}>笔记保存到
               <select value={targetSpace} disabled={busy} onChange={(event) => setPromotionSpace(event.target.value)}>
-                {!spaces.some((space) => space.id === targetSpace) && <option value={targetSpace}>记忆所属空间</option>}
+                {!spaces.some((space) => space.id === targetSpace) && <option value={targetSpace}>记忆所属{SPACE_LABEL}</option>}
                 {spaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
               </select>
             </label>

@@ -1,5 +1,11 @@
-import { EmptyState } from "@syno/ui";
-import { useEffect, useRef } from "react";
+import { isBlockTree, type BlockTree } from "@syno/blocks";
+import { Badge, Checkbox, EmptyState } from "@syno/ui";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { callOp } from "../lib/api.ts";
+import { AppLink } from "../router/AppLink.tsx";
+import { blockContext, diffText, insertionContext, type InsertionAnchors } from "./inline-diff.ts";
+import { inboxDocumentKey, type InboxDocument, type InboxDocuments } from "./inbox-documents.ts";
+import { operationLabel } from "./operation-labels.ts";
 import styles from "./ProposalDiff.module.css";
 
 export type EffectKind = "add" | "remove" | "change" | "move" | "info" | "warn";
@@ -15,6 +21,14 @@ export interface SelectableItem {
   text: string;
 }
 
+interface BlockSuggestion extends InsertionAnchors {
+  itemKey?: string;
+  op: "insert" | "update" | "delete" | "move";
+  blockId?: string;
+  beforeText?: string;
+  afterText?: string;
+}
+
 export interface ChangeDescription {
   changeId: string;
   op: string;
@@ -22,6 +36,7 @@ export interface ChangeDescription {
   targetNodeId?: string;
   effects: ChangeEffect[];
   items?: SelectableItem[];
+  blockSuggestions?: BlockSuggestion[];
   stale?: boolean;
   staleBlockIds?: string[];
 }
@@ -113,23 +128,9 @@ const KIND_LABEL: Record<EffectKind, string> = {
   info: "说明",
 };
 
-const OP_LABEL: Record<string, string> = {
-  "node.create": "新建页面",
-  "node.delete": "删除页面",
-  "node.move": "移动页面",
-  "node.setBlocks": "替换正文",
-  "node.patchBlocks": "修改正文",
-  "node.updateTitle": "重命名页面",
-  "record.create": "新建记录",
-  "record.update": "修改记录",
-  "collection.updateSchema": "修改字段定义",
-  "file.delete": "删除文件",
-  "space.create": "创建空间",
-  "grant.create": "授予权限",
-  "grant.revoke": "撤销权限",
-};
-
 interface Props {
+  token: string;
+  documents: InboxDocuments;
   changes: ChangeDescription[];
   getNodePath?: (nodeId: string) => string | undefined;
   selectable?: boolean;
@@ -141,38 +142,190 @@ interface Props {
   onClearAll?: () => void;
 }
 
-function GroupCheckbox({
-  checked,
-  indeterminate,
-  onChange,
-  ariaLabel,
-}: {
-  checked: boolean;
-  indeterminate: boolean;
-  onChange: (next: boolean) => void;
-  ariaLabel: string;
-}) {
-  const ref = useRef<HTMLInputElement>(null);
+export function useInboxDocument(cache: InboxDocuments, token: string, nodeId?: string) {
+  const key = nodeId ? inboxDocumentKey(token, nodeId) : undefined;
+  const [result, setResult] = useState<{ cache: InboxDocuments; key: string; document?: InboxDocument }>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (ref.current) {
-      ref.current.indeterminate = indeterminate;
+    if (!key || !nodeId) return;
+    let active = true;
+    let request = cache.get(key);
+    if (!request) {
+      request = callOp<{ text: string; doc: unknown }>("node.get", { nodeId }, token)
+        .then(({ text, doc }) => ({ text, doc: isBlockTree(doc) ? doc : undefined }));
+      cache.set(key, request);
+      if (cache.size > 20) cache.delete(cache.keys().next().value!);
     }
-  }, [indeterminate]);
+    void request.then(
+      (document) => { if (active) setResult({ cache, key, document }); },
+      () => {
+        if (cache.get(key) === request) cache.delete(key);
+        if (active) setResult({ cache, key });
+      },
+    );
+    return () => { active = false; };
+  }, [cache, key, nodeId, token, attempt]);
+
+  const current = result?.cache === cache && result.key === key ? result : undefined;
+  return {
+    document: current?.document,
+    loading: Boolean(key && !current),
+    error: Boolean(current && !current.document),
+    retry() {
+      setResult(undefined);
+      setAttempt((value) => value + 1);
+    },
+  };
+}
+
+function hasTextPreview(suggestion: BlockSuggestion) {
+  return (suggestion.op === "insert" && suggestion.afterText !== undefined)
+    || (suggestion.op === "delete" && suggestion.beforeText !== undefined)
+    || (suggestion.op === "update" && suggestion.afterText !== undefined);
+}
+
+function BlockPreview({ suggestion, document, nodeId, patch }: {
+  suggestion: BlockSuggestion;
+  document?: BlockTree;
+  nodeId?: string;
+  patch: boolean;
+}) {
+  const { op, beforeText, afterText } = suggestion;
+  const anchor = op === "insert"
+    ? suggestion.targetBlockId ?? suggestion.afterBlockId ?? suggestion.beforeBlockId ?? suggestion.parentBlockId
+    : suggestion.blockId;
+  const context = document && (op === "insert"
+    ? insertionContext(document, suggestion, patch)
+    : op === "update" && anchor ? blockContext(document, anchor) : undefined);
+  const insertLocation = op === "insert" && suggestion.afterBlockId === null
+    && !anchor && (patch ? "插入位置　正文末尾" : "插入位置　正文开头");
+  const spans = useMemo(() => diffText(beforeText ?? "", afterText ?? ""), [beforeText, afterText]);
+  function line(label: string, kind: "remove" | "add") {
+    return (
+      <span className={styles.diffLine} data-line={kind}>
+        <span className={styles.diffLabel}>{label}</span>
+        <span>{spans.filter((span) => span.kind === "equal" || span.kind === kind).map((span, i) => {
+          if (span.kind === "equal") return span.text;
+          return kind === "remove" ? <del key={i}>{span.text}</del> : <ins key={i}>{span.text}</ins>;
+        })}{(kind === "remove" ? beforeText : afterText) ? null : "（空）"}</span>
+      </span>
+    );
+  }
 
   return (
-    <input
-      ref={ref}
-      type="checkbox"
-      className={styles.checkbox}
-      checked={checked}
-      aria-label={ariaLabel}
-      onChange={(e) => onChange(e.target.checked)}
-    />
+    <span className={styles.blockPreview}>
+      {insertLocation && <span className={styles.contextLine}>{insertLocation}</span>}
+      {context?.before && <span className={styles.contextLine}>上一段　{context.before}</span>}
+      {op === "insert" && !context?.before && anchor && nodeId && (
+        <AppLink className={styles.targetLink} to={{ kind: "shortPage", nodeId, blockId: anchor }}>在原文中查看定位锚点 ↗</AppLink>
+      )}
+      {op !== "insert" && beforeText !== undefined && line(op === "delete" ? "删除" : "修改前", "remove")}
+      {op !== "delete" && line(op === "insert" ? "插入" : "修改后", "add")}
+      {context?.after && <span className={styles.contextLine}>下一段　{context.after}</span>}
+    </span>
+  );
+}
+
+function EffectRow({ kind, children, label, unchecked }: {
+  kind: EffectKind;
+  children: ReactNode;
+  label?: ReactNode;
+  unchecked?: boolean;
+}) {
+  const Row = label ? "label" : "div";
+  return (
+    <Row className={styles.effectRow} data-kind={kind} data-selectable={label ? "" : undefined} data-unchecked={unchecked || undefined}>
+      {label}
+      <span className={styles.sigil} data-kind={kind} title={KIND_LABEL[kind]} aria-label={KIND_LABEL[kind]}>{KIND_SIGIL[kind]}</span>
+      <span className={styles.effectText}>{children}</span>
+    </Row>
+  );
+}
+
+function ChangeCard({ change, document, selection }: {
+  change: ChangeDescription;
+  document?: BlockTree;
+  selection: Pick<Props, "selectable" | "selectedUnits" | "onToggleUnit" | "onToggleGroup">;
+}) {
+  const { selectable, selectedUnits, onToggleUnit, onToggleGroup } = selection;
+  const opName = operationLabel(change.op) ?? "变更项";
+  const items = change.items && change.items.length >= 2 ? change.items : undefined;
+  const unitIds = items ? items.map((item) => `${change.changeId}::${item.key}`) : [change.changeId];
+  const checkedCount = selectedUnits ? unitIds.filter((id) => selectedUnits.has(id)).length : unitIds.length;
+  const allChecked = checkedCount === unitIds.length;
+  const suggestions = (change.blockSuggestions ?? []).filter(hasTextPreview);
+  const patch = change.op === "node.patchBlocks";
+  function preview(suggestion: BlockSuggestion) {
+    return <BlockPreview suggestion={suggestion} document={document} nodeId={change.targetNodeId} patch={patch} />;
+  }
+
+  return (
+    <div className={styles.card} data-unchecked={selectable && checkedCount === 0 || undefined}>
+      <div className={styles.cardHeader}>
+        <label className={styles.cardCheckLabel}>
+          {selectable && onToggleGroup && (
+            <Checkbox checked={allChecked} indeterminate={checkedCount > 0 && !allChecked}
+              aria-label={`选择 ${opName}`} onChange={(event) => onToggleGroup(unitIds, event.currentTarget.checked)} />
+          )}
+          <span className={styles.cardLabel}>{opName}</span>
+        </label>
+        {change.stale && <Badge tone="warning">存在并发冲突</Badge>}
+        {selectable && items && <span className={styles.cardCount}>{checkedCount} / {unitIds.length}</span>}
+      </div>
+      <div className={styles.effectList}>
+        {items ? items.map((item) => {
+          const id = `${change.changeId}::${item.key}`;
+          const checked = selectedUnits?.has(id) ?? true;
+          const suggestion = suggestions.find((entry) => entry.itemKey === item.key);
+          return (
+            <EffectRow key={item.key} kind={item.kind} unchecked={selectable && !checked}
+              label={selectable && onToggleUnit && <Checkbox checked={checked} aria-label={item.text} onChange={() => onToggleUnit(id)} />}>
+              {item.text}
+              {suggestion && preview(suggestion)}
+            </EffectRow>
+          );
+        }) : (
+          <>
+            {change.effects.map((effect, index) => <EffectRow key={index} kind={effect.kind}>{effect.text}</EffectRow>)}
+            {suggestions.map((suggestion, index) => <EffectRow key={index} kind={suggestion.op === "update" ? "change" : suggestion.op === "delete" ? "remove" : "add"}>
+              {preview(suggestion)}
+            </EffectRow>)}
+            {!change.effects.length && !suggestions.length && <EffectRow kind="info">执行「{opName}」操作</EffectRow>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TargetGroup({ changes, token, documents, getNodePath, ...selection }: Pick<Props,
+  "changes" | "token" | "documents" | "getNodePath" | "selectable" | "selectedUnits" | "onToggleUnit" | "onToggleGroup">) {
+  const first = changes[0]!;
+  const target = first.targetNodeId;
+  const title = (target ? getNodePath?.(target) : undefined) ?? first.targetTitle ?? "变更目标";
+  const needsContext = changes.some((change) => change.blockSuggestions?.some((suggestion) =>
+    hasTextPreview(suggestion) && (suggestion.op === "insert" && (suggestion.afterBlockId !== undefined
+      || suggestion.parentBlockId !== undefined || suggestion.beforeBlockId)
+      || suggestion.op === "update" && suggestion.blockId)));
+  const { document } = useInboxDocument(documents, token, needsContext ? target : undefined);
+  const record = changes.some((change) => change.op.startsWith("record."));
+  return (
+    <section className={styles.targetGroup} aria-label={title}>
+      {(target || first.targetTitle) && <div className={styles.targetHeader}>
+        <h5>{title}</h5>
+        {target && <AppLink className={styles.targetLink} to={{ kind: "shortPage", nodeId: target }}>
+          {record ? "打开目标" : "打开原文档"} <span aria-hidden="true">↗</span>
+        </AppLink>}
+      </div>}
+      {changes.map((change, index) => <ChangeCard key={change.changeId || index} change={change} document={document?.doc} selection={selection} />)}
+    </section>
   );
 }
 
 export default function ProposalDiff({
   changes,
+  token,
+  documents,
   getNodePath,
   selectable = false,
   totalUnits = 0,
@@ -192,6 +345,13 @@ export default function ProposalDiff({
   }
 
   const chosenCount = selectedUnits?.size ?? 0;
+  const targets = new Map<string, ChangeDescription[]>();
+  changes.forEach((change, index) => {
+    const key = change.targetNodeId ? `node:${change.targetNodeId}` : `change:${index}`;
+    const target = targets.get(key) ?? [];
+    target.push(change);
+    targets.set(key, target);
+  });
 
   return (
     <section className={styles.container}>
@@ -223,125 +383,10 @@ export default function ProposalDiff({
       </div>
 
       <div className={styles.groups}>
-        {changes.map((change, idx) => {
-          const opName = OP_LABEL[change.op] ?? "变更项";
-          const nodePath = change.targetNodeId ? getNodePath?.(change.targetNodeId) : undefined;
-          const location = nodePath ?? change.targetTitle;
-          const headerText = location ? `${opName} · ${location}` : opName;
-          const hasSubItems = Boolean(change.items && change.items.length >= 2);
-          const groupUnitIds = hasSubItems
-            ? change.items!.map((it) => `${change.changeId}::${it.key}`)
-            : [change.changeId];
-          const groupCheckedCount = selectedUnits
-            ? groupUnitIds.filter((u) => selectedUnits.has(u)).length
-            : groupUnitIds.length;
-          const allGroupChecked = groupCheckedCount === groupUnitIds.length;
-          const someGroupChecked = groupCheckedCount > 0 && !allGroupChecked;
-          const showCardHeader = changes.length > 1 || Boolean(change.stale || location);
-          const cardUnchecked = selectable && groupCheckedCount === 0;
-
-          return (
-            <div
-              key={change.changeId || idx}
-              className={styles.card}
-              data-unchecked={cardUnchecked || undefined}
-            >
-              {showCardHeader && (
-                <div className={styles.cardHeader}>
-                  {selectable && selectedUnits && onToggleGroup ? (
-                    <label className={styles.cardCheckLabel}>
-                      <GroupCheckbox
-                        checked={allGroupChecked}
-                        indeterminate={someGroupChecked}
-                        ariaLabel={`选择 ${headerText}`}
-                        onChange={(next) => onToggleGroup(groupUnitIds, next)}
-                      />
-                      <span className={styles.cardLabel}>{headerText}</span>
-                    </label>
-                  ) : (
-                    <span className={styles.cardLabel}>{headerText}</span>
-                  )}
-                  <div className={styles.cardHeaderRight}>
-                    {change.stale && (
-                      <span
-                        className={styles.changeStaleBadge}
-                        title={
-                          change.staleBlockIds && change.staleBlockIds.length > 0
-                            ? `冲突块：${change.staleBlockIds.join(", ")}`
-                            : "该变更对应的文档内容在提案后已有并发修改"
-                        }
-                      >
-                        存在并发冲突
-                      </span>
-                    )}
-                    {selectable && hasSubItems && (
-                      <span className={styles.cardCount}>
-                        {groupCheckedCount} / {groupUnitIds.length}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {selectable && hasSubItems && selectedUnits && onToggleUnit ? (
-                <div className={styles.effectList}>
-                  {change.items!.map((item) => {
-                    const unitId = `${change.changeId}::${item.key}`;
-                    const checked = selectedUnits.has(unitId);
-                    return (
-                      <label
-                        key={item.key}
-                        className={styles.effectRow}
-                        data-kind={item.kind}
-                        data-selectable=""
-                        data-unchecked={!checked || undefined}
-                      >
-                        <input
-                          type="checkbox"
-                          className={styles.checkbox}
-                          checked={checked}
-                          onChange={() => onToggleUnit(unitId)}
-                        />
-                        <span
-                          className={styles.sigil}
-                          data-kind={item.kind}
-                          title={KIND_LABEL[item.kind]}
-                          aria-label={KIND_LABEL[item.kind]}
-                        >
-                          {KIND_SIGIL[item.kind]}
-                        </span>
-                        <span className={styles.effectText}>{item.text}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : change.effects.length === 0 ? (
-                <div className={styles.effectRow} data-kind="info">
-                  <span className={styles.sigil} data-kind="info" aria-label="说明">
-                    ·
-                  </span>
-                  <span className={styles.effectText}>执行「{opName}」操作</span>
-                </div>
-              ) : (
-                <div className={styles.effectList}>
-                  {change.effects.map((effect, i) => (
-                    <div key={i} className={styles.effectRow} data-kind={effect.kind}>
-                      <span
-                        className={styles.sigil}
-                        data-kind={effect.kind}
-                        title={KIND_LABEL[effect.kind]}
-                        aria-label={KIND_LABEL[effect.kind]}
-                      >
-                        {KIND_SIGIL[effect.kind]}
-                      </span>
-                      <span className={styles.effectText}>{effect.text}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {[...targets].map(([key, group]) => (
+          <TargetGroup key={key} changes={group} token={token} documents={documents} getNodePath={getNodePath}
+            selectable={selectable} selectedUnits={selectedUnits} onToggleUnit={onToggleUnit} onToggleGroup={onToggleGroup} />
+        ))}
       </div>
     </section>
   );

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, EmptyState, Modal, Tag, Textarea } from "@syno/ui";
+import { Badge, Button, EmptyState, Modal, Tabs, Tag, Textarea } from "@syno/ui";
 import { TagInput } from "../components/TagInput.tsx";
 import { TagFilters } from "../components/TagFilters.tsx";
 import { useWorkspaceTags } from "../lib/useWorkspaceTags.ts";
@@ -8,10 +8,11 @@ import { MemoryInboxDetail, type MemoryPrincipal } from "./MemoryInboxDetail.tsx
 import type { InboxSpaceOption } from "./inbox-space.ts";
 import {
   MEMORY_ACTION_LABELS, MEMORY_KIND_LABELS, MEMORY_STATUS_LABELS, MEMORY_TAB_STATUSES,
-  matchesMemoryFilters, memoryListFilters, memoryStatusLabel,
+  matchesMemoryFilters, memoryListFilters, memoryStatusLabel, mergeMemoryItems,
   SENSITIVITY_LABELS, type InitialMemoryState, type MemoryItem, type MemoryStatus, type MemoryTab,
 } from "./memory-inbox.ts";
 import styles from "./MemoryInboxSection.module.css";
+import inboxStyles from "./ProposalInbox.module.css";
 
 const EMPTY_LABELS: Record<MemoryTab, string> = {
   candidate: "暂无待确认的记忆",
@@ -20,6 +21,7 @@ const EMPTY_LABELS: Record<MemoryTab, string> = {
 };
 
 interface Props {
+  hidden: boolean;
   token: string;
   spaces: InboxSpaceOption[];
   spaceFilter: string;
@@ -40,26 +42,28 @@ type Pages = Partial<Record<MemoryStatus, Page>>;
 
 interface MemoryQuery {
   token: string;
-  tab: MemoryTab;
   tags: readonly string[];
   spaceFilter: string;
 }
 
-async function loadPages({ token, tab, tags, spaceFilter }: MemoryQuery, previous: Pages) {
-  const pages = await Promise.all(MEMORY_TAB_STATUSES[tab].map(async (status) => {
+const memoryTabs = Object.keys(MEMORY_TAB_STATUSES) as MemoryTab[];
+const memoryStatuses = Object.values(MEMORY_TAB_STATUSES).flat();
+
+async function loadPages({ token, tags, spaceFilter }: MemoryQuery, previous: Pages, statuses = memoryStatuses) {
+  const visited = await Promise.all(statuses.map(async (status) => {
     const current = previous[status];
     if (current && !current.nextCursor) return [status, current] as const;
     const page = await callOp<Page>("memory.list", {
       ...memoryListFilters(status, tags, spaceFilter),
       ...(current?.nextCursor ? { cursor: current.nextCursor } : {}),
     }, token);
-    return [status, { ...page, memories: [...(current?.memories ?? []), ...page.memories] }] as const;
+    return [status, { ...page, memories: mergeMemoryItems(current?.memories ?? [], page.memories) }] as const;
   }));
-  return Object.fromEntries(pages);
+  return { ...previous, ...Object.fromEntries(visited) };
 }
 
 export default function MemoryInboxSection(props: Props) {
-  const { token, spaceFilter, activeSpaceId, initialMemoryState, refreshVersion, onMutated, spaces, getNodePath, onNavigateNode } = props;
+  const { hidden, token, spaceFilter, activeSpaceId, initialMemoryState, refreshVersion, onMutated, spaces, getNodePath, onNavigateNode } = props;
   const [tab, setTab] = useState<MemoryTab>(initialMemoryState?.tab ?? "candidate");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const { tags: workspaceTags } = useWorkspaceTags(token, 100, refreshVersion);
@@ -71,46 +75,50 @@ export default function MemoryInboxSection(props: Props) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const query = useMemo(() => ({ token, tab, tags: selectedTags, spaceFilter }), [token, tab, selectedTags, spaceFilter]);
+  const query = useMemo(() => ({ token, tags: selectedTags, spaceFilter }), [token, selectedTags, spaceFilter]);
   const spaceTags = useMemo(() => new Map(spaces.map((space) => [space.id, space.defaultTags])), [spaces]);
   const listSeqRef = useRef(0);
-  const loadedDepth = useRef({ query, depth: 1 });
+  const loadedDepth = useRef<{ query: MemoryQuery; depths: Partial<Record<MemoryTab, number>> }>({ query, depths: {} });
   const lastSpace = useRef(spaceFilter);
   const listRef = useRef<HTMLUListElement>(null);
   const focusOnBack = useRef<string | null>(null);
 
-  const items = useMemo(() => {
-    if (result?.query.token !== token) return [];
-    const visible = Object.values(result.pages).flatMap((page) => page.memories)
-      .filter((item) => result.query === query || matchesMemoryFilters(item, tab, selectedTags, spaceFilter,
-        item.visibility === "project" ? spaceTags.get(item.spaceId ?? "") : undefined));
-    return [...new Map(visible.map((item) => [item.memoryId, item])).values()]
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.memoryId.localeCompare(a.memoryId));
-  }, [result, token, tab, selectedTags, spaceFilter, spaceTags, query]);
+  const loadedItems = useMemo(() => result?.query.token === token
+    ? mergeMemoryItems([], Object.values(result.pages).flatMap((page) => page.memories)) : [], [result, token]);
+  const items = useMemo(() => loadedItems.filter((item) => result?.query === query
+    ? MEMORY_TAB_STATUSES[tab].includes(item.status)
+    : matchesMemoryFilters(item, tab, selectedTags, spaceFilter,
+      item.visibility === "project" ? spaceTags.get(item.spaceId ?? "") : undefined))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.memoryId.localeCompare(a.memoryId)),
+  [loadedItems, result, query, tab, selectedTags, spaceFilter, spaceTags]);
   const selected = items.find((item) => item.memoryId === selectedId);
 
-  const loadList = useCallback(async (previous?: Pages) => {
+  const loadList = useCallback(async (more?: { previous: Pages; tab: MemoryTab }) => {
     const seq = ++listSeqRef.current;
-    const depth = loadedDepth.current.query === query ? loadedDepth.current.depth : 1;
+    const depths = loadedDepth.current.query === query ? loadedDepth.current.depths : {};
     setLoading(true);
     setLoadError(null);
     try {
-      let pages = await loadPages(query, previous ?? {});
-      // Keep the loaded range on refresh so editing a later item survives another item's mutation.
-      for (let page = 1; !previous && page < depth && Object.values(pages).some((entry) => entry.nextCursor); page += 1) {
-        if (seq !== listSeqRef.current) return;
-        pages = await loadPages(query, pages);
+      let pages = await loadPages(query, more?.previous ?? {}, more ? [...MEMORY_TAB_STATUSES[more.tab]] : undefined);
+      if (!more) {
+        // Preserve loaded items across mutations in any memory tab.
+        for (let page = 1; page < Math.max(1, ...Object.values(depths)); page++) {
+          if (seq !== listSeqRef.current) return;
+          const statuses = memoryTabs.filter((tab) => (depths[tab] ?? 1) > page)
+            .flatMap((tab) => MEMORY_TAB_STATUSES[tab]);
+          pages = await loadPages(query, pages, statuses);
+        }
       }
       const id = requestedId.current;
-      if (id && tab === "active" && !query.tags.length && query.spaceFilter === "all" &&
+      if (!more && id && !query.tags.length && query.spaceFilter === "all" &&
         !pages.active?.memories.some((item) => item.memoryId === id)) {
         const item = await callOp<MemoryItem>("memory.get", { memoryId: id }, token).catch(() => null);
         if (item?.status === "active" && pages.active) {
-          pages = { ...pages, active: { ...pages.active, memories: [...pages.active.memories, item] } };
+          pages = { ...pages, active: { ...pages.active, memories: mergeMemoryItems(pages.active.memories, [item]) } };
         }
       }
       if (seq !== listSeqRef.current) return;
-      loadedDepth.current = { query, depth: previous ? depth + 1 : depth };
+      loadedDepth.current = { query, depths: more ? { ...depths, [more.tab]: (depths[more.tab] ?? 1) + 1 } : depths };
       setResult({ query, pages });
       setSelectedId((id) => id && Object.values(pages).some(({ memories }) => memories.some((item) => item.memoryId === id)) ? id : null);
     } catch {
@@ -118,7 +126,7 @@ export default function MemoryInboxSection(props: Props) {
     } finally {
       if (seq === listSeqRef.current) setLoading(false);
     }
-  }, [query, tab, token]);
+  }, [query, token]);
 
   useEffect(() => {
     void loadList();
@@ -151,6 +159,7 @@ export default function MemoryInboxSection(props: Props) {
   function changeFilters(nextTab: MemoryTab, nextTags: string[]) {
     if (nextTab === tab && nextTags === selectedTags) return;
     requestedId.current = undefined;
+    if (nextTab !== tab) setSelectedId(null);
     setTab(nextTab);
     setSelectedTags(nextTags);
   }
@@ -161,17 +170,20 @@ export default function MemoryInboxSection(props: Props) {
     setSelectedId(null);
   }
 
+  const currentPages = result?.query === query ? result.pages : undefined;
+  const hasMore = (value: MemoryTab) => MEMORY_TAB_STATUSES[value].some((status) => currentPages?.[status]?.nextCursor);
+  const tabOptions = memoryTabs.map((value) => {
+    const count = loadedItems.filter((item) => MEMORY_TAB_STATUSES[value].includes(item.status)).length;
+    return { value, label: <>
+      {MEMORY_STATUS_LABELS[value]}
+      <Badge>{currentPages ? `${count}${hasMore(value) ? "+" : ""}` : loadError ? "—" : "…"}</Badge>
+    </> };
+  });
+
   return (
-    <section className={styles.section} aria-label="记忆">
-      <div className={styles.toolbar}>
-        <div className={styles.filters} role="group" aria-label="记忆状态">
-          {(Object.keys(MEMORY_TAB_STATUSES) as MemoryTab[]).map((value) => (
-            <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={tab === value}
-              onClick={() => changeFilters(value, selectedTags)}>
-              {MEMORY_STATUS_LABELS[value]}
-            </Button>
-          ))}
-        </div>
+    <section className={styles.section} aria-label="记忆" hidden={hidden}>
+      <div className={inboxStyles.subBar}>
+        <Tabs aria-label="记忆状态" value={tab} options={tabOptions} onChange={(next) => changeFilters(next, selectedTags)} />
         <Button type="button" size="sm" variant="secondary" onClick={() => setCreating(true)}>+ 记录记忆</Button>
       </div>
       <div className={styles.tagFilters}>
@@ -193,7 +205,7 @@ export default function MemoryInboxSection(props: Props) {
                       <span className={styles.tags}>
                         {item.tags.map((tag) => <Tag key={tag} size="sm" color="teal">#{tag}</Tag>)}
                         <span>{MEMORY_KIND_LABELS[item.kind]}</span>
-                        {statusLabel !== MEMORY_STATUS_LABELS[tab] && <Tag size="sm">{statusLabel}</Tag>}
+                        {statusLabel !== MEMORY_STATUS_LABELS[tab] && <Badge>{statusLabel}</Badge>}
                       </span>
                     </button>
                   </li>
@@ -208,9 +220,9 @@ export default function MemoryInboxSection(props: Props) {
             </div>
           ) : loading ? <p className={styles.feedback} role="status">加载中…</p>
             : items.length === 0 ? <EmptyState>{EMPTY_LABELS[tab]}</EmptyState>
-            : result?.query === query && Object.values(result.pages).some((page) => page.nextCursor) && (
+            : currentPages && hasMore(tab) && (
               <div className={styles.feedback}>
-                <Button type="button" variant="secondary" size="sm" onClick={() => void loadList(result.pages)}>加载更多</Button>
+                <Button type="button" variant="secondary" size="sm" onClick={() => void loadList({ previous: currentPages, tab })}>加载更多</Button>
               </div>
             )}
         </div>
@@ -226,7 +238,7 @@ export default function MemoryInboxSection(props: Props) {
         </div>
       </div>
 
-      {creating && (
+      {creating && !hidden && (
         <CreateMemory token={token} initialTags={selectedTags} spaceFilter={spaceFilter} onClose={() => setCreating(false)}
           onCreated={(memoryId) => {
             listSeqRef.current += 1;
