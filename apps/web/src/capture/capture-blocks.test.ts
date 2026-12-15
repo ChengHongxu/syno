@@ -6,7 +6,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeTree } from "@syno/blocks";
 import { getSchema, treeToDoc, validateTree, treeToMarkdown } from "@syno/editor";
-import { buildCaptureBlocks, readCaptureParams, captureIsEmpty, prepareCaptureDraft } from "./capture-blocks.ts";
+import { buildCaptureBlocks, readCaptureParams, captureIsEmpty, prepareCaptureDraft, showsCaptureSource, CAPTURE_INBOX_TITLE } from "./capture-blocks.ts";
+
+import { findCaptureInbox } from "./capture-inbox.ts";
 
 const NOW = new Date(2026, 10, 19, 9, 5);
 
@@ -63,4 +65,19 @@ test("分享目标参数：链接从正文里拆出来，默认归为摘录", ()
   assert.equal(readCaptureParams("?capture=1").open, true);
   assert.equal(readCaptureParams("?n=abc").open, false);
   assert.equal(captureIsEmpty({ kind: "note", text: "  " }), true);
+});
+
+
+test("capture source fields are reserved for quotes or a prefilled source", () => {
+  assert.equal(showsCaptureSource("note"), false);
+  assert.equal(showsCaptureSource("todo"), false);
+  assert.equal(showsCaptureSource("quote"), true);
+  assert.equal(showsCaptureSource("note", { sourceUrl: "https://example.test/article" }), true);
+});
+
+test("速记本 is found by its capture marker regardless of its historical title", () => {
+  const old = { id: "inbox", spaceId: "a", title: "收集箱", type: "doc", props: { captureInbox: true } };
+  assert.equal(CAPTURE_INBOX_TITLE, "速记本");
+  assert.equal(findCaptureInbox([{ ...old, id: "other", spaceId: "b" }, old], "a"), old);
+  assert.equal(findCaptureInbox([{ ...old, props: {}, title: "速记本" }], "a"), undefined);
 });

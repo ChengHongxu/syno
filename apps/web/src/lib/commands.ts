@@ -38,7 +38,7 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   {
     id: "capture.open",
     label: "快速捕获",
-    description: "随时记录灵感片段并写入收集箱",
+    description: "随时记录灵感片段并写入速记本",
     defaultShortcut: "Alt+N",
   },
   {

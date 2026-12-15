@@ -2,7 +2,7 @@ import { TagFilters } from "../../components/TagFilters.tsx";
 import { MAX_TAGS, parseTagQuery } from "../../lib/tags.ts";
 import { useWorkspaceTags } from "../../lib/useWorkspaceTags.ts";
 import { formatMemorySource, type MemoryItem } from "../../proposals/memory-inbox.ts";
-import { EmptyState, ModalShell } from "@syno/ui";
+import { EmptyState, ModalShell, SpaceFilterControl } from "@syno/ui";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authEpoch, callOp, getCacheAccess } from "../../lib/api.ts";
 import { getCachedDocMeta } from "../../lib/doc-cache.ts";
@@ -12,9 +12,12 @@ import {
   readPageIcon,
 } from "../../lib/page-identity.ts";
 import { formatShortcut } from "../../lib/shortcuts.ts";
+import { ShortcutHint } from "../../components/ShortcutHint.tsx";
+import type { CommandId } from "../../lib/commands.ts";
 import { FileDocIcon, TableIcon } from "../../components/icons.tsx";
 import type { Field } from "../collection/RecordPeek.tsx";
 import { buildCollectionPreview, collectionPreviewFields } from "./collection-preview.ts";
+import { formatSearchBreadcrumb, isDuplicatePreviewSnippet, tokenizeSearchHighlight } from "./search-preview.ts";
 import styles from "./SearchPalette.module.css";
 
 type EpistemicTier = "verified" | "reviewed" | "human_draft" | "agent_unreviewed" | "stale";
@@ -60,6 +63,7 @@ export interface PaletteCommand {
   label: string;
   hint: string;
   group?: string;
+  commandId?: CommandId;
   icon: React.ReactNode;
   keywords: string;
   run: () => void;
@@ -136,7 +140,7 @@ export default function SearchPalette({
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const { tags: workspaceTags } = useWorkspaceTags(open ? token : null, 10, openSeq);
   const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
-  const [selectedSpaceId, setSelectedSpaceId] = useState("");
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [hits, setHits] = useState<Hit[]>([]);
   const [searchEngine, setSearchEngine] = useState<string | null>(null);
@@ -164,7 +168,7 @@ export default function SearchPalette({
       setSelectedTags([]);
       setMemories([]);
       setFilterMode(initialFilterMode);
-      setSelectedSpaceId("");
+      setSelectedSpaceId(null);
       setVerifiedOnly(false);
       setHits([]);
       setSearchEngine(null);
@@ -340,7 +344,7 @@ export default function SearchPalette({
     );
   }, [commands, effectiveQuery]);
 
-  const terms = useMemo(() => tokenize(effectiveQuery), [effectiveQuery]);
+  const terms = useMemo(() => tokenizeSearchHighlight(effectiveQuery), [effectiveQuery]);
 
   const rows = useMemo<PaletteRow[]>(() => {
     const out: PaletteRow[] = [];
@@ -502,15 +506,12 @@ export default function SearchPalette({
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const target = e.target as HTMLElement | null;
     const isInput = target === inputRef.current;
-    const isSelect = target?.tagName === "SELECT";
 
     if (e.key === "Tab" && isInput) {
       e.preventDefault();
       cycleFilterMode(e.shiftKey ? -1 : 1);
       return;
     }
-
-    if (isSelect) return;
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -557,7 +558,7 @@ export default function SearchPalette({
         parts.unshift(parent.title || "无标题");
         parentId = parent.parentId ?? null;
       }
-      return [resolvedSpace, ...parts].join(" / ");
+      return formatSearchBreadcrumb([resolvedSpace, ...parts]);
     },
     [nodeMap, spaceNameMap, spaceName],
   );
@@ -578,7 +579,8 @@ export default function SearchPalette({
   const activeIcon = readPageIcon(activeNode?.props ?? currentMeta?.props);
   const previewTitle = activePreviewEntry?.title || currentMeta?.title || activeHitFallbackTitle || "无标题";
   const previewUpdatedAt = activePreviewEntry?.updatedAt || targetUpdatedAt;
-  const snippet = activeRow?.kind === "hit" ? activeRow.hit.snippet?.trim() : "";
+  const matchSnippet = activeRow?.kind === "hit" ? activeRow.hit.snippet?.trim() : "";
+  const snippet = isDuplicatePreviewSnippet(matchSnippet, activePreviewEntry?.lines[0]) ? "" : matchSnippet;
   const headingPath = activeRow?.kind === "hit" ? activeRow.hit.matchedHeadingPath?.trim() : "";
   const hasMatchContext = !isCollection && Boolean(snippet || headingPath);
 
@@ -607,15 +609,7 @@ export default function SearchPalette({
             className={styles.input}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              filterMode === "title"
-                ? "快速切换页面（输入页面标题）…"
-                : selectedSpaceId
-                  ? `在「${spaces?.find((s) => s.id === selectedSpaceId)?.name ?? spaceName ?? "空间"}」中搜索笔记、记忆或 #标签…`
-                  : spaces && spaces.length > 1
-                    ? "搜索笔记、记忆或 #标签，输入 > 运行命令…"
-                    : `在 ${spaceName || "工作空间"} 中搜索笔记、记忆或 #标签…`
-            }
+            placeholder="搜索文档、块、命令…"
             aria-label="搜索或输入命令"
             data-testid="search-palette-input"
             data-focus-ring="none"
@@ -637,7 +631,7 @@ export default function SearchPalette({
           <kbd className={styles.esc}>{formatShortcut("Esc")}</kbd>
         </div>
 
-        {/* 筛选条：类型 chips + 空间下拉 + 右侧预览开关 */}
+        {/* 筛选条：类型 chips + 右侧预览开关 */}
         <div className={styles.filterBar}>
           <div className={styles.filterLeft}>
             <div
@@ -673,31 +667,6 @@ export default function SearchPalette({
                 </button>
               ))}
             </div>
-
-            {spaces && spaces.length > 0 && (
-              <>
-                <span className={styles.filterDivider} aria-hidden />
-                <select
-                  id="search-space-select"
-                  name="searchSpaceId"
-                  className={styles.spaceSelect}
-                  aria-label="按空间筛选"
-                  data-testid="search-space-select"
-                  value={selectedSpaceId}
-                  onChange={(e) => {
-                    setSelectedSpaceId(e.target.value);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <option value="">全部空间</option>
-                  {spaces.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </>
-            )}
 
             {effectiveMode !== "commands" && (
               <>
@@ -735,6 +704,15 @@ export default function SearchPalette({
             </button>
           )}
         </div>
+
+        {effectiveMode !== "commands" && spaces && spaces.length > 0 && (
+          <div className={styles.spaceFilters}>
+            <SpaceFilterControl spaces={spaces} value={selectedSpaceId} onChange={(spaceId) => {
+              setSelectedSpaceId(spaceId);
+              inputRef.current?.focus();
+            }} />
+          </div>
+        )}
 
         {effectiveMode !== "commands" && (workspaceTags.length > 0 || activeTags.length > 0) && (
           <div className={styles.tagBar}>
@@ -791,7 +769,9 @@ export default function SearchPalette({
                               {highlight(row.command.label, terms)}
                             </span>
                           </span>
-                          <span className={styles.cmdHint}>{row.command.hint}</span>
+                          {row.command.commandId
+                            ? <ShortcutHint commandId={row.command.commandId} />
+                            : <span className={styles.cmdHint}>{row.command.hint}</span>}
                         </span>
                       </button>
                     ) : row.kind === "memory" ? (
@@ -822,151 +802,141 @@ export default function SearchPalette({
 
           {previewActive && (
             <aside className={styles.previewPane} aria-label="选中项预览" data-testid="search-preview-pane">
-              {!activeRow ? (
-                <p className={styles.previewMuted}>选择左侧结果以预览页面内容或命令说明。</p>
-              ) : activeRow.kind === "command" ? (
-                <div className={styles.previewCommandCard}>
-                  <span className={styles.previewCommandIcon} aria-hidden>
-                    {activeRow.command.icon}
-                  </span>
-                  <h3 className={styles.previewTitle}>{activeRow.command.label}</h3>
-                  <p className={styles.previewCommandHint}>{activeRow.command.hint}</p>
-                  <button
-                    type="button"
-                    className={styles.previewOpenBtn}
-                    onClick={() => executeRow(activeRow)}
-                  >
-                    <span>执行命令</span>
-                    <kbd className={styles.footerKbd}>{formatShortcut("Enter")}</kbd>
-                  </button>
-                </div>
-              ) : activeRow.kind === "memory" ? (
-                <>
-                  <h3 className={styles.previewTitle}>{MEMORY_GROUP}</h3>
-                  <p className={styles.memoryContent}>{highlight(activeRow.memory.content, terms)}</p>
-                  {activeRow.memory.tags.length > 0 && (
-                    <p className={styles.previewMuted}>{activeRow.memory.tags.map((tag) => "#" + tag).join(" ")}</p>
-                  )}
-                  <p className={styles.previewMuted}>
-                    有效期 {memoryDate.format(new Date(activeRow.memory.validFrom))} 至 {activeRow.memory.validTo
-                      ? memoryDate.format(new Date(activeRow.memory.validTo)) : "长期"}
-                  </p>
-                  <section aria-label="来源出处">
-                    <h4 className={styles.previewMuted}>来源出处</h4>
-                    <ul>
-                      {activeRow.memory.sourceRefs.map((ref) => (
-                        <li key={ref} title={ref}>{formatMemorySource(ref, (id) => nodeMap.get(id)?.title).label}</li>
-                      ))}
-                    </ul>
-                  </section>
-                  <button type="button" className={styles.previewOpenBtn} onClick={() => executeRow(activeRow)}>
-                    <span>在收件箱打开</span>
-                    <kbd className={styles.footerKbd}>{formatShortcut("Enter")}</kbd>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <div className={styles.previewBreadcrumb}>
-                    {buildBreadcrumb(activeRow.hit.nodeId, activeRow.hit.spaceId)}
-                  </div>
-                  <div className={styles.previewTitleRow}>
-                    <span className={styles.previewDocIcon} aria-hidden>
-                      {activeIcon || (isCollection ? <TableIcon size={20} /> : <FileDocIcon size={20} />)}
+              <div className={styles.previewContent}>
+                {!activeRow ? (
+                  <p className={styles.previewMuted}>选择左侧结果以预览页面内容或命令说明。</p>
+                ) : activeRow.kind === "command" ? (
+                  <div className={styles.previewCommandCard}>
+                    <span className={styles.previewCommandIcon} aria-hidden>
+                      {activeRow.command.icon}
                     </span>
-                    <h3 className={styles.previewTitle}>
-                      {previewTitle}
-                    </h3>
+                    <h3 className={styles.previewTitle}>{activeRow.command.label}</h3>
+                    <p className={styles.previewCommandHint}>{activeRow.command.hint}</p>
                   </div>
-
-                  {(previewUpdatedAt || activeRow.hit.epistemicTier) && (
-                    <div className={styles.previewMetaRow}>
-                      {previewUpdatedAt && (
-                        <span className={styles.previewMeta}>
-                          最近编辑 ·{" "}
-                          {formatRelativeTimeZh(previewUpdatedAt)}
-                        </span>
-                      )}
-                      {activeRow.hit.epistemicTier && EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier] && (
-                        <span
-                          className={styles.epistemicBadge}
-                          data-tier={activeRow.hit.epistemicTier}
-                        >
-                          {EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier]}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {activeRow.hit.staleReason && (
-                    <p className={styles.previewStaleNotice}>
-                      过期说明：{activeRow.hit.staleReason}
-                    </p>
-                  )}
-
-                  {hasMatchContext && (
-                    <div className={styles.previewSnippetCard}>
-                      <span className={styles.previewSnippetLabel}>
-                        {headingPath ? highlight(headingPath, terms) : "命中片段"}
-                      </span>
-                      {snippet && <p className={styles.previewSnippetText}>{highlight(snippet, terms)}</p>}
-                    </div>
-                  )}
-
-                  {isCollection ? (
-                    <>
-                      {previewFields && previewFields.tags.length > 0 && (
-                        <ul className={styles.previewFields} aria-label="数据库字段">
-                          {previewFields.tags.map(({ id, label }) => <li key={id} title={label}>{label}</li>)}
-                          {previewFields.remaining > 0 && <li>+{previewFields.remaining}</li>}
-                        </ul>
-                      )}
-                      {collection && collection.records.length > 0 ? (
-                        <ul className={styles.previewRecords} aria-label="记录预览">
-                          {collection.records.map(({ id, title, summary }) => (
-                            <li key={id}>
-                              <span title={title}>{title}</span>
-                              {summary && <small title={summary}>{summary}</small>}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className={styles.previewMuted}>
-                          {collection ? "暂无记录，打开后可新建"
-                            : activePreviewEntry?.status === "error" ? "暂无法读取记录预览。"
-                            : "正在加载记录预览…"}
-                        </p>
-                      )}
-                    </>
-                  ) : activePreviewEntry?.lines.length ? (
-                    <div className={styles.previewBlocks}>
-                      {activePreviewEntry.lines.map((line, idx) => (
-                        <p key={idx} className={styles.previewParagraph}>
-                          {highlight(line, terms)}
-                        </p>
-                      ))}
-                    </div>
-                  ) : !hasMatchContext ? (
+                ) : activeRow.kind === "memory" ? (
+                  <>
+                    <h3 className={styles.previewTitle}>{MEMORY_GROUP}</h3>
+                    <p className={styles.memoryContent}>{highlight(activeRow.memory.content, terms)}</p>
+                    {activeRow.memory.tags.length > 0 && (
+                      <p className={styles.previewMuted}>{activeRow.memory.tags.map((tag) => "#" + tag).join(" ")}</p>
+                    )}
                     <p className={styles.previewMuted}>
-                      {!activePreviewEntry ? "正在加载页面预览…"
-                        : activePreviewEntry.status === "error"
-                        ? "暂无法读取正文预览，按回车直接打开页面。"
-                        : "此页面暂无正文预览内容。"}
+                      有效期 {memoryDate.format(new Date(activeRow.memory.validFrom))} 至 {activeRow.memory.validTo
+                        ? memoryDate.format(new Date(activeRow.memory.validTo)) : "长期"}
                     </p>
-                  ) : null}
+                    <section aria-label="来源出处">
+                      <h4 className={styles.previewMuted}>来源出处</h4>
+                      <ul>
+                        {activeRow.memory.sourceRefs.map((ref) => (
+                          <li key={ref} title={ref}>{formatMemorySource(ref, (id) => nodeMap.get(id)?.title).label}</li>
+                        ))}
+                      </ul>
+                    </section>
+                  </>
+                ) : (
+                  <>
+                    <div className={styles.previewBreadcrumb}>
+                      {buildBreadcrumb(activeRow.hit.nodeId, activeRow.hit.spaceId)}
+                    </div>
+                    <div className={styles.previewTitleRow}>
+                      <span className={styles.previewDocIcon} aria-hidden>
+                        {activeIcon || (isCollection ? <TableIcon size={20} /> : <FileDocIcon size={20} />)}
+                      </span>
+                      <h3 className={styles.previewTitle}>
+                        {previewTitle}
+                      </h3>
+                    </div>
 
-                  {hasMatchContext && !activePreviewEntry && (
-                    <p className={styles.previewPending} role="status">正在补充正文…</p>
-                  )}
+                    {(previewUpdatedAt || activeRow.hit.epistemicTier) && (
+                      <div className={styles.previewMetaRow}>
+                        {previewUpdatedAt && (
+                          <span className={styles.previewMeta}>
+                            最近编辑 ·{" "}
+                            {formatRelativeTimeZh(previewUpdatedAt)}
+                          </span>
+                        )}
+                        {activeRow.hit.epistemicTier && EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier] && (
+                          <span
+                            className={styles.epistemicBadge}
+                            data-tier={activeRow.hit.epistemicTier}
+                          >
+                            {EPISTEMIC_BADGE_LABEL[activeRow.hit.epistemicTier]}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
-                  <button
-                    type="button"
-                    className={styles.previewOpenBtn}
-                    onClick={() => executeRow(activeRow)}
-                  >
-                    <span>{isCollection ? "打开数据库" : "打开页面"}</span>
+                    {activeRow.hit.staleReason && (
+                      <p className={styles.previewStaleNotice}>
+                        过期说明：{activeRow.hit.staleReason}
+                      </p>
+                    )}
+
+                    {hasMatchContext && (
+                      <div className={styles.previewSnippetCard}>
+                        <span className={styles.previewSnippetLabel}>
+                          {headingPath ? highlight(headingPath, terms) : "命中片段"}
+                        </span>
+                        {snippet && <p className={styles.previewSnippetText}>{highlight(snippet, terms)}</p>}
+                      </div>
+                    )}
+
+                    {isCollection ? (
+                      <>
+                        {previewFields && previewFields.tags.length > 0 && (
+                          <ul className={styles.previewFields} aria-label="数据库字段">
+                            {previewFields.tags.map(({ id, label }) => <li key={id} title={label}>{label}</li>)}
+                            {previewFields.remaining > 0 && <li>+{previewFields.remaining}</li>}
+                          </ul>
+                        )}
+                        {collection && collection.records.length > 0 ? (
+                          <ul className={styles.previewRecords} aria-label="记录预览">
+                            {collection.records.map(({ id, title, summary }) => (
+                              <li key={id}>
+                                <span title={title}>{title}</span>
+                                {summary && <small title={summary}>{summary}</small>}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className={styles.previewMuted}>
+                            {collection ? "暂无记录，打开后可新建"
+                              : activePreviewEntry?.status === "error" ? "暂无法读取记录预览。"
+                              : "正在加载记录预览…"}
+                          </p>
+                        )}
+                      </>
+                    ) : activePreviewEntry?.lines.length ? (
+                      <div className={styles.previewBlocks}>
+                        {activePreviewEntry.lines.map((line, idx) => (
+                          <p key={idx} className={styles.previewParagraph}>
+                            {highlight(line, terms)}
+                          </p>
+                        ))}
+                      </div>
+                    ) : !hasMatchContext ? (
+                      <p className={styles.previewMuted}>
+                        {!activePreviewEntry ? "正在加载页面预览…"
+                          : activePreviewEntry.status === "error"
+                          ? "暂无法读取正文预览，按回车直接打开页面。"
+                          : "此页面暂无正文预览内容。"}
+                      </p>
+                    ) : null}
+
+                    {hasMatchContext && !activePreviewEntry && (
+                      <p className={styles.previewPending} role="status">正在补充正文…</p>
+                    )}
+
+                  </>
+                )}
+              </div>
+              {activeRow && (
+                <footer className={styles.previewFooter}>
+                  <button type="button" className={styles.previewOpenBtn} onClick={() => executeRow(activeRow)}>
+                    <span>{activeRow.kind === "command" ? "执行命令" : activeRow.kind === "memory" ? "在收件箱打开" : isCollection ? "打开数据库" : "打开页面"}</span>
                     <kbd className={styles.footerKbd}>{formatShortcut("Enter")}</kbd>
                   </button>
-                </>
+                </footer>
               )}
             </aside>
           )}
@@ -1224,29 +1194,6 @@ function extractPreviewFromNodeGet(
   }
 
   return { title, updatedAt, lines };
-}
-
-/** 与多词 AND 的切词规则保持一致 */
-function tokenize(q: string): string[] {
-  const rawParts = q.split(/\s+/).map((t) => t.trim()).filter(Boolean);
-  const seg =
-    typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-      ? new Intl.Segmenter("zh-CN", { granularity: "word" })
-      : null;
-  const out: string[] = [];
-  for (const part of rawParts) {
-    if (seg && part.length > 2 && /[一-鿿]/.test(part)) {
-      const words = [...seg.segment(part)]
-        .filter((s) => s.isWordLike)
-        .map((s) => s.segment.trim())
-        .filter(Boolean);
-      const multi = words.filter((w) => w.length >= 2 || !/[一-鿿]/.test(w));
-      out.push(...(multi.length > 0 ? multi : words));
-    } else {
-      out.push(part);
-    }
-  }
-  return [...new Set(out)].slice(0, 6);
 }
 
 function highlight(text: string, terms: string[]): React.ReactNode {

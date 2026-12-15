@@ -1,3 +1,5 @@
+import { Button, DialogFooter } from "@syno/ui";
+import { CAPTURE_NOTEBOOK_TITLE, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { TagInput } from "../components/TagInput.tsx";
 import { MAX_TAGS } from "../lib/tags.ts";
@@ -10,7 +12,7 @@ import {
   captureIsEmpty,
   prepareCaptureDraft,
   CAPTURE_INBOX_PROP,
-  CAPTURE_INBOX_TITLE,
+  showsCaptureSource,
   CAPTURE_KIND_LABEL,
   type CaptureDraft,
   type CaptureKind,
@@ -69,7 +71,7 @@ export default function QuickCapture({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
-  const [saved, setSaved] = useState<{ inboxId: string; inboxTitle: string; count: number } | null>(null);
+  const [saved, setSaved] = useState<{ spaceId: string; inboxId: string; count: number } | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -88,7 +90,11 @@ export default function QuickCapture({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const draft = prepareCaptureDraft({ kind, text, sourceUrl, sourceTitle, tags });
+  const showSource = showsCaptureSource(kind, initial);
+  const draft = prepareCaptureDraft({ kind, text, tags, ...(showSource ? { sourceUrl, sourceTitle } : {}) });
+  const localInbox = spaceId ? findCaptureInbox(nodes, spaceId) : undefined;
+  const savedInCurrentSpace = saved?.spaceId === spaceId ? saved : null;
+  const notebookId = savedInCurrentSpace?.inboxId ?? localInbox?.id;
   const empty = captureIsEmpty(draft);
 
   async function submit(e?: FormEvent) {
@@ -99,22 +105,21 @@ export default function QuickCapture({
       return;
     }
     if (!spaceId) {
-      setError("工作空间还没加载好，请稍后再试。");
+      setError(`${WORKSPACE_LABEL}还没加载好，请稍后再试。`);
       return;
     }
 
-    const localInbox = findCaptureInbox(nodes, spaceId);
     const saveOfflineDraft = () => {
       try {
         enqueueOfflineItem(principalId, {
           kind: "capture",
           spaceId,
-          preferredInboxId: localInbox?.id ?? null,
+          preferredInboxId: notebookId ?? null,
           captureKind: kind,
           text: draft.text,
           tags: draft.tags,
-          sourceUrl: sourceUrl || undefined,
-          sourceTitle: sourceTitle || undefined,
+          sourceUrl: draft.sourceUrl || undefined,
+          sourceTitle: draft.sourceTitle || undefined,
         });
       } catch (error) {
         setError(error instanceof Error ? error.message : "保存离线速记失败");
@@ -138,30 +143,28 @@ export default function QuickCapture({
     setError(null);
     try {
       const blocks = buildCaptureBlocks(draft);
-      const existingInbox = localInbox ?? await loadCaptureInbox(callOp, spaceId, token);
+      const existingId = notebookId ?? (await loadCaptureInbox(callOp, spaceId, token))?.id;
       let targetId: string;
-      let targetTitle: string;
       let created = false;
-      if (existingInbox) {
+      if (existingId) {
         await callOp(
           "node.patchBlocks",
           {
-            nodeId: existingInbox.id,
+            nodeId: existingId,
             patches: blocks.map((block) => ({ op: "insert", block })),
             ...(draft.tags.length ? { captureTags: draft.tags } : {}),
             rationale: `快速捕获：${CAPTURE_KIND_LABEL[kind]}`,
           },
           token,
         );
-        targetId = existingInbox.id;
-        targetTitle = existingInbox.title?.trim() || CAPTURE_INBOX_TITLE;
+        targetId = existingId;
       } else {
         const res = await callOp<{ node: { id: string; title?: string } }>(
           "node.create",
           {
             spaceId,
             type: "doc",
-            title: CAPTURE_INBOX_TITLE,
+            title: CAPTURE_NOTEBOOK_TITLE,
             props: { [CAPTURE_INBOX_PROP]: true },
             tags: draft.tags,
             blocks,
@@ -169,14 +172,13 @@ export default function QuickCapture({
           token,
         );
         targetId = res.node.id;
-        targetTitle = res.node.title?.trim() || CAPTURE_INBOX_TITLE;
         created = true;
       }
       onSaved(targetId, created);
       setSaved((prev) => ({
         inboxId: targetId,
-        inboxTitle: targetTitle,
-        count: (prev?.count ?? 0) + 1,
+        spaceId,
+        count: (prev?.spaceId === spaceId ? prev.count : 0) + 1,
       }));
       setText("");
       setTags([]);
@@ -204,7 +206,7 @@ export default function QuickCapture({
           </span>
           <div className={styles.titleGroup}>
             <h2 id="quick-capture-title" className={styles.title}>快速捕获</h2>
-            <p className={styles.subtitle}>先记下来，稍后到「{CAPTURE_INBOX_TITLE}」里整理</p>
+            <p className={styles.subtitle}>先记下来，稍后到「{CAPTURE_NOTEBOOK_TITLE}」里整理</p>
           </div>
           <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="关闭快速捕获">
             <XIcon size={20} />
@@ -248,7 +250,7 @@ export default function QuickCapture({
 
           <TagInput token={token} value={tags} onChange={setTags} disabled={saving} label="速记标签" />
 
-          {kind !== "todo" && (
+          {showSource && (
             <div className={styles.sourceRow}>
               <input
                 id="quick-capture-source-url"
@@ -277,34 +279,31 @@ export default function QuickCapture({
           {queuedCount > 0 && !error && (
             <div className={styles.success} role="status" data-testid="quick-capture-queued">
               <span>
-                当前离线，已存入本地离线队列（{queuedCount} 条），恢复联网后将自动同步至「{CAPTURE_INBOX_TITLE}」
+                当前离线，已存入本地离线队列（{queuedCount} 条），恢复联网后将自动同步至「{CAPTURE_NOTEBOOK_TITLE}」
               </span>
             </div>
           )}
-          {saved && !error && (
+          {savedInCurrentSpace && !error && (
             <div className={styles.success} role="status" data-testid="quick-capture-success">
-              <span>
-                已存入「{saved.inboxTitle}」{saved.count > 1 ? `（本次共 ${saved.count} 条）` : ""}
-              </span>
-              <button
-                type="button"
-                className={styles.linkBtn}
-                data-testid="quick-capture-open-inbox"
-                onClick={() => onOpenInbox(saved.inboxId)}
-              >
-                立即打开查看 →
-              </button>
+              已存入「{CAPTURE_NOTEBOOK_TITLE}」
+              {savedInCurrentSpace.count > 1 ? `（本次共 ${savedInCurrentSpace.count} 条）` : ""}
             </div>
           )}
 
-          <footer className={styles.footer}>
-            <span className={styles.hint}>
-              <kbd>{formatShortcut("Mod+Enter")}</kbd> 保存 · <kbd>{formatShortcut("Esc")}</kbd> 关闭
-            </span>
-            <button type="submit" className={styles.primaryBtn} disabled={empty || saving}>
-              {saving ? "保存中…" : "存入速记本"}
-            </button>
-          </footer>
+          <DialogFooter className={styles.footer} hint={
+            <span className={styles.hint}><kbd>{formatShortcut("Mod+Enter")}</kbd> 保存</span>
+          }>
+            {notebookId && (
+              <Button type="button" variant="secondary" size="sm" data-testid="quick-capture-open-inbox"
+                disabled={saving} onClick={() => onOpenInbox(notebookId)}>
+                打开{CAPTURE_NOTEBOOK_TITLE} ↗
+              </Button>
+            )}
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>关闭</Button>
+            <Button type="submit" variant="primary" size="sm" disabled={empty || saving}>
+              {saving ? "保存中…" : `存入${CAPTURE_NOTEBOOK_TITLE}`}
+            </Button>
+          </DialogFooter>
         </form>
       </div>
     </>

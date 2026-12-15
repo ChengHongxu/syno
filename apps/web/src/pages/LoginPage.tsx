@@ -264,7 +264,7 @@ export default function LoginPage({ authStatus, connectionMessage, onRetryConnec
         {mode === "bootstrap" && (
           <form onSubmit={submitBootstrap} className={styles.form} noValidate>
             <label className={styles.label} htmlFor="boot-ws">
-              工作空间名称
+              工作区名称
             </label>
             <input
               id="boot-ws"

@@ -37,12 +37,14 @@ async function execAs<T = unknown>(
   principalId: string,
   op: string,
   input: Record<string, unknown>,
+  actByPrincipalId?: string,
 ): Promise<T> {
-  const row = (
-    await queryFixture<PrincipalRow>(pool, "select * from principals where id = $1", [principalId])
-  ).rows[0]!;
+  const { rows } = await queryFixture<PrincipalRow>(pool, "select * from principals where id = any($1::text[])", [
+    actByPrincipalId ? [principalId, actByPrincipalId] : [principalId],
+  ]);
   const ctx: OpContext = {
-    principal: row,
+    principal: rows.find((row) => row.id === principalId)!,
+    actByPrincipal: rows.find((row) => row.id === actByPrincipalId),
     credentialId: null,
     sessionId: null,
     pool,
@@ -383,11 +385,13 @@ test("公开分享页 SSR 渲染 node.props.icon、cover（含 /api/files 重写
 });
 
 test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛选一致", async () => {
+  const longBody = "片段".repeat(100);
   const createdA: string[] = [];
   for (let i = 1; i <= 5; i++) {
     const id = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
       spaceId: spaceA,
       title: `分页回收站A-${i}`,
+      blocks: [{ type: "paragraph", text: longBody }],
     })).node.id;
     await execAs(editorId, "node.delete", { nodeId: id });
     createdA.push(id);
@@ -397,7 +401,16 @@ test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛�
     const id = (await execAs<{ node: { id: string } }>(editorId, "node.create", {
       spaceId: spaceB,
       title: `分页回收站B-${i}`,
+      blocks: [
+        { type: "paragraph", text: "可见首段" },
+        { id: "RESTRICTED_TRASH_BLOCK", type: "paragraph", text: "受限正文" },
+      ],
     })).node.id;
+    if (i === 1) {
+      await execAs(editorId, "blockAcl.upsert", {
+        nodeId: id, blockId: "RESTRICTED_TRASH_BLOCK", subject: `principal:${limitedViewerId}`, effect: "deny_read",
+      });
+    }
     await execAs(editorId, "node.delete", { nodeId: id });
     createdB.push(id);
   }
@@ -409,12 +422,14 @@ test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛�
     offset: number;
     limit: number;
     hasMore: boolean;
-  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 0 });
+  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 0, includeExcerpt: true });
   assert.equal(page1.total, 7);
   assert.equal(page1.offset, 0);
   assert.equal(page1.limit, 3);
   assert.equal(page1.nodes.length, 3);
   assert.equal(page1.hasMore, true);
+  assert.equal(page1.nodes.find((n) => n.id === createdB[0])?.excerpt, "可见首段 受限正文");
+  assert.equal(page1.nodes.find((n) => n.spaceId === spaceA)?.excerpt, longBody.slice(0, 160));
 
   const page2 = await execAs<{
     nodes: TrashNodeView[];
@@ -422,11 +437,12 @@ test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛�
     offset: number;
     limit: number;
     hasMore: boolean;
-  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 3 });
+  }>(editorId, "node.listTrash", { query: "分页回收站", limit: 3, offset: 3, includeExcerpt: true });
   assert.equal(page2.total, 7);
   assert.equal(page2.offset, 3);
   assert.equal(page2.nodes.length, 3);
   assert.equal(page2.hasMore, true);
+  assert.ok(page2.nodes.every((n) => n.excerpt === longBody.slice(0, 160)));
 
   const page3 = await execAs<{
     nodes: TrashNodeView[];
@@ -439,6 +455,7 @@ test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛�
   assert.equal(page3.offset, 6);
   assert.equal(page3.nodes.length, 1);
   assert.equal(page3.hasMore, false);
+  assert.equal(page3.nodes[0]?.excerpt, undefined);
 
   const allPagedIds = [...page1.nodes, ...page2.nodes, ...page3.nodes].map((n) => n.id);
   assert.equal(new Set(allPagedIds).size, 7);
@@ -459,10 +476,27 @@ test("node.listTrash：真实 total、offset/limit 分页与 spaceId/query 筛�
     nodes: TrashNodeView[];
     total: number;
     hasMore: boolean;
-  }>(limitedViewerId, "node.listTrash", { query: "分页回收站", limit: 10, offset: 0 });
+  }>(limitedViewerId, "node.listTrash", { query: "分页回收站", limit: 10, offset: 0, includeExcerpt: true });
   assert.equal(limitedPage.total, 2);
   assert.equal(limitedPage.hasMore, false);
   assert.deepEqual(limitedPage.nodes.map((n) => n.id).sort(), [...createdB].sort());
+  assert.equal(limitedPage.nodes.find((n) => n.id === createdB[0])?.excerpt, "");
+  assert.equal(limitedPage.nodes.find((n) => n.id === createdB[1])?.excerpt, "可见首段 受限正文");
+
+  const restrictedQuery = { spaceId: spaceB, query: "分页回收站B-1", includeExcerpt: true };
+  const delegated = await execAs<{ nodes: TrashNodeView[] }>(editorId, "node.listTrash", restrictedQuery, limitedViewerId);
+  assert.equal(delegated.nodes[0]?.excerpt, "");
+
+  const ownerGrant = ulid();
+  await queryFixture(pool, `insert into grants (id, workspace_id, subject, relation, object, granted_by)
+    values ($1,$2,$3,'owner',$4,$5)`,
+  [ownerGrant, workspaceId, `principal:${limitedViewerId}`, `node:${createdB[0]}`, editorId]);
+  try {
+    const promoted = await execAs<{ nodes: TrashNodeView[] }>(limitedViewerId, "node.listTrash", restrictedQuery);
+    assert.equal(promoted.nodes[0]?.excerpt, "可见首段 受限正文");
+  } finally {
+    await queryFixture(pool, "delete from grants where id = $1", [ownerGrant]);
+  }
 });
 
 test("node.emptyTrash：服务端批量清空（支持筛选/多页/子孙级联）并严格遵守 ACL 与 Agent L3 审批", async () => {

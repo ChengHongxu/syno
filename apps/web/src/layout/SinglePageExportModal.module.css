@@ -286,84 +286,13 @@
   line-height: 1.4;
 }
 
-/* === 底部操作区 === */
-
-.footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-sm);
-  padding: var(--space-md) var(--space-lg);
-  border-top: 1px solid var(--hairline);
-}
-
-.cancelBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: var(--control-md);
-  padding: 0 var(--space-md);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background var(--dur-hover) ease, color var(--dur-hover) ease;
-}
-
-.cancelBtn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.cancelBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.exportBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: var(--control-md);
-  padding: 0 var(--space-lg);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-ink);
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background var(--dur-hover) ease, opacity var(--dur-hover) ease;
-}
-
-.exportBtn:hover:not(:disabled) {
-  background: var(--btn-primary-bg-hover);
-}
-
-.exportBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.exportBtn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .closeBtn,
   .select,
   .switchBtn,
   .switchThumb,
   .advancedToggle,
-  .advancedChevron,
-  .cancelBtn,
-  .exportBtn {
+  .advancedChevron {
     transition: none;
   }
 }

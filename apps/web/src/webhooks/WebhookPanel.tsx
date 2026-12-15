@@ -618,7 +618,7 @@ export default function WebhookPanel({
                     <div className={styles.previewBox}>
                       <div className={styles.previewSummary}>规则生效范围：{preview.summary}</div>
                       <div className={styles.previewMeta}>
-                        试跑工作空间最近 {preview.scannedCount} 条事件，命中 {preview.matchedCount} 条
+                        试跑工作区最近 {preview.scannedCount} 条事件，命中 {preview.matchedCount} 条
                       </div>
                       {preview.samples.length > 0 && (
                         <div className={styles.sampleList}>
@@ -735,7 +735,7 @@ export default function WebhookPanel({
 
               {deliveries.length === 0 ? (
                 <EmptyState>
-                  尚无投递记录。点击上方「发送测试推送」或在工作空间修改满足过滤规则的文档即可触发。
+                  尚无投递记录。点击上方「发送测试推送」或在工作区修改满足过滤规则的文档即可触发。
                 </EmptyState>
               ) : (
                 <div className={styles.deliveryList}>

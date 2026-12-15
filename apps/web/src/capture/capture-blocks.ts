@@ -13,15 +13,18 @@ import { extractCaptureTags, normalizeTags } from "../lib/tags.ts";
 
 export type CaptureKind = "note" | "todo" | "quote";
 
+export function showsCaptureSource(kind: CaptureKind, initial?: Partial<CaptureDraft>) {
+  return kind === "quote" || Boolean(initial?.sourceUrl || initial?.sourceTitle);
+}
+
 export const CAPTURE_KIND_LABEL: Record<CaptureKind, string> = {
   note: "闪念",
   todo: "待办",
   quote: "摘录",
 };
 
-/** 速记本（历史版本称「收集箱」）节点的标记：props.captureInbox === true */
-export const CAPTURE_INBOX_PROP = "captureInbox";
-export const CAPTURE_INBOX_TITLE = "速记本";
+export { CAPTURE_INBOX_PROP, CAPTURE_PARAM_KEYS, readCaptureParams } from "./capture-params.ts";
+export { CAPTURE_NOTEBOOK_TITLE as CAPTURE_INBOX_TITLE } from "../lib/domain-labels.ts";
 
 type Inline =
   | { type: "text"; text: string; marks?: (string | { type: string; attrs: Record<string, unknown> })[] }
@@ -141,33 +144,3 @@ export function buildCaptureBlocks(draft: CaptureDraft, now = new Date()): Captu
 export function captureIsEmpty(draft: CaptureDraft): boolean {
   return draft.text.trim().length === 0 && !safeUrl(draft.sourceUrl);
 }
-
-/**
- * 系统分享面板（Web Share Target）与 PWA 快捷方式带进来的参数。
- * 读完后由调用方把它们从地址栏抹掉，避免刷新重复弹出。
- */
-export function readCaptureParams(search: string): { open: boolean; draft: Partial<CaptureDraft> } {
-  const p = new URLSearchParams(search);
-  const title = p.get("capture_title") ?? "";
-  const text = p.get("capture_text") ?? "";
-  let url = p.get("capture_url") ?? "";
-  // 不少安卓应用把链接塞在 text 里
-  if (!url) {
-    const m = text.match(/https?:\/\/\S+/);
-    if (m) url = m[0];
-  }
-  const open = p.get("capture") === "1" || !!(title || text || url);
-  if (!open) return { open: false, draft: {} };
-  const bodyText = url ? text.replace(url, "").trim() : text;
-  return {
-    open: true,
-    draft: {
-      kind: url ? "quote" : "note",
-      text: bodyText,
-      sourceUrl: url || undefined,
-      sourceTitle: title || undefined,
-    },
-  };
-}
-
-export const CAPTURE_PARAM_KEYS = ["capture", "capture_title", "capture_text", "capture_url"];

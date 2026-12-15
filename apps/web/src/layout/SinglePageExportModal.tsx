@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
-import { ModalShell } from "@syno/ui";
+import { Button, DialogFooter, ModalShell } from "@syno/ui";
 import styles from "./SinglePageExportModal.module.css";
 
 export type ExportBlockIdMode = "none" | "referenced" | "all";
@@ -224,26 +224,14 @@ export const SinglePageExportModal: React.FC<SinglePageExportModalProps> = ({
           )}
         </div>
 
-        <div className={styles.footer}>
-          <button
-            type="button"
-            className={styles.cancelBtn}
-            onClick={onClose}
-            disabled={busy}
-            data-testid="export-cancel-btn"
-          >
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={busy} data-testid="export-cancel-btn">
             取消
-          </button>
-          <button
-            type="submit"
-            className={styles.exportBtn}
-            disabled={busy}
-            aria-busy={busy || undefined}
-            data-testid="export-confirm-btn"
-          >
+          </Button>
+          <Button type="submit" variant="primary" disabled={busy} aria-busy={busy || undefined} data-testid="export-confirm-btn">
             {confirmLabel}
-          </button>
-        </div>
+          </Button>
+        </DialogFooter>
       </form>
     </ModalShell>
   );

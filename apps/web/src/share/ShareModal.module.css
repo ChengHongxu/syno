@@ -12,6 +12,7 @@
   top: var(--space-3xl);
   right: var(--space-lg);
   width: 460px;
+  box-sizing: border-box;
   max-width: calc(100vw - var(--space-2xl));
   max-height: min(640px, calc(100vh - 68px));
   display: flex;
@@ -338,6 +339,12 @@
 }
 
 /* === 成员列表 === */
+
+.actorCounts {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  margin: 0;
+}
 
 .memberList {
   list-style: none;

@@ -1,14 +1,16 @@
-import { Button, Input } from "@syno/ui";
-import { formatShortcut } from "../lib/shortcuts.ts";
+import { Button, DialogFooter, Input, RadioGroup, Select, Tabs } from "@syno/ui";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
-import { lazy, Suspense, useState, useEffect, useCallback, useId, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import type { AgentDispatchDetail } from "../layout/shell/types.ts";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
-import { formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView } from "./agent-tasks.ts";
+import { formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView, agentDetailTab } from "./agent-tasks.ts";
+import { AGENT_TRUST_LEVELS, DISPATCH_TASK_LABEL, formatPresenceStatus, formatPrincipalAccountStatus, formatRiskLevel, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
+import { AppLink } from "../router/AppLink.tsx";
+import { navigate, useRoute } from "../router/router.ts";
 import { TagInput } from "../components/TagInput.tsx";
 import styles from "./AgentPage.module.css";
 
@@ -110,22 +112,10 @@ interface SpaceSummary {
   name: string;
 }
 
-const TRUST_STAGES = [
-  { value: 0, title: "L0 只读观察", description: "读取和检索已有知识，写操作受限或需审批。" },
-  { value: 1, title: "L1 草稿与评论", description: "在授权范围内直接写草稿或评论，L2 和 L3 操作需人工审批。" },
-  { value: 2, title: "L2 审阅协作", description: "通过日常协作积累信任，L2 和 L3 修改生成提案待审。" },
-  { value: 3, title: "L3 协同免审", description: "授权范围内可直接执行 L2 可逆操作，L3 高风险操作仍需人工审批。" },
-] as const;
-
-const MANUAL_TRUST_STAGE = {
-  value: 4,
-  title: "L4 手动高信任",
-  description: TRUST_STAGES[3].description,
-};
+const TRUST_STAGES = AGENT_TRUST_LEVELS.map((stage, value) => ({ ...stage, value }));
 
 function trustStageFor(level: number) {
-  if (level >= MANUAL_TRUST_STAGE.value) return MANUAL_TRUST_STAGE;
-  return TRUST_STAGES.findLast((stage) => stage.value <= level) ?? TRUST_STAGES[0];
+  return TRUST_STAGES[Math.min(level, TRUST_STAGES.length - 1)] ?? TRUST_STAGES[0]!;
 }
 
 function TrustStagePicker({ value, label, disabled, onChange }: {
@@ -134,31 +124,21 @@ function TrustStagePicker({ value, label, disabled, onChange }: {
   disabled: boolean;
   onChange: (value: number) => void;
 }) {
-  const name = useId();
-  const current = trustStageFor(value);
   return (
-    <fieldset className={styles.trustStages} disabled={disabled}>
-      <legend className={styles.label}>{label}</legend>
-      <div className={styles.trustGrid}>
-        {TRUST_STAGES.map((stage) => (
-          <label className={styles.trustStage} key={stage.value}>
-            <input
-              type="radio"
-              name={name}
-              checked={Math.min(current.value, TRUST_STAGES[3].value) === stage.value}
-              onChange={() => onChange(stage.value)}
-              aria-label={stage.title}
-              aria-description={stage.description}
-            />
-            <strong>{stage.title}</strong>
-            <span>{stage.description}</span>
-          </label>
-        ))}
-      </div>
-      {current === MANUAL_TRUST_STAGE && (
-        <p className={styles.hint}>当前为 {current.title}档，适用上方协同免审规则。</p>
-      )}
-    </fieldset>
+    <div className={styles.trustStages}>
+      <h3 className={styles.sectionTitle}>{label}</h3>
+      <RadioGroup
+        aria-label={label}
+        disabled={disabled}
+        value={String(trustStageFor(value).value)}
+        onChange={(level) => onChange(Number(level))}
+        options={TRUST_STAGES.map((stage) => ({
+          value: String(stage.value),
+          label: <span className={styles.trustStageText}><strong>{stage.label}</strong><span>{stage.summary}</span></span>,
+        }))}
+      />
+      {value > 3 && <p className={styles.hint}>当前账号保留旧版手动高信任配置，适用 T3 审批规则。</p>}
+    </div>
   );
 }
 
@@ -177,16 +157,23 @@ interface Props {
   onDispatchAgent?: (agentId?: string) => void;
 }
 
-type View = "list" | "create" | "detail";
-type ListTab = "agents" | "tasks";
 
 export default function AgentPage({
   token, onClose, onOpenPermissions, embedded = false, page = false, presence, agentRefreshKey = 0, onDispatchAgent = dispatchAgentTask,
 }: Props) {
-  const [view, setView] = useState<View>("list");
-  const [listTab, setListTab] = useState<ListTab>("agents");
+  const route = useRoute();
+  const agentsRoute = page && route.kind === "agents" ? route : null;
+  const [localAgentId, setLocalAgentId] = useState<string | null>(null);
+  const [localTab, setLocalTab] = useState("overview");
+  const [createRoute, setCreateRoute] = useState<typeof route | null>(null);
+  const [embeddedListTab, setEmbeddedListTab] = useState<"agents" | "tasks">("agents");
+  const listTab = page ? (agentsRoute?.view === "tasks" ? "tasks" : "agents") : embeddedListTab;
+  const agentId = agentsRoute?.agentId ?? (page ? null : localAgentId);
+  const detailTab = agentDetailTab(agentsRoute?.tab ?? localTab);
+  const view = agentId ? "detail" : createRoute === route ? "create" : "list";
+  useEffect(() => setCreateRoute(null), [route]);
   const [agents, setAgents] = useState<AgentView[]>([]);
-  const [selected, setSelected] = useState<AgentView | null>(null);
+  const selected = agents.find((agent) => agent.id === agentId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [quickStartOpen, setQuickStartOpen] = useState(false);
@@ -306,13 +293,28 @@ export default function AgentPage({
   }
 
   function openDetail(agent: AgentView) {
-    setSelected(agent);
-    setView("detail");
+    setCreateRoute(null);
+    if (page) navigate({ kind: "agents", agentId: agent.id });
+    else {
+      setLocalTab("overview");
+      setLocalAgentId(agent.id);
+    }
+  }
+
+  function backToList() {
+    setCreateRoute(null);
+    if (page) navigate({ kind: "agents" });
+    else setLocalAgentId(null);
   }
 
   return (
     <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label={page ? "Agents" : "Agent 管理"}
       className={[styles.panel, embedded && styles.panelEmbedded, page && styles.panelPage].filter(Boolean).join(" ")}>
+      {view !== "list" && (
+        <div className={styles.breadcrumb}>
+          <Button type="button" variant="ghost" size="sm" onClick={backToList}>← 返回</Button>
+        </div>
+      )}
       <header className={styles.header}>
         <h2 className={styles.title}>
           {view === "list" && (page ? "Agents" : "Agent 管理")}
@@ -323,9 +325,7 @@ export default function AgentPage({
         <div className={styles.headerActions}>
           {view === "list" && (
             <>
-              {listTab === "agents" && (
-                <Button type="button" size="sm" variant="primary" onClick={() => onDispatchAgent()}>派发任务</Button>
-              )}
+              <Button type="button" size="sm" variant="primary" onClick={() => onDispatchAgent()}>{DISPATCH_TASK_LABEL}</Button>
               <button
                 type="button"
                 className={styles.createBtn}
@@ -336,7 +336,7 @@ export default function AgentPage({
               <button
                 type="button"
                 className={styles.createBtn}
-                onClick={() => setView("create")}
+                onClick={() => setCreateRoute(route)}
               >
                 + 新建 Agent
               </button>
@@ -350,24 +350,8 @@ export default function AgentPage({
               disabled={selected.status !== "active"}
               onClick={() => onDispatchAgent(selected.id)}
             >
-              向该 Agent 派发任务
+              {DISPATCH_TASK_LABEL}
             </Button>
-          )}
-          {freezeState?.agentsFrozen === false && (
-            <button
-              type="button"
-              className={styles.createBtn}
-              disabled={freezeBusy}
-              data-testid="agent-freeze-toggle-btn"
-              onClick={() => setFreezeConfirmOpen(true)}
-            >
-              {freezeBusy ? "处理中…" : "全局急停"}
-            </button>
-          )}
-          {view !== "list" && (
-            <button className={styles.backBtn} onClick={() => { setView("list"); setSelected(null); }}>
-              ← 返回
-            </button>
           )}
           {!embedded && (
             <button className={styles.closeBtn} onClick={onClose} aria-label="关闭"><XIcon /></button>
@@ -375,6 +359,14 @@ export default function AgentPage({
         </div>
       </header>
 
+      {view === "list" && freezeState?.agentsFrozen === false && (
+        <div className={styles.dangerZone}>
+          <Button type="button" size="sm" variant="danger" disabled={freezeBusy}
+            data-testid="agent-freeze-toggle-btn" onClick={() => setFreezeConfirmOpen(true)}>
+            {freezeBusy ? "处理中…" : "全局急停"}
+          </Button>
+        </div>
+      )}
       {freezeState?.agentsFrozen && (
         <div className={styles.freezeBanner} data-testid="agent-freeze-banner" role="status">
           <div className={styles.freezeBannerText}>
@@ -407,7 +399,7 @@ export default function AgentPage({
             className={styles.subTab}
             data-active={listTab === "agents" ? "true" : undefined}
             data-testid="agent-tab-agents"
-            onClick={() => setListTab("agents")}
+            onClick={() => page ? navigate({ kind: "agents" }) : setEmbeddedListTab("agents")}
           >
             Agent 列表（{agents.length}）
           </button>
@@ -418,7 +410,7 @@ export default function AgentPage({
             className={styles.subTab}
             data-active={listTab === "tasks" ? "true" : undefined}
             data-testid="agent-tab-tasks"
-            onClick={() => setListTab("tasks")}
+            onClick={() => page ? navigate({ kind: "agents", view: "tasks" }) : setEmbeddedListTab("tasks")}
           >
             任务队列{tasks.length > 0 ? `（${tasks.length}）` : ""}
           </button>
@@ -434,7 +426,6 @@ export default function AgentPage({
             error={error}
             onRetry={loadAgents}
             onSelect={openDetail}
-            onDispatchAgent={onDispatchAgent}
           />
         )}
         {view === "list" && listTab === "tasks" && (
@@ -447,7 +438,6 @@ export default function AgentPage({
             onChangeFilter={setTaskStatusFilter}
             onRefresh={() => void loadTasks(taskStatusFilter)}
             onCancelTask={(id) => void cancelTask(id)}
-            onDispatchAgent={() => onDispatchAgent()}
           />
         )}
         {view === "create" && (
@@ -455,20 +445,29 @@ export default function AgentPage({
             token={token}
             onCreated={(agent) => {
               setAgents((prev) => [agent, ...prev]);
-              setSelected(agent);
-              setView("detail");
+              openDetail(agent);
             }}
-            onCancel={() => setView("list")}
+            onCancel={backToList}
           />
+        )}
+        {view === "detail" && !selected && (
+          <p className={styles.state} role={error ? "alert" : "status"}>
+            {loading ? "正在加载 Agent…" : error ?? "找不到此 Agent"}
+          </p>
         )}
         {view === "detail" && selected && (
           <AgentDetail
             key={selected.id}
             agent={selected}
+            presence={presence?.find((entry) => entry.kind === "agent" && entry.principalId === selected.id)}
+            tab={detailTab}
+            onTabChange={(tab) => {
+              if (page) navigate({ kind: "agents", agentId: selected.id, tab: tab === "overview" ? undefined : tab });
+              else setLocalTab(tab);
+            }}
             token={token}
             onOpenPermissions={onOpenPermissions}
             onUpdated={(updated) => {
-              setSelected((current) => current?.id === updated.id ? updated : current);
               setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
             }}
           />
@@ -508,7 +507,7 @@ export default function AgentPage({
 /* ── List ─────────────────────────────────────────────────────── */
 
 function AgentList({
-  agents, presence, loading, error, onRetry, onSelect, onDispatchAgent,
+  agents, presence, loading, error, onRetry, onSelect,
 }: {
   agents: AgentView[];
   presence?: PresenceEntry[];
@@ -516,8 +515,74 @@ function AgentList({
   error: string | null;
   onRetry: () => void;
   onSelect: (a: AgentView) => void;
-  onDispatchAgent: (agentId: string) => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "online" | "active" | "suspended">("all");
+  const onlineById = new Map(presence?.filter((entry) => entry.kind === "agent").map((entry) => [entry.principalId, entry]));
+  const visibleAgents = agents.filter((agent) => (
+    `${agent.displayName} @${agent.handle} ${agent.agentKind ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()) &&
+    (filter === "all" || (filter === "online" ? onlineById.has(agent.id) : agent.status === filter))
+  ));
+
+  return (
+    <div className={styles.listWrap}>
+      {loading && <p className={styles.state}>加载中…</p>}
+      {!loading && error && (
+        <div className={styles.state}>
+          <p className={styles.errorText}>{error}</p>
+          <button type="button" className={styles.mcpActionBtn} onClick={onRetry}>重试</button>
+        </div>
+      )}
+      {!loading && !error && agents.length === 0 && (
+        <div className={styles.empty}>
+          <p>还没有 Agent</p>
+          <p className={styles.emptyHint}>点击「新建 Agent」创建第一个协作助手。</p>
+        </div>
+      )}
+      {!loading && !error && agents.length > 0 && (
+        <>
+          <div className={styles.agentFilters}>
+            <Input type="search" aria-label="搜索 Agent" placeholder="搜索 Agent…" value={query} onChange={(event) => setQuery(event.target.value)} />
+            <Tabs aria-label="Agent 状态筛选" value={filter} onChange={setFilter} options={[
+              { value: "all", label: "全部" }, { value: "online", label: "在线" },
+              { value: "active", label: formatPrincipalAccountStatus("active") },
+              { value: "suspended", label: formatPrincipalAccountStatus("suspended") },
+            ]} />
+          </div>
+          {visibleAgents.length === 0 && <p className={styles.state}>没有匹配的 Agent</p>}
+          <ul className={styles.agentList}>
+            {visibleAgents.map((a) => {
+              const online = onlineById.get(a.id);
+              return (
+                <li key={a.id} className={styles.agentRow}>
+                  <button type="button" className={styles.agentItem} onClick={() => onSelect(a)}>
+                    <span className={styles.agentAvatar} aria-hidden>{initial(a.displayName)}</span>
+                    <span className={styles.agentMeta}>
+                      <span className={styles.agentName}>{formatAgentDisplayName(a.displayName, a.trustLevel)}</span>
+                      <span className={styles.agentHandle}>
+                        @{a.handle}{a.agentKind ? ` · ${a.agentKind}` : ""}
+                      </span>
+                    </span>
+                    <span className={styles.chevron} aria-hidden>›</span>
+                  </button>
+                  <div className={styles.agentSummary}>
+                    <StatusBadge status={a.status} />
+                    <PresenceBadge entry={online} />
+                    <span className={styles.hint} title={trustStageFor(a.trustLevel).summary}>
+                      {trustStageFor(a.trustLevel).label}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function AgentConnection() {
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [mcpEndpoint, setMcpEndpoint] = useState(`${window.location.origin}/mcp`);
 
@@ -541,67 +606,6 @@ function AgentList({
   }
 
   return (
-    <div className={styles.listWrap}>
-      {loading && <p className={styles.state}>加载中…</p>}
-      {!loading && error && (
-        <div className={styles.state}>
-          <p className={styles.errorText}>{error}</p>
-          <button type="button" className={styles.mcpActionBtn} onClick={onRetry}>重试</button>
-        </div>
-      )}
-      {!loading && !error && agents.length === 0 && (
-        <div className={styles.empty}>
-          <p>还没有 Agent</p>
-          <p className={styles.emptyHint}>点击右上角「新建 Agent」创建第一个协作助手，或在下方展开远程 MCP 接入说明。</p>
-        </div>
-      )}
-      {!loading && !error && agents.length > 0 && (
-        <ul className={styles.agentList}>
-          {agents.map((a) => {
-            const online = presence?.find((entry) => entry.kind === "agent" && entry.principalId === a.id);
-            return (
-              <li key={a.id} className={styles.agentRow}>
-                <button type="button" className={styles.agentItem} onClick={() => onSelect(a)}>
-                  <span className={styles.agentAvatar} aria-hidden>{initial(a.displayName)}</span>
-                  <span className={styles.agentMeta}>
-                    <span className={styles.agentName}>{formatAgentDisplayName(a.displayName, a.trustLevel)}</span>
-                    <span className={styles.agentHandle}>
-                      @{a.handle}{a.agentKind ? ` · ${a.agentKind}` : ""}
-                    </span>
-                  </span>
-                  <span className={styles.chevron} aria-hidden>›</span>
-                </button>
-                <div className={styles.agentSummary}>
-                  {online ? (
-                    <span className={styles.agentPresence} title={online.summary}>
-                      {online.activity === "editing" ? "写入中" : "在线"}
-                    </span>
-                  ) : <StatusBadge status={a.status} />}
-                  <span className={styles.hint} title={trustStageFor(a.trustLevel).description}>
-                    {trustStageFor(a.trustLevel).title}
-                  </span>
-                  {a.quota?.maxWritesPerDay != null && (
-                    <span className={styles.hint}>今日写入 {a.writesLastDay ?? 0}/{a.quota.maxWritesPerDay}</span>
-                  )}
-                  {a.status === "active" && (
-                    <Button
-                      className={styles.agentDispatch}
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      aria-label={`向 ${a.displayName} 派发任务`}
-                      onClick={() => onDispatchAgent(a.id)}
-                    >
-                      派发任务
-                    </Button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
       <details className={styles.mcpDisclosure}>
         <summary className={styles.mcpSummary}>
           <span className={styles.mcpSummaryLabel}>远程 MCP 接入与技术详情</span>
@@ -622,7 +626,6 @@ function AgentList({
           </p>
         </div>
       </details>
-    </div>
   );
 }
 
@@ -646,7 +649,6 @@ function AgentTaskQueue({
   onChangeFilter,
   onRefresh,
   onCancelTask,
-  onDispatchAgent,
 }: {
   tasks: AgentTaskView[];
   loading: boolean;
@@ -656,7 +658,6 @@ function AgentTaskQueue({
   onChangeFilter: (next: AgentTaskStatus | "all") => void;
   onRefresh: () => void;
   onCancelTask: (taskId: string) => void;
-  onDispatchAgent: () => void;
 }) {
   return (
     <div className={styles.listWrap} data-testid="agent-task-queue">
@@ -680,10 +681,12 @@ function AgentTaskQueue({
           <Button type="button" size="sm" variant="secondary" disabled={loading} onClick={onRefresh}>
             {loading ? "刷新中…" : "刷新"}
           </Button>
-          <Button type="button" size="sm" variant="primary" onClick={onDispatchAgent}>+ 派发任务</Button>
         </div>
       </div>
 
+      <p className={styles.queueDescription}>
+        此处展示手动或自动化派发的任务。Agent 自主会话的异常告警见 <AppLink to={{ kind: "inbox", category: "failures" }}>收件箱 → 失败任务</AppLink>。
+      </p>
       {error && <p className={styles.errorText}>{error}</p>}
 
       {loading && tasks.length === 0 ? (
@@ -691,10 +694,6 @@ function AgentTaskQueue({
       ) : tasks.length === 0 ? (
         <div className={styles.empty}>
           <p>暂无符合条件的 Agent 任务</p>
-          <p className={styles.emptyHint}>
-            可从 {formatShortcut("Mod+K")} 打开命令面板派发任务，也可由协作 Agent 自动拆分子任务。
-          </p>
-          <Button type="button" size="sm" variant="primary" onClick={onDispatchAgent}>+ 派发任务</Button>
         </div>
       ) : (
         <ul className={styles.taskList}>
@@ -717,9 +716,9 @@ function AgentTaskQueue({
                       <span
                         className={styles.delegationBadge}
                         data-testid="task-delegation-badge"
-                        title={`由 ${t.delegatedByName} 发起 A2A 子委托（深度 L${t.delegationDepth}）`}
+                        title={`由 ${t.delegatedByName} 发起子任务（第 ${t.delegationDepth} 层）`}
                       >
-                        A2A 子委托 · L{t.delegationDepth}
+                        子任务 · 第 {t.delegationDepth} 层
                       </span>
                     )}
                   </div>
@@ -777,14 +776,18 @@ function AgentTaskQueue({
 /* ── Detail ───────────────────────────────────────────────────── */
 
 function AgentDetail({
-  agent, token, onUpdated, onOpenPermissions,
+  agent, presence, tab, onTabChange, token, onUpdated, onOpenPermissions,
 }: {
   agent: AgentView;
+  presence?: PresenceEntry;
+  tab: ReturnType<typeof agentDetailTab>;
+  onTabChange: (tab: ReturnType<typeof agentDetailTab>) => void;
   token: string;
   onUpdated: (a: AgentView) => void;
   onOpenPermissions?: (agentId: string) => void;
 }) {
   const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [grants, setGrants] = useState<GrantView[]>([]);
   const [changes, setChanges] = useState<ChangeView[]>([]);
@@ -818,13 +821,17 @@ function AgentDetail({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    loadCredentials();
-    loadSessions();
-    loadGrants();
-    loadChanges();
-    loadTrustStatus();
-    loadSpaceTrustStatuses();
-  }, [agent.id]);
+    if (tab === "trust") {
+      void loadGrants();
+      void loadTrustStatus();
+      void loadSpaceTrustStatuses();
+    } else if (tab === "credentials") {
+      void loadCredentials();
+    } else if (tab === "activity") {
+      void loadSessions();
+      void loadChanges();
+    }
+  }, [agent.id, tab, token]);
 
   useEffect(() => {
     setTrustDraft(agent.trustLevel);
@@ -917,9 +924,20 @@ function AgentDetail({
         credentials: "include",
         headers: authHeaders(token),
       });
-      const data = await res.json() as { credentials: Credential[] };
+      if (res.status === 403) {
+        setCredentials([]);
+        setCredentialsError("你没有权限查看此 Agent 的凭据。");
+        return;
+      }
+      if (!res.ok) throw new Error();
+      const data = await res.json() as { credentials?: Credential[] };
+      if (!Array.isArray(data?.credentials)) throw new Error();
       setCredentials(data.credentials);
-    } catch { /* skip */ }
+      setCredentialsError(null);
+    } catch {
+      setCredentials([]);
+      setCredentialsError("加载凭据失败，请稍后重试。");
+    }
   }
 
   async function loadSessions() {
@@ -1028,9 +1046,9 @@ function AgentDetail({
 
   function demoteToZero() {
     setConfirmState({
-      title: "降级到 L0",
-      message: `确认把 @${agent.handle} 降级到 L0？\n此后所有 L2+ 操作都需人工审批，信任阶梯的批准计数从零开始。`,
-      confirmLabel: "降级到 L0",
+      title: "降级到 T0",
+      message: `确认把 @${agent.handle} 降级到 T0？\n此后所有中风险及高风险操作都需人工审批，信任阶梯的批准计数从零开始。`,
+      confirmLabel: "降级到 T0",
       danger: true,
       onConfirm: async () => {
         setUpdatingTrust(true);
@@ -1097,463 +1115,483 @@ function AgentDetail({
     });
   }
 
-  return (
-    <div className={styles.detail}>
-      {error && <p className={styles.errorText}>{error}</p>}
+  const overviewPanel = (
+    <>
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>基本信息</h3>
+          <dl className={styles.meta}>
+            <dt>标识</dt><dd>@{agent.handle}</dd>
+            <dt>类型</dt><dd>{agent.agentKind ?? "—"}</dd>
+            <dt>账号状态</dt><dd><StatusBadge status={agent.status} /></dd>
+            <dt>实时状态</dt><dd><PresenceBadge entry={presence} /></dd>
+            <dt>创建时间</dt><dd>{agent.createdAt ? new Date(agent.createdAt).toLocaleString("zh-CN") : "—"}</dd>
+          </dl>
+          {agent.status !== "revoked" && <button
+            className={agent.status === "active" ? styles.suspendBtn : styles.cancelBtn}
+            onClick={toggleStatus}
+          >
+            {agent.status === "active" ? "暂停 Agent" : "恢复 Agent"}
+          </button>}
+        </section>
 
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>基本信息</h3>
-        <dl className={styles.meta}>
-          <dt>标识</dt><dd>@{agent.handle}</dd>
-          <dt>类型</dt><dd>{agent.agentKind ?? "—"}</dd>
-          <dt>状态</dt><dd><StatusBadge status={agent.status} /></dd>
-          <dt>创建时间</dt><dd>{agent.createdAt ? new Date(agent.createdAt).toLocaleString("zh-CN") : "—"}</dd>
-        </dl>
-        <button
-          className={agent.status === "active" ? styles.suspendBtn : styles.cancelBtn}
-          onClick={toggleStatus}
-        >
-          {agent.status === "active" ? "暂停 Agent" : "恢复 Agent"}
-        </button>
-      </section>
+        <AgentScopeSettings key={agent.id} agent={agent} token={token} onUpdated={onUpdated} />
 
-      <AgentScopeSettings key={agent.id} agent={agent} token={token} onUpdated={onUpdated} />
-
-      <section className={styles.section}>
-        <TrustStagePicker value={trustDraft} label="信任等级" disabled={updatingTrust} onChange={setTrustDraft} />
-        {trustStatus && (
-          <p className={styles.hint}>
-            {trustDraft >= trustStatus.threshold ? "已授权的协同写入可自动执行" : "协同写入需人工审批"}，高风险操作始终需要审批。
-          </p>
-        )}
-        {trustStatus && (
-          <div className={styles.ladder}>
-            {trustStatus.autoExecuteL2 ? (
-              <p className={styles.ladderLine}>已获自动执行资格</p>
-            ) : (
-              <>
-                <div className={styles.ladderBar}>
-                  <div
-                    className={styles.ladderFill}
-                    data-blocked={String(trustStatus.rejections >= trustStatus.maxRejections)}
-                    style={{ width: `${Math.min(100, (trustStatus.approvals / trustStatus.minApprovals) * 100)}%` }}
-                  />
-                </div>
-                <p className={styles.ladderLine}>
-                  批准 {trustStatus.approvals} / {trustStatus.minApprovals} 次 · 驳回 {trustStatus.rejections} 次
-                  {trustStatus.rejections >= trustStatus.maxRejections
-                    ? `（已达 ${trustStatus.maxRejections} 次，暂不会自动升级）`
-                    : `（少于 ${trustStatus.maxRejections} 次即可升到 L${trustStatus.threshold}）`}
-                </p>
-              </>
-            )}
-            <p className={styles.hint}>
-              {trustStatus.resetAt
-                ? `统计自上次降级 ${new Date(trustStatus.resetAt).toLocaleString("zh-CN")} 起`
-                : "统计自创建起（从未降级）"}
-            </p>
+        <section className={styles.section} aria-label="操作配额">
+          <h3 className={styles.sectionTitle}>操作配额（防失控限流）</h3>
+          <div className={styles.quotaStatsRow}>
+            <div className={styles.quotaStatBox}>
+              <span className={styles.quotaStatLabel}>近 1 小时写操作</span>
+              <span className={styles.quotaStatValue}>
+                {agent.writesLastHour ?? 0} /{" "}
+                {agent.quota?.maxWritesPerHour ? `${agent.quota.maxWritesPerHour} 次` : "不限"}
+              </span>
+            </div>
+            <div className={styles.quotaStatBox}>
+              <span className={styles.quotaStatLabel}>近 24 小时写操作</span>
+              <span className={styles.quotaStatValue}>
+                {agent.writesLastDay ?? 0} /{" "}
+                {agent.quota?.maxWritesPerDay ? `${agent.quota.maxWritesPerDay} 次` : "不限"}
+              </span>
+            </div>
           </div>
-        )}
-        <div className={styles.trustActions}>
-          {trustDraft !== agent.trustLevel && (
+          <div className={styles.quotaPresets}>
             <button
-              className={styles.cancelBtn}
-              onClick={saveTrustLevel}
-              disabled={updatingTrust}
+              type="button"
+              className={styles.quotaPresetBtn}
+              onClick={() => {
+                setQuotaHourDraft("");
+                setQuotaDayDraft("");
+              }}
             >
-              {updatingTrust ? "保存中…" : "保存信任等级"}
+              不限制
             </button>
-          )}
-          {agent.trustLevel > 0 && (
-            <button className={styles.suspendBtn} onClick={demoteToZero} disabled={updatingTrust}>
-              一键降级到 L0
+            <button
+              type="button"
+              className={styles.quotaPresetBtn}
+              onClick={() => {
+                setQuotaHourDraft("60");
+                setQuotaDayDraft("300");
+              }}
+            >
+              标准（60/时 · 300/天）
             </button>
-          )}
+            <button
+              type="button"
+              className={styles.quotaPresetBtn}
+              onClick={() => {
+                setQuotaHourDraft("15");
+                setQuotaDayDraft("60");
+              }}
+            >
+              严格（15/时 · 60/天）
+            </button>
+          </div>
+          <div className={styles.quotaInputsGrid}>
+            <label className={styles.fieldLabel}>
+              每小时写操作上限
+              <input
+                type="number"
+                min={1}
+                className={styles.input}
+                placeholder="留空表示不限制"
+                value={quotaHourDraft}
+                onChange={(e) => setQuotaHourDraft(e.target.value)}
+              />
+            </label>
+            <label className={styles.fieldLabel}>
+              每日写操作上限
+              <input
+                type="number"
+                min={1}
+                className={styles.input}
+                placeholder="留空表示不限制"
+                value={quotaDayDraft}
+                onChange={(e) => setQuotaDayDraft(e.target.value)}
+              />
+            </label>
+          </div>
           <button
             type="button"
             className={styles.cancelBtn}
-            disabled={resettingTrustKey !== null}
-            data-testid="reset-global-trust-btn"
-            onClick={() => void handleResetTrust()}
-          >
-            {resettingTrustKey === "__global__" ? "重置中…" : "重置信任 / 解除熔断"}
-          </button>
-        </div>
-
-        {/* 空间级信任阶梯与熔断状态 */}
-        {spaceTrustRows.length > 0 && (
-          <div className={styles.spaceTrustBlock} data-testid="space-trust-section">
-            <h4 className={styles.subSectionTitle}>空间级信任阶梯与熔断状态</h4>
-            <ul className={styles.spaceTrustList}>
-              {spaceTrustRows.map(({ space, status: st }) => {
-                const isFrozen = Boolean(
-                  st.frozenUntil && Date.parse(st.frozenUntil) > Date.now(),
+            disabled={savingQuota}
+            onClick={async () => {
+              setSavingQuota(true);
+              setError(null);
+              try {
+                const maxWritesPerHour = quotaHourDraft.trim() ? Number(quotaHourDraft.trim()) : null;
+                const maxWritesPerDay = quotaDayDraft.trim() ? Number(quotaDayDraft.trim()) : null;
+                const data = await callOp<{ agent: AgentView }>(
+                  "agent.update",
+                  {
+                    agentId: agent.id,
+                    quota: { maxWritesPerHour, maxWritesPerDay },
+                  },
+                  token,
                 );
-                const consec = st.consecutiveRejections ?? 0;
-                const busyThis =
-                  resettingTrustKey === space.id || resettingTrustKey === `lvl:${space.id}`;
-                return (
-                  <li
-                    key={space.id}
-                    className={styles.spaceTrustRow}
-                    data-frozen={isFrozen ? "true" : undefined}
-                  >
-                    <div className={styles.spaceTrustHead}>
-                      <div className={styles.spaceTrustNameRow}>
-                        <span className={styles.spaceTrustName}>{space.name}</span>
-                        <TrustBadge level={st.trustLevel} />
-                        {st.autoExecuteL2 && (
-                          <span className={styles.autoExecTag}>L2 免审</span>
-                        )}
-                        {isFrozen && (
-                          <span
-                            className={styles.circuitBreakerBadge}
-                            data-testid="space-circuit-breaker-badge"
-                            title={st.freezeReason ?? "连续驳回触发自动熔断"}
+                onUpdated({
+                  ...data.agent,
+                  writesLastHour: agent.writesLastHour,
+                  writesLastDay: agent.writesLastDay,
+                });
+              } catch (err) {
+                setError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setSavingQuota(false);
+              }
+            }}
+          >
+            {savingQuota ? "保存配额中…" : "保存操作配额"}
+          </button>
+        </section>
+    </>
+  );
+
+  const trustPanel = (
+    <>
+        <section className={styles.section}>
+          <TrustStagePicker value={trustDraft} label="信任等级" disabled={updatingTrust} onChange={setTrustDraft} />
+          {trustStatus && (
+            <p className={styles.hint}>
+              {trustDraft >= trustStatus.threshold ? "已授权的协同写入可自动执行" : "协同写入需人工审批"}，高风险操作始终需要审批。
+            </p>
+          )}
+          {trustStatus && (
+            <div className={styles.ladder}>
+              {trustStatus.autoExecuteL2 ? (
+                <p className={styles.ladderLine}>已获自动执行资格</p>
+              ) : (
+                <>
+                  <div className={styles.ladderBar}>
+                    <div
+                      className={styles.ladderFill}
+                      data-blocked={String(trustStatus.rejections >= trustStatus.maxRejections)}
+                      style={{ width: `${Math.min(100, (trustStatus.approvals / trustStatus.minApprovals) * 100)}%` }}
+                    />
+                  </div>
+                  <p className={styles.ladderLine}>
+                    批准 {trustStatus.approvals} / {trustStatus.minApprovals} 次 · 驳回 {trustStatus.rejections} 次
+                    {trustStatus.rejections >= trustStatus.maxRejections
+                      ? `（已达 ${trustStatus.maxRejections} 次，暂不会自动升级）`
+                      : `（少于 ${trustStatus.maxRejections} 次即可升到 ${trustStageFor(trustStatus.threshold).label}）`}
+                  </p>
+                </>
+              )}
+              <p className={styles.hint}>
+                {trustStatus.resetAt
+                  ? `统计自上次降级 ${new Date(trustStatus.resetAt).toLocaleString("zh-CN")} 起`
+                  : "统计自创建起（从未降级）"}
+              </p>
+            </div>
+          )}
+          <div className={styles.trustActions}>
+            {trustDraft !== agent.trustLevel && (
+              <button
+                className={styles.cancelBtn}
+                onClick={saveTrustLevel}
+                disabled={updatingTrust}
+              >
+                {updatingTrust ? "保存中…" : "保存信任等级"}
+              </button>
+            )}
+            {agent.trustLevel > 0 && (
+              <button className={styles.suspendBtn} onClick={demoteToZero} disabled={updatingTrust}>
+                一键降级到 T0
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.cancelBtn}
+              disabled={resettingTrustKey !== null}
+              data-testid="reset-global-trust-btn"
+              onClick={() => void handleResetTrust()}
+            >
+              {resettingTrustKey === "__global__" ? "重置中…" : "重置信任 / 解除熔断"}
+            </button>
+          </div>
+
+          {/* 空间级信任阶梯与熔断状态 */}
+          {spaceTrustRows.length > 0 && (
+            <div className={styles.spaceTrustBlock} data-testid="space-trust-section">
+              <h4 className={styles.subSectionTitle}>空间级信任阶梯与熔断状态</h4>
+              <ul className={styles.spaceTrustList}>
+                {spaceTrustRows.map(({ space, status: st }) => {
+                  const isFrozen = Boolean(
+                    st.frozenUntil && Date.parse(st.frozenUntil) > Date.now(),
+                  );
+                  const consec = st.consecutiveRejections ?? 0;
+                  const busyThis =
+                    resettingTrustKey === space.id || resettingTrustKey === `lvl:${space.id}`;
+                  return (
+                    <li
+                      key={space.id}
+                      className={styles.spaceTrustRow}
+                      data-frozen={isFrozen ? "true" : undefined}
+                    >
+                      <div className={styles.spaceTrustHead}>
+                        <div className={styles.spaceTrustNameRow}>
+                          <span className={styles.spaceTrustName}>{space.name}</span>
+                          <TrustBadge level={st.trustLevel} />
+                          {st.autoExecuteL2 && (
+                            <span className={styles.autoExecTag}>中风险免审</span>
+                          )}
+                          {isFrozen && (
+                            <span
+                              className={styles.circuitBreakerBadge}
+                              data-testid="space-circuit-breaker-badge"
+                              title={st.freezeReason ?? "连续驳回触发自动熔断"}
+                            >
+                              熔断冻结中
+                            </span>
+                          )}
+                        </div>
+                        <div className={styles.spaceTrustControls}>
+                          <Select
+                            label={`${space.name} 信任等级`}
+                            size="sm"
+                            value={String(st.trustLevel)}
+                            disabled={busyThis}
+                            options={[
+                              ...(st.trustLevel > 3 ? [{ value: String(st.trustLevel), label: "T3 自主代理（旧版手动配置）", disabled: true }] : []),
+                              ...TRUST_STAGES.map((stage) => ({ value: String(stage.value), label: stage.label })),
+                            ]}
+                            onChange={(value) => void handleSpaceTrustLevelChange(space.id, Number(value))}
+                          />
+                          <button
+                            type="button"
+                            className={isFrozen ? styles.unfreezeBtnSm : styles.cancelBtnSm}
+                            disabled={busyThis}
+                            data-testid={`reset-space-trust-${space.id}`}
+                            onClick={() => void handleResetTrust(space.id)}
                           >
-                            熔断冻结中
+                            {resettingTrustKey === space.id ? "处理中…" : "重置信任 / 解除熔断"}
+                          </button>
+                        </div>
+                      </div>
+                      <p className={styles.spaceTrustStats}>
+                        批准 {st.approvals} / {st.minApprovals} 次 · 驳回 {st.rejections} 次
+                        {consec > 0 && (
+                          <span className={styles.consecRejectWarn}>
+                            {" "}· 连续驳回 {consec} 次
                           </span>
                         )}
-                      </div>
-                      <div className={styles.spaceTrustControls}>
-                        <select
-                          aria-label={`${space.name} 信任等级`}
-                          className={styles.spaceTrustSelect}
-                          value={st.trustLevel}
-                          disabled={busyThis}
-                          onChange={(e) =>
-                            void handleSpaceTrustLevelChange(space.id, Number(e.target.value))
-                          }
-                        >
-                          {st.trustLevel >= MANUAL_TRUST_STAGE.value && (
-                            <option value={st.trustLevel} disabled>{MANUAL_TRUST_STAGE.title}</option>
-                          )}
-                          {TRUST_STAGES.map((stage) => (
-                            <option key={stage.value} value={stage.value}>
-                              {stage.title}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className={isFrozen ? styles.unfreezeBtnSm : styles.cancelBtnSm}
-                          disabled={busyThis}
-                          data-testid={`reset-space-trust-${space.id}`}
-                          onClick={() => void handleResetTrust(space.id)}
-                        >
-                          {resettingTrustKey === space.id ? "处理中…" : "重置信任 / 解除熔断"}
-                        </button>
-                      </div>
-                    </div>
-                    <p className={styles.spaceTrustStats}>
-                      批准 {st.approvals} / {st.minApprovals} 次 · 驳回 {st.rejections} 次
-                      {consec > 0 && (
-                        <span className={styles.consecRejectWarn}>
-                          {" "}· 连续驳回 {consec} 次
-                        </span>
-                      )}
-                    </p>
-                    {isFrozen && (
-                      <p className={styles.freezeReasonLine}>
-                        {st.freezeReason || "连续驳回触发空间熔断器"}
-                        {st.frozenUntil
-                          ? `（冻结至 ${new Date(st.frozenUntil).toLocaleTimeString("zh-CN")}）`
-                          : ""}
                       </p>
+                      {isFrozen && (
+                        <p className={styles.freezeReasonLine}>
+                          {st.freezeReason || "连续驳回触发空间熔断器"}
+                          {st.frozenUntil
+                            ? `（冻结至 ${new Date(st.frozenUntil).toLocaleTimeString("zh-CN")}）`
+                            : ""}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </section>
+
+        <section className={styles.section}>
+          <div className={styles.sectionHeadRow}>
+            <h3 className={styles.sectionTitle}>授权范围</h3>
+            {onOpenPermissions && (
+              <button
+                type="button"
+                className={styles.manageGrantBtn}
+                onClick={() => onOpenPermissions(agent.id)}
+              >
+                在权限矩阵中管理
+              </button>
+            )}
+          </div>
+          {grants.length === 0 ? (
+            <p className={styles.hint}>未授予任何显式权限</p>
+          ) : (
+            <ul className={styles.grantList}>
+              {grants.map((g) => {
+                const [objType, objId] = g.object.split(":");
+                const objLabel =
+                  objType === "workspace"
+                    ? WORKSPACE_LABEL
+                    : objType === "space"
+                      ? "空间"
+                      : objType === "node"
+                        ? "文档"
+                        : g.object;
+                return (
+                  <li key={g.id} className={styles.grantItem}>
+                    <span className={styles.grantRelation}>{RELATION_LABEL[g.relation] ?? g.relation}</span>
+                    <span className={styles.grantObject}>
+                      {objLabel}
+                      {g.objectTitle ? ` · ${g.objectTitle}` : <> <code className={styles.grantId}>{objId?.slice(-6)}</code></>}
+                    </span>
+                    {g.expiresAt && (
+                      <span className={styles.grantExpiry}>过期 {new Date(g.expiresAt).toLocaleDateString("zh-CN")}</span>
                     )}
                   </li>
                 );
               })}
             </ul>
-          </div>
-        )}
-      </section>
+          )}
+        </section>
+    </>
+  );
 
-      <section className={styles.section} aria-label="操作配额">
-        <h3 className={styles.sectionTitle}>操作配额（防失控限流）</h3>
-        <div className={styles.quotaStatsRow}>
-          <div className={styles.quotaStatBox}>
-            <span className={styles.quotaStatLabel}>近 1 小时写操作</span>
-            <span className={styles.quotaStatValue}>
-              {agent.writesLastHour ?? 0} /{" "}
-              {agent.quota?.maxWritesPerHour ? `${agent.quota.maxWritesPerHour} 次` : "不限"}
-            </span>
-          </div>
-          <div className={styles.quotaStatBox}>
-            <span className={styles.quotaStatLabel}>近 24 小时写操作</span>
-            <span className={styles.quotaStatValue}>
-              {agent.writesLastDay ?? 0} /{" "}
-              {agent.quota?.maxWritesPerDay ? `${agent.quota.maxWritesPerDay} 次` : "不限"}
-            </span>
-          </div>
-        </div>
-        <div className={styles.quotaPresets}>
-          <button
-            type="button"
-            className={styles.quotaPresetBtn}
-            onClick={() => {
-              setQuotaHourDraft("");
-              setQuotaDayDraft("");
-            }}
-          >
-            不限制
-          </button>
-          <button
-            type="button"
-            className={styles.quotaPresetBtn}
-            onClick={() => {
-              setQuotaHourDraft("60");
-              setQuotaDayDraft("300");
-            }}
-          >
-            标准（60/时 · 300/天）
-          </button>
-          <button
-            type="button"
-            className={styles.quotaPresetBtn}
-            onClick={() => {
-              setQuotaHourDraft("15");
-              setQuotaDayDraft("60");
-            }}
-          >
-            严格（15/时 · 60/天）
-          </button>
-        </div>
-        <div className={styles.quotaInputsGrid}>
-          <label className={styles.fieldLabel}>
-            每小时写操作上限
-            <input
-              type="number"
-              min={1}
-              className={styles.input}
-              placeholder="留空表示不限制"
-              value={quotaHourDraft}
-              onChange={(e) => setQuotaHourDraft(e.target.value)}
-            />
-          </label>
-          <label className={styles.fieldLabel}>
-            每日写操作上限
-            <input
-              type="number"
-              min={1}
-              className={styles.input}
-              placeholder="留空表示不限制"
-              value={quotaDayDraft}
-              onChange={(e) => setQuotaDayDraft(e.target.value)}
-            />
-          </label>
-        </div>
-        <button
-          type="button"
-          className={styles.cancelBtn}
-          disabled={savingQuota}
-          onClick={async () => {
-            setSavingQuota(true);
-            setError(null);
-            try {
-              const maxWritesPerHour = quotaHourDraft.trim() ? Number(quotaHourDraft.trim()) : null;
-              const maxWritesPerDay = quotaDayDraft.trim() ? Number(quotaDayDraft.trim()) : null;
-              const data = await callOp<{ agent: AgentView }>(
-                "agent.update",
-                {
-                  agentId: agent.id,
-                  quota: { maxWritesPerHour, maxWritesPerDay },
-                },
-                token,
-              );
-              onUpdated({
-                ...data.agent,
-                writesLastHour: agent.writesLastHour,
-                writesLastDay: agent.writesLastDay,
-              });
-            } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
-            } finally {
-              setSavingQuota(false);
-            }
-          }}
-        >
-          {savingQuota ? "保存配额中…" : "保存操作配额"}
-        </button>
-      </section>
-
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>凭据</h3>
-        {newToken && (
-          <div className={styles.tokenBox}>
-            <p className={styles.tokenWarn}>⚠ 此 token 仅显示一次，请立即复制保存：</p>
-            <code className={styles.tokenValue}>{newToken}</code>
-            <div className={styles.trustActions}>
-              <button
-                type="button"
-                className={styles.mcpActionBtn}
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(newToken);
-                    setCopiedNewToken(true);
-                    window.setTimeout(() => setCopiedNewToken(false), 1800);
-                  } catch {
-                    /* ignore */
-                  }
-                }}
-              >
-                {copiedNewToken ? "已复制令牌" : "复制令牌"}
-              </button>
-              <button
-                type="button"
-                className={styles.cancelBtn}
-                onClick={() => {
-                  setNewToken(null);
-                  setCopiedNewToken(false);
-                }}
-              >
-                已保存，关闭
-              </button>
+  const credentialsPanel = (
+    <>
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>凭据</h3>
+          {newToken && (
+            <div className={styles.tokenBox}>
+              <p className={styles.tokenWarn}>⚠ 此 token 仅显示一次，请立即复制保存：</p>
+              <code className={styles.tokenValue}>{newToken}</code>
+              <div className={styles.trustActions}>
+                <button
+                  type="button"
+                  className={styles.mcpActionBtn}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(newToken);
+                      setCopiedNewToken(true);
+                      window.setTimeout(() => setCopiedNewToken(false), 1800);
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                >
+                  {copiedNewToken ? "已复制令牌" : "复制令牌"}
+                </button>
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={() => {
+                    setNewToken(null);
+                    setCopiedNewToken(false);
+                  }}
+                >
+                  已保存，关闭
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-        <ul className={styles.credList}>
-          {credentials.map((cr) => (
-            <li key={cr.id} className={styles.credItem} data-active={String(cr.active)}>
-              <div className={styles.credMeta}>
-                <div className={styles.credTitleRow}>
-                  <span className={styles.credLabel}>{cr.label || "（无标签）"}</span>
-                  <span className={styles.credKindBadge} data-kind={cr.kind ?? "pat"}>
-                    {cr.kind === "oauth" ? "OAuth 2.1 短时效" : "个人令牌"}
+          )}
+          <ul className={styles.credList}>
+            {credentials.map((cr) => (
+              <li key={cr.id} className={styles.credItem} data-active={String(cr.active)}>
+                <div className={styles.credMeta}>
+                  <div className={styles.credTitleRow}>
+                    <span className={styles.credLabel}>{cr.label || "（无标签）"}</span>
+                    <span className={styles.credKindBadge} data-kind={cr.kind ?? "pat"}>
+                      {cr.kind === "oauth" ? "OAuth 2.1 短时效" : "个人令牌"}
+                    </span>
+                  </div>
+                  <span className={styles.credDetail}>
+                    {cr.lastUsedAt ? `最近使用 ${formatRelativeTimeZh(cr.lastUsedAt)}` : "从未使用"}
+                    {cr.expiresAt && ` · 过期 ${new Date(cr.expiresAt).toLocaleString("zh-CN")}`}
+                    {cr.oauthResource && ` · 受保护资源 ${cr.oauthResource}`}
                   </span>
                 </div>
-                <span className={styles.credDetail}>
-                  {cr.lastUsedAt ? `最近使用 ${formatRelativeTimeZh(cr.lastUsedAt)}` : "从未使用"}
-                  {cr.expiresAt && ` · 过期 ${new Date(cr.expiresAt).toLocaleString("zh-CN")}`}
-                  {cr.oauthResource && ` · 受保护资源 ${cr.oauthResource}`}
-                </span>
-              </div>
-              {cr.active && (
-                <button
-                  className={styles.revokeBtn}
-                  onClick={() => revokeCredential(cr.id)}
-                >
-                  吊销
-                </button>
-              )}
-              {!cr.active && <span className={styles.revokedTag}>{cr.revokedAt ? "已吊销" : "已过期"}</span>}
-            </li>
-          ))}
-          {credentials.length === 0 && <li className={styles.credEmpty}>暂无凭据</li>}
-        </ul>
-
-        <form className={styles.credForm} onSubmit={createCredential}>
-          <input
-            className={styles.inputSm}
-            value={credLabel}
-            onChange={(e) => setCredLabel(e.target.value)}
-            placeholder="标签（可选）"
-          />
-          <input
-            className={styles.inputSm}
-            type="number"
-            min={1}
-            value={credExpiry}
-            onChange={(e) => setCredExpiry(e.target.value)}
-            placeholder="有效天数（空=永久）"
-          />
-          <button type="submit" className={styles.cancelBtn} disabled={creatingCred}>
-            {creatingCred ? "生成中…" : "生成新凭据"}
-          </button>
-        </form>
-      </section>
-
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>最近会话</h3>
-        {sessions.length === 0 && <p className={styles.hint}>暂无会话记录</p>}
-        <ul className={styles.sessionList}>
-          {sessions.map((s) => (
-            <li key={s.id} className={styles.sessionItem}>
-              <div className={styles.sessionMeta}>
-                <span className={styles.sessionTitle}>{s.title}</span>
-                <span className={styles.sessionDetail}>
-                  {formatRelativeTimeZh(s.startedAt)} · <SessionStatusBadge status={s.status} />
-                </span>
-                {s.status === "failed" && s.errorMessage && (
-                  <span className={styles.sessionError}>{s.errorMessage}</span>
+                {cr.active && (
+                  <button
+                    className={styles.revokeBtn}
+                    onClick={() => revokeCredential(cr.id)}
+                  >
+                    吊销
+                  </button>
                 )}
-              </div>
-              {(s.status === "open" || s.status === "closed" || s.status === "failed") && (
-                <button
-                  className={styles.undoBtn}
-                  onClick={() => undoSession(s.id)}
-                  disabled={undoingSession === s.id}
-                >
-                  {undoingSession === s.id ? "撤销中…" : "整体撤销"}
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className={styles.section}>
-        <div className={styles.sectionHeadRow}>
-          <h3 className={styles.sectionTitle}>授权范围</h3>
-          {onOpenPermissions && (
-            <button
-              type="button"
-              className={styles.manageGrantBtn}
-              onClick={() => onOpenPermissions(agent.id)}
-            >
-              在权限矩阵中管理
-            </button>
-          )}
-        </div>
-        {grants.length === 0 ? (
-          <p className={styles.hint}>未授予任何显式权限</p>
-        ) : (
-          <ul className={styles.grantList}>
-            {grants.map((g) => {
-              const [objType, objId] = g.object.split(":");
-              const objLabel =
-                objType === "workspace"
-                  ? "工作空间"
-                  : objType === "space"
-                    ? "空间"
-                    : objType === "node"
-                      ? "文档"
-                      : g.object;
-              return (
-                <li key={g.id} className={styles.grantItem}>
-                  <span className={styles.grantRelation}>{RELATION_LABEL[g.relation] ?? g.relation}</span>
-                  <span className={styles.grantObject}>
-                    {objLabel}
-                    {g.objectTitle ? ` · ${g.objectTitle}` : <> <code className={styles.grantId}>{objId?.slice(-6)}</code></>}
-                  </span>
-                  {g.expiresAt && (
-                    <span className={styles.grantExpiry}>过期 {new Date(g.expiresAt).toLocaleDateString("zh-CN")}</span>
-                  )}
-                </li>
-              );
-            })}
+                {!cr.active && <span className={styles.revokedTag}>{cr.revokedAt ? "已吊销" : "已过期"}</span>}
+              </li>
+            ))}
+            {credentialsError ? <li className={styles.credEmpty} role="alert">{credentialsError}</li>
+              : credentials.length === 0 && <li className={styles.credEmpty}>暂无凭据</li>}
           </ul>
-        )}
-      </section>
 
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>最近变更</h3>
-        {changes.length === 0 ? (
-          <p className={styles.hint}>暂无变更记录</p>
-        ) : (
-          <ul className={styles.changeList}>
-            {changes.map((c) => (
-              <li key={c.id} className={styles.changeItem}>
-                <span className={styles.changeOp}>{OP_LABEL[c.op] ?? c.op}</span>
-                <span className={styles.changeMeta}>
-                  {formatRelativeTimeZh(c.createdAt)}
-                  {c.riskClass >= 2 && <span className={styles.riskBadge} data-risk={c.riskClass}>L{c.riskClass}</span>}
-                </span>
+          <form className={styles.credForm} onSubmit={createCredential}>
+            <input
+              className={styles.inputSm}
+              value={credLabel}
+              onChange={(e) => setCredLabel(e.target.value)}
+              placeholder="标签（可选）"
+            />
+            <input
+              className={styles.inputSm}
+              type="number"
+              min={1}
+              value={credExpiry}
+              onChange={(e) => setCredExpiry(e.target.value)}
+              placeholder="有效天数（空=永久）"
+            />
+            <button type="submit" className={styles.cancelBtn} disabled={creatingCred}>
+              {creatingCred ? "生成中…" : "生成新凭据"}
+            </button>
+          </form>
+        </section>
+
+        <AgentConnection />
+    </>
+  );
+
+  const activityPanel = (
+    <>
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>最近会话</h3>
+          {sessions.length === 0 && <p className={styles.hint}>暂无会话记录</p>}
+          <ul className={styles.sessionList}>
+            {sessions.map((s) => (
+              <li key={s.id} className={styles.sessionItem}>
+                <div className={styles.sessionMeta}>
+                  <span className={styles.sessionTitle}>{s.title}</span>
+                  <span className={styles.sessionDetail}>
+                    {formatRelativeTimeZh(s.startedAt)} · <SessionStatusBadge status={s.status} />
+                  </span>
+                  {s.status === "failed" && s.errorMessage && (
+                    <span className={styles.sessionError}>{s.errorMessage}</span>
+                  )}
+                </div>
+                {(s.status === "open" || s.status === "closed" || s.status === "failed") && (
+                  <button
+                    className={styles.undoBtn}
+                    onClick={() => undoSession(s.id)}
+                    disabled={undoingSession === s.id}
+                  >
+                    {undoingSession === s.id ? "撤销中…" : "整体撤销"}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
-        )}
-      </section>
+        </section>
+
+        <section className={styles.section}>
+          <h3 className={styles.sectionTitle}>最近变更</h3>
+          {changes.length === 0 ? (
+            <p className={styles.hint}>暂无变更记录</p>
+          ) : (
+            <ul className={styles.changeList}>
+              {changes.map((c) => (
+                <li key={c.id} className={styles.changeItem}>
+                  <span className={styles.changeOp}>{OP_LABEL[c.op] ?? c.op}</span>
+                  <span className={styles.changeMeta}>
+                    {formatRelativeTimeZh(c.createdAt)}
+                    {formatRiskLevel(c.riskClass) && <span className={styles.riskBadge} data-risk={c.riskClass}>{formatRiskLevel(c.riskClass)?.label}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+    </>
+  );
+
+  return (
+    <div className={styles.detail}>
+      {error && <p className={styles.errorText}>{error}</p>}
+
+      <Tabs aria-label="Agent 详情" value={tab} onChange={onTabChange} options={[
+        { value: "overview", label: "概览与配额", content: overviewPanel },
+        { value: "trust", label: "信任与权限", content: trustPanel },
+        { value: "credentials", label: "凭据与连接", content: credentialsPanel },
+        { value: "activity", label: "会话与变更", content: activityPanel },
+      ]} />
 
       <ConfirmDialog
         open={confirmState !== null}
@@ -1609,7 +1647,7 @@ const OP_LABEL: Record<string, string> = {
 function TrustBadge({ level }: { level: number }) {
   return (
     <span className={styles.trustBadge} data-level={level >= 3 ? "high" : level >= 1 ? "mid" : "low"}>
-      L{level}
+      {trustStageFor(level).code}
     </span>
   );
 }
@@ -1617,7 +1655,15 @@ function TrustBadge({ level }: { level: number }) {
 function StatusBadge({ status }: { status: string }) {
   return (
     <span className={styles.statusBadge} data-status={status}>
-      {status === "active" ? "活跃" : status === "suspended" ? "已暂停" : status}
+      {formatPrincipalAccountStatus(status)}
+    </span>
+  );
+}
+
+function PresenceBadge({ entry }: { entry?: PresenceEntry }) {
+  return (
+    <span className={entry ? styles.agentPresence : styles.statusBadge} title={entry?.summary}>
+      {formatPresenceStatus(Boolean(entry), entry?.activity === "editing")}
     </span>
   );
 }
@@ -1655,14 +1701,13 @@ function AgentScopeFields({ token, allowTags, denyTags, externalRef, disabled,
     <>
       <fieldset className={styles.tagPolicy} disabled={disabled}>
         <legend className={styles.label}>允许标签白名单</legend>
-        <label className={styles.tagChoice}>
-          <input type="radio" name="agent-allow-tags" checked={allowTags === null} onChange={() => onAllowTagsChange(null)} />
-          不限标签（默认）
-        </label>
-        <label className={styles.tagChoice}>
-          <input type="radio" name="agent-allow-tags" checked={allowTags !== null} onChange={() => onAllowTagsChange([])} />
-          仅允许访问包含以下任一标签的内容
-        </label>
+        <RadioGroup aria-label="允许标签白名单" disabled={disabled}
+          value={allowTags === null ? "all" : "limited"}
+          onChange={(value) => onAllowTagsChange(value === "all" ? null : [])}
+          options={[
+            { value: "all", label: "不限标签（默认）" },
+            { value: "limited", label: "仅允许访问包含以下任一标签的内容" },
+          ]} />
         {allowTags !== null && (
           <TagInput token={token} label="允许标签" value={allowTags} disabled={disabled} onChange={onAllowTagsChange} />
         )}
@@ -1730,11 +1775,11 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
           onExternalRefChange={(ref) => { setMessage(""); setRefDraft(ref); }} />
         {error && <p className={styles.errorText} role="alert">{error}</p>}
         {message && <p className={styles.hint} role="status">{message}</p>}
-        <div className={styles.formActions}>
+        <DialogFooter>
           <Button type="submit" variant="secondary" size="sm" disabled={busy || (!scopeChanged && !refChanged)}>
             {busy ? "保存中…" : "保存设置"}
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </section>
   );
@@ -1824,17 +1869,13 @@ function CreateAgentForm({
       </div>
 
       <div className={styles.field}>
-        <label className={styles.label} htmlFor="ag-relation">初始权限</label>
-        <select
-          id="ag-relation"
-          className={styles.input}
-          value={initialRelation}
-          onChange={(e) => setInitialRelation(e.target.value as "viewer" | "commenter" | "editor")}
-        >
-          <option value="viewer">只读（推荐：仅浏览与检索，最小权限）</option>
-          <option value="commenter">可评论（浏览 + 发表评论）</option>
-          <option value="editor">可编辑（可读写并按信任等级走提案）</option>
-        </select>
+        <Select label="初始权限" value={initialRelation}
+          onChange={(value) => setInitialRelation(value as "viewer" | "commenter" | "editor")}
+          options={[
+            { value: "viewer", label: "只读（浏览与检索）" },
+            { value: "commenter", label: "可评论（浏览和评论）" },
+            { value: "editor", label: "可编辑（按信任等级走提案）" },
+          ]} />
         <span className={styles.hint}>遵循最小权限原则默认只读；创建后可随时按空间或文档精细调整授权。</span>
       </div>
 
@@ -1843,12 +1884,12 @@ function CreateAgentForm({
       <AgentScopeFields token={token} allowTags={allowTags} denyTags={denyTags} externalRef={externalRef} disabled={submitting}
         onAllowTagsChange={setAllowTags} onDenyTagsChange={setDenyTags} onExternalRefChange={setExternalRef} />
 
-      <div className={styles.formActions}>
+      <DialogFooter>
         <button type="button" className={styles.cancelBtn} onClick={onCancel}>取消</button>
         <button type="submit" className={styles.submitBtn} disabled={submitting}>
           {submitting ? "创建中…" : "创建 Agent"}
         </button>
-      </div>
+      </DialogFooter>
     </form>
   );
 }

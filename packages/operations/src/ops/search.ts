@@ -26,6 +26,7 @@ import {
 } from "../epistemic.js";
 
 const MIN_SEMANTIC_SIMILARITY = 0.25;
+const MIN_CJK_HYBRID_SEMANTIC_ONLY_SIMILARITY = 0.5;
 
 /** 运行期探测 ParadeDB pg_search + BM25 索引可用性（按 Pool 缓存），不可用时自动优雅降级为 pg_trgm + plain_text */
 const poolsWithBm25 = new WeakMap<Pool, boolean>();
@@ -96,7 +97,7 @@ function buildTrustPushdownSql(minTrustTier: MinTrustTier, alias = "n"): string 
  * + SQL RRF(k=60) 融合 + Epistemic 可信层级加权与最低可信度过滤。
  *
  * 安全基线：
- * 1. 先按工作空间与节点 viewer ACL 过滤，再排名与截断；
+ * 1. 先按工作区与节点 viewer ACL 过滤，再排名与截断；
  * 2. 向量分块索引构建阶段已剥离 `deny_read` 块，且 `node_chunks` 关联有效 `node_embeddings` 随 `blockAcl.upsert` 同步失效；
  *    检索输出阶段对所有候选再执行一次 `redactBlockTree`，并用脱敏后纯文本重新核验词元与清零未通过词元的 lexical RRF 加成，消除侧信道。
  */
@@ -207,6 +208,9 @@ export const search = defineOp({
 
     const useSemantic = input.mode !== "keyword" && queryVec !== null && provider !== null;
     const useLexical = input.mode !== "semantic" && terms.length > 0;
+    const semanticOnlyFloor = useLexical && CJK_RE.test(whole)
+      ? MIN_CJK_HYBRID_SEMANTIC_ONLY_SIMILARITY
+      : MIN_SEMANTIC_SIMILARITY;
 
     if (!useLexical && !useSemantic && !tagOnly) {
       const fallbackEngine: SearchEngine =
@@ -469,6 +473,7 @@ export const search = defineOp({
                  s.matched_chunk_content
             from lexical l
             full outer join semantic s on s.id = l.id
+           where l.id is not null or s.sim_score >= ${semanticOnlyFloor}
            order by rrf_score desc, coalesce(l.updated_at, s.updated_at) desc, coalesce(l.id, s.id)
            limit ${candidateLimit}`;
       } else if (useSemantic) {
@@ -508,7 +513,8 @@ export const search = defineOp({
       return { rows: res.rows, engine };
     };
 
-    let allowBm25 = bm25Ready && useLexical;
+    // Chinese substring matching also recalls terms inside longer unspaced text.
+    let allowBm25 = bm25Ready && useLexical && !terms.some((term) => CJK_RE.test(term));
     const fetchCandidates = async () => {
       if (!allowBm25) return runCandidatesQuery(false);
       await c.query("savepoint search_bm25");
@@ -551,8 +557,9 @@ export const search = defineOp({
         const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}\n${propsText.toLowerCase()}`;
         const lexicalVerified =
           terms.length > 0 && terms.every((t) => visibleText.includes(t.toLowerCase()));
-        const hasSemantic = r.vec_rank !== null;
         const hasLexicalHit = useLexical && r.lex_rank !== null && lexicalVerified;
+        // Reapply the semantic-only floor to candidates whose lexical hit was redacted.
+        const hasSemantic = r.vec_rank !== null && (hasLexicalHit || r.sim_score >= semanticOnlyFloor);
 
         if (!tagOnly && !hasLexicalHit && !hasSemantic) {
           return [];
@@ -703,13 +710,12 @@ const ZH_SEGMENTER =
 /**
  * 将检索词切分为最多 6 个检索词元：
  * - 先按空白切分；
- * - 对长度 > 2 且含中文的连续串，用 ICU 中文词典分词（如「设计看板」→ `["设计", "看板"]`）。
+ * - 中文先按标点分隔，再用 ICU 分词（如「设计看板」→ `["设计", "看板"]`）。
  */
 export function tokenizeQuery(query: string): string[] {
-  const rawParts = query
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const spans = CJK_RE.test(query)
+    ? query.match(/[\p{L}\p{M}\p{N}\p{Pc}]+/gu) ?? []
+    : query.trim().split(/\s+/).filter(Boolean);
   const out: string[] = [];
   const seen = new Set<string>();
   const push = (w: string) => {
@@ -718,17 +724,15 @@ export function tokenizeQuery(query: string): string[] {
     seen.add(key);
     out.push(w);
   };
-  for (const part of rawParts) {
-    if (ZH_SEGMENTER && part.length > 2 && CJK_RE.test(part)) {
-      const segs = [...ZH_SEGMENTER.segment(part)]
-        .filter((s) => s.isWordLike)
-        .map((s) => s.segment.trim())
-        .filter(Boolean);
-      const multiCharSegs = segs.filter((s) => s.length >= 2 || !CJK_RE.test(s));
-      const chosen = multiCharSegs.length > 0 ? multiCharSegs : segs;
-      for (const s of chosen) push(s);
+  for (const span of spans) {
+    const words = ZH_SEGMENTER && span.length > 2 && CJK_RE.test(span)
+      ? [...ZH_SEGMENTER.segment(span)].filter((s) => s.isWordLike).map((s) => s.segment)
+      : [];
+    // Keep compounds such as 长文档 intact when ICU splits off a single Han character.
+    if (words.length === 0 || words.some((word) => word.length === 1 && CJK_RE.test(word))) {
+      push(span);
     } else {
-      push(part);
+      words.forEach(push);
     }
     if (out.length >= 6) break;
   }

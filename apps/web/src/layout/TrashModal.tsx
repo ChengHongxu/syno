@@ -1,4 +1,4 @@
-import { IconButton } from "@syno/ui";
+import { Button, DialogFooter, IconButton, SpaceFilterControl } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import {
@@ -15,6 +15,7 @@ export interface TrashNodeItem {
   spaceId: string;
   parentId: string | null;
   props: Record<string, unknown>;
+  excerpt?: string;
   deletedAt: string;
   updatedAt: string;
 }
@@ -38,6 +39,12 @@ interface ListTrashResponse {
   hasMore: boolean;
 }
 
+interface EmptyTrashConfirmation {
+  query: string;
+  spaceId: string | null;
+  total: number;
+}
+
 export default function TrashModal({
   token,
   spaces,
@@ -47,25 +54,27 @@ export default function TrashModal({
   onOpenNode,
 }: Props) {
   const [query, setQuery] = useState("");
-  const [spaceFilter, setSpaceFilter] = useState<string>("all");
+  const [spaceFilter, setSpaceFilter] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [items, setItems] = useState<TrashNodeItem[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [discoveredSpaces, setDiscoveredSpaces] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [listFailed, setListFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
-  const [confirmEmptyAll, setConfirmEmptyAll] = useState(false);
+  const [confirmEmptyAll, setConfirmEmptyAll] = useState<EmptyTrashConfirmation | null>(null);
   const [emptying, setEmptying] = useState(false);
   const seqRef = useRef(0);
 
   const loadTrashPage = useCallback(
     (
       q: string,
-      selectedSpace: string,
+      selectedSpace: string | null,
       offset: number,
       append: boolean,
       opts?: { silent?: boolean; limit?: number },
@@ -81,8 +90,9 @@ export default function TrashModal({
       return callOp<ListTrashResponse>(
         "node.listTrash",
         {
-          ...(selectedSpace !== "all" ? { spaceId: selectedSpace } : {}),
+          ...(selectedSpace ? { spaceId: selectedSpace } : {}),
           ...(q.trim() ? { query: q.trim() } : {}),
+          includeExcerpt: true,
           limit,
           offset,
         },
@@ -112,6 +122,7 @@ export default function TrashModal({
           } else {
             setItems(nextNodes);
           }
+          setListFailed(false);
           setTotal(nextTotal);
           setHasMore(nextHasMore);
 
@@ -131,6 +142,7 @@ export default function TrashModal({
         })
         .catch((e: unknown) => {
           if (seq !== seqRef.current) return;
+          setListFailed(true);
           setError(e instanceof Error ? e.message : "加载回收站失败");
         })
         .finally(() => {
@@ -184,13 +196,20 @@ export default function TrashModal({
     [items],
   );
 
-  const isFiltered = spaceFilter !== "all" || query.trim().length > 0;
+  const normalizedQuery = query.trim();
+  const isFiltered = spaceFilter !== null || normalizedQuery.length > 0;
+  const mutating = busyId !== null || emptying;
+  const canEmpty = !loading && !loadingMore && !mutating && !listFailed && total > 0;
 
-  useEffect(() => {
-    if (total === 0 && confirmEmptyAll) {
-      setConfirmEmptyAll(false);
-    }
-  }, [total, confirmEmptyAll]);
+  function resetForFilterChange() {
+    ++seqRef.current;
+    setLoading(true);
+    setLoadingMore(false);
+    setPreviewId(null);
+    setConfirmPurgeId(null);
+    setConfirmEmptyAll(null);
+    setFeedback(null);
+  }
 
   const formatLocationPath = useCallback(
     (item: TrashNodeItem): string => {
@@ -198,7 +217,7 @@ export default function TrashModal({
       const parentTitle = item.parentId
         ? (nodeTitleById?.[item.parentId] ?? trashTitleById.get(item.parentId) ?? "")
         : "";
-      if (spaceLabel && parentTitle) return `${spaceLabel} / ${parentTitle}`;
+      if (spaceLabel && parentTitle && spaceLabel !== parentTitle) return `${spaceLabel} / ${parentTitle}`;
       if (spaceLabel) return spaceLabel;
       if (parentTitle) return parentTitle;
       return "";
@@ -233,7 +252,7 @@ export default function TrashModal({
       const nextLoadedCount = Math.max(PAGE_SIZE, items.length);
       setItems((prev) => prev.filter((x) => !restoredSet.has(x.id)));
       setConfirmPurgeId(null);
-      setConfirmEmptyAll(false);
+      setConfirmEmptyAll(null);
       onRestored(res.node);
       if (openAfter) {
         onClose();
@@ -266,7 +285,7 @@ export default function TrashModal({
       const nextLoadedCount = Math.max(PAGE_SIZE, items.length);
       setItems((prev) => prev.filter((x) => !purgedSet.has(x.id)));
       setConfirmPurgeId(null);
-      setConfirmEmptyAll(false);
+      setConfirmEmptyAll(null);
       await loadTrashPage(query, spaceFilter, 0, false, {
         silent: true,
         limit: Math.min(200, nextLoadedCount),
@@ -279,7 +298,9 @@ export default function TrashModal({
   };
 
   const handleEmptyAll = async () => {
-    if (emptying || busyId || total === 0) return;
+    if (!canEmpty || !confirmEmptyAll || confirmEmptyAll.query !== normalizedQuery ||
+        confirmEmptyAll.spaceId !== spaceFilter || confirmEmptyAll.total !== total) return;
+    const { query: confirmedQuery, spaceId: confirmedSpaceId } = confirmEmptyAll;
     setEmptying(true);
     setError(null);
     setFeedback(null);
@@ -291,12 +312,12 @@ export default function TrashModal({
       }>(
         "node.emptyTrash",
         {
-          ...(spaceFilter !== "all" ? { spaceId: spaceFilter } : {}),
-          ...(query.trim() ? { query: query.trim() } : {}),
+          ...(confirmedSpaceId ? { spaceId: confirmedSpaceId } : {}),
+          ...(confirmedQuery ? { query: confirmedQuery } : {}),
         },
         token,
       );
-      setConfirmEmptyAll(false);
+      setConfirmEmptyAll(null);
       setConfirmPurgeId(null);
       if (res.skippedCount > 0 && res.purgedCount > 0) {
         setFeedback(`已永久清空 ${res.purgedCount} 项，另有 ${res.skippedCount} 项仅具只读权限已跳过。`);
@@ -357,9 +378,10 @@ export default function TrashModal({
             type="search"
             className={styles.searchInput}
             value={query}
+            disabled={mutating}
             onChange={(e) => {
+              resetForFilterChange();
               setQuery(e.target.value);
-              setFeedback(null);
             }}
             placeholder="按标题搜索已删除页面…"
             aria-label="搜索回收站"
@@ -368,43 +390,13 @@ export default function TrashModal({
           />
         </div>
 
-        {spaceOptions.length > 1 && (
-          <div className={styles.filterBar} role="tablist" aria-label="按空间筛选" data-testid="trash-space-filter">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={spaceFilter === "all"}
-              className={styles.filterChip}
-              data-active={spaceFilter === "all" ? "true" : undefined}
-              data-testid="trash-space-all"
-              onClick={() => {
-                setSpaceFilter("all");
-                setConfirmPurgeId(null);
-                setConfirmEmptyAll(false);
-                setFeedback(null);
-              }}
-            >
-              全部空间
-            </button>
-            {spaceOptions.map((sp) => (
-              <button
-                key={sp.id}
-                type="button"
-                role="tab"
-                aria-selected={spaceFilter === sp.id}
-                className={styles.filterChip}
-                data-active={spaceFilter === sp.id ? "true" : undefined}
-                data-testid={`trash-space-${sp.id}`}
-                onClick={() => {
-                  setSpaceFilter(sp.id);
-                  setConfirmPurgeId(null);
-                  setConfirmEmptyAll(false);
-                  setFeedback(null);
-                }}
-              >
-                {sp.name}
-              </button>
-            ))}
+        {spaceOptions.length > 0 && (
+          <div className={styles.filterBar} data-testid="trash-space-filter" inert={mutating}>
+            <SpaceFilterControl spaces={spaceOptions} value={spaceFilter} onChange={(value) => {
+              if (value === spaceFilter) return;
+              resetForFilterChange();
+              setSpaceFilter(value);
+            }} />
           </div>
         )}
 
@@ -469,26 +461,20 @@ export default function TrashModal({
                       <div className={styles.rowActions}>
                         {confirming ? (
                           <>
-                            <button
-                              type="button"
-                              className={`${styles.actionBtn} ${styles.dangerConfirmBtn}`}
-                              disabled={isBusy}
-                              data-testid="trash-purge-confirm"
-                              onClick={() => void handlePurge(item)}
-                            >
+                            <Button type="button" size="sm" variant="ghost" disabled={isBusy} onClick={() => setConfirmPurgeId(null)}>取消</Button>
+                            <Button type="button" size="sm" variant="danger" disabled={isBusy}
+                              data-testid="trash-purge-confirm" onClick={() => void handlePurge(item)}>
                               {busyId === item.id ? "删除中…" : "确认删除"}
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.actionBtn}
-                              disabled={isBusy}
-                              onClick={() => setConfirmPurgeId(null)}
-                            >
-                              取消
-                            </button>
+                            </Button>
                           </>
                         ) : (
                           <>
+                            <Button type="button" size="sm" variant="ghost" disabled={isBusy}
+                              aria-expanded={previewId === item.id}
+                              aria-controls={previewId === item.id ? `trash-preview-${item.id}` : undefined}
+                              onClick={() => setPreviewId((current) => current === item.id ? null : item.id)}>
+                              {previewId === item.id ? "收起预览" : "预览"}
+                            </Button>
                             <button
                               type="button"
                               className={styles.actionBtn}
@@ -505,7 +491,7 @@ export default function TrashModal({
                               disabled={isBusy}
                               data-testid="trash-purge-btn"
                               onClick={() => {
-                                setConfirmEmptyAll(false);
+                                setConfirmEmptyAll(null);
                                 setConfirmPurgeId(item.id);
                               }}
                               title="永久删除（不可恢复）"
@@ -515,6 +501,11 @@ export default function TrashModal({
                           </>
                         )}
                       </div>
+                      {previewId === item.id && (
+                        <p className={styles.preview} id={`trash-preview-${item.id}`}>
+                          {item.excerpt?.trim() || "此页面没有可用的正文预览。"}
+                        </p>
+                      )}
                     </li>
                   );
                 })}
@@ -538,53 +529,29 @@ export default function TrashModal({
           )}
         </div>
 
-        <div className={styles.footer}>
-          {confirmEmptyAll ? (
-            <div className={styles.emptyConfirmBar} data-testid="trash-empty-confirm-bar">
-              <span className={styles.emptyConfirmText}>
-                {isFiltered
-                  ? `确定永久清空当前筛选结果（共 ${total} 项）吗？此操作不可恢复。`
-                  : `确定永久清空回收站全部 ${total} 项吗？此操作不可恢复。`}
-              </span>
-              <div className={styles.emptyConfirmActions}>
-                <button
-                  type="button"
-                  className={`${styles.actionBtn} ${styles.dangerConfirmBtn}`}
-                  disabled={emptying || total === 0}
-                  data-testid="trash-empty-confirm-btn"
-                  onClick={() => void handleEmptyAll()}
-                >
-                  {emptying ? "清空中…" : "确认清空"}
-                </button>
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  disabled={emptying}
-                  data-testid="trash-empty-cancel-btn"
-                  onClick={() => setConfirmEmptyAll(false)}
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <span className={styles.footerHint}>回收站中的页面可随时还原；彻底删除后将无法找回。</span>
-              <button
-                type="button"
-                className={`${styles.actionBtn} ${styles.dangerBtn} ${styles.emptyTrashBtn}`}
-                disabled={loading || total === 0 || busyId !== null || emptying}
-                data-testid="trash-empty-all-btn"
-                onClick={() => {
-                  setConfirmPurgeId(null);
-                  setConfirmEmptyAll(true);
-                }}
-              >
-                {emptyBtnLabel}
-              </button>
-            </>
-          )}
-        </div>
+        {confirmEmptyAll ? (
+          <DialogFooter data-testid="trash-empty-confirm-bar" hint={confirmEmptyAll.spaceId || confirmEmptyAll.query
+            ? `确定永久清空当前筛选结果（共 ${confirmEmptyAll.total} 项）吗？此操作不可恢复。`
+            : `确定永久清空回收站全部 ${confirmEmptyAll.total} 项吗？此操作不可恢复。`}>
+            <Button type="button" variant="ghost" size="sm" disabled={emptying}
+              data-testid="trash-empty-cancel-btn" onClick={() => setConfirmEmptyAll(null)}>取消</Button>
+            <Button type="button" variant="danger" size="sm" disabled={!canEmpty || confirmEmptyAll.total !== total}
+              data-testid="trash-empty-confirm-btn" onClick={() => void handleEmptyAll()}>
+              {emptying ? "清空中…" : "确认清空"}
+            </Button>
+          </DialogFooter>
+        ) : (
+          <DialogFooter>
+            <Button type="button" variant="ghost" size="sm" onClick={onClose}>关闭</Button>
+            <Button type="button" variant="danger" size="sm" disabled={!canEmpty}
+              data-testid="trash-empty-all-btn" onClick={() => {
+                setConfirmPurgeId(null);
+                setConfirmEmptyAll({ query: normalizedQuery, spaceId: spaceFilter, total });
+              }}>
+              {emptyBtnLabel}
+            </Button>
+          </DialogFooter>
+        )}
       </div>
     </div>
   );

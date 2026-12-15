@@ -5,9 +5,11 @@
  * 现场联通性自检」收拢在一个轻量模态窗内，无需来回翻找设置面板与文档。
  */
 import { useEffect, useMemo, useState } from "react";
-import { Modal } from "@syno/ui";
+import { Button, DialogFooter, Modal } from "@syno/ui";
 import { authHeaders, callOp } from "../lib/api.ts";
+import { AGENT_TRUST_LEVELS, formatAgentTrustLevel, formatPrincipalAccountStatus } from "../lib/domain-labels.ts";
 import { AgentIcon, CheckIcon, CopyIcon } from "../components/icons.tsx";
+import { formatAgentDisplayName } from "./agent-tasks.ts";
 import styles from "./AgentQuickStartModal.module.css";
 
 interface AgentItem {
@@ -365,14 +367,9 @@ export default function AgentQuickStartModal({
       title="3 分钟接入你的第一个 Agent"
       size="lg"
       footer={
-        <div className={styles.footerRow}>
-          <span className={styles.footerHint}>
-            接入后 Agent 的每次修改都会带左侧青绿边注、来源依据与一键回滚保护
-          </span>
-          <button type="button" className={styles.doneBtn} onClick={onClose}>
-            完成
-          </button>
-        </div>
+        <DialogFooter>
+          <Button type="button" variant="primary" onClick={onClose}>完成</Button>
+        </DialogFooter>
       }
     >
       <div className={styles.root} data-testid="agent-quickstart-modal">
@@ -398,7 +395,7 @@ export default function AgentQuickStartModal({
                   data-active={mode === "existing" ? "true" : undefined}
                   onClick={() => setMode("existing")}
                 >
-                  活跃 Agent ({agents.length})
+                  {formatPrincipalAccountStatus("active")} Agent（{agents.length}）
                 </button>
                 <button
                   type="button"
@@ -424,7 +421,7 @@ export default function AgentQuickStartModal({
               >
                 {agents.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.displayName} (@{a.handle} · L{a.trustLevel})
+                    {formatAgentDisplayName(a.displayName, a.trustLevel)} (@{a.handle} · {formatAgentTrustLevel(Math.min(a.trustLevel, 3))?.label ?? "未知信任等级"})
                   </option>
                 ))}
               </select>
@@ -508,9 +505,9 @@ export default function AgentQuickStartModal({
                     value={trustLevel}
                     onChange={(e) => setTrustLevel(Number(e.target.value))}
                   >
-                    <option value={0}>L0（只读为主，写操作走提案）</option>
-                    <option value={1}>L1（推荐：低风险可写，高风险走提案）</option>
-                    <option value={2}>L2 审阅协作（L2 和 L3 修改生成提案待审）</option>
+                    {AGENT_TRUST_LEVELS.slice(0, 3).map((stage, level) => (
+                      <option key={stage.code} value={level}>{stage.label} · {stage.summary}</option>
+                    ))}
                   </select>
                 </label>
               </div>
