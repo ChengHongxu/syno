@@ -1,0 +1,128 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: var(--panel-w);
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--hairline);
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+}
+
+.panel[data-narrow] {
+  width: 100%;
+  border: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  flex: none;
+  gap: var(--space-sm);
+  padding-inline: var(--space-md) var(--space-sm);
+}
+
+.header h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.panel > :global(.ui-tabs) {
+  flex: none;
+  gap: 0;
+  padding-inline: var(--space-xs);
+}
+
+.panel > :global(.ui-tabs) > :global(.ui-tab) {
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: var(--space-xs) 0;
+  font-size: var(--text-xs);
+}
+
+.tabLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  white-space: nowrap;
+}
+
+.panel > :global([role="tabpanel"]):not([hidden]),
+.history {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-sm);
+}
+
+.outlineList,
+.versionList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.heading,
+.version {
+  width: 100%;
+  min-height: var(--control-lg);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  text-align: start;
+  font-size: var(--text-sm);
+}
+
+.heading {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.heading[data-level="1"] { font-weight: 600; }
+.heading[data-level="2"] { padding-inline-start: var(--space-xl); }
+.heading[data-level="3"] { padding-inline-start: var(--space-2xl); color: var(--ink-2); }
+.heading:hover, .version:hover { background: var(--hover); }
+
+.historyActions {
+  padding: var(--space-sm) var(--space-md);
+  border-block-end: 1px solid var(--hairline);
+}
+
+.version {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-block: var(--space-sm);
+}
+
+.versionHeading,
+.versionMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.versionHeading { font-weight: 600; }
+
+.versionMeta {
+  flex-wrap: wrap;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}

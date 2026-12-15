@@ -87,11 +87,9 @@
 
 .fontOption {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2xs);
-  height: 44px;
+  height: var(--control-lg);
   padding: var(--space-xs);
   border: 1px solid transparent;
   border-radius: var(--radius-md);
@@ -144,17 +142,6 @@
 
 .fontSampleMono {
   font-family: var(--font-mono);
-}
-
-.fontLabel {
-  font-size: var(--text-2xs);
-  line-height: 1.1;
-  color: var(--ink-2);
-}
-
-.fontOption[data-active="true"] .fontLabel {
-  color: var(--ink);
-  font-weight: 500;
 }
 
 /* === 分组与菜单项 === */
@@ -224,22 +211,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: left;
-}
-
-.itemMeta {
-  flex: none;
-  font-size: var(--text-2xs);
-  color: var(--ink-3);
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.itemMetaOk {
-  color: var(--ok);
-}
-
-.itemMetaWarn {
-  color: var(--warn);
 }
 
 .itemChevron {
@@ -350,28 +321,6 @@
   color: var(--ink-2);
 }
 
-.statusBadge {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--space-2xs) var(--space-sm);
-  border-radius: var(--radius-pill);
-  font-size: var(--text-2xs);
-  font-weight: 500;
-  line-height: 1.4;
-  background: var(--tag-default-bg);
-  color: var(--ink-2);
-}
-
-.statusBadgeVerified {
-  background: var(--tag-green-bg);
-  color: var(--tag-green-ink);
-}
-
-.statusBadgeStale {
-  background: var(--tag-yellow-bg);
-  color: var(--tag-yellow-ink);
-}
-
 .presetBlock {
   display: flex;
   flex-direction: column;
@@ -466,5 +415,18 @@
   .switchThumb,
   .presetPill {
     transition: none;
+  }
+}
+
+@media (width > 480px) {
+  .compactOnly.compactOnly {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .menu {
+    max-height: calc(100dvh - 48px - var(--space-md));
+    overflow-y: auto;
   }
 }

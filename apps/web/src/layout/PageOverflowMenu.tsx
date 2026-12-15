@@ -1,55 +1,56 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { AgentIcon } from "../components/icons.tsx";
-import { resolveEffectiveKeybindings, subscribeKeybindings } from "../lib/commands.ts";
-import { formatShortcut } from "../lib/shortcuts";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Badge } from "@syno/ui";
+import { ShareIcon, StarIcon } from "../components/icons.tsx";
+import { getCommandShortcutText } from "../components/ShortcutHint.tsx";
+import { subscribeKeybindings } from "../lib/commands.ts";
+import type { PageStyle } from "../lib/doc-cache.ts";
+import { formatReviewState } from "../lib/domain-labels.ts";
+import type { ShareAnchorRect } from "../share/ShareModal.tsx";
+import type { InspectorTab } from "./DocumentInspector.tsx";
 import styles from "./PageOverflowMenu.module.css";
+import type { RightPanelKind } from "./shell/types.ts";
 
-export type PageFontStyle = "sans" | "serif" | "mono";
+type PageFontStyle = NonNullable<PageStyle["font"]>;
 
 export interface PageOverflowMenuProps {
-  open: boolean;
+  view: PageMenuView;
+  onViewChange: (view: PageMenuView) => void;
   onClose: () => void;
+  isFavorite: boolean;
+  onToggleFavorite: () => void;
+  onOpenShare?: (anchor: ShareAnchorRect | null) => void;
   isCollection: boolean;
-  font: PageFontStyle;
-  onSetFont: (font: PageFontStyle) => void;
-  smallText: boolean;
-  onToggleSmallText: () => void;
-  fullWidth: boolean;
-  onToggleFullWidth: () => void;
-  locked: boolean;
-  onToggleLocked: () => void;
+  pageStyle: PageStyle;
+  onUpdatePageStyle: (patch: Partial<PageStyle>) => void;
   canEdit?: boolean;
   reviewState?: string | null;
   verifyDueDays: number;
   onChangeVerifyDueDays: (days: number) => void;
-  onMarkVerified: () => void;
-  onClearVerified: () => void;
-  onMarkStale: () => void;
+  onUpdateReviewState: (next: "draft" | "verified" | "stale") => void;
   reviewBusy?: boolean;
-  copiedLink?: boolean;
+  copiedLink: boolean;
   duplicating?: boolean;
   importDisabled?: boolean;
   exportDisabled?: boolean;
-  auditActive?: boolean;
-  historyActive?: boolean;
+  rightPanel: RightPanelKind;
+  activeInspectorTab?: InspectorTab | null;
+  onOpenInspector?: (tab?: InspectorTab) => void;
   onCopyLink: () => void;
   onDuplicate: () => void;
   onMove: () => void;
   onTrash: () => void;
   onOpenBlockAcl: () => void;
   onOpenPermissions: () => void;
-  onOpenAudit: () => void;
-  onDispatchAgent: () => void;
+  onTogglePanel: () => void;
   onOpenHistory: () => void;
   onImportMarkdown: () => void;
   onOpenExport: () => void;
   wordCount?: number | null;
   editedRelative?: string | null;
   editedFull?: string | null;
-  editedByName?: string | null;
 }
 
-type SubmenuView = "root" | "appearance" | "governance";
+export type PageMenuView = "root" | "appearance" | "governance";
 
 interface SearchableAction {
   id: string;
@@ -66,20 +67,20 @@ interface SearchableAction {
 }
 
 const VERIFY_DAY_PRESETS = [30, 60, 90, 180] as const;
+const VERIFIED_LABEL = formatReviewState("verified").label;
+const STALE_LABEL = formatReviewState("stale").label;
 
 const FONT_OPTIONS: readonly {
   id: PageFontStyle;
   sample: string;
   label: string;
-  searchLabel: string;
   keywords: string;
   sampleClass: string | undefined;
 }[] = [
   {
     id: "sans",
-    sample: "Aa",
+    sample: "无",
     label: "无衬线",
-    searchLabel: "字体：无衬线",
     keywords: "字体 默认 无衬线 sans font",
     sampleClass: styles.fontSampleSans,
   },
@@ -87,7 +88,6 @@ const FONT_OPTIONS: readonly {
     id: "serif",
     sample: "衬",
     label: "衬线",
-    searchLabel: "字体：衬线",
     keywords: "字体 衬线 宋体 serif font",
     sampleClass: styles.fontSampleSerif,
   },
@@ -95,132 +95,90 @@ const FONT_OPTIONS: readonly {
     id: "mono",
     sample: "等",
     label: "等宽",
-    searchLabel: "字体：等宽",
     keywords: "字体 等宽 代码 mono font",
     sampleClass: styles.fontSampleMono,
   },
 ];
 
 export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
-  open,
+  view,
+  onViewChange,
   onClose,
+  isFavorite,
+  onToggleFavorite,
+  onOpenShare,
   isCollection,
-  font,
-  onSetFont,
-  smallText,
-  onToggleSmallText,
-  fullWidth,
-  onToggleFullWidth,
-  locked,
-  onToggleLocked,
+  pageStyle,
+  onUpdatePageStyle,
   canEdit = true,
   reviewState = null,
   verifyDueDays,
   onChangeVerifyDueDays,
-  onMarkVerified,
-  onClearVerified,
-  onMarkStale,
+  onUpdateReviewState,
   reviewBusy = false,
   copiedLink,
   duplicating = false,
   importDisabled = false,
   exportDisabled = false,
-  auditActive = false,
-  historyActive = false,
+  rightPanel,
+  activeInspectorTab,
+  onOpenInspector,
   onCopyLink,
   onDuplicate,
   onMove,
   onTrash,
   onOpenBlockAcl,
   onOpenPermissions,
-  onOpenAudit,
-  onDispatchAgent,
+  onTogglePanel,
   onOpenHistory,
   onImportMarkdown,
   onOpenExport,
   wordCount,
   editedRelative,
   editedFull,
-  editedByName,
 }) => {
   const [query, setQuery] = useState("");
-  const [submenu, setSubmenu] = useState<SubmenuView>("root");
-  const [localCopied, setLocalCopied] = useState(false);
-
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const copiedTimerRef = useRef<number | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
-  const isCopied = copiedLink ?? localCopied;
-  const copyShortcut = useMemo(() => formatShortcut("Mod+Shift+L"), []);
-  const readAuditShortcut = () => formatShortcut(resolveEffectiveKeybindings()["panel.audit"]);
-  const [auditShortcut, setAuditShortcut] = useState(readAuditShortcut);
-  useEffect(() => subscribeKeybindings(() => setAuditShortcut(readAuditShortcut())), []);
+  const auditShortcut = useSyncExternalStore(
+    subscribeKeybindings,
+    () => getCommandShortcutText("panel.audit"),
+    () => getCommandShortcutText("panel.audit", {}, false),
+  );
+  const { font = "sans", smallText = false, fullWidth = false, locked = false } = pageStyle;
+  const review = formatReviewState(reviewState);
+  const verifyLabel = reviewState === "verified" ? `取消${VERIFIED_LABEL}` : `标记为${VERIFIED_LABEL}`;
+  const staleLabel = `标记为${STALE_LABEL}`;
+  const auditActive = rightPanel === "audit";
+  const historyActive = activeInspectorTab === "history" || rightPanel === "revisions";
+  const favoriteLabel = isFavorite ? "取消收藏" : "收藏页面";
 
-  // 关闭时重置子菜单与检索词；打开时将焦点轻轻放到搜索框
+  // Changing the controlled view also resets search, including when a top bar trigger switches views.
+  const [previousView, setPreviousView] = useState(view);
+  if (view !== previousView) {
+    setPreviousView(view);
+    setQuery("");
+  }
+
   useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setSubmenu("root");
-      setLocalCopied(false);
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = null;
-      }
-      return;
-    }
-    const raf = requestAnimationFrame(() => {
-      searchRef.current?.focus({ preventScroll: true });
-    });
+    const raf = requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(raf);
-  }, [open]);
+  }, [view]);
 
-  useEffect(() => {
-    return () => {
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current);
-      }
-    };
-  }, []);
-
-  // 捕获阶段处理 Escape：若在子菜单中先退回主菜单，否则关闭弹层
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (submenu !== "root") {
-          setSubmenu("root");
-          return;
-        }
-        onCloseRef.current();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => document.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, submenu]);
-
-  const handleCopyLink = () => {
-    onCopyLink();
-    if (copiedLink === undefined) {
-      setLocalCopied(true);
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current);
-      }
-      copiedTimerRef.current = window.setTimeout(() => {
-        setLocalCopied(false);
-        copiedTimerRef.current = null;
-      }, 1600);
-    }
-  };
-
-  const runAndClose = (fn: () => void) => {
-    onCloseRef.current();
+  const runAndClose = useCallback((fn: () => void) => {
+    onClose();
     fn();
-  };
+  }, [onClose]);
+
+  const openShare = useCallback(() => {
+    const anchor = menuRef.current?.parentElement?.getBoundingClientRect() ?? null;
+    if (onOpenShare) runAndClose(() => onOpenShare(anchor));
+  }, [onOpenShare, runAndClose]);
+
+  const openHistory = useCallback(() => {
+    runAndClose(onOpenInspector ? () => onOpenInspector("history") : onOpenHistory);
+  }, [onOpenInspector, onOpenHistory, runAndClose]);
 
   const trimmedQuery = query.trim().toLowerCase();
 
@@ -231,14 +189,14 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
       for (const opt of FONT_OPTIONS) {
         items.push({
           id: `font-${opt.id}`,
-          label: opt.searchLabel,
+          label: `${opt.label}字体`,
           keywords: opt.keywords,
           icon: <TypographyIcon />,
           kind: "radio",
           checked: font === opt.id,
           disabled: !canEdit,
           testId: `page-font-${opt.id}`,
-          onSelect: () => onSetFont(opt.id),
+          onSelect: () => onUpdatePageStyle({ font: opt.id }),
         });
       }
       items.push(
@@ -251,7 +209,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           checked: smallText,
           disabled: !canEdit,
           testId: "page-toggle-small-text",
-          onSelect: onToggleSmallText,
+          onSelect: () => onUpdatePageStyle({ smallText: !smallText }),
         },
         {
           id: "full-width",
@@ -262,31 +220,39 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           checked: fullWidth,
           disabled: !canEdit,
           testId: "page-toggle-full-width",
-          onSelect: onToggleFullWidth,
+          onSelect: () => onUpdatePageStyle({ fullWidth: !fullWidth }),
         },
         {
           id: "lock-page",
           label: "锁定页面",
-          keywords: "外观 布局 锁定 只读 保护 lock",
+          keywords: "知识 治理 权限 锁定 只读 保护 lock",
           icon: <LockIcon />,
           kind: "switch",
           checked: locked,
           disabled: !canEdit,
           testId: "page-toggle-lock",
-          onSelect: onToggleLocked,
+          onSelect: () => onUpdatePageStyle({ locked: !locked }),
         },
       );
     }
 
     items.push(
       {
+        id: "favorite",
+        label: favoriteLabel,
+        keywords: "收藏 星标 favorite star",
+        icon: <StarIcon filled={isFavorite} />,
+        kind: "switch",
+        checked: isFavorite,
+        onSelect: onToggleFavorite,
+      },
+      {
         id: "copy-link",
-        label: isCopied ? "已复制链接" : "复制链接",
+        label: copiedLink ? "已复制链接" : "复制链接",
         keywords: "复制 链接 分享 copy link url",
-        icon: isCopied ? <CheckIcon /> : <LinkIcon />,
-        shortcut: copyShortcut,
+        icon: copiedLink ? <CheckIcon /> : <LinkIcon />,
         testId: "topbar-copy-link",
-        onSelect: handleCopyLink,
+        onSelect: onCopyLink,
       },
       {
         id: "duplicate",
@@ -308,24 +274,24 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
       },
       {
         id: "verify",
-        label: reviewState === "verified" ? "取消已验证" : "标记为已验证",
+        label: verifyLabel,
         keywords: "知识 治理 验证 复审 审批 verified",
         icon: <VerifiedIcon />,
         disabled: !canEdit || reviewBusy,
         testId: "page-verify-btn",
-        onSelect: () => runAndClose(reviewState === "verified" ? onClearVerified : onMarkVerified),
+        onSelect: () => runAndClose(() => onUpdateReviewState(reviewState === "verified" ? "draft" : "verified")),
       },
     );
 
     if (reviewState !== "stale") {
       items.push({
         id: "stale",
-        label: "标记为已过期",
+        label: staleLabel,
         keywords: "知识 治理 过期 陈旧 复盘 stale",
         icon: <StaleIcon />,
         disabled: !canEdit || reviewBusy,
         testId: "page-stale-btn",
-        onSelect: () => runAndClose(onMarkStale),
+        onSelect: () => runAndClose(() => onUpdateReviewState("stale")),
       });
     }
 
@@ -346,24 +312,29 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         testId: "page-permissions-btn",
         onSelect: () => runAndClose(onOpenPermissions),
       },
-      {
-        id: "dispatch-agent",
-        label: "委派 Agent 处理当前页",
-        keywords: "委派 派发 任务 agent task",
-        icon: <AgentIcon size={16} />,
-        testId: "page-dispatch-agent",
-        onSelect: () => runAndClose(onDispatchAgent),
-      },
-      {
+    );
+
+    if (onOpenShare) {
+      items.push({
+        id: "share",
+        label: "公开分享",
+        keywords: "分享 公开 share",
+        icon: <ShareIcon />,
+        onSelect: openShare,
+      });
+    }
+
+    if (!onOpenInspector) {
+      items.push({
         id: "audit",
         label: "页面动态",
         keywords: "页面 动态 审计 更新 记录 audit activity",
         icon: <ActivityIcon />,
-        shortcut: auditShortcut,
+        shortcut: auditShortcut ?? undefined,
         testId: "page-audit-btn",
-        onSelect: () => runAndClose(onOpenAudit),
-      },
-    );
+        onSelect: () => runAndClose(onTogglePanel),
+      });
+    }
 
     if (!isCollection) {
       items.push({
@@ -372,7 +343,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         keywords: "页面 历史 版本 快照 恢复 history revisions",
         icon: <HistoryIcon />,
         testId: "page-history-btn",
-        onSelect: () => runAndClose(onOpenHistory),
+        onSelect: openHistory,
       });
     }
 
@@ -410,38 +381,39 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     return items;
   }, [
     isCollection,
+    isFavorite,
+    favoriteLabel,
+    onToggleFavorite,
     font,
     canEdit,
     smallText,
     fullWidth,
     locked,
     copiedLink,
-    isCopied,
-    copyShortcut,
     duplicating,
     reviewState,
     reviewBusy,
+    verifyLabel,
+    staleLabel,
     auditShortcut,
     importDisabled,
     exportDisabled,
-    onSetFont,
-    onToggleSmallText,
-    onToggleFullWidth,
-    onToggleLocked,
+    onUpdatePageStyle,
     onCopyLink,
     onDuplicate,
     onMove,
     onTrash,
-    onClearVerified,
-    onMarkVerified,
-    onMarkStale,
+    onUpdateReviewState,
     onOpenBlockAcl,
     onOpenPermissions,
-    onOpenAudit,
-    onDispatchAgent,
-    onOpenHistory,
+    onOpenShare,
+    openShare,
+    onOpenInspector,
+    onTogglePanel,
+    openHistory,
     onImportMarkdown,
     onOpenExport,
+    runAndClose,
   ]);
 
   const filteredActions = useMemo(() => {
@@ -453,12 +425,10 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     );
   }, [searchableActions, trimmedQuery]);
 
-  if (!open) return null;
-
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "ArrowLeft" && submenu !== "root" && document.activeElement !== searchRef.current) {
+    if (e.key === "ArrowLeft" && view !== "root" && document.activeElement !== searchRef.current) {
       e.preventDefault();
-      setSubmenu("root");
+      onViewChange("root");
       return;
     }
 
@@ -469,7 +439,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
       root.querySelectorAll<HTMLElement>(
         '[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled), [role="menuitemradio"]:not(:disabled)',
       ),
-    );
+    ).filter((item) => item.getClientRects().length > 0);
     if (items.length === 0) return;
 
     e.preventDefault();
@@ -483,9 +453,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         : (currentIndex + delta + items.length) % items.length;
     items[nextIndex]?.focus();
   };
-
-  const reviewMetaLabel =
-    reviewState === "verified" ? "已验证" : reviewState === "stale" ? "已过期" : null;
 
   const editedDisplay = editedRelative || editedFull;
   const showWordCount = !isCollection && wordCount !== null && wordCount !== undefined;
@@ -595,20 +562,20 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                 >
                   <span className={styles.itemIcon}>{item.icon}</span>
                   <span className={styles.itemLabel}>{item.label}</span>
-                  {item.shortcut && <span className={styles.itemMeta}>{item.shortcut}</span>}
+                  {item.shortcut && <kbd className="ui-shortcut-hint">{item.shortcut}</kbd>}
                 </button>
               );
             })
           )}
         </div>
-      ) : submenu === "appearance" ? (
+      ) : view === "appearance" ? (
         /* 子菜单 1：外观与布局 */
         <>
           <button
             type="button"
             className={styles.submenuHeader}
             data-testid="page-submenu-back"
-            onClick={() => setSubmenu("root")}
+            onClick={() => onViewChange("root")}
           >
             <ChevronLeftIcon className={styles.submenuBackIcon} />
             <span>外观与布局</span>
@@ -621,7 +588,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               className={styles.item}
               disabled={!canEdit}
               data-testid="page-toggle-small-text"
-              onClick={onToggleSmallText}
+              onClick={() => onUpdatePageStyle({ smallText: !smallText })}
             >
               <span className={styles.itemIcon}>
                 <SmallTextIcon />
@@ -643,7 +610,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               className={styles.item}
               disabled={!canEdit}
               data-testid="page-toggle-full-width"
-              onClick={onToggleFullWidth}
+              onClick={() => onUpdatePageStyle({ fullWidth: !fullWidth })}
             >
               <span className={styles.itemIcon}>
                 <FullWidthIcon />
@@ -658,37 +625,16 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               </span>
             </button>
 
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={locked}
-              className={styles.item}
-              disabled={!canEdit}
-              data-testid="page-toggle-lock"
-              onClick={onToggleLocked}
-            >
-              <span className={styles.itemIcon}>
-                <LockIcon />
-              </span>
-              <span className={styles.itemLabel}>锁定页面</span>
-              <span
-                className={styles.switchTrack}
-                data-checked={locked ? "true" : "false"}
-                aria-hidden="true"
-              >
-                <span className={styles.switchThumb} />
-              </span>
-            </button>
           </div>
         </>
-      ) : submenu === "governance" ? (
+      ) : view === "governance" ? (
         /* 子菜单 2：知识治理与权限 */
         <>
           <button
             type="button"
             className={styles.submenuHeader}
             data-testid="page-submenu-back"
-            onClick={() => setSubmenu("root")}
+            onClick={() => onViewChange("root")}
           >
             <ChevronLeftIcon className={styles.submenuBackIcon} />
             <span>知识治理与权限</span>
@@ -697,21 +643,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           <div className={styles.section} role="group" aria-label="知识治理">
             <div className={styles.statusRow}>
               <span className={styles.statusLabel}>验证状态</span>
-              <span
-                className={`${styles.statusBadge} ${
-                  reviewState === "verified"
-                    ? styles.statusBadgeVerified
-                    : reviewState === "stale"
-                      ? styles.statusBadgeStale
-                      : ""
-                }`}
-              >
-                {reviewState === "verified"
-                  ? "已验证"
-                  : reviewState === "stale"
-                    ? "已过期"
-                    : "未验证"}
-              </span>
+              <Badge tone={review.tone}>{review.label}</Badge>
             </div>
 
             {reviewState !== "verified" && (
@@ -746,14 +678,14 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               data-testid="page-verify-btn"
               title="已验证的页面或数据库受风险分级保护，Agent 修改必须经人工审批"
               onClick={() =>
-                runAndClose(reviewState === "verified" ? onClearVerified : onMarkVerified)
+                runAndClose(() => onUpdateReviewState(reviewState === "verified" ? "draft" : "verified"))
               }
             >
               <span className={styles.itemIcon}>
                 <VerifiedIcon />
               </span>
               <span className={styles.itemLabel}>
-                {reviewState === "verified" ? "取消已验证" : "标记为已验证"}
+                {verifyLabel}
               </span>
             </button>
 
@@ -765,12 +697,12 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                 disabled={!canEdit || reviewBusy}
                 data-testid="page-stale-btn"
                 title="标记为已过期并送入收件箱「过期知识」分栏等待人工复盘"
-                onClick={() => runAndClose(onMarkStale)}
+                onClick={() => runAndClose(() => onUpdateReviewState("stale"))}
               >
                 <span className={styles.itemIcon}>
                   <StaleIcon />
                 </span>
-                <span className={styles.itemLabel}>标记为已过期</span>
+                <span className={styles.itemLabel}>{staleLabel}</span>
               </button>
             )}
           </div>
@@ -778,6 +710,23 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           <hr className={styles.divider} role="separator" />
 
           <div className={styles.section} role="group" aria-label="权限管理">
+            {!isCollection && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={locked}
+                className={styles.item}
+                disabled={!canEdit}
+                data-testid="page-toggle-lock"
+                onClick={() => onUpdatePageStyle({ locked: !locked })}
+              >
+                <span className={styles.itemIcon}><LockIcon /></span>
+                <span className={styles.itemLabel}>锁定页面</span>
+                <span className={styles.switchTrack} data-checked={locked ? "true" : "false"} aria-hidden="true">
+                  <span className={styles.switchThumb} />
+                </span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -821,14 +770,13 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                     className={styles.fontOption}
                     data-active={selected ? "true" : undefined}
                     aria-pressed={selected}
+                    aria-label={opt.label}
+                    title={opt.label}
                     disabled={!canEdit}
                     data-testid={`page-font-${opt.id}`}
-                    onClick={() => onSetFont(opt.id)}
+                    onClick={() => onUpdatePageStyle({ font: opt.id })}
                   >
-                    <span className={`${styles.fontSample} ${opt.sampleClass}`}>
-                      {opt.sample}
-                    </span>
-                    <span className={styles.fontLabel}>{opt.label}</span>
+                    <span className={`${styles.fontSample} ${opt.sampleClass}`} aria-hidden="true">{opt.sample}</span>
                   </button>
                 );
               })}
@@ -836,20 +784,42 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           )}
 
           <div className={styles.section} role="group" aria-label="页面操作">
+            {onOpenShare && (
+              <button
+                type="button"
+                role="menuitem"
+                className={`${styles.item} ${styles.compactOnly}`}
+                onClick={openShare}
+              >
+                <span className={styles.itemIcon}><ShareIcon /></span>
+                <span className={styles.itemLabel}>公开分享</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={isFavorite}
+              className={`${styles.item} ${styles.compactOnly}`}
+              onClick={onToggleFavorite}
+            >
+              <span className={styles.itemIcon}><StarIcon filled={isFavorite} /></span>
+              <span className={styles.itemLabel}>{favoriteLabel}</span>
+            </button>
+
             <button
               type="button"
               role="menuitem"
               className={styles.item}
               data-testid="topbar-copy-link"
-              onClick={handleCopyLink}
+              onClick={onCopyLink}
             >
               <span className={styles.itemIcon}>
-                {isCopied ? <CheckIcon /> : <LinkIcon />}
+                {copiedLink ? <CheckIcon /> : <LinkIcon />}
               </span>
               <span className={styles.itemLabel}>
-                {isCopied ? "已复制链接" : "复制链接"}
+                {copiedLink ? "已复制链接" : "复制链接"}
               </span>
-              <span className={styles.itemMeta}>{copyShortcut}</span>
             </button>
 
             <button
@@ -893,11 +863,11 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                 aria-haspopup="menu"
                 className={styles.item}
                 data-testid="page-submenu-appearance"
-                onClick={() => setSubmenu("appearance")}
+                onClick={() => onViewChange("appearance")}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowRight") {
                     e.preventDefault();
-                    setSubmenu("appearance");
+                    onViewChange("appearance");
                   }
                 }}
               >
@@ -915,11 +885,11 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
               aria-haspopup="menu"
               className={styles.item}
               data-testid="page-submenu-governance"
-              onClick={() => setSubmenu("governance")}
+              onClick={() => onViewChange("governance")}
               onKeyDown={(e) => {
                 if (e.key === "ArrowRight") {
                   e.preventDefault();
-                  setSubmenu("governance");
+                  onViewChange("governance");
                 }
               }}
             >
@@ -927,51 +897,29 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                 <ShieldIcon />
               </span>
               <span className={styles.itemLabel}>知识治理与权限</span>
-              {reviewMetaLabel && (
-                <span
-                  className={`${styles.itemMeta} ${
-                    reviewState === "verified"
-                      ? styles.itemMetaOk
-                      : reviewState === "stale"
-                        ? styles.itemMetaWarn
-                        : ""
-                  }`}
-                >
-                  {reviewMetaLabel}
-                </span>
-              )}
+              <Badge className={styles.compactOnly} tone={review.tone}>{review.label}</Badge>
               <ChevronRightIcon className={styles.itemChevron} />
             </button>
           </div>
 
           <hr className={styles.divider} role="separator" />
 
-          <div className={styles.section} role="group" aria-label="协作、记录与导入导出">
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              data-testid="page-dispatch-agent"
-              onClick={() => runAndClose(onDispatchAgent)}
-            >
-              <span className={styles.itemIcon}><AgentIcon size={16} /></span>
-              <span className={styles.itemLabel}>委派 Agent 处理当前页</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              aria-pressed={auditActive || undefined}
-              data-testid="page-audit-btn"
-              title={`页面动态与审计 (${auditShortcut})`}
-              onClick={() => runAndClose(onOpenAudit)}
-            >
-              <span className={styles.itemIcon}>
-                <ActivityIcon />
-              </span>
-              <span className={styles.itemLabel}>页面动态</span>
-              <span className={styles.itemMeta}>{auditShortcut}</span>
-            </button>
+          <div className={styles.section} role="group" aria-label="记录与导入导出">
+            {!onOpenInspector && (
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.item}
+                aria-pressed={auditActive || undefined}
+                data-testid="page-audit-btn"
+                title={auditShortcut ? `页面动态 (${auditShortcut})` : "页面动态"}
+                onClick={() => runAndClose(onTogglePanel)}
+              >
+                <span className={styles.itemIcon}><ActivityIcon /></span>
+                <span className={styles.itemLabel}>页面动态</span>
+                {auditShortcut && <kbd className="ui-shortcut-hint">{auditShortcut}</kbd>}
+              </button>
+            )}
 
             {!isCollection && (
               <button
@@ -981,7 +929,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                 aria-pressed={historyActive || undefined}
                 data-testid="page-history-btn"
                 title="查看历史版本快照并按需恢复"
-                onClick={() => runAndClose(onOpenHistory)}
+                onClick={openHistory}
               >
                 <span className={styles.itemIcon}>
                   <HistoryIcon />
@@ -1051,8 +999,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
                   data-testid="page-edited-meta"
                   title={editedFull ?? undefined}
                 >
-                  最后编辑：{editedByName ? `${editedByName} · ` : ""}
-                  {editedDisplay}
+                  最后编辑：{editedDisplay}
                 </div>
               )}
             </div>
