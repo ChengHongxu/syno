@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildTree,
+  displayNavTitle,
   filterSidebarNodes,
   getAncestorIds,
   limitTreeEntries,
@@ -59,4 +60,25 @@ test("filtering retains nonmatching ancestors and shows all matching children", 
   assert.equal(folder?.node.id, "folder");
   assert.equal(limitTreeEntries(folder!.children, SIDEBAR_CHILD_LIMIT, new Set(), true).length, matchCount);
   assert.ok(filtered.every((node) => node.id !== "other"));
+});
+
+
+test("showing more makes every remaining sibling accessible at roots and inside folders", () => {
+  const roots = Array.from({ length: SIDEBAR_ROOT_LIMIT + 2 }, (_, i) => ({ id: `page-${i}`, title: `页面 ${i}` }));
+  const children = Array.from({ length: SIDEBAR_CHILD_LIMIT + 3 }, (_, i) => ({ id: `child-${i}`, parentId: "page-0", title: `子页面 ${i}` }));
+  const tree = buildTree([...roots, ...children]);
+  const folder = tree[0]!;
+  const focus = new Set<string>();
+  assert.equal(tree.length - limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, focus, false).length, 2);
+  assert.deepEqual(limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, focus, true).map(({ node }) => node), roots);
+  assert.equal(folder.children.length - limitTreeEntries(folder.children, SIDEBAR_CHILD_LIMIT, focus, false).length, 3);
+  assert.deepEqual(limitTreeEntries(folder.children, SIDEBAR_CHILD_LIMIT, focus, true).map(({ node }) => node), children);
+});
+
+test("recognizes both current and historic quick-capture page metadata in the tree", () => {
+  for (const props of [{ synoCaptureInbox: true }, { captureInbox: true }]) {
+    const page = { id: "capture", title: "收集箱", props };
+    assert.equal(displayNavTitle(page), "速记本");
+    assert.deepEqual(filterSidebarNodes([page], indexNodes([page]), "速记"), [page]);
+  }
 });

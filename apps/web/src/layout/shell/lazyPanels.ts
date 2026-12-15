@@ -22,8 +22,8 @@ export const ProposalInbox = lazyPanel(() => import("../../proposals/ProposalInb
 export const AgentPage = lazyPanel(() => import("../../agents/AgentPage.tsx"), (m) => m.default);
 export const CollectionPane = lazyPanel(() => import("../../editor/collection/CollectionPane.tsx"), (m) => m.default);
 export const RecordFullPage = lazyPanel(() => import("../../editor/collection/RecordFullPage.tsx"), (m) => m.default);
-export const AuditPanel = lazyPanel(() => import("../AuditPanel.tsx"), (m) => m.default);
-export const CommentsDrawer = lazyPanel(() => import("../CommentsDrawer.tsx"), (m) => m.default);
+export const DocumentInspector = lazyPanel(() => import("../DocumentInspector.tsx"), (m) => m.default);
+export const GraphPage = lazyPanel(() => import("../../editor/nodelink/GraphPage.tsx"), (m) => m.default);
 export const RevisionHistoryDrawer = lazyPanel(() => import("../RevisionHistoryDrawer.tsx"), (m) => m.default);
 export const PageOverflowMenu = lazyPanel(() => import("../PageOverflowMenu.tsx"), (m) => m.PageOverflowMenu);
 export const ShellModals = lazyPanel(() => import("./ShellModals.tsx"), (m) => m.default);
@@ -35,8 +35,7 @@ const CORE_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   CollectionPane.preload,
   RecordFullPage.preload,
   PageOverflowMenu.preload,
-  AuditPanel.preload,
-  CommentsDrawer.preload,
+  DocumentInspector.preload,
   RevisionHistoryDrawer.preload,
 ];
 

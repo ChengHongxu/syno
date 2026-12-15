@@ -1,28 +1,25 @@
 import { AgentIcon, BoltIcon } from "../../components/icons.tsx";
 import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
+import { AppLink } from "../../router/AppLink.tsx";
 import styles from "../Shell.module.css";
 import { HomeIcon, InboxIcon, SearchIcon } from "./icons.tsx";
 
 export interface MobileBottomBarProps {
-  currentView: "home" | "inbox" | "agents" | "document";
+  currentView: "home" | "inbox" | "agents" | "document" | "graph" | "space";
   offlinePendingCount: number;
   inboxCounts: InboxCounts;
-  onGoHome: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
-  onOpenInbox: () => void;
-  onOpenAgents: () => void;
+  onNavigate: () => void;
 }
 
 export default function MobileBottomBar({
   currentView,
   offlinePendingCount,
   inboxCounts: { total: inboxTotal, failedTasks },
-  onGoHome,
   onOpenSearch,
   onOpenCapture,
-  onOpenInbox,
-  onOpenAgents,
+  onNavigate,
 }: MobileBottomBarProps) {
   return (
     <nav
@@ -30,16 +27,16 @@ export default function MobileBottomBar({
       aria-label="移动端快捷导航"
       data-testid="mobile-bottom-bar"
     >
-      <button
-        type="button"
+      <AppLink
+        to={{ kind: "home" }}
         className={styles.mobileBottomBtn}
         data-active={currentView === "home" || undefined}
         aria-current={currentView === "home" ? "page" : undefined}
-        onClick={onGoHome}
+        onClick={onNavigate}
       >
         <HomeIcon />
         <span>首页</span>
-      </button>
+      </AppLink>
       <button
         type="button"
         className={styles.mobileBottomBtn}
@@ -60,32 +57,32 @@ export default function MobileBottomBar({
           <span className={styles.mobileBottomBadge}>{offlinePendingCount}</span>
         )}
       </button>
-      <button
-        type="button"
+      <AppLink
+        to={{ kind: "inbox" }}
         className={styles.mobileBottomBtn}
         data-testid="mobile-bottom-inbox"
         data-active={currentView === "inbox" || undefined}
         aria-current={currentView === "inbox" ? "page" : undefined}
         aria-label={failedTasks ? `收件箱，${inboxTotal} 条待处理，含 ${failedTasks} 条失败任务` : inboxTotal ? `收件箱，${inboxTotal} 条待处理` : undefined}
-        onClick={onOpenInbox}
+        onClick={onNavigate}
       >
         <InboxIcon />
         <span>收件箱</span>
         {inboxTotal > 0 && (
           <span className={styles.mobileBottomBadge}>{inboxTotal}</span>
         )}
-      </button>
-      <button
-        type="button"
+      </AppLink>
+      <AppLink
+        to={{ kind: "agents" }}
         className={styles.mobileBottomBtn}
         data-testid="mobile-bottom-agents"
         data-active={currentView === "agents" || undefined}
         aria-current={currentView === "agents" ? "page" : undefined}
-        onClick={onOpenAgents}
+        onClick={onNavigate}
       >
         <AgentIcon size={16} />
         <span>Agents</span>
-      </button>
+      </AppLink>
     </nav>
   );
 }

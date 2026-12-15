@@ -18,9 +18,9 @@ test("uses the first valid space for invalid route and stored space IDs", () => 
 
 test("normalizes invalid spaces while preserving the requested view", () => {
   for (const [old, expected] of [
-    ["/home?space=gone", "/home?space=first"],
-    ["/inbox/stale?space=gone", "/inbox/stale?space=first"],
-    ["/graph?space=gone&mode=local&focus=node", "/graph?space=first&mode=local&focus=node"],
+    ["/home?space=gone", "/home"],
+    ["/inbox/stale?space=gone", "/inbox/stale"],
+    ["/graph?space=gone&mode=local&focus=node", "/graph?mode=local&focus=node"],
     ["/settings/preferences?space=gone", "/settings/preferences?space=first"],
     ["/spaces/gone/settings?section=webhooks", "/spaces/first/settings?section=webhooks"],
   ] as const) {
@@ -38,7 +38,14 @@ test("waits for page lookup before correcting an invalid space segment", () => {
   const normalized = normalizeWorkspaceRoute(route, spaces, { spaceId: "second" });
   assert.ok(normalized);
   assert.equal(buildRouteHref(normalized), "/spaces/second/pages/doc?panel=comments#block-block");
-  assert.deepEqual(normalizeWorkspaceRoute(route, spaces, null), { kind: "home", spaceId: "first" });
+  assert.deepEqual(normalizeWorkspaceRoute(route, spaces, null), { kind: "home" });
+});
+
+test("preserves the inspector tab when a document is accessible through a direct grant only", () => {
+  const route = routeFor("/spaces/gone/pages/doc?panel=history#block-heading");
+  const normalized = normalizeWorkspaceRoute(route, spaces, { spaceId: "unlisted" });
+  assert.ok(normalized);
+  assert.equal(buildRouteHref(normalized), "/p/doc?panel=history#block-heading");
 });
 
 test("creates a document in the newly confirmed space while space.list is still refreshing", async (t) => {

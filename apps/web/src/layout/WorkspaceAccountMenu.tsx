@@ -1,143 +1,80 @@
-import { useEffect, useRef, useState } from "react";
-import { getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { getCachedPrincipalSelf, getPrincipalSelf } from "../lib/api.ts";
 import type { ThemePref } from "../lib/theme.ts";
-import { CheckIcon, MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from "../components/icons.tsx";
+import { MonitorIcon, MoonIcon, SettingsIcon, SunIcon } from "../components/icons.tsx";
+import { AppLink } from "../router/AppLink.tsx";
 import styles from "./WorkspaceAccountMenu.module.css";
 
-export interface WorkspaceSpaceOption {
-  id: string;
-  name: string;
-}
-
-export interface WorkspaceAccountMenuProps {
+interface WorkspaceAccountMenuProps {
   token: string;
-  spaces: WorkspaceSpaceOption[];
-  activeSpaceId: string | null;
   themePref: ThemePref;
-  triggerRef?: React.RefObject<HTMLElement | null>;
-  onSelectSpace: (spaceId: string) => void;
-  onCreateSpace?: (name: string) => Promise<void>;
+  triggerRef: RefObject<HTMLButtonElement | null>;
   onChangeTheme: (pref: ThemePref) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (event: MouseEvent<HTMLAnchorElement>) => void;
   onLogout: () => void;
   onClose: () => void;
 }
 
-const THEME_OPTIONS: ReadonlyArray<{
-  pref: ThemePref;
-  label: string;
-}> = [
-  { pref: "system", label: "跟随系统" },
-  { pref: "light", label: "浅色" },
-  { pref: "dark", label: "深色" },
-];
+const THEME_OPTIONS = [
+  { pref: "system", label: "跟随系统", Icon: MonitorIcon },
+  { pref: "light", label: "浅色", Icon: SunIcon },
+  { pref: "dark", label: "深色", Icon: MoonIcon },
+] as const;
 
 export default function WorkspaceAccountMenu({
-  token,
-  spaces,
-  activeSpaceId,
-  themePref,
-  triggerRef,
-  onSelectSpace,
-  onCreateSpace,
-  onChangeTheme,
-  onOpenSettings,
-  onLogout,
-  onClose,
+  token, themePref, triggerRef, onChangeTheme, onOpenSettings, onLogout, onClose,
 }: WorkspaceAccountMenuProps) {
-  const [self, setSelf] = useState<PrincipalSelf | null>(null);
-  const [creatingSpace, setCreatingSpace] = useState(false);
-  const [newSpaceName, setNewSpaceName] = useState("");
-  const [submittingSpace, setSubmittingSpace] = useState(false);
-  const [createSpaceError, setCreateSpaceError] = useState<string | null>(null);
+  const [self, setSelf] = useState(() => getCachedPrincipalSelf(token));
   const menuRef = useRef<HTMLDivElement>(null);
-  const spaceInputRef = useRef<HTMLInputElement>(null);
-  const creatingSpaceRef = useRef(creatingSpace);
-  creatingSpaceRef.current = creatingSpace;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (creatingSpace) {
-      spaceInputRef.current?.focus();
-    }
-  }, [creatingSpace]);
-
-  useEffect(() => {
-    let cancelled = false;
-    getPrincipalSelf(token)
-      .then((principal) => {
-        if (!cancelled) setSelf(principal);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    let live = true;
+    void getPrincipalSelf(token).then((principal) => { if (live) setSelf(principal); }).catch(() => {});
+    return () => { live = false; };
   }, [token]);
 
-  useEffect(() => {
-    const handlePointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (menuRef.current?.contains(target)) return;
-      if (triggerRef?.current?.contains(target)) return;
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menu || !trigger) return;
+    const reposition = () => {
+      const rect = trigger.getBoundingClientRect();
+      const padding = Number.parseFloat(getComputedStyle(menu).getPropertyValue("--space-sm"));
+      menu.style.left = `${Math.max(padding, Math.min(window.innerWidth - menu.offsetWidth - padding, rect.right - menu.offsetWidth))}px`;
+      menu.style.bottom = `${window.innerHeight - rect.top + padding}px`;
+    };
+    const onOutside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!menu.contains(target) && !trigger.contains(target)) onCloseRef.current();
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
       onCloseRef.current();
+      trigger.focus();
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (creatingSpaceRef.current) {
-          setCreatingSpace(false);
-          setNewSpaceName("");
-          setCreateSpaceError(null);
-          return;
-        }
-        onCloseRef.current();
-        triggerRef?.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown, true);
+    reposition();
+    menu.focus({ preventScroll: true });
+    window.addEventListener("resize", reposition);
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("keydown", onEscape);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("resize", reposition);
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("keydown", onEscape);
     };
   }, [triggerRef]);
 
-  async function handleSubmitCreateSpace() {
-    if (!onCreateSpace || submittingSpace) return;
-    const trimmed = newSpaceName.trim();
-    if (!trimmed) {
-      setCreateSpaceError("请输入空间名称");
-      return;
-    }
-    setSubmittingSpace(true);
-    setCreateSpaceError(null);
-    try {
-      await onCreateSpace(trimmed);
-      setNewSpaceName("");
-      setCreatingSpace(false);
-    } catch (err) {
-      setCreateSpaceError(err instanceof Error ? err.message : "创建空间失败");
-    } finally {
-      setSubmittingSpace(false);
-    }
-  }
-
-  const displayName = self?.displayName?.trim() || "当前账号";
+  const displayName = self?.displayName?.trim() || self?.handle || "个人账号";
   const subtitle = self?.email?.trim() || self?.handle?.trim() || "";
-  const avatarInitial = (displayName[0] || "U").toUpperCase();
-  const effectiveSpaceId = activeSpaceId ?? spaces[0]?.id ?? null;
+  const avatarInitial = Array.from(displayName)[0]?.toUpperCase();
 
-  return (
-    <div
-      ref={menuRef}
-      className={styles.menu}
-      role="menu"
-      aria-label="工作区与账号菜单"
-      data-testid="workspace-account-menu"
-    >
+  return createPortal(
+    <div ref={menuRef} className={styles.menu} role="dialog" tabIndex={-1} aria-label="个人账号"
+      data-testid="workspace-account-menu">
       <div className={styles.accountHeader}>
         <span className={styles.avatar} aria-hidden="true">
           {avatarInitial}
@@ -154,180 +91,29 @@ export default function WorkspaceAccountMenu({
         </div>
       </div>
 
-      {(spaces.length > 0 || onCreateSpace) && (
-        <>
-          <div className={styles.section}>
-            <div className={styles.sectionLabel}>空间切换</div>
-            {spaces.length > 0 && (
-              <div className={styles.spaceList}>
-                {spaces.map((space) => {
-                  const isActive = space.id === effectiveSpaceId;
-                  const badgeChar = (space.name.trim()[0] || "S").toUpperCase();
-                  return (
-                    <button
-                      key={space.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={isActive}
-                      data-active={isActive ? "true" : undefined}
-                      data-testid={`workspace-space-${space.id}`}
-                      className={styles.menuItem}
-                      onClick={() => {
-                        onSelectSpace(space.id);
-                        onClose();
-                      }}
-                    >
-                      <span className={styles.spaceBadge} aria-hidden="true">
-                        {badgeChar}
-                      </span>
-                      <span className={styles.itemText} title={space.name}>
-                        {space.name}
-                      </span>
-                      {isActive && <CheckIcon size={16} className={styles.checkIcon} />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {onCreateSpace && (
-              creatingSpace ? (
-                <form
-                  className={styles.spaceCreateForm}
-                  data-testid="workspace-create-space-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSubmitCreateSpace();
-                  }}
-                >
-                  <input
-                    ref={spaceInputRef}
-                    id="new-space-name-input"
-                    name="newSpaceName"
-                    type="text"
-                    className={styles.spaceCreateInput}
-                    value={newSpaceName}
-                    onChange={(e) => {
-                      setNewSpaceName(e.target.value);
-                      if (createSpaceError) setCreateSpaceError(null);
-                    }}
-                    placeholder="输入新空间名称"
-                    aria-label="新空间名称"
-                    maxLength={200}
-                    disabled={submittingSpace}
-                  />
-                  {createSpaceError && (
-                    <div className={styles.spaceCreateError} role="alert">
-                      {createSpaceError}
-                    </div>
-                  )}
-                  <div className={styles.spaceCreateActions}>
-                    <button
-                      type="submit"
-                      className={styles.spaceCreateSubmit}
-                      data-testid="workspace-create-space-submit"
-                      disabled={submittingSpace || !newSpaceName.trim()}
-                    >
-                      {submittingSpace ? "创建中…" : "创建"}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.spaceCreateCancel}
-                      data-testid="workspace-create-space-cancel"
-                      disabled={submittingSpace}
-                      onClick={() => {
-                        setCreatingSpace(false);
-                        setNewSpaceName("");
-                        setCreateSpaceError(null);
-                      }}
-                    >
-                      取消
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`${styles.menuItem} ${styles.createSpaceBtn}`}
-                  data-testid="workspace-create-space-trigger"
-                  onClick={() => {
-                    setCreatingSpace(true);
-                    setCreateSpaceError(null);
-                  }}
-                >
-                  <span className={styles.createSpaceIcon} aria-hidden="true">+</span>
-                  <span className={styles.itemText}>新建空间</span>
-                </button>
-              )
-            )}
-          </div>
-          <div className={styles.divider} role="separator" />
-        </>
-      )}
-
-      <div className={styles.themeSection}>
+      <div className={styles.themeSection} role="group" aria-label="外观主题">
         <div className={styles.themeLabel}>外观主题</div>
-        <div className={styles.themeSegment} role="radiogroup" aria-label="外观主题">
-          {THEME_OPTIONS.map((opt) => {
-            const active = themePref === opt.pref;
-            return (
-              <button
-                key={opt.pref}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                aria-label={opt.label}
-                data-active={active ? "true" : undefined}
-                data-theme-pref={opt.pref}
-                data-testid={`workspace-theme-${opt.pref}`}
-                className={styles.themeOption}
-                onClick={() => onChangeTheme(opt.pref)}
-              >
-                {opt.pref === "system" ? (
-                  <MonitorIcon size={16} />
-                ) : opt.pref === "light" ? (
-                  <SunIcon size={16} />
-                ) : (
-                  <MoonIcon size={16} />
-                )}
-                <span>{opt.label}</span>
-              </button>
-            );
-          })}
+        <div className={styles.themeSegment}>
+          {THEME_OPTIONS.map(({ pref, label, Icon }) => (
+            <button key={pref} type="button" className={styles.themeOption} aria-pressed={themePref === pref}
+              data-testid={`workspace-theme-${pref}`} onClick={() => onChangeTheme(pref)}>
+              <Icon size={16} /><span>{label}</span>
+            </button>
+          ))}
         </div>
       </div>
-
-      <div className={styles.divider} role="separator" />
-
+      <hr className={styles.divider} />
       <div className={styles.section}>
-        <button
-          type="button"
-          role="menuitem"
-          className={styles.menuItem}
-          data-testid="workspace-menu-settings"
-          onClick={() => {
-            onClose();
-            onOpenSettings();
-          }}
-        >
-          <SettingsIcon size={16} className={styles.itemIcon} />
-          <span className={styles.itemText}>工作区设置</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className={`${styles.menuItem} ${styles.menuItemDanger}`}
-          data-testid="workspace-menu-logout"
-          onClick={() => {
-            onClose();
-            onLogout();
-          }}
-        >
-          <LogoutMenuIcon />
-          <span className={styles.itemText}>退出登录</span>
+        <AppLink to={{ kind: "settings", section: "preferences" }} className={styles.menuItem}
+          data-testid="workspace-menu-settings" onClick={onOpenSettings}>
+          <SettingsIcon className={styles.itemIcon} />个人设置
+        </AppLink>
+        <button type="button" className={`${styles.menuItem} ${styles.menuItemDanger}`}
+          data-testid="workspace-menu-logout" onClick={onLogout}>
+          <LogoutMenuIcon />退出登录
         </button>
       </div>
-    </div>
+    </div>, document.body,
   );
 }
 

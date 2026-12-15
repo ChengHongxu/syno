@@ -58,12 +58,16 @@
   flex-shrink: 0;
 }
 
-.createWrap { position: relative; display: flex; align-items: center; }
 .topTrustSlot {
   display: inline-flex;
   align-items: center;
 }
 .topTrustSlot:empty { margin-inline-start: -2px; }
+
+.canvas:has([data-testid="doc-trust-trigger"][data-tone="verified"]) [data-testid="topbar-review-badge"]:has([data-tone="success"]),
+.canvas:has([data-testid="doc-trust-trigger"][data-tone="stale"]) [data-testid="topbar-review-badge"]:has([data-tone="warning"]) {
+  display: none;
+}
 
 .statusAnchor {
   display: none;
@@ -105,49 +109,18 @@
   pointer-events: none;
 }
 .canvasScroll > [aria-label="协作连接状态"]:hover > span:last-child { opacity: 1; }
-.createMenu {
-  position: fixed;
-  z-index: calc(var(--z-popover) + 20);
-  min-width: 132px;
-  padding: var(--space-xs);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-pop);
-}
-
 .shell[data-rail-collapsed="true"] .railTop {
   justify-content: center;
   padding: 0;
 }
 
-.workspaceBtn {
+.workspaceIdentity {
+  display: flex;
+  align-items: center;
   flex: 1;
   min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  height: var(--control-md);
-  padding: 0 var(--space-xs);
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: var(--text-md);
+  gap: var(--space-sm);
   font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in;
-}
-
-.workspaceBtn:hover,
-.workspaceBtn[aria-expanded="true"] {
-  background: var(--hover);
-}
-
-.workspaceBtn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -1px;
 }
 
 .workspaceBadge {
@@ -171,18 +144,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.workspaceChevron {
-  flex-shrink: 0;
-  width: 12px;
-  height: 12px;
-  color: var(--ink-3);
-  transition: transform var(--dur-fast) ease;
-}
-
-.workspaceBtn[aria-expanded="true"] .workspaceChevron {
-  transform: rotate(180deg);
 }
 
 .iconBtn,
@@ -297,12 +258,6 @@
 .navLabelRow .navLabel {
   height: auto;
   padding: 0;
-}
-
-.navLabelActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
 }
 
 .treeFilterRow {
@@ -486,13 +441,6 @@ a.navItem:focus-visible,
   border-radius: var(--radius-sm);
 }
 
-.navScopeHint {
-  font-size: var(--text-2xs);
-  color: var(--ink-3);
-  flex-shrink: 0;
-  line-height: 1;
-}
-
 .shell[data-rail-collapsed="true"] .railNavigation {
   flex: 1;
   min-height: 0;
@@ -534,12 +482,10 @@ a.navItem:focus-visible,
   width: 6px;
   height: 6px;
   border-radius: var(--radius-pill);
-  background: var(--ink-3);
-}
-
-.navStatusDot[data-warning] {
   background: var(--warn);
 }
+
+.navStatusDot[data-urgent] { background: var(--danger); }
 
 .inboxCount {
   padding-inline: var(--space-xs);
@@ -551,15 +497,11 @@ a.navItem:focus-visible,
   font-weight: 600;
 }
 
-.navStatusDot[data-agent] {
-  background: var(--agent);
-}
+.railNavigation .navItem > svg { flex: none; }
 
 .shell[data-rail-collapsed="true"] .navStatusDot {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  box-shadow: 0 0 0 2px var(--surface-sunk);
+  inset: 0 0 auto auto;
   pointer-events: none;
 }
 
@@ -618,45 +560,70 @@ a.navItem:focus-visible,
   text-overflow: ellipsis;
 }
 
-/* 页面树行：固定左侧展开箭头列（含子页常显 ▸/▾，单页留等宽占位）+ 页面图标 + 标题 + 折叠计数 + 操作区 */
 .treeRow {
   --tree-depth: 0;
+  position: relative;
   gap: var(--space-xs);
-  padding-left: calc(var(--space-xs) + min(var(--tree-depth), 6) * var(--space-md));
-  padding-right: var(--space-xs);
+  padding-inline: calc(var(--space-xs) + min(var(--tree-depth), 6) * var(--space-md)) var(--space-xs);
 }
 
 .treeRow .navIcon,
-.treeRow .navEmoji {
-  width: 18px;
-  height: 18px;
+.treeRow .navEmoji { width: 20px; height: 20px; }
+
+.spaceRow { padding-block: 0; }
+.spaceToggle { gap: var(--space-xs); font-weight: 600; }
+.spaceToggle .navText { margin-inline-start: var(--space-xs); }
+
+.spaceTag {
+  max-width: 33%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-inline: var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--tag-default-bg);
+  color: var(--ink-3);
+  font-size: var(--text-2xs);
+  line-height: var(--icon-md);
 }
 
-.treeRow .navText {
-  margin-left: var(--space-2xs);
+.treeRow[data-located] .navText { color: var(--ink); font-weight: 500; }
+.treeRow[data-located] .navIcon { color: var(--accent); }
+
+.treeBranch { position: relative; }
+.treeBranch > ul::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--space-xs) + min(var(--branch-depth), 6) * var(--space-md) + var(--control-sm) / 2);
+  border-inline-start: 1px solid var(--hairline-soft);
+  pointer-events: none;
 }
 
-.parentDocIcon {
-  color: var(--ink-2);
+.treeRename {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-sm);
+  padding-inline: var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--focus);
 }
 
-.chevron {
+.chevron,
+.chevronSpacer {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: var(--control-sm);
+  height: var(--control-sm);
   flex-shrink: 0;
   color: var(--ink-3);
   border-radius: var(--radius-sm);
-  cursor: pointer;
   transition: color var(--dur-fast) ease-in-out, background var(--dur-fast) ease-in-out;
 }
 
-.chevron[data-folded="true"] {
-  color: var(--ink-2);
-}
+.chevron { cursor: pointer; }
 
 .chevron:hover {
   color: var(--ink);
@@ -670,13 +637,6 @@ a.navItem:focus-visible,
 
 .chevron svg {
   transition: transform var(--dur-slow) ease-out;
-}
-
-.chevronSpacer {
-  display: inline-block;
-  width: 20px;
-  height: 20px;
-  flex-shrink: 0;
 }
 
 .childCount {
@@ -693,31 +653,27 @@ a.navItem:focus-visible,
   text-align: center;
 }
 
-/* S-08：桌面端行 hover / focus-within / 菜单展开时出现 + 与 ⋯，常态收起不挤占标题宽度 */
-.rowActions {
-  display: inline-flex;
+.rowActions,
+.spaceActions {
+  display: flex;
   align-items: center;
-  gap: var(--space-2xs);
   flex-shrink: 0;
-  width: 0;
-  overflow: hidden;
-  opacity: 0;
-  transition: opacity var(--dur-fast) ease-in-out;
 }
 
-.navItem:hover .rowActions,
-.navItem:focus-within .rowActions,
-.navItem[data-menu-open="true"] .rowActions {
-  width: auto;
-  overflow: visible;
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .navItem:not(:hover):not(:focus-within):not(:has([aria-expanded="true"].compactMenuTrigger)) > :is(.rowActions, .spaceActions) {
+    width: 0;
+    overflow: clip;
+    opacity: 0;
+  }
 }
 
-.navItem:hover .childCount,
-.navItem:focus-within .childCount,
-.navItem[data-menu-open="true"] .childCount {
-  display: none;
+.treeRow .compactMenuTrigger {
+  width: var(--control-sm);
+  padding-inline: 0;
 }
+
+.compactMenuTrigger svg { width: var(--icon-sm); height: var(--icon-sm); }
 
 .rowAction {
   position: relative;
@@ -751,39 +707,6 @@ a.navItem:focus-visible,
 .rowAction:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
-}
-
-.rowActionCreate,
-.rowActionMore {
-  /* 语义钩子：触摸端隐藏 rowActionCreate，保留克制的 rowActionMore */
-}
-
-/* 行内 ⋯ 菜单，贴在按钮正下方；近底部时自动上翻 */
-.rowMenu {
-  position: absolute;
-  top: calc(100% + 2px);
-  right: 0;
-  z-index: 30;
-  min-width: 164px;
-  padding: var(--space-6);
-  background: var(--surface);
-  border-radius: var(--radius-lg); /* 推断 */
-  box-shadow: var(--shadow-pop);
-}
-
-.rowMenu[data-placement="top"] {
-  top: auto;
-  bottom: calc(100% + 2px);
-}
-
-.rowMenu input {
-  width: 100%;
-  padding: var(--space-6) var(--space-sm);
-  font-size: var(--text-md);
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
 }
 
 .navEmpty {
@@ -1093,6 +1016,13 @@ a.navItem:focus-visible,
   scrollbar-color: var(--hairline) transparent;
 }
 
+.canvasScroll[data-graph] {
+  display: flex;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
 .canvasScroll[data-inbox] {
   min-height: 0;
   padding: 0;
@@ -1299,10 +1229,6 @@ a.navItem:focus-visible,
     scroll-padding-bottom: calc(var(--space-xl) + env(safe-area-inset-bottom, 0px));
   }
 
-  .railFooter {
-    padding-bottom: max(var(--space-sm), env(safe-area-inset-bottom, 0px));
-  }
-
   /* 侧滑关闭的接管范围：抽屉自身和每个后代都声明 pan-y。
      touch-action 是「按下时」由浏览器判定的，而且取的是命中元素到滚动容器
      这一串的交集 —— 只在 .rail 上写，内层的 .navTree（overflow: auto）会
@@ -1330,21 +1256,6 @@ a.navItem:focus-visible,
     box-shadow: var(--shadow-pop);
   }
   .topbar { padding-left: 16px; }
-}
-
-@media (max-width: 1023px) and (max-height: 480px) {
-  .rail {
-    overflow-y: auto;
-  }
-
-  .railContent {
-    overflow: visible;
-  }
-
-  .navTree {
-    flex: 1 0 auto;
-    overflow: visible;
-  }
 }
 
 /* 手机：面板从右侧滑出改成底部抽屉。
@@ -1403,6 +1314,9 @@ a.navItem:focus-visible,
     gap: var(--space-lg);
   }
 
+  .spaceActions .navLabelAction { width: var(--control-md); }
+  .spaceActions .navLabelAction::after { width: 100%; }
+
   .searchBox {
     min-height: 40px;
   }
@@ -1421,10 +1335,6 @@ a.navItem:focus-visible,
   .navLabelRow,
   .treeFilterRow {
     min-height: 44px;
-  }
-
-  .navLabelActions {
-    gap: 20px;
   }
 
   .navLabelAction,
@@ -1471,10 +1381,6 @@ a.navItem:focus-visible,
     opacity: 1;
   }
 
-  .rowActionCreate {
-    display: none;
-  }
-
   .rowAction {
     width: var(--control-lg);
     height: 36px;
@@ -1486,37 +1392,13 @@ a.navItem:focus-visible,
     inset: -4px -6px;
   }
 
-  .rowActionMore {
-    opacity: 0.45;
-  }
-
-  .navItem[data-active="true"] .rowActionMore,
-  .navItem[data-menu-open="true"] .rowActionMore,
-  .rowActionMore:focus-visible {
-    opacity: 1;
-  }
-
-  .navItem > .rowAction {
-    opacity: 0.7;
-  }
-
-  .navItem:hover .childCount,
-  .navItem:focus-within .childCount,
-  .navItem[data-menu-open="true"] .childCount {
-    display: inline-block;
-  }
-
-  .menuItem {
-    min-height: 40px;
-  }
-
   .treeMoreBtn {
     height: auto;
     min-height: 44px;
   }
 }
 
-/* ── N1 / U4-B：侧栏单行底栏（回收站 + 工作区设置） ── */
+/* ── 侧栏底栏 ── */
 .railFooter {
   display: flex;
   align-items: center;
@@ -1524,6 +1406,13 @@ a.navItem:focus-visible,
   padding: var(--space-sm);
   border-top: 1px solid var(--hairline);
   flex-shrink: 0;
+  padding-bottom: max(var(--space-sm), env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-height: 480px) {
+  .railContent { overflow-y: auto; overscroll-behavior-y: contain; }
+  .navTree { flex: none; overflow: visible; }
+  .shell[data-rail-collapsed="true"] .railNavigation { flex: none; overflow: visible; }
 }
 
 .settingsEntryBtn {
@@ -1537,9 +1426,11 @@ a.navItem:focus-visible,
   padding: 0 var(--space-sm);
   border-radius: var(--radius-md);
   color: var(--ink-2);
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   font-weight: 500;
   text-align: left;
+  white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
@@ -1550,7 +1441,8 @@ a.navItem:focus-visible,
   height: 16px;
 }
 
-.settingsEntryBtn:hover {
+.settingsEntryBtn:hover,
+.settingsEntryBtn[aria-current="page"] {
   background: var(--hover);
   color: var(--ink);
 }
@@ -1753,7 +1645,8 @@ a.navItem:focus-visible,
     padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
   }
 
-  .canvasScroll[data-inbox] {
+  .canvasScroll[data-inbox],
+  .canvasScroll[data-graph] {
     padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -1791,6 +1684,7 @@ a.navItem:focus-visible,
   }
 
   .mobileBottomBtn {
+    text-decoration: none;
     background: transparent;
     color: var(--ink-2);
   }

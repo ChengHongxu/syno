@@ -114,3 +114,12 @@ export function WifiOffIcon() {
     </svg>
   );
 }
+
+export function GraphIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+      <circle cx="4.5" cy="5" r="2" /><circle cx="15.5" cy="6" r="2" /><circle cx="10" cy="15" r="2" />
+      <path d="m6.5 5.2 7 .6M5.5 6.7 9 13.3m5.4-5.6-3.3 5.6" />
+    </svg>
+  );
+}

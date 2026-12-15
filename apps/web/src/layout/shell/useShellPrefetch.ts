@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import { loadEditorPane } from "../../editor/lazyEditorPane.ts";
-import { callOp } from "../../lib/api.ts";
-import { getCachedDocMeta, putCachedDocMeta, type DocMeta } from "../../lib/doc-cache.ts";
+import { getCachedDocMeta, putCachedDocMeta } from "../../lib/doc-cache.ts";
 import { CollectionPane, RecordFullPage } from "./lazyPanels.ts";
+import { fetchShellNodeBatch } from "./useShellDocIOState.ts";
 import type { NavNode } from "./types.ts";
 
 /**
@@ -50,12 +50,8 @@ export function useShellPrefetch(
         void loadEditorPane().catch(() => {});
         if (prefetchedRef.current.has(id) || getCachedDocMeta(id)) return;
         prefetchedRef.current.add(id);
-        callOp<{ node: DocMeta }>(
-          "node.get",
-          { nodeId: id, includeDoc: false },
-          token,
-        )
-          .then((data) => putCachedDocMeta(data.node))
+        void fetchShellNodeBatch(token, [id])
+          .then(({ nodes: [node] }) => { if (node && !getCachedDocMeta(node.id)) putCachedDocMeta(node); })
           .catch(() => { prefetchedRef.current.delete(id); });
       }, 80);
     },
@@ -80,17 +76,16 @@ export function useShellPrefetch(
     let cancelled = false;
     const run = () => {
       if (cancelled) return;
-      for (const n of around) {
-        if (getCachedDocMeta(n.id) || prefetchedRef.current.has(n.id)) continue;
-        prefetchedRef.current.add(n.id);
-        callOp<{ node: DocMeta }>(
-          "node.get",
-          { nodeId: n.id, includeDoc: false },
-          token,
-        )
-          .then((data) => { if (!cancelled) putCachedDocMeta(data.node); })
-          .catch(() => { prefetchedRef.current.delete(n.id); });
-      }
+      const ids = around.map(({ id }) => id).filter((id) => !getCachedDocMeta(id) && !prefetchedRef.current.has(id));
+      if (!ids.length) return;
+      for (const id of ids) prefetchedRef.current.add(id);
+      void fetchShellNodeBatch(token, ids)
+        .then(({ nodes }) => {
+          if (cancelled) return;
+          for (const node of nodes) if (!getCachedDocMeta(node.id)) putCachedDocMeta(node);
+        })
+        .finally(() => { for (const id of ids) prefetchedRef.current.delete(id); })
+        .catch(() => {});
     };
     const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     if (ric) {

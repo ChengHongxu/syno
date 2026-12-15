@@ -193,9 +193,10 @@
 }
 
 .cardTypeBadge {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: var(--space-2xs) var(--space-6);
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
@@ -274,7 +275,8 @@
 
 .queueRow {
   display: grid;
-  grid-template-columns: minmax(92px, 0.36fr) 1fr auto;
+  grid-template-columns: 1fr auto;
+  text-decoration: none;
   align-items: center;
   gap: var(--space-xs);
   min-height: 44px;
@@ -317,11 +319,6 @@
 .queueCount[data-kind="failedTasks"] {
   color: var(--danger);
   background: var(--danger-wash);
-}
-
-.queueCount[data-empty] {
-  color: var(--ink-3);
-  background: var(--surface-sunk);
 }
 
 .agentActivity {
@@ -388,4 +385,30 @@
   .sectionLink {
     min-height: 44px;
   }
+}
+
+.queueLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+}
+
+.createSpace {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+
+.createSpace select {
+  max-width: 12ch;
+  min-height: var(--control-md);
+  padding-inline: var(--space-xs);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
 }

@@ -293,3 +293,46 @@ test("RPC writes and an HTTP import invalidate their dependent reads", async (t)
   invalidateOpCache(token, ["node.list", "space.list"]);
   assert.deepEqual(await readAll(), [4, 2, 2, 2]);
 });
+
+
+test("workspace identity, ancestor batches and revision lists dedupe and refresh after writes", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  const reads = new Map<string, number>();
+  const readOps = ["workspace.get", "node.getBatch", "node.listRevisions"] as const;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const op = url.slice(url.lastIndexOf("/") + 1);
+    if (!(readOps as readonly string[]).includes(op)) {
+      return Response.json({}, { headers: { "x-syno-op-mutated": "1" } });
+    }
+    const value = (reads.get(op) ?? 0) + 1;
+    reads.set(op, value);
+    return Response.json(value);
+  });
+  const token = "shell-cache-test";
+  const bodies = [{}, { nodeIds: ["leaf"], includeAncestors: true }, { nodeId: "leaf", limit: 50 }];
+  const read = (op: typeof readOps[number], index: number) => callOp<number>(op, bodies[index], token);
+  const readAll = () => Promise.all(readOps.map(read));
+  for (const [index, op] of readOps.entries()) {
+    const pending = read(op, index);
+    assert.equal(read(op, index), pending);
+    assert.equal(await pending, 1);
+  }
+  assert.deepEqual(await readAll(), [1, 1, 1]);
+  for (const [write, expected] of [
+    ["workspace.update", [2, 1, 1]],
+    ["node.setBlocks", [2, 2, 2]],
+    ["node.patchBlocks", [2, 3, 3]],
+    ["node.createRevision", [2, 4, 4]],
+    ["node.restoreRevision", [2, 5, 5]],
+    ["space.archive", [3, 6, 6]],
+    ["space.restore", [4, 7, 7]],
+    ["space.delete", [5, 8, 8]],
+    ["principal.invite", [6, 8, 8]],
+    ["principal.setStatus", [7, 9, 9]],
+    ["grant.revoke", [7, 10, 10]],
+  ] as const) {
+    await callOp(write, write.startsWith("node.") ? { nodeId: "leaf" } : {}, token);
+    assert.deepEqual(await readAll(), expected, write);
+  }
+});

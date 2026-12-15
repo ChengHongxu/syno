@@ -23,19 +23,19 @@ test("closing a modal before opening a page leaves the page in the modal's histo
       else Reflect.deleteProperty(globalThis, key);
     });
   }
-  closeModalRoute("space");
+  closeModalRoute();
   navigate({ kind: "page", spaceId: "space", nodeId: "new" }, { replace: true, state: {} });
   await Promise.resolve();
   assert.equal(backs, 0);
   assert.equal(location.pathname, "/spaces/space/pages/new");
 
   history.replaceState({ returnTo: "/home" }, "", "/settings/permissions");
-  closeModalRoute("space");
+  closeModalRoute();
   await Promise.resolve();
   assert.equal(backs, 1);
 
   history.replaceState(null, "", "/settings/preferences");
-  closeModalRoute("space");
+  closeModalRoute();
   await Promise.resolve();
-  assert.equal(location.pathname + location.search, "/home?space=space");
+  assert.equal(location.pathname + location.search, "/home");
 });

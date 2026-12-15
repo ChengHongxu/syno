@@ -1,5 +1,5 @@
 import { Suspense, useMemo } from "react";
-import type { ComponentType, RefObject } from "react";
+import type { ComponentType, MouseEvent, RefObject } from "react";
 import type { BlockIdExport } from "@syno/editor";
 import type { CaptureDraft } from "../../capture/capture-blocks.ts";
 import {
@@ -16,7 +16,6 @@ import type {
 } from "../../editor/search/SearchPalette.tsx";
 import { invalidateOpCache } from "../../lib/api.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
-import type { Route } from "../../router/router.ts";
 import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
 import { filterNodesBySpace } from "../space-scope.ts";
 import { lazyPanel } from "./lazyPanels.ts";
@@ -44,7 +43,6 @@ const noop = () => {};
 
 const QuickCapture = lazyModal(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
 const SearchPalette = lazyModal(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
-const AllPagesModal = lazyModal(() => import("../AllPagesModal.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyModal(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyModal(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
 const WorkspaceSettingsModal = lazyModal(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
@@ -54,11 +52,9 @@ const SinglePageExportModal = lazyModal(() => import("../SinglePageExportModal.t
 const WorkspaceAccountMenu = lazyModal(() => import("../WorkspaceAccountMenu.tsx"), (m) => m.default);
 const AgentQuickStartModal = lazyModal(() => import("../../agents/AgentQuickStartModal.tsx"), (m) => m.default);
 const AgentTaskDispatchModal = lazyModal(() => import("../../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
-const GraphViewModal = lazyModal(() => import("../../editor/nodelink/GraphViewModal.tsx"), (m) => m.default);
 
 export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
-  AllPagesModal.preload,
   QuickCapture.preload,
   ShareModal.preload,
   NodePermissionsModal.preload,
@@ -110,8 +106,6 @@ function PaletteGraphIcon() {
 export interface ShellModalsProps {
   token: string;
   principalId: string;
-  narrow: boolean;
-  collapsed: boolean;
   spaces: SpaceRow[];
   spaceName: string;
   spaceNameById: Record<string, string>;
@@ -125,18 +119,14 @@ export interface ShellModalsProps {
   themePref: ThemePref;
   busy: "export" | "import" | null;
   singleExporting: boolean;
-  workspaceBtnRef: RefObject<HTMLButtonElement | null>;
+  accountButtonRef: RefObject<HTMLButtonElement | null>;
 
   accountMenuOpen: boolean;
   onCloseAccountMenu: () => void;
-  onSelectSpace: (spaceId: string) => void;
-  onCreateSpace: (name: string) => Promise<void>;
+  onOpenSettingsLink: (event: MouseEvent<HTMLAnchorElement>) => void;
   onChangeTheme: (pref: ThemePref) => void;
   onLogout: () => void;
 
-  allPagesOpen: boolean;
-  allPagesNodes: NavNode[];
-  onCloseAllPages: () => void;
 
   searchMounted: boolean;
   searchOpen: boolean;
@@ -191,7 +181,6 @@ export interface ShellModalsProps {
   onExportDoc: (blockIds: BlockIdExport, includeSubpages: boolean) => void;
   onCloseSingleExport: () => void;
 
-  graph: Extract<Route, { kind: "graph" }> | null;
   onOpenGraph: (mode?: "global" | "local") => void;
 
   onOpenById: (nodeId: string, blockId?: string | null) => void;
@@ -203,8 +192,6 @@ export default function ShellModals(props: ShellModalsProps) {
   const {
     token,
     principalId,
-    narrow,
-    collapsed,
     spaces,
     spaceName,
     spaceNameById,
@@ -218,16 +205,12 @@ export default function ShellModals(props: ShellModalsProps) {
     themePref,
     busy,
     singleExporting,
-    workspaceBtnRef,
+    accountButtonRef,
     accountMenuOpen,
     onCloseAccountMenu,
-    onSelectSpace,
-    onCreateSpace,
+    onOpenSettingsLink,
     onChangeTheme,
     onLogout,
-    allPagesOpen,
-    allPagesNodes,
-    onCloseAllPages,
     searchMounted,
     searchOpen,
     searchInitialMode,
@@ -267,7 +250,6 @@ export default function ShellModals(props: ShellModalsProps) {
     singleExportOpen,
     onExportDoc,
     onCloseSingleExport,
-    graph,
     onOpenGraph,
     onOpenById,
     onTagsChanged,
@@ -408,37 +390,10 @@ export default function ShellModals(props: ShellModalsProps) {
 
   return (
     <>
-      {accountMenuOpen && !collapsed && (
-        <WorkspaceAccountMenu
-          token={token}
-          spaces={spaces}
-          activeSpaceId={defaultSpaceId}
-          themePref={themePref}
-          triggerRef={workspaceBtnRef}
-          onSelectSpace={onSelectSpace}
-          onCreateSpace={onCreateSpace}
-          onChangeTheme={onChangeTheme}
-          onOpenSettings={() => {
-            onOpenSettings({
-              tab: "general",
-              object: activeNode ? `node:${activeNode.id}` : null,
-              principalId: null,
-            });
-            onCloseDrawer();
-          }}
-          onLogout={onLogout}
-          onClose={onCloseAccountMenu}
-        />
-      )}
-
-      {allPagesOpen && (
-        <AllPagesModal
-          nodes={allPagesNodes}
-          spaces={spaces}
-          spaceName={spaceName}
-          onClose={onCloseAllPages}
-          onOpenNode={onOpenById}
-        />
+      {accountMenuOpen && (
+        <WorkspaceAccountMenu token={token} themePref={themePref} triggerRef={accountButtonRef}
+          onChangeTheme={onChangeTheme} onOpenSettings={onOpenSettingsLink}
+          onLogout={onLogout} onClose={onCloseAccountMenu} />
       )}
 
       {searchMounted && (
@@ -620,17 +575,6 @@ export default function ShellModals(props: ShellModalsProps) {
         />
       )}
 
-      {graph && (
-        <GraphViewModal
-          open
-          token={token}
-          spaceId={defaultSpaceId}
-          activeNodeId={graph.focus ?? null}
-          initialMode={graph.mode}
-          onOpenNode={onOpenById}
-          onClose={onCloseRouteModal}
-        />
-      )}
     </>
   );
 }

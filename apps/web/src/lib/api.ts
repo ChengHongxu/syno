@@ -51,6 +51,9 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   "proposal.list",
   "comment.list",
   "node.edges",
+  "node.getBatch",
+  "node.listRevisions",
+  "workspace.get",
   "appearance.get",
   "workspace.getAgentsFrozen",
   "workspace.getAutomationPolicy",
@@ -60,6 +63,9 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
 const MEM_TTL_MS: Record<string, number> = {
   "principal.whoami": Infinity,
   "node.list": 8_000,
+  "node.getBatch": 10_000,
+  "node.listRevisions": 10_000,
+  "workspace.get": 30_000,
   "agent.list": 10_000,
   "agent.listTasks": 5_000,
   "inbox.summary": 8_000,
@@ -157,7 +163,7 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
   } else if (name.startsWith("memory.")) {
     opsToInvalidate.push("inbox.summary", "memory.list");
     if (name === "memory.promoteToNode") opsToInvalidate.push("node.list", "node.backlinks");
-  } else if (name === "template.instantiate" || name === "session.undo") {
+  } else if (name === "template.instantiate" || name === "session.undo" || name === "change.undo") {
     opsToInvalidate.push("node.list");
   } else if (name === "session.fail") {
     opsToInvalidate.push("inbox.summary");
@@ -181,7 +187,18 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
     opsToInvalidate.push("workspace.getAutomationPolicy");
   }
 
-  invalidateReadCaches(scope, access, opsToInvalidate, extractTargetNodeIds(body));
+  const targets = extractTargetNodeIds(body);
+  if (targets.length || opsToInvalidate.includes("node.list")) opsToInvalidate.push("node.getBatch");
+  if (["node.setBlocks", "node.patchBlocks", "node.updateTitle", "node.createRevision", "node.restoreRevision",
+    "node.delete", "node.restore", "space.archive", "space.restore", "space.delete", "grant.create", "grant.revoke",
+    "principal.setStatus", "proposal.approve", "change.undo", "session.undo"].includes(name)) {
+    opsToInvalidate.push("node.listRevisions");
+  }
+  if (["workspace.update", "space.archive", "space.restore", "space.delete", "principal.invite", "principal.setStatus"].includes(name)) {
+    opsToInvalidate.push("workspace.get");
+  }
+  if (name === "principal.setStatus") opsToInvalidate.push("node.getBatch");
+  invalidateReadCaches(scope, access, opsToInvalidate, targets);
 }
 
 export function invalidateOpCache(token: string, ops: readonly string[]): void {
