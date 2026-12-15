@@ -37,7 +37,7 @@ export function useShellSwipe({
       swipeTimer.current = null;
     }
     const target = e.target as HTMLElement;
-    const rail = drawerOpen ? target.closest('nav[aria-label="工作区导航"]') : null;
+    const rail = drawerOpen ? target.closest('aside[aria-label="工作区侧栏"]') : null;
     const panel = !rail && panelOpen ? target.closest("aside") : null;
     const el = (rail ?? panel) as HTMLElement | null;
     if (!el) return;

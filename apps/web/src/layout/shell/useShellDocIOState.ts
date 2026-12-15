@@ -1,6 +1,31 @@
 import { useCallback, useState, type ChangeEvent } from "react";
 import type { BlockIdExport } from "@syno/editor";
+import { callOp, SynoApiError } from "../../lib/api.ts";
+import { getCachedDocMeta } from "../../lib/doc-cache.ts";
 import { errText, type NavNode, type Notice } from "./types.ts";
+
+type ShellNodeMeta = NavNode & { spaceId: string };
+
+export function fetchShellNodeBatch(token: string, nodeIds: string[], fresh = false) {
+  return callOp<{ nodes: ShellNodeMeta[]; ancestorsByNodeId?: Record<string, NavNode[]> }>(
+    "node.getBatch", { nodeIds, includeAncestors: true }, token, { fresh },
+  );
+}
+
+type ShellNodeRead =
+  | { status: "ready"; node: ShellNodeMeta; ancestors: NavNode[] }
+  | { status: "missing" }
+  | { status: "retry"; cached: NavNode | null; error: unknown };
+
+export async function readShellNode(token: string, nodeId: string): Promise<ShellNodeRead> {
+  try {
+    const { nodes: [node], ancestorsByNodeId } = await fetchShellNodeBatch(token, [nodeId], true);
+    return node ? { status: "ready", node, ancestors: ancestorsByNodeId?.[nodeId] ?? [] } : { status: "missing" };
+  } catch (error) {
+    if (error instanceof SynoApiError && (error.status === 403 || error.status === 404)) return { status: "missing" };
+    return { status: "retry", cached: getCachedDocMeta(nodeId), error };
+  }
+}
 
 interface UseShellDocIOArgs {
   token: string;
@@ -43,14 +68,14 @@ export function useShellDocIO({
     }
   }, [activeNode, busy, token, activeHasChildren, nodes, activeNodeRecord?.spaceId, setSingleExportOpen, setNotice]);
 
-  const onPickFile = useCallback(async ({ target }: ChangeEvent<HTMLInputElement>) => {
+  const onPickFile = useCallback(async ({ target }: ChangeEvent<HTMLInputElement>, spaceId = defaultSpaceId) => {
     const file = target.files?.[0];
     target.value = "";
-    if (!file || !defaultSpaceId || busy) return;
+    if (!file || !spaceId || busy) return;
     setBusy("import");
     try {
       const { importShellMarkdown } = await import("./useShellDocIO.ts");
-      const { node, notice } = await importShellMarkdown(file, defaultSpaceId, token);
+      const { node, notice } = await importShellMarkdown(file, spaceId, token);
       selectNode(node);
       setNotice(notice);
     } catch (err) {

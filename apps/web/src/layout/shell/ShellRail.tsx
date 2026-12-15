@@ -1,186 +1,71 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { lazy, memo, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { IconButton, Menu, MenuItem } from "@syno/ui";
-import { AgentIcon, BoltIcon, TrashIcon as LucideTrashIcon } from "../../components/icons.tsx";
-import type { PresenceEntry } from "../../editor/EditorPane.tsx";
+import { AgentIcon, BoltIcon, SettingsIcon, TrashIcon } from "../../components/icons.tsx";
+import { getCachedPrincipalSelf, getPrincipalSelf } from "../../lib/api.ts";
+import { resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
 import { formatShortcut } from "../../lib/shortcuts.ts";
 import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
-import styles from "../Shell.module.css";
 import { AppLink } from "../../router/AppLink.tsx";
-import {
-  CollapseIcon,
-  HomeIcon,
-  InboxIcon,
-  PlusIcon,
-  SearchIcon,
-} from "./icons.tsx";
-import {
-  RAIL_WIDTH_MAX,
-  RAIL_WIDTH_MIN,
-  clampRailWidth,
-  type NavNode,
-  type RowMenuState,
-} from "./types.ts";
+import styles from "../Shell.module.css";
+import { CollapseIcon, GraphIcon, HomeIcon, InboxIcon, SearchIcon } from "./icons.tsx";
+import type { SidebarTreeProps } from "./SidebarTree.tsx";
+import { RAIL_WIDTH_MAX, RAIL_WIDTH_MIN, clampRailWidth } from "./types.ts";
 
 const SidebarTree = lazy(() => import("./SidebarTree.tsx"));
+const SpaceSwitcher = lazy(() => import("./SpaceSwitcher.tsx"));
+const captureShortcut = () => formatShortcut(resolveEffectiveKeybindings()["capture.open"]);
 
-export interface ShellRailProps {
+const NAV_ITEMS = [
+  [{ kind: "home" }, "首页", HomeIcon],
+  [{ kind: "inbox" }, "收件箱", InboxIcon],
+  [{ kind: "graph" }, "知识图谱", GraphIcon],
+  [{ kind: "agents" }, "Agents", AgentIcon],
+] as const;
+
+interface ShellRailProps extends SidebarTreeProps {
+  token: string;
   narrow: boolean;
   collapsed: boolean;
-  defaultSpaceId: string | null;
-  spaceName: string;
+  workspaceName: string;
   railWidth: number;
   setRailWidth: Dispatch<SetStateAction<number>>;
-  workspaceBtnRef: RefObject<HTMLButtonElement | null>;
+  accountButtonRef: RefObject<HTMLButtonElement | null>;
   accountMenuOpen: boolean;
-  createOpen: boolean;
-  onSetAccountMenuOpen: Dispatch<SetStateAction<boolean>>;
-  onSetCreateOpen: Dispatch<SetStateAction<boolean>>;
+  onToggleAccountMenu: () => void;
   onToggleRail: () => void;
   onOpenSearch: () => void;
-  onOpenAllPages: () => void;
-  onCreateDoc: () => void;
-  onCreateCollection: () => void;
-  onImportMarkdown: () => void;
   onOpenCapture: () => void;
-  currentView: "home" | "inbox" | "agents" | "document";
-  onNavigate: () => void;
+  currentView: typeof NAV_ITEMS[number][0]["kind"] | "document" | "space";
   onOpenTrash: () => void;
-  activeNodeId: string | null;
   inboxCounts: InboxCounts;
-  creating: boolean;
-  busy: "export" | "import" | null;
-  treeReady: boolean;
-  sidebarNodes: NavNode[];
-  sidebarNodesById: ReadonlyMap<string, NavNode>;
-  favoriteNodes: NavNode[];
-  sidebarFocusPath: ReadonlySet<string>;
-  expandedFolders: ReadonlySet<string>;
-  rowMenu: RowMenuState | null;
-  onRowMenu: (menu: RowMenuState | null) => void;
-  onToggleFolder: (id: string) => void;
-  onCreateChild: (node: NavNode) => void;
-  onToggleFavorite: (nodeId: string) => void;
-  onCopyLink: (nodeId: string) => void;
-  onDuplicate: (nodeId: string) => void;
-  onMoveModal: (node: NavNode) => void;
-  onMoveNode: (
-    nodeId: string,
-    opts: {
-      parentId?: string | null;
-      spaceId?: string;
-      beforeId?: string | null;
-      afterId?: string | null;
-    },
-  ) => void;
-  onDelete: (node: NavNode) => void;
-  onRename: (node: NavNode, title: string) => void;
-  onNavHoverPrefetch: (e: { target: EventTarget | null }) => void;
-  onCancelNavHoverPrefetch: () => void;
-  presence: PresenceEntry[];
+  settingsActive: boolean;
 }
 
-const ShellRail = memo(function ShellRail({
-  narrow,
-  collapsed,
-  defaultSpaceId,
-  spaceName,
-  railWidth,
-  setRailWidth,
-  workspaceBtnRef,
-  accountMenuOpen,
-  createOpen,
-  onSetAccountMenuOpen,
-  onSetCreateOpen,
-  onToggleRail,
-  onOpenSearch,
-  onOpenAllPages,
-  onCreateDoc,
-  onCreateCollection,
-  onImportMarkdown,
-  onOpenCapture,
-  currentView,
-  onNavigate,
-  onOpenTrash,
-  activeNodeId,
-  inboxCounts,
-  creating,
-  busy,
-  treeReady,
-  sidebarNodes,
-  sidebarNodesById,
-  favoriteNodes,
-  sidebarFocusPath,
-  expandedFolders,
-  rowMenu,
-  onRowMenu,
-  onToggleFolder,
-  onCreateChild,
-  onToggleFavorite,
-  onCopyLink,
-  onDuplicate,
-  onMoveModal,
-  onMoveNode,
-  onDelete,
-  onRename,
-  onNavHoverPrefetch,
-  onCancelNavHoverPrefetch,
-  presence,
+export default memo(function ShellRail({
+  token, narrow, collapsed, workspaceName, railWidth, setRailWidth, accountButtonRef,
+  accountMenuOpen, onToggleAccountMenu, onToggleRail, onOpenSearch, onOpenCapture,
+  currentView, onOpenTrash, inboxCounts, settingsActive, ...tree
 }: ShellRailProps) {
-  const createBtnRef = useRef<HTMLButtonElement>(null);
-  const createMenuRef = useRef<HTMLDivElement>(null);
-  const [createMenuPos, setCreateMenuPos] = useState<{ top: number; left?: number; right?: number } | null>(null);
-
-  const updateCreateMenuPos = useCallback(() => {
-    const rect = createBtnRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const top = Math.round(rect.bottom + 4);
-    if (rect.right >= 160) {
-      setCreateMenuPos({ top, right: Math.max(8, Math.round(window.innerWidth - rect.right)) });
-    } else {
-      setCreateMenuPos({ top, left: Math.max(8, Math.round(rect.left)) });
-    }
-  }, []);
-
-  // 新建菜单（Portal）打开时追踪触发器位置，并处理点外关闭 / Escape 关闭
+  const hint = useSyncExternalStore(subscribeKeybindings, captureShortcut, captureShortcut);
+  const [self, setSelf] = useState(() => getCachedPrincipalSelf(token));
   useEffect(() => {
-    if (!createOpen) return;
-    updateCreateMenuPos();
-    const handlePointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (createMenuRef.current?.contains(target)) return;
-      if (createBtnRef.current?.contains(target)) return;
-      onSetCreateOpen(false);
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onSetCreateOpen(false);
-        createBtnRef.current?.focus();
-      }
-    };
-    window.addEventListener("resize", updateCreateMenuPos);
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      window.removeEventListener("resize", updateCreateMenuPos);
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [createOpen, updateCreateMenuPos, onSetCreateOpen]);
-
-  const agents = presence.filter((p) => p.kind === "agent");
-  const online = agents.length > 0;
-  const agentStatus = `${agents.length} 在线${agents.some((p) => p.activity === "editing") ? " · 写入中" : ""}`;
-  const { total: inboxTotal, failedTasks } = inboxCounts;
-  const inboxLabel = `收件箱，${inboxTotal} 条待处理${failedTasks ? `，含 ${failedTasks} 条失败任务` : ""}`;
-
+    let active = true;
+    void getPrincipalSelf(token).then((principal) => { if (active) setSelf(principal); }).catch(() => {});
+    return () => { active = false; };
+  }, [token]);
+  const accountName = self?.displayName || self?.handle || "个人账号";
+  const { total, failedTasks } = inboxCounts;
+  const inboxLabel = `收件箱，${total} 条待处理${failedTasks ? `，含 ${failedTasks} 条失败任务` : ""}`;
+  const collapseLabel = narrow ? "关闭侧栏" : collapsed ? "展开侧栏" : "折叠侧栏";
+  const capture = (compact: boolean) => (
+    <button type="button" className={compact ? styles.navItem : styles.iconBtn}
+      data-testid={compact ? "sidebar-collapsed-capture" : "sidebar-capture"}
+      aria-label="快速捕获" title={`快速捕获${hint ? ` (${hint})` : ""}`} onClick={onOpenCapture}>
+      <BoltIcon />
+    </button>
+  );
   return (
-    <>
-      <aside className={styles.rail} aria-label="工作区侧栏">
+    <aside className={styles.rail} aria-label="工作区侧栏">
         {!collapsed && !narrow && (
           <div
             className={styles.railHandle}
@@ -214,289 +99,75 @@ const ShellRail = memo(function ShellRail({
             }}
           />
         )}
-        <nav className={styles.railContent} aria-label="主导航">
-          <div className={styles.railTop}>
-            {!collapsed && (
-              <button
-                ref={workspaceBtnRef}
-                type="button"
-                className={styles.workspaceBtn}
-                data-testid="sidebar-workspace-menu"
-                aria-haspopup="menu"
-                aria-expanded={accountMenuOpen}
-                aria-label="工作区与账号菜单"
-                onClick={() => {
-                  onSetCreateOpen(false);
-                  onSetAccountMenuOpen((v) => !v);
-                }}
-              >
-                <span className={styles.workspaceBadge} aria-hidden="true">
-                  {(spaceName.trim()[0] || "S").toUpperCase()}
-                </span>
-                <span className={styles.workspaceName}>{spaceName}</span>
-                <svg
-                  className={styles.workspaceChevron}
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
-              </button>
-            )}
-            {!collapsed && (
-              <div className={styles.createWrap}>
-                <IconButton
-                  ref={createBtnRef}
-                  size="sm"
-                  aria-label="新建或捕获"
-                  aria-haspopup="menu"
-                  aria-expanded={createOpen}
-                  data-testid="sidebar-create-trigger"
-                  onClick={() => {
-                    onSetAccountMenuOpen(false);
-                    if (!createOpen) updateCreateMenuPos();
-                    onSetCreateOpen((open) => !open);
-                  }}
-                >
-                  <PlusIcon />
-                </IconButton>
-              </div>
-            )}
-            <button
-              type="button"
-              className={styles.collapseBtn}
-              onClick={onToggleRail}
-              title={
-                narrow
-                  ? `关闭侧栏 (${formatShortcut("Esc")})`
-                  : collapsed
-                    ? `展开侧栏 (${formatShortcut("Mod+\\")})`
-                    : `折叠侧栏 (${formatShortcut("Mod+\\")})`
-              }
-              aria-label={narrow ? "关闭侧栏" : collapsed ? "展开侧栏" : "折叠侧栏"}
-              aria-expanded={narrow || !collapsed}
-            >
-              <CollapseIcon collapsed={collapsed} />
-            </button>
-          </div>
-
-          {!collapsed && (
-            <button
-              type="button"
-              className={styles.searchBox}
-              aria-label="搜索文档、块、命令"
-              onClick={onOpenSearch}
-              title={`检索 (${formatShortcut("Mod+K")})`}
-            >
-              <SearchIcon />
-              <span>搜索文档、块、命令…</span>
-              <kbd>{formatShortcut("Mod+K")}</kbd>
-            </button>
-          )}
-
-          <div className={styles.railNavigation}>
-            {collapsed && (
-              <>
-                <div className={styles.navSection} data-testid="sidebar-collapsed-actions">
-                  <button
-                    type="button"
-                    className={styles.navItem}
-                    data-testid="sidebar-collapsed-search"
-                    aria-label="搜索文档、块、命令"
-                    title={`搜索 (${formatShortcut("Mod+K")})`}
-                    onClick={onOpenSearch}
-                  >
-                    <SearchIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.navItem}
-                    data-testid="sidebar-collapsed-create"
-                    aria-label="新建空白文档"
-                    title="新建空白文档"
-                    disabled={creating || !defaultSpaceId}
-                    onClick={onCreateDoc}
-                  >
-                    <PlusIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.navItem}
-                    data-testid="sidebar-collapsed-capture"
-                    aria-label="快速捕获"
-                    title={`快速捕获 (${formatShortcut("Alt+N")})`}
-                    onClick={onOpenCapture}
-                  >
-                    <BoltIcon size={16} />
-                  </button>
-                </div>
-                <div className={styles.collapsedDivider} role="separator" />
-              </>
-            )}
-
-            <div className={styles.navSection} data-testid="sidebar-top-nav">
-              <AppLink
-                className={styles.navItem}
-                aria-current={currentView === "home" ? "page" : undefined}
-                data-testid="sidebar-home"
-                aria-label="首页"
-                title="首页"
-                to={{ kind: "home", spaceId: defaultSpaceId ?? undefined }}
-                onClick={onNavigate}
-              >
-                <HomeIcon />
-                {!collapsed && <span className={styles.navText}>首页</span>}
-              </AppLink>
-              <AppLink
-                className={styles.navItem}
-                aria-current={currentView === "inbox" ? "page" : undefined}
-                data-testid="sidebar-inbox"
-                aria-label={inboxLabel}
-                title={inboxLabel}
-                to={{ kind: "inbox", spaceId: defaultSpaceId ?? undefined }}
-                onClick={onNavigate}
-              >
-                <InboxIcon />
-                {!collapsed && <span className={styles.navText}>收件箱</span>}
-                {!collapsed && inboxTotal > 0 && <span className={styles.inboxCount}>{inboxTotal}</span>}
-                {(collapsed ? inboxTotal > 0 : failedTasks > 0) && (
-                  <span className={styles.navStatusDot} data-warning={failedTasks > 0 || undefined} aria-hidden />
-                )}
-              </AppLink>
-              <AppLink
-                className={styles.navItem}
-                aria-current={currentView === "agents" ? "page" : undefined}
-                data-testid="sidebar-agents"
-                aria-label={online ? `Agents，${agentStatus}` : "Agents"}
-                title={online
-                  ? agents.map((p) => `${p.displayName}（${p.summary || (p.activity === "editing" ? "写入中" : "在线")}）`).join("、")
-                  : "Agents"}
-                to={{ kind: "agents" }}
-                onClick={onNavigate}
-              >
-                <AgentIcon className={styles.navIcon} />
-                {!collapsed && <span className={styles.navText}>Agents</span>}
-                {online && (
-                  <>
-                    <span className={styles.navStatusDot} data-agent aria-hidden />
-                    {!collapsed && <span className={styles.navScopeHint}>{agentStatus}</span>}
-                  </>
-                )}
-              </AppLink>
+      <div className={styles.railContent}>
+        <div className={styles.railTop}>
+          {!collapsed && <>
+            <div className={styles.workspaceIdentity} title={workspaceName}>
+              <span className={styles.workspaceBadge} aria-hidden>{Array.from(workspaceName)[0]?.toUpperCase()}</span>
+              <span className={styles.workspaceName}>{workspaceName}</span>
             </div>
-
-          </div>
-
-          {!collapsed && treeReady && <div className={styles.navTree}>
-            <Suspense fallback={null}>
-              <SidebarTree
-                key={defaultSpaceId}
-                sidebarNodes={sidebarNodes}
-                sidebarNodesById={sidebarNodesById}
-                favoriteNodes={favoriteNodes}
-                activeId={activeNodeId}
-                sidebarFocusPath={sidebarFocusPath}
-                creating={creating}
-                canCreate={Boolean(defaultSpaceId)}
-                expandedFolders={expandedFolders}
-                rowMenu={rowMenu}
-                onRowMenu={onRowMenu}
-                onToggleFolder={onToggleFolder}
-                onNavigate={onNavigate}
-                onOpenAllPages={onOpenAllPages}
-                onCreateDoc={onCreateDoc}
-                onCreateChild={onCreateChild}
-                onToggleFavorite={onToggleFavorite}
-                onCopyLink={onCopyLink}
-                onDuplicate={onDuplicate}
-                onMoveModal={onMoveModal}
-                onMoveNode={onMoveNode}
-                onDelete={onDelete}
-                onRename={onRename}
-                onNavHoverPrefetch={onNavHoverPrefetch}
-                onCancelNavHoverPrefetch={onCancelNavHoverPrefetch}
-              />
-            </Suspense>
-          </div>}
-
-          <div className={styles.railFooter}>
-            <button
-              type="button"
-              className={styles.settingsEntryBtn}
-              data-testid="sidebar-trash"
-              onClick={onOpenTrash}
-              title="回收站"
-              aria-label="回收站"
-            >
-              <LucideTrashIcon size={16} className={styles.footerIcon} />
-              {!collapsed && <span className={styles.navText}>回收站</span>}
-            </button>
+            {capture(false)}
+          </>}
+          <button type="button" className={styles.collapseBtn} onClick={onToggleRail}
+            title={collapseLabel} aria-label={collapseLabel} aria-expanded={narrow || !collapsed}>
+            <CollapseIcon collapsed={collapsed} />
+          </button>
+        </div>
+        {!collapsed && (
+          <button type="button" className={styles.searchBox} onClick={onOpenSearch}>
+            <SearchIcon /><span>搜索文档、块、命令…</span><kbd>{formatShortcut("Mod+K")}</kbd>
+          </button>
+        )}
+        <nav className={styles.railNavigation} aria-label="主导航">
+          {collapsed && <>
+            <div className={styles.navSection} data-testid="sidebar-collapsed-actions">
+              <button type="button" className={styles.navItem} data-testid="sidebar-collapsed-search"
+                aria-label="搜索文档、块、命令" title={`搜索 (${formatShortcut("Mod+K")})`} onClick={onOpenSearch}>
+                <SearchIcon />
+              </button>
+              {capture(true)}
+              {tree.spaces.length > 0 && <Suspense fallback={null}>
+                <SpaceSwitcher spaces={tree.spaces} selectedId={tree.defaultSpaceId} onNavigate={tree.onNavigate} />
+              </Suspense>}
+            </div>
+            <div className={styles.collapsedDivider} role="separator" />
+          </>}
+          <div className={styles.navSection} data-testid="sidebar-top-nav">
+            {NAV_ITEMS.map(([to, label, Icon]) => {
+              const { kind } = to;
+              const inbox = kind === "inbox";
+              return (
+                <AppLink key={kind} to={to} className={styles.navItem} data-testid={`sidebar-${kind}`}
+                  aria-current={currentView === kind ? "page" : undefined}
+                  aria-label={inbox ? inboxLabel : label} title={inbox ? inboxLabel : label} onClick={tree.onNavigate}>
+                  <Icon />
+                  {!collapsed && <span className={styles.navText}>{label}</span>}
+                  {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total}</span>}
+                  {inbox && total > 0 && <span className={styles.navStatusDot} data-urgent={failedTasks > 0 || undefined} aria-hidden />}
+                </AppLink>
+              );
+            })}
           </div>
         </nav>
-      </aside>
-
-      {createOpen && !collapsed && createMenuPos && createPortal(
-        <div
-          ref={createMenuRef}
-          className={styles.createMenu}
-          data-testid="sidebar-create-menu"
-          style={{
-            top: createMenuPos.top,
-            ...(createMenuPos.right !== undefined
-              ? { right: createMenuPos.right }
-              : { left: createMenuPos.left }),
-          }}
-        >
-          <Menu aria-label="新建或捕获">
-            <MenuItem
-              disabled={creating || !defaultSpaceId}
-              onClick={() => {
-                onSetCreateOpen(false);
-                onCreateDoc();
-              }}
-            >
-              新建文档
-            </MenuItem>
-            <MenuItem
-              disabled={creating || !defaultSpaceId}
-              onClick={() => {
-                onSetCreateOpen(false);
-                onCreateCollection();
-              }}
-            >
-              新建数据库
-            </MenuItem>
-            <MenuItem
-              disabled={!defaultSpaceId || busy !== null}
-              data-testid="sidebar-create-import-md"
-              onClick={() => {
-                onSetCreateOpen(false);
-                onImportMarkdown();
-              }}
-            >
-              导入 Markdown
-            </MenuItem>
-            <MenuItem
-              onClick={() => {
-                onSetCreateOpen(false);
-                onOpenCapture();
-              }}
-            >
-              快速捕获
-            </MenuItem>
-          </Menu>
-        </div>,
-        document.body,
-      )}
-    </>
+        {!collapsed && <div className={styles.navTree}>
+          <Suspense fallback={null}><SidebarTree {...tree} /></Suspense>
+        </div>}
+        <div className={styles.railFooter}>
+          <button type="button" className={styles.settingsEntryBtn} data-testid="sidebar-trash"
+            onClick={onOpenTrash} title="回收站" aria-label="回收站">
+            <TrashIcon className={styles.footerIcon} />{!collapsed && <span>回收站</span>}
+          </button>
+          <AppLink to={{ kind: "settings", section: "preferences" }} className={styles.settingsEntryBtn} data-testid="sidebar-settings"
+            onClick={tree.onOpenSettings} title="设置" aria-label="设置" aria-current={settingsActive ? "page" : undefined}>
+            <SettingsIcon className={styles.footerIcon} />{!collapsed && <span>设置</span>}
+          </AppLink>
+          <button type="button" ref={accountButtonRef} className={styles.settingsEntryBtn} data-testid="sidebar-workspace-menu"
+            onClick={onToggleAccountMenu} title={accountName} aria-label={`个人账号，${accountName}`} aria-expanded={accountMenuOpen} aria-haspopup="dialog">
+            <span className={styles.workspaceBadge} aria-hidden>{Array.from(accountName)[0]?.toUpperCase()}</span>
+            {!collapsed && <span className={styles.navText}>{accountName}</span>}
+          </button>
+        </div>
+      </div>
+    </aside>
   );
 });
-
-export default ShellRail;

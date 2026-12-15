@@ -1,715 +1,406 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, DragEvent, MutableRefObject } from "react";
-import { StarIcon } from "../../components/icons.tsx";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
+import { DropdownMenu, MenuItem, MenuSeparator } from "@syno/ui";
+import { CopyIcon, EditIcon, FileAttachIcon, LinkIcon, PageLinkIcon, SettingsIcon, StarIcon, TemplateIcon, TrashIcon } from "../../components/icons.tsx";
 import { readPageFavorite, readPageIcon } from "../../lib/page-identity.ts";
-import styles from "../Shell.module.css";
 import { AppLink } from "../../router/AppLink.tsx";
+import styles from "../Shell.module.css";
+import { groupNodesBySpace } from "../space-scope.ts";
+import { ChevronIcon, CollectionIcon, DocIcon, MoreIcon, PlusIcon, SearchIcon } from "./icons.tsx";
 import { pageRoute } from "./routes.ts";
 import {
-  ChevronIcon,
-  CollectionIcon,
-  DocIcon,
-  MoreIcon,
-  NestedDocIcon,
-  PlusIcon,
-  SearchIcon,
-} from "./icons.tsx";
-import {
-  SIDEBAR_CHILD_LIMIT,
-  SIDEBAR_ROOT_LIMIT,
-  buildTree,
-  filterSidebarNodes,
-  getAncestorIds,
-  limitTreeEntries,
-  type DropTarget,
-  type DropZone,
-  type NavNode,
-  type RowMenuState,
-  type TreeEntry,
+  buildTree, displayNavTitle, filterSidebarNodes, getAncestorIds, limitTreeEntries,
+  SIDEBAR_CHILD_LIMIT, SIDEBAR_ROOT_LIMIT, type DropTarget, type DropZone,
+  type NavNode, type SpaceRow, type TreeEntry,
 } from "./types.ts";
 
+type MoveOptions = { parentId: string | null; spaceId: string; beforeId?: string; afterId?: string };
+
 export interface SidebarTreeProps {
-  sidebarNodes: NavNode[];
-  sidebarNodesById: ReadonlyMap<string, NavNode>;
-  favoriteNodes: NavNode[];
+  spaces: SpaceRow[];
+  defaultSpaceId: string | null;
+  nodes: NavNode[];
   activeId: string | null;
+  activeSpaceId?: string;
   sidebarFocusPath: ReadonlySet<string>;
   creating: boolean;
-  canCreate: boolean;
+  importing: boolean;
+  treeReady: boolean;
   expandedFolders: ReadonlySet<string>;
-  rowMenu: RowMenuState | null;
-  onRowMenu: (menu: RowMenuState | null) => void;
   onToggleFolder: (id: string) => void;
   onNavigate: () => void;
-  onOpenAllPages: () => void;
-  onCreateDoc: () => void;
+  onOpenSettings: (event: React.MouseEvent<HTMLAnchorElement>) => void;
+  onCreateSpace: (name: string) => Promise<void>;
+  onCreateDoc: (spaceId: string) => void;
+  onCreateCollection: (spaceId: string) => void;
+  onCreateFromTemplate: (spaceId: string) => void;
+  onImportMarkdown: (spaceId: string) => void;
   onCreateChild: (node: NavNode) => void;
   onToggleFavorite: (nodeId: string) => void;
   onCopyLink: (nodeId: string) => void;
   onDuplicate: (nodeId: string) => void;
   onMoveModal: (node: NavNode) => void;
-  onMoveNode: (
-    nodeId: string,
-    opts: {
-      parentId?: string | null;
-      spaceId?: string;
-      beforeId?: string | null;
-      afterId?: string | null;
-    },
-  ) => void;
+  onMoveNode: (nodeId: string, options: MoveOptions) => void;
   onDelete: (node: NavNode) => void;
   onRename: (node: NavNode, title: string) => void;
   onNavHoverPrefetch: (e: { target: EventTarget | null }) => void;
   onCancelNavHoverPrefetch: () => void;
 }
 
-const SidebarTree = memo(function SidebarTree({
-  sidebarNodes,
-  sidebarNodesById,
-  favoriteNodes,
-  activeId,
-  sidebarFocusPath,
-  creating,
-  canCreate,
-  expandedFolders,
-  rowMenu,
-  onRowMenu,
-  onToggleFolder,
-  onNavigate,
-  onOpenAllPages,
-  onCreateDoc,
-  onCreateChild,
-  onToggleFavorite,
-  onCopyLink,
-  onDuplicate,
-  onMoveModal,
-  onMoveNode,
-  onDelete,
-  onRename,
-  onNavHoverPrefetch,
-  onCancelNavHoverPrefetch,
-}: SidebarTreeProps) {
-  const [filterOpen, setFilterOpen] = useState(false);
-  const [filterQuery, setFilterQuery] = useState("");
-  const previousActiveId = useRef(activeId);
-  const [dragNodeId, setDragNodeId] = useState<string | null>(null);
-  const dragNodeIdRef = useRef<string | null>(null);
+const SPACE_LIMIT = 8;
+const EXPANSION_KEY = "syno.sidebar.spaces";
+const NO_NODES: NavNode[] = [];
+
+function readSpaceExpansion(): Record<string, boolean> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(EXPANSION_KEY) ?? "{}");
+    if (saved && typeof saved === "object") return Object.fromEntries(Object.entries(saved).filter(([, open]) => typeof open === "boolean"));
+  } catch { /* unavailable storage */ }
+  return {};
+}
+
+function NodeIcon({ node }: { node: NavNode }) {
+  const icon = readPageIcon(node.props);
+  return icon ? <span className={styles.navEmoji} aria-hidden>{icon}</span>
+    : node.type === "collection" ? <CollectionIcon className={styles.navIcon} />
+    : <DocIcon className={styles.navIcon} />;
+}
+
+export default function SidebarTree(props: SidebarTreeProps) {
+  const { spaces, nodes, defaultSpaceId, activeId, activeSpaceId, onMoveNode } = props;
+  const [openSpaces, setOpenSpaces] = useState(readSpaceExpansion);
+  const [more, setMore] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [savingSpace, setSavingSpace] = useState(false);
+  const [spaceError, setSpaceError] = useState("");
+  const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-  const onDragStart = useCallback((id: string) => { dragNodeIdRef.current = id; setDragNodeId(id); onRowMenu(null); }, [onRowMenu]);
-  const onDragOver = useCallback((id: string, zone: DropZone) => {
-    setDropTarget((prev) => (prev?.nodeId === id && prev.zone === zone ? prev : { nodeId: id, zone }));
-  }, []);
-  const onDragLeave = useCallback((id: string) => { setDropTarget((prev) => (prev?.nodeId === id ? null : prev)); }, []);
-  const onDrop = useCallback(
-    (draggedId: string, target: NavNode, zone: DropZone) => {
-      dragNodeIdRef.current = null;
-      setDragNodeId(null);
-      setDropTarget(null);
-      onMoveNode(
-        draggedId,
-        zone === "inside"
-          ? { parentId: target.id, spaceId: target.spaceId }
-          : { parentId: target.parentId ?? null, spaceId: target.spaceId, ...(zone === "before" ? { beforeId: target.id } : { afterId: target.id }) },
-      );
-    },
-    [onMoveNode],
-  );
-  const onDragEnd = useCallback(() => { dragNodeIdRef.current = null; setDragNodeId(null); setDropTarget(null); }, []);
-  const onFavRow = useCallback((n: NavNode) => onToggleFavorite(n.id), [onToggleFavorite]);
-  const onCopyRow = useCallback((n: NavNode) => onCopyLink(n.id), [onCopyLink]);
-  const onDupRow = useCallback((n: NavNode) => onDuplicate(n.id), [onDuplicate]);
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const groups = useMemo(() => groupNodesBySpace(nodes, defaultSpaceId), [nodes, defaultSpaceId]);
+  const names = useMemo(() => new Map(spaces.map(({ name, id }) => [id, name])), [spaces]);
+  const favorites = useMemo(() => nodes.filter((node) => {
+    const spaceId = node.spaceId ?? defaultSpaceId;
+    return spaceId && names.has(spaceId) && readPageFavorite(node.props);
+  }), [defaultSpaceId, names, nodes]);
+  const favoriteActive = favorites.some(({ id }) => id === activeId);
 
-  const normalizedFilter = filterQuery.trim().toLocaleLowerCase();
-  const isFiltering = Boolean(normalizedFilter);
-  const filteredNodes = useMemo(
-    () => filterSidebarNodes(sidebarNodes, sidebarNodesById, normalizedFilter),
-    [sidebarNodes, sidebarNodesById, normalizedFilter],
-  );
-  const tree = useMemo(() => buildTree(filteredNodes), [filteredNodes]);
-  const visibleRootTree = limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, sidebarFocusPath, isFiltering);
-
+  const initialSpace = useRef(false);
   useEffect(() => {
-    const activeChanged = previousActiveId.current !== activeId;
-    previousActiveId.current = activeId;
-    // 从搜索跳转或新建子页时，让被筛选隐藏的当前页重新可见。
-    if (activeChanged && activeId && isFiltering && !filteredNodes.some((node) => node.id === activeId)) {
-      setFilterQuery("");
-      setFilterOpen(false);
+    const id = activeSpaceId ?? defaultSpaceId;
+    if (!id || initialSpace.current) return;
+    initialSpace.current = true;
+    setOpenSpaces((current) => current[id] === undefined ? { ...current, [id]: true } : current);
+  }, [activeSpaceId, defaultSpaceId]);
+
+  const previousPage = useRef(activeId);
+  useEffect(() => {
+    if (!activeSpaceId) return;
+    if (activeId !== previousPage.current) {
+      setOpenSpaces((current) => ({ ...current, [activeSpaceId]: true }));
     }
-  }, [activeId, filteredNodes, isFiltering]);
+    previousPage.current = activeId;
+    if (spaces.findIndex(({ id }) => id === activeSpaceId) >= SPACE_LIMIT) setMore(true);
+  }, [activeId, activeSpaceId, spaces]);
+  useEffect(() => {
+    try { localStorage.setItem(EXPANSION_KEY, JSON.stringify(openSpaces)); } catch { /* unavailable storage */ }
+  }, [openSpaces]);
+
+  async function createSpace(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
+    if (!name || savingSpace) return;
+    setSavingSpace(true);
+    setSpaceError("");
+    try {
+      await props.onCreateSpace(name);
+      setAdding(false);
+    } catch (error) {
+      setSpaceError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingSpace(false);
+    }
+  }
+
+  const clearDrag = () => { setDragId(null); setDropTarget(null); };
+  const handlers: TreeInteractions = {
+    dragId, dropTarget, renameId, setRenameId, clearDrag,
+    startDrag(event, id) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", id);
+      setDragId(id);
+    },
+    markDrop(event, id, zone) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropTarget((current) => current?.nodeId === id && current.zone === zone ? current : { nodeId: id, zone });
+    },
+    leaveDrop(event, id) {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        setDropTarget((current) => current?.nodeId === id ? null : current);
+      }
+    },
+    move(event, options) {
+      if (!dragId) return;
+      event.preventDefault();
+      clearDrag();
+      onMoveNode(dragId, options);
+    },
+  };
 
   return (
     <>
-      {favoriteNodes.length > 0 && (
-        <div className={styles.navSection} data-testid="sidebar-favorites">
-          <p className={styles.navLabel}>收藏夹</p>
-          <ul className={styles.navList} aria-label="收藏夹">
-            {favoriteNodes.map((fav) => {
-              const favIcon = readPageIcon(fav.props);
-              const displayTitle = fav.title || "无标题";
+      {favorites.length > 0 && (
+        <section className={styles.navSection} aria-label="收藏夹" data-testid="sidebar-favorites">
+          <h2 className={styles.navLabel}>收藏夹</h2>
+          <ul className={styles.navList} onPointerOver={props.onNavHoverPrefetch} onPointerLeave={props.onCancelNavHoverPrefetch} onFocus={props.onNavHoverPrefetch}>
+            {favorites.map((node) => {
+              const title = displayNavTitle(node);
+              const name = names.get(node.spaceId ?? defaultSpaceId ?? "");
               return (
-                <li
-                  key={fav.id}
-                  className={styles.navItem}
-                  data-active={activeId === fav.id ? "true" : undefined}
-                  data-fav-node-id={fav.id}
-                >
-                  <AppLink
-                    className={styles.navRowBtn}
-                    aria-current={activeId === fav.id ? "page" : undefined}
-                    to={pageRoute(fav)}
-                    onClick={onNavigate}
-                    title={displayTitle}
-                  >
-                    {favIcon ? (
-                      <span className={styles.navEmoji} aria-hidden>{favIcon}</span>
-                    ) : fav.type === "collection" ? (
-                      <CollectionIcon className={styles.navIcon} />
-                    ) : (
-                      <DocIcon className={styles.navIcon} />
-                    )}
-                    <span className={styles.navText}>{displayTitle}</span>
+                <li key={node.id} className={`${styles.navItem} ${styles.treeRow}`} data-active={activeId === node.id || undefined}
+                  data-node-id={node.id} data-fav-node-id={node.id}>
+                  <span className={styles.chevronSpacer} aria-hidden />
+                  <AppLink className={styles.navRowBtn} aria-current={activeId === node.id ? "page" : undefined}
+                    to={pageRoute(node)} title={title} onClick={props.onNavigate}>
+                    <NodeIcon node={node} /><span className={styles.navText}>{title}</span>
                   </AppLink>
-                  <button
-                    type="button"
-                    className={styles.rowAction}
-                    aria-label={`取消收藏「${fav.title || "无标题"}」`}
-                    title="取消收藏"
-                    data-testid="fav-unstar-btn"
-                    onClick={() => onToggleFavorite(fav.id)}
-                  >
-                    <StarIcon filled size={16} className={styles.favStarIcon} />
+                  {spaces.length > 1 && name && <span className={styles.spaceTag} title={name}>{name}</span>}
+                  <button type="button" className={styles.rowAction} aria-label={`取消收藏「${title}」`}
+                    title="取消收藏" data-testid="fav-unstar-btn" onClick={() => props.onToggleFavorite(node.id)}>
+                    <StarIcon filled className={styles.favStarIcon} />
                   </button>
                 </li>
               );
             })}
           </ul>
-        </div>
+        </section>
       )}
-
-      <div className={styles.navSection} style={{ flex: 1 }}>
+      <section className={styles.navSection} aria-label="空间">
         <div className={styles.navLabelRow}>
-          <p className={styles.navLabel}>空间</p>
-          <div className={styles.navLabelActions}>
-            <button
-              type="button"
-              className={styles.navLabelAction}
-              aria-label={filterOpen ? "收起页面筛选" : "筛选当前空间页面"}
-              aria-expanded={filterOpen}
-              title="筛选当前空间页面"
-              data-testid="space-filter-toggle"
-              onClick={() => {
-                setFilterOpen((open) => !open);
-                if (filterOpen) setFilterQuery("");
-              }}
-            >
-              <SearchIcon />
-            </button>
-            <button
-              type="button"
-              className={styles.navLabelAction}
-              aria-label="在当前空间新建空白文档"
-              title="新建空白文档"
-              data-testid="space-create-doc-btn"
-              disabled={creating || !canCreate}
-              onClick={onCreateDoc}
-            >
-              <PlusIcon />
-            </button>
-          </div>
-        </div>
-        {filterOpen && (
-          <div className={styles.treeFilterRow}>
-            <SearchIcon />
-            <input
-              className={styles.treeFilterInput}
-              value={filterQuery}
-              onChange={(event) => setFilterQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  setFilterQuery("");
-                  setFilterOpen(false);
-                }
-              }}
-              placeholder="按标题筛选当前空间"
-              aria-label="按标题筛选当前空间页面"
-              autoFocus
-            />
-            {filterQuery && (
-              <button
-                type="button"
-                className={styles.treeFilterClear}
-                onClick={() => setFilterQuery("")}
-                aria-label="清空筛选"
-              >
-                清除
-              </button>
-            )}
-          </div>
-        )}
-        <ul
-          className={styles.navList}
-          aria-label="文档列表"
-          onPointerOver={onNavHoverPrefetch}
-          onPointerLeave={onCancelNavHoverPrefetch}
-          onFocus={onNavHoverPrefetch}
-        >
-          {tree.length === 0 ? (
-            <li className={styles.navEmpty}>
-              {normalizedFilter ? "没有匹配的页面" : "暂无文档"}
-            </li>
-          ) : (
-            visibleRootTree.map((entry) => (
-              <TreeRow
-                key={entry.node.id}
-                entry={entry}
-                depth={0}
-                expandedFolders={expandedFolders}
-                isFiltering={isFiltering}
-                activeId={activeId}
-                sidebarFocusPath={sidebarFocusPath}
-                sidebarNodesById={sidebarNodesById}
-                dragNodeId={dragNodeId}
-                dragNodeIdRef={dragNodeIdRef}
-                dropTarget={dropTarget}
-                onDragStartNode={onDragStart}
-                onDragOverNode={onDragOver}
-                onDragLeaveNode={onDragLeave}
-                onDropNode={onDrop}
-                onDragEndNode={onDragEnd}
-                onToggle={onToggleFolder}
-                onSelect={onNavigate}
-                onCreateChild={onCreateChild}
-                onToggleFavorite={onFavRow}
-                onCopyLink={onCopyRow}
-                onDuplicate={onDupRow}
-                onMoveModal={onMoveModal}
-                onDelete={onDelete}
-                onRename={onRename}
-                rowMenu={rowMenu}
-                onRowMenu={onRowMenu}
-              />
-            ))
-          )}
-        </ul>
-        {visibleRootTree.length < tree.length && (
-          <button
-            type="button"
-            className={styles.treeMoreBtn}
-            data-testid="sidebar-open-all-pages"
-            onClick={onOpenAllPages}
-          >
-            <MoreIcon />
-            <span>查看全部 {sidebarNodes.length} 个页面…</span>
-          </button>
-        )}
-      </div>
-    </>
-  );
-});
-
-export default SidebarTree;
-
-interface TreeRowProps {
-  entry: TreeEntry;
-  depth: number;
-  expandedFolders: ReadonlySet<string>;
-  isFiltering: boolean;
-  activeId: string | null;
-  sidebarFocusPath: ReadonlySet<string>;
-  sidebarNodesById: ReadonlyMap<string, NavNode>;
-  dragNodeId: string | null;
-  dragNodeIdRef: MutableRefObject<string | null>;
-  dropTarget: DropTarget | null;
-  onDragStartNode: (id: string) => void;
-  onDragOverNode: (targetId: string, zone: DropZone) => void;
-  onDragLeaveNode: (targetId: string) => void;
-  onDropNode: (draggedId: string, targetNode: NavNode, zone: DropZone) => void;
-  onDragEndNode: () => void;
-  onToggle: (id: string) => void;
-  onSelect: () => void;
-  onCreateChild: (node: NavNode) => void;
-  onToggleFavorite: (node: NavNode) => void;
-  onCopyLink: (node: NavNode) => void;
-  onDuplicate: (node: NavNode) => void;
-  onMoveModal: (node: NavNode) => void;
-  onDelete: (node: NavNode) => void;
-  onRename: (node: NavNode, title: string) => void;
-  rowMenu: RowMenuState | null;
-  onRowMenu: (menu: RowMenuState | null) => void;
-}
-
-const TreeRow = memo(function TreeRow({
-  entry,
-  depth,
-  expandedFolders,
-  isFiltering,
-  activeId,
-  sidebarFocusPath,
-  sidebarNodesById,
-  dragNodeId,
-  dragNodeIdRef,
-  dropTarget,
-  onDragStartNode,
-  onDragOverNode,
-  onDragLeaveNode,
-  onDropNode,
-  onDragEndNode,
-  onToggle,
-  onSelect,
-  onCreateChild,
-  onToggleFavorite,
-  onCopyLink,
-  onDuplicate,
-  onMoveModal,
-  onDelete,
-  onRename,
-  rowMenu,
-  onRowMenu,
-}: TreeRowProps) {
-  const { node, children } = entry;
-  const hasChildren = children.length > 0;
-  const folded = hasChildren && !isFiltering && !expandedFolders.has(node.id);
-  const [showAllChildren, setShowAllChildren] = useState(false);
-  const visibleChildren = limitTreeEntries(children, SIDEBAR_CHILD_LIMIT, sidebarFocusPath, isFiltering || showAllChildren);
-  const hiddenChildCount = children.length - visibleChildren.length;
-  const canDrop = (draggedId: string) =>
-    draggedId !== node.id && !getAncestorIds(sidebarNodesById, node.id).includes(draggedId);
-  const menuOpen = rowMenu?.nodeId === node.id;
-  const rowRef = useRef<HTMLLIElement>(null);
-  const [menuPlaceTop, setMenuPlaceTop] = useState(false);
-  const customIcon = readPageIcon(node.props);
-  const isFav = readPageFavorite(node.props);
-  const activeDropZone = dropTarget?.nodeId === node.id ? dropTarget.zone : undefined;
-  const isActive = activeId === node.id;
-
-  useEffect(() => {
-    if (!isActive) return;
-    rowRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [isActive]);
-
-  useEffect(() => {
-    if (!menuOpen) {
-      setMenuPlaceTop(false);
-      return;
-    }
-    const rect = rowRef.current?.getBoundingClientRect();
-    if (rect) {
-      const spaceBelow = window.innerHeight - rect.bottom;
-      setMenuPlaceTop(spaceBelow < 280 && rect.top > 240);
-    }
-    const close = (e: MouseEvent) => {
-      if (rowRef.current && !rowRef.current.contains(e.target as Node)) onRowMenu(null);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.preventDefault();
-      onRowMenu(null);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen, onRowMenu]);
-
-  const computeZone = (e: DragEvent<HTMLLIElement>): DropZone => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
-    if (ratio < 0.25) return "before";
-    if (ratio > 0.75) return "after";
-    return "inside";
-  };
-
-  const renderNodeIcon = () =>
-    customIcon ? (
-      <span className={styles.navEmoji} aria-hidden>{customIcon}</span>
-    ) : node.type === "collection" ? (
-      <CollectionIcon className={styles.navIcon} />
-    ) : hasChildren ? (
-      <NestedDocIcon className={`${styles.navIcon} ${styles.parentDocIcon}`} />
-    ) : (
-      <DocIcon className={styles.navIcon} />
-    );
-
-  return (
-    <>
-      <li
-        ref={rowRef}
-        data-active={isActive ? "true" : undefined}
-        className={`${styles.navItem} ${styles.treeRow}`}
-        style={{ "--tree-depth": depth, position: "relative" } as CSSProperties}
-        draggable={!(menuOpen && rowMenu?.renaming)}
-        data-dragging={dragNodeId === node.id ? "true" : undefined}
-        data-drop-zone={activeDropZone}
-        data-depth={depth}
-        data-parent-id={node.parentId ?? ""}
-        data-has-children={hasChildren ? "true" : undefined}
-        data-folded={folded ? "true" : undefined}
-        data-menu-open={menuOpen ? "true" : undefined}
-        onDragStart={(e) => {
-          e.stopPropagation();
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", node.id);
-          onDragStartNode(node.id);
-        }}
-        onDragOver={(e) => {
-          const draggedId = dragNodeIdRef.current || e.dataTransfer.getData("text/plain");
-          if (!draggedId || !canDrop(draggedId)) {
-            return;
-          }
-          e.preventDefault();
-          e.stopPropagation();
-          e.dataTransfer.dropEffect = "move";
-          onDragOverNode(node.id, computeZone(e));
-        }}
-        onDragLeave={(e) => {
-          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-          onDragLeaveNode(node.id);
-        }}
-        onDrop={(e) => {
-          const draggedId = dragNodeIdRef.current || e.dataTransfer.getData("text/plain");
-          if (!draggedId || !canDrop(draggedId)) {
-            onDragEndNode();
-            return;
-          }
-          e.preventDefault();
-          e.stopPropagation();
-          const zone = activeDropZone ?? computeZone(e);
-          onDropNode(draggedId, node, zone);
-        }}
-        onDragEnd={onDragEndNode}
-        data-node-id={node.id}
-        data-node-type={node.type ?? "doc"}
-      >
-        {hasChildren ? (
-          <button
-            type="button"
-            className={styles.chevron}
-            aria-expanded={!folded}
-            disabled={isFiltering}
-            aria-label={folded ? `展开「${node.title || "无标题"}」` : `折叠「${node.title || "无标题"}」`}
-            data-folded={folded ? "true" : undefined}
-            data-testid={`tree-toggle-${node.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggle(node.id);
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <ChevronIcon open={!folded} />
-          </button>
-        ) : (
-          <span className={styles.chevronSpacer} aria-hidden="true" />
-        )}
-        <AppLink
-          className={styles.navRowBtn}
-          aria-current={isActive ? "page" : undefined}
-          to={pageRoute(node)}
-          draggable={false}
-          onClick={onSelect}
-          onKeyDown={(e) => {
-            if (isFiltering || e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === "ArrowRight" && hasChildren && folded) {
-              e.preventDefault();
-              onToggle(node.id);
-            } else if (e.key === "ArrowLeft" && hasChildren && !folded) {
-              e.preventDefault();
-              onToggle(node.id);
-            }
-          }}
-          title={node.title || "无标题"}
-        >
-          {renderNodeIcon()}
-          <span className={styles.navText}>{node.title || "无标题"}</span>
-        </AppLink>
-        {folded && (
-          <span
-            className={styles.childCount}
-            data-testid={`tree-count-${node.id}`}
-            title={`包含 ${children.length} 个子页面`}
-            aria-label={`包含 ${children.length} 个子页面`}
-          >
-            {children.length}
-          </span>
-        )}
-        <span className={styles.rowActions}>
-          <button
-            type="button"
-            className={`${styles.rowAction} ${styles.rowActionCreate}`}
-            aria-label={`在「${node.title || "无标题"}」下新建子页面`}
-            title="新建子页面"
-            onClick={(e) => {
-              e.stopPropagation();
-              onCreateChild(node);
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
+          <h2 className={styles.navLabel}>空间</h2>
+          <button type="button" className={styles.navLabelAction} onClick={() => setAdding(!adding)}
+            aria-label="新建空间" title="新建空间" aria-expanded={adding} data-testid="sidebar-create-space">
             <PlusIcon />
           </button>
-          <button
-            type="button"
-            className={`${styles.rowAction} ${styles.rowActionMore}`}
-            aria-label={`「${node.title || "无标题"}」的更多操作`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            title="更多操作"
-            data-testid={`tree-row-more-${node.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRowMenu(menuOpen ? null : { nodeId: node.id, renaming: false });
-            }}
-          >
-            <MoreIcon />
-          </button>
-        </span>
-        {menuOpen && (
-          <div
-            className={styles.rowMenu}
-            role="menu"
-            data-testid="tree-row-menu"
-            data-placement={menuPlaceTop ? "top" : undefined}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {rowMenu.renaming ? (
-              <input
-                id={`sidebar-rename-${node.id}`}
-                name="nodeRename"
-                autoFocus
-                defaultValue={node.title}
-                aria-label="新标题"
-                onKeyDown={(e) => {
-                  const composing = e.nativeEvent.isComposing || e.keyCode === 229;
-                  if (e.key === "Escape" && !composing) return;
-                  e.stopPropagation();
-                  if (composing) return;
-                  if (e.key === "Enter") {
-                    onRename(node, e.currentTarget.value);
-                    onRowMenu(null);
-                  }
-                }}
-              />
-            ) : (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  data-testid="tree-menu-create-child"
-                  onClick={() => { onRowMenu(null); onCreateChild(node); }}
-                >
-                  新建子页面
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  data-testid="tree-menu-rename"
-                  onClick={() => onRowMenu({ nodeId: node.id, renaming: true })}
-                >
-                  重命名
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  data-testid="tree-menu-favorite"
-                  onClick={() => { onRowMenu(null); onToggleFavorite(node); }}
-                >
-                  {isFav ? "取消收藏" : "收藏"}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  data-testid="tree-menu-copy-link"
-                  onClick={() => { onRowMenu(null); onCopyLink(node); }}
-                >
-                  复制链接
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  data-testid="tree-menu-duplicate"
-                  onClick={() => { onRowMenu(null); onDuplicate(node); }}
-                >
-                  创建副本
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  data-testid="tree-menu-move"
-                  onClick={() => { onRowMenu(null); onMoveModal(node); }}
-                >
-                  移动到…
-                </button>
-                <div className={styles.menuDivider} role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`${styles.menuItem} ${styles.menuItemDanger}`}
-                  data-testid="tree-menu-trash"
-                  onClick={() => { onRowMenu(null); onDelete(node); }}
-                >
-                  移至回收站
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </li>
-      {hasChildren && !folded && (
-        <>
-          {visibleChildren.map((child) => (
-            <TreeRow
-              key={child.node.id}
-              entry={child}
-              depth={depth + 1}
-              expandedFolders={expandedFolders}
-              isFiltering={isFiltering}
-              activeId={activeId}
-              sidebarFocusPath={sidebarFocusPath}
-              sidebarNodesById={sidebarNodesById}
-              dragNodeId={dragNodeId}
-              dragNodeIdRef={dragNodeIdRef}
-              dropTarget={dropTarget}
-              onDragStartNode={onDragStartNode}
-              onDragOverNode={onDragOverNode}
-              onDragLeaveNode={onDragLeaveNode}
-              onDropNode={onDropNode}
-              onDragEndNode={onDragEndNode}
-              onToggle={onToggle}
-              onSelect={onSelect}
-              onCreateChild={onCreateChild}
-              onToggleFavorite={onToggleFavorite}
-              onCopyLink={onCopyLink}
-              onDuplicate={onDuplicate}
-              onMoveModal={onMoveModal}
-              onDelete={onDelete}
-              onRename={onRename}
-              rowMenu={rowMenu}
-              onRowMenu={onRowMenu}
-            />
-          ))}
-          {!isFiltering && (hiddenChildCount > 0 || (showAllChildren && children.length > SIDEBAR_CHILD_LIMIT)) && (
-            <li className={styles.treeMoreLi} role="presentation">
-              <button
-                type="button"
-                className={styles.treeMoreBtn}
-                style={{ "--tree-depth": depth + 1 } as CSSProperties}
-                data-testid={`sidebar-children-toggle-${node.id}`}
-                onClick={() => setShowAllChildren((v) => !v)}
-              >
-                <span>{showAllChildren ? "收起列表" : `显示更多 (${hiddenChildCount})`}</span>
-              </button>
-            </li>
-          )}
-        </>
-      )}
+        </div>
+        {adding && <form className={styles.treeFilterRow} onSubmit={(event) => void createSpace(event)}>
+          <input autoFocus required name="name" className={styles.treeFilterInput} placeholder="空间名称" aria-label="空间名称" />
+          <button type="submit" className={styles.treeFilterClear} disabled={savingSpace}>创建</button>
+        </form>}
+        {adding && spaceError && <p className={styles.navEmpty} role="alert">{spaceError}</p>}
+        {spaces.slice(0, more ? undefined : SPACE_LIMIT).map((space) => {
+          const open = openSpaces[space.id] ?? false;
+          return <SpaceSection key={space.id} space={space} open={open} group={groups.get(space.id) ?? NO_NODES}
+            onToggle={() => setOpenSpaces((current) => ({ ...current, [space.id]: !open }))}
+            props={props} drag={handlers} favoriteActive={favoriteActive} />;
+        })}
+        {spaces.length > SPACE_LIMIT && <button type="button" className={styles.treeMoreBtn}
+          aria-expanded={more} onClick={() => setMore(!more)}>
+          {more ? "收起更多空间" : `更多空间 (${spaces.length - SPACE_LIMIT})`}
+        </button>}
+      </section>
     </>
   );
-});
+}
+
+interface TreeInteractions {
+  dragId: string | null;
+  dropTarget: DropTarget | null;
+  renameId: string | null;
+  setRenameId: (id: string | null) => void;
+  startDrag: (event: DragEvent, id: string) => void;
+  markDrop: (event: DragEvent, id: string, zone: DropZone) => void;
+  leaveDrop: (event: DragEvent, id: string) => void;
+  move: (event: DragEvent, options: MoveOptions) => void;
+  clearDrag: () => void;
+}
+
+function SpaceSection({ space, open, group, onToggle, props, drag, favoriteActive }: {
+  space: SpaceRow; open: boolean; group: NavNode[]; onToggle: () => void;
+  props: SidebarTreeProps; drag: TreeInteractions; favoriteActive: boolean;
+}) {
+  const [query, setQuery] = useState<string | null>(null);
+  const filter = query?.trim().toLocaleLowerCase() ?? "";
+  const nodesById = useMemo(() => new Map(group.map((node) => [node.id, node])), [group]);
+  const tree = useMemo(() => open ? buildTree(filterSidebarNodes(group, nodesById, filter)) : [], [group, nodesById, filter, open]);
+  const dropId = `space:${space.id}`;
+  const closeFilter = () => setQuery(null);
+  return (
+    <div data-space-id={space.id}>
+      <div className={`${styles.navItem} ${styles.treeRow} ${styles.spaceRow}`}
+        data-drop-zone={drag.dropTarget?.nodeId === dropId ? "inside" : undefined}
+        onDragOver={(event) => { if (drag.dragId) drag.markDrop(event, dropId, "inside"); }}
+        onDragLeave={(event) => drag.leaveDrop(event, dropId)}
+        onDrop={(event) => {
+          if (!open && drag.dragId) onToggle();
+          drag.move(event, { spaceId: space.id, parentId: null });
+        }}>
+        <button type="button" className={`${styles.navRowBtn} ${styles.spaceToggle}`} title={space.name}
+          aria-expanded={open} onClick={() => { closeFilter(); onToggle(); }}>
+          <span className={styles.chevronSpacer}><ChevronIcon open={open} /></span>
+          <span className={styles.workspaceBadge} aria-hidden>{space.icon || Array.from(space.name)[0]?.toUpperCase()}</span>
+          <span className={styles.navText}>{space.name}</span>
+        </button>
+        <div className={styles.spaceActions}>
+          <button type="button" className={styles.navLabelAction} aria-expanded={query !== null && open}
+            title="筛选当前空间" aria-label={`筛选「${space.name}」`} data-testid="space-filter-toggle"
+            onClick={() => {
+              if (!open) onToggle();
+              setQuery((value) => value === null ? "" : null);
+            }}><SearchIcon /></button>
+          <DropdownMenu trigger={<PlusIcon />} triggerProps={{
+            className: styles.compactMenuTrigger, variant: "ghost", size: "sm", title: "新建", "aria-label": `在「${space.name}」新建`,
+          }}>
+            <MenuItem icon={<DocIcon />} disabled={props.creating} onClick={() => props.onCreateDoc(space.id)}>新建文档</MenuItem>
+            <MenuItem icon={<CollectionIcon />} disabled={props.creating} onClick={() => props.onCreateCollection(space.id)}>新建数据库</MenuItem>
+            <MenuItem icon={<TemplateIcon />} onClick={() => props.onCreateFromTemplate(space.id)}>从模板新建</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={<FileAttachIcon />} disabled={props.importing} onClick={() => props.onImportMarkdown(space.id)}>导入 Markdown</MenuItem>
+          </DropdownMenu>
+          <AppLink to={{ kind: "spaceSettings", spaceId: space.id }} className={styles.navLabelAction}
+            onClick={props.onOpenSettings} aria-label={`「${space.name}」空间设置`} title="空间设置"><SettingsIcon /></AppLink>
+        </div>
+      </div>
+      {open && <>
+        {query !== null && <div className={styles.treeFilterRow}>
+          <SearchIcon /><input className={styles.treeFilterInput} autoFocus value={query}
+            placeholder="按标题筛选" aria-label={`按标题筛选「${space.name}」`}
+            onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); closeFilter(); }
+            }} />
+          <button type="button" className={styles.treeFilterClear} onClick={closeFilter}>关闭</button>
+        </div>}
+        <ul className={styles.navList} aria-label={`${space.name}的页面`}
+          onPointerOver={props.onNavHoverPrefetch} onPointerLeave={props.onCancelNavHoverPrefetch} onFocus={props.onNavHoverPrefetch}>
+          {tree.length ? <TreeRows entries={tree} depth={0} shared={{ space, props, drag, nodesById, filtering: Boolean(filter), favoriteActive }} />
+            : <li className={styles.navEmpty}>{!props.treeReady ? "正在加载页面…" : filter ? "没有匹配的页面" : "暂无文档"}</li>}
+        </ul>
+      </>}
+    </div>
+  );
+}
+
+interface RowContext {
+  space: SpaceRow;
+  props: SidebarTreeProps;
+  drag: TreeInteractions;
+  nodesById: ReadonlyMap<string, NavNode>;
+  filtering: boolean;
+  favoriteActive: boolean;
+}
+
+function TreeRows({ entries, depth, shared }: { entries: TreeEntry[]; depth: number; shared: RowContext }) {
+  const [showAll, setShowAll] = useState(false);
+  const limit = depth === 0 ? SIDEBAR_ROOT_LIMIT : SIDEBAR_CHILD_LIMIT;
+  const visible = limitTreeEntries(entries, limit, shared.props.sidebarFocusPath, showAll || shared.filtering);
+  const hidden = entries.length - visible.length;
+  return <>
+    {visible.map((entry) => <TreeRow key={entry.node.id} entry={entry} depth={depth} shared={shared} />)}
+    {!shared.filtering && (hidden > 0 || (showAll && entries.length > limit)) && (
+      <li className={styles.treeMoreLi}><button type="button" className={styles.treeMoreBtn}
+        style={{ "--tree-depth": depth } as CSSProperties} aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+        {showAll ? "收起列表" : `显示更多 (${hidden})`}
+      </button></li>
+    )}
+  </>;
+}
+
+function zoneFor(event: DragEvent) {
+  const { top, height } = event.currentTarget.getBoundingClientRect();
+  const ratio = (event.clientY - top) / height;
+  return ratio < 0.25 ? "before" : ratio > 0.75 ? "after" : "inside";
+}
+
+function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntry; depth: number; shared: RowContext }) {
+  const { space, props, drag, nodesById, filtering, favoriteActive } = shared;
+  const title = displayNavTitle(node);
+  const rowRef = useRef<HTMLLIElement>(null);
+  const renaming = drag.renameId === node.id;
+  const finishRename = () => {
+    drag.setRenameId(null);
+    requestAnimationFrame(() => rowRef.current?.querySelector<HTMLAnchorElement>("a")?.focus());
+  };
+  const canExpand = children.length > 0;
+  const folded = canExpand && !filtering && !props.expandedFolders.has(node.id);
+  const active = props.activeId === node.id;
+  const favorite = readPageFavorite(node.props);
+  const canDrop = drag.dragId && drag.dragId !== node.id && !getAncestorIds(nodesById, node.id).includes(drag.dragId);
+  const openContext = (row: HTMLElement) => {
+    const trigger = row.querySelector<HTMLButtonElement>("[data-tree-menu-trigger]");
+    if (trigger?.getAttribute("aria-expanded") === "false") trigger.click();
+  };
+  return <>
+    <li ref={rowRef} className={`${styles.navItem} ${styles.treeRow}`} style={{ "--tree-depth": depth } as CSSProperties}
+      data-active={active && !favoriteActive || undefined} data-located={active && favoriteActive || undefined}
+      data-depth={depth} data-node-id={node.id} data-node-type={node.type ?? "doc"}
+      data-parent-id={node.parentId ?? ""} data-has-children={canExpand || undefined} data-folded={folded || undefined}
+      draggable={!renaming} data-dragging={drag.dragId === node.id || undefined}
+      data-drop-zone={drag.dropTarget?.nodeId === node.id ? drag.dropTarget.zone : undefined}
+      onDragStart={(event) => drag.startDrag(event, node.id)} onDragEnd={drag.clearDrag}
+      onDragOver={(event) => { if (canDrop) drag.markDrop(event, node.id, zoneFor(event)); }}
+      onDragLeave={(event) => drag.leaveDrop(event, node.id)}
+      onDrop={(event) => {
+        if (!canDrop) return;
+        const zone = zoneFor(event);
+        drag.move(event, zone === "inside" ? { spaceId: space.id, parentId: node.id } : {
+          spaceId: space.id, parentId: node.parentId ?? null, ...(zone === "before" ? { beforeId: node.id } : { afterId: node.id }),
+        });
+      }}
+      onContextMenu={(event) => {
+        if (renaming) return;
+        event.preventDefault();
+        openContext(event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        if (renaming || event.defaultPrevented || event.nativeEvent.isComposing || !event.currentTarget.contains(event.target as Node)) return;
+        if (event.key === "F2") { event.preventDefault(); drag.setRenameId(node.id); }
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          event.preventDefault(); openContext(event.currentTarget);
+        }
+      }}>
+      {canExpand ? <button type="button" className={styles.chevron} aria-expanded={!folded} disabled={filtering}
+        aria-label={`${folded ? "展开" : "折叠"}「${title}」`} data-testid={`tree-toggle-${node.id}`}
+        onClick={() => props.onToggleFolder(node.id)}><ChevronIcon open={!folded} /></button>
+        : <span className={styles.chevronSpacer} aria-hidden />}
+      {renaming ? <form className={styles.treeRename} onSubmit={(event) => {
+        event.preventDefault();
+        const value = String(new FormData(event.currentTarget).get("title") ?? "");
+        finishRename();
+        props.onRename(node, value);
+      }}>
+        <input autoFocus name="title" className={styles.treeFilterInput} defaultValue={node.title} aria-label="新标题"
+          onFocus={(event) => event.currentTarget.select()} onBlur={() => drag.setRenameId(null)} onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); finishRename(); }
+          }} />
+      </form> : <AppLink className={styles.navRowBtn} to={pageRoute(node)} title={title} onClick={props.onNavigate}
+        draggable={false} aria-current={active && !favoriteActive ? "page" : undefined}
+        onKeyDown={(event) => {
+          if (!canExpand || filtering || event.nativeEvent.isComposing) return;
+          if ((event.key === "ArrowRight" && folded) || (event.key === "ArrowLeft" && !folded)) {
+            event.preventDefault(); props.onToggleFolder(node.id);
+          }
+        }}><NodeIcon node={node} /><span className={styles.navText}>{title}</span></AppLink>}
+      {folded && <span className={styles.childCount} title={`包含 ${children.length} 个子页面`}
+        data-testid={`tree-count-${node.id}`}>{children.length}</span>}
+      <span className={styles.rowActions}>
+        <DropdownMenu trigger={<MoreIcon />} triggerProps={{
+          ...{ "data-tree-menu-trigger": "", "data-testid": `tree-row-more-${node.id}` },
+          title: "更多操作", "aria-label": `「${title}」的更多操作`, variant: "ghost", size: "sm", className: styles.compactMenuTrigger,
+        }}>
+          <MenuItem icon={<PlusIcon />} disabled={props.creating} onClick={() => props.onCreateChild(node)}>新建子页面</MenuItem>
+          <MenuItem icon={<EditIcon />} shortcut="F2" onClick={() => drag.setRenameId(node.id)}>重命名</MenuItem>
+          <MenuItem icon={<StarIcon filled={favorite} />} onClick={() => props.onToggleFavorite(node.id)}>{favorite ? "取消收藏" : "收藏"}</MenuItem>
+          <MenuItem icon={<LinkIcon />} onClick={() => props.onCopyLink(node.id)}>复制链接</MenuItem>
+          <MenuItem icon={<CopyIcon />} onClick={() => props.onDuplicate(node.id)}>创建副本</MenuItem>
+          <MenuItem icon={<PageLinkIcon />} onClick={() => props.onMoveModal(node)}>移动到…</MenuItem>
+          <MenuSeparator />
+          <MenuItem icon={<TrashIcon />} danger onClick={() => props.onDelete(node)}>移至回收站</MenuItem>
+        </DropdownMenu>
+      </span>
+    </li>
+    {canExpand && !folded && <li className={styles.treeBranch}>
+      <ul className={styles.navList} style={{ "--branch-depth": depth } as CSSProperties}>
+        <TreeRows entries={children} depth={depth + 1} shared={shared} />
+      </ul>
+    </li>}
+  </>;
+}

@@ -1,3 +1,5 @@
+import { CAPTURE_INBOX_PROP } from "../../capture/capture-blocks.ts";
+import { CAPTURE_NOTEBOOK_TITLE, UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import type { SettingsTab } from "../../settings/WorkspaceSettingsModal.tsx";
 import type { ShareAnchorRect, ShareModalInitialTab } from "../../share/ShareModal.tsx";
 
@@ -12,11 +14,21 @@ export interface NavNode {
   props?: Record<string, unknown>;
   tags?: string[];
   updatedAt?: string;
+  createdAt?: string;
+}
+
+export function isCaptureNotebook(node: NavNode): boolean {
+  return node.props?.[CAPTURE_INBOX_PROP] === true || node.props?.synoCaptureInbox === true;
+}
+
+export function displayNavTitle(node: NavNode): string {
+  return isCaptureNotebook(node) ? CAPTURE_NOTEBOOK_TITLE : node.title.trim() || UNTITLED_PAGE_LABEL;
 }
 
 export interface SpaceRow {
   id: string;
   name: string;
+  icon?: string | null;
   defaultTags?: string[];
 }
 
@@ -37,11 +49,6 @@ export type DropZone = "before" | "inside" | "after";
 export interface DropTarget {
   nodeId: string;
   zone: DropZone;
-}
-
-export interface RowMenuState {
-  nodeId: string;
-  renaming: boolean;
 }
 
 export type RightPanelKind = "audit" | "comments" | "revisions" | null;
@@ -73,11 +80,11 @@ export const SIDEBAR_CHILD_LIMIT = 15;
 export const NARROW = "(max-width: 1023px)";
 
 export const RAIL_WIDTH_KEY = "syno.railWidth";
-export const RAIL_WIDTH_MIN = 270;
-export const RAIL_WIDTH_MAX = 600;
+export const RAIL_WIDTH_MIN = 220;
+export const RAIL_WIDTH_MAX = 480;
 
 export function clampRailWidth(n: number): number {
-  if (!Number.isFinite(n)) return RAIL_WIDTH_MIN;
+  if (!Number.isFinite(n) || !n) return 270;
   return Math.min(RAIL_WIDTH_MAX, Math.max(RAIL_WIDTH_MIN, Math.round(n)));
 }
 
@@ -134,7 +141,7 @@ export function filterSidebarNodes(
   if (!normalizedFilter) return nodes;
   const keep = new Set<string>();
   for (const node of nodes) {
-    if (!(node.title || "无标题").toLocaleLowerCase().includes(normalizedFilter)) continue;
+    if (!displayNavTitle(node).toLocaleLowerCase().includes(normalizedFilter)) continue;
     keep.add(node.id);
     for (const id of getAncestorIds(nodesById, node.id)) keep.add(id);
   }

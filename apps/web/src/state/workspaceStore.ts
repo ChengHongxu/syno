@@ -31,9 +31,10 @@ export function normalizeWorkspaceRoute(route: ParsedRoute, spaces: SpaceRow[], 
   if (route.kind === "page") {
     if (node === undefined) return;
     if (node?.spaceId && spaces.some((space) => space.id === node.spaceId)) return { ...route, spaceId: node.spaceId };
-    if (node) return { kind: "shortPage", nodeId: route.nodeId, blockId: route.blockId };
-    return { kind: "home", spaceId };
+    if (node) return { kind: "shortPage", nodeId: route.nodeId, blockId: route.blockId, panel: route.panel };
+    return { kind: "home" };
   }
+  if (route.kind === "home" || route.kind === "graph" || route.kind === "inbox") return { ...route, spaceId: undefined };
   if (route.kind === "space") return spaceId ? { kind: "space", spaceId } : { kind: "home" };
   if (route.kind === "spaceSettings") {
     return spaceId ? { ...route, spaceId } : { kind: "settings", section: route.section };
@@ -42,6 +43,7 @@ export function normalizeWorkspaceRoute(route: ParsedRoute, spaces: SpaceRow[], 
 }
 
 export function useWorkspaceStore(token: string, routeSpaceId?: string) {
+  const workspaceQuery = useOpQuery<{ name: string }>("workspace.get", {}, token);
   const spacesQuery = useOpQuery<SpaceList>("space.list", {}, token);
   const [storedSpaceId, setStoredSpaceId] = useState(readStoredSpaceId);
   const { spaces, space, validatedSpaces } = resolveWorkspaceSpace(spacesQuery, routeSpaceId, storedSpaceId);
@@ -59,8 +61,9 @@ export function useWorkspaceStore(token: string, routeSpaceId?: string) {
 
   return {
     spaces,
+    workspaceName: workspaceQuery.data?.name?.trim() || "同知",
     spaceId,
-    spaceName: space?.name ?? "工作空间",
+    spaceName: space?.name ?? "空间",
     validatedSpaces,
     spacesError: spacesQuery.error,
     refreshSpaces: spacesQuery.refresh,

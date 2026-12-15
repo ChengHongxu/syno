@@ -4,10 +4,10 @@ import {
   filterNodesBySpace,
   pickDeleteFallbackNode,
   resolveBreadcrumbSpaceName,
-  shouldClearActiveNodeOnSpaceSwitch,
+  groupNodesBySpace,
 } from "./space-scope.ts";
 
-describe("space-scope (方案 A 多空间视图隔离)", () => {
+describe("space-scope", () => {
   const spaces = [
     { id: "sp-notes", name: "笔记" },
     { id: "sp-vault", name: "MyVault" },
@@ -20,7 +20,7 @@ describe("space-scope (方案 A 多空间视图隔离)", () => {
     { id: "n4", type: "record", spaceId: "sp-vault", parentId: "n3", props: {} },
   ];
 
-  it("filterNodesBySpace 严格按当前空间过滤，避免老空间收藏串入新空间", () => {
+  it("filterNodesBySpace 按指定空间过滤", () => {
     const vaultNodes = filterNodesBySpace(nodes, "sp-vault");
     assert.deepEqual(vaultNodes.map((n) => n.id), ["n3", "n4"]);
 
@@ -44,14 +44,15 @@ describe("space-scope (方案 A 多空间视图隔离)", () => {
     // 首页（无活动文档）时显示当前活跃空间名
     assert.equal(resolveBreadcrumbSpaceName(undefined, "sp-vault", spaces), "MyVault");
     // 兜底默认文案
-    assert.equal(resolveBreadcrumbSpaceName(undefined, null, []), "工作空间");
+    assert.equal(resolveBreadcrumbSpaceName(undefined, null, []), "空间");
   });
 
-  it("shouldClearActiveNodeOnSpaceSwitch 在跨空间切换时返回 true，同空间返回 false", () => {
-    assert.equal(shouldClearActiveNodeOnSpaceSwitch(null, "sp-vault"), false);
-    assert.equal(shouldClearActiveNodeOnSpaceSwitch({ spaceId: "sp-vault" }, "sp-vault"), false);
-    assert.equal(shouldClearActiveNodeOnSpaceSwitch({ spaceId: "sp-notes" }, "sp-vault"), true);
-    assert.equal(shouldClearActiveNodeOnSpaceSwitch({}, "sp-vault"), true);
+  it("groups the workspace tree and assigns each legacy page to only the default space", () => {
+    const legacy = { id: "legacy", type: "doc", spaceId: undefined, props: { favorite: true } };
+    const groups = groupNodesBySpace([...nodes, legacy], "sp-notes");
+    assert.deepEqual(groups.get("sp-notes")?.map(({ id }) => id), ["n1", "n2", "legacy"]);
+    assert.deepEqual(groups.get("sp-vault")?.map(({ id }) => id), ["n3", "n4"]);
+    assert.equal(groupNodesBySpace([legacy], null).size, 0);
   });
 
   it("pickDeleteFallbackNode 仅在同空间内寻找邻近兜底文档，删除空间末篇时回首页", () => {

@@ -23,6 +23,7 @@ export interface UseShellOfflineSyncArgs {
   token: string;
   onSyncedNodes: () => void;
   onReconnected: () => void;
+  onDocCacheHydrated: () => void;
   onNotice: (notice: Notice) => void;
 }
 
@@ -47,6 +48,7 @@ export function useShellOfflineSync({
   token,
   onSyncedNodes,
   onReconnected,
+  onDocCacheHydrated,
   onNotice,
 }: UseShellOfflineSyncArgs): ShellOfflineSyncState {
   const [principalId, setPrincipalId] = useState(() => getCacheAccess(token)?.principalId ?? "");
@@ -60,8 +62,8 @@ export function useShellOfflineSync({
   const isOffline = browserOffline || backendUnavailable;
   const [usingOfflineCache, setUsingOfflineCache] = useState(false);
   const [connectionVersion, setConnectionVersion] = useState(0);
-  const callbacks = useRef({ onSyncedNodes, onReconnected, onNotice });
-  callbacks.current = { onSyncedNodes, onReconnected, onNotice };
+  const callbacks = useRef({ onSyncedNodes, onReconnected, onDocCacheHydrated, onNotice });
+  callbacks.current = { onSyncedNodes, onReconnected, onDocCacheHydrated, onNotice };
 
   const reportConnectionFailure = useCallback((error: unknown) => {
     if (isLikelyNetworkError(error)) setBackendUnavailable(true);
@@ -139,10 +141,11 @@ export function useShellOfflineSync({
   useEffect(() => {
     let alive = true;
     getPrincipalId(token)
-      .then((id) => {
+      .then(async (id) => {
         if (!alive) return;
         setPrincipalId(id);
-        void hydrateDocMetaCache();
+        await hydrateDocMetaCache();
+        if (alive) callbacks.current.onDocCacheHydrated();
       })
       .catch((error) => { if (alive) reportConnectionFailure(error); });
     return () => {

@@ -25,7 +25,7 @@ const cases: Array<[Route, string]> = [
   [{ kind: "spaceSettings", spaceId: "space-a" }, "/spaces/space-a/settings"],
   [{ kind: "spaceSettings", spaceId: "space-a", section: "preferences" }, "/spaces/space-a/settings?section=preferences"],
   [{ kind: "shortPage", nodeId: "中文" }, "/p/%E4%B8%AD%E6%96%87"],
-  [{ kind: "shortPage", nodeId: "node", blockId: "#id" }, "/p/node#block-%23id"],
+  [{ kind: "shortPage", nodeId: "node", blockId: "#id", panel: "outline" }, "/p/node?panel=outline#block-%23id"],
   [{ kind: "settings" }, "/settings"],
   [{ kind: "settings", section: "preferences" }, "/settings/preferences"],
   [{ kind: "settings", section: "general", spaceId: "space-a" }, "/settings/general?space=space-a"],
@@ -43,7 +43,7 @@ test("canonicalizes root and legacy links while retaining ancillary URL data", (
   assert.equal(canonicalRootHref(locationFor("/")), "/home");
   assert.equal(canonicalRootHref(locationFor("/?space=x&capture=1")), "/home?space=x&capture=1");
   const legacy = locationFor("/?n=old%2Fid&capture=1#block-a%20b");
-  assert.deepEqual(parseRoute(legacy), { kind: "shortPage", nodeId: "old/id", blockId: "a b" });
+  assert.deepEqual(parseRoute(legacy), { kind: "shortPage", nodeId: "old/id", blockId: "a b", panel: undefined });
   assert.equal(canonicalRootHref(legacy), "/p/old%2Fid?capture=1#block-a%20b");
   assert.equal(canonicalRootHref(locationFor("/?showcase&n=ignored")), undefined);
   assert.equal(canonicalRootHref(locationFor("/p/legacy#block-a")), undefined);
@@ -57,3 +57,13 @@ test("excludes the server's share URL and invalid route shapes", () => {
   assert.equal(parseRoute(locationFor("/agents?view=other")).kind, "agents");
   assert.equal(parseRoute(locationFor("/graph?mode=other")).kind, "graph");
 });
+
+for (const panel of ["outline", "backlinks", "comments", "activity", "history"]) {
+  test(`preserves the ${panel} tab and block anchor in document links`, () => {
+    const href = `/spaces/space-a/pages/node?panel=${panel}#block-anchor`;
+    const route = parseRoute(locationFor(href));
+    assert.equal(route.kind, "page");
+    assert.equal(route.panel, panel);
+    assert.equal(buildRouteHref(route), href);
+  });
+}
