@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
+import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import { FileCell } from "./FileCell.tsx";
 import { RelationPicker, normalizeRelationArray } from "./RelationPicker.tsx";
 import { AddFieldPopover } from "./AddFieldPopover.tsx";
@@ -24,6 +25,8 @@ import {
   type FieldType,
   type NormalizedOption,
   type OptionItem,
+  recordDisplayTitle,
+  recordTitleValue,
 } from "./optionUtils.ts";
 
 export type RollupFn = "count" | "sum" | "avg" | "min" | "max" | "values" | "checked";
@@ -101,7 +104,7 @@ export function CardBadge({
       <>
         {ids.map((id) => (
           <Tag key={id} color="gray">
-            ↗ {relationTitles?.[id] ?? id.slice(-8)}
+            ↗ {relationTitles?.[id] === undefined ? id.slice(-8) : recordDisplayTitle({ title: relationTitles[id] })}
           </Tag>
         ))}
       </>
@@ -208,15 +211,7 @@ export function RecordPeek({
     fields.find((f) => f.type === "text") ??
     null;
   const propFields = fields.filter((f) => !f.hidden && f.id !== titleField?.id);
-  const initialTitle = titleField
-    ? typeof record.props[titleField.id] === "string" && record.props[titleField.id] !== ""
-      ? String(record.props[titleField.id])
-      : record.title === "未命名记录"
-        ? ""
-        : record.title
-    : record.title === "未命名记录"
-      ? ""
-      : record.title;
+  const initialTitle = recordTitleValue(record, titleField?.id);
 
   async function save(fieldId: string, value: unknown): Promise<boolean> {
     if (!record) return false;
@@ -241,7 +236,7 @@ export function RecordPeek({
   async function saveTitle(raw: string): Promise<boolean> {
     if (!record) return false;
     const trimmed = raw.trim();
-    const expectedTitle = trimmed || "未命名记录";
+    const expectedTitle = trimmed || UNTITLED_PAGE_LABEL;
     try {
       if (titleField) {
         const data = await callOp<{ record: RecordRow }>(
@@ -301,7 +296,7 @@ export function RecordPeek({
       className={mode === "center" ? `${styles.peek} ${styles.peekCenter}` : styles.peek}
       role="dialog"
       aria-modal={mode === "center"}
-      aria-label={record.title || "无标题"}
+      aria-label={recordDisplayTitle(record)}
       data-testid="record-peek"
       data-peek-mode={mode}
     >
@@ -688,7 +683,7 @@ export function PeekTitle({
       className={className ? `${styles.peekTitle} ${className}` : styles.peekTitle}
       data-peek-title="true"
       value={value}
-      placeholder="无标题"
+      placeholder={UNTITLED_PAGE_LABEL}
       aria-label={label}
       spellCheck={false}
       onChange={(e) => setValue(e.target.value)}

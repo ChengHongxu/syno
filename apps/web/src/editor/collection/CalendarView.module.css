@@ -162,6 +162,7 @@
 
 /* 桌面 7 列月历网格 */
 .calendarBoard {
+  container-type: inline-size;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -246,15 +247,15 @@
 
 .addDayBtn {
   opacity: 0;
-  width: 22px;
   height: 22px;
-  padding: 0;
+  padding: 0 var(--space-xs);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-2);
-  font-size: 14px;
+  font-size: var(--text-xs);
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease;
 }
@@ -323,6 +324,26 @@
   gap: var(--space-xs);
 }
 
+@media (min-width: 721px) {
+  @container (max-width: 700px) {
+    .addDayLabel,
+    .dayMonthLabel {
+      display: none;
+    }
+
+    .addDayBtn {
+      flex: 0 0 20px;
+      padding: 0;
+      font-size: var(--text-md);
+    }
+
+    .dayNum {
+      min-width: 0;
+      padding-inline: var(--space-2xs);
+    }
+  }
+}
+
 /* 手机窄屏自动切换为紧凑日程纵列，杜绝 7 列挤压或横向滚动 */
 @media (max-width: 720px) {
   .weekdays {
@@ -345,7 +366,6 @@
 
   .addDayBtn {
     opacity: 1;
-    width: 28px;
     height: 28px;
   }
 }

@@ -245,11 +245,6 @@
   cursor: not-allowed;
 }
 
-.addCardPlus {
-  font-size: var(--text-xl);
-  line-height: 1;
-}
-
 .emptyState {
   display: flex;
   flex-direction: column;

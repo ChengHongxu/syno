@@ -121,6 +121,7 @@
 }
 
 .head {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
@@ -310,6 +311,20 @@
   border-radius: var(--radius-pill);
   cursor: pointer;
 }
+
+.groupPill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  max-width: 18ch;
+  padding-inline: var(--space-sm);
+}
+
+.groupPillLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pane:fullscreen { overflow: auto; background: var(--paper); padding: var(--space-lg); }
 .openFullBtn { opacity: 0; }
 .titleWrap:hover .openFullBtn, .titleWrap:focus-within .openFullBtn { opacity: 1; }
@@ -366,6 +381,49 @@
 .toolBtn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
+}
+
+.toolLabel {
+  display: none;
+}
+
+@container (min-width: 900px) {
+  .tools .toolBtn {
+    width: auto;
+    padding-inline: var(--space-sm);
+  }
+
+  .toolLabel {
+    display: inline;
+  }
+}
+
+@container (max-width: 600px) {
+  .topRow,
+  .tools {
+    flex-wrap: wrap;
+  }
+
+  .viewBar {
+    flex-basis: 100%;
+  }
+
+  .tools {
+    position: relative;
+    padding-bottom: var(--space-xs);
+  }
+
+  .anchor:has(> [data-pop-anchor^="tool-"]) {
+    position: static;
+  }
+
+  .tools .anchor > :global([data-align="right"]),
+  .tools .groupPop {
+    left: 0;
+    right: auto;
+    max-width: 100cqw;
+    transform-origin: top left;
+  }
 }
 
 .badge {
@@ -569,10 +627,6 @@
 @media (max-width: 720px) {
   .titleInput {
     font-size: var(--text-2xl);
-  }
-
-  .toolLabel {
-    display: none;
   }
 }
 

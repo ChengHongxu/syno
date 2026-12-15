@@ -224,7 +224,7 @@ function renderBlock(tree: BlockTree, block: Block, indent: number, out: string[
     }
     case "mathBlock": {
       const latex = typeof block.props["latex"] === "string" ? block.props["latex"] : "";
-      out.push(`${pad}$$\n${latex}\n${pad}$$\n\n`);
+      out.push(`${pad}$$\n${pad}${latex.replace(/\n/g, `\n${pad}`)}\n${pad}$$\n\n`);
       return;
     }
     case "bookmark": {
@@ -358,7 +358,7 @@ function cellText(tree: BlockTree, cellId: string): string {
   return parts
     .join("<br>")
     .replace(/\r?\n/g, " ")
-    .replace(/(?<!\\)\|/g, "\\|");
+    .replace(/\|/g, "\\|");
 }
 
 function renderListItem(
@@ -382,17 +382,8 @@ function renderListItem(
   const head = first ? inlineToMarkdown(first.content) : "";
   out.push(`${pad}${marker}${escapeLineStart(head)}\n`);
 
-  // 剩余子块的缩进对齐到标记文字之后（marker 宽度）
-  const childIndent = indent + marker.length;
-  for (const id of restIds) {
-    const child = tree.blocks[id];
-    if (!child) continue;
-    if (child.type === "bulletList" || child.type === "orderedList" || child.type === "taskList") {
-      renderBlock(tree, child, childIndent, out);
-    } else {
-      renderBlock(tree, child, childIndent, out);
-    }
-  }
+  // 任务复选标记属于首段内容，续行仍对齐到列表标记之后。
+  renderBlocks(tree, restIds, indent + (listType === "taskList" ? 2 : marker.length), out);
 }
 
 /** 内联节点 → Markdown。marks 里的代码段不参与其它转义。 */
@@ -472,7 +463,7 @@ function linkHref(m: unknown): string {
 /** 段落内的转义：只转义会被重新解析成标记的字符 */
 function escapeInline(text: string): string {
   return text
-    .replace(/([\\`*_[\]<>])/g, "\\$1")
+    .replace(/([\\`*_[\]<>$])/g, "\\$1")
     .replace(/&(?=#\d{1,7};|#[xX][0-9a-fA-F]{1,6};|[a-zA-Z][a-zA-Z0-9]{1,31};)/g, "\\&");
 }
 
@@ -678,7 +669,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       continue;
     }
 
-    const line = raw.slice(indent);
+    const line = stripColumns(raw, indent);
 
     // 块 ID 注释：导出时挂上的，导入时不是内容。跳过，
     // 否则它会变成一段正文，且每次往返都多一条。
@@ -845,7 +836,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       const body: string[] = [];
       i++;
       while (i < lines.length && !/^\$\$\s*$/.test(lines[i]!.trim())) {
-        body.push(lines[i]!.replace(new RegExp(`^ {0,${indent}}`), ""));
+        body.push(stripColumns(lines[i]!, indent));
         i++;
       }
       if (i < lines.length) i++; // 跳过闭合 $$
@@ -934,7 +925,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
       if (l.trim() === "") break;
       const li = countIndent(l);
       if (li < minIndent) break;
-      const text = l.slice(li);
+      const text = stripColumns(l, li);
       // Setext 标题：段落下面一行全是 = 或 -，整段就是 1 / 2 级标题。
       // 必须先于块标记判断，否则 --- 会被当成分隔线
       if (texts.length > 0) {
@@ -990,7 +981,7 @@ function parseBlocks(lines: string[], start: number, minIndent: number): ParseRe
 
 /** 解析一个列表（同层所有项），返回列表块与下一行位置 */
 function parseList(lines: string[], start: number, indent: number): { block: InputBlock; next: number } {
-  const first = lines[start]!.slice(indent);
+  const first = stripColumns(lines[start]!, indent);
   const ordered = /^\d+[.)]\s+/.test(first);
   const task = /^[-*+]\s+\[[ xX]\]\s+/.test(first);
   const type = ordered ? "orderedList" : task ? "taskList" : "bulletList";
@@ -1006,7 +997,7 @@ function parseList(lines: string[], start: number, indent: number): { block: Inp
       const peek = lines[i + 1];
       if (peek === undefined) break;
       const pIndent = countIndent(peek);
-      const pLine = peek.slice(pIndent);
+      const pLine = stripColumns(peek, pIndent);
       if (pIndent === indent && /^([-*+]|\d+[.)])\s+/.test(pLine)) {
         i++;
         continue;
@@ -1016,7 +1007,7 @@ function parseList(lines: string[], start: number, indent: number): { block: Inp
     const li = countIndent(raw);
     if (li < indent) break;
     if (li > indent) break; // 更深的缩进属于上一个列表项的子内容
-    const line = raw.slice(li);
+    const line = stripColumns(raw, li);
     const m = /^([-*+]|\d+[.)])\s+(.*)$/.exec(line);
     if (!m) break;
 
@@ -1047,7 +1038,7 @@ function parseList(lines: string[], start: number, indent: number): { block: Inp
         const peek = lines[i + 1];
         if (peek === undefined) break;
         const pIndent = countIndent(peek);
-        const pLine = peek.slice(pIndent);
+        const pLine = stripColumns(peek, pIndent);
         if (pIndent === indent && /^([-*+]|\d+[.)])\s+/.test(pLine)) break;
         if (pIndent <= indent) break;
         childLines.push("");
@@ -1056,7 +1047,7 @@ function parseList(lines: string[], start: number, indent: number): { block: Inp
       }
       const ci = countIndent(l);
       if (ci <= indent) break;
-      childLines.push(l.slice(Math.min(ci, indent + 2)));
+      childLines.push(stripColumns(l, indent + 2));
       i++;
     }
 
@@ -1078,11 +1069,8 @@ function parseList(lines: string[], start: number, indent: number): { block: Inp
 
 /** 识别独占一行的单行块级数学公式 `$$E = mc^2$$`，排除同行多个公式夹正文 */
 function matchSingleLineMathBlock(trimmed: string): string | null {
-  if (!trimmed.startsWith("$$") || !trimmed.endsWith("$$") || trimmed.length <= 4) return null;
-  const inner = trimmed.slice(2, -2);
-  if (/(?<!\\)\$\$/.test(inner)) return null;
-  const latex = normalizeMathLatex(inner);
-  return latex.length > 0 ? latex : null;
+  const match = /^\$\$((?:\\.|[^\\$]|\$(?!\$))+)\$\$$/.exec(trimmed);
+  return match ? normalizeMathLatex(match[1]!) || null : null;
 }
 
 /** 该行是否是一个块的开头（用于结束段落） */
@@ -1312,12 +1300,13 @@ function parseColumnsBlock(
 
 /** 按未转义的 | 切一行；首尾的空段来自表格边框，不是单元格 */
 function splitRow(line: string): string[] {
+  line = line.trim();
   const cells: string[] = [];
   let buffer = "";
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
     if (ch === "\\" && line[i + 1] === "|") {
-      buffer += "\\|"; // 保留转义，交给内联解析还原
+      buffer += "|";
       i++;
       continue;
     }
@@ -1328,11 +1317,8 @@ function splitRow(line: string): string[] {
     }
     buffer += ch;
   }
-  cells.push(buffer);
-
-  const trimmed = line.trim();
-  if (trimmed.startsWith("|")) cells.shift();
-  if (trimmed.endsWith("|") && cells.length > 0) cells.pop();
+  if (buffer || !cells.length) cells.push(buffer);
+  if (line.startsWith("|")) cells.shift();
   return cells.map((c) => c.trim());
 }
 
@@ -1356,7 +1342,7 @@ function parseColumnAlign(sepCell: string): TableColumnAlign {
  */
 function parseTable(lines: string[], start: number, indent: number): { block: InputBlock; next: number } | null {
   const header = lines[start]!;
-  if (indent > 0 || !header.includes("|")) return null;
+  if (indent > 3 || !header.includes("|")) return null;
   const sep = lines[start + 1];
   if (!sep || !/^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(sep)) return null;
 
@@ -1370,11 +1356,15 @@ function parseTable(lines: string[], start: number, indent: number): { block: In
   const colAligns: TableColumnAlign[] = aligns.map(parseColumnAlign);
 
   const buildCell = (text: string, cellType: "tableHeader" | "tableCell", colIdx: number): InputBlock => {
-    const parts = text.split(/<br\s*\/?>/i);
+    const paragraphs: InlineNode[][] = [[]];
+    for (const node of parseInline(text)) {
+      if (node.type === "hardBreak") paragraphs.push([]);
+      else paragraphs.at(-1)!.push(node);
+    }
     const align = colAligns[colIdx] ?? null;
     const cellBlock: InputBlock = {
       type: cellType,
-      children: parts.map((p) => ({ type: "paragraph", content: parseInline(p.trim().replace(/\\\|/g, "|")) })),
+      children: paragraphs.map((content) => ({ type: "paragraph", content })),
     };
     if (align) cellBlock.props = { align };
     return cellBlock;
@@ -1403,9 +1393,13 @@ function parseTable(lines: string[], start: number, indent: number): { block: In
 }
 
 function countIndent(line: string): number {
-  let n = 0;
-  while (n < line.length && (line[n] === " " || line[n] === "\t")) n += line[n] === "\t" ? 2 : 1;
-  return n;
+  let cols = 0;
+  for (const ch of line) {
+    if (ch === " ") cols++;
+    else if (ch === "\t") cols += 2;
+    else break;
+  }
+  return cols;
 }
 
 /** 去掉行首 cols 列的缩进（按 countIndent 的列宽算），多出来的空白属于内容 */
@@ -2070,7 +2064,7 @@ export function parseInline(text: string, inLink = false): InlineNode[] {
           j++;
           continue;
         }
-        if (text[j] === "\n") break;
+        if (text[j] === "\n" || (text[j] === "<" && parseHtmlOpenTag(text, j)?.name === "br")) break;
         if (text[j] === "$") {
           if (text[j + 1] === "$") break;
           if (j > i + 1 && !/\s/.test(text[j - 1]!)) {

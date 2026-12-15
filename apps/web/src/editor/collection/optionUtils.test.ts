@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
+import { buildRouteHref, parseRoute } from "../../router/router.ts";
 import {
+  NEW_RECORD_LABEL,
   VIVID_TAG_COLORS,
+  collectionPageRoute,
   appendOption,
   computeCalculation,
   createDefaultSavedViews,
@@ -14,6 +18,9 @@ import {
   normalizeOptions,
   parseDateFieldValue,
   readSavedViews,
+  recordDisplayTitle,
+  recordTitleValue,
+  resolveCollectionView,
   serializeDateFieldValue,
   setOptionColor,
 } from "./optionUtils.ts";
@@ -148,5 +155,35 @@ describe("optionUtils — Phase 1 多视图持久化与系统只读字段", () =
     assert.equal(isReadOnlyField("lastEditedBy"), true);
     assert.equal(isReadOnlyField("formula"), true);
     assert.equal(isReadOnlyField("text"), false);
+  });
+});
+
+describe("数据库视图 URL 与记录文案", () => {
+  it("匹配当前数据库的 URL 视图优先，异步加载后生效，切换保留面板与块锚点", () => {
+    const route = parseRoute(new URL("https://syno.test/spaces/s/pages/db?view=saved&panel=outline#block-b1"));
+    const pageRoute = collectionPageRoute(route, "db", false);
+    assert.ok(pageRoute);
+    const defaults = createDefaultSavedViews();
+    assert.equal(resolveCollectionView(defaults, "kanban", pageRoute.viewId).id, "kanban");
+    assert.equal(resolveCollectionView(defaults, "gone", pageRoute.viewId).id, "table");
+    const savedViews = [...defaults, { id: "saved", name: "排期", layout: "timeline" as const }];
+    assert.equal(resolveCollectionView(savedViews, "kanban", pageRoute.viewId).id, "saved");
+    assert.equal(collectionPageRoute(route, "other", false), undefined);
+    assert.equal(collectionPageRoute(route, "db", true), undefined);
+    const switched = new URL(buildRouteHref({ ...pageRoute, viewId: "calendar" }), "https://syno.test");
+    assert.deepEqual(parseRoute(switched), { ...pageRoute, viewId: "calendar" });
+  });
+
+  it("共享空白标题与新建文案，并保留明确输入的标题", () => {
+    for (const title of ["", "  ", "未命名记录", UNTITLED_PAGE_LABEL]) {
+      const record = { title, props: { title: "" } };
+      assert.equal(recordDisplayTitle(record), UNTITLED_PAGE_LABEL);
+      assert.equal(recordTitleValue(record, "title"), "");
+    }
+    const named = { title: "未命名记录", props: { title: "未命名记录" } };
+    assert.equal(recordDisplayTitle(named), named.title);
+    assert.equal(recordTitleValue(named, "title"), named.title);
+    assert.equal(recordDisplayTitle({ title: "有标题" }), "有标题");
+    assert.equal(NEW_RECORD_LABEL, "+ 新建");
   });
 });

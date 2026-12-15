@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
+import type { RecordRow } from "./RecordPeek.tsx";
+import { recordDisplayTitle } from "./optionUtils.ts";
 import styles from "./RelationPicker.module.css";
 
 interface TargetRecord {
   id: string;
   title: string;
+}
+
+function toTargetRecord(record: RecordRow): TargetRecord {
+  return { id: record.id, title: recordDisplayTitle(record) };
 }
 
 export function normalizeRelationArray(raw: unknown): string[] {
@@ -52,14 +58,14 @@ export function RelationPicker({
     let cancelled = false;
     setLoading(true);
     setNextCursor(null);
-    callOp<{ rows: Array<{ id: string; title: string }>; nextCursor: string | null; total: number }>(
+    callOp<{ rows: RecordRow[]; nextCursor: string | null; total: number }>(
       "collection.query",
       { collectionId: targetCollectionId, limit: 100 },
       token,
     )
       .then((res) => {
         if (!cancelled) {
-          setCandidates(res.rows.map((r) => ({ id: r.id, title: r.title || "未命名记录" })));
+          setCandidates(res.rows.map(toTargetRecord));
           setNextCursor(res.nextCursor ?? null);
           setTotal(typeof res.total === "number" ? res.total : res.rows.length);
         }
@@ -84,7 +90,7 @@ export function RelationPicker({
     setLoadingMore(true);
     try {
       const res = await callOp<{
-        rows: Array<{ id: string; title: string }>;
+        rows: RecordRow[];
         nextCursor: string | null;
         total: number;
       }>(
@@ -96,7 +102,7 @@ export function RelationPicker({
         const seen = new Set(prev.map((x) => x.id));
         const extra = res.rows
           .filter((r) => !seen.has(r.id))
-          .map((r) => ({ id: r.id, title: r.title || "未命名记录" }));
+          .map(toTargetRecord);
         return [...prev, ...extra];
       });
       setNextCursor(res.nextCursor ?? null);
@@ -134,7 +140,7 @@ export function RelationPicker({
   const titleById = useMemo(() => {
     const map = new Map<string, string>();
     if (relationTitles) {
-      for (const [k, v] of Object.entries(relationTitles)) map.set(k, v);
+      for (const [k, title] of Object.entries(relationTitles)) map.set(k, recordDisplayTitle({ title }));
     }
     for (const c of candidates) map.set(c.id, c.title);
     return map;

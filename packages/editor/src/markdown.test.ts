@@ -993,6 +993,94 @@ test("R2-表格：首行生成 tableHeader、保留列对齐（left/center/right
   assert.match(exported, /^\| :--- \| :---: \| ---: \| --- \|$/m);
 });
 
+test("缩进表格保留单元格行内语法和对齐，经过 ProseMirror 后可无损导出", () => {
+  const md = [
+    "  | **左** | *中* | `右` |",
+    "  | :--- | :---: | ---: |",
+    "  | [链接](https://example.com) | $x^2$ 和 $$E=mc^2$$ | `a<br>b\\|c`<br>尾行 |",
+    "  | 字面 | \\$x\\$ | 尾部\\|",
+  ].join("\n");
+  const schema = getSchema();
+  const tree = normalizeTree(markdownToInput(md), "human:test");
+  const doc = schema.nodeFromJSON(treeToDoc(tree, schema));
+  doc.check();
+  const table = doc.child(0);
+  assert.equal(table.type.name, "table");
+  assert.equal(table.childCount, 3);
+  table.forEach((row) => {
+    assert.deepEqual(row.content.content.map((cell) => cell.attrs["align"]), ["left", "center", "right"]);
+  });
+  assert.deepEqual(table.child(0).content.content.map((cell) => cell.firstChild?.firstChild?.marks[0]?.type.name), [
+    "bold", "italic", "code",
+  ]);
+  const row = table.child(1);
+  assert.equal(row.child(0).firstChild?.firstChild?.marks[0]?.attrs["href"], "https://example.com");
+  assert.deepEqual(row.child(1).firstChild?.content.content.filter((node) => node.type.name === "inlineMath")
+    .map((node) => node.attrs["latex"]), ["x^2", "E=mc^2"]);
+  assert.equal(row.child(2).firstChild?.textContent, "a<br>b|c");
+  assert.equal(row.child(2).lastChild?.textContent, "尾行");
+  assert.equal(table.child(2).child(1).textContent, "$x$");
+  assert.equal(table.child(2).child(2).textContent, "尾部|");
+  const exported = treeToMarkdown(docToTree(doc, { authorFallback: "human:test" }), { blockIds: "none" });
+  const imported = normalizeTree(markdownToInput(exported), "human:test");
+  const importedDoc = schema.nodeFromJSON(treeToDoc(imported, schema));
+  assert.deepEqual(importedDoc.textContent, doc.textContent);
+  assert.deepEqual(shape(imported), shape(tree));
+  const importedRow = importedDoc.child(0).child(1);
+  assert.ok(importedRow.child(0).firstChild?.content.eq(row.child(0).firstChild!.content));
+  assert.ok(importedRow.child(1).firstChild?.content.eq(row.child(1).firstChild!.content));
+});
+
+test("表格单元格的 HTML 换行隔开价格并保留行内公式", () => {
+  for (const br of ["<br>", "<br />", "<BR/>"]) {
+    const md = `| 价格 | 公式 |
+| --- | --- |
+|$5${br}$10|$x^2$${br}\`a<br>b\`|`;
+    const table = markdownToInput(md)[0]!;
+    const [prices, formulas] = table.children![1]!.children!;
+    assert.deepEqual(prices!.children!.map(({ content }) => content), [
+      [{ type: "text", text: "$5" }],
+      [{ type: "text", text: "$10" }],
+    ]);
+    assert.deepEqual(formulas!.children!.map(({ content }) => content), [
+      [{ type: "inlineMath", latex: "x^2" }],
+      [{ type: "text", text: "a<br>b", marks: ["code"] }],
+    ]);
+    const tree = normalizeTree([table], "human:test");
+    assert.deepEqual(shape(roundTrip([table])), shape(tree));
+  }
+});
+
+test("成对双美元在独立行、段落、列表和引用内保留正确的公式形态", () => {
+  const blocks = markdownToInput([
+    "\t$$ E=mc^2 $$  ",
+    "$$E=mc^2$$ 和 $$x^2$$",
+    "字面 \\$\\$y\\$\\$。",
+    "",
+    "\t- $$E=mc^2$$",
+    "",
+    "\t  $$x^2$$",
+    "",
+    "- [x] 已验证",
+    "  $$z^2$$",
+    "",
+    "> $$E=mc^2$$",
+  ].join("\n"));
+  assert.deepEqual(blocks.map((block) => block.type), ["mathBlock", "paragraph", "bulletList", "taskList", "blockquote"]);
+  assert.equal(blocks[0]?.props?.["latex"], "E=mc^2");
+  assert.deepEqual(blocks[1]?.content?.flatMap((node) => node.type === "inlineMath" ? [node.latex] : []), ["E=mc^2", "x^2"]);
+  assert.match(plain(blocks[1]?.content ?? []), /\$\$y\$\$/);
+  const listItem = blocks[2]?.children?.[0];
+  assert.deepEqual(listItem?.children?.[0]?.content, [{ type: "inlineMath", latex: "E=mc^2" }]);
+  assert.equal(listItem?.children?.[1]?.props?.["latex"], "x^2");
+  assert.equal(blocks[3]?.children?.[0]?.children?.[1]?.props?.["latex"], "z^2");
+  assert.equal(blocks[4]?.children?.[0]?.props?.["latex"], "E=mc^2");
+  const tree = normalizeTree(blocks, "human:test");
+  const exported = treeToMarkdown(tree, { blockIds: "none" });
+  // 二次导出相同，结构和公式内容均保留。
+  assert.equal(treeToMarkdown(normalizeTree(markdownToInput(exported), "human:test"), { blockIds: "none" }), exported);
+});
+
 test("R2-HTML 白名单：常见安全内联标签、嵌套、实体解码与独立/行内 <img> 全部正确解析且通过 schema 校验", () => {
   const schema = getSchema();
   const md = [

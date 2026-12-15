@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { RelationPicker } from "./RelationPicker.tsx";
-import { extractDateStart, getOptionLabels, isReadOnlyField } from "./optionUtils.ts";
+import { extractDateStart, getOptionLabels, isReadOnlyField, NEW_RECORD_LABEL } from "./optionUtils.ts";
 import styles from "./TemplateManagerModal.module.css";
 
 export interface RecordTemplateItem {
@@ -94,13 +94,14 @@ export function TemplateSplitButton({
           disabled={creating}
           onClick={() => void createRecord()}
         >
-          新建
+          {NEW_RECORD_LABEL}
         </button>
         <button
           type="button"
           className={styles.caretBtn}
           data-control-kind="split-secondary"
           aria-label="从模板新建或管理模板"
+          title="从模板新建或管理模板"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           onClick={() => setMenuOpen((v) => !v)}

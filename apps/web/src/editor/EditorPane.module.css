@@ -264,6 +264,9 @@
   border-radius: 0;
 }
 
+.wrap :global(.tiptap) blockquote > :first-child { margin-block-start: 0; }
+.wrap :global(.tiptap) blockquote > :last-child { margin-block-end: 0; }
+
 /* 行内代码（E-10）。根因：这条规则一直能命中 p > code（Playwright 实测确认）。
    GAP 里「回落默认 monospace、无底色」的读数来自度量脚本的 querySelector('code')，
    它先命中了代码块里的 pre > code（代码块排在行内样式段落前面）；而 pre code
@@ -305,17 +308,16 @@
   color: inherit;
 }
 
-/* 链接（E-13）：字色同正文，1px 下划线（05 的 0.8px 是 DPR 1.75 下的 computed，
-   CSS 源值推断为 1px），offset 10%，opacity 0.7，hover 不变 */ /* 推断 */
 .wrap :global(.tiptap) a:not([data-type="inline-database"] *) {
-  color: inherit;
+  color: color-mix(in srgb, var(--accent) 65%, var(--ink));
   text-decoration: underline;
-  text-decoration-thickness: 1px; /* 推断 */
-  text-underline-offset: 10%;
-  opacity: 0.7;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
 }
 
-.wrap :global(.tiptap) a:not([data-type="inline-database"] *):hover { opacity: 0.7; }
+.wrap :global(.tiptap) a:not([data-type="inline-database"] *):hover {
+  text-decoration-thickness: 2px;
+}
 
 /* 加粗（E-14）：600（05）。Source Serif 4 的 600 子集已在 main.tsx 导入 */
 .wrap :global(.tiptap) strong { font-weight: 600; }
@@ -524,35 +526,22 @@
    编辑态下浏览器会对 contenteditable 内的 <a> 强制 cursor: text，
    这里为所有可直接点击跳转的 /p/* 引用显式声明 cursor: pointer 与 hover 反馈。 */
 .wrap :global(.tiptap) a[href^="/p/"]:not([data-type="inline-database"] *) {
-  color: inherit;
-  opacity: 0.85;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 12%;
-  text-decoration-color: var(--hairline-strong);
   padding: 1px var(--space-2xs);
   border-radius: var(--radius-sm);
   cursor: pointer;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  transition: opacity var(--dur-hover) ease, background var(--dur-hover) ease,
-    text-decoration-color var(--dur-hover) ease, color var(--dur-hover) ease;
+  transition: background var(--dur-hover) ease, color var(--dur-hover) ease;
 }
 
 .wrap :global(.tiptap) a[href^="/p/"]:not([data-type="inline-database"] *):hover {
-  opacity: 1;
   background: var(--hover);
-  text-decoration-color: currentColor;
 }
 
 .wrap :global(.tiptap) a[href^="/p/_uncreated"]:not([data-type="inline-database"] *) {
   color: var(--ink-2);
-  opacity: 1;
   text-decoration: none;
   border-bottom: 1.5px dashed var(--agent);
-  padding: 1px var(--space-2xs);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
 }
 
 .wrap :global(.tiptap) a[href^="/p/_uncreated"]:not([data-type="inline-database"] *):hover {
@@ -850,7 +839,7 @@
 .wrap :global(.tiptap) th:not([data-type="inline-database"] *) {
   background: var(--surface-sunk);
   font-weight: 600;
-  text-align: left;
+  text-align: start;
   color: var(--ink);
   font-size: var(--text-sm);
   letter-spacing: 0.01em;
