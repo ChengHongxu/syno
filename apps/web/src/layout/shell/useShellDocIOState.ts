@@ -85,15 +85,16 @@ export function useShellDocIO({
     }
   }, [defaultSpaceId, busy, token, selectNode, setNotice]);
 
-  const onPickVault = useCallback(async ({ target }: ChangeEvent<HTMLInputElement>) => {
+  const onPickVault = useCallback(async ({ target }: ChangeEvent<HTMLInputElement>, spaceId = defaultSpaceId) => {
     const files = Array.from(target.files ?? []);
     target.value = "";
-    if (!files.length || !defaultSpaceId || busy) return;
+    const targetSpaceId = spaceId ?? defaultSpaceId;
+    if (!files.length || !targetSpaceId || busy) return;
     setBusy("import");
     setNotice(null);
     try {
       const { importShellVault } = await import("./useShellDocIO.ts");
-      const { node, notice } = await importShellVault(files, defaultSpaceId, token, setProgress);
+      const { node, notice } = await importShellVault(files, targetSpaceId, token, setProgress);
       if (node) selectNode(node);
       setNotice(notice);
     } catch (err) {

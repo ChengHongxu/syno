@@ -35,7 +35,7 @@ interface ShellRailProps extends SidebarTreeProps {
   onToggleRail: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
-  currentView: typeof NAV_ITEMS[number][0]["kind"] | "document" | "space";
+  currentView: typeof NAV_ITEMS[number][0]["kind"] | "document" | "space" | "settings";
   onOpenTrash: () => void;
   inboxCounts: InboxCounts;
   settingsActive: boolean;

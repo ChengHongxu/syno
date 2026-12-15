@@ -36,9 +36,7 @@ export function normalizeWorkspaceRoute(route: ParsedRoute, spaces: SpaceRow[], 
   }
   if (route.kind === "home" || route.kind === "graph" || route.kind === "inbox") return { ...route, spaceId: undefined };
   if (route.kind === "space") return spaceId ? { kind: "space", spaceId } : { kind: "home" };
-  if (route.kind === "spaceSettings") {
-    return spaceId ? { ...route, spaceId } : { kind: "settings", section: route.section };
-  }
+  if (route.kind === "spaceSettings") return;
   return { ...route, spaceId };
 }
 

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Suspense, type MouseEvent } from "react";
 import styles from "./Shell.module.css";
-import { callOp, getOpScopeKey, subscribeOpInvalidation } from "../lib/api.ts";
+import { callOp, getOpScopeKey, invalidateOpCache, subscribeOpInvalidation } from "../lib/api.ts";
 import { buildRouteHref, navigate, parseRoute, useRoute } from "../router/router.ts";
 import { useOpQuery } from "../state/queryStore.ts";
 import { createWorkspaceSpace, normalizeWorkspaceRoute, useWorkspaceStore } from "../state/workspaceStore.ts";
@@ -35,7 +35,9 @@ import {
   ProposalInbox,
   RecordFullPage,
   RevisionHistoryDrawer,
+  SettingsPage,
   ShellModals,
+  SpaceSettingsPage,
   useEditorPaneComponent,
   useIdleEditorPrefetch,
   useIdlePanelPrefetch,
@@ -50,7 +52,7 @@ import { useShellPrefetch } from "./shell/useShellPrefetch.ts";
 import { useShellPresence } from "./shell/useShellPresence.ts";
 import { useShellShortcuts } from "./shell/useShellShortcuts.ts";
 import { useShellSwipe } from "./shell/useShellSwipe.ts";
-import { closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute, pageRoute, readInspectorTab, settingsTab, toInboxCategory, toInboxTab } from "./shell/routes.ts";
+import { getModalState, pageRoute, readInspectorTab, settingsTab, toInboxCategory, toInboxTab } from "./shell/routes.ts";
 import {
   NARROW,
   NODE_PAGE,
@@ -105,8 +107,7 @@ function useNarrow(): boolean {
 /** 三栏骨架：Rail + Canvas + Panel（互斥抽屉） */
 export default function Shell({ token, onLogout }: Props) {
   const route = useRoute();
-  const background = getBackgroundRoute(route);
-  const activePage = background.kind === "page" || background.kind === "shortPage" ? background : null;
+  const activePage = route.kind === "page" || route.kind === "shortPage" ? route : null;
   const activeNodeId = activePage?.nodeId ?? null;
   const narrow = useNarrow();
   useIdleEditorPrefetch();
@@ -178,7 +179,7 @@ export default function Shell({ token, onLogout }: Props) {
   const cachedNode = metadata?.result.status === "retry" ? metadata.result.cached : null;
   const activeNode = nodeMissing ? null : resolvedNode?.id === activeNodeId ? resolvedNode : knownNode ?? cachedNode;
   const renderableNode = metadata ? activeNode : null;
-  const revisionOpen = Boolean(renderableNode && revisionCompare?.nodeId === renderableNode.id && route === background);
+  const revisionOpen = Boolean(renderableNode && revisionCompare?.nodeId === renderableNode.id);
   const activeInspectorTab = renderableNode && !revisionOpen ? inspectorTab : null;
   const activeNodeIdRef = useRef(activeNodeId);
   activeNodeIdRef.current = activeNodeId;
@@ -237,9 +238,9 @@ export default function Shell({ token, onLogout }: Props) {
   const expandFolders = useCallback((ids: string[]) => {
     setExpandedFolders((prev) => ids.every((id) => prev.has(id)) ? prev : new Set([...prev, ...ids]));
   }, []);
-  const inboxRoute = background.kind === "inbox" ? background : undefined;
+  const inboxRoute = route.kind === "inbox" ? route : undefined;
   const inboxOpen = Boolean(inboxRoute);
-  const agentsOpen = background.kind === "agents";
+  const agentsOpen = route.kind === "agents";
   const [tagRefreshVersion, setTagRefreshVersion] = useState(0);
   const tagRefreshSeq = useRef(0);
   const initialMemoryState = inboxRoute?.category === "memories" ? history.state?.memory as InitialMemoryState | undefined : undefined;
@@ -252,25 +253,26 @@ export default function Shell({ token, onLogout }: Props) {
   const settingsRoute = route.kind === "settings" || route.kind === "spaceSettings" ? route : null;
   const settingsTarget = settingsRoute ? getModalState().settings : undefined;
   const openSettings = useStable((target: SettingsTarget, spaceId = defaultSpaceId ?? undefined) => {
-    openModalRoute({ kind: "settings", section: target.tab, spaceId }, route, target);
+    closeNavigationMenus();
+    navigate({ kind: "settings", section: target.tab, spaceId }, { replace: route.kind === "settings", state: { settings: target } });
   });
   const onOpenSettingsLink = useStable((event: MouseEvent<HTMLAnchorElement>) => {
     const target = parseRoute(new URL(event.currentTarget.href));
     if (target.kind !== "spaceSettings" && target.kind !== "settings") return;
     event.preventDefault();
-    openModalRoute(target, route);
+    closeNavigationMenus();
+    navigate(target, { state: {} });
   });
   const onCreateFromTemplate = useStable((spaceId: string) => {
     openSettings({ tab: "templates", object: null, principalId: null }, spaceId);
   });
-  const closeRouteModal = closeModalRoute;
   const [nodePermTarget, setNodePermTarget] = useState<NodePermTarget | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
   const [agentDispatch, setAgentDispatch] = useState<AgentDispatchDetail | null>(null);
   const [agentRefreshKey, setAgentRefreshKey] = useState(0);
   const refreshAgents = useCallback(() => setAgentRefreshKey((key) => key + 1), []);
-  const graphRoute = background.kind === "graph" ? background : null;
+  const graphRoute = route.kind === "graph" ? route : null;
   const openGraph = useStable((mode: "global" | "local" = "global") => {
     navigate(mode === "local" && activeNode
       ? { kind: "graph", mode, spaceId: activeNode.spaceId, focus: activeNode.id }
@@ -387,7 +389,7 @@ export default function Shell({ token, onLogout }: Props) {
   const { onNavHoverPrefetch, cancelNavHoverPrefetch } = useShellPrefetch(token, nodes, activeNode);
 
   const setInspectorTab = useStable((tab: InspectorTab | null) => {
-    if (!activePage || route !== background || (tab && !renderableNode)) return;
+    if (!activePage || (tab && !renderableNode)) return;
     setRevisionCompare(null);
     navigate({ ...activePage, panel: tab ?? undefined }, { replace: true });
     if (tab && !inspectorTab) setPeekCloseSignal((value) => value + 1);
@@ -489,7 +491,7 @@ export default function Shell({ token, onLogout }: Props) {
     if (nodeId === activeNodeId) expandFolders(getAncestorIds(nodesById, nodeId));
     closeNavigationMenus();
     const hash = location.hash;
-    navigate(pageRoute(node, blockId), { replace: isModalRoute(route), state: {} });
+    navigate(pageRoute(node, blockId), { state: {} });
     if (nodeId === activeNodeId && blockId && hash === location.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
   const openById = useCallback((nodeId: string) => navigateWithOptionalBlock(nodeId), [navigateWithOptionalBlock]);
@@ -529,14 +531,14 @@ export default function Shell({ token, onLogout }: Props) {
       nodeMissing ? null : activeNode ?? undefined);
     if (fallback) {
       navigate(fallback, { replace: true });
-    } else if (activePage && route === background && activePage.panel && activePage.panel !== inspectorTab) {
+    } else if (activePage && activePage.panel && activePage.panel !== inspectorTab) {
       navigate({ ...activePage, panel: inspectorTab ?? undefined }, { replace: true });
-    } else if (activeNode?.spaceId && activePage && route === background && location.pathname !== "/" &&
+    } else if (activeNode?.spaceId && activePage && location.pathname !== "/" &&
       (activePage.kind === "shortPage" || activePage.spaceId !== activeNode.spaceId) &&
       validatedSpaces.some((space) => space.id === activeNode.spaceId)) {
       navigate({ ...activePage, kind: "page", spaceId: activeNode.spaceId }, { replace: true });
     }
-  }, [activeNode, activePage, background, nodeMissing, inspectorTab, route, validatedSpaces]);
+  }, [activeNode, activePage, nodeMissing, inspectorTab, route, validatedSpaces]);
 
   const createDoc = useStable(async (spaceId = defaultSpaceId) => {
     if (!spaceId || creating) return;
@@ -753,8 +755,8 @@ export default function Shell({ token, onLogout }: Props) {
 
   const docTitle = activeNodeRecord ? displayNavTitle(activeNodeRecord) : "";
 
-  const currentView = graphRoute ? "graph" : inboxOpen ? "inbox" : agentsOpen ? "agents" : activePage ? "document" : background.kind === "space" ? "space" : "home";
-  const viewTitle = settingsRoute ? "设置" : graphRoute ? "知识图谱" : inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
+  const currentView = settingsRoute ? "settings" : graphRoute ? "graph" : inboxOpen ? "inbox" : agentsOpen ? "agents" : activePage ? "document" : route.kind === "space" ? "space" : "home";
+  const viewTitle = settingsRoute ? (settingsRoute.kind === "spaceSettings" ? "空间设置" : "系统设置") : graphRoute ? "知识图谱" : inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
   const openAgentDispatch = useStable((detail: AgentDispatchDetail = {}) => {
     const nodeId = detail.nodeId === undefined ? (activeNode?.id ?? null) : detail.nodeId;
     const target = nodeId === activeNode?.id ? activeNode : nodesRef.current.find((node) => node.id === nodeId);
@@ -1030,7 +1032,6 @@ export default function Shell({ token, onLogout }: Props) {
     capture !== null ||
     shareTarget !== null ||
     nodePermTarget !== null ||
-    settingsRoute ||
     trashOpen ||
     agentQuickStartOpen ||
     agentDispatch !== null ||
@@ -1075,7 +1076,7 @@ export default function Shell({ token, onLogout }: Props) {
         settingsActive={Boolean(settingsRoute)}
         onOpenTrash={onOpenTrashRail}
         activeId={activeNodeId}
-        activeSpaceId={activeNode?.spaceId ?? (activePage?.kind === "page" ? activePage.spaceId : background.kind === "space" ? background.spaceId : undefined)}
+        activeSpaceId={activeNode?.spaceId ?? (activePage?.kind === "page" ? activePage.spaceId : route.kind === "space" || route.kind === "spaceSettings" ? route.spaceId : undefined)}
         inboxCounts={inboxCounts}
         creating={creating}
         importing={busy !== null}
@@ -1119,7 +1120,11 @@ export default function Shell({ token, onLogout }: Props) {
             type="file"
             multiple
             {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
-            onChange={onPickVault}
+            onChange={(event) => {
+              const spaceId = importSpaceRef.current;
+              importSpaceRef.current = undefined;
+              void onPickVault(event, spaceId);
+            }}
             hidden
           />
 
@@ -1213,8 +1218,49 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
-          <div className={styles.canvasScroll} ref={canvasScrollRef} data-inbox={inboxOpen || undefined} data-graph={Boolean(graphRoute) || undefined}>
-            {graphRoute ? (
+          <div className={styles.canvasScroll} ref={canvasScrollRef} data-inbox={inboxOpen || undefined} data-graph={Boolean(graphRoute) || undefined} data-settings={Boolean(settingsRoute) || undefined}>
+            {settingsRoute?.kind === "spaceSettings" ? (
+              <Suspense fallback={<PaneSkeleton label="正在载入空间设置" widths={[72, 85, 68]} />}>
+                <SpaceSettingsPage
+                  token={token}
+                  spaceId={settingsRoute.spaceId}
+                  onSpaceChanged={() => void refreshSpaces({ fresh: true })}
+                  onSpaceDeleted={() => {
+                    void refreshSpaces({ fresh: true });
+                    navigate({ kind: "settings", section: "spaces" }, { replace: true });
+                  }}
+                  onBack={() => navigate({ kind: "settings", section: "spaces" })}
+                />
+              </Suspense>
+            ) : settingsRoute?.kind === "settings" ? (
+              <Suspense fallback={<PaneSkeleton label="正在载入系统设置" widths={[72, 85, 68]} />}>
+                <SettingsPage
+                  token={token}
+                  spaceId={defaultSpaceId}
+                  spaceName={spaceName}
+                  spaces={spaces}
+                  themePref={themePref}
+                  onChangeTheme={handleChangeTheme}
+                  onRefreshSpaces={() => void refreshSpaces({ fresh: true })}
+                  onTagsChanged={handleTagsChanged}
+                  initialTab={settingsTab(settingsRoute.section)}
+                  initialObject={settingsTarget?.object ?? null}
+                  initialPrincipalId={settingsTarget?.principalId ?? null}
+                  busyImport={busy !== null}
+                  onPickVault={(targetSpaceId) => {
+                    importSpaceRef.current = targetSpaceId;
+                    vaultInputRef.current?.click();
+                  }}
+                  onNavigateNode={navigateWithOptionalBlock}
+                  onDataChanged={noop}
+                  onImported={(rootId) => {
+                    invalidateOpCache(token, ["node.list", "space.list"]);
+                    if (rootId) navigateWithOptionalBlock(rootId);
+                  }}
+                  onSelectTab={(tab) => navigate({ kind: "settings", section: tab, spaceId: settingsRoute.spaceId }, { replace: true, state: {} })}
+                />
+              </Suspense>
+            ) : graphRoute ? (
               <Suspense fallback={<PaneSkeleton label="正在载入知识图谱" widths={[80, 65]} />}>
                 <GraphPage token={token} spaceId={graphRoute.spaceId} activeNodeId={graphRoute.focus}
                   initialMode={graphRoute.mode} onOpenNode={(id, spaceId) => navigate(pageRoute({ id, spaceId }))} />
@@ -1327,7 +1373,7 @@ export default function Shell({ token, onLogout }: Props) {
               <Suspense fallback={<PaneSkeleton label="正在载入首页" widths={[90, 75, 82, 60]} />}>
                 <HomePane
                   token={token}
-                  spaceFilter={background.kind === "home" || background.kind === "space" ? background.spaceId ?? null : null}
+                  spaceFilter={route.kind === "home" || route.kind === "space" ? route.spaceId ?? null : null}
                   defaultSpaceId={defaultSpaceId}
                   spaces={spaces}
                   nodes={nodes}
@@ -1461,11 +1507,9 @@ export default function Shell({ token, onLogout }: Props) {
             onCloseShare={() => setShareTarget(null)}
             nodePermTarget={nodePermTarget}
             onCloseNodePerm={() => setNodePermTarget(null)}
-            settings={settingsRoute ? {
-              tab: settingsRoute.kind === "spaceSettings" && !settingsRoute.section ? "general" : settingsTab(settingsRoute.section), object: settingsTarget?.object ?? null, principalId: settingsTarget?.principalId ?? null,
-            } : null}
+            settings={null}
             onOpenSettings={openSettings}
-            onCloseRouteModal={closeRouteModal}
+            onCloseRouteModal={noop}
             onCloseDrawer={() => setDrawerOpen(false)}
             onRefreshSpaces={refreshSpaces}
             onPickVault={() => vaultInputRef.current?.click()}

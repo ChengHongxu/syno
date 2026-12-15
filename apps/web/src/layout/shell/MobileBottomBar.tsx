@@ -5,7 +5,7 @@ import styles from "../Shell.module.css";
 import { HomeIcon, InboxIcon, SearchIcon } from "./icons.tsx";
 
 export interface MobileBottomBarProps {
-  currentView: "home" | "inbox" | "agents" | "document" | "graph" | "space";
+  currentView: "home" | "inbox" | "agents" | "document" | "graph" | "space" | "settings";
   offlinePendingCount: number;
   inboxCounts: InboxCounts;
   onOpenSearch: () => void;

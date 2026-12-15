@@ -4,8 +4,9 @@ import type { CategoryTab } from "../../proposals/ProposalInbox.tsx";
 import type { NavNode, SettingsTarget } from "./types.ts";
 
 const SETTINGS_TABS = [
-  "preferences", "general", "members", "agents", "permissions", "webhooks", "automations",
-  "templates", "mcpApps", "import", "export", "ops", "audit",
+  "account", "preferences", "general", "spaces", "members", "tags", "agents",
+  "permissions", "templates", "automations", "mcpApps", "webhooks",
+  "portability", "import", "export", "audit", "ops",
 ] as const;
 
 export function settingsTab(section?: string) {

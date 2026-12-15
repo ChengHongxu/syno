@@ -22,12 +22,12 @@ test("normalizes invalid spaces while preserving the requested view", () => {
     ["/inbox/stale?space=gone", "/inbox/stale"],
     ["/graph?space=gone&mode=local&focus=node", "/graph?mode=local&focus=node"],
     ["/settings/preferences?space=gone", "/settings/preferences?space=first"],
-    ["/spaces/gone/settings?section=webhooks", "/spaces/first/settings?section=webhooks"],
   ] as const) {
     const normalized = normalizeWorkspaceRoute(routeFor(old), spaces);
     assert.ok(normalized);
     assert.equal(buildRouteHref(normalized), expected);
   }
+  assert.equal(normalizeWorkspaceRoute(routeFor("/spaces/archived/settings"), spaces), undefined);
   assert.equal(normalizeWorkspaceRoute(routeFor("/home?space=second"), spaces), undefined);
   assert.deepEqual(normalizeWorkspaceRoute(routeFor("/home?space=gone"), []), { kind: "home", spaceId: undefined });
 });
