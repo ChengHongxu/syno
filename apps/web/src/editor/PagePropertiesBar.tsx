@@ -7,6 +7,7 @@
  * - 无自定义属性时收敛为极轻量的「+ 添加属性」芯片，保持纯净写作画布。
  */
 import { useEffect, useMemo, useState } from "react";
+import { Checkbox } from "@syno/ui";
 import { TagInput } from "../components/TagInput.tsx";
 import { normalizeTags } from "../lib/tags.ts";
 import styles from "./PagePropertiesBar.module.css";
@@ -160,9 +161,8 @@ function PropertyRowEditor({
       <div className={styles.valueCell}>
         {kind === "checkbox" ? (
           <label className={styles.checkboxLabel}>
-            <input
-              type="checkbox"
-              className={styles.checkboxInput}
+            <Checkbox
+              aria-label={propKey}
               checked={Boolean(value)}
               disabled={readOnly}
               onChange={(e) => onCommit(e.target.checked)}
@@ -266,6 +266,10 @@ function PropertyRowEditor({
   );
 }
 
+export function isPagePropertiesBarEmpty(propertyCount: number, tagCount: number, adding: boolean): boolean {
+  return propertyCount === 0 && tagCount === 0 && !adding;
+}
+
 export default function PagePropertiesBar({
   props, token, spaceDefaultTags,
   readOnly = false,
@@ -365,18 +369,22 @@ export default function PagePropertiesBar({
     }
   }
 
-  const tagRow = (
+  const tags = normalizeTags(props?.tags);
+  const tagCount = tags.length + (spaceDefaultTags?.length ?? 0);
+  const empty = isPagePropertiesBarEmpty(entries.length, tagCount, adding);
+  const tagRow = (!readOnly || tagCount > 0) && (
     <div className={styles.tagRow}>
       <span className={styles.tagLabel}># 标签</span>
-      <TagInput token={token} value={normalizeTags(props?.tags)} inheritedTags={spaceDefaultTags}
+      <TagInput token={token} value={tags} inheritedTags={spaceDefaultTags}
         readOnly={readOnly} busy={savingTags} placeholder="+ 添加标签"
         onChange={(tags) => void updateTags(tags)} />
     </div>
   );
 
   if (entries.length === 0 && !adding) {
+    if (empty && readOnly) return null;
     return (
-      <div className={styles.bar} data-testid="page-properties-bar" data-properties-empty="true">
+      <div className={styles.bar} data-testid="page-properties-bar" data-properties-empty={empty ? "true" : undefined}>
         {tagRow}
         {!readOnly && <div className={styles.emptyRow}>
           <button
@@ -424,9 +432,7 @@ export default function PagePropertiesBar({
       </select>
       {newType === "checkbox" ? (
         <label className={styles.checkboxLabel}>
-          <input
-            type="checkbox"
-            className={styles.checkboxInput}
+          <Checkbox
             checked={newChecked}
             onChange={(e) => setNewChecked(e.target.checked)}
           />

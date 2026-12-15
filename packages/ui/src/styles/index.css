@@ -5,4 +5,5 @@
 @import '../Modal.css';
 @import '../Toast.css';
 @import './primitives.css';
+@import './form-controls.css';
 @import './accessibility.css';
