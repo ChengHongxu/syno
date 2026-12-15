@@ -56,7 +56,7 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   {
     id: "inbox.open",
     label: "打开收件箱",
-    description: "查看待批提案、提及、过期知识与失败任务",
+    description: "查看待批提案、提及、过期知识与异常执行",
     defaultShortcut: "Alt+Shift+J",
   },
   {

@@ -63,7 +63,7 @@ export default function MobileBottomBar({
         data-testid="mobile-bottom-inbox"
         data-active={currentView === "inbox" || undefined}
         aria-current={currentView === "inbox" ? "page" : undefined}
-        aria-label={failedTasks ? `收件箱，${inboxTotal} 条待处理，含 ${failedTasks} 条失败任务` : inboxTotal ? `收件箱，${inboxTotal} 条待处理` : undefined}
+        aria-label={failedTasks ? `收件箱，${inboxTotal} 条待处理，含 ${failedTasks} 条异常执行` : inboxTotal ? `收件箱，${inboxTotal} 条待处理` : undefined}
         onClick={onNavigate}
       >
         <InboxIcon />

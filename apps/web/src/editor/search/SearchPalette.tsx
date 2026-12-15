@@ -17,7 +17,12 @@ import type { CommandId } from "../../lib/commands.ts";
 import { FileDocIcon, TableIcon } from "../../components/icons.tsx";
 import type { Field } from "../collection/RecordPeek.tsx";
 import { buildCollectionPreview, collectionPreviewFields } from "./collection-preview.ts";
-import { formatSearchBreadcrumb, isDuplicatePreviewSnippet, tokenizeSearchHighlight } from "./search-preview.ts";
+import {
+  formatSearchBreadcrumb,
+  isDuplicatePreviewHeading,
+  isDuplicatePreviewSnippet,
+  tokenizeSearchHighlight,
+} from "./search-preview.ts";
 import styles from "./SearchPalette.module.css";
 
 type EpistemicTier = "verified" | "reviewed" | "human_draft" | "agent_unreviewed" | "stale";
@@ -580,8 +585,10 @@ export default function SearchPalette({
   const previewTitle = activePreviewEntry?.title || currentMeta?.title || activeHitFallbackTitle || "无标题";
   const previewUpdatedAt = activePreviewEntry?.updatedAt || targetUpdatedAt;
   const matchSnippet = activeRow?.kind === "hit" ? activeRow.hit.snippet?.trim() : "";
-  const snippet = isDuplicatePreviewSnippet(matchSnippet, activePreviewEntry?.lines[0]) ? "" : matchSnippet;
-  const headingPath = activeRow?.kind === "hit" ? activeRow.hit.matchedHeadingPath?.trim() : "";
+  const previewLines = activePreviewEntry?.lines;
+  const snippet = isDuplicatePreviewSnippet(matchSnippet, previewLines) ? "" : matchSnippet;
+  const rawHeadingPath = activeRow?.kind === "hit" ? activeRow.hit.matchedHeadingPath?.trim() : "";
+  const headingPath = !snippet && isDuplicatePreviewHeading(rawHeadingPath, previewLines) ? "" : rawHeadingPath;
   const hasMatchContext = !isCollection && Boolean(snippet || headingPath);
 
   return (

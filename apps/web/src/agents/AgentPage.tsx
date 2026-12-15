@@ -685,7 +685,7 @@ function AgentTaskQueue({
       </div>
 
       <p className={styles.queueDescription}>
-        此处展示手动或自动化派发的任务。Agent 自主会话的异常告警见 <AppLink to={{ kind: "inbox", category: "failures" }}>收件箱 → 失败任务</AppLink>。
+        此处展示手动或自动化派发的任务。Agent 自主会话的异常告警见 <AppLink to={{ kind: "inbox", category: "failures" }}>收件箱 → 异常执行</AppLink>。
       </p>
       {error && <p className={styles.errorText}>{error}</p>}
 

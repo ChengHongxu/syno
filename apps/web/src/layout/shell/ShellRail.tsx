@@ -13,7 +13,16 @@ import { RAIL_WIDTH_MAX, RAIL_WIDTH_MIN, clampRailWidth } from "./types.ts";
 
 const SidebarTree = lazy(() => import("./SidebarTree.tsx"));
 const SpaceSwitcher = lazy(() => import("./SpaceSwitcher.tsx"));
-const captureShortcut = () => formatShortcut(resolveEffectiveKeybindings()["capture.open"]);
+const railShortcuts = () => {
+  const keys = resolveEffectiveKeybindings();
+  return [
+    formatShortcut(keys["capture.open"]),
+    formatShortcut(keys["search.open"]),
+    formatShortcut(keys["rail.toggle"]),
+    formatShortcut(keys["inbox.open"]),
+    formatShortcut(keys["graph.open"]),
+  ].join("\0");
+};
 
 const NAV_ITEMS = [
   [{ kind: "home" }, "首页", HomeIcon],
@@ -46,7 +55,11 @@ export default memo(function ShellRail({
   accountMenuOpen, onToggleAccountMenu, onToggleRail, onOpenSearch, onOpenCapture,
   currentView, onOpenTrash, inboxCounts, settingsActive, ...tree
 }: ShellRailProps) {
-  const hint = useSyncExternalStore(subscribeKeybindings, captureShortcut, captureShortcut);
+  const [hint, searchHint, railHint, inboxHint, graphHint] = useSyncExternalStore(
+    subscribeKeybindings,
+    railShortcuts,
+    railShortcuts,
+  ).split("\0");
   const [self, setSelf] = useState(() => getCachedPrincipalSelf(token));
   useEffect(() => {
     let active = true;
@@ -55,8 +68,9 @@ export default memo(function ShellRail({
   }, [token]);
   const accountName = self?.displayName || self?.handle || "个人账号";
   const { total, failedTasks } = inboxCounts;
-  const inboxLabel = `收件箱，${total} 条待处理${failedTasks ? `，含 ${failedTasks} 条失败任务` : ""}`;
+  const inboxLabel = `收件箱，${total} 条待处理${failedTasks ? `，含 ${failedTasks} 条异常执行` : ""}`;
   const collapseLabel = narrow ? "关闭侧栏" : collapsed ? "展开侧栏" : "折叠侧栏";
+  const collapseTitle = !narrow && railHint ? `${collapseLabel} (${railHint})` : collapseLabel;
   const capture = (compact: boolean) => (
     <button type="button" className={compact ? styles.navItem : styles.iconBtn}
       data-testid={compact ? "sidebar-collapsed-capture" : "sidebar-capture"}
@@ -109,20 +123,20 @@ export default memo(function ShellRail({
             {capture(false)}
           </>}
           <button type="button" className={styles.collapseBtn} onClick={onToggleRail}
-            title={collapseLabel} aria-label={collapseLabel} aria-expanded={narrow || !collapsed}>
+            title={collapseTitle} aria-label={collapseLabel} aria-expanded={narrow || !collapsed}>
             <CollapseIcon collapsed={collapsed} />
           </button>
         </div>
         {!collapsed && (
           <button type="button" className={styles.searchBox} onClick={onOpenSearch}>
-            <SearchIcon /><span>搜索文档、块、命令…</span><kbd>{formatShortcut("Mod+K")}</kbd>
+            <SearchIcon /><span>搜索文档、块、命令…</span><kbd>{searchHint}</kbd>
           </button>
         )}
         <nav className={styles.railNavigation} aria-label="主导航">
           {collapsed && <>
             <div className={styles.navSection} data-testid="sidebar-collapsed-actions">
               <button type="button" className={styles.navItem} data-testid="sidebar-collapsed-search"
-                aria-label="搜索文档、块、命令" title={`搜索 (${formatShortcut("Mod+K")})`} onClick={onOpenSearch}>
+                aria-label="搜索文档、块、命令" title={`搜索${searchHint ? ` (${searchHint})` : ""}`} onClick={onOpenSearch}>
                 <SearchIcon />
               </button>
               {capture(true)}
@@ -136,10 +150,13 @@ export default memo(function ShellRail({
             {NAV_ITEMS.map(([to, label, Icon]) => {
               const { kind } = to;
               const inbox = kind === "inbox";
+              const navShortcut = inbox ? inboxHint : kind === "graph" ? graphHint : "";
+              const baseLabel = inbox ? inboxLabel : label;
+              const navTitle = navShortcut ? `${baseLabel} (${navShortcut})` : baseLabel;
               return (
                 <AppLink key={kind} to={to} className={styles.navItem} data-testid={`sidebar-${kind}`}
                   aria-current={currentView === kind ? "page" : undefined}
-                  aria-label={inbox ? inboxLabel : label} title={inbox ? inboxLabel : label} onClick={tree.onNavigate}>
+                  aria-label={baseLabel} title={navTitle} onClick={tree.onNavigate}>
                   <Icon />
                   {!collapsed && <span className={styles.navText}>{label}</span>}
                   {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total}</span>}

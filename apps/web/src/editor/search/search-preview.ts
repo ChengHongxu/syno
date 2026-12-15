@@ -34,13 +34,11 @@ function normalizePreviewText(text: string) {
   return text.trim().replace(/^(?:…|\.\.\.)+|(?:…|\.\.\.)+$/g, "").trim().replace(/\s+/g, " ");
 }
 
-export function isDuplicatePreviewSnippet(snippet: string | undefined, firstParagraph: string | undefined): boolean {
-  if (!snippet || !firstParagraph) return false;
-  const match = normalizePreviewText(snippet);
-  const paragraph = normalizePreviewText(firstParagraph);
-  if (!match || !paragraph) return false;
+function isSnippetInParagraph(match: string, rawParagraph: string): boolean {
+  const paragraph = normalizePreviewText(rawParagraph);
+  if (!paragraph) return false;
   if (paragraph.includes(match)) return true;
-  if (!/(?:…|\.\.\.)\s*$/.test(firstParagraph)) return false;
+  if (!/(?:…|\.\.\.)\s*$/.test(rawParagraph)) return false;
 
   // The displayed paragraph may end partway through an otherwise identical hit.
   const minimumOverlap = Math.max(16, Math.ceil(match.length * 0.75));
@@ -48,4 +46,26 @@ export function isDuplicatePreviewSnippet(snippet: string | undefined, firstPara
     if (paragraph.endsWith(match.slice(0, length))) return true;
   }
   return false;
+}
+
+export function isDuplicatePreviewSnippet(
+  snippet: string | undefined,
+  preview: string | readonly string[] | undefined,
+): boolean {
+  if (!snippet || !preview) return false;
+  const match = normalizePreviewText(snippet);
+  if (!match) return false;
+  const lines = typeof preview === "string" ? [preview] : preview;
+  return lines.some((line) => isSnippetInParagraph(match, line));
+}
+
+export function isDuplicatePreviewHeading(
+  headingPath: string | undefined,
+  preview: readonly string[] | undefined,
+): boolean {
+  if (!headingPath || !preview || preview.length === 0) return false;
+  const parts = headingPath.split("/").map(normalizePreviewText).filter(Boolean);
+  const leaf = parts[parts.length - 1];
+  if (!leaf) return false;
+  return preview.some((line) => normalizePreviewText(line) === leaf);
 }

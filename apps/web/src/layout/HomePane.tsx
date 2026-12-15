@@ -49,7 +49,7 @@ const INBOX_QUEUE = [
   { tab: "memories", label: "待确认记忆", detail: "查看和确认待生效的记忆" },
   { tab: "mentions", label: "未读提及", detail: "查看提到你的内容" },
   { tab: "stale", label: "过期知识", detail: "复盘待验证的页面" },
-  { tab: "failedTasks", label: "失败任务", detail: "查看任务失败原因" },
+  { tab: "failedTasks", label: "异常执行", detail: "查看 Agent 自主会话异常告警" },
 ] as const;
 
 function normalizeExcerpt(raw: string): string {

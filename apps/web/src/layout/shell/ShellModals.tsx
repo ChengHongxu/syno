@@ -356,7 +356,7 @@ export default function ShellModals(props: ShellModalsProps) {
       {
         id: "open-inbox",
         label: "打开收件箱",
-        hint: "查看提案、提及、过期知识与失败任务",
+        hint: "查看提案、提及、过期知识与异常执行",
         icon: <InboxIcon />,
         commandId: "inbox.open",
         keywords: "inbox shoujianxiang 收件箱",

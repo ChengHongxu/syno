@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatSearchBreadcrumb, isDuplicatePreviewSnippet, tokenizeSearchHighlight } from "./search-preview.ts";
+import {
+  formatSearchBreadcrumb,
+  isDuplicatePreviewHeading,
+  isDuplicatePreviewSnippet,
+  tokenizeSearchHighlight,
+} from "./search-preview.ts";
 
 test("search breadcrumbs omit duplicate space and folder names", () => {
   assert.equal(formatSearchBreadcrumb(["MyVault", " MyVault ", "指南", "", "指南"]), "MyVault / 指南");
@@ -21,4 +26,9 @@ test("search previews collapse a repeated headline or excerpt", () => {
   assert.equal(isDuplicatePreviewSnippet("…检索的正文…", "这就是检索的正文。"), true);
   assert.equal(isDuplicatePreviewSnippet("…排版、索引与权限说明可以一起作为团队参考材料。", "本页的排版、索引与权限说明可以一起作为团队参考材…"), true);
   assert.equal(isDuplicatePreviewSnippet("…来自另一个小节的摘要…", "当前小节的摘要。"), false);
+  const lines = ["第 1 章", "段落 2：长文档用于验证块级懒渲染。"];
+  assert.equal(isDuplicatePreviewSnippet("段落 2：长文档用于验证块级懒渲染。", lines), true);
+  assert.equal(isDuplicatePreviewHeading("第 1 章", lines), true);
+  assert.equal(isDuplicatePreviewHeading("总览 / 第 1 章", lines), true);
+  assert.equal(isDuplicatePreviewHeading("第 8 章", lines), false);
 });
