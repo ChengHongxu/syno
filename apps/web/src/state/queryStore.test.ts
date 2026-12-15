@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { callOp, resetPrincipalCache } from "../lib/api.ts";
+import { getOpQuery } from "./queryStore.ts";
+
+test("shares query snapshots, auto-refreshes after writes, and ignores older results", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let firstReply!: (response: Response) => void;
+  let count = 0;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("node.updateTitle")) return Promise.resolve(Response.json({}, { headers: { "x-syno-op-mutated": "1" } }));
+    if (++count === 1) return new Promise<Response>((resolve) => { firstReply = resolve; });
+    return Promise.resolve(Response.json({ nodes: ["new"] }));
+  });
+  const token = "query-test";
+  const query = getOpQuery<{ nodes: string[] }>("node.list", { limit: 20, spaceId: "a" }, token);
+  const second = getOpQuery("node.list", { spaceId: "a", limit: 20 }, token);
+  assert.equal(query, second);
+  const unsubscribeA = query.subscribe(() => {});
+  const unsubscribeB = second.subscribe(() => {});
+  t.after(unsubscribeA);
+  t.after(unsubscribeB);
+  assert.equal(query.getSnapshot().loading, true);
+  const old = query.refresh();
+  assert.equal(count, 1);
+  await callOp("node.updateTitle", { nodeId: "node", title: "new" }, token);
+  await query.refresh();
+  assert.equal(count, 2);
+  assert.deepEqual(query.getSnapshot(), { data: { nodes: ["new"] }, loading: false });
+  firstReply(Response.json({ nodes: ["old"] }));
+  await old;
+  assert.deepEqual(query.getSnapshot().data, { nodes: ["new"] });
+  resetPrincipalCache();
+  assert.deepEqual(query.getSnapshot(), { loading: false });
+  assert.notEqual(query, getOpQuery("node.list", { limit: 20, spaceId: "a" }, token));
+});
+
+test("keeps previous data when refreshing fails", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let online = true;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!online) throw new TypeError("failed to fetch");
+    return Response.json({ tasks: ["task"] });
+  });
+  const query = getOpQuery<{ tasks: string[] }>("agent.listTasks", {}, "query-test");
+  await query.refresh();
+  online = false;
+  await query.refresh({ fresh: true });
+  assert.deepEqual(query.getSnapshot().data, { tasks: ["task"] });
+  assert.equal(query.getSnapshot().loading, false);
+  assert.ok(query.getSnapshot().error instanceof TypeError);
+});
+
+test("a query can refresh during a pending read without reverting to its result", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let oldReply!: (response: Response) => void;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", () => {
+    if (++requests === 1) return new Promise<Response>((resolve) => { oldReply = resolve; });
+    return Promise.resolve(Response.json("new"));
+  });
+  const query = getOpQuery<string>("node.list", {}, "query-test");
+  const old = query.refresh();
+  await query.refresh({ fresh: true });
+  oldReply(Response.json("old"));
+  await old;
+  await query.refresh();
+  assert.equal(query.getSnapshot().data, "new");
+  assert.equal(requests, 2);
+});
+
+test("a write while a query is unobserved invalidates its pending result", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let oldReply!: (response: Response) => void;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("template.instantiate")) return Promise.resolve(Response.json({}, { headers: { "x-syno-op-mutated": "1" } }));
+    if (++requests === 1) return new Promise<Response>((resolve) => { oldReply = resolve; });
+    return Promise.resolve(Response.json("after write"));
+  });
+  const token = "query-test";
+  const query = getOpQuery<string>("node.list", {}, token);
+  const stop = query.subscribe(() => {});
+  const old = query.refresh();
+  stop();
+  await callOp("template.instantiate", {}, token);
+  assert.equal(requests, 1);
+  const unsubscribe = query.subscribe(() => {});
+  t.after(unsubscribe);
+  await query.refresh();
+  oldReply(Response.json("before write"));
+  await old;
+  assert.equal(query.getSnapshot().data, "after write");
+  assert.equal(requests, 2);
+});

@@ -490,7 +490,7 @@ export default function WebhookPanel({
           )}
         </aside>
 
-        <main
+        <div
           className={`${styles.detailPane} ${mobileTab !== "detail" ? styles.paneHiddenMobile : ""}`}
         >
           {freshSecret && (
@@ -787,7 +787,7 @@ export default function WebhookPanel({
               )}
             </section>
           )}
-        </main>
+        </div>
       </div>
     </SettingsPanelShell>
   );

@@ -14,7 +14,9 @@ import type {
   FilterMode as SearchFilterMode,
   PaletteCommand,
 } from "../../editor/search/SearchPalette.tsx";
+import { invalidateOpCache } from "../../lib/api.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
+import type { Route } from "../../router/router.ts";
 import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
 import { filterNodesBySpace } from "../space-scope.ts";
 import { lazyPanel } from "./lazyPanels.ts";
@@ -23,7 +25,7 @@ import type {
   NavNode,
   NodePermTarget,
   Notice,
-  SettingsState,
+  SettingsTarget,
   ShareTarget,
   SpaceRow,
 } from "./types.ts";
@@ -37,6 +39,8 @@ function lazyModal<M, P extends object>(load: () => Promise<M>, pick: (module: M
   );
   return Object.assign(Modal, { preload: Panel.preload });
 }
+
+const noop = () => {};
 
 const QuickCapture = lazyModal(() => import("../../capture/QuickCapture.tsx"), (m) => m.default);
 const SearchPalette = lazyModal(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
@@ -156,8 +160,9 @@ export interface ShellModalsProps {
   nodePermTarget: NodePermTarget | null;
   onCloseNodePerm: () => void;
 
-  settingsState: SettingsState;
-  onSetSettingsState: (next: SettingsState | ((prev: SettingsState) => SettingsState)) => void;
+  settings: SettingsTarget | null;
+  onOpenSettings: (target: SettingsTarget) => void;
+  onCloseRouteModal: () => void;
   onCloseDrawer: () => void;
   onRefreshSpaces: () => Promise<void>;
   onPickVault: () => void;
@@ -186,15 +191,11 @@ export interface ShellModalsProps {
   onExportDoc: (blockIds: BlockIdExport, includeSubpages: boolean) => void;
   onCloseSingleExport: () => void;
 
-  graphOpen: boolean;
-  graphInitialMode: "global" | "local";
+  graph: Extract<Route, { kind: "graph" }> | null;
   onOpenGraph: (mode?: "global" | "local") => void;
-  onCloseGraph: () => void;
 
   onOpenById: (nodeId: string, blockId?: string | null) => void;
-  onRefreshNodes: () => void;
   onTagsChanged: () => void;
-  onRefreshInboxCount: () => void;
   onNotice: (notice: Notice) => void;
 }
 
@@ -244,8 +245,9 @@ export default function ShellModals(props: ShellModalsProps) {
     onCloseShare,
     nodePermTarget,
     onCloseNodePerm,
-    settingsState,
-    onSetSettingsState,
+    settings,
+    onOpenSettings,
+    onCloseRouteModal,
     onCloseDrawer,
     onRefreshSpaces,
     onPickVault,
@@ -265,23 +267,19 @@ export default function ShellModals(props: ShellModalsProps) {
     singleExportOpen,
     onExportDoc,
     onCloseSingleExport,
-    graphOpen,
-    graphInitialMode,
+    graph,
     onOpenGraph,
-    onCloseGraph,
     onOpenById,
-    onRefreshNodes,
     onTagsChanged,
-    onRefreshInboxCount,
     onNotice,
   } = props;
 
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const effectiveTheme = resolveEffectiveTheme(themePref);
-    const openSettings = (tab: SettingsState["tab"], object: string | null = null) => {
+    const openSettings = (tab: SettingsTarget["tab"], object: string | null = null) => {
       onCloseTrash();
       onCloseDrawer();
-      onSetSettingsState({ open: true, tab, object, principalId: null });
+      onOpenSettings({ tab, object, principalId: null });
     };
     const list: PaletteCommand[] = [
       {
@@ -398,7 +396,7 @@ export default function ShellModals(props: ShellModalsProps) {
     onChangeTheme,
     onCloseDrawer,
     onCloseTrash,
-    onSetSettingsState,
+    onOpenSettings,
     onOpenAgentQuickStart,
     onOpenAgentDispatch,
     onOpenGraph,
@@ -421,8 +419,7 @@ export default function ShellModals(props: ShellModalsProps) {
           onCreateSpace={onCreateSpace}
           onChangeTheme={onChangeTheme}
           onOpenSettings={() => {
-            onSetSettingsState({
-              open: true,
+            onOpenSettings({
               tab: "general",
               object: activeNode ? `node:${activeNode.id}` : null,
               principalId: null,
@@ -471,7 +468,7 @@ export default function ShellModals(props: ShellModalsProps) {
           nodes={nodes}
           initial={capture}
           onClose={onCloseCapture}
-          onSaved={onRefreshNodes}
+          onSaved={noop}
           onQueued={onCaptureQueued}
           onOpenInbox={(id) => {
             onCloseCapture();
@@ -490,7 +487,7 @@ export default function ShellModals(props: ShellModalsProps) {
           nodeTitle={activeNode?.title}
           anchorRect={shareTarget.anchorRect ?? null}
           onOpenFullMatrix={(object) =>
-            onSetSettingsState({ open: true, tab: "permissions", object, principalId: null })
+            onOpenSettings({ tab: "permissions", object, principalId: null })
           }
           onClose={onCloseShare}
         />
@@ -503,8 +500,7 @@ export default function ShellModals(props: ShellModalsProps) {
           initialTab={nodePermTarget.tab}
           onClose={onCloseNodePerm}
           onOpenFullMatrix={(obj) => {
-            onSetSettingsState({
-              open: true,
+            onOpenSettings({
               tab: "permissions",
               object: obj,
               principalId: null,
@@ -513,29 +509,26 @@ export default function ShellModals(props: ShellModalsProps) {
         />
       )}
 
-      {settingsState.open && (
+      {settings && (
         <WorkspaceSettingsModal
           token={token}
-          spaceId={activeNode?.spaceId ?? defaultSpaceId}
+          spaceId={defaultSpaceId}
           spaceName={spaceName}
           spaces={spaces}
           themePref={themePref}
           onChangeTheme={onChangeTheme}
           onRefreshSpaces={onRefreshSpaces}
           onTagsChanged={onTagsChanged}
-          initialTab={settingsState.tab}
-          initialObject={settingsState.object}
-          initialPrincipalId={settingsState.principalId}
+          initialTab={settings.tab}
+          initialObject={settings.object}
+          initialPrincipalId={settings.principalId}
           busyImport={busy !== null}
-          onClose={() => onSetSettingsState((prev) => ({ ...prev, open: false }))}
+          onClose={onCloseRouteModal}
           onPickVault={onPickVault}
           onNavigateNode={onOpenById}
-          onDataChanged={() => {
-            onRefreshNodes();
-            onRefreshInboxCount();
-          }}
+          onDataChanged={noop}
           onImported={(rootId) => {
-            onRefreshNodes();
+            invalidateOpCache(token, ["node.list", "space.list"]);
             if (rootId) onOpenById(rootId);
           }}
         />
@@ -548,7 +541,6 @@ export default function ShellModals(props: ShellModalsProps) {
           nodeTitleById={nodeTitleById}
           onClose={onCloseTrash}
           onRestored={(restored) => {
-            onRefreshNodes();
             onNotice({ title: `已从回收站恢复「${restored.title || "无标题"}」` });
           }}
           onOpenNode={(nodeId) => {
@@ -581,7 +573,6 @@ export default function ShellModals(props: ShellModalsProps) {
           onConnectAgent={onOpenAgentQuickStart}
           onDispatched={(res) => {
             onRefreshAgents();
-            onRefreshInboxCount();
             onNotice({
               title: `已向 ${res.agentName} 创建任务 #${res.taskId.slice(-6)}`,
               hint:
@@ -629,15 +620,15 @@ export default function ShellModals(props: ShellModalsProps) {
         />
       )}
 
-      {graphOpen && (
+      {graph && (
         <GraphViewModal
-          open={graphOpen}
+          open
           token={token}
-          spaceId={activeNode?.spaceId ?? defaultSpaceId}
-          activeNodeId={activeNode?.id ?? null}
-          initialMode={graphInitialMode}
+          spaceId={defaultSpaceId}
+          activeNodeId={graph.focus ?? null}
+          initialMode={graph.mode}
           onOpenNode={onOpenById}
-          onClose={onCloseGraph}
+          onClose={onCloseRouteModal}
         />
       )}
     </>

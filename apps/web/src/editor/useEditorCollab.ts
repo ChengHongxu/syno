@@ -2,7 +2,7 @@
  * 编辑器协作层 Hook：管理 Y.Doc 生命周期、IndexedDB 本地离线镜像、
  * HocuspocusProvider 连接、awareness 在线状态、协同光标绑定、只读权限与落库状态。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import {
   HocuspocusProvider,
@@ -18,7 +18,7 @@ import {
   getPrincipalSelf,
   type PrincipalSelf,
 } from "../lib/api.ts";
-import { fetchWorkspacePresence } from "../layout/shell/useShellPresence.ts";
+import { useWorkspacePresence } from "../state/presenceStore.ts";
 import {
   clearLocalMirror,
   getHotYDocState,
@@ -207,7 +207,23 @@ export function useEditorCollab({
   const [serverReadOnly, setServerReadOnly] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [persistedVersion, setPersistedVersion] = useState(0);
-  const [docAgents, setDocAgents] = useState<PresenceEntry[]>([]);
+  const [liveAgents, setLiveAgents] = useState<PresenceEntry[]>([]);
+  const workspacePresence = useWorkspacePresence(token);
+  const [clearedAgents, setClearedAgents] = useState<ReadonlySet<string>>();
+  useEffect(() => { setClearedAgents(undefined); }, [workspacePresence, nodeId]);
+  const hideAgent = useCallback((principalId: string) => {
+    setClearedAgents((ids) => new Set([...(ids ?? []), principalId]));
+  }, []);
+  const docAgents = useMemo(() => {
+    const entries = new Map<string, PresenceEntry>();
+    for (const entry of workspacePresence) {
+      if (entry.kind === "agent" && !clearedAgents?.has(entry.principalId) && (!entry.nodeId || entry.nodeId === nodeId)) {
+        entries.set(entry.principalId, entry);
+      }
+    }
+    for (const entry of liveAgents) entries.set(entry.principalId, entry);
+    return [...entries.values()];
+  }, [clearedAgents, liveAgents, nodeId, workspacePresence]);
   const [awareness, setAwareness] = useState<CollabAwareness | null>(null);
 
   const savedTimer = useRef<number | undefined>(undefined);
@@ -230,7 +246,7 @@ export function useEditorCollab({
 
   useEffect(() => {
     setServerReadOnly(false);
-    setDocAgents([]);
+    setLiveAgents([]);
     setPersistedVersion(0);
     setLoadError(null);
     setAccessDenied(false);
@@ -374,6 +390,7 @@ export function useEditorCollab({
         }
         if (msg.type === "agent-presence-cleared" && msg.principalId) {
           mcpAgents.delete(msg.principalId);
+          hideAgent(msg.principalId);
           emitPresenceFn?.();
           return;
         }
@@ -534,7 +551,7 @@ export function useEditorCollab({
         .join("|");
       if (sig === lastPresenceSig) return;
       lastPresenceSig = sig;
-      setDocAgents(list.filter((p) => p.kind === "agent"));
+      setLiveAgents(list.filter((p) => p.kind === "agent"));
       onPresenceChangeRef.current?.(list);
     };
     emitPresenceFn = emitPresence;
@@ -546,30 +563,6 @@ export function useEditorCollab({
     const sweepTimer = window.setInterval(() => {
       if (mcpAgents.size > 0) emitPresence();
     }, 3000);
-
-    // 复用 Shell 共享的 /api/presence 快照补齐当前文档活跃 Agent，避免重复 HTTP 请求
-    void fetchWorkspacePresence(token, false).then((entries) => {
-      if (disposed || !entries) return;
-      let touched = false;
-      for (const entry of entries) {
-        if (entry.kind !== "agent" || !entry.principalId) continue;
-        if (entry.nodeId && entry.nodeId !== nodeId) continue;
-        mcpAgents.set(entry.principalId, {
-          principalId: entry.principalId,
-          kind: "agent",
-          displayName: entry.displayName,
-          activity: entry.activity === "editing" ? "editing" : "viewing",
-          nodeId: entry.nodeId ?? nodeId,
-          op: entry.op,
-          summary: entry.summary,
-          sessionId: entry.sessionId ?? null,
-          steps: Array.isArray(entry.steps) ? entry.steps : undefined,
-          expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : Date.now() + 15_000,
-        });
-        touched = true;
-      }
-      if (touched) emitPresence();
-    });
 
     // 仅真实本地编辑（排除远端同步、IndexedDB 回灌与外部同步）且从 false→true 转换时上报 editing
     let editingTimer: number | null = null;
@@ -618,7 +611,7 @@ export function useEditorCollab({
       disposed = true;
       cleanupProvider?.();
     };
-  }, [nodeId, token, ydoc, readOnlyRef]);
+  }, [nodeId, token, ydoc, readOnlyRef, hideAgent]);
 
   // 本地改动 → 「保存中」（排除远端 provider 更新、本地 IndexedDB/热缓存回灌与外部同步）
   useEffect(() => {
@@ -662,8 +655,9 @@ export function useEditorCollab({
   }, [ydoc]);
 
   const clearMcpAgent = useCallback((principalId: string) => {
+    hideAgent(principalId);
     clearMcpAgentRef.current?.(principalId);
-  }, []);
+  }, [hideAgent]);
 
   return {
     ydoc,

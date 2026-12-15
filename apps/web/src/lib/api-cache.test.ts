@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callOp, getCacheAccess, getPrincipalSelf, resetPrincipalCache } from "./api.ts";
+import { callOp, getCacheAccess, getPrincipalSelf, invalidateOpCache, resetPrincipalCache } from "./api.ts";
 import { makeCacheKey } from "./idb-cache.ts";
 
 test("RPC reads require confirmed identity and responses from a prior login cannot populate caches", async (t) => {
@@ -185,4 +185,111 @@ test("concurrent read-only calls preserve node.get deduplication and its Indexed
   await first;
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(writes.get(makeCacheKey(getCacheAccess(token)!, "node.get", query)), result);
+});
+
+test("whoami shares a session singleton across direct and higher-level callers", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("principal.whoami")) return Response.json({ principal: { id: `principal-${++reads}` } });
+    if (url.endsWith("workspace.getAgentsFrozen")) return Response.json({ workspaceId: "workspace" });
+    return Response.json({}, { headers: { "x-syno-op-mutated": "1" } });
+  });
+  const token = "test";
+  const first = callOp("principal.whoami", {}, token);
+  assert.equal(first, callOp("principal.whoami", {}, token));
+  assert.equal((await getPrincipalSelf(token)).id, "principal-1");
+  await callOp("node.create", {}, token);
+  assert.deepEqual(await callOp("principal.whoami", {}, token, { fresh: true }), await first);
+  assert.equal(reads, 1);
+  resetPrincipalCache();
+  assert.equal((await getPrincipalSelf(token)).id, "principal-2");
+});
+
+test("short-TTL operation reads dedupe at cold startup and invalidate after related writes", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  const calls = new Map<string, number>();
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const op = url.slice(url.lastIndexOf("/") + 1);
+    calls.set(op, (calls.get(op) ?? 0) + 1);
+    const mutated = op === "node.updateTitle" || op === "agent.updateTask";
+    return Response.json({ call: calls.get(op) }, { headers: mutated ? { "x-syno-op-mutated": "1" } : {} });
+  });
+  const ops = ["node.list", "agent.list", "agent.listTasks", "inbox.summary"];
+  const token = "test";
+  for (const op of ops) {
+    const first = callOp(op, { limit: 1 }, token);
+    assert.equal(callOp(op, { limit: 1 }, token), first);
+    await first;
+    assert.deepEqual(await callOp(op, { limit: 1 }, token), { call: 1 });
+  }
+  await callOp("node.updateTitle", { nodeId: "x" }, token);
+  assert.deepEqual(await callOp("node.list", { limit: 1 }, token), { call: 2 });
+  assert.deepEqual(await callOp("agent.listTasks", { limit: 1 }, token), { call: 1 });
+  assert.deepEqual(await callOp("inbox.summary", { limit: 1 }, token), { call: 2 });
+  await callOp("agent.updateTask", { taskId: "task" }, token);
+  assert.deepEqual(await callOp("agent.listTasks", { limit: 1 }, token), { call: 2 });
+  assert.deepEqual(await callOp("agent.list", { limit: 1 }, token), { call: 1 });
+  assert.deepEqual(await callOp("inbox.summary", { limit: 1 }, token), { call: 3 });
+  assert.deepEqual(await callOp("node.list", { limit: 1 }, token), { call: 2 });
+});
+
+test("a fresh read replaces the cached value and supersedes an older pending read", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date() });
+  const replies: Array<(result: Response) => void> = [];
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", () => {
+    if (++reads === 1) return Promise.resolve(Response.json("v1"));
+    return new Promise<Response>((resolve) => { replies.push(resolve); });
+  });
+  const read = (fresh = false) => callOp<string>("node.list", { limit: 1 }, "fresh-cache", { fresh });
+  assert.equal(await read(), "v1");
+  const update = read(true);
+  assert.equal(read(), update);
+  replies[0]!(Response.json("v2"));
+  assert.equal(await update, "v2");
+  assert.equal(await read(), "v2");
+  t.mock.timers.tick(8_001);
+  const staleRead = read();
+  const latestRead = read(true);
+  assert.equal(read(), latestRead);
+  assert.equal(reads, 4);
+  replies[2]!(Response.json("v3"));
+  assert.equal(await latestRead, "v3");
+  replies[1]!(Response.json("v2"));
+  await staleRead;
+  assert.equal(await read(), "v3");
+});
+
+test("RPC writes and an HTTP import invalidate their dependent reads", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  const writes = new Set(["template.instantiate", "session.undo", "session.fail", "agent.update"]);
+  const versions = new Map<string, number>();
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const op = url.slice(url.lastIndexOf("/") + 1);
+    if (writes.has(op)) return Response.json({}, { headers: { "x-syno-op-mutated": "1" } });
+    const version = (versions.get(op) ?? 0) + 1;
+    versions.set(op, version);
+    return Response.json(version);
+  });
+  const token = "invalidation-test";
+  const read = (op: string) => callOp<number>(op, {}, token);
+  const ops = ["node.list", "space.list", "inbox.summary", "agent.listTasks"];
+  const readAll = () => Promise.all(ops.map(read));
+  assert.deepEqual(await readAll(), [1, 1, 1, 1]);
+  await callOp("template.instantiate", {}, token);
+  assert.deepEqual(await readAll(), [2, 1, 1, 1]);
+  await callOp("session.undo", {}, token);
+  assert.deepEqual(await readAll(), [3, 1, 1, 1]);
+  await callOp("session.fail", {}, token);
+  assert.deepEqual(await readAll(), [3, 1, 2, 1]);
+  await callOp("agent.update", {}, token);
+  assert.deepEqual(await readAll(), [3, 1, 2, 2]);
+  invalidateOpCache(token, ["node.list", "space.list"]);
+  assert.deepEqual(await readAll(), [4, 2, 2, 2]);
 });

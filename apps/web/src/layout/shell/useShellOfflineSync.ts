@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   OFFLINE_CACHE_CLEARED_EVENT,
   OFFLINE_CACHE_HIT_EVENT,
-  authHeaders,
   callOp,
   getCacheAccess,
   getPrincipalId,
@@ -76,12 +75,8 @@ export function useShellOfflineSync({
       const controller = new AbortController();
       request = controller;
       try {
-        // A fresh, authenticated RPC also covers failures limited to the operation gateway.
-        const response = await fetch("/api/ops/principal.whoami", {
-          method: "POST",
-          credentials: "include",
-          headers: { "content-type": "application/json", ...authHeaders(token) },
-          body: "{}",
+        const response = await fetch("/health", {
+          cache: "no-store",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         });
         if (!disposed) setBackendUnavailable(response.status >= 500);

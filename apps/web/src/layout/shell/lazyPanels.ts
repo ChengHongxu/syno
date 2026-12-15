@@ -86,16 +86,16 @@ export function useIdlePanelPrefetch(): void {
 }
 
 /** 编辑器组件本身；模块还没到手时返回 null，由调用方显示骨架屏 */
-export function useEditorPaneComponent(): EditorPaneComponent | null {
+export function useEditorPaneComponent(enabled: boolean): EditorPaneComponent | null {
   const [Comp, setComp] = useState<EditorPaneComponent | null>(() => getLoadedEditorPane());
   useEffect(() => {
-    if (Comp) return;
+    if (Comp || !enabled) return;
     let cancelled = false;
     loadEditorPane()
       .then((c) => { if (!cancelled) setComp(() => c); })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [Comp]);
+  }, [Comp, enabled]);
   return Comp;
 }
 
