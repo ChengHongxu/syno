@@ -3,8 +3,7 @@
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: var(--overlay, rgba(15, 15, 15, 0.55));
-  z-index: var(--z-modal);
+  background: var(--overlay);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -166,4 +165,10 @@
     animation: none;
     transition: none;
   }
+}
+
+.modal-footer-hint {
+  margin-inline-end: auto;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
 }

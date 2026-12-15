@@ -181,12 +181,10 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     };
 
     const onKeyDown = (e: React.KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && open) {
         e.preventDefault();
-        if (open) {
-          setOpen(false);
-          triggerRef.current?.focus();
-        }
+        setOpen(false);
+        triggerRef.current?.focus();
         return;
       }
       if (e.key === 'ArrowDown') {

@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { Button, IconButton, Input, Textarea, Select, ModalShell, Drawer, Menu, MenuItem, MenuSeparator, MenuLabel, Popover, Tooltip, Tag, tagColors, EmptyState, toast, ToastContainer } from '@syno/ui';
+import {
+  Badge, Button, Checkbox, DialogFooter, Drawer, DropdownMenu, EmptyState, IconButton, Input,
+  MenuItem, MenuLabel, MenuSeparator, ModalShell, RadioGroup, Select, SpaceFilterControl,
+  Tabs, Tag, Textarea, ToastContainer, Tooltip, tagColors, toast,
+} from '@syno/ui';
+import { ShortcutHint, getCommandShortcutText } from '../components/ShortcutHint.tsx';
 import './ComponentShowcase.css';
 
 const colorNames: Record<typeof tagColors[number], string> = {
@@ -10,6 +15,12 @@ const colorNames: Record<typeof tagColors[number], string> = {
 export const ComponentShowcase: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [nestedOpen, setNestedOpen] = useState(false);
+  const [visibility, setVisibility] = useState('space');
+  const [checked, setChecked] = useState(false);
+  const [indeterminate, setIndeterminate] = useState(true);
+  const [tab, setTab] = useState('all');
+  const [space, setSpace] = useState<string | null>(null);
   const [inputValue, setInputValue] = useState('');
   const [selectValue, setSelectValue] = useState('');
   const [tags, setTags] = useState<string[]>([]);
@@ -45,14 +56,30 @@ export const ComponentShowcase: React.FC = () => {
         <section className="showcase-section">
           <h2>菜单与浮层</h2>
           <div className="showcase-row">
-            <Popover label="打开菜单"><Menu aria-label="页面操作"><MenuLabel>页面</MenuLabel><MenuSeparator /><MenuItem onClick={() => toast.info('已选择')}>选择</MenuItem></Menu></Popover>
+            <DropdownMenu trigger="页面操作">
+              <MenuLabel>页面</MenuLabel>
+              <MenuItem icon={<span aria-hidden>＋</span>} active
+                shortcut={getCommandShortcutText('capture.open') ?? undefined}
+                onClick={() => toast.info('已打开快速捕获')}>快速捕获</MenuItem>
+              <MenuItem disabled>移动页面</MenuItem>
+              <MenuSeparator />
+              <MenuItem danger onClick={() => toast.info('已移至回收站')}>移至回收站</MenuItem>
+            </DropdownMenu>
             <Tooltip label="查看说明"><IconButton aria-label="说明">?</IconButton></Tooltip>
             <Button variant="ghost" onClick={() => setDrawerOpen(true)}>查看详情</Button>
           </div>
           <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title="详情"><EmptyState>暂无详情</EmptyState></Drawer>
         </section>
         <section className="showcase-section">
-          <h2>标签与备注</h2>
+          <h2>标签、状态与备注</h2>
+          <div className="showcase-row">
+            <Badge>草稿</Badge>
+            <Badge tone="info">进行中</Badge>
+            <Badge tone="success">已完成</Badge>
+            <Badge tone="warning">待审核</Badge>
+            <Badge tone="danger">失败</Badge>
+            <Badge tone="agent">Agent</Badge>
+          </div>
           {(['sm', 'md'] as const).map(size => <div className="showcase-row" key={size}>{tagColors.map(color => <Tag key={color} color={color} size={size}>{colorNames[color]}</Tag>)}</div>)}
           <Textarea aria-label="备注" placeholder="备注" />
         </section>
@@ -114,6 +141,34 @@ export const ComponentShowcase: React.FC = () => {
           </div>
         </section>
 
+        <section className="showcase-section">
+          <h2>选项与筛选</h2>
+          <div className="showcase-group">
+            <RadioGroup aria-label="可见范围" value={visibility} onChange={setVisibility} options={[
+              { value: 'space', label: '空间成员' },
+              { value: 'private', label: '仅自己' },
+              { value: 'public', label: '公开', disabled: true },
+            ]} />
+            <div className="showcase-row">
+              <Checkbox id="showcase-checkbox" checked={checked} indeterminate={indeterminate}
+                onChange={event => {
+                  setChecked(event.currentTarget.checked);
+                  setIndeterminate(false);
+                }} />
+              <label htmlFor="showcase-checkbox">包含子页面</label>
+            </div>
+            <SpaceFilterControl value={space} onChange={setSpace} spaces={[
+              { id: 'design', name: '设计' },
+              { id: 'engineering', name: '研发' },
+            ]} />
+            <Tabs aria-label="文档状态" value={tab} onChange={setTab} options={[
+              { value: 'all', label: '全部', count: 12, content: '全部文档' },
+              { value: 'draft', label: '草稿', count: 4, content: '草稿文档' },
+              { value: 'published', label: '已发布', count: 8, content: '已发布文档' },
+            ]} />
+          </div>
+        </section>
+
         {/* Select 示例 */}
         <section className="showcase-section">
           <h2>下拉选择</h2>
@@ -167,6 +222,10 @@ export const ComponentShowcase: React.FC = () => {
             <Button variant="primary" onClick={() => setModalOpen(true)}>
               打开确认对话框
             </Button>
+            <div className="showcase-row">
+              <span>打开命令面板</span>
+              <ShortcutHint commandId="search.open" />
+            </div>
           </div>
         </section>
 
@@ -209,7 +268,7 @@ export const ComponentShowcase: React.FC = () => {
         onClose={() => setModalOpen(false)}
         title="确认操作"
         footer={
-          <>
+          <DialogFooter hint="点击确认后将立即生效。">
             <Button variant="default" onClick={() => setModalOpen(false)}>
               取消
             </Button>
@@ -222,13 +281,21 @@ export const ComponentShowcase: React.FC = () => {
             >
               确认
             </Button>
-          </>
+          </DialogFooter>
         }
       >
-        <p>你确定要执行此操作吗？此操作不可撤销。</p>
-        <p style={{ marginTop: '12px', fontSize: '12px', color: 'var(--ink-3)' }}>
-          点击确认后将立即生效。
-        </p>
+        <div className="showcase-group">
+          <p>你确定要执行此操作吗？此操作不可撤销。</p>
+          <div className="showcase-row">
+            <DropdownMenu trigger="操作方式">
+              <MenuItem onClick={() => setNestedOpen(true)}>查看详情</MenuItem>
+              <MenuItem onClick={() => toast.info('已选中当前页面')}>仅当前页面</MenuItem>
+            </DropdownMenu>
+          </div>
+        </div>
+        <ModalShell open={nestedOpen} onClose={() => setNestedOpen(false)} title="操作详情" size="sm">
+          <p>此操作仅影响当前页面。</p>
+        </ModalShell>
       </ModalShell>
     </div>
   );
