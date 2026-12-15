@@ -5,6 +5,7 @@ import { AppError } from "@syno/shared";
 import { defineOp, type OpContext } from "../types.js";
 import { accessSubjects, allSubjectsViewNodeSql, assertDelegatedAccess, hasWorkspaceRelation, subjectOf, subjectParams, visibleChangeTargetSql, visibleNodeRefSql, visibleProposalTargetsSql } from "../policy.js";
 import { recordChange } from "../audit.js";
+import { agentDispatchTask, type DispatchTaskResult } from "./tasks.js";
 import { countMemoryCandidatesBySpace } from "./memories.js";
 import { expandedHiddenSet, loadBulkDenyReadByNode, subjectsForPrincipal } from "../block-acl.js";
 
@@ -638,6 +639,122 @@ export const inboxAckFailedTask = defineOp({
       [wsId, ctx.principal.id, input.sessionIds!],
     );
     return { updated: res.rowCount ?? 0 };
+  },
+});
+
+export const inboxRetryFailedSession = defineOp({
+  name: "inbox.retryFailedSession",
+  title: "重试失败任务",
+  description: "从可见的失败会话向原 Agent 派发复查任务，并确认该会话。",
+  input: z.object({ sessionId: z.string().min(1), instruction: agentDispatchTask.input.shape.instruction.optional() }),
+  output: z.object({ taskId: z.string(), sessionId: z.string() }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 1,
+  reversible: false,
+  mcp: false,
+  humanOnly: true,
+  async execute({ sessionId, instruction }, ctx, c) {
+    if (!ctx.runOp) throw new AppError("internal", "请通过 OperationRegistry 重试失败任务");
+    const workspaceId = ctx.principal.workspace_id;
+    const noVisibleFailure = () => new AppError("not_found", "失败会话不可见或原任务作用域已失效");
+    // Take the row lock before reading its acknowledgement and related scope.
+    const locked = await c.query(
+      "select 1 from agent_sessions where workspace_id = $1 and id = $2 and status = 'failed' for update",
+      [workspaceId, sessionId],
+    );
+    if (!locked.rowCount) throw noVisibleFailure();
+    const scope = await inboxScope(c, ctx);
+    const found = await c.query<{
+      principal_id: string;
+      title: string;
+      error_message: string | null;
+      acknowledged_at: Date | null;
+      target_node_id: string | null;
+      failure_id: string | null;
+      original_node_id: string | null;
+      task_id: string | null;
+      task_node_id: string | null;
+      space_id: string | null;
+      scope_relation: string | null;
+    }>(
+      `select s.principal_id, s.title, s.error_message, s.acknowledged_at, s.target_node_id,
+              failure.id as failure_id, failure.node_id as original_node_id,
+              task.id as task_id, task.node_id as task_node_id, task.space_id, task.scope_relation
+         from agent_sessions s
+         left join lateral (
+           select ch.id, ch.node_id from changes ch
+            where ch.workspace_id = s.workspace_id and ch.session_id = s.id and ch.op = 'session.fail'
+            order by ch.seq desc limit 1
+         ) failure on true
+         left join lateral (
+           select t.id, coalesce(t.scope_grant->>'nodeId', t.node_id) as node_id,
+                  coalesce(t.scope_grant->>'spaceId', t.space_id) as space_id,
+                  t.scope_grant->>'relation' as scope_relation
+             from agent_tasks t
+            where t.workspace_id = s.workspace_id and t.session_id = s.id and t.assignee_agent_id = s.principal_id
+            order by (t.status = 'failed') desc, t.updated_at desc, t.id desc limit 1
+         ) task on true
+        where s.workspace_id = $1 and s.id = $2 and s.status = 'failed'
+          and ${failedSessionVisibility(scope.scoped, scope.subjects, 3)}`,
+      [workspaceId, sessionId, ...scope.subjects],
+    );
+    const session = found.rows[0];
+    if (!session) throw noVisibleFailure();
+    if (session.acknowledged_at) throw new AppError("conflict", "失败会话已确认，无法再次重试");
+
+    const originalNodeId = session.original_node_id ?? session.target_node_id;
+    const nodeId = originalNodeId ?? session.task_node_id;
+    const spaceId = session.space_id;
+    const invalidScope = () => new AppError("bad_request", "原任务作用域已失效，无法重试");
+    // Without a failure record, a null session FK could be the result of a hard delete.
+    if ((!originalNodeId && !session.failure_id) ||
+        (originalNodeId && session.task_node_id && originalNodeId !== session.task_node_id) ||
+        (session.task_id && !session.task_node_id && !spaceId && !session.scope_relation)) {
+      throw invalidScope();
+    }
+    if (nodeId) {
+      const live = await c.query(
+        `select 1 from nodes n join spaces s on s.workspace_id = n.workspace_id and s.id = n.space_id
+          where n.workspace_id = $1 and n.id = $2 and n.deleted_at is null and s.deleted_at is null
+            and ($3::text is null or s.id = $3) for share of n, s`,
+        [workspaceId, nodeId, spaceId],
+      );
+      if (!live.rowCount) throw invalidScope();
+    } else if (spaceId) {
+      const live = await c.query(
+        "select 1 from spaces where workspace_id = $1 and id = $2 and deleted_at is null for share",
+        [workspaceId, spaceId],
+      );
+      if (!live.rowCount) throw invalidScope();
+    }
+
+    const title = session.title.trim() || "未命名任务";
+    const reason = session.error_message?.trim() || "任务执行异常中止";
+    // Dispatch stores 'viewer' even when the caller leaves the relation unspecified.
+    const scopeRelation = session.scope_relation === "viewer" ? undefined : session.scope_relation ?? undefined;
+    const dispatched = await ctx.runOp(agentDispatchTask.name, {
+      agentId: session.principal_id,
+      nodeId: nodeId ?? undefined,
+      spaceId: spaceId ?? undefined,
+      scopeRelation,
+      title: originalNodeId ? `复查：${title}`.slice(0, 200) : "复查失败任务",
+      instruction: instruction ?? (originalNodeId
+        ? `请复查任务「${title}」。上次失败原因：${reason}。请检查原因并重新执行适用的步骤。`.slice(0, 4000)
+        : "请复查上次失败的任务，检查失败原因并重新执行适用的步骤。"),
+    }, { ...ctx, audit: { audited: false } }, c) as DispatchTaskResult;
+
+    await c.query(
+      `update agent_sessions set acknowledged_at = now(), acknowledged_by = $3
+        where workspace_id = $1 and id = $2`,
+      [workspaceId, sessionId, ctx.principal.id],
+    );
+    await recordChange(c, ctx, {
+      op: "inbox.retryFailedSession", riskClass: 1, nodeId: dispatched.nodeId,
+      payload: { sessionId, taskId: dispatched.taskId, agentId: dispatched.agentId, spaceId: dispatched.spaceId },
+      inverse: null,
+    });
+    return { taskId: dispatched.taskId, sessionId };
   },
 });
 

@@ -783,6 +783,12 @@ export function buildServer(
             presence.clear(auth.principal.workspace_id, updated.agent.id);
           }
         }
+      } else if (name === "principal.setStatus") {
+        const updated = result as { principalId: string; status: "active" | "suspended" };
+        invalidateAuthCache(updated.principalId);
+        if (updated.status === "suspended") {
+          presence.clear(auth.principal.workspace_id, updated.principalId);
+        }
       } else if (name === "agent.resetTrust") {
         const targetAgentId = (req.body as { agentId?: string } | null)?.agentId;
         if (targetAgentId) invalidateAuthCache(targetAgentId);

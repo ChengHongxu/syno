@@ -443,9 +443,13 @@ export async function createNode(
     }
   }
   if (!spaceId) throw new AppError("bad_request", "无法确定目标空间");
-  const space = await c.query<{ default_tags: string[] }>("select default_tags from spaces where id = $1", [spaceId]);
+  const space = await c.query<{ default_tags: string[] }>(
+    "select default_tags from spaces where id = $1 and workspace_id = $2 and deleted_at is null for share",
+    [spaceId, ctx.principal.workspace_id],
+  );
+  if (!space.rows[0]) throw new AppError("not_found", "空间不存在");
   const { tags, props } = resolveTagProps(input.props ?? {}, input.tags);
-  await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0]!.default_tags]);
+  await assertTags(c, ctx.principal, ctx.actByPrincipal, [...tags, ...space.rows[0].default_tags]);
 
   const tree: BlockTree | null =
     input.type === "doc" ? normalizeTree(input.blocks ?? [], ctx.principal.id) : null;
@@ -571,6 +575,7 @@ export const nodeGet = defineOp({
     >(
       `select ${NODE_META_COLS}, ${visibleStaleReasonSql("n", subjectParams(subjects, 2))} as visible_stale_reason, n.tainted_by_node_id${docSelect}, up.kind as updated_by_kind
          from nodes n
+         join spaces s on s.id = n.space_id and s.workspace_id = n.workspace_id and s.deleted_at is null
          left join principals up on up.id = n.updated_by
         where n.id = $1 and n.deleted_at is null`,
       [input.nodeId, ...subjects],
@@ -617,6 +622,70 @@ export const nodeGet = defineOp({
       doc,
       text: doc ? treeText(doc) : "",
     };
+  },
+});
+
+export type NodeMetaView = Omit<NodeView, "excerpt">;
+
+export const nodeGetBatch = defineOp({
+  name: "node.getBatch",
+  title: "批量读取节点元数据",
+  description: "批量读取可查看的节点元数据，可同时返回各节点从根到父节点的可见祖先链。",
+  input: z.object({
+    nodeIds: z.array(z.string().min(1)).max(50),
+    includeAncestors: z.boolean().default(false),
+  }),
+  output: z.object({
+    nodes: z.array(z.custom<NodeMetaView>()),
+    ancestorsByNodeId: z.record(z.string(), z.array(z.custom<NodeMetaView>())).optional(),
+  }),
+  relation: "viewer",
+  target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute({ nodeIds, includeAncestors }, ctx, c) {
+    if (!nodeIds.length) return includeAncestors ? { nodes: [], ancestorsByNodeId: {} } : { nodes: [] };
+
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(subjects, 4);
+    const visible = allSubjectsViewNodeSql(viewers, "n");
+    const rows = await c.query<NodeMetaRowWithEpistemic & { root_id: string; depth: number }>(
+      `with recursive requested as (
+         select n.id, n.space_id, n.parent_id, request.position
+           from unnest($2::text[]) with ordinality as request(id, position)
+           join nodes n on n.id = request.id
+           join spaces s on s.id = n.space_id and s.workspace_id = n.workspace_id and s.deleted_at is null
+          where n.workspace_id = $1 and n.deleted_at is null and (${visible})
+       ), chain as (
+         select id as root_id, space_id, id, parent_id, position, 0 as depth, array[id] as visited from requested
+         union all
+         select ch.root_id, ch.space_id, p.id, p.parent_id, ch.position, ch.depth + 1, ch.visited || p.id
+           from chain ch join nodes p on p.id = ch.parent_id
+          where $3::boolean and p.workspace_id = $1 and p.space_id = ch.space_id
+            and p.deleted_at is null and not (p.id = any(ch.visited))
+       )
+       select ${NODE_META_COLS}, ${visibleStaleReasonSql("n", viewers)} as visible_stale_reason, ch.root_id, ch.depth
+         from chain ch join nodes n on n.id = ch.id
+        where ch.depth = 0 or (${visible})
+        order by ch.position, ch.depth desc`,
+      [ctx.principal.workspace_id, [...new Set(nodeIds)], includeAncestors, ...subjects],
+    );
+
+    const nodes: NodeMetaView[] = [];
+    const ancestors = new Map<string, NodeMetaView[]>();
+    for (const row of rows.rows) {
+      const node = toNodeView(row);
+      if (row.depth === 0) nodes.push(node);
+      else {
+        const existing = ancestors.get(row.root_id);
+        if (existing) existing.push(node);
+        else ancestors.set(row.root_id, [node]);
+      }
+    }
+    return includeAncestors
+      ? { nodes, ancestorsByNodeId: Object.fromEntries(nodes.map(({ id }) => [id, ancestors.get(id) ?? []])) }
+      : { nodes };
   },
 });
 
@@ -685,6 +754,7 @@ export const nodeList = defineOp({
     const res = await c.query<NodeMetaRowWithEpistemic & { excerpt?: string | null }>(
       `select ${NODE_META_COLS}${excerptSelect}, ${visibleStaleReasonSql("n", viewers)} as visible_stale_reason
          from nodes n
+         join spaces s on s.id = n.space_id and s.workspace_id = n.workspace_id and s.deleted_at is null
         where n.workspace_id = $1 and n.deleted_at is null
           and ($2::text is null or n.space_id = $2)
           and ($3::text is null or n.parent_id = $3)

@@ -1,18 +1,52 @@
 import type { Sensitivity } from "@syno/db";
+import type { PoolClient } from "pg";
 import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
-import { defineOp } from "../types.js";
+import { defineOp, type OpContext, type RiskClass } from "../types.js";
 import { recordChange } from "../audit.js";
-import { lockWorkspaceSetting, accessSubjects, assertTags, SensitivitySchema, TagsSchema, visibleSpaceSql, hasWorkspaceRelation } from "../policy.js";
+import { lockWorkspaceSetting, accessSubjects, assertTags, SensitivitySchema, TagsSchema, visibleSpaceSql, hasWorkspaceRelation, subjectParams } from "../policy.js";
 
 export interface SpaceView {
   id: string;
   name: string;
   sortKey: string;
+  icon: string | null;
+  archivedAt: string | null;
   defaultTags: string[];
   defaultSensitivity: Sensitivity;
   createdAt: string;
 }
+
+interface SpaceRow {
+  id: string;
+  name: string;
+  sort_key: string;
+  icon: string | null;
+  archived_at: Date | null;
+  deleted_at: Date | null;
+  default_tags: string[];
+  default_sensitivity: Sensitivity;
+  created_at: Date;
+}
+
+function toSpaceView(row: SpaceRow): SpaceView {
+  return {
+    id: row.id,
+    name: row.name,
+    sortKey: row.sort_key,
+    icon: row.icon,
+    archivedAt: row.archived_at?.toISOString() ?? null,
+    defaultTags: row.default_tags,
+    defaultSensitivity: row.default_sensitivity,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+const SpaceNameSchema = z.string().min(1).max(200);
+const SpaceIconSchema = z.string().max(16).nullable();
+const SpaceInput = z.object({ spaceId: z.string().min(1) });
+const SpaceOutput = z.object({ space: z.custom<SpaceView>() });
+const spaceTarget = ({ spaceId }: z.output<typeof SpaceInput>) => ({ type: "space" as const, id: spaceId });
 
 export interface SpaceGuidelineView {
   id: string;
@@ -32,33 +66,24 @@ export const spaceList = defineOp({
   description:
     "列出当前身份可访问的空间。空间是组织结构的最小单位，文档与集合都建在空间里。" +
     "不确定内容该放哪里时，先调这个。只读操作。",
-  input: z.object({}),
+  input: z.object({ includeArchived: z.boolean().default(false) }),
   output: z.object({ spaces: z.array(z.custom<SpaceView>()) }),
   relation: "viewer",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
   reversible: false,
   mcp: true,
-  async execute(_input, ctx, c) {
+  async execute(input, ctx, c) {
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const res = await c.query<{ id: string; name: string; sort_key: string; created_at: Date; default_tags: string[]; default_sensitivity: Sensitivity }>(
-      `select s.id, s.name, s.sort_key, s.created_at, s.default_tags, s.default_sensitivity
-         from spaces s
+    const res = await c.query<SpaceRow>(
+      `select s.* from spaces s
         where s.workspace_id = $1
-          and ${visibleSpaceSql(subjects.map((_, i) => `$${i + 2}`))}
-        order by s.sort_key collate "C"`,
-      [ctx.principal.workspace_id, ...subjects],
+          and ($2::boolean or s.archived_at is null)
+          and ${visibleSpaceSql(subjectParams(subjects, 3))}
+        order by s.sort_key collate "C", s.id`,
+      [ctx.principal.workspace_id, input.includeArchived, ...subjects],
     );
-    return {
-      spaces: res.rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        sortKey: r.sort_key,
-        defaultTags: r.default_tags,
-        defaultSensitivity: r.default_sensitivity,
-        createdAt: r.created_at.toISOString(),
-      })),
-    };
+    return { spaces: res.rows.map(toSpaceView) };
   },
 });
 
@@ -69,11 +94,12 @@ export const spaceCreate = defineOp({
     "创建一个新空间（例如项目、领域、归档）。人类创建者自动成为 owner；" +
     "Agent 创建时仅获得 editor 权限，其人类责任人（owner）自动成为该空间 owner。中风险操作。",
   input: z.object({
-    name: z.string().min(1).max(200),
+    name: SpaceNameSchema,
+    icon: SpaceIconSchema.optional(),
     defaultTags: TagsSchema.default([]),
     defaultSensitivity: SensitivitySchema.default("normal"),
   }),
-  output: z.object({ space: z.custom<SpaceView>() }),
+  output: SpaceOutput,
   relation: "editor",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id }),
   baseRisk: 2,
@@ -83,15 +109,16 @@ export const spaceCreate = defineOp({
     await assertTags(c, ctx.principal, ctx.actByPrincipal, input.defaultTags);
     const id = ulid();
     const last = await c.query<{ sort_key: string }>(
-      "select sort_key from spaces where workspace_id = $1 order by sort_key collate \"C\" desc limit 1",
+      `select sort_key from spaces where workspace_id = $1 and deleted_at is null
+        order by sort_key collate "C" desc limit 1`,
       [ctx.principal.workspace_id],
     );
     const sortKey = keyBetween(last.rows[0]?.sort_key ?? null, null);
 
-    await c.query(
-      `insert into spaces (id, workspace_id, name, sort_key, created_by, default_tags, default_sensitivity)
-       values ($1,$2,$3,$4,$5,$6,$7)`,
-      [id, ctx.principal.workspace_id, input.name, sortKey, ctx.principal.id, input.defaultTags, input.defaultSensitivity],
+    const created = await c.query<SpaceRow>(
+      `insert into spaces (id, workspace_id, name, sort_key, created_by, default_tags, default_sensitivity, icon)
+       values ($1,$2,$3,$4,$5,$6,$7,$8) returning *`,
+      [id, ctx.principal.workspace_id, input.name, sortKey, ctx.principal.id, input.defaultTags, input.defaultSensitivity, input.icon ?? null],
     );
     if (ctx.principal.kind === "agent") {
       // 红线约束：Agent 绝不可获得 owner 权限；仅授予 editor，并由其人类 owner 接管空间 owner
@@ -119,7 +146,7 @@ export const spaceCreate = defineOp({
     }
 
 
-    const change = await recordChange(c, ctx, {
+    await recordChange(c, ctx, {
       op: "space.create",
       riskClass: 2,
       nodeId: null,
@@ -127,9 +154,7 @@ export const spaceCreate = defineOp({
       inverse: { kind: "space.remove", spaceId: id },
     });
 
-    return {
-      space: { id, ...input, sortKey, createdAt: change.created_at.toISOString() },
-    };
+    return { space: toSpaceView(created.rows[0]!) };
   },
 });
 
@@ -162,7 +187,7 @@ export const workspaceSetAgentsFrozen = defineOp({
       [ctx.principal.workspace_id],
     );
     const prev = prevRes.rows[0];
-    if (!prev) throw new AppError("not_found", "工作空间不存在");
+    if (!prev) throw new AppError("not_found", "工作区不存在");
 
     const updated = await c.query<{
       agents_frozen: boolean;
@@ -230,7 +255,7 @@ export const workspaceGetAgentsFrozen = defineOp({
       [ctx.principal.workspace_id],
     );
     const row = res.rows[0];
-    if (!row) throw new AppError("not_found", "工作空间不存在");
+    if (!row) throw new AppError("not_found", "工作区不存在");
     return {
       workspaceId: ctx.principal.workspace_id,
       agentsFrozen: row.agents_frozen,
@@ -419,33 +444,182 @@ export const spaceDeleteGuideline = defineOp({
 
 export const spaceUpdate = defineOp({
   name: "space.update",
-  title: "Update space defaults",
-  description: "Set the default tags and sensitivity for nodes in a space.",
-  input: z.object({ spaceId: z.string(), defaultTags: TagsSchema.optional(), defaultSensitivity: SensitivitySchema.optional() }),
-  output: z.object({ space: z.custom<SpaceView>() }),
+  title: "更新空间设置",
+  description: "更新空间名称、图标、排序键、默认标签或默认敏感级别。",
+  input: SpaceInput.extend({
+    name: SpaceNameSchema.optional(),
+    icon: SpaceIconSchema.optional(),
+    sortKey: z.string().min(1).max(200).regex(/^[0-9A-Za-z]+$/).optional(),
+    defaultTags: TagsSchema.optional(),
+    defaultSensitivity: SensitivitySchema.optional(),
+  }),
+  output: SpaceOutput,
   relation: "owner",
-  target: (input) => ({ type: "space", id: input.spaceId }),
+  target: spaceTarget,
   baseRisk: 2,
   reversible: false,
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    // The space_tags_epoch trigger bumps the workspace grant epoch when a default changes.
-    const result = await c.query<{ id: string; name: string; sort_key: string; default_tags: string[]; default_sensitivity: Sensitivity; created_at: Date }>(
-      `update spaces set default_tags = coalesce($2, default_tags),
-          default_sensitivity = coalesce($3, default_sensitivity) where id = $1 returning *`,
-      [input.spaceId, input.defaultTags ?? null, input.defaultSensitivity ?? null],
+    const { spaceId, name, icon, sortKey, defaultTags, defaultSensitivity } = input;
+    const workspaceId = ctx.principal.workspace_id;
+    const before = await lockSpace(c, workspaceId, spaceId);
+    if (!before || before.deleted_at) throw new AppError("not_found", "空间不存在");
+
+    const result = await c.query<SpaceRow>(
+      `update spaces set name = $3, icon = $4, sort_key = $5, default_tags = $6, default_sensitivity = $7
+        where workspace_id = $1 and id = $2 returning *`,
+      [workspaceId, spaceId, name ?? before.name, icon === undefined ? before.icon : icon,
+        sortKey ?? before.sort_key, defaultTags ?? before.default_tags, defaultSensitivity ?? before.default_sensitivity],
     );
-    const row = result.rows[0];
-    if (!row) throw new AppError("not_found", "空间不存在");
-    await recordChange(c, ctx, { op: "space.update", riskClass: 2, nodeId: null, payload: input, inverse: null });
-    return { space: { id: row.id, name: row.name, sortKey: row.sort_key, defaultTags: row.default_tags,
-      defaultSensitivity: row.default_sensitivity, createdAt: row.created_at.toISOString() } };
+    await recordChange(c, ctx, {
+      op: "space.update", riskClass: 2, nodeId: null, payload: input,
+      inverse: null,
+    });
+    return { space: toSpaceView(result.rows[0]!) };
   },
 });
 
-const workspaceTarget = (_input: unknown, ctx: import("../types.js").OpContext) =>
+async function lockSpace(c: PoolClient, workspaceId: string, spaceId: string): Promise<SpaceRow | undefined> {
+  const result = await c.query<SpaceRow>(
+    "select * from spaces where workspace_id = $1 and id = $2 for update",
+    [workspaceId, spaceId],
+  );
+  return result.rows[0];
+}
+
+export async function lockSpaceLifecycle(c: PoolClient, workspaceId: string, spaceId: string): Promise<SpaceRow | undefined> {
+  await lockWorkspaceSetting(c, workspaceId, "space_lifecycle", true);
+  return lockSpace(c, workspaceId, spaceId);
+}
+
+// Check while holding the lifecycle lock so concurrent removals cannot both pass.
+export async function canDeactivateSpace(c: PoolClient, workspaceId: string, space: SpaceRow): Promise<boolean> {
+  if (space.archived_at || space.deleted_at) return true;
+  const other = await c.query(
+    `select 1 from spaces where workspace_id = $1 and id <> $2
+      and archived_at is null and deleted_at is null limit 1`,
+    [workspaceId, space.id],
+  );
+  return other.rowCount === 1;
+}
+
+function defineSpaceLifecycleOp(action: "archive" | "restore" | "delete", title: string, description: string, baseRisk: RiskClass) {
+  const name = `space.${action}`;
+  return defineOp({
+    name, title, description,
+    input: SpaceInput,
+    output: SpaceOutput,
+    relation: "owner",
+    target: (input) => ({ ...spaceTarget(input), includeDeleted: action === "restore" }),
+    baseRisk,
+    reversible: false,
+    mcp: false,
+    humanOnly: true,
+    async execute({ spaceId }, ctx, c) {
+      const workspaceId = ctx.principal.workspace_id;
+      const before = await lockSpaceLifecycle(c, workspaceId, spaceId);
+      if (!before) throw new AppError("not_found", "空间不存在");
+      if (action === "archive" && before.deleted_at) throw new AppError("not_found", "空间已删除");
+      if ((action === "archive" && before.archived_at) || (action === "delete" && before.deleted_at) ||
+          (action === "restore" && !before.archived_at && !before.deleted_at)) {
+        await recordChange(c, ctx, { op: name, riskClass: baseRisk, nodeId: null, payload: { spaceId, unchanged: true }, inverse: null });
+        return { space: toSpaceView(before) };
+      }
+      if (action !== "restore" && !await canDeactivateSpace(c, workspaceId, before)) {
+        throw new AppError("bad_request", "工作区必须至少保留一个活跃空间");
+      }
+
+      const updated = await c.query<SpaceRow>(
+        `update spaces
+            set archived_at = case when $3 = 'archive' then now()
+                                   when $3 = 'restore' and deleted_at is null then null else archived_at end,
+                deleted_at = case when $3 = 'delete' then now() when $3 = 'restore' then null else deleted_at end
+          where workspace_id = $1 and id = $2 returning *`,
+        [workspaceId, spaceId, action],
+      );
+      const after = updated.rows[0]!;
+      await recordChange(c, ctx, {
+        op: name, riskClass: baseRisk, nodeId: null,
+        payload: {
+          spaceId,
+          before: { archivedAt: before.archived_at, deletedAt: before.deleted_at },
+          after: { archivedAt: after.archived_at, deletedAt: after.deleted_at },
+        },
+        inverse: null,
+      });
+      return { space: toSpaceView(after) };
+    },
+  });
+}
+
+export const spaceArchive = defineSpaceLifecycleOp("archive", "归档空间", "归档活跃空间。", 2);
+export const spaceRestore = defineSpaceLifecycleOp("restore", "恢复空间", "取消归档，或将已删除空间恢复到删除前的状态。", 2);
+export const spaceDelete = defineSpaceLifecycleOp("delete", "删除空间", "将空间移入回收站。", 3);
+
+const workspaceTarget = (_input: unknown, ctx: OpContext) =>
   ({ type: "workspace" as const, id: ctx.principal.workspace_id });
+const WorkspaceOutput = z.object({ id: z.string(), slug: z.string(), name: z.string(), createdAt: z.string() });
+
+interface WorkspaceRow {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: Date;
+}
+
+function toWorkspaceView(row: WorkspaceRow) {
+  return { id: row.id, slug: row.slug, name: row.name, createdAt: row.created_at.toISOString() };
+}
+
+export const workspaceGet = defineOp({
+  name: "workspace.get",
+  title: "查询工作区",
+  description: "查询当前工作区的基本信息。",
+  input: z.object({}),
+  output: WorkspaceOutput,
+  relation: "viewer",
+  target: (_input, ctx) => ({ ...workspaceTarget(_input, ctx), anyScope: true }),
+  baseRisk: 0,
+  reversible: false,
+  mcp: true,
+  async execute(_input, ctx, c) {
+    const result = await c.query<WorkspaceRow>(
+      "select id, slug, name, created_at from workspaces where id = $1", [ctx.principal.workspace_id],
+    );
+    const row = result.rows[0];
+    if (!row) throw new AppError("not_found", "工作区不存在");
+    return toWorkspaceView(row);
+  },
+});
+
+export const workspaceUpdate = defineOp({
+  name: "workspace.update",
+  title: "更新工作区",
+  description: "修改当前工作区的名称。",
+  input: z.object({ name: z.string().trim().min(1).max(200) }),
+  output: WorkspaceOutput,
+  relation: "owner",
+  target: workspaceTarget,
+  baseRisk: 2,
+  reversible: false,
+  mcp: false,
+  humanOnly: true,
+  async execute({ name }, ctx, c) {
+    const workspaceId = ctx.principal.workspace_id;
+    const result = await c.query<WorkspaceRow>(
+      "update workspaces set name = $2 where id = $1 returning id, slug, name, created_at", [workspaceId, name],
+    );
+    const row = result.rows[0];
+    if (!row) throw new AppError("not_found", "工作区不存在");
+    await recordChange(c, ctx, {
+      op: "workspace.update", riskClass: 2, nodeId: null, payload: { workspaceId, name },
+      inverse: null,
+    });
+    return toWorkspaceView(row);
+  },
+});
+
 const automationPolicyOutput = z.object({ workspaceId: z.string(), scheduledDispatchEnabled: z.boolean() });
 
 export const workspaceGetAutomationPolicy = defineOp({

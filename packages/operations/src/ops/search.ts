@@ -3,7 +3,7 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { accessSubjects, subjectParams, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, SensitivitySchema, hasWorkspaceRelation, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { accessSubjects, subjectParams, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, SensitivitySchema, hasWorkspaceRelation, liveSpaceExistsSql, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree, subjectsForPrincipal } from "../block-acl.js";
 import { recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
@@ -232,7 +232,7 @@ export const search = defineOp({
         nodeViewerAclExistsSql(`$${params.push(subjectOf(actor.id))}`, "n", false, "$1"),
       ).join(" and ") || "true";
       const nodeMetadata = effectiveNodeTagsSql("n");
-      const filters = [actorAcl];
+      const filters = [liveSpaceExistsSql("n.space_id", "$1"), actorAcl];
       if (page) filters.push("n.type = 'doc'");
       if (input.tags?.length) {
         filters.push(tagsMatchSql(nodeMetadata.tags, `$${params.push(input.tags)}`, `$${params.push(input.tagMatch ?? "all")}`));

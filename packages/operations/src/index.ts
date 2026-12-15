@@ -6,7 +6,7 @@ import { assertDelegatedAccess, assertExpectedRevision, lockWorkspaceSetting } f
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
 import { assessOpRisk } from "./risk.js";
 import { proposalTitle } from "./proposal-title.js";
-import { RELATION_RANK, type AnyOp, type OpContext, type OpMiddleware, type Relation } from "./types.js";
+import { RELATION_RANK, type AnyOp, type OpContext, type OpMiddleware, type Relation, type Target } from "./types.js";
 
 import {
   blockSearch,
@@ -17,6 +17,7 @@ import {
   nodeEdges,
   nodeEmptyTrash,
   nodeGet,
+  nodeGetBatch,
   nodeList,
   nodeListTrash,
   nodeMove,
@@ -34,6 +35,11 @@ import {
   spaceAddGuideline,
   spaceCreate,
   spaceUpdate,
+  spaceArchive,
+  spaceRestore,
+  spaceDelete,
+  workspaceGet,
+  workspaceUpdate,
   workspaceGetAutomationPolicy,
   workspaceSetAutomationPolicy,
   spaceDeleteGuideline,
@@ -67,7 +73,7 @@ import {
   mergeUndoThreeWay,
   type AuditAnchorView,
 } from "./ops/changes.js";
-import { principalList, principalWhoami } from "./ops/principals.js";
+import { principalInvite, principalList, principalSetStatus, principalWhoami } from "./ops/principals.js";
 import { grantCreate, grantExplain, grantList, grantMatrix, grantRevoke } from "./ops/grants.js";
 import {
   blockAclRemove,
@@ -111,6 +117,7 @@ import {
   inboxList,
   inboxMarkMentionRead,
   inboxAckFailedTask,
+  inboxRetryFailedSession,
   inboxReverifyStale,
   sweepExpiredNodes,
   type InboxCounts,
@@ -442,6 +449,8 @@ export {
   enforceAgentQuota,
   type AgentQuota,
 } from "./ops/agents.js";
+export type { NodeMetaView } from "./ops/nodes.js";
+export type { SpaceView } from "./ops/spaces.js";
 export { taskVisibilitySql } from "./ops/tasks.js";
 export {
   MAX_A2A_DELEGATION_DEPTH,
@@ -540,9 +549,16 @@ function withRationale(op: AnyOp): AnyOp {
 const ALL: AnyOp[] = [
   principalWhoami,
   principalList,
+  principalInvite,
+  principalSetStatus,
   spaceList,
   spaceCreate,
   spaceUpdate,
+  spaceArchive,
+  spaceRestore,
+  spaceDelete,
+  workspaceGet,
+  workspaceUpdate,
   workspaceGetAutomationPolicy,
   workspaceSetAutomationPolicy,
   workspaceSetAgentsFrozen,
@@ -552,6 +568,7 @@ const ALL: AnyOp[] = [
   spaceDeleteGuideline,
   nodeCreate,
   nodeGet,
+  nodeGetBatch,
   nodeList,
   nodeSetBlocks,
   nodePatchBlocks,
@@ -627,6 +644,7 @@ const ALL: AnyOp[] = [
   inboxList,
   inboxMarkMentionRead,
   inboxAckFailedTask,
+  inboxRetryFailedSession,
   inboxReverifyStale,
   // M3: 事件订阅（outbox → webhook + 过滤 DSL）
   webhookList,
@@ -681,6 +699,14 @@ const ALL: AnyOp[] = [
   appearanceGet,
   appearanceUpdate,
 ];
+
+// Serialize owner suspensions with workspace grant changes before either checks remaining owners.
+async function lockWorkspaceOwnerChanges(c: PoolClient, opName: string, target: Target, workspaceId: string) {
+  if (target.type === "workspace" && target.id === workspaceId &&
+      (opName === "principal.setStatus" || opName === "grant.create" || opName === "grant.revoke")) {
+    await lockWorkspaceSetting(c, workspaceId, "workspace_owner_changes", true);
+  }
+}
 
 async function assertWorkspaceAcceptsAgentWrites(c: PoolClient, ctx: OpContext): Promise<void> {
   if (ctx.principal.kind !== "agent") return;
@@ -799,18 +825,23 @@ export class OperationRegistry {
     };
     ctx.runOp = async (opName, rawOpInput, opCtx, c) => {
       const innerOp = registry.get(opName);
+      if (innerOp.humanOnly && opCtx.principal.kind !== "human") {
+        throw new AppError("forbidden", `${innerOp.title}只能由人类操作`);
+      }
       const innerParsed = innerOp.input.safeParse(rawOpInput ?? {});
       if (!innerParsed.success) {
         throw new AppError("bad_request", `重放操作 ${opName} 输入校验失败`, innerParsed.error.issues);
       }
       const innerInput = innerParsed.data as never;
+      const innerTarget = innerOp.target(innerInput, opCtx);
+      await lockWorkspaceOwnerChanges(c, opName, innerTarget, opCtx.principal.workspace_id);
       // 按重放身份（提案作者 + 可选触发者 act_by）重新判定权限交集：Agent 或触发者在提案期间可能被暂停或收回授权
       await assertDelegatedAccess(
         c,
         opCtx.principal,
         opCtx.actByPrincipal,
         innerOp.relation,
-        innerOp.target(innerInput, opCtx),
+        innerTarget,
         opCtx.pool,
       );
       if (innerOp.baseRisk !== 0 || !innerOp.readOnly) await assertWorkspaceAcceptsAgentWrites(c, opCtx);
@@ -864,6 +895,7 @@ export class OperationRegistry {
         })
       : await writeTransaction(async (c) => {
       try {
+        await lockWorkspaceOwnerChanges(c, name, target, ctx.principal.workspace_id);
         await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, op.relation, target, ctx.pool);
         await assertWorkspaceAcceptsAgentWrites(c, ctx);
 

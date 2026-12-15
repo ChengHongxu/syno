@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { setWorkspaceContext, withReadClient, withSystemClient, withSystemRead, withWorkspaceClient, type PrincipalRow } from "@syno/db";
 import { AppError, keyBetween, sha256Hex, ulid } from "@syno/shared";
-import { recordChange, type OpContext } from "@syno/operations";
+import { hasWorkspaceRelation, recordChange, type OpContext } from "@syno/operations";
 import {
   PAT_PREFIX,
   SESSION_COOKIE_NAME,
@@ -77,6 +77,7 @@ async function createSession(c: PoolClient, req: FastifyRequest, principalId: st
          from credentials cr join principals p on p.id = cr.principal_id
         where cr.id = $2 and p.id = $3 and p.kind = 'human' and p.status = 'active'
           and cr.revoked_at is null and (cr.expires_at is null or cr.expires_at > now())
+       for share of p
        returning expires_at
      )
      select ceil(extract(epoch from expires_at - now()))::int as max_age from created`,
@@ -339,6 +340,69 @@ export function registerPasswordAuthRoutes(
     return reply.send({ ok: true });
   });
 
+  app.post<{ Params: { principalId: string } }>("/api/auth/members/:principalId/password", async (req, reply) => {
+    const auth = await resolveReq(req);
+    if (!auth) throw new AppError("unauthorized", "缺少或无效的凭据");
+    if (auth.principal.kind !== "human") throw new AppError("forbidden", "需要工作区所有者权限");
+    const { principalId } = req.params;
+    const { email: requestedEmail, password } = (req.body ?? {}) as { email?: unknown; password?: unknown };
+    if (typeof password !== "string" || password.length < 8 || password.length > 1024) {
+      throw new AppError("bad_request", "密码长度需要为 8–1024 位");
+    }
+    if (requestedEmail !== undefined && typeof requestedEmail !== "string") {
+      throw new AppError("bad_request", "请输入有效的邮箱地址");
+    }
+
+    const workspaceId = auth.principal.workspace_id;
+    try {
+      const email = await withWorkspaceClient(pool, workspaceId, async (c) => {
+        if (!await hasWorkspaceRelation(c, auth.principal, "owner") ||
+            (auth.actByPrincipal && !await hasWorkspaceRelation(c, auth.actByPrincipal, "owner"))) {
+          throw new AppError("forbidden", "需要工作区所有者权限");
+        }
+        // Serialize provisioning with credential inserts and browser session creation.
+        const member = await c.query<{ email: string | null }>(
+          `select email from principals where workspace_id = $1 and id = $2 and kind = 'human' and status = 'active'
+            for update`, [workspaceId, principalId],
+        );
+        if (!member.rows[0]) throw new AppError("not_found", "活跃人类成员不存在");
+        const { rows: [eligibility] } = await c.query<{ initialized: boolean }>(
+          `select exists (select 1 from credentials where principal_id = $1 and revoked_at is null)
+               or exists (select 1 from human_sessions where principal_id = $1)
+               or exists (select 1 from sso_sessions where principal_id = $1) as initialized`,
+          [principalId],
+        );
+        if (eligibility?.initialized) throw new AppError("conflict", "成员已有登录凭据或登录记录，无法设置初始密码");
+        const email = (requestedEmail ?? member.rows[0].email ?? "").trim().toLowerCase();
+        if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new AppError("bad_request", "请输入有效的邮箱地址");
+        }
+
+        const pwHash = await hashPassword(password);
+        await c.query("update principals set email = $2 where id = $1", [principalId, email]);
+        await c.query(
+          `insert into credentials (id, principal_id, kind, label, token_hash)
+           values ($1, $2, 'password', '邮箱密码凭据 (Argon2id)', $3)`,
+          [ulid(), principalId, pwHash],
+        );
+        await recordChange(c, {
+          principal: auth.principal, actByPrincipal: auth.actByPrincipal,
+          credentialId: auth.credentialId, sessionId: null, pool, traceId: ulid(), audit: { audited: false },
+        }, {
+          op: "auth.setMemberPassword", riskClass: 3, nodeId: null, payload: { principalId }, inverse: null,
+        });
+        return email;
+      });
+      invalidateAuthCache(principalId);
+      return reply.send({ ok: true, email });
+    } catch (e) {
+      if ((e as { constraint?: string }).constraint === "principals_ws_email_uniq") {
+        return reply.code(409).send({ error: { code: "conflict", message: "该邮箱已被工作区内其他成员绑定" } });
+      }
+      throw e;
+    }
+  });
+
   // 当前登录的人类主体设置或修改自己的邮箱与密码（Argon2id）
   app.post("/api/auth/set-password", async (req, reply) => {
     const auth = await resolveReq(req);
@@ -371,6 +435,8 @@ export function registerPasswordAuthRoutes(
     const pwHash = await hashPassword(password);
     try {
       await withWorkspaceClient(pool, auth.principal.workspace_id, async (c) => {
+        const principal = await c.query("select 1 from principals where id = $1 and status = 'active' for no key update", [auth.principal.id]);
+        if (!principal.rowCount) throw new AppError("unauthorized", "登录凭据已失效");
         const existingPw = await c.query<{ id: string; token_hash: string }>(
           `select id, token_hash from credentials
             where principal_id = $1 and kind = 'password' and revoked_at is null

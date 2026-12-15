@@ -186,7 +186,7 @@ export async function resolveTargetChain(
       `select s.id, s.name, s.workspace_id, s.default_tags, w.name as workspace_name
          from spaces s
          join workspaces w on w.id = s.workspace_id
-        where s.id = $1`,
+        where s.id = $1 ${target.includeDeleted ? "" : "and s.deleted_at is null"}`,
       [target.id],
     );
     const row = space.rows[0];
@@ -235,7 +235,7 @@ export async function resolveTargetChain(
        from nodes leaf
        cross join lateral node_acl_ancestors(leaf.workspace_id, leaf.space_id, leaf.id, leaf.parent_id) anc
        join nodes n on n.id = anc.id
-       join spaces s on s.id = leaf.space_id
+       join spaces s on s.id = leaf.space_id and s.workspace_id = leaf.workspace_id and s.deleted_at is null
        join workspaces w on w.id = leaf.workspace_id
       where leaf.id = $1
       order by anc.depth asc`,
@@ -357,20 +357,25 @@ export function spaceDefaultTagsSql(space: string, workspace: string) {
     where tag_space.id = (${space}) and tag_space.workspace_id = ${workspace})`;
 }
 
+export function liveSpaceExistsSql(space: string, workspace: string): string {
+  return `exists (select 1 from spaces live_space where live_space.id = (${space})
+    and live_space.workspace_id = ${workspace} and live_space.deleted_at is null)`;
+}
+
 export function spaceGrantExistsSql(subject: string, needed: Relation, space: string, workspace: string): string {
   return grantExistsSql(subject, ALL_RELATIONS.filter((relation) => relationImplies(relation, needed)), workspace,
     `g.object in ('workspace:' || ${workspace}, 'space:' || (${space}))`);
 }
 
-export function spaceItemAclSql(subjects: string[], needed: Relation, space: string, workspace: string, tags: string) {
+export function spaceItemAclSql(subjects: string[], needed: Relation, space: string, workspace: string, tags = "item_space.default_tags") {
   return `exists (select 1 from spaces item_space where item_space.id = (${space}) and item_space.workspace_id = ${workspace}
+    and item_space.deleted_at is null
     and ${subjects.map((subject) => `(${spaceGrantExistsSql(subject, needed, "item_space.id", workspace)}
       and ${subjectAllowsTagsSql(subject, workspace, tags)})`).join(" and ")})`;
 }
 
 export function spaceAclExistsSql(subject: string, needed: Relation, space: string, workspace: string): string {
-  return `(${spaceGrantExistsSql(subject, needed, space, workspace)}
-    and ${subjectAllowsTagsSql(subject, workspace, spaceDefaultTagsSql(space, workspace))})`;
+  return spaceItemAclSql([subject], needed, space, workspace);
 }
 
 export function accessSubjects(
@@ -385,12 +390,12 @@ export function accessSubjects(
 /** Spaces are discoverable through a space grant or a node visible to every actor. */
 export function visibleSpaceSql(subjectParams: string[], spaceAlias = "s"): string {
   const direct = allSubjectsViewSpaceSql(subjectParams, `${spaceAlias}.id`, `${spaceAlias}.workspace_id`);
-  return `(${direct} or exists (
+  return `(${spaceAlias}.deleted_at is null and (${direct} or exists (
     select 1 from nodes visible_node
      where visible_node.workspace_id = ${spaceAlias}.workspace_id
        and visible_node.space_id = ${spaceAlias}.id and visible_node.deleted_at is null
        and ${allSubjectsViewNodeSql(subjectParams, "visible_node")}
-  ))`;
+  )))`;
 }
 
 /** 实时授权沿当前祖先链计算，避免投影因节点移动、删除或授权过期而产生陈旧权限。 */
@@ -408,7 +413,8 @@ export function nodeAclExistsSql(
   const inherited = grantExistsSql(subjectParam, allowedRelations, workspace,
     `g.object in (select 'node:' || a.id from node_acl_ancestors(
       ${workspace}, ${space}, ${nodeAlias}.id, ${nodeAlias}.parent_id) a)`);
-  return `((${direct} or ${inherited}) and ${subjectAllowsTagsSql(subjectParam, workspace, effectiveNodeTagsSql(nodeAlias).tags)})`;
+  return `(${liveSpaceExistsSql(space, workspace)} and (${direct} or ${inherited})
+    and ${subjectAllowsTagsSql(subjectParam, workspace, effectiveNodeTagsSql(nodeAlias).tags)})`;
 }
 
 export function nodeViewerAclExistsSql(

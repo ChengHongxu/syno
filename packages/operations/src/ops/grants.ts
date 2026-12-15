@@ -296,7 +296,7 @@ export const grantRevoke = defineOp({
   },
 });
 
-async function assertRemainingWorkspaceHumanOwner(
+export async function assertRemainingWorkspaceHumanOwner(
   c: PoolClient,
   workspaceId: string,
   excludingSubject: string,

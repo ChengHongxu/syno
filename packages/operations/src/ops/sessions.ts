@@ -11,6 +11,7 @@ import { hasNodesPlainTextColumn } from "../plain-text.js";
 import { clearDeletedRecordRelations, restoreRecordRelations } from "./collections.js";
 import { restoreNodeProps, type NodePropsInverse } from "./nodes.js";
 import { computeThreeWayUndoDoc } from "./changes.js";
+import { canDeactivateSpace, lockSpaceLifecycle } from "./spaces.js";
 
 export interface SessionView {
   id: string;
@@ -459,11 +460,16 @@ export const sessionUndo = defineOp({
         );
         reverted++;
       } else if (inv.kind === "space.remove" && inv.spaceId) {
-        await c.query("select id from spaces where workspace_id = $1 and id = $2 for update", [ctx.principal.workspace_id, inv.spaceId]);
+        const workspaceId = ctx.principal.workspace_id;
+        const space = await lockSpaceLifecycle(c, workspaceId, inv.spaceId);
+        if (!space || !await canDeactivateSpace(c, workspaceId, space)) {
+          skipped++;
+          continue;
+        }
         const removed = await c.query(`delete from spaces s where s.workspace_id = $1 and s.id = $2
           and not exists (select 1 from nodes n where n.workspace_id = s.workspace_id and n.space_id = s.id and n.deleted_at is null)
           and not exists (select 1 from memories m where m.workspace_id = s.workspace_id and m.space_id = s.id)`,
-        [ctx.principal.workspace_id, inv.spaceId]);
+        [workspaceId, inv.spaceId]);
         if (removed.rowCount) {
           reverted++;
         } else {
@@ -534,7 +540,7 @@ export const sessionFail = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const row = await c.query<SessionRow>(
-      "select * from agent_sessions where id = $1 and workspace_id = $2",
+      "select * from agent_sessions where id = $1 and workspace_id = $2 for update",
       [input.sessionId, ctx.principal.workspace_id],
     );
     const session = row.rows[0];
@@ -563,6 +569,11 @@ export const sessionFail = defineOp({
         returning *`,
       [input.sessionId, input.errorMessage.trim(), input.failedOp ?? null, input.nodeId ?? null],
     );
+    // The session target FK is cleared on purge. Keep the original scope in the audit chain.
+    await recordChange(c, { ...ctx, sessionId: session.id }, {
+      op: "session.fail", riskClass: 0, nodeId: input.nodeId ?? null,
+      payload: { sessionId: session.id }, inverse: null,
+    });
     return { session: toSessionView(updated.rows[0]!) };
   },
 });
