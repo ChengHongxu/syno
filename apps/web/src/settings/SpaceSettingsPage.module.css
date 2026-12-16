@@ -5,6 +5,11 @@
   color: var(--ink);
 }
 
+.page,
+.listPanel {
+  container-type: size;
+}
+
 .body {
   padding: var(--space-xl) var(--space-2xl);
 }
@@ -55,8 +60,17 @@
   font-size: var(--text-lg);
 }
 
-.iconAnchor > :global([role="dialog"]) {
+.iconAnchor :global([role="dialog"]) {
+  display: flex;
+  flex-direction: column;
+  top: calc(100% + var(--space-6));
   width: min(320px, calc(100vw - 48px - 2 * var(--space-lg) - var(--space-xs)));
+  max-height: calc(100cqh - var(--control-lg) - var(--space-md));
+  scroll-margin-block-start: calc(var(--control-lg) + var(--space-6));
+}
+
+.iconAnchor :global([role="dialog"]) > :not(:last-child) {
+  flex-shrink: 0;
 }
 
 .iconAnchor :global([data-emoji]) {

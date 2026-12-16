@@ -1033,8 +1033,7 @@ a.navItem:focus-visible,
   scrollbar-color: var(--hairline) transparent;
 }
 
-.canvasScroll[data-graph],
-.canvasScroll[data-settings] {
+.canvasScroll[data-graph] {
   display: flex;
   min-height: 0;
   padding: 0;

@@ -1,6 +1,6 @@
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { Badge, Button, Input } from "@syno/ui";
-import { lazy, Suspense, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { Badge, Button, dismissOverlayOnEscape, Input, registerOverlay } from "@syno/ui";
+import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { ImageIcon } from "../components/icons.tsx";
 import { callOp } from "../lib/api.ts";
 import { SPACE_LABEL } from "../lib/domain-labels.ts";
@@ -12,6 +12,11 @@ import styles from "./ManagementPanel.module.css";
 import identityStyles from "./SpaceSettingsPage.module.css";
 
 const IconPicker = lazy(() => import("../editor/identity/IconPicker.tsx"));
+const noop = () => {};
+
+function revealIconPicker(wrapper: HTMLDivElement | null) {
+  wrapper?.firstElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
 
 export function SpaceIconField({ icon, disabled, onChange }: {
   icon: string | null;
@@ -19,30 +24,48 @@ export function SpaceIconField({ icon, disabled, onChange }: {
   onChange: (icon: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const overlayId = useId();
+  const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
-  function closeAndFocus() {
+  const closeAndFocus = useCallback(() => {
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
-  }
+  }, []);
+
+  useLayoutEffect(() => {
+    const content = anchor.current;
+    if (!open || disabled || !content) return;
+    const unregister = registerOverlay({ id: overlayId, content, opener: trigger.current });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(overlayId, event, closeAndFocus);
+    const onMouseDown = (event: globalThis.MouseEvent) => {
+      if (!content.contains(event.target as Node)) setOpen(false);
+    };
+    // Capture Escape even when focus has moved to another control in settings.
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("mousedown", onMouseDown);
+      unregister();
+    };
+  }, [open, disabled, overlayId, closeAndFocus]);
 
   return (
-    <div className={identityStyles.iconField} onKeyDown={(event) => {
-      if (event.key !== "Escape" || !open) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeAndFocus();
-    }}>
+    <div className={identityStyles.iconField}>
       <span>图标</span>
-      <div className={identityStyles.iconAnchor}>
+      <div className={identityStyles.iconAnchor} ref={anchor}>
         <Button ref={trigger} type="button" variant="default" className={identityStyles.iconButton}
           disabled={disabled} aria-label={`${icon ? "更改" : "选择"}${SPACE_LABEL}图标`} aria-expanded={open} aria-haspopup="dialog"
-          onMouseDown={(event) => { if (open) event.stopPropagation(); }} onClick={() => setOpen((value) => !value)}>
+          onClick={() => setOpen((value) => !value)}>
           {icon || <ImageIcon size={16} />}
         </Button>
         {open && !disabled && (
           <Suspense fallback={null}>
-            <IconPicker currentIcon={icon} onSelect={(value) => { onChange(value); closeAndFocus(); }} onClose={() => setOpen(false)} />
+            <div ref={revealIconPicker}>
+              {/* The surrounding field owns dismissal while the picker is in the settings overlay stack. */}
+              <IconPicker currentIcon={icon} onSelect={(value) => { onChange(value); closeAndFocus(); }} onClose={noop} />
+            </div>
           </Suspense>
         )}
       </div>
@@ -90,7 +113,7 @@ export default function SpacesPanel({ token, spaceId, embedded, onNavigate, onSp
   }
 
   return (
-    <section className={`${styles.panel} ${styles.stack}`} aria-label={`${SPACE_LABEL}管理`}>
+    <section className={`${styles.panel} ${styles.stack} ${identityStyles.listPanel}`} aria-label={`${SPACE_LABEL}管理`}>
       <h2 className={styles.title}>{SPACE_LABEL}管理</h2>
       <form className={styles.form} onSubmit={(event) => void create(event)}>
         <div className={identityStyles.identityFields}>
