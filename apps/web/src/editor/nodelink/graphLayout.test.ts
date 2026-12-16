@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendOrphanRings, computeFitView, computeGraphLayout, isOrphan, NODE_HALO, placeGraphLabels, shouldShowLabel } from "./graphLayout.ts";
+import { appendOrphanRings, computeFitView, computeGraphLayout, graphLabelHubs, isOrphan, NODE_HALO, placeGraphLabels, shouldShowLabel } from "./graphLayout.ts";
 import type { GraphLayoutEdge, GraphLayoutNode, GraphPosition } from "./graphLayout.ts";
 
 function makeGraph(count: number, coreCount: number, pairs: Iterable<readonly [number, number]>) {
@@ -119,6 +119,7 @@ test("fits the true circle bounds of a translated graph in wide, narrow and tiny
 
 test("reveals contextual labels at any zoom, hubs at medium zoom and other labels above the threshold", () => {
   assert.equal(shouldShowLabel({ scale: 0.5, degree: 6 }), false);
+  assert.equal(shouldShowLabel({ scale: 0.4, degree: 2, isHub: true }), true);
   for (const flag of ["isCenter", "isFocused", "isNeighbor", "isSearchMatch"]) {
     assert.equal(shouldShowLabel({ scale: 0.2, degree: 0, [flag]: true }), true);
   }
@@ -128,6 +129,29 @@ test("reveals contextual labels at any zoom, hubs at medium zoom and other label
   assert.equal(shouldShowLabel({ scale: 1.65, degree: 0 }), true);
 });
 
+
+test("labels the highest-degree nodes in a fitted 40–60% view with sparse connections", () => {
+  const core = computeGraphLayout(nodes.map((node, index) => ({ ...node, title: `页面 ${index}` })), edges);
+  const hubs = graphLabelHubs(core);
+  assert.equal(hubs.size, 8);
+  assert.equal([...hubs][0], "page-0");
+  assert.deepEqual([...graphLabelHubs(core.toReversed())], [...hubs]);
+  assert.equal(graphLabelHubs(nodes.filter((node) => isOrphan(node))).size, 0);
+
+  const width = 610;
+  const height = 525;
+  const fit = computeFitView(core, width, height);
+  assert.ok(0.4 <= fit.scale && fit.scale <= 0.6, `fit scale was ${fit.scale}`);
+  const labels = placeGraphLabels(core, fit, width, height, (node) =>
+    shouldShowLabel({ scale: fit.scale, degree: node.degree, isHub: hubs.has(node.id) }) ? 0 : Infinity);
+  assert.equal(labels[0]?.id, "page-0");
+  assert.ok(labels.length > 1 && labels.length <= hubs.size);
+  for (const [index, label] of labels.entries()) {
+    for (const other of labels.slice(index + 1)) {
+      assert.ok(label.right <= other.left || label.left >= other.right || label.bottom <= other.top || label.top >= other.bottom);
+    }
+  }
+});
 
 test("keeps labels clear of non-candidate circles, including a circle clipped by the viewport", () => {
   const nodes = [
@@ -141,6 +165,21 @@ test("keeps labels clear of non-candidate circles, including a circle clipped by
   const withBlocker = placeGraphLabels(nodes, view, 240, 240, rank);
   assert.equal(withBlocker.length, 1);
   assert.ok(withBlocker[0]!.y < 100);
+});
+
+test("nudges a zoomed-out hub label clear of nearby nodes on a narrow canvas", () => {
+  const nodes = [
+    { id: "hub", title: "目标 C", degree: 4, x: 500, y: 500, r: 7 },
+    { id: "below", title: "下", degree: 1, x: 390, y: 580, r: 7 },
+    { id: "above", title: "上", degree: 1, x: 500, y: 420, r: 7 },
+    { id: "left", title: "左", degree: 1, x: 330, y: 500, r: 7 },
+    { id: "right", title: "右", degree: 1, x: 670, y: 500, r: 7 },
+  ];
+  const labels = placeGraphLabels(nodes, { scale: 0.2, tx: 0, ty: 0 }, 230, 200,
+    (node) => node.id === "hub" ? 0 : Infinity);
+  assert.equal(labels[0]?.text, "目标 C");
+  assert.ok(labels[0]!.x > 100 && labels[0]!.y > 100);
+  assert.ok(labels[0]!.left > 78 + (7 + NODE_HALO) * 0.2 + 1);
 });
 
 test("keeps extra room for the labels' paint strokes and places search labels first", () => {
