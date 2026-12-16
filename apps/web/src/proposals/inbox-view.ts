@@ -19,6 +19,16 @@ export function inboxViewRoute(category: CategoryTab, spaceFilter: string): Rout
   };
 }
 
+export function inboxCategoryTabs(counts: InboxCountsLike, openCount: number | string = counts.proposals) {
+  return [
+    { value: "proposals", label: "待批提案", count: counts.proposals > 0 ? openCount : undefined },
+    { value: "stale", label: "过期知识", count: counts.stale || undefined },
+    { value: "failedTasks", label: "异常执行", count: counts.failedTasks || undefined },
+    { value: "memories", label: "记忆", count: counts.memoryCandidates || undefined },
+    { value: "mentions", label: "提及", count: counts.mentions || undefined },
+  ] satisfies Array<{ value: CategoryTab; label: string; count?: number | string }>;
+}
+
 export function firstPendingCategory(counts: InboxCountsLike): CategoryTab {
   if (counts.proposals > 0) return "proposals";
   if (counts.memoryCandidates) return "memories";

@@ -31,7 +31,8 @@ const ORPHAN_SPACING = 72;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 export const NODE_HALO = 8;
 const LABEL_STROKE_PADDING = 3;
-const LABEL_HALF_HEIGHT = 9 + LABEL_STROKE_PADDING;
+const LABEL_HALF_HEIGHT = 8 + LABEL_STROKE_PADDING;
+const LABEL_NEARBY_OFFSET = 16;
 
 function compareId(a: GraphLayoutNode, b: GraphLayoutNode) {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -240,15 +241,23 @@ export function computeFitView(
   return { scale, tx: width / 2 - (left + right) / 2 * scale, ty: height / 2 - (top + bottom) / 2 * scale };
 }
 
-export function shouldShowLabel({ scale, degree, isCenter, isFocused, isNeighbor, isSearchMatch }: {
+export function graphLabelHubs(nodes: readonly GraphLayoutNode[]): ReadonlySet<string> {
+  const top = nodes.filter(({ degree }) => degree > 0)
+    .sort((a, b) => b.degree - a.degree || compareId(a, b))
+    .slice(0, 8);
+  return new Set(top.map(({ id }) => id));
+}
+
+export function shouldShowLabel({ scale, degree, isHub, isCenter, isFocused, isNeighbor, isSearchMatch }: {
   scale: number;
   degree: number;
+  isHub?: boolean;
   isCenter?: boolean;
   isFocused?: boolean;
   isNeighbor?: boolean;
   isSearchMatch?: boolean;
 }): boolean {
-  return Boolean(isCenter || isFocused || isNeighbor || isSearchMatch || scale >= 1.65 || (scale >= 0.65 && degree >= 4));
+  return Boolean(isCenter || isFocused || isNeighbor || isSearchMatch || isHub || scale >= 1.65 || (scale >= 0.65 && degree >= 4));
 }
 
 interface Rectangle {
@@ -292,15 +301,20 @@ export function placeGraphLabels<Node extends GraphLayoutNode & GraphPosition & 
   for (const { node, x, y, radius } of candidates) {
     const characters = Array.from(node.title);
     const text = characters.length > 12 ? `${characters.slice(0, 11).join("")}…` : node.title;
-    // Budget one full-width glyph per character, plus the paper stroke on both sides.
-    const halfWidth = Math.min(characters.length, 12) * 7 + LABEL_STROKE_PADDING;
+    // Budget a full-width glyph for CJK and a narrower one for basic Latin, plus the paper stroke.
+    const halfWidth = Array.from(text).reduce((width, char) => width + (/[a-z0-9 ]/i.test(char) ? 6 : 7), LABEL_STROKE_PADDING);
     if (halfWidth * 2 > width) continue;
-    const labelX = Math.max(halfWidth, Math.min(width - halfWidth, x));
+    const fitX = (target: number) => Math.max(halfWidth, Math.min(width - halfWidth, target));
+    const labelX = fitX(x);
     const verticalOffset = radius + LABEL_HALF_HEIGHT + 1;
     const horizontalOffset = radius + halfWidth + 1;
     const anchors = [
       [labelX, y + verticalOffset], [labelX, y - verticalOffset],
       [x + horizontalOffset, y], [x - horizontalOffset, y],
+      [fitX(x + LABEL_NEARBY_OFFSET), y + verticalOffset], [fitX(x - LABEL_NEARBY_OFFSET), y + verticalOffset],
+      [fitX(x + LABEL_NEARBY_OFFSET), y - verticalOffset], [fitX(x - LABEL_NEARBY_OFFSET), y - verticalOffset],
+      [labelX, y + verticalOffset + LABEL_NEARBY_OFFSET], [labelX, y - verticalOffset - LABEL_NEARBY_OFFSET],
+      [x + horizontalOffset + LABEL_NEARBY_OFFSET, y], [x - horizontalOffset - LABEL_NEARBY_OFFSET, y],
     ] as const;
     for (const [labelX, labelY] of anchors) {
       const label = {

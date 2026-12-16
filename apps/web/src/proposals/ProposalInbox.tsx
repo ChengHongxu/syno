@@ -1,13 +1,13 @@
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
-import { Badge, Button, Checkbox, EmptyState, Input, Modal, SpaceFilterControl, Tabs, type BadgeTone } from "@syno/ui";
-import { useState, useEffect, useMemo, useCallback, useRef, type TouchEvent } from "react";
+import { Badge, Button, Checkbox, EmptyState, Input, Modal, Select, Tabs, type BadgeTone } from "@syno/ui";
+import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode, type TouchEvent } from "react";
 import { callOp, invalidateOpCache, SynoApiError } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 // Keep these inbox-only formatters out of the entry chunk that already uses the common labels.
 import { formatAgentTrustLevel, formatRiskEscalation, formatRiskLevel } from "../lib/domain-labels.ts?inbox";
 import { AppLink } from "../router/AppLink.tsx";
 import { navigate, useRoute } from "../router/router.ts";
-import { ALL_SPACES, failedSessionRetryError, firstPendingCategory, inboxViewRoute, readInboxView, proposalWindowCount, recordedTrustLevel, trustScopeKey } from "./inbox-view.ts";
+import { ALL_SPACES, failedSessionRetryError, firstPendingCategory, inboxCategoryTabs, inboxViewRoute, readInboxView, proposalWindowCount, recordedTrustLevel, trustScopeKey } from "./inbox-view.ts";
 import styles from "./ProposalInbox.module.css";
 import ProposalDiff, {
   ProposalResolutionView,
@@ -43,6 +43,20 @@ const STATUS_TONES: Record<string, BadgeTone> = {
 
 function StatusBadge({ status, children }: { status: string; children: string }) {
   return <Badge tone={STATUS_TONES[status]}>{children}</Badge>;
+}
+
+function MetaField({ label, children, wide, testId }: {
+  label: string;
+  children: ReactNode;
+  wide?: boolean;
+  testId?: string;
+}) {
+  return (
+    <div className={wide ? styles.metaNote : undefined}>
+      <dt>{label}</dt>
+      <dd data-testid={testId}>{children}</dd>
+    </div>
+  );
 }
 
 function RiskBadge({ riskClass, baseRisk, riskReasons }: Pick<Proposal, "riskClass" | "baseRisk" | "riskReasons">) {
@@ -960,6 +974,7 @@ export default function ProposalInbox({
     : resolvedWindow.truncated
       ? `最近 ${RECENT_PROPOSAL_LIMIT} 份提案中，${isFilteredBySpace ? filterSpaceLabel : ""}无已处理记录。`
       : `${isFilteredBySpace ? filterSpaceLabel : ""}暂无已处理提案记录`;
+  const loaded = !loading && !loadError;
   const showSpaceFilter = spaces.length > 0 || isFilteredBySpace;
   const confirmAction = dialogState?.kind === "batch"
     ? (dialogState.action === "approve" ? "批量批准" : "批量拒绝")
@@ -975,7 +990,7 @@ export default function ProposalInbox({
       <header className={styles.header}>
         <div className={styles.headerLeft}>
           <h2>收件箱</h2>
-          {!loading && !loadError && (
+          {loaded && displayCounts.total > 0 && (
             <Badge
               data-testid="inbox-header-badge"
               aria-label={`${partialOpenCount ? "至少 " : ""}${displayCounts.total} 条待处理`}
@@ -984,18 +999,127 @@ export default function ProposalInbox({
             </Badge>
           )}
         </div>
-        {showSpaceFilter && (
-          <div className={styles.headerActions} data-testid="inbox-space-filter">
-            <SpaceFilterControl
-              aria-label={`按${SPACE_LABEL}筛选收件箱`}
-              spaces={isFilteredBySpace && !activeFilterSpaceName
-                ? [...orderedSpaceOptions, { id: spaceFilter, name: filterSpaceLabel }]
-                : orderedSpaceOptions}
-              value={isFilteredBySpace ? spaceFilter : null}
-              onChange={(id) => setSpaceFilter(id ?? ALL_SPACES)}
-            />
+        {loaded && (
+          <div className={styles.categoryBar}>
+            <Tabs aria-label="收件箱分类" value={category}
+              options={inboxCategoryTabs(displayCounts, openCount).map(({ value, label, count }) => ({
+                value,
+                label: count === undefined ? label : <>{label} <Badge>{count}</Badge></>,
+              }))}
+              onChange={(next) => { if (next !== category) navigate(inboxViewRoute(next, spaceFilter)); }} />
           </div>
         )}
+        <div className={styles.headerActions}>
+          {showSpaceFilter && (
+            <div className={styles.spaceFilter} data-testid="inbox-space-filter">
+              <Select label={`按${SPACE_LABEL}筛选收件箱`} size="sm" value={spaceFilter}
+                options={[
+                  { value: ALL_SPACES, label: `全部${SPACE_LABEL}` },
+                  ...orderedSpaceOptions.map(({ id, name }) => ({ value: id, label: name })),
+                  ...(isFilteredBySpace && !activeFilterSpaceName ? [{ value: spaceFilter, label: filterSpaceLabel }] : []),
+                ]}
+                onChange={(id) => { if (typeof id === "string") setSpaceFilter(id); }} />
+            </div>
+          )}
+          {loaded && category === "proposals" && (
+            <Tabs aria-label="提案状态筛选" value={proposalFilter}
+              options={[
+                { value: "open", label: <>待处理 {openCount !== 0 && <Badge>{openCount}</Badge>}</> },
+                { value: "resolved", label: <>已处理 {resolvedWindow.label !== 0 && <Badge>{resolvedWindow.label}</Badge>}</> },
+              ]}
+              onChange={(next) => {
+                setProposalFilter(next);
+                setSelectedProposalId(null);
+                setMobilePane("list");
+              }} />
+          )}
+          {loaded && category === "mentions" && (
+            <>
+              <Tabs aria-label="提及筛选" value={mentionFilter}
+                options={[
+                  { value: "unread", label: "未读", count: filteredUnreadMentionIds.length || undefined },
+                  { value: "all", label: "全部", count: filteredMentions.length || undefined },
+                ]}
+                onChange={(next) => {
+                  setMentionFilter(next);
+                  setSelectedMentionId(null);
+                  setMobilePane("list");
+                }} />
+              <Button
+                type="button"
+                variant="secondary" size="sm"
+                disabled={actionLoading || filteredUnreadMentionIds.length === 0}
+                onClick={() =>
+                  void markMentionRead(
+                    spaceFilter === ALL_SPACES ? undefined : filteredUnreadMentionIds,
+                  )
+                }
+              >
+                {isFilteredBySpace ? `当前${SPACE_LABEL}标为已读` : "全部标为已读"}
+              </Button>
+            </>
+          )}
+          {loaded && category === "failedTasks" && (
+            <>
+              <Tabs aria-label="异常执行筛选" value={failedFilter}
+                options={[
+                  { value: "unacked", label: "待处理", count: filteredUnackedSessionIds.length || undefined },
+                  { value: "all", label: "全部", count: filteredFailedTasks.length || undefined },
+                ]}
+                onChange={(next) => {
+                  setFailedFilter(next);
+                  setSelectedSessionId(null);
+                  setMobilePane("list");
+                }} />
+              <Button
+                type="button"
+                variant="secondary" size="sm"
+                disabled={actionLoading || filteredUnackedSessionIds.length === 0}
+                onClick={() =>
+                  void ackFailedTasks(
+                    spaceFilter === ALL_SPACES ? undefined : filteredUnackedSessionIds,
+                  )
+                }
+              >
+                {isFilteredBySpace ? `当前${SPACE_LABEL}全部归档` : "全部确认归档"}
+              </Button>
+              <AgentsTaskQueueLink />
+            </>
+          )}
+          {loaded && category === "stale" && (
+            <div className={styles.subActions}>
+              <Button type="button" variant="secondary" size="sm"
+                disabled={actionLoading || filteredStaleNodes.length === 0}
+                onClick={() => setCheckedStaleIds(new Set(allStaleChecked ? [] : filteredStaleNodes.map((item) => item.nodeId)))}>
+                {allStaleChecked ? "取消全选" : "全选本页"}
+              </Button>
+              <span className={styles.subSummary} role="status">
+                已选 {visibleCheckedStaleIds.length} / {filteredStaleNodes.length} 篇
+              </span>
+              <label className={styles.selectLabel}>
+                <span>顺延</span>
+                <select
+                  className={styles.daysSelect}
+                  value={extendDays}
+                  onChange={(e) => setExtendDays(Number(e.target.value))}
+                  aria-label="复盘顺延天数"
+                >
+                  <option value={30}>30 天</option>
+                  <option value={90}>90 天</option>
+                  <option value={180}>180 天</option>
+                </select>
+              </label>
+              <Button
+                type="button"
+                variant="primary" size="sm"
+                disabled={actionLoading || visibleCheckedStaleIds.length === 0}
+                onClick={() => void reverifyNodes(visibleCheckedStaleIds)}
+              >
+                批量复盘确认 ({visibleCheckedStaleIds.length})
+              </Button>
+            </div>
+          )}
+        </div>
       </header>
 
       {loading ? (
@@ -1009,32 +1133,6 @@ export default function ProposalInbox({
         </div>
       ) : (
         <>
-
-      {/* 收件箱分栏 */}
-      <div className={styles.categoryBar} role="tablist" aria-label="收件箱分类">
-        {(
-          [
-            { id: "proposals", label: "待批提案", count: openCount },
-            { id: "memories", label: "记忆", count: displayCounts.memoryCandidates ?? 0 },
-            { id: "mentions", label: "提及", count: displayCounts.mentions },
-            { id: "stale", label: "过期知识", count: displayCounts.stale },
-            { id: "failedTasks", label: "异常执行", count: displayCounts.failedTasks },
-          ] as const
-        ).map((tab) => (
-          <Button variant="ghost" size="sm"
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={category === tab.id}
-            className={styles.categoryTab}
-            data-active={category === tab.id || undefined}
-            onClick={() => { if (tab.id !== category) navigate(inboxViewRoute(tab.id, spaceFilter)); }}
-          >
-            <span>{tab.label}</span>
-            <Badge>{tab.count}</Badge>
-          </Button>
-        ))}
-      </div>
 
       {memorySpaceFilter !== null && (
         <MemoryInboxSection
@@ -1053,141 +1151,31 @@ export default function ProposalInbox({
         />
       )}
 
-      {/* 各分栏上下文筛选与批量操作工具条 */}
-      {category === "proposals" && (
-        <div className={styles.subBar}>
-          <Tabs aria-label="提案状态筛选" value={proposalFilter}
-            options={[
-              { value: "open", label: <>待处理 <Badge>{openCount}</Badge></> },
-              { value: "resolved", label: <>已处理 <Badge>{resolvedWindow.label}</Badge></> },
-            ]}
-            onChange={(next) => {
-              setProposalFilter(next);
-              setSelectedProposalId(null);
-              setMobilePane("list");
-            }} />
-          {proposalFilter === "open" && selectedForBatch.length > 0 && (
-            <div className={styles.subActions}>
-              <span className={styles.subSummary}>已选 {selectedForBatch.length} 份</span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={actionLoading || selectedForBatch.some((proposal) => proposal.stale)}
-                title={selectedForBatch.some((proposal) => proposal.stale) ? "存在冲突的提案请逐份审阅" : undefined}
-                onClick={() => setDialogState({ kind: "batch", action: "approve", proposals: selectedForBatch })}
-              >
-                批量批准
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={actionLoading}
-                onClick={() => setDialogState({ kind: "batch", action: "reject", proposals: selectedForBatch })}
-              >
-                批量拒绝
-              </Button>
-            </div>
-          )}
-          {!isMobile && <span className={styles.subSummary}>↑ / K 上一条 · ↓ / J 下一条</span>}
-        </div>
-      )}
-
-      {category === "mentions" && (
-        <div className={styles.subBar}>
-          <Tabs aria-label="提及筛选" value={mentionFilter}
-            options={[
-              { value: "unread", label: "未读", count: filteredUnreadMentionIds.length },
-              { value: "all", label: "全部", count: filteredMentions.length },
-            ]}
-            onChange={(next) => {
-              setMentionFilter(next);
-              setSelectedMentionId(null);
-              setMobilePane("list");
-            }} />
-          <Button
-            type="button"
-            variant="secondary" size="sm"
-            disabled={actionLoading || filteredUnreadMentionIds.length === 0}
-            onClick={() =>
-              void markMentionRead(
-                spaceFilter === ALL_SPACES ? undefined : filteredUnreadMentionIds,
-              )
-            }
-          >
-            {isFilteredBySpace ? `当前${SPACE_LABEL}标为已读` : "全部标为已读"}
-          </Button>
-        </div>
-      )}
-
-      {category === "stale" && (
+      {category === "proposals" && proposalFilter === "open" && selectedForBatch.length > 0 && (
         <div className={styles.subBar}>
           <div className={styles.subActions}>
-            <Button type="button" variant="secondary" size="sm"
-              disabled={actionLoading || filteredStaleNodes.length === 0}
-              onClick={() => setCheckedStaleIds(new Set(allStaleChecked ? [] : filteredStaleNodes.map((item) => item.nodeId)))}>
-              {allStaleChecked ? "取消全选" : "全选本页"}
-            </Button>
-            <span className={styles.subSummary} role="status">
-              已选 {visibleCheckedStaleIds.length} / {filteredStaleNodes.length} 篇
-            </span>
-          </div>
-          <div className={styles.subActions}>
-            <label className={styles.selectLabel}>
-              <span>顺延</span>
-              <select
-                className={styles.daysSelect}
-                value={extendDays}
-                onChange={(e) => setExtendDays(Number(e.target.value))}
-                aria-label="复盘顺延天数"
-              >
-                <option value={30}>30 天</option>
-                <option value={90}>90 天</option>
-                <option value={180}>180 天</option>
-              </select>
-            </label>
+            <span className={styles.subSummary}>已选 {selectedForBatch.length} 份</span>
             <Button
               type="button"
-              variant="primary" size="sm"
-              disabled={actionLoading || visibleCheckedStaleIds.length === 0}
-              onClick={() => void reverifyNodes(visibleCheckedStaleIds)}
+              variant="secondary"
+              size="sm"
+              disabled={actionLoading || selectedForBatch.some((proposal) => proposal.stale)}
+              title={selectedForBatch.some((proposal) => proposal.stale) ? "存在冲突的提案请逐份审阅" : undefined}
+              onClick={() => setDialogState({ kind: "batch", action: "approve", proposals: selectedForBatch })}
             >
-              批量复盘确认 ({visibleCheckedStaleIds.length})
+              批量批准
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={actionLoading}
+              onClick={() => setDialogState({ kind: "batch", action: "reject", proposals: selectedForBatch })}
+            >
+              批量拒绝
             </Button>
           </div>
         </div>
-      )}
-
-      {category === "failedTasks" && (
-        <div className={styles.subBar}>
-          <Tabs aria-label="异常执行筛选" value={failedFilter}
-            options={[
-              { value: "unacked", label: "待处理", count: filteredUnackedSessionIds.length },
-              { value: "all", label: "全部", count: filteredFailedTasks.length },
-            ]}
-            onChange={(next) => {
-              setFailedFilter(next);
-              setSelectedSessionId(null);
-              setMobilePane("list");
-            }} />
-          <Button
-            type="button"
-            variant="secondary" size="sm"
-            disabled={actionLoading || filteredUnackedSessionIds.length === 0}
-            onClick={() =>
-              void ackFailedTasks(
-                spaceFilter === ALL_SPACES ? undefined : filteredUnackedSessionIds,
-              )
-            }
-          >
-            {isFilteredBySpace ? `当前${SPACE_LABEL}全部归档` : "全部确认归档"}
-          </Button>
-        </div>
-      )}
-
-      {category === "failedTasks" && (
-        <p className={styles.failureIntro}>此处汇总 Agent 自主会话异常执行告警。<AgentsTaskQueueLink /></p>
       )}
 
       {notice && (
@@ -1241,90 +1229,95 @@ export default function ProposalInbox({
           </EmptyState>
         ) : (
           <div className={styles.layout} data-mobile-pane={isMobile ? mobilePane : undefined}>
-            <ul className={styles.list} ref={proposalListRef} aria-label="提案列表">
-              {activeProposals.map((p) => {
-                const spaceLabel = formatProposalSpaceLabel(p);
-                const swiping = swipeState?.id === p.id ? swipeState.dx : 0;
-                const swipeDir = swiping > 0 ? "approve" : swiping < 0 ? "reject" : undefined;
-                const swipeReady = Math.abs(swiping) >= 84;
-                const card = (
-                  <div
-                    className={styles.itemCard}
-                    style={swiping !== 0 ? { transform: `translateX(${swiping}px)` } : undefined}
-                    data-swiping={swiping !== 0 ? "true" : undefined}
-                    onClick={() => {
-                      if (ignoreNextClickRef.current) return;
-                      setSelectedProposalId(p.id);
-                      if (isMobile) setMobilePane("detail");
-                    }}
-                    onTouchStart={(e) => handleSwipeStart(p, e)}
-                    onTouchMove={(e) => handleSwipeMove(p, e)}
-                    onTouchEnd={() => handleSwipeEnd(p)}
-                    onTouchCancel={() => {
-                      swipeTrackRef.current = null;
-                      setSwipeState(null);
-                    }}
-                  >
-                    <div className={styles.itemHeader}>
-                      {p.status === "open" && (
-                        <Checkbox
-                          className={styles.itemCheckbox}
-                          aria-label={`选择提案 ${p.title}`}
-                          checked={checkedProposalIds.has(p.id)}
-                          disabled={actionLoading}
-                          onClick={(event) => event.stopPropagation()}
-                          onChange={(event) => toggleProposalForBatch(p.id, event.target.checked)}
-                          onTouchStart={(event) => event.stopPropagation()}
-                        />
-                      )}
-                      <h3 className={styles.itemTitle}>
-                        <button type="button" className={styles.itemButton} data-control-kind="card"
-                          aria-current={p.id === selectedProposal?.id ? "true" : undefined}
-                          title="↑ / K 上一条，↓ / J 下一条">{p.title}</button>
-                      </h3>
-                    </div>
-                    <div className={styles.itemMeta}>
-                      {p.status === "open" && p.stale && (
-                        <Badge tone="warning" data-testid="inbox-item-stale">存在冲突</Badge>
-                      )}
-                      {p.reviews?.[0] && (
-                        <Badge tone={p.reviews[0].verdict === "pass" ? "success" : p.reviews[0].verdict === "warn" ? "warning" : "danger"}
-                          data-testid="inbox-item-critic">{CRITIC_VERDICT_LABEL[p.reviews[0].verdict]}</Badge>
-                      )}
-                      {p.status === "open" ? <RiskBadge {...p} /> : (
-                        <StatusBadge status={p.status}>{STATUS_LABEL[p.status] ?? p.status}</StatusBadge>
-                      )}
-                    </div>
-                    {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
-                    <p className={styles.time}>
-                      <span className={styles.spaceChip} data-testid="inbox-item-space">{spaceLabel}</span>
-                      <span>{p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}</span>
-                    </p>
-                  </div>
-                );
-                return (
-                  <li
-                    key={p.id}
-                    data-proposal-id={p.id}
-                    className={p.status === "open" && isMobile ? `${styles.item} ${styles.swipeRow}` : styles.item}
-                    data-selected={selectedProposal?.id === p.id || undefined}
-                  >
-                    {p.status === "open" && isMobile && (
-                      <div
-                        className={styles.swipeBackdrop}
-                        data-dir={swipeDir}
-                        data-ready={swipeReady ? "true" : undefined}
-                        aria-hidden="true"
-                      >
-                        <span className={styles.swipeCueApprove}>松开批准</span>
-                        <span className={styles.swipeCueReject}>松开驳回</span>
+            <div className={styles.listPane}>
+              <ul className={styles.list} ref={proposalListRef} aria-label="提案列表">
+                {activeProposals.map((p) => {
+                  const spaceLabel = formatProposalSpaceLabel(p);
+                  const swiping = swipeState?.id === p.id ? swipeState.dx : 0;
+                  const swipeDir = swiping > 0 ? "approve" : swiping < 0 ? "reject" : undefined;
+                  const swipeReady = Math.abs(swiping) >= 84;
+                  const card = (
+                    <div
+                      className={styles.itemCard}
+                      style={swiping !== 0 ? { transform: `translateX(${swiping}px)` } : undefined}
+                      data-swiping={swiping !== 0 ? "true" : undefined}
+                      onClick={() => {
+                        if (ignoreNextClickRef.current) return;
+                        setSelectedProposalId(p.id);
+                        if (isMobile) setMobilePane("detail");
+                      }}
+                      onTouchStart={(e) => handleSwipeStart(p, e)}
+                      onTouchMove={(e) => handleSwipeMove(p, e)}
+                      onTouchEnd={() => handleSwipeEnd(p)}
+                      onTouchCancel={() => {
+                        swipeTrackRef.current = null;
+                        setSwipeState(null);
+                      }}
+                    >
+                      <div className={styles.itemHeader}>
+                        {p.status === "open" && (
+                          <Checkbox
+                            className={styles.itemCheckbox}
+                            aria-label={`选择提案 ${p.title}`}
+                            checked={checkedProposalIds.has(p.id)}
+                            disabled={actionLoading}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={(event) => toggleProposalForBatch(p.id, event.target.checked)}
+                            onTouchStart={(event) => event.stopPropagation()}
+                          />
+                        )}
+                        <h3 className={styles.itemTitle}>
+                          <button type="button" className={styles.itemButton} data-control-kind="card"
+                            aria-current={p.id === selectedProposal?.id ? "true" : undefined}
+                            title="↑ / K 上一条，↓ / J 下一条">{p.title}</button>
+                        </h3>
                       </div>
-                    )}
-                    {card}
-                  </li>
-                );
-              })}
-            </ul>
+                      <div className={styles.itemMeta}>
+                        {p.status === "open" && p.stale && (
+                          <Badge tone="warning" data-testid="inbox-item-stale">存在冲突</Badge>
+                        )}
+                        {p.reviews?.[0] && (
+                          <Badge tone={p.reviews[0].verdict === "pass" ? "success" : p.reviews[0].verdict === "warn" ? "warning" : "danger"}
+                            data-testid="inbox-item-critic">{CRITIC_VERDICT_LABEL[p.reviews[0].verdict]}</Badge>
+                        )}
+                        {p.status === "open" ? <RiskBadge {...p} /> : (
+                          <StatusBadge status={p.status}>{STATUS_LABEL[p.status] ?? p.status}</StatusBadge>
+                        )}
+                      </div>
+                      {p.rationale && <p className={styles.rationale}>{p.rationale}</p>}
+                      <p className={styles.time}>
+                        <span className={styles.spaceChip} data-testid="inbox-item-space">{spaceLabel}</span>
+                        <span>{p.authorName} · {formatRelativeTimeZh(p.reviewedAt ?? p.createdAt)}</span>
+                      </p>
+                    </div>
+                  );
+                  return (
+                    <li
+                      key={p.id}
+                      data-proposal-id={p.id}
+                      className={p.status === "open" && isMobile ? `${styles.item} ${styles.swipeRow}` : styles.item}
+                      data-selected={selectedProposal?.id === p.id || undefined}
+                    >
+                      {p.status === "open" && isMobile && (
+                        <div
+                          className={styles.swipeBackdrop}
+                          data-dir={swipeDir}
+                          data-ready={swipeReady ? "true" : undefined}
+                          aria-hidden="true"
+                        >
+                          <span className={styles.swipeCueApprove}>松开批准</span>
+                          <span className={styles.swipeCueReject}>松开驳回</span>
+                        </div>
+                      )}
+                      {card}
+                    </li>
+                  );
+                })}
+              </ul>
+              {!isMobile && activeProposals.length > 1 && (
+                <p className={styles.shortcutHint}>↑ / K 上一条 · ↓ / J 下一条</p>
+              )}
+            </div>
 
             {selectedProposal && (
               <div className={styles.detail} ref={detailRef}>
@@ -1338,7 +1331,7 @@ export default function ProposalInbox({
                     ← 返回提案列表
                   </button>
                 )}
-                <div className={styles.reviewHeader}>
+                <div className={`${styles.reviewHeader} ${styles.proposalHeader}`}>
                   <h3>{selectedProposal.title}</h3>
                   <div className={styles.reviewActions}>
                     {selectedProposal.status === "open" && (
@@ -1401,64 +1394,41 @@ export default function ProposalInbox({
                 </div>
                 <dl className={styles.meta}>
                   {selectedProposal.status !== "open" && (
-                    <>
-                      <dt>处理结果</dt>
-                      <dd>
-                        <StatusBadge status={selectedProposal.status}>
-                          {STATUS_LABEL[selectedProposal.status] ?? selectedProposal.status}
-                        </StatusBadge>
-                      </dd>
-                    </>
+                    <MetaField label="处理结果">
+                      <StatusBadge status={selectedProposal.status}>
+                        {STATUS_LABEL[selectedProposal.status] ?? selectedProposal.status}
+                      </StatusBadge>
+                    </MetaField>
                   )}
-                  <dt>所属{SPACE_LABEL}</dt>
-                  <dd data-testid="inbox-detail-space">
+                  <MetaField label={`所属${SPACE_LABEL}`} testId="inbox-detail-space">
                     {formatProposalSpaceLabel(selectedProposal, WORKSPACE_LABEL)}
-                  </dd>
-                  <dt>风险等级</dt>
-                  <dd className={styles.riskMeta}>
-                    <div><RiskBadge {...selectedProposal} /></div>
-                    {selectedProposal.riskReasons.length > 0 && (
-                      <ul className={styles.riskReasons} aria-label="风险判定依据">
-                        {selectedProposal.riskReasons.map((reason, idx) => (
-                          <li key={idx} className={styles.riskReasonTag}>
-                            {reason}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </dd>
-                  <dt>提交人</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="风险等级"><RiskBadge {...selectedProposal} /></MetaField>
+                  <MetaField label="提交人">
                     {selectedProposal.authorName}{" "}
                     {trustLabel && <Badge tone="agent">{trustLabel}</Badge>}
-                  </dd>
-                  <dt>提交时间</dt>
-                  <dd>{new Date(selectedProposal.createdAt).toLocaleString("zh-CN")}</dd>
+                  </MetaField>
+                  <MetaField label="提交时间">{new Date(selectedProposal.createdAt).toLocaleString("zh-CN")}</MetaField>
                   {selectedProposal.reviewerName && (
-                    <>
-                      <dt>审批人</dt>
-                      <dd>{selectedProposal.reviewerName}</dd>
-                    </>
+                    <MetaField label="审批人">{selectedProposal.reviewerName}</MetaField>
                   )}
                   {selectedProposal.reviewedAt && (
-                    <>
-                      <dt>处理时间</dt>
-                      <dd>{new Date(selectedProposal.reviewedAt).toLocaleString("zh-CN")}</dd>
-                    </>
+                    <MetaField label="处理时间">{new Date(selectedProposal.reviewedAt).toLocaleString("zh-CN")}</MetaField>
                   )}
                   {selectedProposal.rationale && (
-                    <>
-                      <dt>理由</dt>
-                      <dd>{selectedProposal.rationale}</dd>
-                    </>
+                    <MetaField label="理由" wide>{selectedProposal.rationale}</MetaField>
                   )}
                   {selectedProposal.rejectReason && (
-                    <>
-                      <dt>{selectedProposal.status === "partial" ? "跳过说明" : "驳回理由"}</dt>
-                      <dd>{selectedProposal.rejectReason}</dd>
-                    </>
+                    <MetaField label={selectedProposal.status === "partial" ? "跳过说明" : "驳回理由"} wide>{selectedProposal.rejectReason}</MetaField>
                   )}
                 </dl>
+                {selectedProposal.riskReasons.length > 0 && (
+                  <ul className={styles.riskReasons} aria-label="风险判定依据">
+                    {selectedProposal.riskReasons.map((reason, idx) => (
+                      <li key={idx} className={styles.riskReasonTag}>{reason}</li>
+                    ))}
+                  </ul>
+                )}
 
                 {selectedProposal.status === "open" ? (
                   <>
@@ -1611,26 +1581,46 @@ export default function ProposalInbox({
                     ← 返回列表
                   </button>
                 )}
-                <h3>{selectedMention.sourceTitle}</h3>
+                <div className={styles.reviewHeader}>
+                  <h3>{selectedMention.sourceTitle}</h3>
+                  <div className={styles.reviewActions}>
+                    {onNavigateNode && (
+                      <Button
+                        type="button"
+                        variant="secondary" size="sm"
+                        onClick={() => void openMentionDoc(selectedMention)}
+                        disabled={actionLoading}
+                      >
+                        打开原文档
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="secondary" size="sm"
+                      onClick={() =>
+                        void markMentionRead([selectedMention.id], Boolean(selectedMention.readAt))
+                      }
+                      disabled={actionLoading}
+                    >
+                      {selectedMention.readAt ? "标为未读" : "标为已读"}
+                    </Button>
+                  </div>
+                </div>
                 <dl className={styles.meta}>
-                  <dt>状态</dt>
-                  <dd>
+                  <MetaField label="状态">
                     <StatusBadge status={selectedMention.readAt ? "read" : "unread"}
                     >
                       {selectedMention.readAt ? "已读" : "未读"}
                     </StatusBadge>
-                  </dd>
-                  <dt>提及人</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="提及人">
                     {selectedMention.authorKind === "agent" && (
                       <span className={styles.agentMiniTag}>AI</span>
                     )}
                     {selectedMention.authorName}
-                  </dd>
-                  <dt>所属{SPACE_LABEL}</dt>
-                  <dd>{selectedMention.spaceName}</dd>
-                  <dt>更新时间</dt>
-                  <dd>{new Date(selectedMention.updatedAt).toLocaleString("zh-CN")}</dd>
+                  </MetaField>
+                  <MetaField label={`所属${SPACE_LABEL}`}>{selectedMention.spaceName}</MetaField>
+                  <MetaField label="更新时间">{new Date(selectedMention.updatedAt).toLocaleString("zh-CN")}</MetaField>
                 </dl>
 
                 <div className={styles.quoteCard}>
@@ -1638,29 +1628,6 @@ export default function ProposalInbox({
                   <p className={styles.quoteText}>
                     {selectedMention.snippet || "（该段落无纯文本内容）"}
                   </p>
-                </div>
-
-                <div className={styles.actions}>
-                  {onNavigateNode && (
-                    <Button
-                      type="button"
-                      variant="secondary" size="sm"
-                      onClick={() => void openMentionDoc(selectedMention)}
-                      disabled={actionLoading}
-                    >
-                      打开原文档
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="secondary" size="sm"
-                    onClick={() =>
-                      void markMentionRead([selectedMention.id], Boolean(selectedMention.readAt))
-                    }
-                    disabled={actionLoading}
-                  >
-                    {selectedMention.readAt ? "标为未读" : "标为已读"}
-                  </Button>
                 </div>
               </div>
             )}
@@ -1744,7 +1711,29 @@ export default function ProposalInbox({
                     ← 返回列表
                   </button>
                 )}
-                <h3>{selectedStale.title}</h3>
+                <div className={styles.reviewHeader}>
+                  <h3>{selectedStale.title}</h3>
+                  <div className={styles.reviewActions}>
+                    <Button
+                      type="button"
+                      variant="primary" size="sm"
+                      onClick={() => void reverifyNodes([selectedStale.nodeId])}
+                      disabled={actionLoading}
+                    >
+                      确认已复盘并顺延 {extendDays} 天
+                    </Button>
+                    {onNavigateNode && (
+                      <Button
+                        type="button"
+                        variant="secondary" size="sm"
+                        onClick={() => onNavigateNode(selectedStale.nodeId)}
+                        disabled={actionLoading}
+                      >
+                        打开页面编辑
+                      </Button>
+                    )}
+                  </div>
+                </div>
                 <div className={styles.warnCard}>
                   <div className={styles.cardLabel}>过期提醒原因</div>
                   <p className={styles.cardText}>{selectedStale.reason}</p>
@@ -1762,16 +1751,8 @@ export default function ProposalInbox({
 
 
                 <dl className={styles.meta}>
-                  <dt>所属{SPACE_LABEL}</dt>
-                  <dd>{selectedStale.spaceName}</dd>
-                  <dt>引用影响</dt>
-                  <dd>
-                    {selectedStale.backlinkCount > 0
-                      ? `当前被 ${selectedStale.backlinkCount} 篇文档引用，建议优先核对准确性`
-                      : "暂无其他文档引用"}
-                  </dd>
-                  <dt>上次验证</dt>
-                  <dd>
+                  <MetaField label={`所属${SPACE_LABEL}`}>{selectedStale.spaceName}</MetaField>
+                  <MetaField label="上次验证">
                     {selectedStale.verifiedByName
                       ? `${selectedStale.verifiedByName}${
                           selectedStale.verifiedAt
@@ -1779,40 +1760,22 @@ export default function ProposalInbox({
                             : ""
                         }`
                       : "未记录"}
-                  </dd>
-                  <dt>原复盘期</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="原复盘期">
                     {selectedStale.reviewDueAt
                       ? new Date(selectedStale.reviewDueAt).toLocaleDateString("zh-CN")
                       : "人工标记为过期"}
-                  </dd>
-                  <dt>最近修改</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="最近修改">
                     {selectedStale.updatedByName} ·{" "}
                     {new Date(selectedStale.updatedAt).toLocaleString("zh-CN")}
-                  </dd>
+                  </MetaField>
+                  <MetaField label="引用影响" wide>
+                    {selectedStale.backlinkCount > 0
+                      ? `当前被 ${selectedStale.backlinkCount} 篇文档引用，建议优先核对准确性`
+                      : "暂无其他文档引用"}
+                  </MetaField>
                 </dl>
-
-                <div className={styles.actions}>
-                  <Button
-                    type="button"
-                    variant="primary" size="sm"
-                    onClick={() => void reverifyNodes([selectedStale.nodeId])}
-                    disabled={actionLoading}
-                  >
-                    确认已复盘并顺延 {extendDays} 天
-                  </Button>
-                  {onNavigateNode && (
-                    <Button
-                      type="button"
-                      variant="secondary" size="sm"
-                      onClick={() => onNavigateNode(selectedStale.nodeId)}
-                      disabled={actionLoading}
-                    >
-                      打开页面编辑
-                    </Button>
-                  )}
-                </div>
               </div>
             )}
           </div>
@@ -1897,7 +1860,36 @@ export default function ProposalInbox({
                     ← 返回列表
                   </button>
                 )}
-                <h3>{readableFailureText(selectedTask.title, selectedTask.failedOp)}</h3>
+                <div className={styles.reviewHeader}>
+                  <h3>{readableFailureText(selectedTask.title, selectedTask.failedOp)}</h3>
+                  <div className={styles.reviewActions}>
+                    {!selectedTask.acknowledgedAt && (
+                      <Button type="button" variant="primary" size="sm" onClick={() => void retryFailedTask(selectedTask)} disabled={actionLoading}>
+                        重试 / 派发复查
+                      </Button>
+                    )}
+                    {!selectedTask.acknowledgedAt && selectedTask.reversibleChangeCount > 0 && (
+                      <Button
+                        type="button"
+                        variant="secondary" size="sm"
+                        onClick={() => void undoFailedTask(selectedTask)}
+                        disabled={actionLoading}
+                      >
+                        一键回滚会话变更（{selectedTask.reversibleChangeCount} 处）
+                      </Button>
+                    )}
+                    {!selectedTask.acknowledgedAt && (
+                      <Button
+                        type="button"
+                        variant="secondary" size="sm"
+                        onClick={() => void ackFailedTasks([selectedTask.sessionId])}
+                        disabled={actionLoading}
+                      >
+                        确认归档
+                      </Button>
+                    )}
+                  </div>
+                </div>
                 <p className={styles.failureDescription}>Agent 自主会话异常执行告警</p>
                 <div className={styles.errorCard}>
                   <div className={styles.cardLabel}>会话中止原因</div>
@@ -1917,77 +1909,40 @@ export default function ProposalInbox({
                 </div>
 
                 <dl className={styles.meta}>
-                  <dt>处理状态</dt>
-                  <dd>
+                  <MetaField label="处理状态">
                     <StatusBadge status={selectedTask.acknowledgedAt ? "acked" : "failed"}
                     >
                       {selectedTask.acknowledgedAt ? "已确认归档" : "待处理"}
                     </StatusBadge>
-                  </dd>
-                  <dt>所属{SPACE_LABEL}</dt>
-                  <dd data-testid="inbox-detail-space">
+                  </MetaField>
+                  <MetaField label={`所属${SPACE_LABEL}`} testId="inbox-detail-space">
                     {selectedTask.spaceName ?? `${WORKSPACE_LABEL}（全局会话）`}
-                  </dd>
-                  <dt>执行主体</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="执行主体">
                     <span className={styles.agentMiniTag}>AI</span>
                     {selectedTask.agentName}（@{selectedTask.agentHandle}）
                     {trustLabel && <Badge tone="agent">{trustLabel}</Badge>}
-                  </dd>
-                  <dt>涉及页面</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="涉及页面">
                     {selectedTask.targetNodeId && selectedTask.targetNodeTitle ? (
                       <AppLink className={styles.textLink} to={{ kind: "shortPage", nodeId: selectedTask.targetNodeId }}>
                         {selectedTask.targetNodeTitle} ↗
                       </AppLink>
                     ) : "未关联可打开的页面"}
-                  </dd>
-                  <dt>可逆写入</dt>
-                  <dd>
+                  </MetaField>
+                  <MetaField label="失败时间">{new Date(selectedTask.failedAt).toLocaleString("zh-CN")}</MetaField>
+                  {selectedTask.acknowledgedAt && (
+                    <MetaField label="归档记录">
+                      {selectedTask.acknowledgedByName ?? "人工确认"} ·{" "}
+                      {new Date(selectedTask.acknowledgedAt).toLocaleString("zh-CN")}
+                    </MetaField>
+                  )}
+                  <MetaField label="可逆写入" wide>
                     {selectedTask.reversibleChangeCount > 0
                       ? `该会话在失败前已写入 ${selectedTask.reversibleChangeCount} 处可逆变更，可一键完整撤回`
                       : "未产生已落库的可逆写操作"}
-                  </dd>
-                  <dt>失败时间</dt>
-                  <dd>{new Date(selectedTask.failedAt).toLocaleString("zh-CN")}</dd>
-                  {selectedTask.acknowledgedAt && (
-                    <>
-                      <dt>归档记录</dt>
-                      <dd>
-                        {selectedTask.acknowledgedByName ?? "人工确认"} ·{" "}
-                        {new Date(selectedTask.acknowledgedAt).toLocaleString("zh-CN")}
-                      </dd>
-                    </>
-                  )}
+                  </MetaField>
                 </dl>
-
-                <div className={styles.actions}>
-                  {!selectedTask.acknowledgedAt && (
-                    <Button type="button" variant="primary" size="sm" onClick={() => void retryFailedTask(selectedTask)} disabled={actionLoading}>
-                      重试 / 派发复查
-                    </Button>
-                  )}
-                  {!selectedTask.acknowledgedAt && selectedTask.reversibleChangeCount > 0 && (
-                    <Button
-                      type="button"
-                      variant="secondary" size="sm"
-                      onClick={() => void undoFailedTask(selectedTask)}
-                      disabled={actionLoading}
-                    >
-                      一键回滚会话变更（{selectedTask.reversibleChangeCount} 处）
-                    </Button>
-                  )}
-                  {!selectedTask.acknowledgedAt && (
-                    <Button
-                      type="button"
-                      variant="secondary" size="sm"
-                      onClick={() => void ackFailedTasks([selectedTask.sessionId])}
-                      disabled={actionLoading}
-                    >
-                      确认归档
-                    </Button>
-                  )}
-                </div>
               </div>
             )}
           </div>

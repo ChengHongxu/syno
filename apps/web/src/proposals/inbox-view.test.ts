@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildRouteHref, parseRoute } from "../router/router.ts";
-import { failedSessionRetryError, inboxViewRoute, readInboxView, proposalWindowCount, recordedTrustLevel, trustScopeKey } from "./inbox-view.ts";
+import { failedSessionRetryError, inboxCategoryTabs, inboxViewRoute, readInboxView, proposalWindowCount, recordedTrustLevel, trustScopeKey } from "./inbox-view.ts";
 
 const read = (path: string) => readInboxView(parseRoute(new URL(path, "https://syno.test")));
 
@@ -18,6 +18,14 @@ test("inbox links round-trip category and space, including a cleared filter", ()
     assert.equal(buildRouteHref(inboxViewRoute(view.category, view.spaceFilter)), path);
   }
   assert.equal(buildRouteHref(inboxViewRoute("stale", "all")), "/inbox/stale");
+});
+
+test("orders inbox category tabs and omits zero badges even for a truncated proposal list", () => {
+  const counts = { proposals: 0, stale: 3, failedTasks: 1, memoryCandidates: 0, mentions: 0, total: 4 };
+  const tabs = inboxCategoryTabs(counts, "0+");
+  assert.deepEqual(tabs.map(({ value }) => value), ["proposals", "stale", "failedTasks", "memories", "mentions"]);
+  assert.deepEqual(tabs.map(({ count }) => count), [undefined, 3, 1, undefined, undefined]);
+  assert.equal(inboxCategoryTabs({ ...counts, proposals: 8 }, "8+")[0]?.count, "8+");
 });
 
 test("bounded proposal lists show lower bounds only when results may have been omitted", () => {

@@ -1,10 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { Button, IconButton, SpaceFilterControl } from "@syno/ui";
+import { Button, IconButton, Select } from "@syno/ui";
 import type { SpaceFilterOption } from "@syno/ui";
 import { XIcon } from "../../components/icons.tsx";
 import { useOpQuery } from "../../state/queryStore.ts";
-import { appendOrphanRings, computeFitView, computeGraphLayout, isOrphan, NODE_HALO, placeGraphLabels, shouldShowLabel } from "./graphLayout.ts";
+import { appendOrphanRings, computeFitView, computeGraphLayout, graphLabelHubs, isOrphan, NODE_HALO, placeGraphLabels, shouldShowLabel } from "./graphLayout.ts";
 import type { GraphLayoutEdge, GraphLayoutNode, GraphPosition, GraphView } from "./graphLayout.ts";
 import styles from "./GraphPage.module.css";
 
@@ -49,10 +49,11 @@ interface Drag {
 }
 
 const GRAPH_LIMIT = 300;
+const ALL_SPACES = "all";
 const LEGEND = { doc: "文档", verified: "已验证", stale: "已过期", collection: "数据库" };
 const MODE_OPTIONS = [
-  { value: "global", label: "全局图谱" },
-  { value: "local", label: "当前页邻域" },
+  { value: "global", label: "全局" },
+  { value: "local", label: "邻域" },
 ] as const;
 
 function normalizeGraph(data: GraphResponse | undefined) {
@@ -109,6 +110,7 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
 
   const graph = useMemo(() => normalizeGraph(data), [data]);
   const core = useMemo(() => computeGraphLayout(graph.nodes, graph.edges, { centerNodeId: activeNodeId }), [graph, activeNodeId]);
+  const hubs = useMemo(() => graphLabelHubs(core), [core]);
   const orphans = useMemo(() => graph.nodes.filter((node) => isOrphan(node, activeNodeId)), [graph.nodes, activeNodeId]);
   const layout = useMemo(() => showOrphans && orphans.length > 0 ? appendOrphanRings(core, orphans) : core, [showOrphans, core, orphans]);
   const hiddenCount = graph.nodes.length - layout.length;
@@ -122,9 +124,11 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
   }, [awaitingFallback, graphLoaded, modeSelection]);
 
   const canvasRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const bottomControlsRef = useRef<HTMLElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [size, setSize] = useState({ width: 0, height: 0, top: 0, bottom: 0 });
   const [camera, setCamera] = useState<{ layout: PositionedNode[]; view: GraphView }>();
   const [fitted, setFitted] = useState<{ layout: PositionedNode[]; nodes: PositionedNode[] }>();
   const [dragged, setDragged] = useState<{ core: PositionedNode[]; positions: Map<string, Point> }>();
@@ -156,16 +160,31 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const measure = () => setSize({ width: canvas.clientWidth, height: canvas.clientHeight });
+    const toolbar = toolbarRef.current;
+    const bottomControls = bottomControlsRef.current;
+    if (!canvas || !toolbar || !bottomControls) return;
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = canvas;
+      const top = Math.round(toolbar.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top);
+      const bottom = height - bottomControls.offsetTop;
+      setSize((current) => current.width === width && current.height === height && current.top === top && current.bottom === bottom
+        ? current : { width, height, top, bottom });
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(canvas);
+    observer.observe(toolbar);
+    observer.observe(bottomControls);
     return () => observer.disconnect();
   }, []);
 
   const fitNodes = fitted?.layout === layout ? fitted.nodes : nodes;
-  const fit = useMemo(() => computeFitView(fitNodes, size.width, size.height), [fitNodes, size]);
+  const fit = useMemo(() => {
+    const availableHeight = size.height - size.top - size.bottom;
+    if (availableHeight <= 0) return computeFitView(fitNodes, size.width, size.height);
+    const view = computeFitView(fitNodes, size.width, availableHeight);
+    return { ...view, ty: view.ty + size.top };
+  }, [fitNodes, size]);
   const view = camera?.layout === layout ? camera.view : fit;
   const hasNodes = graphReady && nodes.length > 0;
   const resetView = () => {
@@ -173,7 +192,7 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
     setCamera(undefined);
   };
   const zoomBy = (factor: number) => {
-    const origin = { x: size.width / 2, y: size.height / 2 };
+    const origin = { x: size.width / 2, y: (size.height + size.top - size.bottom) / 2 };
     setCamera((current) => ({ layout, view: zoomAt(current?.layout === layout ? current.view : fit, factor, origin, fit.scale) }));
   };
 
@@ -233,7 +252,7 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
     const isCenter = node.id === activeNodeId;
     const isNeighbor = neighbors.has(node.id);
     const isSearchMatch = matchesById.has(node.id);
-    if (!shouldShowLabel({ scale: view.scale, degree: node.degree, isCenter, isFocused, isNeighbor, isSearchMatch })) return Infinity;
+    if (!shouldShowLabel({ scale: view.scale, degree: node.degree, isHub: hubs.has(node.id), isCenter, isFocused, isNeighbor, isSearchMatch })) return Infinity;
     if (isSearchMatch) return isFocused ? 0 : 1;
     if (isFocused) return 2;
     if (isCenter) return 3;
@@ -243,79 +262,80 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
 
   return (
     <section className={styles.page} aria-labelledby={titleId} data-testid="graph-page">
-      <header className={styles.header}>
-        <div className={styles.heading}>
-          <h1 id={titleId}>知识图谱</h1>
-          <div className={styles.stats} role="status">
-            {modeSelection === "fallback-global" && <span>当前页暂无关联，已切换到全局图谱。</span>}
-            {graphReady && (
-              <>
-                <span>显示 {nodes.length} / 共 {graph.nodes.length} 个页面 · {graph.edges.length} 条关联</span>
-                {hiddenCount > 0 && <span>默认隐藏 {hiddenCount} 个无可见关联的页面，仍保留在空间中</span>}
-                {graph.nodes.length === GRAPH_LIMIT && <span>已达 {GRAPH_LIMIT} 个页面的图谱上限</span>}
-              </>
+      <header className={styles.topControls}>
+        <div className={styles.topGroup}>
+          <div ref={toolbarRef} className={`${styles.capsule} ${styles.toolbar}`}>
+            <div className={styles.heading}>
+              <h1 id={titleId}>知识图谱</h1>
+              {graphReady && (
+                <span className={styles.stats} role="status">
+                  {nodes.length} / {graph.nodes.length} 节点 · {graph.edges.length} 关联
+                </span>
+              )}
+            </div>
+            <Select label="图谱空间" size="sm" wrapperClassName={styles.spaceFilter} value={space ?? ALL_SPACES}
+              options={[
+                { value: ALL_SPACES, label: "全部空间" },
+                ...(spaceList?.spaces ?? []).map(({ id, name }) => ({ value: id, label: name })),
+              ]}
+              onChange={(value) => {
+                if (typeof value !== "string") return;
+                const nextSpace = value === ALL_SPACES ? null : value;
+                if (nextSpace === space) return;
+                setModeSelection(mode);
+                setSpace(nextSpace);
+              }} />
+            <div className={styles.segmented} role="group" aria-label="图谱范围">
+              {MODE_OPTIONS.map(({ value, label }) => (
+                <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={mode === value}
+                  disabled={value === "local" && !activeNodeId} onClick={() => setModeSelection(value)}>
+                  {label}
+                </Button>
+              ))}
+            </div>
+            {mode === "local" && (
+              <select className={styles.field} aria-label="邻域跳数" value={depth} onChange={(event) => {
+                setModeSelection("local");
+                setDepth(Number(event.target.value));
+              }}>
+                <option value={1}>1 跳邻域</option>
+                <option value={2}>2 跳邻域</option>
+              </select>
             )}
-          </div>
-          {onClose && (
-            <IconButton type="button" size="sm" className={styles.close} aria-label="关闭知识图谱" onClick={onClose}>
-              <XIcon size={16} />
-            </IconButton>
-          )}
-        </div>
-        <div className={styles.spaces}>
-          <SpaceFilterControl spaces={spaceList?.spaces ?? []} value={space} onChange={(nextSpace) => {
-            if (nextSpace === space) return;
-            setModeSelection(mode);
-            setSpace(nextSpace);
-          }} />
-        </div>
-        <div className={styles.toolbar}>
-          <div className={styles.segmented} role="group" aria-label="图谱范围">
-            {MODE_OPTIONS.map(({ value, label }) => (
-              <Button key={value} type="button" size="sm" variant="ghost" aria-pressed={mode === value}
-                disabled={value === "local" && !activeNodeId} onClick={() => setModeSelection(value)}>
-                {label}
-              </Button>
-            ))}
-          </div>
-          {mode === "local" && (
-            <select className={styles.field} aria-label="邻域跳数" value={depth} onChange={(event) => {
-              setModeSelection("local");
-              setDepth(Number(event.target.value));
-            }}>
-              <option value={1}>1 跳邻域</option>
-              <option value={2}>2 跳邻域</option>
-            </select>
-          )}
-          <Button type="button" size="sm" variant="secondary" className={styles.orphans} aria-pressed={showOrphans}
-            onClick={() => {
-              setShowOrphans((current) => !current);
-              setCamera(undefined);
-              setFitted(undefined);
-            }}>
-            显示孤立页面 ({graphReady ? orphans.length : "–"})
-          </Button>
-          <div className={styles.search}>
-            <input className={styles.field} type="search" aria-label="搜索图谱节点" placeholder="搜索页面标题"
+            <input className={`${styles.field} ${styles.search}`} type="search" aria-label="搜索图谱节点" placeholder="搜索页面标题"
               value={search} onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || event.nativeEvent.isComposing || !graphReady || matches.length !== 1) return;
                 event.preventDefault();
                 openNode(matches[0]!);
               }} />
+            <Button type="button" size="sm" variant="secondary" className={styles.orphans} aria-pressed={showOrphans}
+              title={hiddenCount > 0 ? `${hiddenCount} 个无可见关联的页面已隐藏` : undefined}
+              onClick={() => {
+                setShowOrphans((current) => !current);
+                setCamera(undefined);
+                setFitted(undefined);
+              }}>
+              孤立页面{graphReady && ` (${orphans.length})`}
+            </Button>
+          </div>
+          <div className={styles.notes}>
+            {modeSelection === "fallback-global" && <span className={styles.capsule} role="status">当前页暂无关联，已切换到全局图谱。</span>}
+            {graphReady && graph.nodes.length === GRAPH_LIMIT && (
+              <span className={styles.capsule} role="status">已达 {GRAPH_LIMIT} 个页面的图谱上限</span>
+            )}
             {graphReady && term && (
-              <span className={styles.matchCount} role="status">
+              <span className={styles.capsule} role="status">
                 {matches.length} 个匹配{hiddenMatches > 0 && ` · ${hiddenMatches} 个隐藏`}
               </span>
             )}
           </div>
-          <div className={styles.zoom} role="group" aria-label="图谱视角">
-            <Button type="button" size="sm" variant="ghost" aria-label="缩小" title="缩小" disabled={!hasNodes} onClick={() => zoomBy(0.8)}>−</Button>
-            <span className={styles.zoomValue} aria-label="缩放比例">{hasNodes ? `${Math.round(view.scale * 100)}%` : "–"}</span>
-            <Button type="button" size="sm" variant="ghost" aria-label="放大" title="放大" disabled={!hasNodes} onClick={() => zoomBy(1.25)}>+</Button>
-            <Button type="button" size="sm" variant="ghost" disabled={!hasNodes} onClick={resetView}>适应视角</Button>
-          </div>
         </div>
+        {onClose && (
+          <IconButton type="button" size="sm" className={`${styles.capsule} ${styles.close}`} aria-label="关闭知识图谱" onClick={onClose}>
+            <XIcon size={16} />
+          </IconButton>
+        )}
       </header>
 
       <div ref={canvasRef} className={styles.canvas} aria-busy={loading || undefined}>
@@ -361,8 +381,9 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
                         setFocus({ layout, id: node.id });
                         const x = node.x * view.scale + view.tx;
                         const y = node.y * view.scale + view.ty;
-                        if (x < 0 || x > size.width || y < 0 || y > size.height) {
-                          setCamera({ layout, view: { ...view, tx: size.width / 2 - node.x * view.scale, ty: size.height / 2 - node.y * view.scale } });
+                        if (x < 0 || x > size.width || y < size.top || y > size.height - size.bottom) {
+                          const centerY = (size.height + size.top - size.bottom) / 2;
+                          setCamera({ layout, view: { ...view, tx: size.width / 2 - node.x * view.scale, ty: centerY - node.y * view.scale } });
                         }
                       }}
                       onBlur={() => setFocus(undefined)}
@@ -402,14 +423,20 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
         )}
       </div>
 
-      <footer className={styles.footer}>
-        <div className={styles.legend} aria-label="节点图例" role="group">
+      <footer ref={bottomControlsRef} className={styles.bottomControls}>
+        <div className={`${styles.capsule} ${styles.legend}`} aria-label="节点图例" role="group">
           {Object.entries(LEGEND).map(([tone, label]) => (
             <span className={styles.legendItem} key={tone}><span data-tone={tone} className={styles.swatch} />{label}</span>
           ))}
         </div>
+        <div className={`${styles.capsule} ${styles.zoom}`} role="group" aria-label="图谱视角">
+          <Button type="button" size="sm" variant="ghost" aria-label="缩小" title="缩小" disabled={!hasNodes} onClick={() => zoomBy(0.8)}>−</Button>
+          <span className={styles.zoomValue} aria-label="缩放比例">{hasNodes ? `${Math.round(view.scale * 100)}%` : "–"}</span>
+          <Button type="button" size="sm" variant="ghost" aria-label="放大" title="放大" disabled={!hasNodes} onClick={() => zoomBy(1.25)}>+</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={!hasNodes} onClick={resetView}>适应视角</Button>
+        </div>
         {hasNodes && inspectedNode && (
-          <div className={styles.nodeInfo}>
+          <div className={`${styles.capsule} ${styles.nodeInfo}`}>
             <strong title={inspectedNode.title}>{inspectedNode.title}</strong>
             <span>{LEGEND[nodeTone(inspectedNode)]} · {inspectedNode.degree} 条关联</span>
           </div>
