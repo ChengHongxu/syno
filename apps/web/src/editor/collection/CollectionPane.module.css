@@ -84,7 +84,7 @@
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -102,7 +102,7 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -177,8 +177,8 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: 400;
+  font-size: var(--text-md);
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -192,7 +192,7 @@
 
 .viewTab[data-active="true"] {
   color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .viewTab[data-active="true"]::after {
@@ -284,7 +284,7 @@
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   outline: none;
 }
 
@@ -330,7 +330,7 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
@@ -413,7 +413,18 @@
   }
 
   .viewBar {
+    position: relative;
     flex-basis: 100%;
+  }
+
+  .viewBar > .anchor {
+    position: static;
+  }
+
+  .viewMenu {
+    width: min(220px, 100%);
+    min-width: 0;
+    box-sizing: border-box;
   }
 
   .tools {
@@ -504,7 +515,7 @@
   background: var(--code-bg);
   box-shadow: inset 0 0 0 1px var(--hairline-soft);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink);
   outline: none;
 }
@@ -558,7 +569,7 @@
 
 .popTitle {
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -576,7 +587,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-md);
   text-align: left;
   cursor: pointer;
 }
@@ -603,7 +614,7 @@
 
 .popCheck {
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -620,7 +631,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 4px 8px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink);
   cursor: pointer;
   border-radius: var(--radius-sm);
@@ -637,13 +648,13 @@
 
 .popEmpty {
   padding: 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
   text-align: center;
 }
 
 .bannerError {
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--danger);
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);

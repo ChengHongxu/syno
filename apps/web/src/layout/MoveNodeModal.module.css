@@ -12,7 +12,7 @@
 .modal {
   display: flex;
   flex-direction: column;
-  width: min(440px, 100%);
+  width: var(--modal-compact-w);
   max-height: min(68vh, 480px);
   background: var(--surface);
   border-radius: var(--radius-lg);
@@ -70,7 +70,7 @@
   border-radius: var(--radius-md);
   background: var(--paper);
   color: var(--ink);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 
 .searchInput:focus-visible {
@@ -81,7 +81,7 @@
 .listWrap {
   flex: 1;
   overflow-y: auto;
-  padding: 6px;
+  padding: var(--space-sm);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -90,15 +90,16 @@
 }
 
 .option {
+  font-weight: 500;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
   min-height: 34px;
-  padding: 6px 12px;
+  padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius-md);
   text-align: left;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   color: var(--ink);
   cursor: pointer;
   transition: background var(--dur-hover) ease-in;
@@ -138,7 +139,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface-sunk);
   border: 1px solid var(--hairline-soft);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 

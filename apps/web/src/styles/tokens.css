@@ -158,6 +158,9 @@
   --rail-w:   270px;  /* 侧栏宽 · 02 */
   --rail-sm:   48px;  /* 收起图标栏，拍板#3 不动 */
   --panel-w:  320px;
+  --modal-workspace-w: min(1140px, calc(100vw - 48px));
+  --modal-workspace-h: min(820px, 88dvh);
+  --modal-compact-w: min(520px, calc(100vw - 32px));
 
   --text-2xs: 11px;
   --text-xs: 12px;
@@ -182,6 +185,18 @@
   --z-toast: 500;
 
   color-scheme: light dark;
+}
+
+/* Use the full workspace frame height when the viewport leaves 40px on either side. */
+@media (min-height: 900px) {
+  :root { --modal-workspace-h: 820px; }
+}
+
+@media (max-width: 768px) {
+  :root {
+    --modal-workspace-w: calc(100vw - 2 * var(--space-xs));
+    --modal-workspace-h: calc(100dvh - 2 * var(--space-xs));
+  }
 }
 
 :root[data-theme="light"] {
