@@ -486,7 +486,7 @@ export const nodeGraph = defineOp({
   title: "查询知识关系图谱",
   description:
     "返回当前主体有查看权限的节点与物化关系边（支持全工作区、单空间或指定中心节点 1-3 跳局部图谱）。" +
-    "未指定中心节点时，省略没有关联边的数据库记录。" +
+    "未指定中心节点时，仅返回在图谱中有可见关联的数据库记录。" +
     "自动过滤无权节点及源自/指向 block_acl deny_read 受保护块的边。",
   input: z.object({
     spaceId: z.string().min(1).optional(),
@@ -633,6 +633,10 @@ export const nodeGraph = defineOp({
         rawEdges = await filterGraphEdgesByBlockAcl(c, ctx.principal, subEdgeRes.rows, nodeDocs, ctx.actByPrincipal);
       }
     } else {
+      const visiblePeer = `peer.workspace_id = n.workspace_id
+                            and peer.deleted_at is null
+                            and ($2::text is null or peer.space_id = $2)
+                            and ${canView(4, "peer")}`;
       const nodesRes = await c.query<GraphNodeRow>(
         `select n.id, n.title, n.type, n.space_id, n.review_state, n.doc
            from nodes n
@@ -641,10 +645,12 @@ export const nodeGraph = defineOp({
             and ($2::text is null or n.space_id = $2)
             and ${canView(4, "n")}
             and (n.type <> 'record'
-              or exists (select 1 from edges e
-                          where e.workspace_id = n.workspace_id and e.src_node = n.id and e.dst_node <> n.id)
-              or exists (select 1 from edges e
-                          where e.workspace_id = n.workspace_id and e.dst_node = n.id and e.src_node <> n.id))
+              or exists (select 1 from edges e join nodes peer on peer.id = e.dst_node
+                          where e.workspace_id = n.workspace_id and e.src_node = n.id and peer.id <> n.id
+                            and ${visiblePeer})
+              or exists (select 1 from edges e join nodes peer on peer.id = e.src_node
+                          where e.workspace_id = n.workspace_id and e.dst_node = n.id and peer.id <> n.id
+                            and ${visiblePeer}))
           order by n.updated_at desc, n.id desc
           limit $3`,
         [wsId, input.spaceId ?? null, input.limit, ...subjects],
@@ -685,14 +691,16 @@ export const nodeGraph = defineOp({
       degreeMap.set(e.dst_node, (degreeMap.get(e.dst_node) ?? 0) + 1);
     }
 
-    const nodes = [...nodesById.values()].map((n) => ({
-      id: n.id,
-      title: n.title,
-      type: n.type,
-      spaceId: n.space_id,
-      reviewState: n.review_state,
-      degree: degreeMap.get(n.id) ?? 0,
-    }));
+    const nodes = [...nodesById.values()]
+      .filter((n) => input.centerNodeId || n.type !== "record" || degreeMap.has(n.id))
+      .map((n) => ({
+        id: n.id,
+        title: n.title,
+        type: n.type,
+        spaceId: n.space_id,
+        reviewState: n.review_state,
+        degree: degreeMap.get(n.id) ?? 0,
+      }));
 
     return {
       nodes,

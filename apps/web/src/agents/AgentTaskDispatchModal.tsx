@@ -75,13 +75,14 @@ export default function AgentTaskDispatchModal({
   const canSubmit = !loading && !loadError && selectedAgentId !== "" && instruction.trim() !== "" && !submitting;
   const { data: spaceList } = useOpQuery<{ spaces: Array<{ id: string; name: string }> }>("space.list", {}, token);
   const spaces = spaceList?.spaces ?? [];
-  const targetSpaceName = spaces.find((space) => space.id === targetSpaceId)?.name
+  const matchedSpace = nodeId ? undefined : spaces.find((space) => space.id === targetSpaceId);
+  const targetSpaceName = matchedSpace?.name
     || (targetSpaceId === spaceId ? spaceName : "") || "未命名空间";
-  const spaceOptions = [
+  const spaceOptions = !nodeId && spaces.length > 1 ? [
     { value: WORKSPACE_SCOPE, label: `全${WORKSPACE_LABEL}` },
     ...spaces.map(({ id, name }) => ({ value: id, label: name })),
-  ];
-  if (targetSpaceId && !spaces.some((space) => space.id === targetSpaceId)) {
+  ] : null;
+  if (spaceOptions && targetSpaceId && !matchedSpace) {
     spaceOptions.push({ value: targetSpaceId, label: targetSpaceName });
   }
 
@@ -192,7 +193,7 @@ export default function AgentTaskDispatchModal({
           <span className={styles.scopeIcon} aria-hidden>
             <AgentIcon size={16} />
           </span>
-          {!nodeId && spaces.length > 1 ? (
+          {spaceOptions ? (
             <Select label="作用范围" size="sm" wrapperClassName={styles.scopeSelect} options={spaceOptions}
               value={targetSpaceId ?? WORKSPACE_SCOPE} disabled={submitting}
               onChange={(value) => setTargetSpaceId(value === WORKSPACE_SCOPE ? null : String(value))} />
