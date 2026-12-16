@@ -361,7 +361,8 @@ tr[data-selected="true"] .rowCheck,
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
-  display: none;
+  opacity: 0;
+  pointer-events: none;
   gap: 4px;
   align-items: center;
   height: 24px;
@@ -382,7 +383,12 @@ tr[data-selected="true"] .rowCheck,
 tr:hover .openBtn,
 tr[data-peek="true"] .openBtn,
 .openBtn:focus-visible {
-  display: inline-flex;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .openBtn { opacity: 1; pointer-events: auto; }
 }
 
 .openBtn:hover {

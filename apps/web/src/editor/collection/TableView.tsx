@@ -2,6 +2,7 @@ import { Button, EmptyState, IconButton } from "@syno/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
+import collectionStyles from "./CollectionPane.module.css";
 import { RecordPeek, type Field, type FieldType, type RecordRow } from "./RecordPeek.tsx";
 import { StatusPill, Tag } from "./PropertyCells.tsx";
 import { AddFieldPopover, ColumnMenuPopover } from "./AddFieldPopover.tsx";
@@ -641,7 +642,7 @@ export default function TableView({
   }
 
   if (loading && rows.length === 0 && fields.length === 0) {
-    return <p className={styles.hint}>加载数据表中…</p>;
+    return <div className={collectionStyles.skeleton} role="status" aria-label="正在加载数据表" aria-busy="true" />;
   }
   if (error && rows.length === 0 && fields.length === 0) {
     return <p className={styles.hint}>{error}</p>;

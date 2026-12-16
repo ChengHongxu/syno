@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./ListView.module.css";
+import collectionStyles from "./CollectionPane.module.css";
 import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
@@ -190,7 +191,9 @@ export default function ListView({
     void load();
   }
 
-  if (loading && allFields.length === 0) return <div className={styles.state}>加载中…</div>;
+  if (loading && allFields.length === 0) {
+    return <div className={collectionStyles.skeleton} role="status" aria-label="正在加载列表" aria-busy="true" />;
+  }
   if (error && allFields.length === 0) {
     return (
       <div className={styles.state}>

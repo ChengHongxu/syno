@@ -9,6 +9,7 @@ import { AddFieldPopover } from "./AddFieldPopover.tsx";
 import EditorBoundary from "../EditorBoundary.tsx";
 import { LazyEditorPane } from "../lazyEditorPane.ts";
 import styles from "./RecordPeek.module.css";
+import collectionStyles from "./CollectionPane.module.css";
 import { ExternalLinkIcon } from "../../components/icons.tsx";
 import {
   DateValue,
@@ -172,6 +173,7 @@ export function RecordPeek({
   const overlayId = useId();
   const peekRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const addPropBtnRef = useRef<HTMLButtonElement>(null);
 
   const [mode, setMode] = useState<PeekMode>(() => readPeekMode());
@@ -191,7 +193,10 @@ export function RecordPeek({
     const content = peekRef.current;
     if (!content) return;
     const active = document.activeElement;
-    return registerOverlay({ id: overlayId, content, opener: active instanceof HTMLElement ? active : null });
+    if (!openerRef.current && active instanceof HTMLElement) openerRef.current = active;
+    const unregister = registerOverlay({ id: overlayId, content, opener: openerRef.current });
+    closeRef.current?.focus({ preventScroll: true });
+    return unregister;
   }, [overlayId, hasRecord, mode]);
 
   useEffect(() => {
@@ -208,10 +213,6 @@ export function RecordPeek({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [overlayId, onClose, addFieldAnchor]);
-
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
-  }, []);
 
   if (!record) return null;
 
@@ -443,9 +444,7 @@ export function RecordPeek({
           <EditorBoundary key={record.id} nodeId={record.id}>
             <Suspense
               fallback={
-                <div className={styles.editorLoading} aria-busy="true">
-                  正在载入正文编辑器…
-                </div>
+                <div className={collectionStyles.skeleton} role="status" aria-label="正在载入正文编辑器" aria-busy="true" />
               }
             >
               <LazyEditorPane
