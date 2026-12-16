@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import {
   scrollToEditorHeading,
@@ -13,9 +13,61 @@ interface Props {
   headings: EditorHeadingItem[];
 }
 
+const TOC_BLOCK = '[data-type="toc"]';
+
+function useInlineTocVisibility(editor: Editor) {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (editor.isDestroyed || typeof IntersectionObserver === "undefined") return;
+    const root = editor.view.dom;
+    const blocks = new Map<Element, boolean>();
+    const updateVisibility = () => setVisible([...blocks.values()].some(Boolean));
+    // The viewport observer clips intersections to the canvas scroll container.
+    const intersections = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (blocks.has(target)) blocks.set(target, isIntersecting);
+      }
+      updateVisibility();
+    });
+
+    const sync = () => {
+      for (const block of blocks.keys()) {
+        if (root.contains(block)) continue;
+        blocks.delete(block);
+        intersections.unobserve(block);
+      }
+      for (const block of root.querySelectorAll(TOC_BLOCK)) {
+        if (blocks.has(block)) continue;
+        blocks.set(block, false);
+        intersections.observe(block);
+      }
+      updateVisibility();
+    };
+    sync();
+    const mutations = new MutationObserver((records) => {
+      // React node views can mount after the editor emits its update event.
+      const containsTocBlock = (node: Node) => node instanceof Element &&
+        (node.matches(TOC_BLOCK) || node.querySelector(TOC_BLOCK));
+      if (records.some(({ addedNodes, removedNodes }) =>
+        [...addedNodes, ...removedNodes].some(containsTocBlock))) sync();
+    });
+    mutations.observe(root, { childList: true, subtree: true });
+
+    return () => {
+      mutations.disconnect();
+      intersections.disconnect();
+    };
+  }, [editor]);
+
+  return visible;
+}
+
 function MiniTocInner({ editor, bodyRef, headings }: Props) {
   const activeKey = useActiveHeadingKey(editor, headings, bodyRef);
+  const inlineTocVisible = useInlineTocVisibility(editor);
   const [expanded, setExpanded] = useState(false);
+  useEffect(() => { if (inlineTocVisible) setExpanded(false); }, [inlineTocVisible]);
 
   if (headings.length < 2) return null;
 
@@ -24,6 +76,8 @@ function MiniTocInner({ editor, bodyRef, headings }: Props) {
       className={styles.root}
       data-testid="mini-toc"
       data-expanded={expanded ? "true" : undefined}
+      data-suppressed={inlineTocVisible || undefined}
+      inert={inlineTocVisible}
       aria-label="文档悬浮目录"
       onMouseEnter={() => setExpanded(true)}
       onMouseLeave={() => setExpanded(false)}

@@ -20,18 +20,19 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 44px;
+  min-height: var(--control-lg);
   flex: none;
   gap: var(--space-sm);
   padding-inline: var(--space-md) var(--space-sm);
 }
 
+.panel[data-narrow] .header {
+  min-height: 44px;
+}
+
 .header h2 {
   margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 

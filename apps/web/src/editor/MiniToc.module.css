@@ -4,11 +4,25 @@
   right: 16px;
   top: 50%;
   transform: translateY(-50%);
-  z-index: 25;
+  z-index: calc(var(--z-header) - 1);
   display: flex;
   align-items: center;
   justify-content: flex-end;
   padding: 12px 4px 12px 16px;
+  transition: opacity var(--dur-mid) ease;
+}
+
+.root[data-suppressed] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    transition: none;
+  }
 }
 
 .rail {

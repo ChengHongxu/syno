@@ -1,41 +1,132 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { navigate } from "../../router/router.ts";
-import { closeModalRoute } from "./routes.ts";
+import { test, type TestContext } from "node:test";
+import { createElement, Fragment } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { buildRouteHref, navigate, parseRoute, RouteOverrideContext, useRoute } from "../../router/router.ts";
+import { closeModalRoute, getBackgroundRoute, getModalState, openModalRoute } from "./routes.ts";
 
-test("closing a modal before opening a page leaves the page in the modal's history slot", async (t) => {
-  let location = new URL("https://syno.example/settings/templates");
-  let backs = 0;
-  const history = {
-    state: { returnTo: "/home" } as unknown,
-    back: () => { backs++; },
-    replaceState(state: unknown, _unused: string, href: string) {
-      history.state = state;
-      location = new URL(href, location);
+function installHistory(t: TestContext, href: string, state: unknown = null) {
+  const origin = "https://syno.example";
+  const entries = [{ url: new URL(href, origin), state }];
+  let index = 0;
+  const current = () => entries[index]!;
+  const browser = {
+    get location() { return current().url; },
+    window: new EventTarget(),
+    history: {
+      get state() { return current().state; },
+      get length() { return entries.length; },
+      back() { if (index > 0) index--; },
+      pushState(state: unknown, _unused: string, href: string) {
+        entries.splice(index + 1, entries.length, { url: new URL(href, origin), state });
+        index++;
+      },
+      replaceState(state: unknown, _unused: string, href: string) {
+        entries[index] = { url: new URL(href, origin), state };
+      },
     },
   };
-  const browser = { history, window: new EventTarget() };
   for (const key of ["history", "window", "location"] as const) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, get: () => key === "location" ? location : browser[key] });
+    Object.defineProperty(globalThis, key, { configurable: true, get: () => browser[key] });
     t.after(() => {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     });
   }
+  return browser;
+}
+
+test("switching settings tabs replaces the modal entry and closing restores the anchored document", async (t) => {
+  const href = "/spaces/space/pages/page?view=table&panel=outline#block-heading";
+  const { history } = installHistory(t, href);
+  const background = parseRoute(location);
+  openModalRoute({ kind: "settings", section: "preferences" }, background);
+  for (const section of ["account", "spaces", "tags", "templates", "permissions"]) {
+    openModalRoute({ kind: "settings", section }, parseRoute(location));
+    assert.equal(location.pathname, `/settings/${section}`);
+    assert.equal(location.hash, "#block-heading");
+    assert.equal(getModalState().returnTo, href);
+    assert.deepEqual(getBackgroundRoute(parseRoute(location)), background);
+    assert.equal(history.length, 2);
+  }
+
+  closeModalRoute();
+  await Promise.resolve();
+  assert.equal(location.pathname + location.search + location.hash, href);
+});
+
+test("direct settings links display and close to home", async (t) => {
+  const { history } = installHistory(t, "/settings");
+  openModalRoute({ kind: "settings", section: "tags" }, parseRoute(location));
+  assert.equal(getModalState().returnTo, undefined);
+  assert.deepEqual(getBackgroundRoute(parseRoute(location)), { kind: "home" });
+
+  closeModalRoute();
+  await Promise.resolve();
+  assert.equal(location.pathname, "/home");
+  assert.equal(history.length, 1);
+});
+
+test("settings preserve the inbox route and its navigation state", async (t) => {
+  const state = { memory: { tab: "active", memoryId: "memory" } };
+  installHistory(t, "/inbox/memories?space=space", state);
+  const background = parseRoute(location);
+  openModalRoute({ kind: "settings", section: "spaces" }, background);
+  openModalRoute({ kind: "settings", section: "members" }, parseRoute(location));
+  assert.deepEqual(getBackgroundRoute(parseRoute(location)), background);
+  assert.equal(getModalState().backgroundState, state);
+
+  closeModalRoute();
+  await Promise.resolve();
+  assert.deepEqual(parseRoute(location), background);
+  assert.equal(history.state, state);
+});
+
+test("closing a modal before opening a page leaves the page in the modal's history slot", async (t) => {
+  const { history } = installHistory(t, "/home");
+  openModalRoute({ kind: "settings", section: "templates" }, parseRoute(location));
   closeModalRoute();
   navigate({ kind: "page", spaceId: "space", nodeId: "new" }, { replace: true, state: {} });
   await Promise.resolve();
-  assert.equal(backs, 0);
   assert.equal(location.pathname, "/spaces/space/pages/new");
+  assert.equal(history.length, 2);
+});
 
-  history.replaceState({ returnTo: "/home" }, "", "/settings/permissions");
-  closeModalRoute();
-  await Promise.resolve();
-  assert.equal(backs, 1);
 
-  history.replaceState(null, "", "/settings/preferences");
-  closeModalRoute();
-  await Promise.resolve();
-  assert.equal(location.pathname + location.search, "/home");
+for (const [href, normalizedHref] of [
+  ["/inbox", "/inbox/proposals"],
+  ["/spaces/space/pages/database", "/spaces/space/pages/database?view=table"],
+] as const) {
+  test(`defers automatic URL updates from ${href} until settings closes`, async (t) => {
+    const { history } = installHistory(t, href);
+    openModalRoute({ kind: "settings", section: "general" }, parseRoute(location));
+    openModalRoute({ kind: "settings", section: "account" }, parseRoute(location));
+
+    navigate(normalizedHref, { replace: true });
+    assert.equal(location.pathname, "/settings/account");
+    assert.equal(getModalState().returnTo, href);
+
+    closeModalRoute();
+    await Promise.resolve();
+    assert.equal(location.pathname + location.search, href);
+    navigate(normalizedHref, { replace: true });
+    assert.equal(location.pathname + location.search, normalizedHref);
+    assert.equal(history.length, 2);
+  });
+}
+
+test("only consumers inside the canvas provider read the settings background route", (t) => {
+  installHistory(t, "/agents?view=tasks");
+  openModalRoute({ kind: "settings", section: "account" }, parseRoute(location));
+  const background = getBackgroundRoute(parseRoute(location));
+  const ReadRoute = () => {
+    const route = useRoute();
+    return route.kind === "unknown" ? null : createElement("span", null, buildRouteHref(route));
+  };
+  const markup = renderToStaticMarkup(createElement(Fragment, null,
+    createElement(RouteOverrideContext.Provider, { value: background }, createElement(ReadRoute)),
+    createElement(ReadRoute),
+  ));
+  assert.equal(markup, "<span>/agents?view=tasks</span><span>/home</span>");
 });

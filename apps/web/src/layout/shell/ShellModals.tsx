@@ -157,12 +157,13 @@ export interface ShellModalsProps {
   nodePermTarget: NodePermTarget | null;
   onCloseNodePerm: () => void;
 
-  settings: SettingsTarget | null;
+  settings: (SettingsTarget & { spaceId: string | null; spaceName: string }) | null;
   onOpenSettings: (target: SettingsTarget) => void;
+  onSelectSettingsTab: (tab: SettingsTarget["tab"], principalId?: string | null) => void;
   onCloseRouteModal: () => void;
+  onNavigateFromSettings: (nodeId: string) => void;
   onCloseDrawer: () => void;
   onRefreshSpaces: () => Promise<void>;
-  onPickVault: () => void;
 
   trashOpen: boolean;
   onOpenTrash: () => void;
@@ -237,10 +238,11 @@ export default function ShellModals(props: ShellModalsProps) {
     onCloseNodePerm,
     settings,
     onOpenSettings,
+    onSelectSettingsTab,
     onCloseRouteModal,
+    onNavigateFromSettings,
     onCloseDrawer,
     onRefreshSpaces,
-    onPickVault,
     trashOpen,
     onOpenTrash,
     onCloseTrash,
@@ -522,8 +524,8 @@ export default function ShellModals(props: ShellModalsProps) {
       {settings && (
         <WorkspaceSettingsModal
           token={token}
-          spaceId={defaultSpaceId}
-          spaceName={spaceName}
+          spaceId={settings.spaceId}
+          spaceName={settings.spaceName}
           spaces={spaces}
           themePref={themePref}
           onChangeTheme={onChangeTheme}
@@ -534,12 +536,13 @@ export default function ShellModals(props: ShellModalsProps) {
           initialPrincipalId={settings.principalId}
           busyImport={busy !== null}
           onClose={onCloseRouteModal}
-          onPickVault={onPickVault}
-          onNavigateNode={onOpenById}
+          onSelectTab={onSelectSettingsTab}
+          onOpenSpaceSettingsLink={onOpenSettingsLink}
+          onNavigateNode={onNavigateFromSettings}
           onDataChanged={noop}
           onImported={(rootId) => {
             invalidateOpCache(token, ["node.list", "space.list"]);
-            if (rootId) onOpenById(rootId);
+            if (rootId) onNavigateFromSettings(rootId);
           }}
         />
       )}

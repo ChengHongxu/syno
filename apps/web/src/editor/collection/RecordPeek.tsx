@@ -1,4 +1,5 @@
-import { Suspense, useEffect, useRef, useState } from "react";
+import { dismissOverlayOnEscape, registerOverlay } from "@syno/ui";
+import { Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
@@ -168,6 +169,7 @@ export function RecordPeek({
   onPrev?: () => void;
   onNext?: () => void;
 }) {
+  const overlayId = useId();
   const peekRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const addPropBtnRef = useRef<HTMLButtonElement>(null);
@@ -184,20 +186,28 @@ export function RecordPeek({
     });
   };
 
+  const hasRecord = Boolean(record);
+  useLayoutEffect(() => {
+    const content = peekRef.current;
+    if (!content) return;
+    const active = document.activeElement;
+    return registerOverlay({ id: overlayId, content, opener: active instanceof HTMLElement ? active : null });
+  }, [overlayId, hasRecord, mode]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (addFieldAnchor) return;
       if (document.querySelector(".tippy-box")) return;
-      const active = document.activeElement;
-      if (active instanceof HTMLElement && peekRef.current?.contains(active)) {
-        active.blur();
-      }
-      onClose();
+      dismissOverlayOnEscape(overlayId, e, () => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && peekRef.current?.contains(active)) active.blur();
+        onClose();
+      });
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, addFieldAnchor]);
+  }, [overlayId, onClose, addFieldAnchor]);
 
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
@@ -297,6 +307,7 @@ export function RecordPeek({
       role="dialog"
       aria-modal={mode === "center"}
       aria-label={recordDisplayTitle(record)}
+      tabIndex={-1}
       data-testid="record-peek"
       data-peek-mode={mode}
     >
