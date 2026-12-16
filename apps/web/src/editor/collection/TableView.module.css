@@ -1203,8 +1203,9 @@ tr[data-peek="true"] .openBtn,
 
   .table td.firstCell,
   .table .calcRow .calcPrimaryTd {
-    position: static;
-    z-index: auto;
+    position: relative;
+    left: auto;
+    z-index: 0;
     box-shadow: none;
   }
 }
