@@ -20,4 +20,5 @@ test("protects the last active space without disabling deletion of archived spac
 test("sends trimmed space names and uses null to remove an optional icon", () => {
   assert.deepEqual(spaceIdentityFields(" 文档空间 ", " 📚 "), { name: "文档空间", icon: "📚" });
   assert.deepEqual(spaceIdentityFields(" 文档空间 ", "  "), { name: "文档空间", icon: null });
+  assert.deepEqual(spaceIdentityFields(" 文档空间 ", null), { name: "文档空间", icon: null });
 });

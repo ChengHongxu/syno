@@ -4,9 +4,9 @@ import { lazy, Suspense, useState, type FormEvent } from "react";
 import { TagInput } from "../components/TagInput.tsx";
 import { callOp } from "../lib/api.ts";
 import { SPACE_LABEL } from "../lib/domain-labels.ts";
-import { AppLink } from "../router/AppLink.tsx";
 import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
 import { SpaceLifecycleActions } from "./SpaceLifecycleActions.tsx";
+import { SpaceIconField } from "./SpacesPanel.tsx";
 import { ALL_SPACES, isLastActiveSpace, spaceIdentityFields, type ManagedSpace, type SpaceList } from "./space-settings.ts";
 import shared from "./ManagementPanel.module.css";
 import styles from "./SpaceSettingsPage.module.css";
@@ -17,8 +17,8 @@ export interface SpaceSettingsPageProps {
   token: string;
   spaceId: string;
   onSpaceChanged: () => void;
-  onSpaceDeleted: (deletedSpaceId: string) => void;
-  onBack?: () => void;
+  onSpaceDeleted?: (deletedSpaceId: string) => void;
+  onBack: () => void;
 }
 
 const SENSITIVITY_OPTIONS = [
@@ -35,11 +35,11 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
   space: ManagedSpace;
   lastActive: boolean;
 }) {
-  const [identity, setIdentity] = useState<{ name: string; icon: string }>();
+  const [identity, setIdentity] = useState<{ name: string; icon: string | null }>();
   const [defaults, setDefaults] = useState<Pick<ManagedSpace, "defaultTags" | "defaultSensitivity">>();
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ section: FeedbackSection; text: string; error?: boolean }>();
-  const currentIdentity = identity ?? { name: space.name, icon: space.icon ?? "" };
+  const currentIdentity = identity ?? { name: space.name, icon: space.icon ?? null };
   const currentDefaults = defaults ?? { defaultTags: space.defaultTags ?? [], defaultSensitivity: space.defaultSensitivity ?? "normal" };
   const nextIdentity = spaceIdentityFields(currentIdentity.name, currentIdentity.icon);
   const identityChanged = nextIdentity.name !== space.name || nextIdentity.icon !== (space.icon ?? null);
@@ -73,22 +73,13 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
 
   return (
     <>
-      <header className={styles.spaceHeading}>
-        <div className={shared.rowTitle}>
-          {space.icon && <span aria-hidden="true">{space.icon}</span>}
-          <h1 className={shared.title}>{space.name}</h1>
-          {space.archivedAt && <Badge>已归档</Badge>}
-        </div>
-        <p className={shared.hint}>此页设置仅影响{SPACE_LABEL}「{space.name}」的页面与协作规则。</p>
-      </header>
       <section className={shared.section} aria-label="基本信息">
         <h2 className={shared.sectionTitle}>基本信息</h2>
         <form className={shared.form} onSubmit={(event) => void save(event, "identity", nextIdentity, () => setIdentity(undefined), "已保存基本信息。")}>
-          <div className={shared.fields}>
+          <div className={styles.identityFields}>
+            <SpaceIconField icon={currentIdentity.icon} disabled={saving} onChange={(icon) => setIdentity({ ...currentIdentity, icon })} />
             <Input label={`${SPACE_LABEL}名称`} value={currentIdentity.name} maxLength={200} required disabled={saving}
               onChange={(event) => setIdentity({ ...currentIdentity, name: event.target.value })} />
-            <Input label="图标（可选）" value={currentIdentity.icon} maxLength={16} disabled={saving}
-              onChange={(event) => setIdentity({ ...currentIdentity, icon: event.target.value })} />
           </div>
           <Button type="submit" variant="primary" disabled={saving || !nextIdentity.name || !identityChanged}>保存基本信息</Button>
           {feedbackFor("identity")}
@@ -118,7 +109,7 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
       </section>
       <section className={`${shared.section} ${styles.danger}`} aria-label="危险操作">
         <h2 className={shared.sectionTitle}>危险操作</h2>
-        <SpaceLifecycleActions token={token} space={space} lastActive={lastActive} disabled={saving}
+        <SpaceLifecycleActions token={token} space={space} lastActive={lastActive} disabled={saving} embedded
           onChanged={onSpaceChanged} onDeleted={onSpaceDeleted} onFeedback={(text, error) => setFeedback({ section: "lifecycle", text, error })} />
         {feedbackFor("lifecycle")}
       </section>
@@ -133,10 +124,15 @@ export function SpaceSettingsPage({ token, spaceId, onSpaceChanged, onSpaceDelet
   return (
     <div className={styles.page} aria-label={`${SPACE_LABEL}设置`} data-testid="space-settings-page">
       <div className={`${styles.body} ${shared.stack}`}>
-        <header className={shared.actions}>
-          {onBack ? <Button type="button" variant="ghost" onClick={onBack}>返回</Button>
-            : <AppLink to={{ kind: "settings", section: "spaces" }} className={shared.link}>返回{SPACE_LABEL}管理</AppLink>}
-          <span className={shared.hint}>{SPACE_LABEL}设置</span>
+        <header className={styles.breadcrumb}>
+          <Button type="button" variant="ghost" size="sm" className={styles.backButton} onClick={onBack}>
+            <span aria-hidden>←</span> {SPACE_LABEL}管理
+          </Button>
+          {space && <>
+            <span aria-hidden>/</span>
+            <h2 className={styles.spaceName}>{space.name}</h2>
+            {space.archivedAt && <Badge>已归档</Badge>}
+          </>}
         </header>
         {space && data ? <SpaceSettingsSections key={space.id} token={token} space={space} lastActive={isLastActiveSpace(space, data.spaces)}
           onSpaceChanged={onSpaceChanged} onSpaceDeleted={onSpaceDeleted} /> : (

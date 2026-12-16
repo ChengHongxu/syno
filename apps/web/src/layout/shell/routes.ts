@@ -4,7 +4,7 @@ import type { CategoryTab } from "../../proposals/ProposalInbox.tsx";
 import type { NavNode, SettingsTarget } from "./types.ts";
 
 const SETTINGS_TABS = [
-  "account", "preferences", "general", "spaces", "members", "tags", "agents",
+  "account", "preferences", "shortcuts", "general", "spaces", "members", "tags", "agents",
   "permissions", "templates", "automations", "mcpApps", "webhooks",
   "portability", "import", "export", "audit", "ops",
 ] as const;
@@ -36,11 +36,11 @@ export function pageRoute(node: Pick<NavNode, "id" | "spaceId">, blockId?: strin
     : { kind: "shortPage", nodeId, blockId: blockId ?? undefined };
 }
 
-type ModalRoute = Extract<Route, { kind: "settings" }>;
+type ModalRoute = Extract<Route, { kind: "settings" | "spaceSettings" }>;
 type ModalState = { returnTo?: string; backgroundState?: unknown; settings?: SettingsTarget };
 
 export function isModalRoute(route: ParsedRoute): route is ModalRoute {
-  return route.kind === "settings";
+  return route.kind === "settings" || route.kind === "spaceSettings";
 }
 
 export function getModalState(): ModalState {

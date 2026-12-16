@@ -1,6 +1,7 @@
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { Badge, Button, Input } from "@syno/ui";
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { ImageIcon } from "../components/icons.tsx";
 import { callOp } from "../lib/api.ts";
 import { SPACE_LABEL } from "../lib/domain-labels.ts";
 import { AppLink } from "../router/AppLink.tsx";
@@ -8,12 +9,52 @@ import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
 import { SpaceLifecycleActions } from "./SpaceLifecycleActions.tsx";
 import { ALL_SPACES, groupSpaces, isLastActiveSpace, spaceIdentityFields, type ManagedSpace, type SpaceList } from "./space-settings.ts";
 import styles from "./ManagementPanel.module.css";
+import identityStyles from "./SpaceSettingsPage.module.css";
+
+const IconPicker = lazy(() => import("../editor/identity/IconPicker.tsx"));
+
+export function SpaceIconField({ icon, disabled, onChange }: {
+  icon: string | null;
+  disabled?: boolean;
+  onChange: (icon: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  function closeAndFocus() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  return (
+    <div className={identityStyles.iconField} onKeyDown={(event) => {
+      if (event.key !== "Escape" || !open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocus();
+    }}>
+      <span>图标</span>
+      <div className={identityStyles.iconAnchor}>
+        <Button ref={trigger} type="button" variant="default" className={identityStyles.iconButton}
+          disabled={disabled} aria-label={`${icon ? "更改" : "选择"}${SPACE_LABEL}图标`} aria-expanded={open} aria-haspopup="dialog"
+          onMouseDown={(event) => { if (open) event.stopPropagation(); }} onClick={() => setOpen((value) => !value)}>
+          {icon || <ImageIcon size={16} />}
+        </Button>
+        {open && !disabled && (
+          <Suspense fallback={null}>
+            <IconPicker currentIcon={icon} onSelect={(value) => { onChange(value); closeAndFocus(); }} onClose={() => setOpen(false)} />
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
+}
 
 interface Props {
   token: string;
   spaceId: string | null;
   embedded?: boolean;
-  onNavigate?: () => void;
+  onNavigate?: (event: MouseEvent<HTMLAnchorElement>) => void;
   onSpaceChanged?: () => void;
 }
 
@@ -21,7 +62,7 @@ export default function SpacesPanel({ token, spaceId, embedded, onNavigate, onSp
   const { data, error, refresh } = useOpQuery<SpaceList>("space.list", ALL_SPACES, token);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
-  const [icon, setIcon] = useState("");
+  const [icon, setIcon] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const spaces = data?.spaces ?? [];
   const { active, archived } = groupSpaces(spaces);
@@ -38,7 +79,7 @@ export default function SpacesPanel({ token, spaceId, embedded, onNavigate, onSp
         current?.spaces.some((item) => item.id === space.id) ? current : { spaces: [...(current?.spaces ?? []), space] },
       );
       setName("");
-      setIcon("");
+      setIcon(null);
       setFeedback({ text: `已创建${SPACE_LABEL}「${space.name}」。` });
       onSpaceChanged?.();
     } catch (err) {
@@ -52,9 +93,9 @@ export default function SpacesPanel({ token, spaceId, embedded, onNavigate, onSp
     <section className={`${styles.panel} ${styles.stack}`} aria-label={`${SPACE_LABEL}管理`}>
       <h2 className={styles.title}>{SPACE_LABEL}管理</h2>
       <form className={styles.form} onSubmit={(event) => void create(event)}>
-        <div className={styles.fields}>
+        <div className={identityStyles.identityFields}>
+          <SpaceIconField icon={icon} disabled={creating} onChange={setIcon} />
           <Input label={`新${SPACE_LABEL}名称`} value={name} maxLength={200} required disabled={creating} onChange={(event) => setName(event.target.value)} />
-          <Input label="图标（可选）" value={icon} maxLength={16} disabled={creating} onChange={(event) => setIcon(event.target.value)} />
         </div>
         <Button type="submit" variant="primary" loading={creating} disabled={!name.trim()}>新建{SPACE_LABEL}</Button>
       </form>

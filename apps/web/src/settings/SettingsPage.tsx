@@ -6,15 +6,19 @@ import { WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import type { ThemePref } from "../lib/theme.ts";
 import { AppLink } from "../router/AppLink.tsx";
 import { navigate } from "../router/router.ts";
+import type { AppearanceSettings } from "./PreferencesPanel.tsx";
 import { filterSettingsGroups, normalizeSettingsTab, SETTINGS_GROUPS, settingsSection, singleMatchingSettingsTab, type SettingsTab } from "./settings-navigation.ts";
+import appearanceStyles from "./PreferencesPanel.module.css";
 import styles from "./WorkspaceSettingsModal.module.css";
 
 export type { SettingsTab } from "./settings-navigation.ts";
 
 const AccountPanel = lazy(() => import("./AccountPanel.tsx"));
 const PreferencesPanel = lazy(() => import("./PreferencesPanel.tsx"));
+const ShortcutsPanel = lazy(() => import("./ShortcutsPanel.tsx"));
 const WorkspaceGeneralPanel = lazy(() => import("./WorkspaceGeneralPanel.tsx"));
 const SpacesPanel = lazy(() => import("./SpacesPanel.tsx"));
+const SpaceSettingsPage = lazy(() => import("./SpaceSettingsPage.tsx"));
 const MembersPanel = lazy(() => import("./MembersPanel.tsx"));
 const TagsPanel = lazy(() => import("./TagsPanel.tsx"));
 const PermissionsMatrix = lazy(() => import("../permissions/PermissionsMatrix.tsx"));
@@ -34,7 +38,11 @@ export interface SettingsPageProps {
   busyImport?: boolean;
   themePref?: ThemePref;
   onChangeTheme?: (pref: ThemePref) => void;
+  appearance?: AppearanceSettings | null;
+  onUpdateAppearance?: (patch: Partial<AppearanceSettings>) => Promise<void>;
   spaces?: Array<{ id: string; name: string }>;
+  spaceSettingsId?: string | null;
+  onSpaceSettingsDeleted?: (spaceId: string) => void;
   onRefreshSpaces?: () => void;
   onTagsChanged?: () => void;
   onClose?: () => void;
@@ -52,6 +60,7 @@ const NAV_PATHS: Record<ReturnType<typeof settingsSection>, string> = {
   agents: "",
   account: "M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
   preferences: "M4 7h16M4 17h16M9 4v6m6 4v6",
+  shortcuts: "M3 6h18v12H3zM7 10h.01m5 0h.01m5 0h.01M8 14h8",
   general: "M4 3h16v18H4zM8 8h8m-8 4h8m-8 4h5",
   spaces: "M3 7h18v14H3zM3 11h18M9 7V3h6v4",
   members: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0m3-3.87a4 4 0 0 1 0 7.75",
@@ -68,13 +77,15 @@ const NAV_PATHS: Record<ReturnType<typeof settingsSection>, string> = {
 
 export function SettingsPage({
   token, spaceId = null, spaceName = "", initialTab, initialObject = null, initialPrincipalId = null,
-  busyImport, themePref, onChangeTheme, spaces, onRefreshSpaces, onTagsChanged, onClose,
+  busyImport, themePref, onChangeTheme, appearance, onUpdateAppearance, spaces, spaceSettingsId, onSpaceSettingsDeleted,
+  onRefreshSpaces, onTagsChanged, onClose,
   onPickVault, onNavigateNode, onDataChanged, onImported, onSelectTab, onOpenSpaceSettingsLink,
 }: SettingsPageProps) {
   const initialSelection = normalizeSettingsTab(initialTab ?? "general");
   const [tab, setTab] = useState(initialSelection);
   const [permissionPrincipal, setPermissionPrincipal] = useState(initialPrincipalId);
   const [searchQuery, setSearchQuery] = useState("");
+  const [appearanceNotice, setAppearanceNotice] = useState<{ tab: SettingsTab; text: string; error?: boolean }>();
   const searchRef = useRef<HTMLInputElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const panelId = useId();
@@ -84,6 +95,21 @@ export function SettingsPage({
   const group = SETTINGS_GROUPS.find((entry) => entry.items.some((item) => item.id === section));
   const label = group?.items.find((item) => item.id === section)?.label ?? "Agents";
   const close = onClose ?? noop;
+  const feedback = appearanceNotice?.tab === tab && (
+    <p className={appearanceNotice.error ? appearanceStyles.errorMsg : appearanceStyles.statusMsg} role={appearanceNotice.error ? "alert" : "status"}>
+      {appearanceNotice.text}
+    </p>
+  );
+
+  function updateAppearance(patch: Partial<AppearanceSettings>, text: string) {
+    const notice = { tab, text };
+    setAppearanceNotice(notice);
+    void onUpdateAppearance?.(patch).catch((err) => {
+      setAppearanceNotice((current) => current === notice ? {
+        tab, text: err instanceof Error ? err.message : "同步偏好到服务端失败（已在本地生效）", error: true,
+      } : current);
+    });
+  }
 
   useEffect(() => {
     setTab(initialSelection);
@@ -96,7 +122,8 @@ export function SettingsPage({
   useEffect(() => setPermissionPrincipal(initialPrincipalId), [initialObject, initialPrincipalId]);
 
   function selectTab(next: SettingsTab, principalId: string | null = null) {
-    if (next === tab) return;
+    if (next === tab && !spaceSettingsId) return;
+    setAppearanceNotice(undefined);
     setTab(next);
     onSelectTab?.(next, principalId);
   }
@@ -182,12 +209,18 @@ export function SettingsPage({
         <div id={panelId} className={styles.panelHost} data-testid={`settings-panel-${section}`}>
           <Suspense fallback={<LoadingSkeleton label="正在加载设置…" />}>
             {section === "account" && <AccountPanel token={token} />}
-            {section === "preferences" && <PreferencesPanel token={token} themePref={themePref} onChangeTheme={onChangeTheme} />}
-            {section === "general" && <WorkspaceGeneralPanel token={token} />}
-            {section === "spaces" && (
-              <SpacesPanel token={token} spaceId={spaceId} embedded onSpaceChanged={onRefreshSpaces}
-                onNavigate={(event?: MouseEvent<HTMLAnchorElement>) => { if (event) onOpenSpaceSettingsLink?.(event); }} />
+            {(section === "preferences" || section === "shortcuts") && (
+              !appearance ? <LoadingSkeleton label="正在读取个人偏好…" /> : section === "preferences"
+                ? <PreferencesPanel themePref={themePref} onChangeTheme={onChangeTheme} appearance={appearance} updateAppearance={updateAppearance} feedback={feedback} />
+                : <ShortcutsPanel appearance={appearance} updateAppearance={updateAppearance} feedback={feedback} />
             )}
+            {section === "general" && <WorkspaceGeneralPanel token={token} />}
+            {section === "spaces" && (spaceSettingsId ? (
+              <SpaceSettingsPage key={spaceSettingsId} token={token} spaceId={spaceSettingsId} onSpaceChanged={onRefreshSpaces ?? noop}
+                onSpaceDeleted={onSpaceSettingsDeleted} onBack={() => selectTab("spaces")} />
+            ) : (
+              <SpacesPanel token={token} spaceId={spaceId} embedded onSpaceChanged={onRefreshSpaces} onNavigate={onOpenSpaceSettingsLink} />
+            ))}
             {section === "members" && <MembersPanel token={token} embedded onOpenPermissions={(principalId) => {
               setPermissionPrincipal(principalId);
               selectTab("permissions", principalId);

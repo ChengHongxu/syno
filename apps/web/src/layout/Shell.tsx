@@ -18,7 +18,8 @@ import {
   subscribeSystemTheme,
   type ThemePref,
 } from "../lib/theme.ts";
-import { saveKeybindingOverrides } from "../lib/commands.ts";
+import { readKeybindingOverrides, saveKeybindingOverrides } from "../lib/commands.ts";
+import type { AppearanceSettings } from "../settings/PreferencesPanel.tsx";
 import { formatRelativeTimeZh, readPageFavorite } from "../lib/page-identity.ts";
 import {
   pickDeleteFallbackNode,
@@ -37,7 +38,6 @@ import {
   RecordFullPage,
   RevisionHistoryDrawer,
   ShellModals,
-  SpaceSettingsPage,
   useEditorPaneComponent,
   useIdleEditorPrefetch,
   useIdlePanelPrefetch,
@@ -117,7 +117,7 @@ export default function Shell({ token, onLogout }: Props) {
   // The background URL can stay fixed while the active history entry changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const backgroundRoute = useMemo(() => getBackgroundRoute(route), [backgroundHref]);
-  const spaceSettingsRoute = backgroundRoute.kind === "spaceSettings" ? backgroundRoute : null;
+  const spaceSettingsId = settingsRoute?.kind === "spaceSettings" ? settingsRoute.spaceId : null;
   const activePage = backgroundRoute.kind === "page" || backgroundRoute.kind === "shortPage" ? backgroundRoute : null;
   const activeNodeId = activePage?.nodeId ?? null;
   const narrow = useNarrow();
@@ -126,33 +126,49 @@ export default function Shell({ token, onLogout }: Props) {
   const EditorPaneComponent = useEditorPaneComponent(Boolean(activePage));
 
   const [themePref, setThemePref] = useState<ThemePref>(() => readThemePref());
+  const [appearance, setAppearance] = useState<AppearanceSettings | null>(null);
+  const appearanceWrite = useRef(Promise.resolve());
   const themePrefRef = useRef(themePref);
   themePrefRef.current = themePref;
   useEffect(() => subscribeSystemTheme(() => themePrefRef.current), []);
   useEffect(() => {
     let cancelled = false;
-    void import("../lib/theme-appearance.ts").then(({ applyAppearance, isThemePresetId, readSavedAppearance }) => {
+    void import("../lib/theme-appearance.ts").then(async ({ applyAppearance, isThemePresetId, readSavedAppearance, sanitizeCustomTokens }) => {
       if (cancelled) return;
-      applyAppearance(readSavedAppearance(), false);
-      callOp<{
+      const saved = readSavedAppearance();
+      applyAppearance(saved, false);
+      const remote = await callOp<{
         themePreset?: string;
         customTokens?: Record<string, string>;
         customKeybindings?: Record<string, string>;
-      }>("appearance.get", {}, token)
-        .then((prefs) => {
-          if (cancelled) return;
-          applyAppearance({
-            themePreset: isThemePresetId(prefs.themePreset) ? prefs.themePreset : "paper-ink",
-            customTokens: prefs.customTokens ?? {},
-          });
-          if (prefs.customKeybindings) saveKeybindingOverrides(prefs.customKeybindings);
-        })
-        .catch(() => {});
+      }>("appearance.get", {}, token).catch(() => null);
+      if (cancelled) return;
+      const next = remote ? {
+        themePreset: isThemePresetId(remote.themePreset) ? remote.themePreset : "paper-ink" as const,
+        customTokens: sanitizeCustomTokens(remote.customTokens),
+      } : saved;
+      if (remote) applyAppearance(next);
+      const customKeybindings = remote?.customKeybindings
+        ? saveKeybindingOverrides(remote.customKeybindings) : readKeybindingOverrides();
+      setAppearance({ ...next, customKeybindings });
     });
     return () => {
       cancelled = true;
     };
   }, [token]);
+  const updateAppearance = useStable(async (patch: Partial<AppearanceSettings>) => {
+    if (!appearance) return;
+    const next = { ...appearance, ...patch };
+    setAppearance(next);
+    if (patch.customKeybindings) saveKeybindingOverrides(patch.customKeybindings);
+    if (patch.themePreset || patch.customTokens) {
+      void import("../lib/theme-appearance.ts").then(({ applyAppearance }) => applyAppearance(next));
+    }
+    // The server reads and updates the same row for both panels. Keep edits in order.
+    const write = appearanceWrite.current.then(async () => { await callOp("appearance.update", patch, token); });
+    appearanceWrite.current = write.catch(() => {});
+    return write;
+  });
   const handleChangeTheme = useCallback((pref: ThemePref) => {
     setThemePref(pref);
     applyThemePref(pref);
@@ -197,7 +213,7 @@ export default function Shell({ token, onLogout }: Props) {
   const setActiveNode = useStable((update: (node: NavNode | null) => NavNode | null) => {
     setResolvedNode((previous) => update(previous?.id === activeNodeId ? previous : activeNode));
   });
-  const routeSpaceId = backgroundRoute.kind === "spaceSettings" || backgroundRoute.kind === "space" || backgroundRoute.kind === "page"
+  const routeSpaceId = backgroundRoute.kind === "space" || backgroundRoute.kind === "page"
     ? backgroundRoute.spaceId : undefined;
   const workspace = useWorkspaceStore(token, routeSpaceId ?? activeNode?.spaceId);
   const { spaces, validatedSpaces, spaceId: defaultSpaceId, spaceName, workspaceName, railWidth, setRailCollapsed, refreshSpaces, spacesError } = workspace;
@@ -265,7 +281,7 @@ export default function Shell({ token, onLogout }: Props) {
 
   const settingsSpace = spaces.find((space) => space.id === settingsRoute?.spaceId);
   const settings = settingsRoute ? {
-    tab: settingsTab(settingsRoute.section),
+    tab: spaceSettingsId ? "spaces" as const : settingsTab(settingsRoute.section),
     object: modalState?.settings?.object ?? null,
     principalId: modalState?.settings?.principalId ?? null,
     spaceId: settingsSpace?.id ?? defaultSpaceId,
@@ -276,19 +292,19 @@ export default function Shell({ token, onLogout }: Props) {
     openModalRoute({ kind: "settings", section: target.tab, spaceId }, route, target);
   });
   const onSelectSettingsTab = useStable((tab: SettingsTarget["tab"], principalId: string | null = null) => {
-    if (settingsRoute) openModalRoute({ ...settingsRoute, section: tab }, route, { tab, principalId, object: null });
+    if (!settingsRoute) return;
+    const spaceId = settingsRoute.kind === "settings" ? settingsRoute.spaceId : defaultSpaceId ?? undefined;
+    openModalRoute({ kind: "settings", section: tab, spaceId }, route, { tab, principalId, object: null });
   });
   const onOpenSettingsLink = useStable((event: MouseEvent<HTMLAnchorElement>) => {
     const target = parseRoute(new URL(event.currentTarget.href));
-    if (target.kind !== "spaceSettings" && target.kind !== "settings") return;
+    if (!isModalRoute(target)) return;
     event.preventDefault();
     closeNavigationMenus();
-    if (target.kind === "settings") openModalRoute(target, route);
-    else navigate(target, { state: { returnTo: `${location.pathname}${location.search}${location.hash}` } });
+    openModalRoute(target, route);
   });
-  const onBackFromSpaceSettings = useStable(() => {
-    if (getModalState().returnTo) closeModalRoute();
-    else navigate({ kind: "settings", section: "spaces" }, { replace: true, state: {} });
+  const onSpaceSettingsDeleted = useStable((deletedSpaceId: string) => {
+    if (spaceSettingsId === deletedSpaceId) onSelectSettingsTab("spaces");
   });
   const onCreateFromTemplate = useStable((spaceId: string) => {
     openSettings({ tab: "templates", object: null, principalId: null }, spaceId);
@@ -821,8 +837,8 @@ export default function Shell({ token, onLogout }: Props) {
 
   const docTitle = activeNodeRecord ? displayNavTitle(activeNodeRecord) : "";
 
-  const currentView = spaceSettingsRoute ? "settings" : graphRoute ? "graph" : inboxOpen ? "inbox" : agentsOpen ? "agents" : activePage ? "document" : backgroundRoute.kind === "space" ? "space" : "home";
-  const viewTitle = spaceSettingsRoute ? "空间设置" : graphRoute ? "知识图谱" : inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
+  const currentView = graphRoute ? "graph" : inboxOpen ? "inbox" : agentsOpen ? "agents" : activePage ? "document" : backgroundRoute.kind === "space" ? "space" : "home";
+  const viewTitle = graphRoute ? "知识图谱" : inboxOpen ? "收件箱" : agentsOpen ? "Agents" : "首页";
   const openAgentDispatch = useStable((detail: AgentDispatchDetail = {}) => {
     const nodeId = detail.nodeId === undefined ? (activeNode?.id ?? null) : detail.nodeId;
     const target = nodeId === activeNode?.id ? activeNode : nodesRef.current.find((node) => node.id === nodeId);
@@ -1139,7 +1155,7 @@ export default function Shell({ token, onLogout }: Props) {
         currentView={currentView}
         onNavigate={closeNavigationMenus}
         onOpenSettings={onOpenSettingsLink}
-        settingsActive={Boolean(settingsRoute || spaceSettingsRoute)}
+        settingsActive={Boolean(settingsRoute)}
         onOpenTrash={onOpenTrashRail}
         activeId={activeNodeId}
         activeSpaceId={activeNode?.spaceId ?? routeSpaceId}
@@ -1267,21 +1283,8 @@ export default function Shell({ token, onLogout }: Props) {
             </div>
           )}
 
-          <div className={styles.canvasScroll} ref={canvasScrollRef} data-inbox={inboxOpen || undefined} data-graph={Boolean(graphRoute) || undefined} data-settings={Boolean(spaceSettingsRoute) || undefined}>
-            <RouteOverrideContext.Provider value={settingsRoute ? backgroundRoute : null}>{spaceSettingsRoute ? (
-              <Suspense fallback={<PaneSkeleton label="正在载入空间设置" widths={[72, 85, 68]} />}>
-                <SpaceSettingsPage
-                  token={token}
-                  spaceId={spaceSettingsRoute.spaceId}
-                  onSpaceChanged={() => void refreshSpaces({ fresh: true })}
-                  onSpaceDeleted={() => {
-                    void refreshSpaces({ fresh: true });
-                    onBackFromSpaceSettings();
-                  }}
-                  onBack={onBackFromSpaceSettings}
-                />
-              </Suspense>
-            ) : graphRoute ? (
+          <div className={styles.canvasScroll} ref={canvasScrollRef} data-inbox={inboxOpen || undefined} data-graph={Boolean(graphRoute) || undefined}>
+            <RouteOverrideContext.Provider value={settingsRoute ? backgroundRoute : null}>{graphRoute ? (
               <Suspense fallback={<PaneSkeleton label="正在载入知识图谱" widths={[80, 65]} />}>
                 <GraphPage token={token} spaceId={graphRoute.spaceId} activeNodeId={graphRoute.focus}
                   initialMode={graphRoute.mode} onOpenNode={(id, spaceId) => navigate(pageRoute({ id, spaceId }))} />
@@ -1477,7 +1480,7 @@ export default function Shell({ token, onLogout }: Props) {
         !drawerOpen &&
         !activeInspectorTab && !revisionOpen &&
         !trashOpen &&
-        !spaceSettingsRoute && (
+        !settingsRoute && (
           <MobileBottomBar
             currentView={currentView}
             offlinePendingCount={offlinePendingItems.length}
@@ -1504,6 +1507,8 @@ export default function Shell({ token, onLogout }: Props) {
             activePageStyle={activePageStyle}
             activeHasChildren={activeHasChildren}
             themePref={themePref}
+            appearance={appearance}
+            onUpdateAppearance={updateAppearance}
             busy={busy}
             singleExporting={singleExporting}
             accountButtonRef={accountButtonRef}
@@ -1530,12 +1535,14 @@ export default function Shell({ token, onLogout }: Props) {
             nodePermTarget={nodePermTarget}
             onCloseNodePerm={() => setNodePermTarget(null)}
             settings={settings}
+            spaceSettingsId={spaceSettingsId}
+            onSpaceSettingsDeleted={onSpaceSettingsDeleted}
             onOpenSettings={openSettings}
             onSelectSettingsTab={onSelectSettingsTab}
             onCloseRouteModal={closeModalRoute}
             onNavigateFromSettings={(nodeId) => navigateWithOptionalBlock(nodeId, null, isModalRoute(parseRoute(location)))}
             onCloseDrawer={() => setDrawerOpen(false)}
-            onRefreshSpaces={refreshSpaces}
+            onRefreshSpaces={() => refreshSpaces({ fresh: true })}
             trashOpen={trashOpen}
             onOpenTrash={() => setTrashOpen(true)}
             onCloseTrash={() => setTrashOpen(false)}

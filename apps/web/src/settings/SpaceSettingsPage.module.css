@@ -1,21 +1,66 @@
 .page {
   flex: 1;
   min-height: 0;
-  height: 100%;
   overflow-y: auto;
   color: var(--ink);
-  background: var(--surface);
 }
 
 .body {
-  width: min(100%, 880px);
-  margin-inline: auto;
-  padding: var(--space-xl) clamp(var(--space-lg), 5vw, var(--space-3xl));
+  padding: var(--space-xl) var(--space-2xl);
 }
 
-.spaceHeading {
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+  color: var(--ink-2);
+}
+
+.backButton {
+  margin-inline-start: calc(-1 * var(--space-sm));
+  padding-inline: var(--space-sm);
+}
+
+.spaceName {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.identityFields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: end;
+  gap: var(--space-md);
+}
+
+.iconField {
   display: grid;
   gap: var(--space-xs);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.iconAnchor {
+  position: relative;
+}
+
+.iconButton {
+  width: var(--control-lg);
+  min-height: var(--control-lg);
+  padding: 0;
+  font-size: var(--text-lg);
+}
+
+.iconAnchor > :global([role="dialog"]) {
+  width: min(320px, calc(100vw - 48px - 2 * var(--space-lg) - var(--space-xs)));
+}
+
+.iconAnchor :global([data-emoji]) {
+  width: 100%;
 }
 
 .tags {
@@ -27,4 +72,10 @@
 
 .danger {
   border-color: var(--danger);
+}
+
+@media (max-width: 767px) {
+  .body {
+    padding: var(--space-lg);
+  }
 }

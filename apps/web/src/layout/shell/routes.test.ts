@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildRouteHref, navigate, parseRoute, RouteOverrideContext, useRoute } from "../../router/router.ts";
-import { closeModalRoute, getBackgroundRoute, getModalState, openModalRoute } from "./routes.ts";
+import { closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute, settingsTab } from "./routes.ts";
 
 function installHistory(t: TestContext, href: string, state: unknown = null) {
   const origin = "https://syno.example";
@@ -17,6 +17,7 @@ function installHistory(t: TestContext, href: string, state: unknown = null) {
       get state() { return current().state; },
       get length() { return entries.length; },
       back() { if (index > 0) index--; },
+      forward() { if (index + 1 < entries.length) index++; },
       pushState(state: unknown, _unused: string, href: string) {
         entries.splice(index + 1, entries.length, { url: new URL(href, origin), state });
         index++;
@@ -42,7 +43,7 @@ test("switching settings tabs replaces the modal entry and closing restores the 
   const { history } = installHistory(t, href);
   const background = parseRoute(location);
   openModalRoute({ kind: "settings", section: "preferences" }, background);
-  for (const section of ["account", "spaces", "tags", "templates", "permissions"]) {
+  for (const section of ["account", "shortcuts", "spaces", "tags", "templates", "permissions"]) {
     openModalRoute({ kind: "settings", section }, parseRoute(location));
     assert.equal(location.pathname, `/settings/${section}`);
     assert.equal(location.hash, "#block-heading");
@@ -66,6 +67,60 @@ test("direct settings links display and close to home", async (t) => {
   await Promise.resolve();
   assert.equal(location.pathname, "/home");
   assert.equal(history.length, 1);
+});
+
+test("space settings and management share one modal entry over the current document", async (t) => {
+  const href = "/spaces/a/pages/page?panel=outline#block-heading";
+  const state = { example: "background state" };
+  const { history } = installHistory(t, href, state);
+  const background = parseRoute(location);
+  const firstDetail = { kind: "spaceSettings", spaceId: "a" } as const;
+  const secondDetail = { kind: "spaceSettings", spaceId: "b" } as const;
+  const list = { kind: "settings", section: "spaces" } as const;
+  assert.equal(isModalRoute(firstDetail), true);
+
+  for (const route of [firstDetail, list, secondDetail, list, firstDetail]) {
+    openModalRoute(route, parseRoute(location));
+    assert.equal(location.pathname, buildRouteHref(route));
+    assert.equal(location.hash, "#block-heading");
+    assert.deepEqual(getBackgroundRoute(parseRoute(location)), background);
+    assert.equal(getModalState().backgroundState, state);
+    assert.equal(history.length, 2);
+  }
+
+  navigate({ kind: "page", spaceId: "a", nodeId: "page", panel: "comments" }, { replace: true });
+  assert.equal(location.pathname, "/spaces/a/settings");
+
+  closeModalRoute();
+  await Promise.resolve();
+  assert.equal(location.pathname + location.search + location.hash, href);
+  assert.equal(history.state, state);
+
+  history.forward();
+  assert.equal(location.pathname, "/spaces/a/settings");
+  assert.deepEqual(getBackgroundRoute(parseRoute(location)), background);
+  history.back();
+  assert.deepEqual(parseRoute(location), background);
+});
+
+test("a direct space settings link can return to management and close to home", async (t) => {
+  const { history } = installHistory(t, "/spaces/a/settings");
+  assert.equal(isModalRoute(parseRoute(location)), true);
+  assert.deepEqual(getBackgroundRoute(parseRoute(location)), { kind: "home" });
+  openModalRoute({ kind: "settings", section: "spaces" }, parseRoute(location));
+  assert.equal(location.pathname, "/settings/spaces");
+  assert.equal(getModalState().returnTo, undefined);
+  closeModalRoute();
+  await Promise.resolve();
+  assert.equal(location.pathname, "/home");
+  assert.equal(history.length, 1);
+});
+
+test("resolves the standalone shortcuts tab from its settings URL", () => {
+  const route = parseRoute(new URL("https://syno.example/settings/shortcuts"));
+  assert.equal(route.kind, "settings");
+  assert.equal(settingsTab(route.section), "shortcuts");
+  assert.equal(buildRouteHref(route), "/settings/shortcuts");
 });
 
 test("settings preserve the inbox route and its navigation state", async (t) => {
