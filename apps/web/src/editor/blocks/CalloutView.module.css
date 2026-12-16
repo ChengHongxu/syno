@@ -135,7 +135,7 @@
   background: var(--surface);
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--text-sm);
   cursor: pointer;
   box-shadow: var(--shadow-sm);
   transition: background var(--dur-hover) ease, color var(--dur-hover) ease;
@@ -193,7 +193,7 @@
 }
 
 .popoverTitle {
-  font-size: 11px;
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--ink-3);
   padding: 2px 4px 6px;
@@ -252,7 +252,7 @@
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-md);
   outline: none;
 }
 
@@ -269,7 +269,7 @@
   background: var(--accent);
   color: var(--on-accent);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-md);
   cursor: pointer;
 }
 
@@ -290,7 +290,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-md);
   cursor: pointer;
   text-align: left;
   transition: background var(--dur-hover) ease-in;

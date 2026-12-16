@@ -16,6 +16,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: var(--space-xs) var(--space-sm) 0 var(--space-md);
   font-family: var(--font-ui);
@@ -43,7 +44,7 @@
   background: transparent;
   color: var(--ink-3);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
@@ -78,7 +79,7 @@
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-md);
   outline: none;
   box-sizing: border-box;
 }
@@ -107,7 +108,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-md);
   cursor: pointer;
   text-align: left;
 }
@@ -123,13 +124,13 @@
 }
 
 .check {
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .empty {
   padding: 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 
@@ -166,7 +167,7 @@
   background: transparent;
   color: var(--ink-3);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
@@ -195,7 +196,7 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
@@ -231,7 +232,7 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
   cursor: pointer;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in, border-color var(--dur-hover) ease-in;
 }

@@ -898,7 +898,7 @@
   box-shadow: none;
   color: var(--ink-3);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.5;
 }
 
@@ -918,7 +918,7 @@
   align-items: center;
   gap: var(--space-xs);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: 1.4;
   color: var(--ink-3);
   background: var(--surface);
@@ -936,7 +936,7 @@
   gap: var(--space-xs);
   margin-top: var(--space-sm);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   line-height: 1.4;
   color: var(--ink-3);
   user-select: none;
@@ -1121,7 +1121,7 @@
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   border-radius: var(--radius);
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
