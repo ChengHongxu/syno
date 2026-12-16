@@ -22,6 +22,7 @@ import { CAPTURE_NOTEBOOK_TITLE, DISPATCH_TASK_LABEL } from "../../lib/domain-la
 import { callOp, invalidateOpCache } from "../../lib/api.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
+import type { AppearanceSettings } from "../../settings/PreferencesPanel.tsx";
 import { filterNodesBySpace } from "../space-scope.ts";
 import { InboxIcon } from "./icons.tsx";
 import { lazyPanel } from "./lazyPanels.ts";
@@ -124,6 +125,8 @@ export interface ShellModalsProps {
   activePageStyle: PageStyle;
   activeHasChildren: boolean;
   themePref: ThemePref;
+  appearance: AppearanceSettings | null;
+  onUpdateAppearance: (patch: Partial<AppearanceSettings>) => Promise<void>;
   busy: "export" | "import" | null;
   singleExporting: boolean;
   accountButtonRef: RefObject<HTMLButtonElement | null>;
@@ -158,6 +161,8 @@ export interface ShellModalsProps {
   onCloseNodePerm: () => void;
 
   settings: (SettingsTarget & { spaceId: string | null; spaceName: string }) | null;
+  spaceSettingsId: string | null;
+  onSpaceSettingsDeleted: (spaceId: string) => void;
   onOpenSettings: (target: SettingsTarget) => void;
   onSelectSettingsTab: (tab: SettingsTarget["tab"], principalId?: string | null) => void;
   onCloseRouteModal: () => void;
@@ -211,6 +216,8 @@ export default function ShellModals(props: ShellModalsProps) {
     activePageStyle,
     activeHasChildren,
     themePref,
+    appearance,
+    onUpdateAppearance,
     busy,
     singleExporting,
     accountButtonRef,
@@ -237,6 +244,8 @@ export default function ShellModals(props: ShellModalsProps) {
     nodePermTarget,
     onCloseNodePerm,
     settings,
+    spaceSettingsId,
+    onSpaceSettingsDeleted,
     onOpenSettings,
     onSelectSettingsTab,
     onCloseRouteModal,
@@ -528,10 +537,14 @@ export default function ShellModals(props: ShellModalsProps) {
           spaceName={settings.spaceName}
           spaces={spaces}
           themePref={themePref}
+          appearance={appearance}
+          onUpdateAppearance={onUpdateAppearance}
           onChangeTheme={onChangeTheme}
           onRefreshSpaces={onRefreshSpaces}
           onTagsChanged={onTagsChanged}
           initialTab={settings.tab}
+          spaceSettingsId={spaceSettingsId}
+          onSpaceSettingsDeleted={onSpaceSettingsDeleted}
           initialObject={settings.object}
           initialPrincipalId={settings.principalId}
           busyImport={busy !== null}

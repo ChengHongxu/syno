@@ -1,7 +1,7 @@
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 
 type SettingsSection =
-  | "account" | "preferences"
+  | "account" | "preferences" | "shortcuts"
   | "general" | "spaces" | "members" | "tags" | "permissions"
   | "templates" | "automations" | "mcpApps"
   | "webhooks" | "portability" | "audit" | "ops";
@@ -20,7 +20,8 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; scope: string; item
     scope: "仅影响当前登录账号",
     items: [
       { id: "account", label: "个人资料与安全", keywords: "账号 姓名 邮箱 密码 会话 令牌 account profile security" },
-      { id: "preferences", label: "偏好与快捷键", keywords: "偏好设置 外观 主题 浅色 深色 跟随系统 字体 theme font shortcut" },
+      { id: "preferences", label: "外观与偏好", keywords: "偏好设置 主题 浅色 深色 跟随系统 强调色 笔迹色 字体 appearance theme font" },
+      { id: "shortcuts", label: "快捷键", keywords: "键盘 组合键 自定义快捷键 录制 shortcut keyboard keybinding" },
     ],
   },
   {

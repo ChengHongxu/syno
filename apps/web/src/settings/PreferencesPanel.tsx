@@ -1,50 +1,37 @@
-import { RadioGroup } from "@syno/ui";
-import { useCallback, useEffect, useState } from "react";
-import { callOp } from "../lib/api.ts";
-import {
-  applyAppearance,
-  applyThemePref,
-  isThemePresetId,
-  readSavedAppearance,
-  readThemePref,
-  resolveEffectiveTheme,
-  sanitizeCustomTokens,
-  type ThemePref,
-  type ThemePresetId,
-} from "../lib/theme.ts";
-import {
-  COMMAND_DEFINITIONS,
-  eventToKeybinding,
-  readKeybindingOverrides,
-  resolveEffectiveKeybindings,
-  saveKeybindingOverrides,
-  type CommandId,
-} from "../lib/commands.ts";
-import { formatShortcut } from "../lib/shortcuts.ts";
-import { getThemePresetTokens } from "../lib/theme-appearance.ts";
+import { Button, Select } from "@syno/ui";
+import { useEffect, useState, type ReactNode } from "react";
+import type { CommandId } from "../lib/commands.ts";
+import { applyThemePref, readThemePref, resolveEffectiveTheme, type ThemePref } from "../lib/theme.ts";
+import { getThemePresetTokens, type AppearanceConfig, type ThemePresetId } from "../lib/theme-appearance.ts";
 import styles from "./PreferencesPanel.module.css";
-import sharedStyles from "./SettingsPanelShared.module.css";
 
-export interface PreferencesPanelProps {
-  token?: string;
+export type AppearanceSettings = AppearanceConfig & { customKeybindings: Partial<Record<CommandId, string>> };
+
+export interface AppearancePanelProps {
+  appearance: AppearanceSettings;
+  updateAppearance: (patch: Partial<AppearanceSettings>, feedback: string) => void;
+  feedback: ReactNode;
+}
+
+interface Props extends AppearancePanelProps {
   themePref?: ThemePref;
   onChangeTheme?: (pref: ThemePref) => void;
 }
 
-const THEME_OPTIONS: Array<{ id: ThemePref; label: string }> = [
-  { id: "system", label: "跟随系统" },
-  { id: "light", label: "浅色" },
-  { id: "dark", label: "深色" },
+const THEME_OPTIONS = [
+  { value: "system", label: "跟随系统" },
+  { value: "light", label: "浅色" },
+  { value: "dark", label: "深色" },
 ];
 
 const THEME_PACKS: ReadonlyArray<{ id: ThemePresetId; name: string; desc: string }> = [
-  { id: "paper-ink", name: "纸与墨（默认）", desc: "暖白画布与深墨正文，经典克制" },
-  { id: "nordic-slate", name: "北欧石板", desc: "清冷石板灰底与澄澈群青强调" },
-  { id: "forest-sage", name: "森林鼠尾草", desc: "低饱和草木浅绿与舒缓阅读对比" },
-  { id: "warm-parchment", name: "暖羊皮纸", desc: "温和羊皮纸底色与棕褐墨迹" },
+  { id: "paper-ink", name: "纸与墨", desc: "暖白画布与深墨正文" },
+  { id: "nordic-slate", name: "北欧石板", desc: "石板灰底与群青强调色" },
+  { id: "forest-sage", name: "森林鼠尾草", desc: "低饱和草木配色" },
+  { id: "warm-parchment", name: "暖羊皮纸", desc: "羊皮纸底色与棕褐墨迹" },
 ];
 
-const ACCENT_PRESETS: ReadonlyArray<{ label: string; value: string; swatch: string }> = [
+const ACCENT_PRESETS = [
   { label: "跟随主题", value: "", swatch: "var(--accent)" },
   { label: "群青蓝", value: "#2383e2", swatch: "#2383e2" },
   { label: "松柏绿", value: "#2d6a4f", swatch: "#2d6a4f" },
@@ -53,7 +40,7 @@ const ACCENT_PRESETS: ReadonlyArray<{ label: string; value: string; swatch: stri
   { label: "绯红", value: "#be123c", swatch: "#be123c" },
 ];
 
-const AGENT_COLOR_PRESETS: ReadonlyArray<{ label: string; value: string; swatch: string }> = [
+const AGENT_COLOR_PRESETS = [
   { label: "跟随主题", value: "", swatch: "var(--agent)" },
   { label: "深青绿", value: "#0f7a6c", swatch: "#0f7a6c" },
   { label: "翠绿", value: "#15803d", swatch: "#15803d" },
@@ -61,173 +48,53 @@ const AGENT_COLOR_PRESETS: ReadonlyArray<{ label: string; value: string; swatch:
   { label: "紫罗兰", value: "#7c3aed", swatch: "#7c3aed" },
 ];
 
-const FONT_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
-  { label: "系统默认无衬线", value: "" },
-  {
-    label: "人文衬线",
-    value: "'Source Serif 4', 'Noto Serif SC', Georgia, serif",
-  },
-  {
-    label: "等宽技术风",
-    value: "'JetBrains Mono', 'SF Mono', monospace",
-  },
+const DEFAULT_FONT = "system-default";
+const FONT_PRESETS = [
+  { label: "系统默认无衬线", value: DEFAULT_FONT },
+  { label: "人文衬线", value: "'Source Serif 4', 'Noto Serif SC', Georgia, serif" },
+  { label: "等宽技术风", value: "'JetBrains Mono', 'SF Mono', monospace" },
 ];
 
-const STATIC_EDITOR_HINTS: ReadonlyArray<{ label: string; spec: string }> = [
-  { label: "唤起块插入斜杠菜单", spec: "/" },
-  { label: "插入页面双向链接", spec: "[[" },
-  { label: "关闭当前弹层或抽屉", spec: "Esc" },
-];
-
-function ThemeIcon({ kind }: { kind: ThemePref }) {
-  if (kind === "light") {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="4" />
-        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-      </svg>
-    );
-  }
-  if (kind === "dark") {
-    return (
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-      </svg>
-    );
-  }
+function PreferenceRow({ label, hint, children }: { label: string; hint: string; children: ReactNode }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="2" y="3" width="20" height="14" rx="2" />
-      <path d="M8 21h8M12 17v4" />
-    </svg>
+    <div className={styles.row}>
+      <div className={styles.rowInfo}>
+        <span className={styles.rowLabel}>{label}</span>
+        <span className={styles.rowHint}>{hint}</span>
+      </div>
+      <div className={styles.rowControl}>{children}</div>
+    </div>
   );
 }
 
-export default function PreferencesPanel({
-  token,
-  themePref,
-  onChangeTheme,
-}: PreferencesPanelProps) {
-  const [localTheme, setLocalTheme] = useState<ThemePref>(() => themePref ?? readThemePref());
-  const [themePreset, setThemePreset] = useState<ThemePresetId>(
-    () => readSavedAppearance().themePreset,
+function ColorChoices({ label, options, value, onChange }: {
+  label: string;
+  options: typeof ACCENT_PRESETS;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className={styles.swatchRow} role="group" aria-label={label}>
+      {options.map((option) => (
+        <Button key={option.value} type="button" size="sm" variant="ghost" className={styles.colorBtn}
+          aria-pressed={value === option.value} onClick={() => onChange(option.value)}>
+          <span className={styles.colorDot} style={{ backgroundColor: option.swatch }} aria-hidden />
+          {option.label}
+        </Button>
+      ))}
+    </div>
   );
-  const [customTokens, setCustomTokens] = useState<Record<string, string>>(
-    () => readSavedAppearance().customTokens,
-  );
-  const [keyOverrides, setKeyOverrides] = useState<Partial<Record<CommandId, string>>>(() =>
-    readKeybindingOverrides(),
-  );
-  const [recordingId, setRecordingId] = useState<CommandId | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+}
 
-  useEffect(() => {
-    if (themePref) setLocalTheme(themePref);
-  }, [themePref]);
-
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-    callOp<{
-      themePreset?: string;
-      customTokens?: Record<string, string>;
-      customKeybindings?: Record<string, string>;
-    }>("appearance.get", {}, token)
-      .then((res) => {
-        if (cancelled) return;
-        const preset = isThemePresetId(res.themePreset) ? res.themePreset : "paper-ink";
-        const tokens = sanitizeCustomTokens(res.customTokens);
-        setThemePreset(preset);
-        setCustomTokens(tokens);
-        applyAppearance({ themePreset: preset, customTokens: tokens });
-        if (res.customKeybindings) {
-          const saved = saveKeybindingOverrides(res.customKeybindings);
-          setKeyOverrides(saved);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
-
-  const persistAppearance = useCallback(
-    async (
-      nextPreset: ThemePresetId,
-      nextTokens: Record<string, string>,
-      nextKeys: Partial<Record<CommandId, string>>,
-      feedback?: string,
-    ) => {
-      const cleanedTokens = sanitizeCustomTokens(nextTokens);
-      applyAppearance({ themePreset: nextPreset, customTokens: cleanedTokens });
-      const cleanedKeys = saveKeybindingOverrides(nextKeys);
-      setErrorMsg(null);
-      if (feedback) setStatusMsg(feedback);
-
-      if (!token) return;
-      try {
-        await callOp(
-          "appearance.update",
-          {
-            themePreset: nextPreset,
-            customTokens: cleanedTokens,
-            customKeybindings: cleanedKeys,
-          },
-          token,
-        );
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "同步外观偏好到服务端失败（已在本地生效）");
-      }
-    },
-    [token],
-  );
-
-  // 录制快捷键键盘监听
-  useEffect(() => {
-    if (!recordingId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        setRecordingId(null);
-        return;
-      }
-      const nextSpec = eventToKeybinding(e);
-      if (!nextSpec) return;
-
-      const effective = resolveEffectiveKeybindings(keyOverrides);
-      const conflict = COMMAND_DEFINITIONS.find(
-        (cmd) => cmd.id !== recordingId && effective[cmd.id] === nextSpec,
-      );
-      if (conflict) {
-        setErrorMsg(`快捷键 ${formatShortcut(nextSpec)} 与「${conflict.label}」冲突，请换用其他组合键`);
-        return;
-      }
-
-      const def = COMMAND_DEFINITIONS.find((cmd) => cmd.id === recordingId);
-      const nextOverrides: Partial<Record<CommandId, string>> = { ...keyOverrides };
-      if (def && nextSpec === def.defaultShortcut) {
-        delete nextOverrides[recordingId];
-      } else {
-        nextOverrides[recordingId] = nextSpec;
-      }
-      setKeyOverrides(nextOverrides);
-      setRecordingId(null);
-      void persistAppearance(
-        themePreset,
-        customTokens,
-        nextOverrides,
-        `已更新「${def?.label ?? recordingId}」快捷键为 ${formatShortcut(nextSpec)}`,
-      );
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [recordingId, keyOverrides, themePreset, customTokens, persistAppearance]);
-
+export default function PreferencesPanel({ themePref, onChangeTheme, appearance, updateAppearance, feedback }: Props) {
+  const [localTheme, setLocalTheme] = useState(readThemePref);
   const activeTheme = themePref ?? localTheme;
   const [systemTheme, setSystemTheme] = useState(() => resolveEffectiveTheme("system"));
   const previewTheme = activeTheme === "system" ? systemTheme : activeTheme;
+  const { themePreset, customTokens } = appearance;
+  const font = customTokens["--font-body"] || DEFAULT_FONT;
+  const fontOptions = FONT_PRESETS.some((entry) => entry.value === font) ? FONT_PRESETS : [...FONT_PRESETS, { label: "自定义字体", value: font }];
+
   useEffect(() => {
     const preference = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!preference) return;
@@ -236,263 +103,66 @@ export default function PreferencesPanel({
     preference.addEventListener("change", sync);
     return () => preference.removeEventListener("change", sync);
   }, []);
-  const effectiveBindings = resolveEffectiveKeybindings(keyOverrides);
 
-  function handleThemeSelect(next: ThemePref) {
-    setLocalTheme(next);
-    if (onChangeTheme) {
-      onChangeTheme(next);
-    } else {
-      applyThemePref(next);
-    }
-  }
-
-  function handleSelectPreset(nextPreset: ThemePresetId) {
-    setThemePreset(nextPreset);
-    void persistAppearance(nextPreset, customTokens, keyOverrides, "已切换主题包");
-  }
-
-  function handleTokenChange(key: "--accent" | "--agent" | "--font-body", value: string) {
-    const nextTokens = { ...customTokens };
-    if (!value) {
-      delete nextTokens[key];
-    } else {
-      nextTokens[key] = value;
-    }
-    setCustomTokens(nextTokens);
-    void persistAppearance(themePreset, nextTokens, keyOverrides, "已更新自定义外观令牌");
-  }
-
-  function handleResetAppearance() {
-    setThemePreset("paper-ink");
-    setCustomTokens({});
-    void persistAppearance("paper-ink", {}, keyOverrides, "已恢复默认纸与墨外观");
-  }
-
-  function handleResetSingleShortcut(id: CommandId) {
-    const next = { ...keyOverrides };
-    delete next[id];
-    setKeyOverrides(next);
-    void persistAppearance(themePreset, customTokens, next, "已恢复默认快捷键");
-  }
-
-  function handleResetAllShortcuts() {
-    setKeyOverrides({});
-    setRecordingId(null);
-    void persistAppearance(themePreset, customTokens, {}, "已恢复全部默认快捷键");
+  function setToken(key: "--accent" | "--agent" | "--font-body", value: string) {
+    const next = { ...customTokens };
+    if (value) next[key] = value;
+    else delete next[key];
+    updateAppearance({ customTokens: next }, "已更新外观偏好");
   }
 
   return (
-    <section className={styles.panel} role="region" aria-label="偏好与快捷键">
-      <div className={styles.body}>
-        <header className={styles.pageIntro}>
-          <h2 className={styles.pageTitle}>偏好与快捷键</h2>
-          <p className={styles.pageDesc}>
-            设置明暗外观、主题配色方案与个人快捷键（自动同步至账户）
-          </p>
-        </header>
-
-        {statusMsg && <div className={styles.statusMsg}>{statusMsg}</div>}
-        {errorMsg && (
-          <div className={styles.errorMsg} role="alert">
-            {errorMsg}
-          </div>
+    <section className={styles.panel} aria-label="外观与偏好">
+      <header className={styles.header}>
+        <h2 className={styles.title}>外观与偏好</h2>
+        {(themePreset !== "paper-ink" || Object.keys(customTokens).length > 0) && (
+          <Button type="button" variant="ghost" size="sm"
+            onClick={() => updateAppearance({ themePreset: "paper-ink", customTokens: {} }, "已恢复默认纸与墨外观")}>
+            恢复默认外观
+          </Button>
         )}
-
-        <section className={styles.section} aria-labelledby="pref-appearance-heading">
-          <div className={styles.sectionHeaderRow}>
-            <h3 id="pref-appearance-heading" className={styles.sectionTitlePlain}>
-              外观与主题包
-            </h3>
-            {(themePreset !== "paper-ink" || Object.keys(customTokens).length > 0) && (
-              <button type="button" className={styles.resetBtn} onClick={handleResetAppearance}>
-                恢复默认外观
-              </button>
-            )}
-          </div>
-
-          <div className={styles.row}>
-            <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>明暗模式</span>
-              <span className={styles.rowHint}>选择同知在此设备上的明暗显示模式</span>
-            </div>
-            <RadioGroup<ThemePref> aria-label="外观主题" value={activeTheme} onChange={handleThemeSelect}
-              options={THEME_OPTIONS.map(({ id, label }) => ({ value: id, label: <><ThemeIcon kind={id} />{label}</> }))} />
-          </div>
-
-          <div className={styles.presetGrid} role="radiogroup" aria-label="主题包预设">
+      </header>
+      {feedback}
+      <div>
+        <PreferenceRow label="明暗模式" hint="仅影响此设备的显示模式">
+          <Select label="明暗模式" size="sm" wrapperClassName={styles.select} value={activeTheme} options={THEME_OPTIONS}
+            onChange={(value) => {
+              if (value !== "system" && value !== "light" && value !== "dark") return;
+              setLocalTheme(value);
+              (onChangeTheme ?? applyThemePref)(value);
+            }} />
+        </PreferenceRow>
+        <PreferenceRow label="主题包" hint="为界面应用一组配色">
+          <div className={styles.presetGrid} role="group" aria-label="主题包">
             {THEME_PACKS.map((pack) => {
-              const active = themePreset === pack.id;
               const tokens = getThemePresetTokens(pack.id, previewTheme);
               return (
-                <button
-                  key={pack.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={styles.presetCard}
-                  data-active={active ? "true" : undefined}
-                  data-testid={`theme-pack-${pack.id}`}
-                  onClick={() => handleSelectPreset(pack.id)}
-                >
-                  <span
-                    className={styles.presetSwatch}
-                    style={{ backgroundColor: tokens["--paper"] ?? (previewTheme === "dark" ? "#191919" : "#fdfcfb"), color: tokens["--ink"] }}
-                    aria-hidden
-                  >
-                    <span>Aa</span>
-                    <span className={styles.presetDot} style={{ backgroundColor: tokens["--accent"] ?? "#2383e2" }} />
+                <Button key={pack.id} type="button" variant="ghost" size="sm" className={styles.presetBtn}
+                  aria-pressed={themePreset === pack.id} title={pack.desc} data-testid={`theme-pack-${pack.id}`}
+                  onClick={() => updateAppearance({ themePreset: pack.id }, "已切换主题包")}>
+                  <span className={styles.presetSwatch} style={{ backgroundColor: tokens["--paper"] ?? "var(--tag-default-bg)" }} aria-hidden>
+                    <span className={styles.colorDot} style={{ backgroundColor: tokens["--accent"] ?? "var(--tag-blue-ink)" }} />
                   </span>
-                  <span className={styles.presetInfo}>
-                    <span className={styles.presetName}>{pack.name}</span>
-                    <span className={styles.presetDesc}>{pack.desc}</span>
-                  </span>
-                </button>
+                  {pack.name}
+                </Button>
               );
             })}
           </div>
-        </section>
-
-        <section className={styles.section} aria-labelledby="pref-tokens-heading">
-          <h3 id="pref-tokens-heading" className={styles.sectionTitle}>
-            自定义配色与字体
-          </h3>
-
-          <div className={styles.row}>
-            <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>强调色</span>
-              <span className={styles.rowHint}>用于焦点环、选中态与主要操作标识</span>
-            </div>
-            <div className={styles.swatchRow}>
-              {ACCENT_PRESETS.map((opt) => {
-                const active = (customTokens["--accent"] ?? "") === opt.value;
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    className={styles.colorBtn}
-                    data-active={active ? "true" : undefined}
-                    onClick={() => handleTokenChange("--accent", opt.value)}
-                  >
-                    <span
-                      className={styles.colorDot}
-                      style={{ backgroundColor: opt.swatch }}
-                      aria-hidden
-                    />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className={styles.row}>
-            <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>Agent 笔迹色</span>
-              <span className={styles.rowHint}>用于区分 Agent 块级痕迹、提案与在线徽标</span>
-            </div>
-            <div className={styles.swatchRow}>
-              {AGENT_COLOR_PRESETS.map((opt) => {
-                const active = (customTokens["--agent"] ?? "") === opt.value;
-                return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    className={styles.colorBtn}
-                    data-active={active ? "true" : undefined}
-                    onClick={() => handleTokenChange("--agent", opt.value)}
-                  >
-                    <span
-                      className={styles.colorDot}
-                      style={{ backgroundColor: opt.swatch }}
-                      aria-hidden
-                    />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className={styles.row}>
-            <div className={styles.rowInfo}>
-              <span className={styles.rowLabel}>默认正文字体</span>
-              <span className={styles.rowHint}>设置阅读文档时使用的字体</span>
-            </div>
-            <RadioGroup aria-label="正文字体" value={customTokens["--font-body"] ?? ""}
-              options={FONT_PRESETS.map(({ label, value }) => ({ label, value }))}
-              onChange={(value) => handleTokenChange("--font-body", value)} />
-          </div>
-        </section>
-
-        <section className={styles.section} aria-labelledby="pref-shortcuts-heading">
-          <div className={styles.sectionHeaderRow}>
-            <h3 id="pref-shortcuts-heading" className={styles.sectionTitlePlain}>
-              自定义快捷键绑定（点击录制）
-            </h3>
-            {Object.keys(keyOverrides).length > 0 && (
-              <button
-                type="button"
-                className={styles.resetBtn}
-                onClick={handleResetAllShortcuts}
-              >
-                全部恢复默认
-              </button>
-            )}
-          </div>
-
-          <div className={styles.shortcutGrid}>
-            {COMMAND_DEFINITIONS.map((cmd) => {
-              const current = effectiveBindings[cmd.id];
-              const isCustom = Boolean(keyOverrides[cmd.id]);
-              const isRecording = recordingId === cmd.id;
-              return (
-                <div key={cmd.id} className={styles.shortcutRow}>
-                  <span className={styles.shortcutLabel} title={cmd.description}>
-                    {cmd.label}
-                  </span>
-                  <span className={styles.shortcutControls}>
-                    <button
-                      type="button"
-                      className={styles.kbdBtn}
-                      data-recording={isRecording ? "true" : undefined}
-                      data-testid={`shortcut-btn-${cmd.id}`}
-                      onClick={() => {
-                        setErrorMsg(null);
-                        setRecordingId(isRecording ? null : cmd.id);
-                      }}
-                    >
-                      {isRecording ? "按下新组合键…" : formatShortcut(current)}
-                    </button>
-                    {isCustom && !isRecording && (
-                      <button
-                        type="button"
-                        className={styles.resetBtn}
-                        onClick={() => handleResetSingleShortcut(cmd.id)}
-                      >
-                        重置
-                      </button>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-
-            {STATIC_EDITOR_HINTS.map((item) => (
-              <div key={item.label} className={styles.shortcutRow}>
-                <span className={styles.shortcutLabel}>{item.label}</span>
-                <kbd className={styles.kbd}>
-                  {item.spec === "/" || item.spec === "[[" ? item.spec : formatShortcut(item.spec)}
-                </kbd>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <details className={sharedStyles.details}>
-          <summary>开发者参考：自定义主题 CSS 变量</summary>
-          <p>强调色对应 <code>--accent</code>，Agent 笔迹色对应 <code>--agent</code>，默认正文字体对应 <code>--font-body</code>。自定义值须符合主题变量的允许范围。</p>
-        </details>
+        </PreferenceRow>
+        <PreferenceRow label="强调色" hint="用于焦点、选中项和主要操作">
+          <ColorChoices label="强调色" options={ACCENT_PRESETS} value={customTokens["--accent"] ?? ""}
+            onChange={(value) => setToken("--accent", value)} />
+        </PreferenceRow>
+        <PreferenceRow label="Agent 笔迹色" hint="用于标记 Agent 的编辑、提案和在线状态">
+          <ColorChoices label="Agent 笔迹色" options={AGENT_COLOR_PRESETS} value={customTokens["--agent"] ?? ""}
+            onChange={(value) => setToken("--agent", value)} />
+        </PreferenceRow>
+        <PreferenceRow label="默认正文字体" hint="应用于文档正文">
+          <Select label="默认正文字体" size="sm" wrapperClassName={styles.select} value={font} options={fontOptions}
+            onChange={(value) => {
+              if (typeof value === "string") setToken("--font-body", value === DEFAULT_FONT ? "" : value);
+            }} />
+        </PreferenceRow>
       </div>
     </section>
   );

@@ -24,6 +24,6 @@ export function isLastActiveSpace(space: ManagedSpace, spaces: readonly ManagedS
   return !space.archivedAt && !spaces.some((other) => other.id !== space.id && !other.archivedAt);
 }
 
-export function spaceIdentityFields(name: string, icon: string) {
-  return { name: name.trim(), icon: icon.trim() || null };
+export function spaceIdentityFields(name: string, icon: string | null) {
+  return { name: name.trim(), icon: icon?.trim() || null };
 }

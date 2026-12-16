@@ -24,8 +24,6 @@ export const CollectionPane = lazyPanel(() => import("../../editor/collection/Co
 export const RecordFullPage = lazyPanel(() => import("../../editor/collection/RecordFullPage.tsx"), (m) => m.default);
 export const DocumentInspector = lazyPanel(() => import("../DocumentInspector.tsx"), (m) => m.default);
 export const GraphPage = lazyPanel(() => import("../../editor/nodelink/GraphPage.tsx"), (m) => m.default);
-export const SettingsPage = lazyPanel(() => import("../../settings/SettingsPage.tsx"), (m) => m.default);
-export const SpaceSettingsPage = lazyPanel(() => import("../../settings/SpaceSettingsPage.tsx"), (m) => m.default);
 export const RevisionHistoryDrawer = lazyPanel(() => import("../RevisionHistoryDrawer.tsx"), (m) => m.default);
 export const PageOverflowMenu = lazyPanel(() => import("../PageOverflowMenu.tsx"), (m) => m.PageOverflowMenu);
 export const ShellModals = lazyPanel(() => import("./ShellModals.tsx"), (m) => m.default);

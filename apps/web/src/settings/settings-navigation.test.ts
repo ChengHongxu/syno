@@ -11,13 +11,16 @@ test("settings has four ordered groups with scope descriptions and no Agent or d
     ["开发者与运维", "集成订阅、数据迁移、审计与运维"],
   ]);
   assert.deepEqual(groups.map(({ items }) => items.map(({ id }) => id)), [
-    ["account", "preferences"], ["general", "spaces", "members", "tags", "permissions"],
+    ["account", "preferences", "shortcuts"], ["general", "spaces", "members", "tags", "permissions"],
     ["templates", "automations", "mcpApps"], ["webhooks", "portability", "audit", "ops"],
   ]);
 });
 
 test("filters by tab label, group or case-insensitive keywords and selects a single result", () => {
   assert.equal(singleMatchingSettingsTab(filterSettingsGroups("  主题  ")), "preferences");
+  assert.equal(singleMatchingSettingsTab(filterSettingsGroups("外观")), "preferences");
+  assert.equal(singleMatchingSettingsTab(filterSettingsGroups("快捷键")), "shortcuts");
+  assert.equal(singleMatchingSettingsTab(filterSettingsGroups("shortcut")), "shortcuts");
   assert.equal(singleMatchingSettingsTab(filterSettingsGroups("WEBHOOK")), "webhooks");
   assert.equal(singleMatchingSettingsTab(filterSettingsGroups("审计 导出")), "audit");
   assert.equal(singleMatchingSettingsTab(filterSettingsGroups("归档")), "spaces");
@@ -31,6 +34,7 @@ test("preserves legacy entry points and highlights the combined portability sect
   assert.equal(normalizeSettingsTab("invalid"), "general");
   assert.equal(normalizeSettingsTab("agents"), "agents");
   assert.equal(normalizeSettingsTab("spaces"), "spaces");
+  assert.equal(normalizeSettingsTab("shortcuts"), "shortcuts");
   for (const tab of ["import", "export"] as const) {
     assert.equal(normalizeSettingsTab(tab), tab);
     assert.equal(settingsSection(tab), "portability");

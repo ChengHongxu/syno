@@ -109,7 +109,7 @@ export function navigate(to: Route | string, options?: { replace?: boolean; stat
   if (url.origin !== location.origin || target.kind === "unknown") return;
   // Background pages retry their automatic URL updates when the modal closes.
   if (options?.replace === true && options.state === undefined && target.kind !== "settings" &&
-    target.kind !== "spaceSettings" && parseRoute(location).kind === "settings") return;
+    target.kind !== "spaceSettings" && ["settings", "spaceSettings"].includes(parseRoute(location).kind)) return;
   const href = `${url.pathname}${url.search}${url.hash}`;
   if (href === currentHref() && options?.state === undefined) return;
   if (options?.replace || href === currentHref()) history.replaceState(options?.state ?? history.state, "", href);
