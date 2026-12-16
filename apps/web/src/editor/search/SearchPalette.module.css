@@ -116,7 +116,6 @@
   justify-content: space-between;
   gap: var(--space-sm);
   padding: 0 var(--space-lg) var(--space-sm);
-  border-bottom: 1px solid var(--hairline);
   background: var(--surface);
   flex-shrink: 0;
 }
@@ -129,11 +128,25 @@
   flex-wrap: wrap;
 }
 
-.spaceFilters {
+.filterSummary {
   flex-shrink: 0;
+  margin: 0;
+  padding: 0 var(--space-lg) var(--space-sm);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.secondaryFilters {
+  flex-shrink: 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.spaceFilters {
   overflow-x: auto;
   padding: var(--space-xs) var(--space-lg);
-  border-bottom: 1px solid var(--hairline);
   scrollbar-width: thin;
 }
 
@@ -209,6 +222,7 @@
   font-weight: 600;
 }
 
+.filterToggleBtn,
 .previewToggleBtn {
   height: var(--control-sm);
   padding: 0 var(--space-sm);
@@ -228,11 +242,17 @@
   transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
 }
 
+.filterToggleBtn {
+  border-color: var(--hairline);
+}
+
+.filterToggleBtn:hover,
 .previewToggleBtn:hover {
   background: var(--hover);
   color: var(--ink);
 }
 
+.filterToggleBtn[aria-expanded="true"],
 .previewToggleBtn[aria-pressed="true"] {
   background: var(--hover);
   border-color: var(--hairline);
@@ -243,8 +263,9 @@
 
 .mainBody {
   display: flex;
-  flex: 1;
-  min-height: 260px;
+  flex: 1 1 260px;
+  min-height: 0;
+  border-top: 1px solid var(--hairline);
   overflow: hidden;
 }
 
@@ -264,6 +285,19 @@
   color: var(--ink-3);
   text-align: center;
   line-height: 1.5;
+}
+
+.filteredEmpty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-xs);
+  padding-inline: var(--space-sm);
+  text-align: center;
+}
+
+.emptyFilterScope {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .groupLabel {
@@ -825,7 +859,9 @@
 
 .tagBar {
   padding: var(--space-sm) var(--space-lg);
-  border-bottom: 1px solid var(--hairline);
+  max-height: min(20vh, calc(4 * var(--control-sm)));
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .memoryContent {

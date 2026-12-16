@@ -72,11 +72,14 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
 
   return (
     <>
-      <div className={shared.rowTitle}>
-        {space.icon && <span aria-hidden="true">{space.icon}</span>}
-        <h1 className={shared.title}>{space.name}</h1>
-        {space.archivedAt && <Badge>已归档</Badge>}
-      </div>
+      <header className={styles.spaceHeading}>
+        <div className={shared.rowTitle}>
+          {space.icon && <span aria-hidden="true">{space.icon}</span>}
+          <h1 className={shared.title}>{space.name}</h1>
+          {space.archivedAt && <Badge>已归档</Badge>}
+        </div>
+        <p className={shared.hint}>此页设置仅影响{SPACE_LABEL}「{space.name}」的页面与协作规则。</p>
+      </header>
       <section className={shared.section} aria-label="基本信息">
         <h2 className={shared.sectionTitle}>基本信息</h2>
         <form className={shared.form} onSubmit={(event) => void save(event, "identity", nextIdentity, () => setIdentity(undefined), "已保存基本信息。")}>

@@ -13,6 +13,11 @@
   padding: var(--space-xl) clamp(var(--space-lg), 5vw, var(--space-3xl));
 }
 
+.spaceHeading {
+  display: grid;
+  gap: var(--space-xs);
+}
+
 .tags {
   display: grid;
   align-content: start;

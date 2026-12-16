@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { filterSettingsGroups, normalizeSettingsTab, settingsSection, singleMatchingSettingsTab } from "./settings-navigation.ts";
 
-test("settings has four ordered groups and no Agent or duplicate portability tabs", () => {
+test("settings has four ordered groups with scope descriptions and no Agent or duplicate portability tabs", () => {
   const groups = filterSettingsGroups("  ");
-  assert.deepEqual(groups.map(({ label }) => label), ["个人账户", "工作区", "扩展与自动化", "开发者与运维"]);
+  assert.deepEqual(groups.map(({ label, scope }) => [label, scope]), [
+    ["个人账户", "仅影响当前登录账号"],
+    ["工作区", "影响整个工作区的成员、空间与默认配置"],
+    ["扩展与自动化", "模板、自动化规则与沙箱扩展"],
+    ["开发者与运维", "集成订阅、数据迁移、审计与运维"],
+  ]);
   assert.deepEqual(groups.map(({ items }) => items.map(({ id }) => id)), [
     ["account", "preferences"], ["general", "spaces", "members", "tags", "permissions"],
     ["templates", "automations", "mcpApps"], ["webhooks", "portability", "audit", "ops"],
