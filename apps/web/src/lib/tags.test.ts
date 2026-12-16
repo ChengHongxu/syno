@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { extractCaptureTags, hasAllTags, normalizeTags, parseTagQuery } from "./tags.ts";
+import { TAG_COLOR_OPTIONS, defaultTagColor, resolveTagColor, extractCaptureTags, hasAllTags, normalizeTags, parseTagQuery } from "./tags.ts";
 
 test("normalizes tags like the server and preserves case and Unicode", () => {
   assert.deepEqual(normalizeTags([" ## 工作  ", "工作", "#  read   later", "#", 5, "Idea", "idea", "a\tb"]),
@@ -49,4 +49,18 @@ test("tag filters require each selected tag and allow an empty selection", () =>
   assert.ok(hasAllTags(tags, []));
   assert.ok(hasAllTags(tags, ["idea", "工作"]));
   assert.equal(hasAllTags(tags, ["工作", "生活"]), false);
+});
+
+test("automatic tag colors are stable and cover all nine non-gray colors", () => {
+  const tags = ["工作", "设计", "read later", ...Array.from({ length: 100 }, (_, index) => `tag ${index}`)];
+  const colors = tags.map(defaultTagColor);
+  assert.deepEqual(tags.map(defaultTagColor), colors);
+  assert.deepEqual(new Set(colors), new Set(TAG_COLOR_OPTIONS.slice(1).map(({ color }) => color)));
+  assert.deepEqual(TAG_COLOR_OPTIONS.map(({ label }) => label), ["灰", "棕", "橙", "黄", "绿", "青", "蓝", "紫", "粉", "红"]);
+});
+
+test("custom tag colors override automatic colors, including gray and special property names", () => {
+  assert.equal(resolveTagColor("工作", { 工作: "gray" }), "gray");
+  assert.equal(resolveTagColor("toString", {}), defaultTagColor("toString"));
+  assert.equal(resolveTagColor("__proto__", { ["__proto__"]: "pink" }), "pink");
 });

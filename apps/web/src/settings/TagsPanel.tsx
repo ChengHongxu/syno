@@ -1,8 +1,9 @@
+import { TagColorPicker } from "../components/TagInput.tsx";
 import { Button, Input } from "@syno/ui";
 import { useMemo, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import { WORKSPACE_LABEL } from "../lib/domain-labels.ts";
-import { normalizeTag } from "../lib/tags.ts";
+import { normalizeTag, resolveTagColor, tagColorStyle } from "../lib/tags.ts";
 import { useWorkspaceTags } from "../lib/useWorkspaceTags.ts";
 import { useOpQuery } from "../state/queryStore.ts";
 import { SettingsConfirmDialog } from "./SettingsConfirmDialog.tsx";
@@ -19,23 +20,20 @@ interface Props {
 export default function TagsPanel({ token, embedded, onRefreshSpaces, onTagsChanged }: Props) {
   const { data: spaces } = useOpQuery<SpaceList>("space.list", ALL_SPACES, token);
   const [search, setSearch] = useState("");
-  const [version, setVersion] = useState(0);
-  const { tags: countedTags, query, error } = useWorkspaceTags(token, 200, version, search);
+  const { tags: countedTags, colors, query, error } = useWorkspaceTags(token, 200, 0, search);
   const [edit, setEdit] = useState<{ tag: string; value: string }>();
   const [removal, setRemoval] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const tags = useMemo(() => {
     const result = new Map(countedTags.map((summary) => [summary.tag, summary]));
-    for (const space of spaces?.spaces ?? []) {
-      for (const tag of space.defaultTags ?? []) {
-        if (!result.has(tag) && tag.toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
-          result.set(tag, { tag, nodeCount: 0, memoryCount: 0, totalCount: 0 });
-        }
+    for (const tag of [...(spaces?.spaces ?? []).flatMap((space) => space.defaultTags ?? []), ...Object.keys(colors)]) {
+      if (!result.has(tag) && tag.toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
+        result.set(tag, { tag, nodeCount: 0, memoryCount: 0, totalCount: 0, color: colors[tag] ?? null });
       }
     }
     return [...result.values()];
-  }, [countedTags, spaces, query]);
+  }, [countedTags, colors, spaces, query]);
 
   async function renameTag(fromTag: string, toTag: string | null) {
     if (busy) return;
@@ -45,7 +43,6 @@ export default function TagsPanel({ token, embedded, onRefreshSpaces, onTagsChan
     try {
       const result = await callOp<{ updatedSpaces: number; updatedNodes: number; updatedMemories: number }>("tag.rename", { fromTag, toTag }, token);
       setEdit(undefined);
-      setVersion((value) => value + 1);
       onRefreshSpaces?.();
       onTagsChanged?.();
       setFeedback({ text: `已更新 ${result.updatedSpaces} 个空间、${result.updatedNodes} 篇文档、${result.updatedMemories} 条记忆。` });
@@ -60,16 +57,20 @@ export default function TagsPanel({ token, embedded, onRefreshSpaces, onTagsChan
     <section className={`${styles.panel} ${styles.stack}`} aria-label="标签管理">
       <h2 className={styles.title}>标签管理</h2>
       <Input type="search" label={`查找${WORKSPACE_LABEL}标签`} maxLength={200} value={search} onChange={(event) => setSearch(event.target.value)} />
-      {error && <p className={styles.error} role="alert">无法加载标签，请稍后重试。</p>}
+      {Boolean(error) && <p className={styles.error} role="alert">无法加载标签，请稍后重试。</p>}
       {feedback && <p className={`${styles.feedback} ${feedback.error ? styles.error : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
       {tags.length ? (
         <ul className={styles.list} aria-label={`${WORKSPACE_LABEL}标签`}>
           {tags.map(({ tag, nodeCount, memoryCount }) => {
+            const color = resolveTagColor(tag, colors);
             const nextTag = edit?.tag === tag ? normalizeTag(edit.value) : null;
             return (
               <li className={styles.row} key={tag}>
                 <div>
-                  <strong className={styles.rowTitle}>#{tag}</strong>
+                  <span className={styles.tagChip} data-color={color} style={tagColorStyle(color)}>
+                    <TagColorPicker token={token} tag={tag} selected={Object.hasOwn(colors, tag) ? color : null}
+                      disabled={busy} onError={(text) => setFeedback(text ? { text, error: true } : undefined)} />
+                  </span>
                   <p className={styles.hint}>{nodeCount} 篇文档 · {memoryCount} 条记忆</p>
                 </div>
                 {edit?.tag === tag ? (

@@ -8,7 +8,6 @@
 }
 
 .chip,
-.inherited,
 .filter {
   display: inline-flex;
   align-items: center;
@@ -23,13 +22,12 @@
   overflow-wrap: anywhere;
 }
 
-.inherited {
-  border-style: dashed;
-  color: var(--ink-3);
-  background: transparent;
+.chip[data-inherited] {
+  border: 1px dashed color-mix(in srgb, currentColor 50%, transparent);
 }
 
 .filter,
+.colorTrigger,
 .remove {
   cursor: pointer;
   font: inherit;
@@ -42,16 +40,25 @@
   border-color: var(--focus);
 }
 
+.colorTrigger {
+  color: inherit;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-pill);
+}
+
 .remove {
   display: inline-grid;
   place-items: center;
   border: 0;
   padding: 0 var(--space-2xs);
-  color: var(--ink-2);
+  color: inherit;
   background: transparent;
   border-radius: var(--radius-pill);
 }
 
+.colorTrigger:hover,
 .remove:hover {
   background: var(--hover);
 }
@@ -111,6 +118,55 @@
 }
 
 .error {
+  flex-basis: 100%;
   color: var(--danger);
   font-size: var(--text-xs);
+}
+
+.palette {
+  width: max-content;
+  padding: var(--space-xs);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-pop);
+}
+
+@supports (position-area: bottom) {
+  .palette {
+    inset: auto;
+    margin: var(--space-xs) 0 0;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+}
+
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(5, var(--control-sm));
+  gap: var(--space-xs);
+  margin-top: var(--space-xs);
+}
+
+.swatch,
+.autoColor {
+  min-height: var(--control-sm);
+  cursor: pointer;
+}
+
+.swatch {
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+}
+
+.swatch:hover,
+.swatch[aria-pressed="true"] {
+  border-color: currentColor;
+}
+
+.autoColor {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
 }

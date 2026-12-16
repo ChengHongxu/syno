@@ -10,12 +10,12 @@
 
 .summary {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-xs);
 }
 
 .addChip {
+  flex: none;
   min-inline-size: var(--control-sm);
   block-size: var(--control-sm);
   padding: 0 var(--space-sm);
@@ -70,11 +70,6 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .addChip,
-  .tagRow :has(> [role="combobox"]) {
-    transition: opacity var(--dur-hover) ease;
-  }
-
   .bar[data-properties-empty] {
     position: relative;
     block-size: 0;
@@ -92,24 +87,11 @@
   :global([data-testid="editor-wrap"] > header):not(:hover, :focus-within) > .bar[data-properties-empty] {
     pointer-events: none;
   }
-
-  .bar:not(:hover, :focus-within, [data-properties-empty], [data-properties-adding])
-    :is(.addChip, .tagRow :has(> [role="combobox"])) {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .addChip,
-  .tagRow :has(> [role="combobox"]) {
-    transition: none;
-  }
 }
 
 .toggleBtn {
   display: inline-flex;
+  flex-shrink: 4;
   align-items: center;
   gap: var(--space-6);
   min-inline-size: 0;
@@ -122,6 +104,11 @@
   font-size: var(--text-xs);
   font-weight: 500;
   cursor: pointer;
+}
+
+.toggleBtn > :not(.previewPills) {
+  flex: none;
+  white-space: nowrap;
 }
 
 .toggleBtn:hover {
@@ -253,60 +240,20 @@
   cursor: pointer;
 }
 
-.tagList {
+.rowActions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-xs);
-  width: 100%;
 }
 
-.tagChip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  height: 22px;
-  padding: 0 var(--space-6);
-  border-radius: var(--radius-pill);
-  background: var(--tag-blue-bg);
-  color: var(--tag-blue-ink);
-  font-size: var(--text-2xs);
-  font-weight: 500;
-}
-
-.tagRemoveBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  border-radius: var(--radius-pill);
-  color: inherit;
-  opacity: 0.7;
+.mergeBtn {
+  padding: var(--space-xs);
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
   cursor: pointer;
 }
 
-.tagRemoveBtn:hover {
-  opacity: 1;
+.mergeBtn:hover {
   background: var(--hover);
-}
-
-.tagAddInput {
-  min-width: 80px;
-  flex: 1 1 80px;
-  height: 22px;
-  padding: 0 var(--space-xs);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink);
-  font-size: var(--text-xs);
-}
-
-.tagAddInput:focus {
-  outline: none;
-  background: var(--surface);
-  border-color: var(--focus);
 }
 
 .deleteBtn {
@@ -391,10 +338,14 @@
   color: var(--ink);
 }
 
+.formHint,
 .errorText {
   width: 100%;
-  color: var(--danger);
   font-size: var(--text-2xs);
+}
+
+.errorText {
+  color: var(--danger);
 }
 
 @media (max-width: 600px) {
@@ -403,7 +354,11 @@
   }
 
   .valueCell {
-    grid-column: 1 / -1;
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .rowActions {
+    grid-area: 1 / 2;
   }
 
   .deleteBtn {

@@ -182,6 +182,12 @@
   text-overflow: ellipsis;
 }
 
+.tagChip {
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-pill);
+  overflow-wrap: anywhere;
+}
+
 .tagCount {
   min-width: var(--space-lg);
   padding: 0 var(--space-2xs);
