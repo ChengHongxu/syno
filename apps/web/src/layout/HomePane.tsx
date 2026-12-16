@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
 import { DropdownMenu, MenuItem, Select, SpaceFilterControl } from "@syno/ui";
@@ -136,7 +137,7 @@ export default function HomePane({
   const [createIn, setCreateIn] = useState<{ filter: string | null; spaceId: string } | null>(null);
   const filterChanged = createIn !== null && createIn.filter !== spaceFilter;
   if (filterChanged) setCreateIn(null);
-  const { data: recent, loading } = useOpQuery<{ nodes: NavNode[] }>("node.list", {
+  const { data: recent, error } = useOpQuery<{ nodes: NavNode[] }>("node.list", {
     ...(spaceFilter ? { spaceId: spaceFilter } : {}), sortBy: "updatedAt", limit: 40,
     excludeTypes: ["record"], includeExcerpt: true,
   }, token);
@@ -230,7 +231,8 @@ export default function HomePane({
           )}
         </div>
         {recentNodes.length === 0 ? (
-          <p className={styles.emptyLine}>{loading ? "正在加载页面…" : "暂无最近编辑的页面"}</p>
+          recent || error ? <p className={styles.emptyLine}>暂无最近编辑的页面</p>
+            : <LoadingSkeleton variant="cards" label="正在加载页面…" />
         ) : (
           <div className={styles.cardGrid}>
             {recentNodes.map((node) => {

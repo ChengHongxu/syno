@@ -1,7 +1,8 @@
 import { Button, DialogFooter, Input, RadioGroup, Select, Tabs } from "@syno/ui";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
-import { lazy, Suspense, useState, useEffect, useCallback, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { authHeaders, callOp } from "../lib/api.ts";
 import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -12,7 +13,11 @@ import { AGENT_TRUST_LEVELS, DISPATCH_TASK_LABEL, formatPresenceStatus, formatPr
 import { AppLink } from "../router/AppLink.tsx";
 import { navigate, useRoute } from "../router/router.ts";
 import { TagInput } from "../components/TagInput.tsx";
+import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
 import styles from "./AgentPage.module.css";
+
+const subscribeIdle = () => () => {};
+const agentListBody = { kind: "agent" };
 
 const AgentQuickStartModal = lazy(() => import("./AgentQuickStartModal.tsx"));
 
@@ -172,13 +177,17 @@ export default function AgentPage({
   const detailTab = agentDetailTab(agentsRoute?.tab ?? localTab);
   const view = agentId ? "detail" : createRoute === route ? "create" : "list";
   useEffect(() => setCreateRoute(null), [route]);
-  const [agents, setAgents] = useState<AgentView[]>([]);
+  const { data: agentData, error: agentError, refresh: refreshAgents } = useOpQuery<{ principals: AgentView[] }>(
+    "principal.list", agentListBody, token,
+  );
+  const agents = agentData?.principals ?? [];
+  const loading = !agentData && !agentError;
+  const error = !agentData && agentError ? String(agentError instanceof Error ? agentError.message : agentError) : null;
+  const loadAgents = () => refreshAgents({ fresh: true });
   const selected = agents.find((agent) => agent.id === agentId);
   const onlineById = new Map(presence?.filter((entry) => entry.kind === "agent").map((entry) => [entry.principalId, entry]));
   const enabledAgents = agents.filter((agent) => agent.status === "active");
   const onlineEnabledCount = enabledAgents.filter((agent) => onlineById.has(agent.id)).length;
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const freezeImpact = loading ? "正在读取已启用的 Agent 数量。"
     : error ? "暂时无法读取已启用的 Agent 数量。"
     : `当前共有 ${enabledAgents.length} 个已启用 Agent（${presence ? `其中 ${onlineEnabledCount} 个在线` : "在线数量暂不可用"}）。`;
@@ -189,32 +198,19 @@ export default function AgentPage({
   const [freezeConfirmOpen, setFreezeConfirmOpen] = useState(false);
   const [freezeError, setFreezeError] = useState<string | null>(null);
 
-  const [tasks, setTasks] = useState<AgentTaskView[]>([]);
-  const [tasksLoading, setTasksLoading] = useState(false);
-  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [taskWriteError, setTaskWriteError] = useState<string | null>(null);
   const [taskStatusFilter, setTaskStatusFilter] = useState<AgentTaskStatus | "all">("all");
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
-  const agentsRequest = useRef(0);
-  const tasksRequest = useRef(0);
+  const showTasks = view === "list" && listTab === "tasks";
+  const taskQuery = getOpQuery<{ tasks: AgentTaskView[] }>(
+    "agent.listTasks", { ...(taskStatusFilter !== "all" ? { status: taskStatusFilter } : {}), limit: 50 }, token,
+  );
+  const { data: taskData, error: taskReadError, loading: tasksLoading } = useSyncExternalStore(
+    showTasks ? taskQuery.subscribe : subscribeIdle, taskQuery.getSnapshot,
+  );
+  const tasks = taskData?.tasks ?? [];
+  const tasksError = taskWriteError ?? (taskReadError instanceof Error ? taskReadError.message : taskReadError ? "加载任务队列失败" : null);
   const previousRefreshKey = useRef(agentRefreshKey);
-
-  const loadAgents = useCallback(async () => {
-    const request = ++agentsRequest.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await callOp<{ principals: AgentView[] }>(
-        "principal.list",
-        { kind: "agent" },
-        token,
-      );
-      if (request === agentsRequest.current) setAgents(data.principals);
-    } catch (e) {
-      if (request === agentsRequest.current) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (request === agentsRequest.current) setLoading(false);
-    }
-  }, [token]);
 
   const loadFreezeState = useCallback(async () => {
     try {
@@ -225,42 +221,16 @@ export default function AgentPage({
     }
   }, [token]);
 
-  const loadTasks = useCallback(async (statusFilter: AgentTaskStatus | "all" = taskStatusFilter) => {
-    const request = ++tasksRequest.current;
-    setTasksLoading(true);
-    setTasksError(null);
-    try {
-      const data = await callOp<{ tasks: AgentTaskView[] }>(
-        "agent.listTasks",
-        {
-          ...(statusFilter !== "all" ? { status: statusFilter } : {}),
-          limit: 50,
-        },
-        token,
-      );
-      if (request === tasksRequest.current) setTasks(Array.isArray(data.tasks) ? data.tasks : []);
-    } catch (e) {
-      if (request === tasksRequest.current) setTasksError(e instanceof Error ? e.message : "加载任务队列失败");
-    } finally {
-      if (request === tasksRequest.current) setTasksLoading(false);
-    }
-  }, [token, taskStatusFilter]);
-
-  useEffect(() => {
-    void loadAgents();
-  }, [loadAgents, agentRefreshKey]);
-
   useEffect(() => {
     void loadFreezeState();
   }, [loadFreezeState]);
 
   useEffect(() => {
-    const shouldRefresh = previousRefreshKey.current !== agentRefreshKey;
+    if (previousRefreshKey.current === agentRefreshKey) return;
     previousRefreshKey.current = agentRefreshKey;
-    if (shouldRefresh || (view === "list" && listTab === "tasks")) {
-      void loadTasks(taskStatusFilter);
-    }
-  }, [view, listTab, taskStatusFilter, loadTasks, agentRefreshKey]);
+    void refreshAgents({ fresh: true });
+    void taskQuery.refresh({ fresh: true });
+  }, [agentRefreshKey, refreshAgents, taskQuery]);
 
   async function applyGlobalFreeze(frozen: boolean, reason?: string) {
     if (freezeBusy) return;
@@ -283,16 +253,16 @@ export default function AgentPage({
   async function cancelTask(taskId: string) {
     if (updatingTaskId) return;
     setUpdatingTaskId(taskId);
-    setTasksError(null);
+    setTaskWriteError(null);
     try {
       const res = await callOp<{ task: AgentTaskView }>(
         "agent.updateTask",
         { taskId, status: "cancelled" },
         token,
       );
-      setTasks((prev) => prev.map((t) => (t.id === taskId ? res.task : t)));
+      taskQuery.updateData((current) => ({ tasks: (current?.tasks ?? []).map((task) => task.id === taskId ? res.task : task) }));
     } catch (e) {
-      setTasksError(e instanceof Error ? e.message : "取消任务失败");
+      setTaskWriteError(e instanceof Error ? e.message : "取消任务失败");
     } finally {
       setUpdatingTaskId(null);
     }
@@ -440,11 +410,12 @@ export default function AgentPage({
           <AgentTaskQueue
             tasks={tasks}
             loading={tasksLoading}
+            pending={!taskData && !taskReadError}
             error={tasksError}
             statusFilter={taskStatusFilter}
             updatingTaskId={updatingTaskId}
-            onChangeFilter={setTaskStatusFilter}
-            onRefresh={() => void loadTasks(taskStatusFilter)}
+            onChangeFilter={(status) => { setTaskWriteError(null); setTaskStatusFilter(status); }}
+            onRefresh={() => { setTaskWriteError(null); void taskQuery.refresh({ fresh: true }); }}
             onCancelTask={(id) => void cancelTask(id)}
           />
         )}
@@ -452,16 +423,17 @@ export default function AgentPage({
           <CreateAgentForm
             token={token}
             onCreated={(agent) => {
-              setAgents((prev) => [agent, ...prev]);
+              getOpQuery<{ principals: AgentView[] }>("principal.list", agentListBody, token).updateData((current) => ({
+                principals: [agent, ...(current?.principals ?? []).filter((item) => item.id !== agent.id)],
+              }));
               openDetail(agent);
             }}
             onCancel={backToList}
           />
         )}
         {view === "detail" && !selected && (
-          <p className={styles.state} role={error ? "alert" : "status"}>
-            {loading ? "正在加载 Agent…" : error ?? "找不到此 Agent"}
-          </p>
+          loading ? <LoadingSkeleton variant="lines" label="正在加载 Agent…" />
+            : <p className={styles.state} role={error ? "alert" : "status"}>{error ?? "找不到此 Agent"}</p>
         )}
         {view === "detail" && selected && (
           <AgentDetail
@@ -476,7 +448,9 @@ export default function AgentPage({
             token={token}
             onOpenPermissions={onOpenPermissions}
             onUpdated={(updated) => {
-              setAgents((prev) => prev.map((a) => a.id === updated.id ? updated : a));
+              getOpQuery<{ principals: AgentView[] }>("principal.list", agentListBody, token).updateData((current) => ({
+                principals: (current?.principals ?? agents).map((agent) => agent.id === updated.id ? updated : agent),
+              }));
             }}
           />
         )}
@@ -533,7 +507,7 @@ function AgentList({
 
   return (
     <div className={styles.listWrap}>
-      {loading && <p className={styles.state}>加载中…</p>}
+      {loading && <LoadingSkeleton variant="cards" label="正在加载 Agent 列表…" />}
       {!loading && error && (
         <div className={styles.state}>
           <p className={styles.errorText}>{error}</p>
@@ -650,6 +624,7 @@ const TASK_FILTER_OPTIONS: ReadonlyArray<{ value: AgentTaskStatus | "all"; label
 function AgentTaskQueue({
   tasks,
   loading,
+  pending,
   error,
   statusFilter,
   updatingTaskId,
@@ -659,6 +634,7 @@ function AgentTaskQueue({
 }: {
   tasks: AgentTaskView[];
   loading: boolean;
+  pending: boolean;
   error: string | null;
   statusFilter: AgentTaskStatus | "all";
   updatingTaskId: string | null;
@@ -696,8 +672,8 @@ function AgentTaskQueue({
       </p>
       {error && <p className={styles.errorText}>{error}</p>}
 
-      {loading && tasks.length === 0 ? (
-        <p className={styles.state}>加载任务队列中…</p>
+      {pending ? (
+        <LoadingSkeleton label="正在加载任务队列…" />
       ) : tasks.length === 0 ? (
         <div className={styles.empty}>
           <p>暂无符合条件的 Agent 任务</p>

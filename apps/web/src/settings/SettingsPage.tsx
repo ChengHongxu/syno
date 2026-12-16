@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { IconButton } from "@syno/ui";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import { XIcon } from "../components/icons.tsx";
@@ -179,7 +180,7 @@ export function SettingsPage({
           </IconButton>
         </div>
         <div id={panelId} className={styles.panelHost} data-testid={`settings-panel-${section}`}>
-          <Suspense fallback={<div className={styles.loading} role="status">加载中…</div>}>
+          <Suspense fallback={<LoadingSkeleton label="正在加载设置…" />}>
             {section === "account" && <AccountPanel token={token} />}
             {section === "preferences" && <PreferencesPanel token={token} themePref={themePref} onChangeTheme={onChangeTheme} />}
             {section === "general" && <WorkspaceGeneralPanel token={token} />}

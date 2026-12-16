@@ -2,7 +2,8 @@ import { Badge, Button, EmptyState, IconButton, Tabs } from "@syno/ui";
 import { useCallback, useEffect, useState } from "react";
 import { BoltIcon, CommentIcon, HistoryIcon, LinkIcon, TocIcon, XIcon } from "../components/icons.tsx";
 import { scrollToEditorHeading, type EditorHeadingItem } from "../editor/headings.ts";
-import { callOp } from "../lib/api.ts";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
+import { useOpQuery } from "../state/queryStore.ts";
 import AuditPanel from "./AuditPanel.tsx";
 import CommentsDrawer, { type CommentsDrawerProps } from "./CommentsDrawer.tsx";
 import { DocumentPanel } from "./DocumentPanel.tsx";
@@ -63,7 +64,9 @@ function InspectorPanel({
     comments: <CommentsDrawer {...comments} {...page} narrow={narrow} onClose={onClose} embedded
       active={tab === "comments"} onOpenCountChange={handleOpenCountChange} />,
     activity: visitedTabs.has("activity") && <AuditPanel {...page} embeddedTab="activity" />,
-    history: visitedTabs.has("history") && <History token={token} nodeId={nodeId} onOpenHistory={onOpenHistory} />,
+    history: visitedTabs.has("history") && (nodeId
+      ? <History token={token} nodeId={nodeId} onOpenHistory={onOpenHistory} />
+      : <EmptyState>请先打开一篇文档。</EmptyState>),
   };
 
   return (
@@ -165,22 +168,9 @@ const REVISION_REASON = new Map([
 ]);
 const revisionTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
-function History({ token, nodeId, onOpenHistory }: Pick<DocumentInspectorProps, "token" | "nodeId" | "onOpenHistory">) {
-  const [revisions, setRevisions] = useState<RevisionListItem[] | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    if (!nodeId) return;
-    let cancelled = false;
-    setRevisions(null);
-    setFailed(false);
-    callOp<{ revisions: RevisionListItem[] }>("node.listRevisions", { nodeId, limit: 50 }, token)
-      .then(({ revisions }) => { if (!cancelled) setRevisions(revisions); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
-  }, [token, nodeId]);
-
-  if (!nodeId) return <EmptyState>请先打开一篇文档。</EmptyState>;
+function History({ token, nodeId, onOpenHistory }: Pick<DocumentInspectorProps, "token" | "onOpenHistory"> & { nodeId: string }) {
+  const { data, error } = useOpQuery<{ revisions: RevisionListItem[] }>("node.listRevisions", { nodeId, limit: 50 }, token);
+  const revisions = data?.revisions;
   return (
     <div className={styles.history}>
       <div className={styles.historyActions}>
@@ -189,8 +179,8 @@ function History({ token, nodeId, onOpenHistory }: Pick<DocumentInspectorProps, 
         </Button>
       </div>
       <div className={styles.scroll}>
-        {failed ? <EmptyState>历史版本加载失败。</EmptyState>
-          : !revisions ? <EmptyState>正在加载历史版本…</EmptyState>
+        {!revisions ? (error ? <EmptyState>历史版本加载失败。</EmptyState>
+          : <LoadingSkeleton label="正在加载历史版本…" />)
           : revisions.length === 0 ? <EmptyState>暂无历史快照，可在全屏版本对比中保存快照。</EmptyState>
           : (
             <ol className={styles.versionList} aria-label="版本列表">

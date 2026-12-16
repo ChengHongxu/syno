@@ -1,0 +1,38 @@
+.skeleton {
+  display: grid;
+  gap: var(--space-sm);
+  padding-block: var(--space-sm);
+}
+
+.row {
+  min-height: 36px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(100deg, var(--hover) 30%, var(--surface-sunk) 50%, var(--hover) 70%) 100% / 250% 100%;
+  animation: shimmer 1.8s ease-in-out infinite;
+}
+
+[data-variant="cards"].skeleton {
+  gap: var(--space-md);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+[data-variant="cards"] .row {
+  min-height: 104px;
+}
+
+[data-variant="lines"] .row {
+  min-height: 12px;
+  max-width: 80%;
+}
+
+[data-variant="lines"] .row:nth-child(even) {
+  max-width: 60%;
+}
+
+@keyframes shimmer {
+  to { background-position: -65%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row { animation: none; }
+}

@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { Badge, Button, Input } from "@syno/ui";
 import { useState, type FormEvent } from "react";
 import { callOp } from "../lib/api.ts";
@@ -59,7 +60,7 @@ export default function SpacesPanel({ token, spaceId, embedded, onNavigate, onSp
       </form>
       {feedback && <p className={`${styles.feedback} ${feedback.error ? styles.error : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
       {Boolean(error) && <div className={styles.actions}><p className={styles.error} role="alert">无法读取{SPACE_LABEL}列表。</p><Button type="button" onClick={() => void refresh()}>重试</Button></div>}
-      {!data && !error && <p className={styles.hint} role="status">正在加载{SPACE_LABEL}…</p>}
+      {!data && !error && <LoadingSkeleton label={`正在加载${SPACE_LABEL}…`} />}
       {data && [
         { title: `活跃${SPACE_LABEL}`, rows: active },
         { title: `已归档${SPACE_LABEL}`, rows: archived },

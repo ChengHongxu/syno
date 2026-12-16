@@ -1,8 +1,10 @@
 /**
  * 工作区设置：MCP Apps（SEP-1865 io.modelcontextprotocol/ui）沙箱扩展注册与管理面板。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp } from "../lib/api.ts";
+import { useOpQuery } from "../state/queryStore.ts";
 import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
 import sharedStyles from "./SettingsPanelShared.module.css";
 import styles from "./McpAppsPanel.module.css";
@@ -47,8 +49,8 @@ export interface McpAppsPanelProps {
 }
 
 export default function McpAppsPanel({ token }: McpAppsPanelProps) {
-  const [apps, setApps] = useState<McpAppExtension[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, error: readError, refresh } = useOpQuery<{ apps: McpAppExtension[] }>("mcpApp.list", {}, token);
+  const apps = data?.apps ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -63,19 +65,6 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
   const [selectedOps, setSelectedOps] = useState<string[]>(["node.list", "node.query", "search"]);
   const [customOp, setCustomOp] = useState("");
   const [submitting, setSubmitting] = useState(false);
-
-  const loadApps = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    callOp<{ apps: McpAppExtension[] }>("mcpApp.list", {}, token)
-      .then((res) => setApps(Array.isArray(res.apps) ? res.apps : []))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "加载 MCP Apps 失败"))
-      .finally(() => setLoading(false));
-  }, [token]);
-
-  useEffect(() => {
-    loadApps();
-  }, [loadApps]);
 
   const toggleOp = (op: string) => {
     setSelectedOps((prev) =>
@@ -103,7 +92,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
         token,
       );
       setNotice("已添加内置示例组件。在任意文档输入 /widget 即可插入。");
-      loadApps();
+      await refresh({ fresh: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "添加内置示例组件失败");
     } finally {
@@ -153,7 +142,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
       setCustomOp("");
       setShowForm(false);
       setNotice("已注册 MCP App 沙箱组件");
-      loadApps();
+      await refresh({ fresh: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "注册 MCP App 失败");
     } finally {
@@ -166,9 +155,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
     setError(null);
     try {
       await callOp("mcpApp.update", { appId: app.id, enabled: !app.enabled }, token);
-      setApps((prev) =>
-        prev.map((item) => (item.id === app.id ? { ...item, enabled: !item.enabled } : item)),
-      );
+      await refresh({ fresh: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新组件状态失败");
     } finally {
@@ -181,8 +168,8 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
     setError(null);
     try {
       await callOp("mcpApp.delete", { appId: app.id }, token);
-      setApps((prev) => prev.filter((item) => item.id !== app.id));
       setNotice(`已删除 MCP App「${app.name}」`);
+      await refresh({ fresh: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除组件失败");
     } finally {
@@ -226,9 +213,9 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
         </details>
 
         {notice && <div className={styles.notice}>{notice}</div>}
-        {error && (
+        {(error || Boolean(readError)) && (
           <div className={styles.errorBox} role="alert">
-            {error}
+            {error ?? (readError instanceof Error ? readError.message : "加载 MCP Apps 失败")}
           </div>
         )}
 
@@ -365,8 +352,8 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
           </form>
         )}
 
-        {loading ? (
-          <div className={styles.empty}>正在加载已注册的 MCP Apps…</div>
+        {!data ? (
+          !readError && <LoadingSkeleton label="正在加载已注册的 MCP Apps…" />
         ) : apps.length === 0 ? (
           <div className={styles.empty}>
             还没有可用的微件。添加内置示例组件后，可在文档中查看空间页面、已验证页面和待审批提案的数量。

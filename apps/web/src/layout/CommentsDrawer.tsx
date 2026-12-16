@@ -1,9 +1,11 @@
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { EmptyState, Button, IconButton } from "@syno/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp } from "../lib/api.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import { CommentIcon, XIcon } from "../components/icons.tsx";
+import { getOpQuery, type QuerySnapshot } from "../state/queryStore.ts";
 import styles from "./CommentsDrawer.module.css";
 import { DocumentPanel } from "./DocumentPanel.tsx";
 
@@ -50,6 +52,11 @@ export interface CommentsDrawerProps {
 }
 
 type FilterTab = "open" | "resolved" | "all";
+type CommentList = { comments: CommentItem[] };
+const emptyComments: CommentItem[] = [];
+const idleSnapshot = { loading: false };
+const idleSubscribe = () => () => {};
+const getIdleSnapshot = () => idleSnapshot;
 
 /**
  * 右侧评论抽屉（N6-B，按需懒加载）：
@@ -73,39 +80,26 @@ export default function CommentsDrawer({
   active = true,
 }: CommentsDrawerProps) {
   const [filter, setFilter] = useState<FilterTab>("open");
-  const [comments, setComments] = useState<CommentItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const query = nodeId ? getOpQuery<CommentList>("comment.list", { nodeId, status: "all" }, token) : undefined;
+  const { data, error: readError } = useSyncExternalStore<QuerySnapshot<CommentList>>(
+    query?.subscribe ?? idleSubscribe, query?.getSnapshot ?? getIdleSnapshot,
+  );
+  const comments = data?.comments ?? emptyComments;
+  const [writeError, setError] = useState<string | null>(null);
+  const error = writeError ?? (readError instanceof Error ? readError.message : readError ? "加载评论失败" : null);
   const [inlineDraft, setInlineDraft] = useState("");
   const [pageDraft, setPageDraft] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const inlineInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const loadComments = useCallback(async () => {
-    if (!nodeId) {
-      setComments([]);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await callOp<{ comments: CommentItem[] }>(
-        "comment.list",
-        { nodeId, status: "all" },
-        token,
-      );
-      setComments(res.comments);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "加载评论失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [nodeId, token]);
+  function updateComments(update: (current: CommentItem[]) => CommentItem[]) {
+    query?.updateData((current) => ({ comments: update(current?.comments ?? emptyComments) }));
+  }
 
-  useEffect(() => {
-    void loadComments();
-  }, [loadComments]);
+  function addComment(comment: CommentItem) {
+    updateComments((current) => current.some(({ id }) => id === comment.id) ? current : [...current, comment]);
+  }
 
   useEffect(() => {
     if (pendingInline && pendingInline.nodeId === nodeId) {
@@ -189,7 +183,7 @@ export default function CommentsDrawer({
         token,
       );
       pendingInline.applyMark(res.comment.id);
-      setComments((prev) => [...prev, res.comment]);
+      addComment(res.comment);
       setInlineDraft("");
       setFilter("open");
       onInlineCommentCreated(res.comment.id);
@@ -212,7 +206,7 @@ export default function CommentsDrawer({
         { nodeId, body },
         token,
       );
-      setComments((prev) => [...prev, res.comment]);
+      addComment(res.comment);
       setPageDraft("");
       if (filter === "resolved") setFilter("open");
     } catch (err) {
@@ -234,7 +228,7 @@ export default function CommentsDrawer({
         { nodeId, parentId: rootId, body },
         token,
       );
-      setComments((prev) => [...prev, res.comment]);
+      addComment(res.comment);
       setReplyDrafts((prev) => ({ ...prev, [rootId]: "" }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "回复失败");
@@ -253,7 +247,7 @@ export default function CommentsDrawer({
         { nodeId, commentId: root.id, resolved: nextResolved },
         token,
       );
-      setComments((prev) =>
+      updateComments((prev) =>
         prev.map((c) => (c.id === root.id ? res.comment : c)),
       );
     } catch (err) {
@@ -266,7 +260,7 @@ export default function CommentsDrawer({
     setError(null);
     try {
       await callOp("comment.delete", { nodeId, commentId }, token);
-      setComments((prev) =>
+      updateComments((prev) =>
         prev.filter((c) => c.id !== commentId && c.parentId !== commentId),
       );
       if (isRoot) {
@@ -386,8 +380,8 @@ export default function CommentsDrawer({
 
         {!nodeId ? (
           <EmptyState>请先打开一篇文档。</EmptyState>
-        ) : loading && comments.length === 0 ? (
-          <div className={styles.empty}>正在加载评论…</div>
+        ) : !data && !readError ? (
+          <LoadingSkeleton label="正在加载评论…" />
         ) : visibleThreads.length === 0 ? (
           <EmptyState>
             {filter === "open"

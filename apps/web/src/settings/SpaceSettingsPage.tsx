@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { Badge, Button, Input, Select } from "@syno/ui";
 import { lazy, Suspense, useState, type FormEvent } from "react";
 import { TagInput } from "../components/TagInput.tsx";
@@ -111,7 +112,7 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
       </section>
       <section className={shared.section} aria-label="协作准则">
         <h2 className={shared.sectionTitle}>协作准则</h2>
-        <Suspense fallback={<p className={shared.hint} role="status">正在加载协作准则…</p>}>
+        <Suspense fallback={<LoadingSkeleton variant="lines" label="正在加载协作准则…" />}>
           <SpaceGuidelinesContent token={token} spaceId={space.id} />
         </Suspense>
       </section>
@@ -140,7 +141,8 @@ export function SpaceSettingsPage({ token, spaceId, onSpaceChanged, onSpaceDelet
         {space && data ? <SpaceSettingsSections key={space.id} token={token} space={space} lastActive={isLastActiveSpace(space, data.spaces)}
           onSpaceChanged={onSpaceChanged} onSpaceDeleted={onSpaceDeleted} /> : (
           error ? <div className={shared.actions}><p role="alert" className={shared.error}>无法读取{SPACE_LABEL}设置。</p><Button type="button" onClick={() => void refresh()}>重试</Button></div>
-            : <p role="status" className={shared.hint}>{!data || loading ? `正在加载${SPACE_LABEL}…` : `该${SPACE_LABEL}不存在或当前账号无法访问。`}</p>
+            : !data || loading ? <LoadingSkeleton label={`正在加载${SPACE_LABEL}…`} />
+            : <p role="status" className={shared.hint}>该{SPACE_LABEL}不存在或当前账号无法访问。</p>
         )}
       </div>
     </div>

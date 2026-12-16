@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { callOp } from "../lib/api.ts";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { formatReviewState, UNTITLED_PAGE_LABEL } from "../lib/domain-labels.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
+import { getOpQuery, type QuerySnapshot } from "../state/queryStore.ts";
 import { DocumentPanel } from "./DocumentPanel.tsx";
 import { aggregateInspectorActivity, type InspectorActivity } from "./inspector-activity.ts";
 import styles from "./AuditPanel.module.css";
@@ -62,6 +63,15 @@ const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
 ];
 
 const NOOP = () => {};
+const idleSnapshot = { loading: false };
+const idleSubscribe = () => NOOP;
+const getIdleSnapshot = () => idleSnapshot;
+const emptyEdges: EdgeItem[] = [];
+
+function useAuditQuery<T>(op: string, body: object | null, token: string) {
+  const query = body ? getOpQuery<T>(op, body, token) : undefined;
+  return useSyncExternalStore<QuerySnapshot<T>>(query?.subscribe ?? idleSubscribe, query?.getSnapshot ?? getIdleSnapshot);
+}
 
 /** 完整 op 映射表：确保面板中永不暴露英文内部 op 键名 */
 const OP_LABEL: Record<string, string> = {
@@ -274,70 +284,22 @@ export default function AuditPanel({
 }: AuditPanelProps) {
   const [tab, setTab] = useState<TabId>("updates");
   const selectedTab = embeddedTab === "activity" ? "updates" : embeddedTab ?? tab;
-  const needsChanges = embeddedTab !== "backlinks";
-  const needsLinks = embeddedTab !== "activity";
-  const hasNode = Boolean(nodeId);
-  const [changes, setChanges] = useState<ChangeView[] | null>(null);
-  const [principals, setPrincipals] = useState<Map<string, PrincipalView>>(new Map());
-  const [changesFailed, setChangesFailed] = useState(false);
-
-  const [backlinks, setBacklinks] = useState<BacklinkItem[] | null>(null);
-  const [edges, setEdges] = useState<EdgeItem[]>([]);
-  const [linksFailed, setLinksFailed] = useState(false);
-
-  useEffect(() => {
-    setPrincipals(new Map());
-    if (!needsChanges || !hasNode) return;
-    let cancelled = false;
-    callOp<{ principals: PrincipalView[] }>("principal.list", {}, token)
-      .then((data) => {
-        if (!cancelled) setPrincipals(new Map(data.principals.map((p) => [p.id, p])));
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [needsChanges, token, hasNode]);
-
-  useEffect(() => {
-    setChanges(null);
-    setChangesFailed(false);
-    if (!needsChanges || !nodeId) return;
-    let cancelled = false;
-    callOp<{ changes: ChangeView[] }>("change.list", { nodeId, limit: 50 }, token)
-      .then((data) => {
-        if (!cancelled) setChanges(data.changes);
-      })
-      .catch(() => {
-        if (!cancelled) setChangesFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [needsChanges, nodeId, token]);
-
-  useEffect(() => {
-    setBacklinks(null);
-    setEdges([]);
-    setLinksFailed(false);
-    if (!needsLinks || !nodeId) return;
-    let cancelled = false;
-    Promise.all([
-      callOp<{ backlinks: BacklinkItem[] }>("node.backlinks", { nodeId, limit: 30 }, token),
-      callOp<{ edges: EdgeItem[] }>("node.edges", { nodeId, limit: 50 }, token).catch(() => ({
-        edges: [] as EdgeItem[],
-      })),
-    ])
-      .then(([backData, edgeData]) => {
-        if (cancelled) return;
-        setBacklinks(backData.backlinks);
-        setEdges(edgeData.edges);
-      })
-      .catch(() => {
-        if (!cancelled) setLinksFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [needsLinks, nodeId, token]);
+  const changesNode = embeddedTab !== "backlinks" ? nodeId : null;
+  const linksNode = embeddedTab !== "activity" ? nodeId : null;
+  const { data: directory } = useAuditQuery<{ principals: PrincipalView[] }>("principal.list", changesNode ? {} : null, token);
+  const { data: activity, error: activityError } = useAuditQuery<{ changes: ChangeView[] }>(
+    "change.list", changesNode ? { nodeId: changesNode, limit: 50 } : null, token,
+  );
+  const { data: linkData, error: linkError } = useAuditQuery<{ backlinks: BacklinkItem[] }>(
+    "node.backlinks", linksNode ? { nodeId: linksNode, limit: 30 } : null, token,
+  );
+  const { data: edgeData, error: edgeError } = useAuditQuery<{ edges: EdgeItem[] }>(
+    "node.edges", linksNode ? { nodeId: linksNode, limit: 50 } : null, token,
+  );
+  const principals = useMemo(() => new Map(directory?.principals.map((principal) => [principal.id, principal])), [directory]);
+  const changes = activity?.changes ?? null;
+  const backlinks = edgeData || edgeError ? linkData?.backlinks ?? null : null;
+  const edges = edgeData?.edges ?? emptyEdges;
 
   const outgoingLinked = useMemo(() => {
     const seen = new Set<string>();
@@ -367,7 +329,7 @@ export default function AuditPanel({
           principals={principals}
           nodeId={nodeId}
           nodeTitle={nodeTitle}
-          failed={changesFailed}
+          failed={!activity && Boolean(activityError)}
           onOpenHistory={onOpenHistory}
         />
       ) : (
@@ -376,7 +338,7 @@ export default function AuditPanel({
           backlinks={backlinks}
           outgoingLinked={outgoingLinked}
           outgoingUncreated={outgoingUncreated}
-          failed={linksFailed}
+          failed={!linkData && Boolean(linkError)}
           onSelectNode={onSelectNode}
         />
       )}
@@ -463,7 +425,7 @@ function UpdatesList({
 
   if (!nodeId) return <Empty text="未选中文档。" />;
   if (failed) return <Empty text="页面动态加载失败。" />;
-  if (changes === null) return <Empty text="正在加载页面动态…" />;
+  if (changes === null) return <LoadingSkeleton label="正在加载页面动态…" />;
   if (changes.length === 0) {
     return <Empty text={`「${nodeTitle || UNTITLED_PAGE_LABEL}」还没有变更动态。`} />;
   }
@@ -587,7 +549,7 @@ function BacklinksTab({
 }) {
   if (!nodeId) return <Empty text="未选中文档。" />;
   if (failed) return <Empty text="反链关系加载失败。" />;
-  if (backlinks === null) return <Empty text="正在加载反链关系…" />;
+  if (backlinks === null) return <LoadingSkeleton label="正在加载反链关系…" />;
 
   if (backlinks.length === 0 && outgoingLinked.length === 0 && outgoingUncreated.length === 0) {
     return <Empty text="暂无其他页面引用此文档" />;
