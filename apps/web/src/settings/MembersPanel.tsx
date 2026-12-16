@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { Badge, Button, EmptyState, Input, Select } from "@syno/ui";
 import { useRef, useState, type FormEvent } from "react";
 import { authHeaders, callOp } from "../lib/api.ts";
@@ -173,7 +174,7 @@ export default function MembersPanel({ token, onOpenPermissions, embedded }: Mem
       )}
       {feedback && <p className={`${styles.feedback} ${feedback.error ? styles.error : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
       <Input type="search" label="搜索成员" placeholder="显示名、账号标识或邮箱" value={query} onChange={(event) => setQuery(event.target.value)} />
-      {!data && !error && <p role="status" className={styles.hint}>正在加载成员列表…</p>}
+      {!data && !error && <LoadingSkeleton label="正在加载成员列表…" />}
       {Boolean(error) && <div className={styles.actions}><p className={styles.error} role="alert">无法加载成员列表。</p><Button type="button" onClick={() => void refresh()}>重试</Button></div>}
       {data && (filtered.length ? (
         <ul className={styles.list} aria-label={`${WORKSPACE_LABEL}成员列表`}>

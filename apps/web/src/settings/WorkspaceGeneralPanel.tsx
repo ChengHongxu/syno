@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { Button, Input } from "@syno/ui";
 import { useState, type FormEvent } from "react";
 import { callOp } from "../lib/api.ts";
@@ -54,7 +55,7 @@ export default function WorkspaceGeneralPanel({ token }: { token: string }) {
           {feedback && <p className={`${styles.feedback} ${feedback.error ? styles.error : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
         </form>
       )}
-      {!workspace && !error && <p className={styles.hint} role="status">正在加载{WORKSPACE_LABEL}…</p>}
+      {!workspace && !error && <LoadingSkeleton variant="lines" rows={2} label={`正在加载${WORKSPACE_LABEL}…`} />}
       <dl className={styles.details}>
         <dt>成员与 Agent</dt>
         <dd>{directory ? formatWorkspaceActorCounts(directory.principals.filter((principal) => principal.kind === "human").length,

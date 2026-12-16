@@ -289,15 +289,6 @@
   outline: none;
 }
 
-.loading {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--text-sm);
-  color: var(--ink-3);
-}
-
 .legacyNotice {
   padding: var(--space-2xl);
 }

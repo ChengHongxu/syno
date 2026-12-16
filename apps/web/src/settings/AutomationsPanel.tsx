@@ -2,8 +2,9 @@
  * 工作区设置：声明式自动化规则面板（automation.list / create / update / delete / run / listRuns）。
  */
 import { Button, Select } from "@syno/ui";
-import { useCallback, useEffect, useState } from "react";
-import { callOp, SynoApiError } from "../lib/api.ts";
+import { useState } from "react";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
+import { callOp, invalidateOpCache, SynoApiError } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
@@ -67,6 +68,8 @@ const ACTION_CONFIG_TEMPLATES: Record<ActionType, string> = {
 
 type AutomationPolicy = { scheduledDispatchEnabled: boolean; canManage: boolean };
 
+const automationLists = ["automation.list", "automation.listRuns"];
+
 const RUN_STATUS_LABELS: Record<AutomationRun["status"], string> = {
   success: "成功",
   failed: "失败",
@@ -87,11 +90,15 @@ export default function AutomationsPanel({
   const { data: policy, error: policyReadError } = useOpQuery<AutomationPolicy>("workspace.getAutomationPolicy", {}, token);
   const [policyBusy, setPolicyBusy] = useState(false);
   const [policyWriteError, setPolicyWriteError] = useState("");
-  const [rules, setRules] = useState<AutomationRule[]>([]);
-  const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [runsLoading, setRunsLoading] = useState(false);
+  const { data: ruleData, error: ruleError, refresh: refreshRules } = useOpQuery<{ rules: AutomationRule[] }>(
+    "automation.list", spaceId ? { spaceId } : {}, token,
+  );
+  const { data: runData, error: runError, refresh: refreshRuns } = useOpQuery<{ runs: AutomationRun[] }>(
+    "automation.listRuns", { ...(selectedRuleId ? { ruleId: selectedRuleId } : {}), limit: 20 }, token,
+  );
+  const rules = ruleData?.rules ?? [];
+  const runs = runData?.runs ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -108,39 +115,6 @@ export default function AutomationsPanel({
   const [creating, setCreating] = useState(false);
 
   const [runTargetIds, setRunTargetIds] = useState<Record<string, string>>({});
-
-  const loadRules = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    callOp<{ rules: AutomationRule[] }>(
-      "automation.list",
-      spaceId ? { spaceId } : {},
-      token,
-    )
-      .then((res) => setRules(Array.isArray(res.rules) ? res.rules : []))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "加载自动化规则失败"))
-      .finally(() => setLoading(false));
-  }, [token, spaceId]);
-
-  const loadRuns = useCallback(
-    (ruleId?: string | null) => {
-      setRunsLoading(true);
-      callOp<{ runs: AutomationRun[] }>(
-        "automation.listRuns",
-        { ...(ruleId ? { ruleId } : {}), limit: 20 },
-        token,
-      )
-        .then((res) => setRuns(Array.isArray(res.runs) ? res.runs : []))
-        .catch(() => {})
-        .finally(() => setRunsLoading(false));
-    },
-    [token],
-  );
-
-  useEffect(() => {
-    loadRules();
-    loadRuns(null);
-  }, [loadRules, loadRuns]);
 
   async function toggleScheduledDispatch() {
     if (!policy?.canManage || policyBusy) return;
@@ -203,7 +177,7 @@ export default function AutomationsPanel({
       setDescription("");
       setShowCreate(false);
       setNotice("已创建自动化规则");
-      loadRules();
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建自动化规则失败");
     } finally {
@@ -220,9 +194,7 @@ export default function AutomationsPanel({
         { ruleId: rule.id, enabled: !rule.enabled },
         token,
       );
-      setRules((prev) =>
-        prev.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r)),
-      );
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新规则状态失败");
     } finally {
@@ -245,8 +217,7 @@ export default function AutomationsPanel({
         token,
       );
       setNotice(`规则「${rule.name}」执行${RUN_STATUS_LABELS[res.run.status]}：${res.run.summary}`);
-      loadRules();
-      loadRuns(selectedRuleId);
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "运行自动化规则失败");
     } finally {
@@ -259,12 +230,9 @@ export default function AutomationsPanel({
     setError(null);
     try {
       await callOp("automation.delete", { ruleId: rule.id }, token);
-      setRules((prev) => prev.filter((r) => r.id !== rule.id));
-      if (selectedRuleId === rule.id) {
-        setSelectedRuleId(null);
-        loadRuns(null);
-      }
+      if (selectedRuleId === rule.id) setSelectedRuleId(null);
       setNotice(`已删除规则「${rule.name}」`);
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除规则失败");
     } finally {
@@ -283,8 +251,8 @@ export default function AutomationsPanel({
               type="button"
               className={styles.secondaryBtn}
               onClick={() => {
-                loadRules();
-                loadRuns(selectedRuleId);
+                void refreshRules({ fresh: true });
+                void refreshRuns({ fresh: true });
               }}
             >
               刷新
@@ -318,9 +286,9 @@ export default function AutomationsPanel({
         </section>
 
         {notice && <div className={styles.notice}>{notice}</div>}
-        {error && (
+        {(error || Boolean(ruleError)) && (
           <div className={styles.errorBox} role="alert">
-            {error}
+            {error ?? (ruleError instanceof Error ? ruleError.message : "加载自动化规则失败")}
           </div>
         )}
 
@@ -437,8 +405,8 @@ export default function AutomationsPanel({
         )}
 
         <h3 className={styles.sectionTitle}>已配置规则（{rules.length}）</h3>
-        {loading ? (
-          <div className={styles.empty}>正在加载自动化规则…</div>
+        {!ruleData ? (
+          !ruleError && <LoadingSkeleton label="正在加载自动化规则…" />
         ) : rules.length === 0 ? (
           <div className={styles.empty}>
             还没有自动化规则。可以在新建文档时自动添加标签，或在每周一按模板创建周报。
@@ -471,11 +439,7 @@ export default function AutomationsPanel({
                     <button
                       type="button"
                       className={styles.secondaryBtn}
-                      onClick={() => {
-                        const next = selectedRuleId === rule.id ? null : rule.id;
-                        setSelectedRuleId(next);
-                        loadRuns(next);
-                      }}
+                      onClick={() => setSelectedRuleId(selectedRuleId === rule.id ? null : rule.id)}
                     >
                       {selectedRuleId === rule.id ? "显示全部日志" : "筛选日志"}
                     </button>
@@ -536,8 +500,8 @@ export default function AutomationsPanel({
         <h3 className={styles.sectionTitle}>
           执行历史（{selectedRuleId ? "已按规则筛选" : "全部规则最近 20 条"}）
         </h3>
-        {runsLoading ? (
-          <div className={styles.empty}>正在加载执行历史…</div>
+        {!runData && !runError ? (
+          <LoadingSkeleton label="正在加载执行历史…" />
         ) : runs.length === 0 ? (
           <div className={styles.empty}>暂无自动化运行记录。</div>
         ) : (

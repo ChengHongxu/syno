@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { IconButton } from "@syno/ui";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import { XIcon } from "../components/icons.tsx";
@@ -179,7 +180,7 @@ export function SettingsPage({
           </IconButton>
         </div>
         <div id={panelId} className={styles.panelHost} data-testid={`settings-panel-${section}`}>
-          <Suspense fallback={<div className={styles.loading} role="status">加载中…</div>}>
+          <Suspense fallback={<LoadingSkeleton label="正在加载设置…" />}>
             {section === "account" && <AccountPanel token={token} />}
             {section === "preferences" && <PreferencesPanel token={token} themePref={themePref} onChangeTheme={onChangeTheme} />}
             {section === "general" && <WorkspaceGeneralPanel token={token} />}
@@ -207,9 +208,9 @@ export function SettingsPage({
                 onClose={close} onNavigateNode={onNavigateNode ? navigateNode : undefined} onPermissionsChanged={onDataChanged} />
             )}
             {section === "webhooks" && <WebhookPanel token={token} embedded onClose={close} />}
-            {section === "automations" && <AutomationsPanel token={token} spaceId={spaceId} spaceName={spaceName} />}
+            {section === "automations" && <AutomationsPanel key={spaceId ?? ""} token={token} spaceId={spaceId} spaceName={spaceName} />}
             {section === "templates" && (
-              <TemplatesPromptsPanel token={token} spaceId={spaceId} spaceName={spaceName} onDataChanged={onDataChanged ?? noop}
+              <TemplatesPromptsPanel key={spaceId ?? ""} token={token} spaceId={spaceId} spaceName={spaceName} onDataChanged={onDataChanged ?? noop}
                 onNavigateNode={onNavigateNode ?? noop} onClose={close} />
             )}
             {section === "mcpApps" && <McpAppsPanel token={token} />}

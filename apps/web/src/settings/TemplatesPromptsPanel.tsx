@@ -2,9 +2,11 @@
  * 工作区设置：页面模板（template.*）与自定义 Prompt / Skill 库（prompt.*）双子标签面板。
  */
 import { Select } from "@syno/ui";
-import { useCallback, useEffect, useId, useState } from "react";
-import { callOp } from "../lib/api.ts";
+import { useId, useState } from "react";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
+import { callOp, invalidateOpCache } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
+import { useOpQuery } from "../state/queryStore.ts";
 import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
 import sharedStyles from "./SettingsPanelShared.module.css";
 import styles from "./TemplatesPromptsPanel.module.css";
@@ -66,8 +68,11 @@ export default function TemplatesPromptsPanel({
   const [notice, setNotice] = useState<string | null>(null);
 
   // ── 模板状态 ──
-  const [templates, setTemplates] = useState<WorkspaceTemplate[]>([]);
-  const [tplLoading, setTplLoading] = useState(true);
+  const queryScope = spaceId ? { spaceId } : {};
+  const { data: templateData, error: templateError } = useOpQuery<{ templates: WorkspaceTemplate[] }>(
+    "template.list", queryScope, token,
+  );
+  const templates = templateData?.templates ?? [];
   const [showTplForm, setShowTplForm] = useState(false);
   const [tplName, setTplName] = useState("");
   const [tplDesc, setTplDesc] = useState("");
@@ -84,8 +89,10 @@ export default function TemplatesPromptsPanel({
   const [instBusy, setInstBusy] = useState(false);
 
   // ── Prompt 状态 ──
-  const [prompts, setPrompts] = useState<CustomPrompt[]>([]);
-  const [promptLoading, setPromptLoading] = useState(true);
+  const { data: promptData, error: promptError } = useOpQuery<{ prompts: CustomPrompt[] }>(
+    "prompt.list", queryScope, token,
+  );
+  const prompts = promptData?.prompts ?? [];
   const [showPromptForm, setShowPromptForm] = useState(false);
   const [pSlug, setPSlug] = useState("");
   const [pTitle, setPTitle] = useState("");
@@ -98,31 +105,6 @@ export default function TemplatesPromptsPanel({
   const [renderingId, setRenderingId] = useState<string | null>(null);
   const [renderArgs, setRenderArgs] = useState<Record<string, string>>({});
   const [renderedOut, setRenderedOut] = useState<string | null>(null);
-
-  const loadTemplates = useCallback(() => {
-    setTplLoading(true);
-    callOp<{ templates: WorkspaceTemplate[] }>(
-      "template.list",
-      spaceId ? { spaceId } : {},
-      token,
-    )
-      .then((res) => setTemplates(Array.isArray(res.templates) ? res.templates : []))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "加载页面模板失败"))
-      .finally(() => setTplLoading(false));
-  }, [token, spaceId]);
-
-  const loadPrompts = useCallback(() => {
-    setPromptLoading(true);
-    callOp<{ prompts: CustomPrompt[] }>("prompt.list", spaceId ? { spaceId } : {}, token)
-      .then((res) => setPrompts(Array.isArray(res.prompts) ? res.prompts : []))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "加载 Prompt 库失败"))
-      .finally(() => setPromptLoading(false));
-  }, [token, spaceId]);
-
-  useEffect(() => {
-    loadTemplates();
-    loadPrompts();
-  }, [loadTemplates, loadPrompts]);
 
   const handleCreateTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,7 +151,7 @@ export default function TemplatesPromptsPanel({
       setTplDesc("");
       setShowTplForm(false);
       setNotice("已创建页面模板");
-      loadTemplates();
+      invalidateOpCache(token, ["template.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建页面模板失败");
     } finally {
@@ -214,8 +196,8 @@ export default function TemplatesPromptsPanel({
     setError(null);
     try {
       await callOp("template.delete", { templateId: tpl.id }, token);
-      setTemplates((prev) => prev.filter((item) => item.id !== tpl.id));
       setNotice(`已删除模板「${tpl.name}」`);
+      invalidateOpCache(token, ["template.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除模板失败");
     }
@@ -255,7 +237,7 @@ export default function TemplatesPromptsPanel({
       setPDesc("");
       setShowPromptForm(false);
       setNotice("已保存自定义 Prompt，并自动同步至 MCP prompts/list");
-      loadPrompts();
+      invalidateOpCache(token, ["prompt.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存自定义 Prompt 失败");
     } finally {
@@ -281,8 +263,8 @@ export default function TemplatesPromptsPanel({
     setError(null);
     try {
       await callOp("prompt.delete", { promptId: p.id }, token);
-      setPrompts((prev) => prev.filter((item) => item.id !== p.id));
       setNotice(`已删除 Prompt「${p.title}」`);
+      invalidateOpCache(token, ["prompt.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除 Prompt 失败");
     }
@@ -290,6 +272,7 @@ export default function TemplatesPromptsPanel({
 
   const tabsId = useId();
   const isTemplates = subTab === "templates";
+  const readError = isTemplates ? templateError : promptError;
   const showCreateForm = isTemplates ? showTplForm : showPromptForm;
 
   return (
@@ -346,9 +329,9 @@ export default function TemplatesPromptsPanel({
         </div>
 
         {notice && <div className={styles.notice}>{notice}</div>}
-        {error && (
+        {(error || Boolean(readError)) && (
           <div className={styles.errorBox} role="alert">
-            {error}
+            {error ?? (readError instanceof Error ? readError.message : isTemplates ? "加载页面模板失败" : "加载 Prompt 库失败")}
           </div>
         )}
 
@@ -444,8 +427,8 @@ export default function TemplatesPromptsPanel({
               </form>
             )}
 
-            {tplLoading ? (
-              <div className={styles.empty}>正在加载页面模板…</div>
+            {!templateData ? (
+              !templateError && <LoadingSkeleton label="正在加载页面模板…" />
             ) : templates.length === 0 ? (
               <div className={styles.empty}>
                 还没有页面模板。可以保存周报或会议纪要的固定结构，再一键建页，或在文档中输入 <code>/template</code> 插入。
@@ -630,8 +613,8 @@ export default function TemplatesPromptsPanel({
               </form>
             )}
 
-            {promptLoading ? (
-              <div className={styles.empty}>正在加载自定义 Prompt…</div>
+            {!promptData ? (
+              !promptError && <LoadingSkeleton label="正在加载自定义 Prompt…" />
             ) : prompts.length === 0 ? (
               <div className={styles.empty}>
                 还没有自定义 Prompt。可以把提炼会议行动项、检查周报等常用指令保存下来。

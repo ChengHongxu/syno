@@ -1,7 +1,9 @@
 import { EmptyState } from "@syno/ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { callOp } from "../lib/api.ts";
+import { callOp, invalidateOpCache } from "../lib/api.ts";
+import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
+import { getOpQuery, type QuerySnapshot } from "../state/queryStore.ts";
 import { HistoryIcon, XIcon } from "../components/icons.tsx";
 import styles from "./RevisionHistoryDrawer.module.css";
 
@@ -15,6 +17,12 @@ interface RevisionSummary {
   blockCount: number;
   previewText: string;
 }
+
+type RevisionList = { revisions: RevisionSummary[] };
+const emptyRevisions: RevisionSummary[] = [];
+const idleSnapshot = { loading: false };
+const idleSubscribe = () => () => {};
+const getIdleSnapshot = () => idleSnapshot;
 
 interface InlineSpan {
   type?: string;
@@ -664,7 +672,11 @@ function renderBlockList(
  * 全屏页面历史版本视图：
  * 左侧时间轴筛选与快照列表 + 右侧 720px 文档预览画布、块级变更对比与两步内联恢复。
  */
-export default function RevisionHistoryDrawer({
+export default function RevisionHistoryDrawer(props: RevisionHistoryDrawerProps) {
+  return <RevisionHistory key={props.nodeId} {...props} />;
+}
+
+function RevisionHistory({
   narrow,
   token,
   nodeId,
@@ -673,21 +685,26 @@ export default function RevisionHistoryDrawer({
   onRestored,
   onClose,
 }: RevisionHistoryDrawerProps) {
-  const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
+  const listQuery = nodeId ? getOpQuery<RevisionList>("node.listRevisions", { nodeId, limit: 50 }, token) : undefined;
+  const { data: revisionData, error: listError, loading: listLoading } = useSyncExternalStore<QuerySnapshot<RevisionList>>(
+    listQuery?.subscribe ?? idleSubscribe, listQuery?.getSnapshot ?? getIdleSnapshot,
+  );
+  const revisions = revisionData?.revisions ?? emptyRevisions;
   const [filter, setFilter] = useState<FilterMode>("all");
   const [railOpen, setRailOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(initialRevisionId ?? null);
-  const [detail, setDetail] = useState<RevisionDetail | null>(null);
+  const [preview, setPreview] = useState<{ id: string; detail: RevisionDetail | null } | null>(null);
   const [compareDetail, setCompareDetail] = useState<RevisionDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
   const [highlightDiff, setHighlightDiff] = useState(false);
   const [diffCursor, setDiffCursor] = useState(0);
   const [labelDraft, setLabelDraft] = useState("");
   const [creating, setCreating] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [actionBanner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const banner = listError && actionBanner?.kind !== "err" ? {
+    kind: "err", text: listError instanceof Error ? listError.message : "加载历史版本失败",
+  } : actionBanner;
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -695,6 +712,9 @@ export default function RevisionHistoryDrawer({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const detailCacheRef = useRef<Map<string, RevisionDetail>>(new Map());
+  const cachedDetail = selectedId ? detailCacheRef.current.get(selectedId) : undefined;
+  const detail = preview && preview.id === selectedId ? preview.detail : cachedDetail;
+  const loadingDetail = Boolean(selectedId && !cachedDetail && preview?.id !== selectedId);
 
   // 全屏模态对话框焦点管理：打开时记录触发焦点并聚焦关闭按钮、循环捕获 Tab，关闭时归还焦点
   useEffect(() => {
@@ -757,11 +777,6 @@ export default function RevisionHistoryDrawer({
     };
   }, []);
 
-  // 切换文档时清理缓存
-  useEffect(() => {
-    detailCacheRef.current.clear();
-  }, [nodeId]);
-
   const fetchRevisionDetail = useCallback(
     async (revId: string): Promise<RevisionDetail | null> => {
       if (!nodeId) return null;
@@ -778,44 +793,11 @@ export default function RevisionHistoryDrawer({
     [nodeId, token],
   );
 
-  const loadList = useCallback(
-    async (preferId?: string | null) => {
-      if (!nodeId) {
-        setRevisions([]);
-        setSelectedId(null);
-        setDetail(null);
-        return;
-      }
-      setLoadingList(true);
-      try {
-        const res = await callOp<{ revisions: RevisionSummary[] }>(
-          "node.listRevisions",
-          { nodeId, limit: 50 },
-          token,
-        );
-        setRevisions(res.revisions);
-        setSelectedId((cur) => {
-          if (preferId && res.revisions.some((r) => r.id === preferId)) return preferId;
-          if (cur && res.revisions.some((r) => r.id === cur)) return cur;
-          return res.revisions[0]?.id ?? null;
-        });
-      } catch (err) {
-        setBanner({
-          kind: "err",
-          text: err instanceof Error ? err.message : "加载历史版本失败",
-        });
-      } finally {
-        setLoadingList(false);
-      }
-    },
-    [nodeId, token],
-  );
-
   useEffect(() => {
     setBanner(null);
     setConfirmRestore(false);
-    void loadList(initialRevisionId ?? null);
-  }, [loadList, initialRevisionId]);
+    setSelectedId(initialRevisionId ?? null);
+  }, [initialRevisionId]);
 
   // 固定每个版本的序号 vN（按时间顺序，最早为 v1）
   const versionNumberMap = useMemo(() => {
@@ -835,11 +817,13 @@ export default function RevisionHistoryDrawer({
 
   // 筛选切换后若当前选中项不可见，自动切到筛选列表第一项
   useEffect(() => {
+    if (listLoading) return;
+    if (revisionData && revisions.length === 0) setSelectedId(null);
     if (filteredRevisions.length === 0) return;
     if (!selectedId || !filteredRevisions.some((r) => r.id === selectedId)) {
       setSelectedId(filteredRevisions[0]!.id);
     }
-  }, [filteredRevisions, selectedId]);
+  }, [filteredRevisions, listLoading, revisionData, revisions.length, selectedId]);
 
   // 计算对比基准版本：优先与上一版本对比；若当前是最早版本，则与最新版本对比
   const compareTargetId = useMemo(() => {
@@ -852,29 +836,22 @@ export default function RevisionHistoryDrawer({
 
   // 加载当前选中版本详情
   useEffect(() => {
-    if (!nodeId || !selectedId) {
-      setDetail(null);
-      return;
-    }
+    if (!nodeId || !selectedId) return;
     let cancelled = false;
-    setLoadingDetail(!detailCacheRef.current.has(selectedId));
     setConfirmRestore(false);
     setDiffCursor(0);
     fetchRevisionDetail(selectedId)
       .then((rev) => {
-        if (!cancelled) setDetail(rev);
+        if (!cancelled) setPreview({ id: selectedId, detail: rev });
       })
       .catch((err) => {
         if (!cancelled) {
-          setDetail(null);
+          setPreview({ id: selectedId, detail: null });
           setBanner({
             kind: "err",
             text: err instanceof Error ? err.message : "读取版本详情失败",
           });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDetail(false);
       });
     return () => {
       cancelled = true;
@@ -953,7 +930,7 @@ export default function RevisionHistoryDrawer({
       );
       setLabelDraft("");
       setBanner({ kind: "ok", text: "已保存当前版本快照" });
-      await loadList(res.revision.id);
+      setSelectedId(res.revision.id);
     } catch (err) {
       setBanner({
         kind: "err",
@@ -979,8 +956,10 @@ export default function RevisionHistoryDrawer({
       );
       setConfirmRestore(false);
       setBanner({ kind: "ok", text: "已恢复到所选版本，并保留恢复前备份" });
+      // callOp 已按写入响应失效版本列表和反链，这里补上动态和边列表。
+      invalidateOpCache(token, ["change.list", "node.edges"]);
       onRestored(res.node);
-      await loadList(res.restoreRevisionId);
+      setSelectedId(res.restoreRevisionId);
     } catch (err) {
       setBanner({
         kind: "err",
@@ -1108,8 +1087,8 @@ export default function RevisionHistoryDrawer({
           <div className={styles.listWrap} data-testid="revision-list">
             {!nodeId ? (
               <div className={styles.railEmpty}>请先打开一篇文档。</div>
-            ) : loadingList && revisions.length === 0 ? (
-              <div className={styles.railEmpty}>正在加载历史版本…</div>
+            ) : !revisionData ? (
+              !listError && <LoadingSkeleton label="正在加载历史版本…" />
             ) : revisions.length === 0 ? (
               <div className={styles.railEmpty}>
                 暂无历史快照，点击上方「保存快照」即可留档。
@@ -1296,7 +1275,7 @@ export default function RevisionHistoryDrawer({
               <EmptyState>请先打开一篇文档。</EmptyState>
             </div>
           ) : loadingDetail ? (
-            <div className={styles.canvasState}>正在加载版本预览…</div>
+            <div className={styles.canvasState}><LoadingSkeleton variant="lines" label="正在加载版本预览…" /></div>
           ) : !detail ? (
             <div className={styles.canvasState}>
               <EmptyState>在左侧选择任意历史版本以预览完整内容。</EmptyState>
