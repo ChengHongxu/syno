@@ -633,6 +633,9 @@ export default function SearchPalette({
             </button>
           )}
           <kbd className={styles.esc}>{formatShortcut("Esc")}</kbd>
+          <Button type="button" variant="ghost" size="sm" className={styles.cancelBtn} onClick={onClose}>
+            取消
+          </Button>
         </div>
 
         <div className={styles.filterBar} ref={filterBarRef}>

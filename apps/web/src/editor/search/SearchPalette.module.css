@@ -89,6 +89,12 @@
   color: var(--ink);
 }
 
+.inputRow .cancelBtn {
+  display: none;
+  --button-height: 44px;
+  flex-shrink: 0;
+}
+
 .esc {
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -794,6 +800,11 @@
   :global(.modal-overlay):has(> .panel) { padding: var(--space-xs); }
 }
 
+@media (max-width: 768px), (pointer: coarse) {
+  .esc { display: none; }
+  .inputRow .cancelBtn { display: inline-flex; }
+}
+
 @media (max-width: 640px) {
   .hitBreadcrumb {
     display: none;
@@ -816,7 +827,6 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .esc,
   .footerItem,
   .footerDot,
   .footerBar .footerKbd,

@@ -590,6 +590,10 @@
   .column {
     scroll-snap-align: start;
   }
+
+  .addGroupWrap > .popover {
+    position: static;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

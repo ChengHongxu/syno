@@ -210,6 +210,17 @@
   color: var(--ink);
 }
 
+.searchBox > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchBox > :is(svg, kbd) {
+  flex-shrink: 0;
+}
+
 .searchBox kbd {
   margin-left: auto;
   font-size: var(--text-2xs);
@@ -606,7 +617,7 @@ a.navItem:focus-visible,
   margin-inline-start: calc(var(--space-xs) + var(--space-md));
 }
 
-.spaceRow { height: var(--control-lg); padding-block: 0; color: var(--ink); font-size: var(--text-md); }
+.spaceRow { height: var(--control-lg); padding-block: 0; }
 .spaceToggle { gap: var(--space-xs); font-weight: 600; }
 .spaceToggle .navText { margin-inline-start: var(--space-xs); }
 

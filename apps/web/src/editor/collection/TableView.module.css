@@ -1194,6 +1194,21 @@ tr[data-peek="true"] .openBtn,
   color: var(--danger);
 }
 
+@media (max-width: 480px) {
+  .table th[data-primary] {
+    left: auto;
+    z-index: 2;
+    box-shadow: none;
+  }
+
+  .table td.firstCell,
+  .table .calcRow .calcPrimaryTd {
+    position: static;
+    z-index: auto;
+    box-shadow: none;
+  }
+}
+
 @media (pointer: coarse) {
   .resizer {
     width: 24px;

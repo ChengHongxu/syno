@@ -12,7 +12,7 @@
 .ui-tooltip:hover [role="tooltip"], .ui-tooltip:focus-within [role="tooltip"] { display: block; }
 .ui-caption { color: var(--ink-3); font-size: var(--text-xs); }
 .ui-tag { border-radius: var(--radius-sm); padding: var(--space-2xs) var(--space-sm); font-size: var(--text-xs); }
-.ui-tag[data-size="sm"] { padding: 0 var(--space-xs); font-size: var(--text-xs); }
+.ui-tag[data-size="sm"] { padding: 0 var(--space-xs); }
 .ui-empty { color: var(--ink-3); font-size: var(--text-sm); padding: var(--space-lg) 0; }
 .ui-textarea { height: auto; }
 
