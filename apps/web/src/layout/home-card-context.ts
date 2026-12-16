@@ -1,7 +1,6 @@
 import { displayNavTitle, type NavNode } from "./shell/types.ts";
 
-export function resolveHomeCardContext(recentNodes: readonly NavNode[], nodes: readonly NavNode[]) {
-  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+export function resolveHomeCardContext(recentNodes: readonly NavNode[], nodesById: ReadonlyMap<string, NavNode>) {
   const titles = new Map<string, number>();
   for (const node of recentNodes) {
     const title = displayNavTitle(node);

@@ -206,6 +206,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [trashOpen, setTrashOpen] = useState(false);
   const [moveTargetNode, setMoveTargetNode] = useState<NavNode | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const deleteSeqRef = useRef(0);
   const importSpaceRef = useRef<string | undefined>(undefined);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const vaultInputRef = useRef<HTMLInputElement>(null);
@@ -695,18 +696,28 @@ export default function Shell({ token, onLogout }: Props) {
   });
 
   const deleteNode = useStable(async (node: NavNode) => {
+    const seq = ++deleteSeqRef.current;
     try {
       const res = await callOp<{ deletedIds: string[] }>("node.delete", { nodeId: node.id }, token);
       const deletedSet = new Set(res.deletedIds);
-      if (activeNode && deletedSet.has(activeNode.id)) {
-        const fallback = pickDeleteFallbackNode(nodes, deletedSet, node);
+      const currentNodes = nodesRef.current;
+      const removeDeleted = (list: NavNode[]) => list.filter(({ id }) => !deletedSet.has(id));
+      // 下一个删除回包可能先于 React 重绘到达。
+      const remaining = removeDeleted(currentNodes);
+      nodesRef.current = remaining;
+      setNodes((previous) => previous === currentNodes ? remaining : removeDeleted(previous));
+      const currentId = activeNodeIdRef.current;
+      if (currentId && deletedSet.has(currentId)) {
+        const fallback = pickDeleteFallbackNode(currentNodes, deletedSet, node);
+        activeNodeIdRef.current = fallback?.id ?? null;
         if (fallback) selectNode(fallback, "replace");
         else clearActiveNode("replace");
       }
-      setNodes((prev) => prev.filter((n) => !deletedSet.has(n.id)));
+      if (seq !== deleteSeqRef.current) return;
       const title = displayNavTitle(node);
       let restoring = false;
       const action = {
+        id: seq,
         label: "撤销",
         onClick: async () => {
           if (restoring) return;
@@ -714,7 +725,11 @@ export default function Shell({ token, onLogout }: Props) {
           const pending = { title: `正在恢复「${title}」…` };
           setNotice((current) => current?.action === action ? pending : current);
           try {
-            await callOp("node.restore", { nodeId: node.id }, token);
+            const { restoredIds } = await callOp<{ restoredIds?: string[] }>("node.restore", { nodeId: node.id }, token);
+            const viewingId = activeNodeIdRef.current;
+            if (viewingId && (viewingId === node.id || restoredIds?.includes(viewingId))) {
+              setNodeReadVersion((version) => version + 1);
+            }
             // 写入会使 node.list 缓存失效，侧栏订阅会重新加载恢复后的目录。
             setNotice((current) => current === pending ? { title: `已从回收站恢复「${title}」` } : current);
           } catch (error) {
@@ -729,7 +744,7 @@ export default function Shell({ token, onLogout }: Props) {
         action,
       });
     } catch (e) {
-      setNotice({ title: `移至回收站失败：${errText(e)}` });
+      if (seq === deleteSeqRef.current) setNotice({ title: `移至回收站失败：${errText(e)}` });
     }
   });
 
@@ -1238,7 +1253,7 @@ export default function Shell({ token, onLogout }: Props) {
                 {notice.hint && <div className={styles.noticeHint}>{notice.hint}</div>}
               </div>
               <div className={styles.noticeActions}>
-                {notice.action && <Button type="button" variant="ghost" size="sm" onClick={notice.action.onClick}>{notice.action.label}</Button>}
+                {notice.action && <Button key={notice.action.id} type="button" variant="ghost" size="sm" onClick={notice.action.onClick}>{notice.action.label}</Button>}
                 <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示" type="button"><XIcon size={20} /></button>
               </div>
             </div>

@@ -70,7 +70,8 @@
 
 .createSpace :global(.select-pop) {
   top: 100%;
-  right: auto;
+  left: auto;
+  right: 0;
   width: 100%;
   min-width: 12em;
   max-width: 20em;
@@ -433,6 +434,7 @@
   .quickBar .quickCollection { display: none; }
   .quickBar .quickMore { display: inline-flex; }
   .quickBar .createSpace { flex-basis: 100%; margin-inline-start: 0; }
+  .createSpace :global(.select-pop) { left: 0; right: auto; }
   .sectionHeader { flex-wrap: wrap; }
   .agentActivity {
     grid-template-columns: 1fr;

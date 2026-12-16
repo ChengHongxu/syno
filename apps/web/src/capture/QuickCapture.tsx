@@ -286,7 +286,7 @@ export default function QuickCapture({
         {queuedCount > 0 && !error && (
           <div className={styles.success} role="status" data-testid="quick-capture-queued">
             <span>
-              当前离线，已存入本地离线队列（{queuedCount} 条），恢复联网后将自动同步至「{CAPTURE_NOTEBOOK_TITLE}」
+              本次已离线保存 {queuedCount} 条，恢复联网后将同步到各自的目标空间。
             </span>
           </div>
         )}

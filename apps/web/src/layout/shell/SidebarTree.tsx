@@ -8,10 +8,10 @@ import { groupNodesBySpace } from "../space-scope.ts";
 import { ChevronIcon, CollectionIcon, DocIcon, MoreIcon, PlusIcon, SearchIcon } from "./icons.tsx";
 import { pageRoute } from "./routes.ts";
 import {
-  buildTree, displayNavTitle, filterSidebarNodes, getAncestorIds, limitTreeEntries,
-  navNodeTooltip, SIDEBAR_CHILD_LIMIT, SIDEBAR_ROOT_LIMIT, type DropTarget, type DropZone,
-  type NavNode, type SpaceRow, type TreeEntry,
-} from "./types.ts";
+  buildTree, filterSidebarNodes, limitTreeEntries, navNodeTooltip,
+  SIDEBAR_CHILD_LIMIT, SIDEBAR_ROOT_LIMIT, type TreeEntry,
+} from "./sidebar-tree.ts";
+import { displayNavTitle, getAncestorIds, type DropTarget, type DropZone, type NavNode, type SpaceRow } from "./types.ts";
 
 type MoveOptions = { parentId: string | null; spaceId: string; beforeId?: string; afterId?: string };
 
@@ -161,7 +161,7 @@ export default function SidebarTree(props: SidebarTreeProps) {
                   data-node-id={node.id} data-fav-node-id={node.id}>
                   <span className={styles.chevronSpacer} aria-hidden />
                   <AppLink className={styles.navRowBtn} aria-current={activeId === node.id ? "page" : undefined}
-                    to={pageRoute(node)} title={navNodeTooltip(node, nodesById)} onClick={props.onNavigate}>
+                    to={pageRoute(node)} title={navNodeTooltip(node, title, nodesById)} onClick={props.onNavigate}>
                     <NodeIcon node={node} /><span className={styles.navText}>{title}</span>
                   </AppLink>
                   {spaces.length > 1 && name && <span className={styles.spaceTag} title={name}>{name}</span>}
@@ -372,7 +372,7 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
           onFocus={(event) => event.currentTarget.select()} onBlur={() => drag.setRenameId(null)} onKeyDown={(event) => {
             if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); finishRename(); }
           }} />
-      </form> : <AppLink className={styles.navRowBtn} to={pageRoute(node)} title={navNodeTooltip(node, nodesById)} onClick={props.onNavigate}
+      </form> : <AppLink className={styles.navRowBtn} to={pageRoute(node)} title={navNodeTooltip(node, title, nodesById)} onClick={props.onNavigate}
         draggable={false} aria-current={active && !favoriteActive ? "page" : undefined}
         onKeyDown={(event) => {
           if (!canExpand || filtering || event.nativeEvent.isComposing) return;

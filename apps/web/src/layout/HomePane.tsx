@@ -134,7 +134,8 @@ export default function HomePane({
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [createIn, setCreateIn] = useState<{ filter: string | null; spaceId: string } | null>(null);
-  if (createIn && createIn.filter !== spaceFilter) setCreateIn(null);
+  const filterChanged = createIn !== null && createIn.filter !== spaceFilter;
+  if (filterChanged) setCreateIn(null);
   const { data: recent, loading } = useOpQuery<{ nodes: NavNode[] }>("node.list", {
     ...(spaceFilter ? { spaceId: spaceFilter } : {}), sortBy: "updatedAt", limit: 40,
     excludeTypes: ["record"], includeExcerpt: true,
@@ -146,9 +147,8 @@ export default function HomePane({
   const onlineAgents = workspacePresence.filter(({ kind, principalId }) => kind === "agent" && (!roster || roster.has(principalId)));
   const tasks = taskData?.tasks;
   const spaceNames = useMemo(() => new Map(spaces.map(({ id, name }) => [id, name])), [spaces]);
-  const preferredSpaceId = createIn?.filter === spaceFilter && spaceNames.has(createIn.spaceId)
-    ? createIn.spaceId : spaceFilter;
-  const targetSpaceId = preferredSpaceId && spaceNames.has(preferredSpaceId) ? preferredSpaceId : defaultSpaceId;
+  const targetSpaceId = createIn && !filterChanged && spaceNames.has(createIn.spaceId) ? createIn.spaceId
+    : spaceFilter && spaceNames.has(spaceFilter) ? spaceFilter : defaultSpaceId;
   const createCollection = () => { if (targetSpaceId) onCreateCollection(targetSpaceId); };
   const dispatchAgent = () => onDispatchAgent(targetSpaceId);
 
@@ -158,21 +158,24 @@ export default function HomePane({
     return () => { live = false; };
   }, [token]);
 
+  const nodesById = useMemo(() => {
+    const index = new Map(nodes.map((node) => [node.id, node]));
+    for (const node of recent?.nodes ?? []) index.set(node.id, node);
+    return index;
+  }, [nodes, recent]);
   const recents = useMemo(() => {
-    const candidates = new Map(nodes.map((node) => [node.id, node]));
-    for (const node of recent?.nodes ?? []) candidates.set(node.id, node);
-    return [...candidates.values()].filter((node) => {
+    return [...nodesById.values()].filter((node) => {
       const ownerSpace = node.spaceId ?? defaultSpaceId;
       if (!ownerSpace || !spaceNames.has(ownerSpace) || (spaceFilter && ownerSpace !== spaceFilter)) return false;
       if (node.type === "collection" || isCaptureNotebook(node)) return true;
       const title = node.title.trim();
       return Boolean((title && title !== UNTITLED_PAGE_LABEL) || node.excerpt?.trim() || extractStaticExcerpt(node));
     }).sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-  }, [defaultSpaceId, nodes, recent, spaceFilter, spaceNames]);
+  }, [defaultSpaceId, nodesById, spaceFilter, spaceNames]);
   const { recentNodes, cardContext } = useMemo(() => {
     const recentNodes = showAll ? recents : recents.slice(0, RECENT_LIMIT);
-    return { recentNodes, cardContext: resolveHomeCardContext(recentNodes, nodes) };
-  }, [showAll, recents, nodes]);
+    return { recentNodes, cardContext: resolveHomeCardContext(recentNodes, nodesById) };
+  }, [showAll, recents, nodesById]);
   const userName = self?.displayName || self?.handle;
   return (
     <div className={styles.home} data-testid="home-pane">
