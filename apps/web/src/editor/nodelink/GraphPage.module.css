@@ -172,7 +172,7 @@
   vector-effect: non-scaling-stroke;
 }
 
-.verifiedRing,
+.reviewRing,
 .focusRing {
   fill: none;
   pointer-events: none;
@@ -180,7 +180,8 @@
   vector-effect: non-scaling-stroke;
 }
 
-.verifiedRing { stroke: var(--ok); }
+.reviewRing { stroke: currentColor; }
+.node[data-tone="stale"] .reviewRing { stroke-dasharray: 3 2; }
 .focusRing { stroke: transparent; }
 .focusRing[data-marked] { stroke: var(--ink-2); stroke-dasharray: 2 2; }
 .node:is(:hover, :focus-visible) .focusRing { stroke: var(--focus); stroke-dasharray: none; stroke-width: 2; }
@@ -250,7 +251,9 @@
 }
 
 .swatch[data-tone="doc"] { color: var(--pele-series-1); }
-.swatch[data-tone="verified"] { outline: 1px solid currentColor; outline-offset: 2px; }
+.swatch[data-tone="collection"] { border-radius: var(--radius-xs); }
+.swatch:is([data-tone="verified"], [data-tone="stale"]) { outline: 1px solid currentColor; outline-offset: 2px; }
+.swatch[data-tone="stale"] { outline-style: dashed; }
 
 .nodeInfo {
   position: absolute;

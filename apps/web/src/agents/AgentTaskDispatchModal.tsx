@@ -3,10 +3,13 @@ import { Button, DialogFooter, Modal, Select } from "@syno/ui";
 import { callOp } from "../lib/api.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
 import { DISPATCH_TASK_LABEL, formatAgentTrustLevel, formatPresenceStatus, SPACE_LABEL, UNTITLED_PAGE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
+import { useOpQuery } from "../state/queryStore.ts";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import { dispatchPresets, formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus } from "./agent-tasks.ts";
 import { AgentIcon } from "../components/icons.tsx";
 import styles from "./AgentTaskDispatchModal.module.css";
+
+const WORKSPACE_SCOPE = "workspace";
 
 interface AgentItem {
   id: string;
@@ -64,11 +67,24 @@ export default function AgentTaskDispatchModal({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [targetSpaceId, setTargetSpaceId] = useState(spaceId);
   const [instruction, setInstruction] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<DispatchTaskResponse | null>(null);
   const canSubmit = !loading && !loadError && selectedAgentId !== "" && instruction.trim() !== "" && !submitting;
+  const { data: spaceList } = useOpQuery<{ spaces: Array<{ id: string; name: string }> }>("space.list", {}, token);
+  const spaces = spaceList?.spaces ?? [];
+  const matchedSpace = nodeId ? undefined : spaces.find((space) => space.id === targetSpaceId);
+  const targetSpaceName = matchedSpace?.name
+    || (targetSpaceId === spaceId ? spaceName : "") || "未命名空间";
+  const spaceOptions = !nodeId && spaces.length > 1 ? [
+    { value: WORKSPACE_SCOPE, label: `全${WORKSPACE_LABEL}` },
+    ...spaces.map(({ id, name }) => ({ value: id, label: name })),
+  ] : null;
+  if (spaceOptions && targetSpaceId && !matchedSpace) {
+    spaceOptions.push({ value: targetSpaceId, label: targetSpaceName });
+  }
 
   const onlineAgentIds = new Set(presence.filter((entry) => entry.kind === "agent").map((entry) => entry.principalId));
   const agentOptions = agents.map((agent) => ({
@@ -80,6 +96,10 @@ export default function AgentTaskDispatchModal({
       formatPresenceStatus(onlineAgentIds.has(agent.id)),
     ].filter(Boolean).join(" · "),
   }));
+
+  useEffect(() => {
+    if (open) setTargetSpaceId(spaceId);
+  }, [open, spaceId]);
 
   useEffect(() => {
     if (!open) return;
@@ -129,13 +149,14 @@ export default function AgentTaskDispatchModal({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const dispatchSpaceId = nodeId ? spaceId : targetSpaceId;
       const res = await callOp<DispatchTaskResponse>(
         "agent.dispatchTask",
         {
           agentId: selectedAgentId,
           instruction: instruction.trim(),
           ...(nodeId ? { nodeId } : {}),
-          ...(spaceId ? { spaceId } : {}),
+          ...(dispatchSpaceId ? { spaceId: dispatchSpaceId } : {}),
         },
         token,
       );
@@ -172,13 +193,19 @@ export default function AgentTaskDispatchModal({
           <span className={styles.scopeIcon} aria-hidden>
             <AgentIcon size={16} />
           </span>
-          <div className={styles.scopeText}>
-            <span className={styles.scopeLabel}>作用范围</span>
-            <strong className={styles.scopeValue}>
-              {nodeId ? `页面「${nodeTitle?.trim() || UNTITLED_PAGE_LABEL}」`
-                : spaceId ? `${SPACE_LABEL}「${spaceName || "未命名空间"}」` : WORKSPACE_LABEL}
-            </strong>
-          </div>
+          {spaceOptions ? (
+            <Select label="作用范围" size="sm" wrapperClassName={styles.scopeSelect} options={spaceOptions}
+              value={targetSpaceId ?? WORKSPACE_SCOPE} disabled={submitting}
+              onChange={(value) => setTargetSpaceId(value === WORKSPACE_SCOPE ? null : String(value))} />
+          ) : (
+            <div className={styles.scopeText}>
+              <span className={styles.scopeLabel}>作用范围</span>
+              <strong className={styles.scopeValue}>
+                {nodeId ? `页面「${nodeTitle?.trim() || UNTITLED_PAGE_LABEL}」`
+                  : targetSpaceId ? `${SPACE_LABEL}「${targetSpaceName}」` : WORKSPACE_LABEL}
+              </strong>
+            </div>
+          )}
         </div>
 
         {!loading && !loadError && initialAgentId && !selectedAgentId && (
@@ -216,8 +243,8 @@ export default function AgentTaskDispatchModal({
             <Select label="目标 Agent" searchPlaceholder="搜索 Agent…" value={selectedAgentId}
               options={agentOptions} disabled={submitting}
               onChange={(value) => setSelectedAgentId(String(value))} />
-            {!agents.some((agent) => onlineAgentIds.has(agent.id)) && (
-              <p className={styles.mutedText} role="status">当前没有在线 Agent，派发后任务会排队等待 Agent 上线处理。</p>
+            {selectedAgentId && !onlineAgentIds.has(selectedAgentId) && (
+              <p className={styles.mutedText} role="status">所选 Agent 当前离线，派发后任务将排队等待其上线处理。</p>
             )}
 
             <div className={styles.field}>

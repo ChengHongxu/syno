@@ -4,6 +4,7 @@ import { TagInput } from "../components/TagInput.tsx";
 import { TagFilters } from "../components/TagFilters.tsx";
 import { useWorkspaceTags } from "../lib/useWorkspaceTags.ts";
 import { callOp } from "../lib/api.ts";
+import { SPACE_LABEL } from "../lib/domain-labels.ts";
 import { MemoryInboxDetail, type MemoryPrincipal } from "./MemoryInboxDetail.tsx";
 import type { InboxSpaceOption } from "./inbox-space.ts";
 import {
@@ -25,6 +26,8 @@ interface Props {
   token: string;
   spaces: InboxSpaceOption[];
   spaceFilter: string;
+  filteredSpaceLabel?: string;
+  onResetSpaceFilter: () => void;
   activeSpaceId?: string | null;
   initialMemoryState?: InitialMemoryState;
   getNodePath?: (nodeId: string) => string | undefined;
@@ -63,7 +66,10 @@ async function loadPages({ token, tags, spaceFilter }: MemoryQuery, previous: Pa
 }
 
 export default function MemoryInboxSection(props: Props) {
-  const { hidden, token, spaceFilter, activeSpaceId, initialMemoryState, refreshVersion, onMutated, spaces, getNodePath, onNavigateNode } = props;
+  const {
+    hidden, token, spaceFilter, filteredSpaceLabel, onResetSpaceFilter, activeSpaceId, initialMemoryState,
+    refreshVersion, onMutated, spaces, getNodePath, onNavigateNode,
+  } = props;
   const [tab, setTab] = useState<MemoryTab>(initialMemoryState?.tab ?? "candidate");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const { tags: workspaceTags } = useWorkspaceTags(token, 100, refreshVersion);
@@ -219,7 +225,18 @@ export default function MemoryInboxSection(props: Props) {
               <Button type="button" variant="secondary" size="sm" onClick={() => setRetry((value) => value + 1)}>{MEMORY_ACTION_LABELS.refresh}</Button>
             </div>
           ) : loading ? <p className={styles.feedback} role="status">加载中…</p>
-            : items.length === 0 ? <EmptyState>{EMPTY_LABELS[tab]}</EmptyState>
+            : items.length === 0 ? (
+              <EmptyState>
+                <div className={inboxStyles.emptyActionWrap}>
+                  <span>{filteredSpaceLabel}{selectedTags.length > 0 ? "在所选标签下" : ""}{EMPTY_LABELS[tab]}</span>
+                  {filteredSpaceLabel && (
+                    <Button type="button" variant="secondary" size="sm" onClick={onResetSpaceFilter}>
+                      查看全部{SPACE_LABEL}
+                    </Button>
+                  )}
+                </div>
+              </EmptyState>
+            )
             : currentPages && hasMore(tab) && (
               <div className={styles.feedback}>
                 <Button type="button" variant="secondary" size="sm" onClick={() => void loadList({ previous: currentPages, tab })}>加载更多</Button>

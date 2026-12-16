@@ -106,7 +106,7 @@ before(async () => {
   await queryFixture(
     pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
-     values ($1, $2, 'human', 'owner', '工作空间管理员', 'active')`,
+     values ($1, $2, 'human', 'owner', '工作区管理员', 'active')`,
     [ownerId, wsId],
   );
   await queryFixture(
@@ -430,6 +430,50 @@ test("2. node.graph 返回 ACL 过滤后的图谱节点与边，并剔除源自 
   };
   assert.ok(!agentFullGraph.nodes.some((n) => n.id === docSecretId));
   assert.ok(!agentFullGraph.edges.some((e) => e.srcNode === docAlphaId && e.dstNode === docGammaId));
+});
+
+test("node.graph 在全局上限前排除无可见对端的记录，保留有入边或出边的记录与局部中心", async (t) => {
+  const collectionId = ulid();
+  const sourceId = ulid();
+  const targetId = ulid();
+  const orphanId = ulid();
+  const deletedPeerRecordId = ulid();
+  const crossSpaceRecordId = ulid();
+  const deletedDocId = ulid();
+  await queryFixture(pool, `
+    insert into nodes (id, workspace_id, space_id, parent_id, type, title, sort_key, created_by, updated_by, updated_at, deleted_at)
+    values ($4, $1, $2, null, 'collection', '图谱记录库', 'a0', $3, $3, now() + interval '1 hour', null),
+           ($5, $1, $2, $4, 'record', '出边记录', 'a0', $3, $3, now() + interval '1 hour', null),
+           ($6, $1, $2, $4, 'record', '入边记录', 'a1', $3, $3, now() + interval '1 hour', null),
+           ($7, $1, $2, $4, 'record', '无边记录', 'a2', $3, $3, now() + interval '2 hours', null),
+           ($8, $1, $2, $4, 'record', '仅关联已删文档', 'a3', $3, $3, now() + interval '2 hours', null),
+           ($9, $1, $2, $4, 'record', '仅由私有空间文档引用', 'a4', $3, $3, now() + interval '2 hours', null),
+           ($10, $1, $2, null, 'doc', '软删文档', 'a5', $3, $3, now(), now())
+  `, [wsId, spacePublicId, ownerId, collectionId, sourceId, targetId, orphanId, deletedPeerRecordId, crossSpaceRecordId, deletedDocId]);
+  t.after(async () => {
+    await queryFixture(pool, "delete from nodes where id in ($1, $2)", [collectionId, deletedDocId]);
+  });
+  await queryFixture(pool, `
+    insert into edges (workspace_id, src_node, dst_node, kind, created_by)
+    values ($1, $3, $4, 'rel_field', $2),
+           ($1, $5, $6, 'references', $2),
+           ($1, $7, $8, 'references', $2)
+  `, [wsId, ownerId, sourceId, targetId, deletedPeerRecordId, deletedDocId, docSecretId, crossSpaceRecordId]);
+
+  type Graph = {
+    nodes: Array<{ id: string; degree: number }>;
+    edges: Array<{ srcNode: string; dstNode: string; kind: string }>;
+  };
+  const spaceGraph = await registry.execute("node.graph", { spaceId: spacePublicId, limit: 3 }, makeCtx(ownerRow)) as Graph;
+  const agentGraph = await registry.execute("node.graph", { limit: 3 }, makeCtx(agentRow)) as Graph;
+  for (const graph of [spaceGraph, agentGraph]) {
+    assert.deepEqual(new Set(graph.nodes.map((node) => node.id)), new Set([collectionId, sourceId, targetId]));
+    assert.deepEqual(graph.edges, [{ srcNode: sourceId, dstNode: targetId, kind: "rel_field" }]);
+  }
+
+  const local = await registry.execute("node.graph", { centerNodeId: orphanId }, makeCtx(ownerRow)) as Graph;
+  assert.deepEqual(local.nodes.map(({ id, degree }) => ({ id, degree })), [{ id: orphanId, degree: 0 }]);
+  assert.deepEqual(local.edges, []);
 });
 
 test("3. automation.create / run（set_prop & dispatch_agent）/ listRuns 与 Outbox 防环求值", async () => {

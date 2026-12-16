@@ -13,10 +13,6 @@ export interface InboxSpaceOption {
   defaultTags?: string[];
 }
 
-export interface OrderedInboxSpaceOption extends InboxSpaceOption {
-  isCurrent: boolean;
-}
-
 export interface InboxCountsLike {
   proposals: number;
   memoryCandidates?: number;
@@ -29,17 +25,9 @@ export interface InboxCountsLike {
 export function orderInboxSpaceOptions(
   spaces: readonly InboxSpaceOption[],
   activeSpaceId: string | null | undefined,
-): OrderedInboxSpaceOption[] {
-  const ordered: OrderedInboxSpaceOption[] = [];
-  if (activeSpaceId) {
-    const active = spaces.find((s) => s.id === activeSpaceId);
-    if (active) ordered.push({ ...active, isCurrent: true });
-  }
-  for (const s of spaces) {
-    if (s.id === activeSpaceId) continue;
-    ordered.push({ ...s, isCurrent: false });
-  }
-  return ordered;
+): InboxSpaceOption[] {
+  const active = spaces.find((space) => space.id === activeSpaceId);
+  return active ? [active, ...spaces.filter((space) => space.id !== activeSpaceId)] : [...spaces];
 }
 
 export function matchesProposalSpace(

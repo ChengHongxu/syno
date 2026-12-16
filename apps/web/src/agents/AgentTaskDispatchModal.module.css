@@ -35,6 +35,11 @@
   min-width: 0;
 }
 
+.scopeSelect {
+  flex: 1;
+  min-width: 0;
+}
+
 .scopeLabel {
   font-size: var(--text-xs);
   color: var(--agent-ink);

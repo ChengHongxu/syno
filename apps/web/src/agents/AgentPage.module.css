@@ -1285,7 +1285,9 @@
 
 .dangerZone {
   display: flex;
+  flex: none;
   justify-content: flex-end;
+  background: var(--surface-sunk);
 }
 
 .agentFilters {
