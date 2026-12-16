@@ -2,7 +2,7 @@ import { MAX_TAGS, parseTagQuery } from "../../lib/tags.ts";
 import { useWorkspaceTags } from "../../lib/useWorkspaceTags.ts";
 import { formatMemorySource, type MemoryItem } from "../../proposals/memory-inbox.ts";
 import { Button, EmptyState, ModalShell } from "@syno/ui";
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { authEpoch, callOp, getCacheAccess } from "../../lib/api.ts";
 import { getCachedDocMeta } from "../../lib/doc-cache.ts";
 import { getCachedOp } from "../../lib/idb-cache.ts";
@@ -182,7 +182,6 @@ export default function SearchPalette({
   const cacheAccess = getCacheAccess(token);
   const previewCache = useMemo(() => new Map<string, PreviewCacheEntry>(), [token, authEpoch]);
 
-  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const spaceNameMap = useMemo(
     () => new Map((spaces ?? []).map((s) => [s.id, s.name])),
     [spaces],
@@ -200,6 +199,7 @@ export default function SearchPalette({
 
   useEffect(() => {
     if (!open) return;
+    keyboardNavigation.current = false;
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [open, openSeq, initialFilterMode]);
@@ -233,6 +233,7 @@ export default function SearchPalette({
   const searchScope = [spaceScope, effectiveMode === "title" ? "仅标题" : "全文", ...(verifiedOnly ? ["已验证"] : [])].join(" · ");
   const tooManyTags = effectiveMode !== "commands" && activeTags.length > MAX_TAGS;
   const localNodes = !nodes.length && recentResponse?.token === token ? recentResponse.nodes : nodes;
+  const nodeMap = useMemo(() => new Map(localNodes.map((node) => [node.id, node])), [localNodes]);
   const index = useMemo(() => buildLocalSearchIndex(localNodes, spaces), [localNodes, spaces]);
   const tags = useMemo(() => [...new Set([...workspaceTags.map(({ tag }) => tag), ...index.tags, ...activeTags])],
     [workspaceTags, index, activeTags]);
@@ -258,6 +259,7 @@ export default function SearchPalette({
     };
   }, [open, openSeq, token, tooManyTags, effectiveQuery, effectiveMode, hasSearch, activeTags, selectedSpaceId, verifiedOnly]);
   const currentRemote = remote?.request === request ? remote : undefined;
+  const remoteHits = currentRemote?.hits;
   const loading = request !== null && currentRemote?.pending !== 0;
   const error = tooManyTags ? `最多可按 ${MAX_TAGS} 个标签筛选` : currentRemote?.error;
   const searchEngine = effectiveQuery && currentRemote?.engine;
@@ -329,7 +331,7 @@ export default function SearchPalette({
     for (const { label, hits } of recents) {
       for (const hit of hits) out.push({ kind: "hit", group: label, hit });
     }
-    const { titles, bodies } = mergeSearchHits(localHits, currentRemote?.hits ?? [], effectiveMode);
+    const { titles, bodies } = mergeSearchHits(localHits, remoteHits ?? [], effectiveMode);
     for (const hit of titles) {
       out.push({ kind: "hit", group: effectiveQuery ? "标题命中" : "标签匹配", hit });
     }
@@ -340,7 +342,7 @@ export default function SearchPalette({
       if (!hasSearch) addCommands(matchedCommands);
     }
     return out;
-  }, [effectiveMode, effectiveQuery, hasSearch, recents, localHits, currentRemote, activeTags.length, matchedCommands]);
+  }, [effectiveMode, effectiveQuery, hasSearch, recents, localHits, remoteHits, currentRemote?.memories, activeTags.length, matchedCommands]);
 
   const showClearFilters = rows.length === 0 && !loading && hasFilters;
   const active = Math.max(0, rows.findIndex((row) => rowKey(row) === activeKey));
@@ -475,17 +477,23 @@ export default function SearchPalette({
     clearTagFilters();
   }
 
+  function closeFilterPopover() {
+    const filterBar = filterBarRef.current;
+    if (!filterBar) return false;
+    const popover = filterBar.querySelector<HTMLElement>("[popover]:popover-open");
+    if (!popover) return false;
+    popover.hidePopover();
+    filterBar.querySelector<HTMLButtonElement>(`button[popovertarget="${CSS.escape(popover.id)}"]`)?.focus({ preventScroll: true });
+    return true;
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const target = e.target as HTMLElement | null;
     const isInput = target === inputRef.current;
 
     if (e.key === "Escape") {
-      const popover = filterBarRef.current?.querySelector<HTMLElement>("[popover]:popover-open");
-      if (popover) {
-        e.preventDefault();
-        popover.hidePopover();
-      }
+      if (closeFilterPopover()) e.preventDefault();
       return;
     }
     if (isInput && e.altKey && e.key === "ArrowDown") {
@@ -524,6 +532,11 @@ export default function SearchPalette({
     if (active === 0) list.scrollTop = 0;
     else list.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
   }, [active, activeRowKey]);
+
+  useLayoutEffect(() => {
+    if (!remoteHits || !keyboardNavigation.current) return;
+    listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [remoteHits]);
 
   const buildBreadcrumb = useCallback(
     (nodeId: string, hitSpaceId?: string): string => {
@@ -574,7 +587,9 @@ export default function SearchPalette({
   return (
     <ModalShell
       open
-      onClose={onClose}
+      onClose={() => {
+        if (!closeFilterPopover()) onClose();
+      }}
       showCloseButton={false}
       className={previewActive ? `${styles.panel} ${styles.panelWide}` : styles.panel}
       aria-label="命令面板与全局检索"
@@ -1036,7 +1051,7 @@ function FilterPopover({ label, value, count, testId, children }: {
           <path d="m4 6 4 4 4-4" />
         </svg>
       </button>
-      <div id={id} popover="auto" className={styles.filterPopover} role="group" aria-label={label}>
+      <div id={id} popover="auto" tabIndex={-1} className={styles.filterPopover} role="group" aria-label={label}>
         {children}
       </div>
     </>
@@ -1353,7 +1368,7 @@ function ResultRow({
           )}
         </span>
         <span className={styles.hitTitleGroup}>
-          <span className={styles.hitTitleText}>{highlight(hit.title || "无标题", terms)}</span>
+          <span className={styles.hitTitleText}>{highlight(hit.title.trim() ? hit.title : "无标题", terms)}</span>
           {breadcrumb && <span className={styles.hitBreadcrumb}>— {breadcrumb}</span>}
         </span>
         {hit.epistemicTier && EPISTEMIC_BADGE_LABEL[hit.epistemicTier] && (

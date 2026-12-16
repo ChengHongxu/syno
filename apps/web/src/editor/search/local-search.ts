@@ -48,6 +48,7 @@ interface IndexedNode {
   updated: number;
   tags: ReadonlySet<string>;
   recent: boolean;
+  untitledDraft: boolean;
 }
 
 const RESULT_LIMIT = 14;
@@ -87,7 +88,8 @@ export function buildLocalSearchIndex(
       title: title.toLowerCase(),
       updated: Number.isFinite(updated) ? updated : -Infinity,
       tags: effectiveTags,
-      recent: node.type !== "record" && (titled || hasPageMetadata(node, ownTags) || Boolean(epistemicTier)),
+      recent: node.type !== "record",
+      untitledDraft: !titled && !epistemicTier && !hasPageMetadata(node, ownTags),
     };
   });
   entries.sort((a, b) => b.updated - a.updated);
@@ -133,14 +135,21 @@ export function groupRecentEdits(index: SearchIndex, filters: SearchFilters, now
   const todayStart = today.getTime();
   const weekStart = week.getTime();
   const groups = ["今天", "过去 7 天", "更早"].map((label) => ({ label, hits: [] as Hit[] }));
+  // Drafts stay discoverable in their own group even when recent documents fill the limit.
+  const drafts = { label: "未命名草稿", hits: [] as Hit[] };
   let count = 0;
   for (const node of index.entries) {
     if (!node.recent || !matchesFilters(node, filters)) continue;
-    const group = node.updated >= todayStart ? 0 : node.updated >= weekStart ? 1 : 2;
-    groups[group]!.hits.push(node.hit);
-    if (++count === RECENT_LIMIT) break;
+    if (node.untitledDraft) {
+      if (drafts.hits.length < RECENT_LIMIT) drafts.hits.push(node.hit);
+    } else if (count < RECENT_LIMIT) {
+      const group = node.updated >= todayStart ? 0 : node.updated >= weekStart ? 1 : 2;
+      groups[group]!.hits.push(node.hit);
+      count++;
+    }
+    if (count === RECENT_LIMIT && drafts.hits.length === RECENT_LIMIT) break;
   }
-  return groups.filter(({ hits }) => hits.length > 0);
+  return [...groups, drafts].filter(({ hits }) => hits.length > 0);
 }
 
 export function mergeSearchHits(local: readonly Hit[], remote: readonly Hit[], mode: FilterMode) {

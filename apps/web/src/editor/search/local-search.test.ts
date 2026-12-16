@@ -47,7 +47,7 @@ test("title and tag-only queries honor space, all tags, verified status, and mod
   assert.deepEqual(ids(searchLocalTitles(index, "road", { ...scoped, spaceId: "archive", tags: ["plan"] })), ["exact"]);
 });
 
-test("recent edits group by local calendar date and skip untitled drafts with empty metadata", () => {
+test("recent edits group by local calendar date and put untitled drafts after named or annotated documents", () => {
   const entries = buildLocalSearchIndex([
     node("untitled", "无标题", 17, { spaceId: "work", tags: ["team"], ownTags: [], props: { icon: null, favorite: false } }),
     node("blank", "  ", 17, { props: { tags: [], icon: { value: " " }, cover: null } }),
@@ -65,6 +65,7 @@ test("recent edits group by local calendar date and skip untitled drafts with em
     ["今天", ["today"]],
     ["过去 7 天", ["tagged", "icon", "custom", "week-edge"]],
     ["更早", ["earlier", "unknown"]],
+    ["未命名草稿", ["untitled", "blank"]],
   ]);
   assert.deepEqual(groupRecentEdits(entries, { ...filters, verifiedOnly: true }, now).flatMap(({ hits }) => ids(hits)), ["today", "earlier"]);
 });
@@ -73,9 +74,14 @@ test("local search caps the largest match sets while keeping relevance and appli
   const entries = buildLocalSearchIndex([
     ...Array.from({ length: 18 }, (_, i) => node(`prefix-${i}`, `Plan ${i}`, 16 - i, { spaceId: "work" })),
     node("exact", "Plan", 1, { spaceId: "archive" }),
+    node("draft", "", 16, { spaceId: "work" }),
   ]);
   assert.deepEqual(ids(searchLocalTitles(entries, "plan", filters)), ["exact", ...Array.from({ length: 13 }, (_, i) => `prefix-${i}`)]);
-  assert.deepEqual(groupRecentEdits(entries, { ...filters, spaceId: "archive" }, new Date(date(16))).flatMap(({ hits }) => ids(hits)), ["exact"]);
+  const now = new Date(date(16));
+  assert.deepEqual(groupRecentEdits(entries, { ...filters, spaceId: "archive" }, now).flatMap(({ hits }) => ids(hits)), ["exact"]);
+  const groups = groupRecentEdits(entries, { ...filters, spaceId: "work" }, now);
+  assert.equal(groups.slice(0, -1).flatMap(({ hits }) => hits).length, 12);
+  assert.deepEqual(ids(groups.at(-1)!.hits), ["draft"]);
 });
 
 test("enriches local rows by node ID without reordering and appends remote-only hits once", () => {
