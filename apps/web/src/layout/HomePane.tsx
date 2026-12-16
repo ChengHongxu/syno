@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { getPrincipalSelf, type PrincipalSelf } from "../lib/api.ts";
-import { SpaceFilterControl } from "@syno/ui";
+import { DropdownMenu, MenuItem, Select, SpaceFilterControl } from "@syno/ui";
 import { useOpQuery } from "../state/queryStore.ts";
 import { useWorkspacePresence } from "../state/presenceStore.ts";
 import { DISPATCH_TASK_LABEL, UNTITLED_PAGE_LABEL } from "../lib/domain-labels.ts";
@@ -24,6 +24,8 @@ import {
 import type { InboxCounts } from "../proposals/ProposalInbox.tsx";
 import { displayNavTitle, formatEditedFull, isCaptureNotebook, type NavNode, type SpaceRow } from "./shell/types.ts";
 import { AppLink } from "../router/AppLink.tsx";
+import { resolveHomeCardContext } from "./home-card-context.ts";
+import { MoreIcon } from "./shell/icons.tsx";
 import { pageRoute, toInboxCategory } from "./shell/routes.ts";
 import { navigate } from "../router/router.ts";
 import styles from "./HomePane.module.css";
@@ -38,8 +40,8 @@ interface Props {
   creating: boolean;
   onCreateDoc: (spaceId: string) => void;
   onCreateCollection: (spaceId: string) => void;
-  onOpenCapture: () => void;
-  onDispatchAgent: () => void;
+  onOpenCapture: (spaceId: string | null) => void;
+  onDispatchAgent: (spaceId: string | null) => void;
 }
 
 const MAX_EXCERPT_LEN = 120;
@@ -131,7 +133,9 @@ export default function HomePane({
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const [createIn, setCreateIn] = useState<string | null>(null);
+  const [createIn, setCreateIn] = useState<{ filter: string | null; spaceId: string } | null>(null);
+  const filterChanged = createIn !== null && createIn.filter !== spaceFilter;
+  if (filterChanged) setCreateIn(null);
   const { data: recent, loading } = useOpQuery<{ nodes: NavNode[] }>("node.list", {
     ...(spaceFilter ? { spaceId: spaceFilter } : {}), sortBy: "updatedAt", limit: 40,
     excludeTypes: ["record"], includeExcerpt: true,
@@ -143,7 +147,10 @@ export default function HomePane({
   const onlineAgents = workspacePresence.filter(({ kind, principalId }) => kind === "agent" && (!roster || roster.has(principalId)));
   const tasks = taskData?.tasks;
   const spaceNames = useMemo(() => new Map(spaces.map(({ id, name }) => [id, name])), [spaces]);
-  const targetSpaceId = createIn && spaceNames.has(createIn) ? createIn : defaultSpaceId;
+  const targetSpaceId = createIn && !filterChanged && spaceNames.has(createIn.spaceId) ? createIn.spaceId
+    : spaceFilter && spaceNames.has(spaceFilter) ? spaceFilter : defaultSpaceId;
+  const createCollection = () => { if (targetSpaceId) onCreateCollection(targetSpaceId); };
+  const dispatchAgent = () => onDispatchAgent(targetSpaceId);
 
   useEffect(() => {
     let live = true;
@@ -151,18 +158,24 @@ export default function HomePane({
     return () => { live = false; };
   }, [token]);
 
+  const nodesById = useMemo(() => {
+    const index = new Map(nodes.map((node) => [node.id, node]));
+    for (const node of recent?.nodes ?? []) index.set(node.id, node);
+    return index;
+  }, [nodes, recent]);
   const recents = useMemo(() => {
-    const candidates = new Map(nodes.map((node) => [node.id, node]));
-    for (const node of recent?.nodes ?? []) candidates.set(node.id, node);
-    return [...candidates.values()].filter((node) => {
+    return [...nodesById.values()].filter((node) => {
       const ownerSpace = node.spaceId ?? defaultSpaceId;
       if (!ownerSpace || !spaceNames.has(ownerSpace) || (spaceFilter && ownerSpace !== spaceFilter)) return false;
       if (node.type === "collection" || isCaptureNotebook(node)) return true;
       const title = node.title.trim();
       return Boolean((title && title !== UNTITLED_PAGE_LABEL) || node.excerpt?.trim() || extractStaticExcerpt(node));
     }).sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-  }, [defaultSpaceId, nodes, recent, spaceFilter, spaceNames]);
-  const recentNodes = showAll ? recents : recents.slice(0, RECENT_LIMIT);
+  }, [defaultSpaceId, nodesById, spaceFilter, spaceNames]);
+  const { recentNodes, cardContext } = useMemo(() => {
+    const recentNodes = showAll ? recents : recents.slice(0, RECENT_LIMIT);
+    return { recentNodes, cardContext: resolveHomeCardContext(recentNodes, nodesById) };
+  }, [showAll, recents, nodesById]);
   const userName = self?.displayName || self?.handle;
   return (
     <div className={styles.home} data-testid="home-pane">
@@ -175,29 +188,40 @@ export default function HomePane({
             data-testid="home-new-doc" onClick={() => targetSpaceId && onCreateDoc(targetSpaceId)} disabled={creating || !targetSpaceId}>
             <span aria-hidden>+</span> 新建文档
           </button>
-          <button type="button" className={styles.quickBtn} data-testid="home-new-collection"
-            onClick={() => targetSpaceId && onCreateCollection(targetSpaceId)} disabled={creating || !targetSpaceId}>
+          <button type="button" className={`${styles.quickBtn} ${styles.quickCollection}`} data-testid="home-new-collection"
+            onClick={createCollection} disabled={creating || !targetSpaceId}>
             <TableIcon size={16} /> 新建数据库
           </button>
-          <button type="button" className={styles.quickBtn} onClick={onOpenCapture}>
+          <button type="button" className={styles.quickBtn} onClick={() => onOpenCapture(targetSpaceId)}>
             <BoltIcon size={16} /> 快速捕获
           </button>
-          <button type="button" className={styles.quickBtn} data-testid="home-dispatch-agent" onClick={onDispatchAgent}>
+          <button type="button" className={styles.quickBtn} data-testid="home-dispatch-agent" onClick={dispatchAgent}>
             <AgentIcon size={16} /> {DISPATCH_TASK_LABEL}
           </button>
-          {spaces.length > 1 && <label className={styles.createSpace}>
-            新建至
-            <select value={targetSpaceId ?? ""} onChange={(event) => setCreateIn(event.target.value)}>
-              {!targetSpaceId && <option value="" disabled>选择空间</option>}
-              {spaces.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>}
+          <DropdownMenu trigger={<MoreIcon />} triggerProps={{
+            className: `${styles.quickBtn} ${styles.quickMore}`, variant: "ghost", size: "sm", "aria-label": "更多新建操作",
+          }}>
+            <MenuItem icon={<TableIcon size={16} />} disabled={creating || !targetSpaceId} onClick={createCollection}>
+              新建数据库
+            </MenuItem>
+          </DropdownMenu>
+          {spaces.length > 1 && <Select label="新建至" size="sm" wrapperClassName={styles.createSpace}
+            value={targetSpaceId ?? undefined} placeholder="选择空间" searchPlaceholder="搜索空间…"
+            options={spaces.map(({ id, name }) => ({ value: id, label: name }))}
+            onChange={(spaceId) => { if (typeof spaceId === "string") setCreateIn({ filter: spaceFilter, spaceId }); }} />}
         </div>
       </header>
 
-      <section className={styles.section} data-testid="home-recent">
+      <section className={styles.section} data-testid="home-recent" aria-labelledby="home-recent-title">
         <div className={styles.sectionHeader}>
-          <h2 className={styles.sectionTitle}>继续编辑</h2>
+          <div className={styles.recentScope}>
+            <h2 id="home-recent-title" className={styles.sectionTitle}>继续编辑</h2>
+            <SpaceFilterControl spaces={spaces} value={spaceFilter} aria-label="继续编辑的空间筛选"
+              onChange={(spaceId) => {
+                setShowAll(false);
+                navigate({ kind: "home", spaceId: spaceId ?? undefined });
+              }} />
+          </div>
           {recents.length > RECENT_LIMIT && (
             <button type="button" className={styles.sectionLink} aria-expanded={showAll}
               onClick={() => setShowAll(!showAll)} data-testid="home-open-all-pages">
@@ -205,11 +229,6 @@ export default function HomePane({
             </button>
           )}
         </div>
-        <SpaceFilterControl spaces={spaces} value={spaceFilter} aria-label="继续编辑的空间筛选"
-          onChange={(spaceId) => {
-            setShowAll(false);
-            navigate({ kind: "home", spaceId: spaceId ?? undefined });
-          }} />
         {recentNodes.length === 0 ? (
           <p className={styles.emptyLine}>{loading ? "正在加载页面…" : "暂无最近编辑的页面"}</p>
         ) : (
@@ -219,6 +238,10 @@ export default function HomePane({
               const cover = readPageCover(node.props);
               const spaceName = spaceNames.get(node.spaceId ?? defaultSpaceId ?? "");
               const typeLabel = node.type === "collection" ? "数据库" : "文档";
+              const context = cardContext.get(node.id);
+              const duplicateTitle = context?.duplicateTitle;
+              const editedFull = formatEditedFull(node.updatedAt, duplicateTitle);
+              const identity = duplicateTitle ? [typeLabel, spaceName].filter(Boolean).join(" · ") : spaceName;
               const pageIcon = icon ? <span className={styles.cardEmoji}>{icon}</span>
                 : node.type === "collection" ? <TableIcon size={16} /> : <FileDocIcon size={16} />;
               const excerpt = node.type !== "collection" && typeof node.excerpt === "string"
@@ -235,14 +258,17 @@ export default function HomePane({
                     )}
                     <span className={styles.cardTitle}>{displayNavTitle(node)}</span>
                   </div>
+                  {context?.parentTitle && <div className={styles.cardParent} title={`上级页面：${context.parentTitle}`}>
+                    上级：{context.parentTitle}
+                  </div>}
                   <p className={styles.cardExcerpt} data-empty={!excerpt ? true : undefined}>
                     {(excerpt ?? "暂无摘要") || "空白文档"}
                   </p>
-                  <div className={styles.cardFooter}>
-                    <time className={styles.cardTime} dateTime={node.updatedAt} title={formatEditedFull(node.updatedAt)}>
-                      {formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}
+                  <div className={styles.cardFooter} data-duplicate={duplicateTitle || undefined}>
+                    <time className={styles.cardTime} dateTime={node.updatedAt} title={editedFull}>
+                      {(duplicateTitle && editedFull) || formatRelativeTimeZh(node.updatedAt, "编辑") || "最近更新"}
                     </time>
-                    {spaceName && <span className={styles.cardTypeBadge} title={`${spaceName} · ${typeLabel}`}>{spaceName}</span>}
+                    {identity && <span className={styles.cardTypeBadge} title={spaceName ? `${spaceName} · ${typeLabel}` : typeLabel}>{identity}</span>}
                   </div>
                 </AppLink>
               );
@@ -279,7 +305,7 @@ export default function HomePane({
         <div className={styles.sectionHeader}>
           <h2 className={styles.sectionTitle}><AgentIcon size={16} /> Agent 动态</h2>
           <div className={styles.sectionActions}>
-            <button type="button" className={styles.sectionLink} onClick={onDispatchAgent}
+            <button type="button" className={styles.sectionLink} onClick={dispatchAgent}
               data-testid="home-agent-activity-dispatch">{DISPATCH_TASK_LABEL}</button>
             <AppLink to={{ kind: "agents" }} className={styles.sectionLink}
               data-testid="home-open-agents">查看 Agents <span aria-hidden>→</span></AppLink>

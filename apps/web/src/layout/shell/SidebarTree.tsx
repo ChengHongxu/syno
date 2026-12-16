@@ -8,10 +8,10 @@ import { groupNodesBySpace } from "../space-scope.ts";
 import { ChevronIcon, CollectionIcon, DocIcon, MoreIcon, PlusIcon, SearchIcon } from "./icons.tsx";
 import { pageRoute } from "./routes.ts";
 import {
-  buildTree, displayNavTitle, filterSidebarNodes, getAncestorIds, limitTreeEntries,
-  SIDEBAR_CHILD_LIMIT, SIDEBAR_ROOT_LIMIT, type DropTarget, type DropZone,
-  type NavNode, type SpaceRow, type TreeEntry,
-} from "./types.ts";
+  buildTree, filterSidebarNodes, limitTreeEntries, navNodeTooltip,
+  SIDEBAR_CHILD_LIMIT, SIDEBAR_ROOT_LIMIT, type TreeEntry,
+} from "./sidebar-tree.ts";
+import { displayNavTitle, getAncestorIds, type DropTarget, type DropZone, type NavNode, type SpaceRow } from "./types.ts";
 
 type MoveOptions = { parentId: string | null; spaceId: string; beforeId?: string; afterId?: string };
 
@@ -19,6 +19,7 @@ export interface SidebarTreeProps {
   spaces: SpaceRow[];
   defaultSpaceId: string | null;
   nodes: NavNode[];
+  nodesById: ReadonlyMap<string, NavNode>;
   activeId: string | null;
   activeSpaceId?: string;
   sidebarFocusPath: ReadonlySet<string>;
@@ -66,7 +67,7 @@ function NodeIcon({ node }: { node: NavNode }) {
 }
 
 export default function SidebarTree(props: SidebarTreeProps) {
-  const { spaces, nodes, defaultSpaceId, activeId, activeSpaceId, onMoveNode } = props;
+  const { spaces, nodes, nodesById, defaultSpaceId, activeId, activeSpaceId, onMoveNode } = props;
   const [openSpaces, setOpenSpaces] = useState(readSpaceExpansion);
   const [more, setMore] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -160,7 +161,7 @@ export default function SidebarTree(props: SidebarTreeProps) {
                   data-node-id={node.id} data-fav-node-id={node.id}>
                   <span className={styles.chevronSpacer} aria-hidden />
                   <AppLink className={styles.navRowBtn} aria-current={activeId === node.id ? "page" : undefined}
-                    to={pageRoute(node)} title={title} onClick={props.onNavigate}>
+                    to={pageRoute(node)} title={navNodeTooltip(node, title, nodesById)} onClick={props.onNavigate}>
                     <NodeIcon node={node} /><span className={styles.navText}>{title}</span>
                   </AppLink>
                   {spaces.length > 1 && name && <span className={styles.spaceTag} title={name}>{name}</span>}
@@ -225,7 +226,7 @@ function SpaceSection({ space, open, group, onToggle, props, drag, favoriteActiv
   const dropId = `space:${space.id}`;
   const closeFilter = () => setQuery(null);
   return (
-    <div data-space-id={space.id}>
+    <div className={styles.spaceSection} data-space-id={space.id}>
       <div className={`${styles.navItem} ${styles.treeRow} ${styles.spaceRow}`}
         data-drop-zone={drag.dropTarget?.nodeId === dropId ? "inside" : undefined}
         onDragOver={(event) => { if (drag.dragId) drag.markDrop(event, dropId, "inside"); }}
@@ -371,7 +372,7 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
           onFocus={(event) => event.currentTarget.select()} onBlur={() => drag.setRenameId(null)} onKeyDown={(event) => {
             if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); finishRename(); }
           }} />
-      </form> : <AppLink className={styles.navRowBtn} to={pageRoute(node)} title={title} onClick={props.onNavigate}
+      </form> : <AppLink className={styles.navRowBtn} to={pageRoute(node)} title={navNodeTooltip(node, title, nodesById)} onClick={props.onNavigate}
         draggable={false} aria-current={active && !favoriteActive ? "page" : undefined}
         onKeyDown={(event) => {
           if (!canExpand || filtering || event.nativeEvent.isComposing) return;

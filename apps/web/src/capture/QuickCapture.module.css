@@ -1,25 +1,14 @@
 /* 快速捕获：宽屏居中浮层，手机底部抽屉 — 复用 tokens.css 设计系统 */
 
-.backdrop {
-  position: fixed;
-  inset: 0;
-  background: var(--overlay);
-  z-index: 990;
-}
-
 .sheet {
-  position: fixed;
-  top: 14vh;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(520px, calc(100vw - 32px));
+  width: min(520px, 100%);
+  max-height: calc(100dvh - 2 * var(--space-lg));
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
-  z-index: 1000;
   font-family: var(--font-ui);
   color: var(--ink);
   overflow: hidden;
@@ -30,6 +19,7 @@
 }
 
 .header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -66,10 +56,24 @@
   color: var(--ink);
 }
 
-.subtitle {
-  margin: 2px 0 0;
-  font-size: 12px;
+.destination {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin: var(--space-2xs) 0 0;
+  font-size: var(--text-xs);
   color: var(--ink-3);
+}
+
+.destination > span { flex: none; }
+.destination > span:only-child { flex: auto; overflow-wrap: anywhere; }
+.destination .spaceTrigger { min-width: 0; }
+.spaceTrigger svg { flex: none; }
+
+.spaceName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .closeBtn {
@@ -95,6 +99,7 @@
   flex-direction: column;
   gap: var(--space-md);
   padding: var(--space-lg);
+  overflow-y: auto;
 }
 
 .kinds {
@@ -227,11 +232,10 @@
 /* 手机：底部抽屉，拇指够得到；软键盘弹起时 dvh 跟着收缩 */
 @media (max-width: 767px) {
   .sheet {
-    top: auto;
+    position: absolute;
     bottom: 0;
     left: 0;
     right: 0;
-    transform: none;
     width: auto;
     max-height: 88dvh;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -247,10 +251,6 @@
     margin: 8px auto 0;
     border-radius: var(--radius-pill);
     background: var(--hairline-strong);
-  }
-
-  .body {
-    overflow-y: auto;
   }
 
   .kind {

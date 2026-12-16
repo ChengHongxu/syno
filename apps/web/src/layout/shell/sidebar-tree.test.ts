@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildTree,
-  displayNavTitle,
   filterSidebarNodes,
-  getAncestorIds,
   limitTreeEntries,
+  navNodeTooltip,
   SIDEBAR_CHILD_LIMIT,
   SIDEBAR_ROOT_LIMIT,
-  type NavNode,
-} from "./types.ts";
+} from "./sidebar-tree.ts";
+import { displayNavTitle, getAncestorIds, type NavNode } from "./types.ts";
 
 const indexNodes = (nodes: NavNode[]) => new Map(nodes.map((node) => [node.id, node]));
 
@@ -24,6 +23,16 @@ test("finds ancestors up to the current space boundary and stops on cycles", () 
   assert.deepEqual(getAncestorIds(byId, "doc"), ["parent", "root"]);
   assert.deepEqual(getAncestorIds(byId, "a"), ["b"]);
   assert.deepEqual(getAncestorIds(byId, "missing"), []);
+});
+
+test("adds location or a timestamp to untitled page tooltips", () => {
+  const parent = { id: "parent", title: "项目手册" };
+  const byId = indexNodes([parent]);
+  const tooltip = (node: NavNode) => navNodeTooltip(node, displayNavTitle(node), byId);
+  assert.equal(tooltip({ id: "child", title: "  ", parentId: parent.id }), "无标题 · 上级页面：项目手册");
+  assert.match(tooltip({ id: "root", title: "无标题", updatedAt: "2026-12-16T01:02:03Z" }), /^无标题 · 更新于 .+:03$/);
+  assert.match(tooltip({ id: "root", title: "", createdAt: "2026-12-16T01:02:03Z" }), /^无标题 · 创建于 .+:03$/);
+  assert.equal(tooltip({ id: "child", title: "进度", parentId: parent.id }), "进度");
 });
 
 test("keeps the active path visible beyond both sidebar limits", () => {
@@ -78,7 +87,10 @@ test("showing more makes every remaining sibling accessible at roots and inside 
 test("recognizes both current and historic quick-capture page metadata in the tree", () => {
   for (const props of [{ synoCaptureInbox: true }, { captureInbox: true }]) {
     const page = { id: "capture", title: "收集箱", props };
-    assert.equal(displayNavTitle(page), "速记本");
-    assert.deepEqual(filterSidebarNodes([page], indexNodes([page]), "速记"), [page]);
+    const byId = indexNodes([page]);
+    const title = displayNavTitle(page);
+    assert.equal(title, "速记本");
+    assert.equal(navNodeTooltip(page, title, byId), "速记本");
+    assert.deepEqual(filterSidebarNodes([page], byId, "速记"), [page]);
   }
 });
