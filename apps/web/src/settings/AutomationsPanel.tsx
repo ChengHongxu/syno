@@ -123,16 +123,17 @@ function ActionResourceSelect({ action, token, spaceId, value, disabled, onChang
     onChange={(next) => { if (typeof next === "string") onChange(next); }} />;
 }
 
-function TargetSpaceSelect({ token, value, disabled, onChange }: {
+function TargetSpaceSelect({ token, value, disabled, helperText, onChange }: {
   token: string;
   value: string;
   disabled: boolean;
+  helperText?: string;
   onChange: (value: string) => void;
 }) {
   const { data, error } = useOpQuery<{ spaces: Array<{ id: string; name: string }> }>("space.list", {}, token);
   const options = data?.spaces.map(({ id, name }) => ({ value: id, label: name })) ?? [];
   if (value && !options.some((option) => option.value === value)) options.push({ value, label: value });
-  return <Select label="目标空间" required value={value} disabled={disabled} options={options}
+  return <Select label="目标空间" required value={value} disabled={disabled} options={options} helperText={helperText}
     error={error ? "无法加载空间" : undefined}
     onChange={(next) => { if (typeof next === "string") onChange(next); }} />;
 }
@@ -192,6 +193,8 @@ export default function AutomationsPanel({
   const [cronExpr, setCronExpr] = useState(SCHEDULE_PRESETS[1]!.value);
   const [actionType, setActionType] = useState<ActionType>("set_prop");
   const [actionConfigText, setActionConfigText] = useState(ACTION_CONFIG_TEMPLATES.set_prop);
+  const [scheduledPageDraft, setScheduledPageDraft] = useState("");
+  const [scheduledSpaceDraft, setScheduledSpaceDraft] = useState("");
   const [creating, setCreating] = useState(false);
   const actionConfig = parseActionConfig(actionConfigText);
   const targetField = ACTION_TARGET_FIELDS[actionType as keyof typeof ACTION_TARGET_FIELDS];
@@ -199,9 +202,8 @@ export default function AutomationsPanel({
   const ruleSpaceId = scope === "space" ? spaceId : null;
   const needsScheduledPage = triggerType === "schedule" && (actionType === "set_prop" || actionType === "set_review_state");
   const needsScheduledSpace = triggerType === "schedule" && actionType === "create_from_template" && !ruleSpaceId;
-  const canonicalPage = configString(actionConfig, "targetNodeId");
-  const scheduledPage = canonicalPage.trim() ? canonicalPage : configString(actionConfig, "nodeId") || canonicalPage;
-  const scheduledSpace = configString(actionConfig, "spaceId");
+  const configuredPage = configString(actionConfig, "targetNodeId").trim() || configString(actionConfig, "nodeId").trim();
+  const configuredSpace = configString(actionConfig, "spaceId").trim();
 
   const [customTrigger, setCustomTrigger] = useState(false);
   const advanced = useRef<HTMLDetailsElement>(null);
@@ -281,11 +283,11 @@ export default function AutomationsPanel({
       return;
     }
 
-    if (needsScheduledPage && !scheduledPage.trim()) {
+    if (needsScheduledPage && !configuredPage && !scheduledPageDraft.trim()) {
       setError("请填写定时运行的目标页面 ID");
       return;
     }
-    if (needsScheduledSpace && !scheduledSpace.trim()) {
+    if (needsScheduledSpace && !configuredSpace && !scheduledSpaceDraft) {
       setError("请选择定时建页的目标空间");
       return;
     }
@@ -307,8 +309,8 @@ export default function AutomationsPanel({
           actionConfig: {
             ...actionConfig,
             ...(targetField ? { [targetField.key]: actionTargetValue.trim() } : {}),
-            ...(needsScheduledPage ? { targetNodeId: scheduledPage.trim() } : {}),
-            ...(needsScheduledSpace ? { spaceId: scheduledSpace.trim() } : {}),
+            ...(needsScheduledPage && !configuredPage ? { targetNodeId: scheduledPageDraft.trim() } : {}),
+            ...(needsScheduledSpace && !configuredSpace ? { spaceId: scheduledSpaceDraft } : {}),
           },
           enabled: true,
         },
@@ -316,6 +318,8 @@ export default function AutomationsPanel({
       );
       setName("");
       setDescription("");
+      setScheduledPageDraft("");
+      setScheduledSpaceDraft("");
       setShowCreate(false);
       setNotice("已创建自动化规则");
       invalidateOpCache(token, automationLists);
@@ -384,16 +388,10 @@ export default function AutomationsPanel({
     }
   };
 
-  function setConfigField(key: string, value: string) {
-    if (!actionConfig) return;
-    const config = { ...actionConfig, [key]: value };
-    // A legacy nodeId would otherwise take effect when the basic field is cleared.
-    if (key === "targetNodeId") delete config.nodeId;
-    setActionConfigText(JSON.stringify(config, null, 2));
-  }
-
   function setActionTarget(value: string) {
-    if (targetField) setConfigField(targetField.key, value);
+    if (targetField && actionConfig) {
+      setActionConfigText(JSON.stringify({ ...actionConfig, [targetField.key]: value }, null, 2));
+    }
   }
 
   function changeView(next: typeof view) {
@@ -447,6 +445,8 @@ export default function AutomationsPanel({
                   const next = value as ActionType;
                   setActionType(next);
                   setActionConfigText(ACTION_CONFIG_TEMPLATES[next]);
+                  setScheduledPageDraft("");
+                  setScheduledSpaceDraft("");
                 }} />
             </div>
 
@@ -467,14 +467,17 @@ export default function AutomationsPanel({
             {needsScheduledPage && (
               <div className={`${styles.field} ${styles.fieldFull}`}>
                 <label className={styles.label} htmlFor="auto-scheduled-page">目标页面 ID</label>
-                <input id="auto-scheduled-page" className={styles.input} value={scheduledPage} required disabled={!actionConfig}
-                  onChange={(e) => setConfigField("targetNodeId", e.target.value)} />
+                <input id="auto-scheduled-page" className={styles.input} value={configuredPage || scheduledPageDraft}
+                  required={!configuredPage} disabled={!actionConfig} readOnly={Boolean(configuredPage)}
+                  title={configuredPage ? "此目标由高级 JSON 配置。" : undefined}
+                  onChange={(e) => setScheduledPageDraft(e.target.value)} />
               </div>
             )}
             {needsScheduledSpace && (
               <div className={`${styles.field} ${styles.fieldFull}`}>
-                <TargetSpaceSelect token={token} value={scheduledSpace} disabled={!actionConfig}
-                  onChange={(value) => setConfigField("spaceId", value)} />
+                <TargetSpaceSelect token={token} value={configuredSpace || scheduledSpaceDraft}
+                  disabled={!actionConfig || Boolean(configuredSpace)}
+                  helperText={configuredSpace ? "此目标由高级 JSON 配置。" : undefined} onChange={setScheduledSpaceDraft} />
               </div>
             )}
 
