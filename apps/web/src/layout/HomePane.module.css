@@ -21,7 +21,7 @@
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: var(--text-xl);
+  font-size: var(--text-3xl);
   font-weight: 650;
   line-height: 1.25;
   color: var(--ink);
@@ -137,7 +137,7 @@
   background: var(--surface);
   color: var(--ink-2);
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .spaceFilter {
@@ -178,7 +178,7 @@
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   text-align: start;
 }
 
@@ -302,7 +302,7 @@ span.disclosure { pointer-events: none; }
   border-radius: var(--radius-sm);
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
@@ -395,7 +395,7 @@ span.disclosure { pointer-events: none; }
 
 .cardTitle {
   overflow-wrap: anywhere;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
   line-height: 1.35;
   display: -webkit-box;
@@ -493,7 +493,7 @@ span.disclosure { pointer-events: none; }
 .queueRow strong,
 .activityList strong,
 .subheading {
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -562,6 +562,10 @@ span.disclosure { pointer-events: none; }
 }
 
 @container canvas (max-width: 540px) {
+  .greeting {
+    font-size: var(--text-2xl);
+  }
+
   .home {
     gap: var(--space-xl);
     padding-inline: 0;

@@ -101,11 +101,12 @@
   max-width: 100%;
   padding: var(--space-2xs) var(--space-sm);
   border-radius: var(--radius-pill);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
 .rowTitle {
   font-size: var(--text-md);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 

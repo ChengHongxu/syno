@@ -62,6 +62,7 @@ export interface PaletteSpaceInfo {
 const MEMORY_GROUP = "记忆（已生效）";
 const memoryDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" });
 
+const PREVIEW_MEDIA_QUERY = "(min-width: 860px)";
 const FILTER_MODES: readonly FilterMode[] = ["all", "title", "commands"];
 
 type PaletteRow =
@@ -120,7 +121,7 @@ interface Props {
  * ⌘K 命令与全局检索面板（对齐 Notion 双栏预览体验，兼作 ⌘P 快速切页）。
  *
  * - 支持页面全文/标题检索与按空间过滤（ACL 在服务端过滤），结果展示线性图标/Emoji、上级路径与相对时间
- * - 桌面宽屏默认开启右侧 300px 文档预览栏，优先展示缓存和命中摘要
+ * - 桌面宽屏默认显示右侧文档预览栏，优先展示缓存和命中摘要
  * - 键盘 ↑↓ 选择、Enter 打开、Tab 切换筛选、Esc 关闭
  */
 export default function SearchPalette({
@@ -146,12 +147,8 @@ export default function SearchPalette({
   const [remote, setRemote] = useState<RemoteResults>();
   const [activeKey, setActiveKey] = useState<string | null>(null);
 
-  // 桌面端预览栏状态（>= 840px 可切换，>= 960px 默认开启）
   const [canShowPreview, setCanShowPreview] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 840 : false,
-  );
-  const [previewEnabled, setPreviewEnabled] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 960 : false,
+    typeof window !== "undefined" && window.matchMedia?.(PREVIEW_MEDIA_QUERY).matches === true,
   );
   const [, setPreviewTick] = useState(0);
   const [opening, setOpening] = useState({ open, openSeq, initialFilterMode });
@@ -166,10 +163,6 @@ export default function SearchPalette({
       setFilterMode(initialFilterMode);
       setSelectedSpaceId(null);
       setVerifiedOnly(false);
-      if (typeof window !== "undefined") {
-        setCanShowPreview(window.innerWidth >= 840);
-        setPreviewEnabled(window.innerWidth >= 960);
-      }
     }
   }
 
@@ -190,7 +183,7 @@ export default function SearchPalette({
   // 监听视口宽度以控制桌面双栏预览
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 840px)");
+    const mq = window.matchMedia(PREVIEW_MEDIA_QUERY);
     const sync = () => setCanShowPreview(mq.matches);
     sync();
     mq.addEventListener("change", sync);
@@ -352,11 +345,10 @@ export default function SearchPalette({
     if (activeKey !== activeRowKey) setActiveKey(activeRowKey);
   }, [activeKey, activeRowKey]);
 
-  const previewActive = canShowPreview && previewEnabled;
   const activeHitNodeId = activeRow?.kind === "hit" ? activeRow.hit.nodeId : null;
   const activeHitFallbackTitle = activeRow?.kind === "hit" ? activeRow.hit.title : "";
   const activeNode = activeHitNodeId ? nodeMap.get(activeHitNodeId) : undefined;
-  const cachedMeta = open && previewActive && activeHitNodeId && cacheAccess
+  const cachedMeta = open && canShowPreview && activeHitNodeId && cacheAccess
     ? getCachedDocMeta(activeHitNodeId)
     : null;
   const targetUpdatedAt = latestUpdatedAt(
@@ -369,7 +361,7 @@ export default function SearchPalette({
     JSON.stringify([activeHitNodeId, isCollection, targetUpdatedAt]);
 
   useEffect(() => {
-    if (!open || !previewActive || !activeHitNodeId || !previewKey) return;
+    if (!open || !canShowPreview || !activeHitNodeId || !previewKey) return;
     const key = previewKey;
     const cached = previewCache.get(key);
     if (cached?.openSeq === openSeq) return;
@@ -433,7 +425,7 @@ export default function SearchPalette({
       window.clearTimeout(timer);
     };
   }, [
-    open, openSeq, previewActive, activeHitNodeId, activeHitFallbackTitle,
+    open, openSeq, canShowPreview, activeHitNodeId, activeHitFallbackTitle,
     targetUpdatedAt, isCollection, previewKey, previewCache, cacheAccess, token,
   ]);
 
@@ -591,7 +583,7 @@ export default function SearchPalette({
         if (!closeFilterPopover()) onClose();
       }}
       showCloseButton={false}
-      className={previewActive ? `${styles.panel} ${styles.panelWide}` : styles.panel}
+      className={styles.panel}
       aria-label="命令面板与全局检索"
     >
       <div
@@ -748,26 +740,8 @@ export default function SearchPalette({
               </button>
             </>
           )}
-
-          {canShowPreview && (
-            <button
-              type="button"
-              className={`${styles.filterButton} ${styles.previewToggleBtn}`}
-              aria-label="预览"
-              title="预览"
-              aria-pressed={previewEnabled}
-              data-testid="search-preview-toggle"
-              onClick={() => {
-                setPreviewEnabled((v) => !v);
-                inputRef.current?.focus();
-              }}
-            >
-              <SplitPaneIcon />
-            </button>
-          )}
         </div>
 
-        {/* 双栏主体：左侧结果列表 + 右侧 300px 预览 */}
         <div className={styles.mainBody}>
           <div
             ref={listRef}
@@ -857,19 +831,15 @@ export default function SearchPalette({
               })}
           </div>
 
-          {previewActive && (
+          {canShowPreview && (
             <aside className={styles.previewPane} aria-label="选中项预览" data-testid="search-preview-pane">
               <div className={styles.previewContent}>
-                {!activeRow ? (
-                  <p className={styles.previewMuted}>选择左侧结果以预览页面内容或命令说明。</p>
-                ) : activeRow.kind === "command" ? (
-                  <div className={styles.previewCommandCard}>
-                    <span className={styles.previewCommandIcon} aria-hidden>
-                      {activeRow.command.icon}
-                    </span>
-                    <h3 className={styles.previewTitle}>{activeRow.command.label}</h3>
-                    <p className={styles.previewCommandHint}>{activeRow.command.hint}</p>
-                  </div>
+                {!activeRow || activeRow.kind === "command" ? (
+                  <p className={styles.previewPlaceholder}>
+                    {effectiveMode === "commands"
+                      ? <>选择命令后按 <kbd className={styles.footerKbd}>{formatShortcut("Enter")}</kbd> 执行</>
+                      : "选择页面或数据库以查看预览"}
+                  </p>
                 ) : activeRow.kind === "memory" ? (
                   <>
                     <h3 className={styles.previewTitle}>{MEMORY_GROUP}</h3>
@@ -979,10 +949,10 @@ export default function SearchPalette({
                   </>
                 )}
               </div>
-              {activeRow && (
+              {activeRow && activeRow.kind !== "command" && (
                 <footer className={styles.previewFooter}>
                   <button type="button" className={styles.previewOpenBtn} onClick={() => executeRow(activeRow)}>
-                    <span>{activeRow.kind === "command" ? "执行命令" : activeRow.kind === "memory" ? "在收件箱打开" : isCollection ? "打开数据库" : "打开页面"}</span>
+                    <span>{activeRow.kind === "memory" ? "在收件箱打开" : isCollection ? "打开数据库" : "打开页面"}</span>
                     <kbd className={styles.footerKbd}>{formatShortcut("Enter")}</kbd>
                   </button>
                 </footer>
@@ -1083,15 +1053,6 @@ function ClearIcon() {
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
       <line x1="4" y1="4" x2="12" y2="12" />
       <line x1="12" y1="4" x2="4" y2="12" />
-    </svg>
-  );
-}
-
-function SplitPaneIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-      <line x1="9.5" y1="2.5" x2="9.5" y2="13.5" />
     </svg>
   );
 }

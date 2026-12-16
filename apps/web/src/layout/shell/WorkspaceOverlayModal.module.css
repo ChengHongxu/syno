@@ -3,18 +3,13 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(1180px, calc(100vw - 48px));
-  height: min(840px, 88dvh);
+  width: var(--modal-workspace-w);
+  height: var(--modal-workspace-h);
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
-}
-
-.graph {
-  width: min(1320px, calc(100vw - 48px));
-  height: min(860px, 90dvh);
 }
 
 .frame > :global(.modal-header) {
@@ -49,9 +44,4 @@
 
 @media (max-width: 768px) {
   :global(.modal-overlay):has(> .frame) { padding: var(--space-xs); }
-
-  .frame {
-    width: 100%;
-    height: calc(100dvh - 2 * var(--space-xs));
-  }
 }

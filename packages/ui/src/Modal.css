@@ -97,7 +97,7 @@
   overflow-y: auto;
   padding: var(--space-xl);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   line-height: 1.6;
   color: var(--ink-2);
 }
