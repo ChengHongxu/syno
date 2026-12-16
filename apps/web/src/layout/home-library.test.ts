@@ -1,7 +1,56 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildHomeLibrary, homeCardExcerpt, homeLibraryRows } from "./home-library.ts";
+import {
+  buildHomeLibrary, homeCardExcerpt, homeLibraryRows, readHomeRecentLayout, writeHomeRecentLayout,
+} from "./home-library.ts";
 import type { NavNode } from "./shell/types.ts";
+
+const recentLayoutKey = "syno.home.recentLayout";
+
+test("stores both recent layouts and falls back to list for missing or invalid values", (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+
+  const entries = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+    },
+  });
+  assert.equal(readHomeRecentLayout(), "list");
+  writeHomeRecentLayout("cards");
+  assert.equal(entries.get(recentLayoutKey), "cards");
+  assert.equal(readHomeRecentLayout(), "cards");
+  writeHomeRecentLayout("list");
+  assert.equal(entries.get(recentLayoutKey), "list");
+  assert.equal(readHomeRecentLayout(), "list");
+  entries.set(recentLayoutKey, "favorites");
+  assert.equal(readHomeRecentLayout(), "list");
+});
+
+test("recent layout tolerates missing or inaccessible localStorage", (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+
+  Reflect.deleteProperty(globalThis, "localStorage");
+  assert.equal(readHomeRecentLayout(), "list");
+  assert.doesNotThrow(() => writeHomeRecentLayout("cards"));
+
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() { throw new Error("Storage access denied"); },
+  });
+  assert.equal(readHomeRecentLayout(), "list");
+  assert.doesNotThrow(() => writeHomeRecentLayout("cards"));
+});
 
 const spaces = new Map([["vault", "MyVault"], ["notes", "笔记"]]);
 const defaultOptions = { view: "all", spaceId: null, query: "", expanded: new Set<string>() } as const;
