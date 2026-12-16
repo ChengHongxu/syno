@@ -5,7 +5,7 @@ import {
   formatRelativeTimeZh,
   readPageIcon,
 } from "../lib/page-identity.ts";
-import { FileDocIcon, TableIcon, TrashIcon, XIcon } from "../components/icons.tsx";
+import { EyeIcon, FileDocIcon, RestoreIcon, TableIcon, TrashIcon, XIcon } from "../components/icons.tsx";
 import styles from "./TrashModal.module.css";
 
 export interface TrashNodeItem {
@@ -426,6 +426,8 @@ export default function TrashModal({
                   const icon = readPageIcon(item.props);
                   const confirming = confirmPurgeId === item.id;
                   const isBusy = busyId === item.id || emptying;
+                  const isPreviewOpen = previewId === item.id;
+                  const previewLabel = isPreviewOpen ? "收起预览" : "预览";
                   const locationPath = formatLocationPath(item);
                   return (
                     <li
@@ -458,7 +460,7 @@ export default function TrashModal({
                           </span>
                         </div>
                       </div>
-                      <div className={styles.rowActions}>
+                      <div className={styles.rowActions} data-active={isPreviewOpen || confirming ? "true" : undefined}>
                         {confirming ? (
                           <>
                             <Button type="button" size="sm" variant="ghost" disabled={isBusy} onClick={() => setConfirmPurgeId(null)}>取消</Button>
@@ -469,39 +471,47 @@ export default function TrashModal({
                           </>
                         ) : (
                           <>
-                            <Button type="button" size="sm" variant="ghost" disabled={isBusy}
-                              aria-expanded={previewId === item.id}
-                              aria-controls={previewId === item.id ? `trash-preview-${item.id}` : undefined}
-                              onClick={() => setPreviewId((current) => current === item.id ? null : item.id)}>
-                              {previewId === item.id ? "收起预览" : "预览"}
-                            </Button>
-                            <button
+                            <IconButton
+                              type="button"
+                              className={styles.actionBtn}
+                              disabled={isBusy}
+                              title={previewLabel}
+                              aria-label={previewLabel}
+                              aria-expanded={isPreviewOpen}
+                              aria-controls={isPreviewOpen ? `trash-preview-${item.id}` : undefined}
+                              onClick={() => setPreviewId((current) => current === item.id ? null : item.id)}
+                            >
+                              <EyeIcon />
+                            </IconButton>
+                            <IconButton
                               type="button"
                               className={styles.actionBtn}
                               disabled={isBusy}
                               data-testid="trash-restore-btn"
                               onClick={() => void handleRestore(item, false)}
                               title="还原到侧栏页面树"
+                              aria-label="还原"
                             >
-                              还原
-                            </button>
-                            <button
+                              <RestoreIcon />
+                            </IconButton>
+                            <IconButton
                               type="button"
-                              className={`${styles.actionBtn} ${styles.dangerBtn}`}
+                              className={`${styles.actionBtn} ${styles.purgeBtn}`}
                               disabled={isBusy}
                               data-testid="trash-purge-btn"
                               onClick={() => {
                                 setConfirmEmptyAll(null);
                                 setConfirmPurgeId(item.id);
                               }}
-                              title="永久删除（不可恢复）"
+                              title="彻底删除（不可恢复）"
+                              aria-label="彻底删除"
                             >
-                              彻底删除
-                            </button>
+                              <TrashIcon />
+                            </IconButton>
                           </>
                         )}
                       </div>
-                      {previewId === item.id && (
+                      {isPreviewOpen && (
                         <p className={styles.preview} id={`trash-preview-${item.id}`}>
                           {item.excerpt?.trim() || "此页面没有可用的正文预览。"}
                         </p>

@@ -312,19 +312,6 @@
   cursor: pointer;
 }
 
-.groupPill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  max-width: 18ch;
-  padding-inline: var(--space-sm);
-}
-
-.groupPillLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .pane:fullscreen { overflow: auto; background: var(--paper); padding: var(--space-lg); }
 .openFullBtn { opacity: 0; }
 .titleWrap:hover .openFullBtn, .titleWrap:focus-within .openFullBtn { opacity: 1; }
@@ -387,8 +374,38 @@
   display: none;
 }
 
+.toolBtn[data-grouped] {
+  width: auto;
+  max-width: 18ch;
+  gap: var(--space-xs);
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-pill);
+}
+
+.toolBtn[data-grouped="table"] {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.toolBtn.clearGroupBtn {
+  border-radius: var(--radius-pill);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 1px solid var(--hairline);
+}
+
+.toolBtn[data-grouped] > svg {
+  flex-shrink: 0;
+}
+
+.toolBtn[data-grouped] .toolLabel {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @container (min-width: 900px) {
-  .tools .toolBtn {
+  .tools .toolBtn:not(.clearGroupBtn) {
     width: auto;
     padding-inline: var(--space-sm);
   }
@@ -413,7 +430,7 @@
     padding-bottom: var(--space-xs);
   }
 
-  .anchor:has(> [data-pop-anchor^="tool-"]) {
+  .anchor:has([data-pop-anchor^="tool-"]) {
     position: static;
   }
 

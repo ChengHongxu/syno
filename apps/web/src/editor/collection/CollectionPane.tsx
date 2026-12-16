@@ -708,6 +708,7 @@ export default function CollectionPane({
   const groupSupported = view === "table" || view === "kanban";
   const groupActive =
     (view === "table" && Boolean(groupBy)) || (view === "kanban" && Boolean(effectiveKanbanGroupBy));
+  const groupLabel = activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组";
 
   const query: ViewQueryProps = {
     filters,
@@ -891,12 +892,14 @@ export default function CollectionPane({
           <span className={styles.anchor}>
             <ToolButton
               data-active={groupSupported && groupActive ? "true" : undefined}
+              data-grouped={activeGroupFieldName ? view : undefined}
               data-pop-anchor="tool-group"
               data-testid="toolbar-group-btn"
               aria-haspopup="menu"
               aria-expanded={pop?.kind === "group"}
-              aria-label={activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组"}
-              label="分组"
+              aria-label={groupLabel}
+              label={groupLabel}
+              iconRight={view === "kanban" && activeGroupFieldName && <span aria-hidden="true">⌄</span>}
               title={
                 groupSupported
                   ? activeGroupFieldName
@@ -909,17 +912,23 @@ export default function CollectionPane({
             >
               <GroupIcon />
             </ToolButton>
-            {groupSupported && activeGroupFieldName && (
+            {view === "table" && activeGroupFieldName && (
               <button
                 type="button"
-                className={`${styles.conditionPill} ${styles.groupPill}`}
-                data-pop-anchor="tool-group"
-                aria-haspopup={view === "kanban" ? "menu" : undefined}
-                aria-expanded={view === "kanban" ? pop?.kind === "group" : undefined}
-                onClick={() => (view === "table" ? handleGroupBy(null) : clickGroup())}
+                className={`${styles.toolBtn} ${styles.clearGroupBtn}`}
+                data-active="true"
+                aria-label="取消分组"
+                title="取消分组"
+                onClick={(event) => {
+                  if (event.detail === 0) {
+                    event.currentTarget.parentElement
+                      ?.querySelector<HTMLButtonElement>('[data-pop-anchor="tool-group"]')?.focus();
+                  }
+                  handleGroupBy(null);
+                  setPop(null);
+                }}
               >
-                <span className={styles.groupPillLabel}>分组：{activeGroupFieldName}</span>
-                <span aria-hidden="true">{view === "table" ? "×" : "⌄"}</span>
+                ×
               </button>
             )}
             {pop?.kind === "group" && (

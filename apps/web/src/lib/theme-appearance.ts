@@ -171,6 +171,21 @@ export function buildUserThemeCss(config: AppearanceConfig): string {
     parts.push(`:root[data-theme="dark"] {\n${body}\n}`);
     parts.push(`@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) {\n${body}\n  }\n}`);
   }
+  const accent = safeTokens["--accent"];
+  if (accent) {
+    // XYZ 的 Y 是相对亮度。等比例压低至 0.18，保留色相并为白字留出 4.5:1 的余量。
+    const opaqueAccent = `rgb(from ${accent} clamp(0, r, 255) clamp(0, g, 255) clamp(0, b, 255) / 1)`;
+    const scale = "0.18 / max(y, 0.18)";
+    const primaryBg = `color(from ${opaqueAccent} xyz-d65 calc(x * ${scale}) min(y, 0.18) calc(z * ${scale}))`;
+    const primaryHover = "color-mix(in srgb-linear, var(--btn-primary-bg) 75%, black)";
+    // 两种模式共享按钮规则。浏览器不支持该颜色表达式时继续使用主题包底色。
+    parts.push(`@supports (color: ${primaryBg}) {
+  :root {
+    --btn-primary-bg: ${primaryBg};
+    --btn-primary-bg-hover: ${primaryHover};
+  }
+}`);
+  }
   if (parts.length === 0) return "";
   return `@layer user-theme {\n${parts.join("\n")}\n}`;
 }

@@ -54,7 +54,7 @@
 }
 
 .title {
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
   font-size: var(--text-md);
   font-weight: 600;
@@ -77,6 +77,16 @@
   gap: var(--space-xs);
   flex-wrap: wrap;
   max-width: 100%;
+}
+
+.freezeBtn {
+  margin-inline-start: var(--space-xs);
+  white-space: nowrap;
+}
+
+.freezeBtn:hover:not(:disabled),
+.freezeBtn:focus-visible {
+  background: var(--danger-wash);
 }
 
 .createBtn {
@@ -857,6 +867,7 @@
 
 .freezeBanner {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-sm);
@@ -881,6 +892,14 @@
 .freezeBannerSub {
   font-size: var(--text-xs);
   color: var(--ink-2);
+}
+
+.freezeBannerError {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--danger);
+  overflow-wrap: anywhere;
 }
 
 .unfreezeBtn {
@@ -1277,17 +1296,9 @@
   border: 0;
 }
 
-.breadcrumb,
-.dangerZone {
+.breadcrumb {
   padding: var(--space-sm) var(--space-lg);
   border-bottom: 1px solid var(--hairline);
-}
-
-.dangerZone {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  background: var(--surface-sunk);
 }
 
 .agentFilters {
