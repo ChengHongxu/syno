@@ -1,7 +1,8 @@
 /**
  * 工作区设置：MCP Apps（SEP-1865 io.modelcontextprotocol/ui）沙箱扩展注册与管理面板。
  */
-import { useState } from "react";
+import { Button, DialogFooter, dismissOverlayOnEscape, DropdownMenu, MenuItem, registerOverlay } from "@syno/ui";
+import { useCallback, useId, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp } from "../lib/api.ts";
 import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
@@ -54,6 +55,26 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
   const { data, error: readError, refresh } = useOpQuery<McpAppList>("mcpApp.list", {}, token);
   const apps = data?.apps ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const confirmId = useId();
+  const moreActionsId = deleteId ? `${confirmId}-trigger-${deleteId}` : null;
+
+  const cancelDelete = useCallback(() => {
+    setDeleteId(null);
+    if (moreActionsId) document.getElementById(moreActionsId)?.focus();
+  }, [moreActionsId]);
+
+  const registerConfirmation = useCallback((content: HTMLDivElement | null) => {
+    if (!content || !moreActionsId) return;
+    const unregister = registerOverlay({ id: confirmId, content, opener: document.getElementById(moreActionsId) });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(confirmId, event, cancelDelete);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      unregister();
+    };
+  }, [confirmId, moreActionsId, cancelDelete]);
+
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -178,6 +199,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
       getOpQuery<McpAppList>("mcpApp.list", {}, token).updateData((current) => ({
         apps: (current?.apps ?? apps).filter((item) => item.id !== app.id),
       }));
+      setDeleteId(null);
       setNotice(`已删除 MCP App「${app.name}」`);
       await refresh({ fresh: true });
     } catch (err) {
@@ -205,7 +227,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
             </button>
             <button
               type="button"
-              className={styles.primaryBtn}
+              className={styles.secondaryBtn}
               aria-expanded={showForm}
               onClick={() => setShowForm((v) => !v)}
             >
@@ -213,14 +235,6 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
             </button>
           </>}
         />
-
-        <details className={sharedStyles.details}>
-          <summary>查看沙箱隔离与安全机制</summary>
-          <p>
-            微件遵循 SEP-1865，在无同源权限的 <code>sandbox="allow-scripts"</code> iframe 内运行。
-            CSP 策略限制微件可访问的域名，JSON-RPC 2.0 代理只允许调用注册时授权的操作。
-          </p>
-        </details>
 
         {notice && <div className={styles.notice}>{notice}</div>}
         {(error || Boolean(readError)) && (
@@ -286,78 +300,80 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
                   required
                 />
               </div>
-
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="mcp-app-csp-connect">
-                  CSP connectDomains 外联白名单（可选，逗号分隔）
-                </label>
-                <input
-                  id="mcp-app-csp-connect"
-                  className={styles.input}
-                  value={connectDomains}
-                  onChange={(e) => setConnectDomains(e.target.value)}
-                  placeholder="https://api.example.com"
-                />
-              </div>
-
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="mcp-app-csp-res">
-                  CSP resourceDomains 图片、字体与样式表域名（可选）
-                </label>
-                <input
-                  id="mcp-app-csp-res"
-                  className={styles.input}
-                  value={resourceDomains}
-                  onChange={(e) => setResourceDomains(e.target.value)}
-                  placeholder="https://cdn.example.com"
-                />
-              </div>
-
-              <div className={`${styles.field} ${styles.fieldFull}`}>
-                <span className={styles.label}>允许代理调用的操作白名单（allowedOps）</span>
-                <div className={styles.opsPicker}>
-                  {COMMON_ALLOWED_OPS.map((item) => {
-                    const active = selectedOps.includes(item.op);
-                    return (
-                      <button
-                        key={item.op}
-                        type="button"
-                        className={styles.opToggle}
-                        data-active={active ? "true" : undefined}
-                        onClick={() => toggleOp(item.op)}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className={`${styles.field} ${styles.fieldFull}`}>
-                <label className={styles.label} htmlFor="mcp-app-custom-op">
-                  附加自定义操作名（可选，逗号分隔）
-                </label>
-                <input
-                  id="mcp-app-custom-op"
-                  className={styles.input}
-                  value={customOp}
-                  onChange={(e) => setCustomOp(e.target.value)}
-                  placeholder="collection.query, node.backlinks"
-                />
-              </div>
             </div>
 
-            <div className={styles.actionsRow}>
-              <button type="submit" className={styles.primaryBtn} disabled={submitting}>
+            <details className={sharedStyles.advanced}>
+              <summary>高级安全与沙箱策略</summary>
+              <div className={`${styles.formGrid} ${sharedStyles.advancedContent}`}>
+                <p className={`${styles.sandboxHint} ${styles.fieldFull}`}>
+                  微件在隔离的沙箱中运行。可访问的外部域名和工作区操作由下方的白名单控制。
+                </p>
+                <div className={styles.field}>
+                  <label className={styles.label} htmlFor="mcp-app-csp-connect">
+                    CSP connectDomains 外联白名单（可选，逗号分隔）
+                  </label>
+                  <input
+                    id="mcp-app-csp-connect"
+                    className={styles.input}
+                    value={connectDomains}
+                    onChange={(e) => setConnectDomains(e.target.value)}
+                    placeholder="https://api.example.com"
+                  />
+                </div>
+
+                <div className={styles.field}>
+                  <label className={styles.label} htmlFor="mcp-app-csp-res">
+                    CSP resourceDomains 图片、字体与样式表域名（可选）
+                  </label>
+                  <input
+                    id="mcp-app-csp-res"
+                    className={styles.input}
+                    value={resourceDomains}
+                    onChange={(e) => setResourceDomains(e.target.value)}
+                    placeholder="https://cdn.example.com"
+                  />
+                </div>
+
+                <div className={`${styles.field} ${styles.fieldFull}`}>
+                  <span className={styles.label}>允许代理调用的操作白名单（allowedOps）</span>
+                  <div className={styles.opsPicker}>
+                    {COMMON_ALLOWED_OPS.map((item) => {
+                      const active = selectedOps.includes(item.op);
+                      return (
+                        <button
+                          key={item.op}
+                          type="button"
+                          className={styles.opToggle}
+                          aria-pressed={active}
+                          onClick={() => toggleOp(item.op)}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={`${styles.field} ${styles.fieldFull}`}>
+                  <label className={styles.label} htmlFor="mcp-app-custom-op">
+                    附加自定义操作名（可选，逗号分隔）
+                  </label>
+                  <input
+                    id="mcp-app-custom-op"
+                    className={styles.input}
+                    value={customOp}
+                    onChange={(e) => setCustomOp(e.target.value)}
+                    placeholder="collection.query, node.backlinks"
+                  />
+                </div>
+              </div>
+            </details>
+
+            <div className={styles.formFooter}>
+              <Button type="button" size="sm" onClick={() => setShowForm(false)}>取消</Button>
+              <Button type="submit" variant="primary" loading={submitting}>
                 {submitting ? "注册中…" : "确认注册"}
-              </button>
-              <button
-                type="button"
-                className={styles.smallBtn}
-                onClick={() => setShowForm(false)}
-              >
-                取消
-              </button>
+              </Button>
             </div>
           </form>
         )}
@@ -373,32 +389,16 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
             {apps.map((app) => (
               <div key={app.id} className={styles.card}>
                 <div className={styles.cardTop}>
-                  <div className={styles.cardTitleGroup}>
-                    <span className={styles.cardTitle}>{app.name}</span>
-                    <span
-                      className={styles.pill}
-                      data-status={app.enabled ? "enabled" : "disabled"}
-                    >
-                      {app.enabled ? "已启用" : "已停用"}
-                    </span>
-                  </div>
+                  <span className={styles.cardTitle}>{app.name}</span>
                   <div className={styles.actionsRow}>
-                    <button
-                      type="button"
-                      className={styles.smallBtn}
-                      disabled={busyId === app.id}
-                      onClick={() => void handleToggle(app)}
-                    >
-                      {app.enabled ? "停用" : "启用"}
+                    <button type="button" className={sharedStyles.switchControl} role="switch" aria-label={`启用微件「${app.name}」`}
+                      aria-checked={app.enabled} disabled={busyId !== null} onClick={() => void handleToggle(app)}>
+                      <span className={sharedStyles.switchTrack} aria-hidden="true" />
+                      <span aria-hidden="true">{app.enabled ? "已启用" : "已停用"}</span>
                     </button>
-                    <button
-                      type="button"
-                      className={`${styles.smallBtn} ${styles.dangerBtn}`}
-                      disabled={busyId === app.id}
-                      onClick={() => void handleDelete(app)}
-                    >
-                      删除
-                    </button>
+                    <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `微件「${app.name}」的更多操作`, id: `${confirmId}-trigger-${app.id}` }}>
+                      <MenuItem danger disabled={busyId !== null} onClick={() => setDeleteId(app.id)}>删除组件</MenuItem>
+                    </DropdownMenu>
                   </div>
                 </div>
 
@@ -413,6 +413,14 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
                         {op}
                       </span>
                     ))}
+                  </div>
+                )}
+                {deleteId === app.id && (
+                  <div ref={registerConfirmation}>
+                    <DialogFooter className={styles.formFooter} hint={`删除微件「${app.name}」？`}>
+                      <Button type="button" size="sm" autoFocus disabled={busyId !== null} onClick={cancelDelete}>取消</Button>
+                      <Button type="button" size="sm" variant="danger" disabled={busyId !== null} onClick={() => void handleDelete(app)}>确认删除</Button>
+                    </DialogFooter>
                   </div>
                 )}
               </div>

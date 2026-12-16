@@ -1,8 +1,8 @@
 /**
  * 工作区设置：页面模板（template.*）与自定义 Prompt / Skill 库（prompt.*）双子标签面板。
  */
-import { Select } from "@syno/ui";
-import { useId, useState } from "react";
+import { Button, DialogFooter, dismissOverlayOnEscape, DropdownMenu, MenuItem, registerOverlay, Select } from "@syno/ui";
+import { useCallback, useId, useRef, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp, invalidateOpCache } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
@@ -66,6 +66,28 @@ export default function TemplatesPromptsPanel({
   const [subTab, setSubTab] = useState<"templates" | "prompts">("templates");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ kind: "templates" | "prompts"; id: string } | null>(null);
+  const confirmId = useId();
+  const moreActionsId = pendingDelete ? `${confirmId}-trigger-${pendingDelete.kind}-${pendingDelete.id}` : null;
+
+  const cancelDelete = useCallback(() => {
+    setPendingDelete(null);
+    if (moreActionsId) document.getElementById(moreActionsId)?.focus();
+  }, [moreActionsId]);
+
+  const registerConfirmation = useCallback((content: HTMLDivElement | null) => {
+    if (!content || !moreActionsId) return;
+    const unregister = registerOverlay({ id: confirmId, content, opener: document.getElementById(moreActionsId) });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(confirmId, event, cancelDelete);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      unregister();
+    };
+  }, [confirmId, moreActionsId, cancelDelete]);
+
+  const [deleting, setDeleting] = useState(false);
+  const templateAdvanced = useRef<HTMLDetailsElement>(null);
 
   // ── 模板状态 ──
   const queryScope = spaceId ? { spaceId } : {};
@@ -116,11 +138,13 @@ export default function TemplatesPromptsPanel({
     try {
       const parsed = JSON.parse(tplDefaultProps || "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        if (templateAdvanced.current) templateAdvanced.current.open = true;
         setError("默认属性必须是 JSON 对象");
         return;
       }
       defaultProps = parsed as Record<string, unknown>;
     } catch {
+      if (templateAdvanced.current) templateAdvanced.current.open = true;
       setError("默认属性 JSON 格式无效");
       return;
     }
@@ -192,17 +216,6 @@ export default function TemplatesPromptsPanel({
     }
   };
 
-  const handleDeleteTemplate = async (tpl: WorkspaceTemplate) => {
-    setError(null);
-    try {
-      await callOp("template.delete", { templateId: tpl.id }, token);
-      setNotice(`已删除模板「${tpl.name}」`);
-      invalidateOpCache(token, ["template.list"]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "删除模板失败");
-    }
-  };
-
   const handleCreatePrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     const slug = pSlug.trim();
@@ -259,16 +272,38 @@ export default function TemplatesPromptsPanel({
     }
   };
 
-  const handleDeletePrompt = async (p: CustomPrompt) => {
+  const handleDelete = async (kind: "templates" | "prompts", id: string, name: string) => {
+    const isTemplate = kind === "templates";
+    const label = isTemplate ? "模板" : "Prompt";
+    setDeleting(true);
     setError(null);
     try {
-      await callOp("prompt.delete", { promptId: p.id }, token);
-      setNotice(`已删除 Prompt「${p.title}」`);
-      invalidateOpCache(token, ["prompt.list"]);
+      if (isTemplate) {
+        await callOp("template.delete", { templateId: id }, token);
+      } else {
+        await callOp("prompt.delete", { promptId: id }, token);
+      }
+      setPendingDelete(null);
+      setNotice(`已删除${label}「${name}」`);
+      invalidateOpCache(token, [isTemplate ? "template.list" : "prompt.list"]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "删除 Prompt 失败");
+      setError(err instanceof Error ? err.message : `删除${label}失败`);
+    } finally {
+      setDeleting(false);
     }
   };
+
+  function deleteConfirmation(kind: "templates" | "prompts", id: string, name: string) {
+    if (pendingDelete?.kind !== kind || pendingDelete.id !== id) return null;
+    return (
+      <div ref={registerConfirmation}>
+        <DialogFooter className={styles.formFooter} hint={`删除「${name}」？`}>
+          <Button type="button" size="sm" autoFocus disabled={deleting} onClick={cancelDelete}>取消</Button>
+          <Button type="button" size="sm" variant="danger" disabled={deleting} onClick={() => void handleDelete(kind, id, name)}>确认删除</Button>
+        </DialogFooter>
+      </div>
+    );
+  }
 
   const tabsId = useId();
   const isTemplates = subTab === "templates";
@@ -284,7 +319,7 @@ export default function TemplatesPromptsPanel({
           actions={
             <button
               type="button"
-              className={styles.primaryBtn}
+              className={styles.secondaryBtn}
               aria-expanded={showCreateForm}
               onClick={() => {
                 if (isTemplates) setShowTplForm(!showCreateForm);
@@ -312,6 +347,7 @@ export default function TemplatesPromptsPanel({
               className={styles.subTabBtn}
               onClick={() => {
                 setSubTab(id);
+                setPendingDelete(null);
                 setError(null);
               }}
               onKeyDown={(e) => {
@@ -362,19 +398,6 @@ export default function TemplatesPromptsPanel({
                   </div>
 
                   <div className={styles.field}>
-                    <label className={styles.label} htmlFor="tpl-vars">
-                      自定义变量名（逗号分隔）
-                    </label>
-                    <input
-                      id="tpl-vars"
-                      className={styles.input}
-                      value={tplVarsInput}
-                      onChange={(e) => setTplVarsInput(e.target.value)}
-                      placeholder="project, owner"
-                    />
-                  </div>
-
-                  <div className={styles.field}>
                     <label className={styles.label} htmlFor="tpl-desc">
                       模板说明（可选）
                     </label>
@@ -398,31 +421,43 @@ export default function TemplatesPromptsPanel({
                       onChange={(e) => setTplContent(e.target.value)}
                     />
                   </div>
-
-                  <div className={`${styles.field} ${styles.fieldFull}`}>
-                    <label className={styles.label} htmlFor="tpl-props">
-                      默认页面属性（JSON）
-                    </label>
-                    <textarea
-                      id="tpl-props"
-                      className={styles.textarea}
-                      value={tplDefaultProps}
-                      onChange={(e) => setTplDefaultProps(e.target.value)}
-                    />
-                  </div>
                 </div>
 
-                <div className={styles.actionsRow}>
-                  <button type="submit" className={styles.primaryBtn} disabled={tplSaving}>
+                <details className={sharedStyles.advanced} ref={templateAdvanced}>
+                  <summary>高级变量与属性配置</summary>
+                  <div className={`${styles.formGrid} ${sharedStyles.advancedContent}`}>
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor="tpl-vars">
+                        自定义变量名（逗号分隔）
+                      </label>
+                      <input
+                        id="tpl-vars"
+                        className={styles.input}
+                        value={tplVarsInput}
+                        onChange={(e) => setTplVarsInput(e.target.value)}
+                        placeholder="project, owner"
+                      />
+                    </div>
+
+                    <div className={`${styles.field} ${styles.fieldFull}`}>
+                      <label className={styles.label} htmlFor="tpl-props">
+                        默认页面属性（JSON）
+                      </label>
+                      <textarea
+                        id="tpl-props"
+                        className={styles.textarea}
+                        value={tplDefaultProps}
+                        onChange={(e) => setTplDefaultProps(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </details>
+
+                <div className={styles.formFooter}>
+                  <Button type="button" size="sm" onClick={() => setShowTplForm(false)}>取消</Button>
+                  <Button type="submit" variant="primary" loading={tplSaving}>
                     {tplSaving ? "保存中…" : "保存模板"}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.secondaryBtn}
-                    onClick={() => setShowTplForm(false)}
-                  >
-                    取消
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -471,16 +506,13 @@ export default function TemplatesPromptsPanel({
                           >
                             {isOpen ? "收起建页" : "由此建页"}
                           </button>
-                          <button
-                            type="button"
-                            className={`${styles.secondaryBtn} ${styles.dangerBtn}`}
-                            onClick={() => void handleDeleteTemplate(tpl)}
-                          >
-                            删除
-                          </button>
+                          <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `「${tpl.name}」的更多操作`, id: `${confirmId}-trigger-templates-${tpl.id}` }}>
+                            <MenuItem danger disabled={deleting} onClick={() => setPendingDelete({ kind: "templates", id: tpl.id })}>删除</MenuItem>
+                          </DropdownMenu>
                         </div>
                       </div>
 
+                      {deleteConfirmation("templates", tpl.id, tpl.name)}
                       {tpl.description && <p className={styles.cardDesc}>{tpl.description}</p>}
                       <pre className={styles.codePreview}>{tpl.contentMd || "（空正文）"}</pre>
 
@@ -559,19 +591,6 @@ export default function TemplatesPromptsPanel({
                   </div>
 
                   <div className={styles.field}>
-                    <label className={styles.label} htmlFor="prompt-args">
-                      参数列表（逗号分隔）
-                    </label>
-                    <input
-                      id="prompt-args"
-                      className={styles.input}
-                      value={pArgsInput}
-                      onChange={(e) => setPArgsInput(e.target.value)}
-                      placeholder="topic, audience"
-                    />
-                  </div>
-
-                  <div className={styles.field}>
                     <label className={styles.label} htmlFor="prompt-desc">
                       简短说明（可选）
                     </label>
@@ -598,17 +617,29 @@ export default function TemplatesPromptsPanel({
                   </div>
                 </div>
 
-                <div className={styles.actionsRow}>
-                  <button type="submit" className={styles.primaryBtn} disabled={pSaving}>
+                <details className={sharedStyles.advanced}>
+                  <summary>高级参数配置</summary>
+                  <div className={`${styles.formGrid} ${sharedStyles.advancedContent}`}>
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor="prompt-args">
+                        参数列表（逗号分隔）
+                      </label>
+                      <input
+                        id="prompt-args"
+                        className={styles.input}
+                        value={pArgsInput}
+                        onChange={(e) => setPArgsInput(e.target.value)}
+                        placeholder="topic, audience"
+                      />
+                    </div>
+                  </div>
+                </details>
+
+                <div className={styles.formFooter}>
+                  <Button type="button" size="sm" onClick={() => setShowPromptForm(false)}>取消</Button>
+                  <Button type="submit" variant="primary" loading={pSaving}>
                     {pSaving ? "保存中…" : "保存并同步 MCP"}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.secondaryBtn}
-                    onClick={() => setShowPromptForm(false)}
-                  >
-                    取消
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -648,16 +679,13 @@ export default function TemplatesPromptsPanel({
                           >
                             {isOpen ? "关闭试跑" : "渲染预览"}
                           </button>
-                          <button
-                            type="button"
-                            className={`${styles.secondaryBtn} ${styles.dangerBtn}`}
-                            onClick={() => void handleDeletePrompt(p)}
-                          >
-                            删除
-                          </button>
+                          <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `「${p.title}」的更多操作`, id: `${confirmId}-trigger-prompts-${p.id}` }}>
+                            <MenuItem danger disabled={deleting} onClick={() => setPendingDelete({ kind: "prompts", id: p.id })}>删除</MenuItem>
+                          </DropdownMenu>
                         </div>
                       </div>
 
+                      {deleteConfirmation("prompts", p.id, p.title)}
                       {p.description && <p className={styles.cardDesc}>{p.description}</p>}
                       <pre className={styles.codePreview}>{p.template}</pre>
 
