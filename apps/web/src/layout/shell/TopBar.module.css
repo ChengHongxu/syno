@@ -7,6 +7,40 @@
   padding-inline: var(--space-xs);
 }
 
+.capsule {
+  padding: var(--space-2xs) var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--tag-green-bg);
+  color: var(--tag-green-ink);
+  font-size: var(--text-2xs);
+}
+
+.review[data-review-state="stale"] .capsule {
+  background: var(--tag-yellow-bg);
+  color: var(--tag-yellow-ink);
+}
+
+.iconAction.iconAction {
+  position: relative;
+  inline-size: var(--control-md);
+  block-size: var(--control-md);
+}
+
+.iconAction[data-active="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.commentDot {
+  position: absolute;
+  inset-block-start: var(--space-xs);
+  inset-inline-end: var(--space-xs);
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
 @media (max-width: 480px) {
   .hide.hide,
   .locked > span {

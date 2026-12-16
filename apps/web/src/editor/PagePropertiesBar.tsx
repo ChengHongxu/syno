@@ -4,9 +4,9 @@
  * 位于 TitleEditor 下方：
  * - 自动过滤系统内部键（pageStyle/icon/cover/favorite/savedViews/schema/templates 等）；
  * - 兼容展示 Obsidian 导入的 YAML frontmatter 属性；
- * - 无自定义属性时收敛为极轻量的「+ 添加属性」芯片，保持纯净写作画布。
+ * - 标签和折叠属性摘要共用一行，编辑入口在需要时显示。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Checkbox } from "@syno/ui";
 import { TagInput } from "../components/TagInput.tsx";
 import { normalizeTags } from "../lib/tags.ts";
@@ -287,7 +287,7 @@ export default function PagePropertiesBar({
       }));
   }, [props]);
 
-  const [expanded, setExpanded] = useState(() => entries.length > 0 && entries.length <= 5);
+  const [expanded, setExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
   const [savingTags, setSavingTags] = useState(false);
   const [newKey, setNewKey] = useState("");
@@ -296,11 +296,7 @@ export default function PagePropertiesBar({
   const [newChecked, setNewChecked] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (entries.length > 0 && entries.length <= 5) {
-      setExpanded(true);
-    }
-  }, [entries.length]);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
 
   const resetAddForm = () => {
     setNewKey("");
@@ -309,6 +305,7 @@ export default function PagePropertiesBar({
     setNewChecked(false);
     setFormError(null);
     setAdding(false);
+    addButtonRef.current?.focus();
   };
 
   const handleAddSubmit = (e: React.FormEvent) => {
@@ -371,38 +368,12 @@ export default function PagePropertiesBar({
 
   const tags = normalizeTags(props?.tags);
   const tagCount = tags.length + (spaceDefaultTags?.length ?? 0);
-  const empty = isPagePropertiesBarEmpty(entries.length, tagCount, adding);
-  const tagRow = (!readOnly || tagCount > 0) && (
-    <div className={styles.tagRow}>
-      <span className={styles.tagLabel}># 标签</span>
-      <TagInput token={token} value={tags} inheritedTags={spaceDefaultTags}
-        readOnly={readOnly} busy={savingTags} placeholder="+ 添加标签"
-        onChange={(tags) => void updateTags(tags)} />
-    </div>
-  );
-
-  if (entries.length === 0 && !adding) {
-    if (empty && readOnly) return null;
-    return (
-      <div className={styles.bar} data-testid="page-properties-bar" data-properties-empty={empty ? "true" : undefined}>
-        {tagRow}
-        {!readOnly && <div className={styles.emptyRow}>
-          <button
-            type="button"
-            className={styles.addChip}
-            data-testid="page-props-add-chip"
-            onClick={() => setAdding(true)}
-          >
-            <span>+ 添加属性</span>
-          </button>
-        </div>}
-      </div>
-    );
-  }
+  const empty = isPagePropertiesBarEmpty(entries.length, tagCount, adding && !readOnly);
+  if (empty && readOnly) return null;
 
   const addFormNode = adding && !readOnly && (
     <form
-      className={entries.length === 0 ? `${styles.addForm} ${styles.addFormSolo}` : styles.addForm}
+      className={styles.addForm}
       onSubmit={handleAddSubmit}
       data-testid="page-props-add-form"
     >
@@ -475,76 +446,80 @@ export default function PagePropertiesBar({
     </form>
   );
 
-  if (entries.length === 0) {
-    return (
-      <div className={styles.bar} data-testid="page-properties-bar">
-        {tagRow}
-        {addFormNode}
-      </div>
-    );
-  }
-
   return (
-    <section className={styles.bar} aria-label="页面属性" data-testid="page-properties-bar">
-      {tagRow}
-      <div className={styles.card}>
-        <div className={styles.header}>
+    <section
+      className={styles.bar}
+      aria-label="页面属性"
+      data-testid="page-properties-bar"
+      data-properties-empty={empty ? "true" : undefined}
+    >
+      <div className={styles.summary}>
+        {entries.length > 0 && (
           <button
             type="button"
             className={styles.toggleBtn}
             aria-expanded={expanded}
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() => setExpanded((value) => !value)}
           >
-            <span className={styles.chevron} data-open={expanded ? "true" : undefined} aria-hidden>
-              ▸
-            </span>
+            <span className={styles.chevron} aria-hidden>▸</span>
             <span>页面属性</span>
             <span className={styles.countBadge}>{entries.length}</span>
             {!expanded && (
               <span className={styles.previewPills}>
-                {entries.slice(0, 3).map((e) => (
-                  <span key={e.key} className={styles.previewPill}>
-                    {e.key}: {formatPreviewValue(e.value, e.kind)}
+                {entries.slice(0, 3).map((entry) => (
+                  <span key={entry.key} className={styles.previewPill}>
+                    {entry.key}: {formatPreviewValue(entry.value, entry.kind)}
                   </span>
                 ))}
               </span>
             )}
           </button>
-
-          {!readOnly && (
-            <div className={styles.headerActions}>
-              <button
-                type="button"
-                className={styles.addChip}
-                onClick={() => {
-                  setExpanded(true);
-                  setAdding((v) => !v);
-                }}
-              >
-                + 添加属性
-              </button>
-            </div>
-          )}
-        </div>
-
-        {expanded && (
-          <div className={styles.rows}>
-            {entries.map((entry) => (
-              <PropertyRowEditor
-                key={entry.key}
-                propKey={entry.key}
-                value={entry.value}
-                kind={entry.kind}
-                readOnly={readOnly}
-                onCommit={(nextVal) => onUpdateProps({ [entry.key]: nextVal })}
-                onDelete={() => onUpdateProps({ [entry.key]: null })}
-              />
-            ))}
+        )}
+        {(!readOnly || tagCount > 0) && (
+          <div className={styles.tagRow}>
+            <TagInput
+              token={token}
+              value={tags}
+              inheritedTags={spaceDefaultTags}
+              readOnly={readOnly}
+              busy={savingTags}
+              label={readOnly ? "标签" : "添加标签"}
+              placeholder="+ 添加标签"
+              onChange={(next) => void updateTags(next)}
+            />
           </div>
         )}
-
-        {addFormNode}
+        {!readOnly && (
+          <button
+            type="button"
+            ref={addButtonRef}
+            className={styles.addChip}
+            data-testid="page-props-add-chip"
+            aria-label="添加属性"
+            aria-expanded={adding}
+            title="添加属性"
+            onClick={() => adding ? resetAddForm() : setAdding(true)}
+          >
+            {empty ? "+ 添加属性" : "+"}
+          </button>
+        )}
       </div>
+      {expanded && entries.length > 0 && (
+        <div className={styles.rows}>
+          {entries.map((entry) => (
+            <PropertyRowEditor
+              key={entry.key}
+              propKey={entry.key}
+              value={entry.value}
+              kind={entry.kind}
+              readOnly={readOnly}
+              onCommit={(next) => onUpdateProps({ [entry.key]: next })}
+              onDelete={() => onUpdateProps({ [entry.key]: null })}
+            />
+          ))}
+        </div>
+      )}
+      {addFormNode}
     </section>
   );
 }

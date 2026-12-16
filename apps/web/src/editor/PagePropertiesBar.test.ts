@@ -30,7 +30,10 @@ test("只有标签的文档渲染全部标签且不应用空态", () => {
   assert.match(markup, /#前端/);
   assert.match(markup, /#数据库/);
   assert.match(markup, /#研发/);
-  assert.doesNotMatch(markup, /data-properties-empty/);
+  assert.doesNotMatch(markup, /data-properties-empty|# 标签/);
+  assert.match(markup, /role="combobox"[^>]*aria-autocomplete="list"/);
+  assert.match(markup, /aria-label="添加属性"[^>]*aria-expanded="false"[^>]*>\+<\/button>/);
+  assert.doesNotMatch(markup, /page-props-add-form/);
 });
 
 test("仅继承空间标签的只读文档也会显示标签", () => {
@@ -38,5 +41,30 @@ test("仅继承空间标签的只读文档也会显示标签", () => {
     token: "", props: undefined, spaceDefaultTags: ["研发"], readOnly: true, onUpdateProps() {},
   }));
   assert.match(markup, /#研发/);
-  assert.doesNotMatch(markup, /data-properties-empty/);
+  assert.doesNotMatch(markup, /data-properties-empty|page-props-add-chip|role="combobox"/);
+});
+
+test("空白文档提供标题区可聚焦的添加入口，初始不展开表单", () => {
+  const markup = renderToStaticMarkup(createElement(PagePropertiesBar, {
+    token: "", props: { pageStyle: { font: "serif" } }, onUpdateProps() {},
+  }));
+  assert.match(markup, /data-properties-empty="true"/);
+  assert.match(markup, /aria-label="添加标签"[^>]*role="combobox"/);
+  assert.match(markup, /data-testid="page-props-add-chip"[^>]*>\+ 添加属性<\/button>/);
+  assert.doesNotMatch(markup, /page-props-add-form/);
+});
+
+test("只读空白文档不渲染属性栏", () => {
+  const markup = renderToStaticMarkup(createElement(PagePropertiesBar, {
+    token: "", props: {}, readOnly: true, onUpdateProps() {},
+  }));
+  assert.equal(markup, "");
+});
+
+test("已有属性初始折叠，并预览属性名和值", () => {
+  const markup = renderToStaticMarkup(createElement(PagePropertiesBar, {
+    token: "", props: { 状态: "草稿" }, onUpdateProps() {},
+  }));
+  assert.match(markup, /aria-expanded="false"[^>]*>.*状态: 草稿/);
+  assert.doesNotMatch(markup, /data-properties-empty|page-prop-row-/);
 });

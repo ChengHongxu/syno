@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { ImageIcon } from "../../components/icons.tsx";
 import {
   acquireProtectedImageUrl,
   isProtectedFileUrl,
@@ -329,12 +330,18 @@ export function PageIdentityControls({
     return null;
   }
 
+  const iconPicker = iconPickerOpen && !readOnly && (
+    <Suspense fallback={null}>
+      <IconPicker currentIcon={icon} onSelect={handleSelectIcon} onClose={() => setIconPickerOpen(false)} />
+    </Suspense>
+  );
+
   return (
     <div
       className={styles.identityHeader}
       data-testid="page-identity-header"
-      data-has-cover={hasCover ? "true" : undefined}
-      data-has-icon={hasIcon ? "true" : undefined}
+      data-has-cover={hasCover}
+      data-has-icon={hasIcon}
     >
       {hasIcon && (
         <div className={styles.iconAnchor}>
@@ -355,22 +362,14 @@ export function PageIdentityControls({
           >
             <span className={styles.pageIconGlyph}>{icon}</span>
           </button>
-          {iconPickerOpen && !readOnly && (
-            <Suspense fallback={null}>
-              <IconPicker
-                currentIcon={icon}
-                onSelect={handleSelectIcon}
-                onClose={() => setIconPickerOpen(false)}
-              />
-            </Suspense>
-          )}
+          {iconPicker}
         </div>
       )}
 
       {!readOnly && (!hasIcon || !hasCover) && (
         <div
           className={styles.hoverBar}
-          data-open={iconPickerOpen || inlineCoverPickerOpen ? "true" : undefined}
+          data-open={iconPickerOpen || inlineCoverPickerOpen}
         >
           {!hasIcon && (
             <div className={styles.triggerAnchor}>
@@ -402,15 +401,7 @@ export function PageIdentityControls({
                 </svg>
                 <span>添加图标</span>
               </button>
-              {iconPickerOpen && (
-                <Suspense fallback={null}>
-                  <IconPicker
-                    currentIcon={null}
-                    onSelect={handleSelectIcon}
-                    onClose={() => setIconPickerOpen(false)}
-                  />
-                </Suspense>
-              )}
+              {iconPicker}
             </div>
           )}
 
@@ -425,22 +416,7 @@ export function PageIdentityControls({
                   setInlineCoverPickerOpen((v) => !v);
                 }}
               >
-                <svg
-                  className={styles.hoverBtnIcon}
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="2" y="3" width="12" height="10" rx="1.75" />
-                  <circle cx="5.75" cy="6.25" r="1" />
-                  <path d="M2.5 11.25l3.25-3 2.5 2.25 2-1.75 3.25 2.75" />
-                </svg>
+                <ImageIcon className={styles.hoverBtnIcon} />
                 <span>添加封面</span>
               </button>
               {inlineCoverPickerOpen && (

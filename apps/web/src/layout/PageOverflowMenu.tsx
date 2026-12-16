@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Badge } from "@syno/ui";
-import { ShareIcon, StarIcon } from "../components/icons.tsx";
+import { AgentIcon, ShareIcon, StarIcon } from "../components/icons.tsx";
 import { getCommandShortcutText } from "../components/ShortcutHint.tsx";
 import { subscribeKeybindings } from "../lib/commands.ts";
 import type { PageStyle } from "../lib/doc-cache.ts";
-import { formatReviewState } from "../lib/domain-labels.ts";
+import { DISPATCH_TASK_LABEL, formatReviewState } from "../lib/domain-labels.ts";
 import type { ShareAnchorRect } from "../share/ShareModal.tsx";
 import type { InspectorTab } from "./DocumentInspector.tsx";
 import styles from "./PageOverflowMenu.module.css";
-import type { RightPanelKind } from "./shell/types.ts";
 
 type PageFontStyle = NonNullable<PageStyle["font"]>;
 
@@ -19,6 +18,8 @@ export interface PageOverflowMenuProps {
   isFavorite: boolean;
   onToggleFavorite: () => void;
   onOpenShare?: (anchor: ShareAnchorRect | null) => void;
+  onDispatchAgent: () => void;
+  dispatchShortcut: string;
   isCollection: boolean;
   pageStyle: PageStyle;
   onUpdatePageStyle: (patch: Partial<PageStyle>) => void;
@@ -32,8 +33,6 @@ export interface PageOverflowMenuProps {
   duplicating?: boolean;
   importDisabled?: boolean;
   exportDisabled?: boolean;
-  rightPanel: RightPanelKind;
-  activeInspectorTab?: InspectorTab | null;
   onOpenInspector?: (tab?: InspectorTab) => void;
   onCopyLink: () => void;
   onDuplicate: () => void;
@@ -61,8 +60,10 @@ interface SearchableAction {
   danger?: boolean;
   disabled?: boolean;
   checked?: boolean;
-  kind?: "action" | "switch" | "radio";
+  kind?: "switch" | "radio";
   testId?: string;
+  title?: string;
+  nextView?: PageMenuView;
   onSelect: () => void;
 }
 
@@ -72,28 +73,24 @@ const STALE_LABEL = formatReviewState("stale").label;
 
 const FONT_OPTIONS: readonly {
   id: PageFontStyle;
-  sample: string;
   label: string;
   keywords: string;
   sampleClass: string | undefined;
 }[] = [
   {
     id: "sans",
-    sample: "无",
-    label: "无衬线",
-    keywords: "字体 默认 无衬线 sans font",
+    label: "默认",
+    keywords: "字体 默认 无衬线字体 sans font",
     sampleClass: styles.fontSampleSans,
   },
   {
     id: "serif",
-    sample: "衬",
     label: "衬线",
     keywords: "字体 衬线 宋体 serif font",
     sampleClass: styles.fontSampleSerif,
   },
   {
     id: "mono",
-    sample: "等",
     label: "等宽",
     keywords: "字体 等宽 代码 mono font",
     sampleClass: styles.fontSampleMono,
@@ -107,6 +104,8 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   isFavorite,
   onToggleFavorite,
   onOpenShare,
+  onDispatchAgent,
+  dispatchShortcut,
   isCollection,
   pageStyle,
   onUpdatePageStyle,
@@ -120,8 +119,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   duplicating = false,
   importDisabled = false,
   exportDisabled = false,
-  rightPanel,
-  activeInspectorTab,
   onOpenInspector,
   onCopyLink,
   onDuplicate,
@@ -150,8 +147,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   const review = formatReviewState(reviewState);
   const verifyLabel = reviewState === "verified" ? `取消${VERIFIED_LABEL}` : `标记为${VERIFIED_LABEL}`;
   const staleLabel = `标记为${STALE_LABEL}`;
-  const auditActive = rightPanel === "audit";
-  const historyActive = activeInspectorTab === "history" || rightPanel === "revisions";
   const favoriteLabel = isFavorite ? "取消收藏" : "收藏页面";
 
   // Changing the controlled view also resets search, including when a top bar trigger switches views.
@@ -183,7 +178,25 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   const trimmedQuery = query.trim().toLowerCase();
 
   const searchableActions = useMemo<SearchableAction[]>(() => {
-    const items: SearchableAction[] = [];
+    const items: SearchableAction[] = [
+      {
+        id: "governance",
+        label: "知识治理与权限",
+        keywords: "knowledge governance permissions",
+        icon: <ShieldIcon />,
+        testId: "page-submenu-governance",
+        nextView: "governance",
+        onSelect: () => onViewChange("governance"),
+      },
+      {
+        id: "dispatch",
+        label: DISPATCH_TASK_LABEL,
+        keywords: "agent dispatch task",
+        icon: <AgentIcon />,
+        shortcut: dispatchShortcut,
+        onSelect: () => runAndClose(onDispatchAgent),
+      },
+    ];
 
     if (!isCollection) {
       for (const opt of FONT_OPTIONS) {
@@ -200,6 +213,15 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         });
       }
       items.push(
+        {
+          id: "appearance",
+          label: "外观与布局",
+          keywords: "页面设置 appearance layout",
+          icon: <AppearanceIcon />,
+          testId: "page-submenu-appearance",
+          nextView: "appearance",
+          onSelect: () => onViewChange("appearance"),
+        },
         {
           id: "small-text",
           label: "小字号",
@@ -261,6 +283,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <CopyIcon />,
         disabled: duplicating,
         testId: "page-duplicate-btn",
+        title: "在同级目录复制当前页面及其全部内容",
         onSelect: () => runAndClose(onDuplicate),
       },
       {
@@ -270,6 +293,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <MoveIcon />,
         disabled: !canEdit,
         testId: "page-move-btn",
+        title: "移动到其他父页面或空间根目录",
         onSelect: () => runAndClose(onMove),
       },
       {
@@ -279,6 +303,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <VerifiedIcon />,
         disabled: !canEdit || reviewBusy,
         testId: "page-verify-btn",
+        title: "已验证的页面或数据库受风险分级保护，Agent 修改必须经人工审批",
         onSelect: () => runAndClose(() => onUpdateReviewState(reviewState === "verified" ? "draft" : "verified")),
       },
     );
@@ -291,6 +316,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <StaleIcon />,
         disabled: !canEdit || reviewBusy,
         testId: "page-stale-btn",
+        title: "标记为已过期并送入收件箱「过期知识」分栏等待人工复盘",
         onSelect: () => runAndClose(() => onUpdateReviewState("stale")),
       });
     }
@@ -302,6 +328,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         keywords: "知识 治理 权限 块级 例外 block acl",
         icon: <BlockAclIcon />,
         testId: "page-block-acl-btn",
+        title: "管理当前节点的成员授权与块级权限例外表",
         onSelect: () => runAndClose(onOpenBlockAcl),
       },
       {
@@ -310,6 +337,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         keywords: "知识 治理 权限 继承 矩阵 permissions",
         icon: <ShieldIcon />,
         testId: "page-permissions-btn",
+        title: "查看当前节点的主体与动作权限矩阵及上级继承链",
         onSelect: () => runAndClose(onOpenPermissions),
       },
     );
@@ -339,10 +367,11 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     if (!isCollection) {
       items.push({
         id: "history",
-        label: "页面历史",
-        keywords: "页面 历史 版本 快照 恢复 history revisions",
+        label: "版本历史",
+        keywords: "页面历史 版本 快照 恢复 history revisions",
         icon: <HistoryIcon />,
         testId: "page-history-btn",
+        title: "查看历史版本快照并按需恢复",
         onSelect: openHistory,
       });
     }
@@ -355,6 +384,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <ImportIcon />,
         disabled: importDisabled,
         testId: "page-import-btn",
+        title: "导入单篇 Markdown（新建文档）",
         onSelect: () => runAndClose(onImportMarkdown),
       },
       {
@@ -396,6 +426,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     verifyLabel,
     staleLabel,
     auditShortcut,
+    dispatchShortcut,
     importDisabled,
     exportDisabled,
     onUpdatePageStyle,
@@ -413,17 +444,50 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     openHistory,
     onImportMarkdown,
     onOpenExport,
+    onDispatchAgent,
+    onViewChange,
     runAndClose,
   ]);
 
-  const filteredActions = useMemo(() => {
-    if (!trimmedQuery) return [];
-    return searchableActions.filter(
-      (item) =>
-        item.label.toLowerCase().includes(trimmedQuery) ||
-        item.keywords.toLowerCase().includes(trimmedQuery),
-    );
-  }, [searchableActions, trimmedQuery]);
+  const filteredActions = trimmedQuery ? searchableActions.filter((item) =>
+    item.label.toLowerCase().includes(trimmedQuery) || item.keywords.toLowerCase().includes(trimmedQuery),
+  ) : [];
+
+  const renderAction = (item: SearchableAction, compact = false) => (
+    <button
+      key={item.id}
+      type="button"
+      role={item.kind === "switch" ? "menuitemcheckbox" : item.kind === "radio" ? "menuitemradio" : "menuitem"}
+      aria-checked={item.checked}
+      aria-haspopup={item.nextView ? "menu" : undefined}
+      className={`${styles.item} ${item.danger ? styles.itemDanger : ""} ${compact ? styles.compactOnly : ""}`}
+      disabled={item.disabled}
+      data-testid={item.testId}
+      title={item.title}
+      onClick={item.onSelect}
+      onKeyDown={item.nextView ? (e) => {
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          item.onSelect();
+        }
+      } : undefined}
+    >
+      <span className={styles.itemIcon}>{item.icon}</span>
+      <span className={styles.itemLabel}>{item.label}</span>
+      {item.shortcut && <kbd className={styles.shortcut}>{item.shortcut}</kbd>}
+      {item.nextView && <ChevronRightIcon className={styles.itemChevron} />}
+      {item.kind === "radio" && item.checked && <CheckIcon className={styles.itemCheck} />}
+      {item.kind === "switch" && item.id !== "favorite" && (
+        <span className={styles.switchTrack} data-checked={item.checked} aria-hidden="true">
+          <span className={styles.switchThumb} />
+        </span>
+      )}
+    </button>
+  );
+  const action = (id: string, compact = false) => {
+    const item = searchableActions.find((candidate) => candidate.id === id);
+    return item && renderAction(item, compact);
+  };
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowLeft" && view !== "root" && document.activeElement !== searchRef.current) {
@@ -499,491 +563,119 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         )}
       </div>
 
-      {/* 检索模式：扁平左对齐列表 */}
       {trimmedQuery ? (
         <div className={styles.section} role="group" aria-label="搜索结果">
-          {filteredActions.length === 0 ? (
+          {filteredActions.length ? filteredActions.map((item) => renderAction(item)) : (
             <div className={styles.empty}>未找到匹配的操作</div>
-          ) : (
-            filteredActions.map((item) => {
-              if (item.kind === "switch") {
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={Boolean(item.checked)}
-                    className={styles.item}
-                    disabled={item.disabled}
-                    data-testid={item.testId}
-                    onClick={item.onSelect}
-                  >
-                    <span className={styles.itemIcon}>{item.icon}</span>
-                    <span className={styles.itemLabel}>{item.label}</span>
-                    <span
-                      className={styles.switchTrack}
-                      data-checked={item.checked ? "true" : "false"}
-                      aria-hidden="true"
-                    >
-                      <span className={styles.switchThumb} />
-                    </span>
-                  </button>
-                );
-              }
-
-              if (item.kind === "radio") {
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={Boolean(item.checked)}
-                    className={styles.item}
-                    disabled={item.disabled}
-                    data-testid={item.testId}
-                    onClick={item.onSelect}
-                  >
-                    <span className={styles.itemIcon}>{item.icon}</span>
-                    <span className={styles.itemLabel}>{item.label}</span>
-                    {item.checked && <CheckIcon className={styles.itemCheck} />}
-                  </button>
-                );
-              }
-
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitem"
-                  className={`${styles.item} ${item.danger ? styles.itemDanger : ""}`}
-                  disabled={item.disabled}
-                  data-testid={item.testId}
-                  onClick={item.onSelect}
-                >
-                  <span className={styles.itemIcon}>{item.icon}</span>
-                  <span className={styles.itemLabel}>{item.label}</span>
-                  {item.shortcut && <kbd className="ui-shortcut-hint">{item.shortcut}</kbd>}
-                </button>
-              );
-            })
           )}
         </div>
-      ) : view === "appearance" ? (
-        /* 子菜单 1：外观与布局 */
+      ) : view !== "root" ? (
         <>
           <button
             type="button"
+            role="menuitem"
             className={styles.submenuHeader}
             data-testid="page-submenu-back"
+            aria-label="返回页面更多操作"
             onClick={() => onViewChange("root")}
           >
             <ChevronLeftIcon className={styles.submenuBackIcon} />
-            <span>外观与布局</span>
+            <span>{view === "appearance" ? "外观与布局" : "知识治理与权限"}</span>
           </button>
-          <div className={styles.section} role="group" aria-label="外观与布局">
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={smallText}
-              className={styles.item}
-              disabled={!canEdit}
-              data-testid="page-toggle-small-text"
-              onClick={() => onUpdatePageStyle({ smallText: !smallText })}
-            >
-              <span className={styles.itemIcon}>
-                <SmallTextIcon />
-              </span>
-              <span className={styles.itemLabel}>小字号</span>
-              <span
-                className={styles.switchTrack}
-                data-checked={smallText ? "true" : "false"}
-                aria-hidden="true"
-              >
-                <span className={styles.switchThumb} />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={fullWidth}
-              className={styles.item}
-              disabled={!canEdit}
-              data-testid="page-toggle-full-width"
-              onClick={() => onUpdatePageStyle({ fullWidth: !fullWidth })}
-            >
-              <span className={styles.itemIcon}>
-                <FullWidthIcon />
-              </span>
-              <span className={styles.itemLabel}>全宽页面</span>
-              <span
-                className={styles.switchTrack}
-                data-checked={fullWidth ? "true" : "false"}
-                aria-hidden="true"
-              >
-                <span className={styles.switchThumb} />
-              </span>
-            </button>
-
-          </div>
-        </>
-      ) : view === "governance" ? (
-        /* 子菜单 2：知识治理与权限 */
-        <>
-          <button
-            type="button"
-            className={styles.submenuHeader}
-            data-testid="page-submenu-back"
-            onClick={() => onViewChange("root")}
-          >
-            <ChevronLeftIcon className={styles.submenuBackIcon} />
-            <span>知识治理与权限</span>
-          </button>
-
-          <div className={styles.section} role="group" aria-label="知识治理">
-            <div className={styles.statusRow}>
-              <span className={styles.statusLabel}>验证状态</span>
-              <Badge tone={review.tone}>{review.label}</Badge>
-            </div>
-
-            {reviewState !== "verified" && (
-              <div className={styles.presetBlock}>
-                <span className={styles.presetLabel}>验证有效期</span>
-                <div className={styles.presetPills} role="group" aria-label="验证有效期">
-                  {VERIFY_DAY_PRESETS.map((days) => {
-                    const active = verifyDueDays === days;
-                    return (
-                      <button
-                        key={days}
-                        type="button"
-                        className={styles.presetPill}
-                        data-active={active ? "true" : undefined}
-                        aria-pressed={active}
-                        disabled={!canEdit || reviewBusy}
-                        onClick={() => onChangeVerifyDueDays(days)}
-                      >
-                        {days}天
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              disabled={!canEdit || reviewBusy}
-              data-testid="page-verify-btn"
-              title="已验证的页面或数据库受风险分级保护，Agent 修改必须经人工审批"
-              onClick={() =>
-                runAndClose(() => onUpdateReviewState(reviewState === "verified" ? "draft" : "verified"))
-              }
-            >
-              <span className={styles.itemIcon}>
-                <VerifiedIcon />
-              </span>
-              <span className={styles.itemLabel}>
-                {verifyLabel}
-              </span>
-            </button>
-
-            {reviewState !== "stale" && (
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.item}
-                disabled={!canEdit || reviewBusy}
-                data-testid="page-stale-btn"
-                title="标记为已过期并送入收件箱「过期知识」分栏等待人工复盘"
-                onClick={() => runAndClose(() => onUpdateReviewState("stale"))}
-              >
-                <span className={styles.itemIcon}>
-                  <StaleIcon />
-                </span>
-                <span className={styles.itemLabel}>{staleLabel}</span>
-              </button>
-            )}
-          </div>
-
-          <hr className={styles.divider} role="separator" />
-
-          <div className={styles.section} role="group" aria-label="权限管理">
-            {!isCollection && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={locked}
-                className={styles.item}
-                disabled={!canEdit}
-                data-testid="page-toggle-lock"
-                onClick={() => onUpdatePageStyle({ locked: !locked })}
-              >
-                <span className={styles.itemIcon}><LockIcon /></span>
-                <span className={styles.itemLabel}>锁定页面</span>
-                <span className={styles.switchTrack} data-checked={locked ? "true" : "false"} aria-hidden="true">
-                  <span className={styles.switchThumb} />
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              data-testid="page-block-acl-btn"
-              title="管理当前节点的成员授权与块级权限例外表"
-              onClick={() => runAndClose(onOpenBlockAcl)}
-            >
-              <span className={styles.itemIcon}>
-                <BlockAclIcon />
-              </span>
-              <span className={styles.itemLabel}>块级权限例外</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              data-testid="page-permissions-btn"
-              title="查看当前节点的主体与动作权限矩阵及上级继承链"
-              onClick={() => runAndClose(onOpenPermissions)}
-            >
-              <span className={styles.itemIcon}>
-                <ShieldIcon />
-              </span>
-              <span className={styles.itemLabel}>权限与继承链</span>
-            </button>
-          </div>
-        </>
-      ) : (
-        /* 主视图：紧凑 ≤12 行，零内部滚动条 */
-        <>
-          {!isCollection && (
-            <div className={styles.fontBar} role="group" aria-label="页面字体风格">
-              {FONT_OPTIONS.map((opt) => {
-                const selected = font === opt.id;
-                return (
+          {view === "appearance" ? (
+            <>
+              <div className={styles.fontBar} role="group" aria-label="页面字体风格">
+                {FONT_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
+                    role="menuitemradio"
                     className={styles.fontOption}
-                    data-active={selected ? "true" : undefined}
-                    aria-pressed={selected}
-                    aria-label={opt.label}
-                    title={opt.label}
+                    aria-checked={font === opt.id}
                     disabled={!canEdit}
                     data-testid={`page-font-${opt.id}`}
                     onClick={() => onUpdatePageStyle({ font: opt.id })}
                   >
-                    <span className={`${styles.fontSample} ${opt.sampleClass}`} aria-hidden="true">{opt.sample}</span>
+                    <span className={`${styles.fontSample} ${opt.sampleClass}`} aria-hidden="true">Ag</span>
+                    <span>{opt.label}</span>
                   </button>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+              <div className={styles.section} role="group" aria-label="布局设置">
+                {action("small-text")}
+                {action("full-width")}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className={styles.section} role="group" aria-label="知识治理">
+                <div className={styles.statusRow}>
+                  <span className={styles.statusLabel}>验证状态</span>
+                  <Badge tone={review.tone}>{review.label}</Badge>
+                </div>
+
+                {reviewState !== "verified" && (
+                  <div className={styles.presetBlock}>
+                    <span className={styles.presetLabel}>验证有效期</span>
+                    <div className={styles.presetPills} role="group" aria-label="验证有效期">
+                      {VERIFY_DAY_PRESETS.map((days) => {
+                        const active = verifyDueDays === days;
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            className={styles.presetPill}
+                            data-active={active ? "true" : undefined}
+                            aria-pressed={active}
+                            disabled={!canEdit || reviewBusy}
+                            onClick={() => onChangeVerifyDueDays(days)}
+                          >
+                            {days}天
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                {action("verify")}
+                {action("stale")}
+              </div>
+
+              <hr className={styles.divider} role="separator" />
+
+              <div className={styles.section} role="group" aria-label="权限管理">
+                {action("lock-page")}
+                {action("block-acl")}
+                {action("permissions")}
+              </div>
+            </>
           )}
-
-          <div className={styles.section} role="group" aria-label="页面操作">
-            {onOpenShare && (
-              <button
-                type="button"
-                role="menuitem"
-                className={`${styles.item} ${styles.compactOnly}`}
-                onClick={openShare}
-              >
-                <span className={styles.itemIcon}><ShareIcon /></span>
-                <span className={styles.itemLabel}>公开分享</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={isFavorite}
-              className={`${styles.item} ${styles.compactOnly}`}
-              onClick={onToggleFavorite}
-            >
-              <span className={styles.itemIcon}><StarIcon filled={isFavorite} /></span>
-              <span className={styles.itemLabel}>{favoriteLabel}</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              data-testid="topbar-copy-link"
-              onClick={onCopyLink}
-            >
-              <span className={styles.itemIcon}>
-                {copiedLink ? <CheckIcon /> : <LinkIcon />}
-              </span>
-              <span className={styles.itemLabel}>
-                {copiedLink ? "已复制链接" : "复制链接"}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              disabled={duplicating}
-              data-testid="page-duplicate-btn"
-              title="在同级目录复制当前页面及其全部内容"
-              onClick={() => runAndClose(onDuplicate)}
-            >
-              <span className={styles.itemIcon}>
-                <CopyIcon />
-              </span>
-              <span className={styles.itemLabel}>创建副本</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              disabled={!canEdit}
-              data-testid="page-move-btn"
-              title="移动到其他父页面或空间根目录"
-              onClick={() => runAndClose(onMove)}
-            >
-              <span className={styles.itemIcon}>
-                <MoveIcon />
-              </span>
-              <span className={styles.itemLabel}>移动到…</span>
-            </button>
+        </>
+      ) : (
+        <>
+          <div className={styles.section} role="group" aria-label="快捷操作">
+            {action("share", true)}
+            {action("favorite", true)}
+            {action("copy-link")}
+            {action("duplicate")}
+            {action("move")}
           </div>
 
           <hr className={styles.divider} role="separator" />
 
-          <div className={styles.section} role="group" aria-label="设置与治理">
-            {!isCollection && (
-              <button
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                className={styles.item}
-                data-testid="page-submenu-appearance"
-                onClick={() => onViewChange("appearance")}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight") {
-                    e.preventDefault();
-                    onViewChange("appearance");
-                  }
-                }}
-              >
-                <span className={styles.itemIcon}>
-                  <AppearanceIcon />
-                </span>
-                <span className={styles.itemLabel}>外观与布局</span>
-                <ChevronRightIcon className={styles.itemChevron} />
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitem"
-              aria-haspopup="menu"
-              className={styles.item}
-              data-testid="page-submenu-governance"
-              onClick={() => onViewChange("governance")}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowRight") {
-                  e.preventDefault();
-                  onViewChange("governance");
-                }
-              }}
-            >
-              <span className={styles.itemIcon}>
-                <ShieldIcon />
-              </span>
-              <span className={styles.itemLabel}>知识治理与权限</span>
-              <Badge className={styles.compactOnly} tone={review.tone}>{review.label}</Badge>
-              <ChevronRightIcon className={styles.itemChevron} />
-            </button>
+          <div className={styles.section} role="group" aria-label="页面配置">
+            {action("appearance")}
+            {action("governance")}
           </div>
 
           <hr className={styles.divider} role="separator" />
 
-          <div className={styles.section} role="group" aria-label="记录与导入导出">
-            {!onOpenInspector && (
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.item}
-                aria-pressed={auditActive || undefined}
-                data-testid="page-audit-btn"
-                title={auditShortcut ? `页面动态 (${auditShortcut})` : "页面动态"}
-                onClick={() => runAndClose(onTogglePanel)}
-              >
-                <span className={styles.itemIcon}><ActivityIcon /></span>
-                <span className={styles.itemLabel}>页面动态</span>
-                {auditShortcut && <kbd className="ui-shortcut-hint">{auditShortcut}</kbd>}
-              </button>
-            )}
-
-            {!isCollection && (
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.item}
-                aria-pressed={historyActive || undefined}
-                data-testid="page-history-btn"
-                title="查看历史版本快照并按需恢复"
-                onClick={openHistory}
-              >
-                <span className={styles.itemIcon}>
-                  <HistoryIcon />
-                </span>
-                <span className={styles.itemLabel}>页面历史</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              disabled={importDisabled}
-              data-testid="page-import-btn"
-              title="导入单篇 Markdown（新建文档）"
-              onClick={() => runAndClose(onImportMarkdown)}
-            >
-              <span className={styles.itemIcon}>
-                <ImportIcon />
-              </span>
-              <span className={styles.itemLabel}>导入 Markdown</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              disabled={exportDisabled}
-              data-testid="page-export-btn"
-              onClick={() => runAndClose(onOpenExport)}
-            >
-              <span className={styles.itemIcon}>
-                <ExportIcon />
-              </span>
-              <span className={styles.itemLabel}>导出…</span>
-            </button>
-          </div>
-
-          <hr className={styles.divider} role="separator" />
-
-          <div className={styles.section} role="group" aria-label="危险操作">
-            <button
-              type="button"
-              role="menuitem"
-              className={`${styles.item} ${styles.itemDanger}`}
-              disabled={!canEdit}
-              data-testid="page-trash-btn"
-              onClick={() => runAndClose(onTrash)}
-            >
-              <span className={styles.itemIcon}>
-                <TrashIcon />
-              </span>
-              <span className={styles.itemLabel}>移至回收站</span>
-            </button>
+          <div className={styles.section} role="group" aria-label="内容与归档">
+            {action("audit")}
+            {action("history")}
+            {action("import-md")}
+            {action("export")}
+            {action("trash")}
           </div>
 
           {showFooter && (

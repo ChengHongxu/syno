@@ -2,7 +2,7 @@ import { memo, Suspense, useCallback, useEffect, useRef, useState, useSyncExtern
 import type { RefObject } from "react";
 import { Button, IconButton } from "@syno/ui";
 import { AgentIcon, Columns2Icon, CommentIcon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
-import { resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
+import { matchesKeybinding, resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { DISPATCH_TASK_LABEL, formatReviewState, UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import { formatShortcut } from "../../lib/shortcuts.ts";
@@ -70,6 +70,10 @@ export interface TopBarProps {
   onOpenExport: () => void;
 }
 
+const DISPATCH_SHORTCUT = "Alt+Shift+D";
+const getDispatchShortcut = () => Object.values(resolveEffectiveKeybindings()).includes(DISPATCH_SHORTCUT)
+  ? ""
+  : formatShortcut(DISPATCH_SHORTCUT);
 const getInspectorShortcut = () => formatShortcut(resolveEffectiveKeybindings()["panel.audit"]);
 
 const TopBar = memo(function TopBar({
@@ -131,7 +135,7 @@ const TopBar = memo(function TopBar({
   const closeMenu = useCallback(() => {
     onSetShowMenu(false);
     const trigger = opener === "governance" ? reviewButtonRef : moreButtonRef;
-    trigger.current?.focus();
+    (trigger.current ?? moreButtonRef.current)?.focus();
   }, [opener, onSetShowMenu, moreButtonRef]);
   const toggleMenu = (trigger: PageMenuTrigger) => {
     if (trigger === expandedTrigger) {
@@ -143,10 +147,25 @@ const TopBar = memo(function TopBar({
     onSetShowMenu(true);
   };
   const inspectorShortcut = useSyncExternalStore(subscribeKeybindings, getInspectorShortcut, getInspectorShortcut);
-  const review = formatReviewState(currentReviewState);
+  const dispatchShortcut = useSyncExternalStore(subscribeKeybindings, getDispatchShortcut, getDispatchShortcut);
+  const reviewLabel = currentReviewState === "verified" || currentReviewState === "stale"
+    ? formatReviewState(currentReviewState).label
+    : null;
   const isCollection = activeNode?.type === "collection";
   const inspectorOpen = onOpenInspector ? activeInspectorTab != null : rightPanel === "audit";
   const separator = <span className={`${styles.breadcrumbSep} ${topBarStyles.separator}`} aria-hidden="true">/</span>;
+
+  useEffect(() => {
+    if (!activeNode || !dispatchShortcut || showMenu) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || !matchesKeybinding(event, DISPATCH_SHORTCUT)) return;
+      if (document.querySelector('[aria-modal="true"], dialog:modal, [role="dialog"]:popover-open')) return;
+      event.preventDefault();
+      onDispatchAgent();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeNode, dispatchShortcut, showMenu, onDispatchAgent]);
 
   // ⋯ 菜单点外面关闭 / Escape 也关
   useEffect(() => {
@@ -236,20 +255,23 @@ const TopBar = memo(function TopBar({
         {!isCollection && activeNode.type !== "record" && (
           <span className={styles.statusAnchor} aria-hidden />
         )}
-        <button
-          ref={reviewButtonRef}
-          type="button"
-          className={`${styles.topbarActionBtn} ${topBarStyles.hide} ${topBarStyles.review}`}
-          data-testid="topbar-review-badge"
-          data-page-menu
-          aria-label={`${review.label}，打开知识治理与权限`}
-          aria-haspopup="menu"
-          aria-expanded={expandedTrigger === "governance"}
-          title="知识治理与权限"
-          onClick={() => toggleMenu("governance")}
-        >
-          <span className="ui-badge" data-tone={review.tone}>{review.label}</span>
-        </button>
+        {reviewLabel && (
+          <button
+            ref={reviewButtonRef}
+            type="button"
+            className={`${styles.topbarActionBtn} ${topBarStyles.review}`}
+            data-testid="topbar-review-badge"
+            data-review-state={currentReviewState}
+            data-page-menu
+            aria-label={`${reviewLabel}，打开知识治理与权限`}
+            aria-haspopup="menu"
+            aria-expanded={expandedTrigger === "governance"}
+            title="知识治理与权限"
+            onClick={() => toggleMenu("governance")}
+          >
+            <span className={topBarStyles.capsule}>{reviewLabel}</span>
+          </button>
+        )}
         {defaultSpaceId && (
           <Button
             variant="ghost"
@@ -280,17 +302,16 @@ const TopBar = memo(function TopBar({
             <span className={`${styles.topbarBadge} ${topBarStyles.hide}`} data-testid="topbar-comments-badge">{openCommentCount}</span>
           </Button>
         )}
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          className={styles.topbarActionBtn}
+          className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
           onClick={onDispatchAgent}
-          title={DISPATCH_TASK_LABEL}
+          title={dispatchShortcut ? `${DISPATCH_TASK_LABEL} (${dispatchShortcut})` : DISPATCH_TASK_LABEL}
           aria-label={DISPATCH_TASK_LABEL}
+          aria-keyshortcuts={dispatchShortcut ? DISPATCH_SHORTCUT : undefined}
         >
-          <AgentIcon size={16} />
-          {!narrow && <span className={styles.topbarActionLabel}>{DISPATCH_TASK_LABEL}</span>}
-        </Button>
+          <AgentIcon />
+        </button>
         <button
           type="button"
           className={`${styles.topbarIconBtn} ${topBarStyles.hide}`}
@@ -306,16 +327,17 @@ const TopBar = memo(function TopBar({
         <button
           ref={editedButtonRef}
           type="button"
-          className={styles.topbarActionBtn}
+          className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
           data-testid="topbar-edited-time"
           data-active={inspectorOpen ? "true" : undefined}
           aria-expanded={inspectorOpen}
           aria-label={inspectorOpen ? "关闭文档面板" : "打开文档面板"}
+          aria-description={openCommentCount > 0 ? `${openCommentCount} 条未解决评论` : undefined}
           title={`文档面板 (${inspectorShortcut})`}
           onClick={() => (onOpenInspector ?? onTogglePanel)()}
         >
           <Columns2Icon />
-          {!narrow && <span className={styles.topbarActionLabel}>文档面板</span>}
+          {openCommentCount > 0 && <span className={topBarStyles.commentDot} aria-hidden="true" />}
         </button>
         <div className={styles.menuWrap} data-page-menu>
           <IconButton
@@ -339,20 +361,23 @@ const TopBar = memo(function TopBar({
                 isFavorite={isFavorite}
                 onToggleFavorite={onToggleFavorite}
                 onOpenShare={defaultSpaceId ? onOpenShare : undefined}
+                onDispatchAgent={onDispatchAgent}
+                dispatchShortcut={dispatchShortcut}
                 isCollection={isCollection}
                 pageStyle={activePageStyle}
                 onUpdatePageStyle={onUpdatePageStyle}
                 reviewState={currentReviewState}
                 verifyDueDays={verifyDueDays}
                 onChangeVerifyDueDays={onChangeVerifyDueDays}
-                onUpdateReviewState={onUpdateReviewState}
+                onUpdateReviewState={(state) => {
+                  if (state === "draft" && opener === "governance") moreButtonRef.current?.focus();
+                  onUpdateReviewState(state);
+                }}
                 reviewBusy={reviewBusy || busy !== null}
                 copiedLink={copiedLink}
                 duplicating={duplicating}
                 importDisabled={!defaultSpaceId || busy !== null}
                 exportDisabled={busy !== null || singleExporting}
-                rightPanel={rightPanel}
-                activeInspectorTab={activeInspectorTab}
                 onOpenInspector={onOpenInspector}
                 onCopyLink={onCopyLink}
                 onDuplicate={onDuplicate}
