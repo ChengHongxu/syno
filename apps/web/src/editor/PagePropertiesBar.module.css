@@ -11,6 +11,7 @@
 .summary {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-xs);
 }
 
@@ -91,7 +92,7 @@
 
 .toggleBtn {
   display: inline-flex;
-  flex-shrink: 4;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--space-6);
   min-inline-size: 0;

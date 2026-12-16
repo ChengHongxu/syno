@@ -563,9 +563,13 @@ test("normalizes tag writes, counts inherited tags and renames tags across edita
   });
   const response = await contract("/tags/list", { query: "架", space_ref: spaceRef(space.id) });
   assert.equal(response.statusCode, 200, response.body);
-  assert.deepEqual(response.json().data.tags, [{ tag: "架构", nodeCount: 2, memoryCount: 1, totalCount: 3 }]);
-  const nodesOnly = await op<{ tags: unknown[] }>("tag.list", { query: "架", spaceId: space.id, includeMemories: false });
-  assert.deepEqual(nodesOnly.tags, [{ tag: "架构", nodeCount: 2, memoryCount: 0, totalCount: 2 }]);
+  assert.deepEqual(response.json().data, {
+    tags: [{ tag: "架构", nodeCount: 2, memoryCount: 1, totalCount: 3, color: null }], colors: {},
+  });
+  const nodesOnly = await op("tag.list", { query: "架", spaceId: space.id, includeMemories: false });
+  assert.deepEqual(nodesOnly, {
+    tags: [{ tag: "架构", nodeCount: 2, memoryCount: 0, totalCount: 2, color: null }], colors: {},
+  });
   const rename = await op("tag.rename", { fromTag: "#架构", toTag: "idea" });
   assert.deepEqual(rename, { fromTag: "架构", toTag: "idea", updatedSpaces: 1, updatedNodes: 1, updatedMemories: 1 });
   const next = await op<{ node: TagNode }>("node.get", { nodeId: node.id });

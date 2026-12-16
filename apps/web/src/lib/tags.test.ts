@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TAG_COLOR_OPTIONS, defaultTagColor, resolveTagColor, extractCaptureTags, hasAllTags, normalizeTags, parseTagQuery } from "./tags.ts";
+import { TAG_COLOR_OPTIONS, appendTagValues, defaultTagColor, resolveTagColor, extractCaptureTags, hasAllTags, normalizeTags, parseTagQuery } from "./tags.ts";
 
 test("normalizes tags like the server and preserves case and Unicode", () => {
   assert.deepEqual(normalizeTags([" ## 工作  ", "工作", "#  read   later", "#", 5, "Idea", "idea", "a\tb"]),
     ["工作", "read later", "Idea", "idea"]);
   assert.deepEqual(normalizeTags(["👋".repeat(64), "👋".repeat(65)]), ["👋".repeat(64)]);
   assert.deepEqual(normalizeTags(null), []);
+});
+
+test("appends new values even when the existing list contains duplicates", () => {
+  assert.deepEqual(appendTagValues(["old", "old"], " new，new, old "), ["old", "new"]);
+  assert.equal(appendTagValues(["old", "old"], "old,  "), null);
 });
 
 test("extracts standalone search tags and keeps fragments inside words and URLs", () => {

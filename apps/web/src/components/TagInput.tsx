@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { dismissOverlayOnEscape, registerOverlay } from "@syno/ui";
-import { MAX_TAGS, TAG_COLOR_OPTIONS, normalizeTag, resolveTagColor, tagColorStyle, type TagColor } from "../lib/tags.ts";
+import { MAX_TAGS, TAG_COLOR_OPTIONS, appendTagValues, normalizeTag, resolveTagColor, tagColorStyle, type TagColor } from "../lib/tags.ts";
 import { setTagColor, useWorkspaceTags } from "../lib/useWorkspaceTags.ts";
 import styles from "./TagInput.module.css";
 
@@ -25,6 +25,7 @@ export function TagInput({ token, value, onChange, inheritedTags = [], placehold
   const [active, setActive] = useState(-1);
   const [error, setError] = useState("");
   const workspaceTags = token !== undefined;
+  const ownTags = workspaceTags ? value : [...new Set(value)];
   const { tags, colors } = useWorkspaceTags(open || value.length || inheritedTags.length ? token ?? null : null,
     100, 0, open && !readOnly && !disabled ? draft : "");
   const suggestions = tags.map(({ tag }) => tag).filter((tag) =>
@@ -46,8 +47,8 @@ export function TagInput({ token, value, onChange, inheritedTags = [], placehold
   }
 
   function commitLocal() {
-    const next = [...new Set([...value, ...draft.split(/[,，]/).map((item) => item.trim()).filter(Boolean)])];
-    if (next.length > value.length) onChange(next);
+    const next = appendTagValues(value, draft);
+    if (next) onChange(next);
     setDraft("");
   }
 
@@ -93,8 +94,8 @@ export function TagInput({ token, value, onChange, inheritedTags = [], placehold
 
   return (
     <div className={styles.tags} role="group" aria-label={label} aria-busy={busy || undefined}>
-      {[...value, ...inheritedTags.filter((tag) => !value.includes(tag))].map((tag, index) => {
-        const inherited = index >= value.length;
+      {[...ownTags, ...inheritedTags.filter((tag) => !ownTags.includes(tag))].map((tag, index) => {
+        const inherited = index >= ownTags.length;
         const color = resolveTagColor(tag, colors);
         const text = workspaceTags ? `#${tag}` : tag;
         return (

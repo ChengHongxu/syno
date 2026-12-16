@@ -36,6 +36,16 @@ export function normalizeTags(input: unknown): string[] {
   return [...new Set(tags.filter(Boolean))];
 }
 
+export function appendTagValues(current: readonly string[], draft: string): string[] | null {
+  const tags = new Set(current);
+  const previousSize = tags.size;
+  for (const item of draft.split(/[,，]/)) {
+    const tag = item.trim();
+    if (tag) tags.add(tag);
+  }
+  return tags.size > previousSize ? [...tags] : null;
+}
+
 const TAG_TOKEN = /(?<!\S)#(?:"([^"\r\n]*)("|(?=[\r\n]|$))|([^"\s,，。！？；、]+))/gu;
 
 interface TagSpan {

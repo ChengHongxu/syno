@@ -90,6 +90,7 @@ test("旧 tag 属性可原子归并，超限或无效值保留原属性", () => 
     tags: ["工作", "研发", "带空格的 标签"], tag: null,
   });
   assert.deepEqual(mergePageTags([], "读书", true), { tags: ["读书"], tag: null });
+  assert.deepEqual(mergePageTags(["old", "old"], ["old", "new", "new"], true), { tags: ["old", "new"], tag: null });
   assert.equal(mergePageTags([], ["a\tb"], true), null);
   assert.equal(mergePageTags([], Array.from({ length: 51 }, (_, i) => `tag ${i}`), true), null);
 });
@@ -100,4 +101,20 @@ test("旧 tag 行保留原值并提供归并按钮", () => {
   const custom = renderToStaticMarkup(createElement(PropertyRowEditor, { ...row, propKey: "aliases" }));
   assert.match(custom, /data-color="\w+"[^>]*><span>原值<\/span>/);
   assert.doesNotMatch(custom, /归并到标签/);
+});
+
+test("旧 tag 的非字符串值保持原样，且不能一键归并", () => {
+  for (const [value, kind] of [[{ nested: "原值" }, "text"], [["标签", { nested: "原值" }], "tags"], [42, "number"], [true, "checkbox"]] as const) {
+    assert.equal(mergePageTags(["已有"], value, true), null);
+    const markup = renderToStaticMarkup(createElement(PropertyRowEditor, {
+      propKey: "tag", value, kind, readOnly: false, onMerge() {}, onCommit() {}, onDelete() {},
+    }));
+    assert.doesNotMatch(markup, /归并到标签|\[object Object\]/);
+    assert.match(markup, /readOnly=""/i);
+    assert.ok(markup.includes(`value="${JSON.stringify(value).replaceAll('"', "&quot;")}"`));
+    const summary = renderToStaticMarkup(createElement(PagePropertiesBar, {
+      token: "", props: { tag: value }, onUpdateProps() {},
+    }));
+    assert.doesNotMatch(summary, /\[object Object\]/);
+  }
 });

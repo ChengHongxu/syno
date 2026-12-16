@@ -72,9 +72,13 @@ export function isTagPropertyKey(key: string): boolean {
   return ["tag", "tags", "标签"].includes(key.trim().toLowerCase());
 }
 
+function isTagValue(value: unknown): value is string | string[] {
+  return typeof value === "string" || (Array.isArray(value) && value.every((item) => typeof item === "string"));
+}
+
 export function mergePageTags(current: readonly string[], input: unknown, legacy = false) {
-  if (input == null || (typeof input === "object" && !Array.isArray(input))) return null;
-  const values = Array.isArray(input) ? toStringList(input) : String(input).split(/[,，]/).map((part) => part.trim()).filter(Boolean);
+  if (!isTagValue(input)) return null;
+  const values = (typeof input === "string" ? input.split(/[,，]/) : input).map((part) => part.trim()).filter(Boolean);
   const additions = values.map(normalizeTag);
   const tags = [...new Set([...current, ...additions])];
   if (additions.includes("") || tags.length > MAX_TAGS) return null;
@@ -102,12 +106,14 @@ interface PropertyRowEditorProps {
 export function PropertyRowEditor({
   propKey,
   value,
-  kind,
+  kind: propType,
   readOnly,
   onCommit,
   onDelete,
   onMerge,
 }: PropertyRowEditorProps) {
+  const preserveLegacyValue = propKey === "tag" && !isTagValue(value);
+  const kind = preserveLegacyValue ? "text" : propType;
   const [draft, setDraft] = useState(() =>
     kind === "date" ? toDisplayString(value).slice(0, 10) : toDisplayString(value),
   );
@@ -117,7 +123,7 @@ export function PropertyRowEditor({
   }, [value, kind]);
 
   const commitTextOrNumber = () => {
-    if (readOnly) return;
+    if (readOnly || preserveLegacyValue) return;
     if (kind === "number") {
       const trimmed = draft.trim();
       if (!trimmed) {
@@ -192,6 +198,7 @@ export function PropertyRowEditor({
             className={styles.inlineInput}
             value={draft}
             disabled={readOnly}
+            readOnly={preserveLegacyValue}
             onChange={(e) => setDraft(e.target.value)}
             onBlur={commitTextOrNumber}
             onKeyDown={(e) => {
@@ -207,7 +214,7 @@ export function PropertyRowEditor({
 
       {!readOnly && (
         <div className={styles.rowActions}>
-          {propKey === "tag" && onMerge && (
+          {propKey === "tag" && !preserveLegacyValue && onMerge && (
             <button type="button" className={styles.mergeBtn} onClick={() => onMerge(value)}>归并到标签</button>
           )}
           <button type="button" className={styles.deleteBtn} onClick={onDelete} aria-label={`删除属性 ${propKey}`}>
@@ -248,7 +255,7 @@ export default function PagePropertiesBar({
       .map(([key, value]) => ({
         key,
         value,
-        kind: inferPropType(value),
+        kind: key === "tag" && !isTagValue(value) ? "text" : inferPropType(value),
       }));
   }, [props]);
 
