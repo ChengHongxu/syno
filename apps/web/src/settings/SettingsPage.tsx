@@ -1,9 +1,10 @@
 import { IconButton } from "@syno/ui";
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import { XIcon } from "../components/icons.tsx";
 import { WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import type { ThemePref } from "../lib/theme.ts";
 import { AppLink } from "../router/AppLink.tsx";
+import { navigate } from "../router/router.ts";
 import { filterSettingsGroups, normalizeSettingsTab, SETTINGS_GROUPS, settingsSection, singleMatchingSettingsTab, type SettingsTab } from "./settings-navigation.ts";
 import styles from "./WorkspaceSettingsModal.module.css";
 
@@ -40,8 +41,8 @@ export interface SettingsPageProps {
   onNavigateNode?: (nodeId: string) => void;
   onDataChanged?: () => void;
   onImported?: (rootNodeId: string | null, targetSpaceId: string) => void;
-  onSelectTab?: (tab: SettingsTab) => void;
-  embedded?: boolean;
+  onSelectTab?: (tab: SettingsTab, principalId?: string | null) => void;
+  onOpenSpaceSettingsLink?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 const noop = () => {};
@@ -67,9 +68,9 @@ const NAV_PATHS: Record<ReturnType<typeof settingsSection>, string> = {
 export function SettingsPage({
   token, spaceId = null, spaceName = "", initialTab, initialObject = null, initialPrincipalId = null,
   busyImport, themePref, onChangeTheme, spaces, onRefreshSpaces, onTagsChanged, onClose,
-  onPickVault, onNavigateNode, onDataChanged, onImported, onSelectTab, embedded = false,
+  onPickVault, onNavigateNode, onDataChanged, onImported, onSelectTab, onOpenSpaceSettingsLink,
 }: SettingsPageProps) {
-  const initialSelection = normalizeSettingsTab(initialTab ?? (embedded ? "general" : "preferences"));
+  const initialSelection = normalizeSettingsTab(initialTab ?? "general");
   const [tab, setTab] = useState(initialSelection);
   const [permissionPrincipal, setPermissionPrincipal] = useState(initialPrincipalId);
   const [searchQuery, setSearchQuery] = useState("");
@@ -93,10 +94,10 @@ export function SettingsPage({
   }, [initialSelection]);
   useEffect(() => setPermissionPrincipal(initialPrincipalId), [initialObject, initialPrincipalId]);
 
-  function selectTab(next: SettingsTab) {
+  function selectTab(next: SettingsTab, principalId: string | null = null) {
     if (next === tab) return;
     setTab(next);
-    onSelectTab?.(next);
+    onSelectTab?.(next, principalId);
   }
 
   function search(value: string) {
@@ -106,12 +107,12 @@ export function SettingsPage({
   }
 
   function navigateNode(nodeId: string) {
-    if (embedded) close();
+    close();
     onNavigateNode?.(nodeId);
   }
 
   return (
-    <div className={`${styles.page} ${embedded ? styles.embedded : ""}`} data-testid={embedded ? "workspace-settings-modal" : "settings-page"}>
+    <div className={styles.page} data-testid="workspace-settings-modal">
       <nav ref={navRef} className={styles.sidebar} aria-label="系统设置导航">
         <div className={styles.sidebarHeader}><h2 className={styles.sidebarTitle}>系统设置</h2></div>
         <div className={styles.searchBox}>
@@ -149,26 +150,15 @@ export function SettingsPage({
           {groups.map((entry) => (
             <div key={entry.label} className={styles.group} role="group" aria-label={entry.label}>
               <p className={styles.groupLabel}>{entry.label}</p>
-              {entry.items.map((item) => {
-                const props = {
-                  className: styles.tabBtn,
-                  "aria-current": section === item.id ? "page" as const : undefined,
-                  "aria-controls": panelId,
-                  "data-testid": `settings-tab-${item.id}`,
-                  children: <>
-                    <svg className={styles.tabIcon} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d={NAV_PATHS[item.id]} />
-                    </svg>
-                    <span className={styles.tabLabel}>{item.label}</span>
-                  </>,
-                };
-                return embedded ? (
-                  <button key={item.id} {...props} type="button" onClick={() => selectTab(item.id)} />
-                ) : (
-                  <AppLink key={item.id} {...props} to={{ kind: "settings", section: item.id, spaceId: spaceId ?? undefined }}
-                    onClick={(event) => { event.preventDefault(); selectTab(item.id); }} />
-                );
-              })}
+              {entry.items.map((item) => (
+                <button key={item.id} type="button" className={styles.tabBtn} onClick={() => selectTab(item.id)}
+                  aria-current={section === item.id ? "page" : undefined} aria-controls={panelId} data-testid={`settings-tab-${item.id}`}>
+                  <svg className={styles.tabIcon} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={NAV_PATHS[item.id]} />
+                  </svg>
+                  <span className={styles.tabLabel}>{item.label}</span>
+                </button>
+              ))}
             </div>
           ))}
         </div>
@@ -184,28 +174,32 @@ export function SettingsPage({
             </span>
             {group && <p className={styles.contentScope}>{group.scope}</p>}
           </div>
-          {embedded && (
-            <IconButton type="button" size="sm" onClick={close} aria-label={`关闭${WORKSPACE_LABEL}设置`} title="关闭 (Esc)">
-              <XIcon size={16} />
-            </IconButton>
-          )}
+          <IconButton type="button" size="sm" onClick={close} aria-label={`关闭${WORKSPACE_LABEL}设置`} title="关闭 (Esc)">
+            <XIcon size={16} />
+          </IconButton>
         </div>
         <div id={panelId} className={styles.panelHost} data-testid={`settings-panel-${section}`}>
           <Suspense fallback={<div className={styles.loading} role="status">加载中…</div>}>
             {section === "account" && <AccountPanel token={token} />}
             {section === "preferences" && <PreferencesPanel token={token} themePref={themePref} onChangeTheme={onChangeTheme} />}
             {section === "general" && <WorkspaceGeneralPanel token={token} />}
-            {section === "spaces" && <SpacesPanel token={token} spaceId={spaceId} embedded={embedded} onNavigate={onClose} onSpaceChanged={onRefreshSpaces} />}
-            {section === "members" && <MembersPanel token={token} embedded={embedded} onOpenPermissions={(principalId) => {
+            {section === "spaces" && (
+              <SpacesPanel token={token} spaceId={spaceId} embedded onSpaceChanged={onRefreshSpaces}
+                onNavigate={(event?: MouseEvent<HTMLAnchorElement>) => { if (event) onOpenSpaceSettingsLink?.(event); }} />
+            )}
+            {section === "members" && <MembersPanel token={token} embedded onOpenPermissions={(principalId) => {
               setPermissionPrincipal(principalId);
-              selectTab("permissions");
+              selectTab("permissions", principalId);
             }} />}
-            {section === "tags" && <TagsPanel token={token} embedded={embedded} onRefreshSpaces={onRefreshSpaces} onTagsChanged={onTagsChanged} />}
+            {section === "tags" && <TagsPanel token={token} embedded onRefreshSpaces={onRefreshSpaces} onTagsChanged={onTagsChanged} />}
             {section === "agents" && (
               <div className={styles.legacyNotice}>
                 <h2>Agents</h2>
                 <p>在 Agents 页面管理 Agent、凭据及全局急停。</p>
-                <AppLink to={{ kind: "agents" }} onClick={onClose}>前往 Agents</AppLink>
+                <AppLink to={{ kind: "agents" }} onClick={(event) => {
+                  event.preventDefault();
+                  navigate({ kind: "agents" }, { replace: true, state: {} });
+                }}>前往 Agents</AppLink>
               </div>
             )}
             {section === "permissions" && (

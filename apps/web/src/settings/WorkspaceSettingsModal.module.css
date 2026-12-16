@@ -1,5 +1,6 @@
 .frame {
-  width: min(1140px, 100%);
+  width: min(1080px, calc(100vw - 48px));
+  height: min(820px, 88dvh);
 }
 
 .page {
@@ -13,10 +14,6 @@
   color: var(--ink);
   position: relative;
   outline: none;
-}
-
-.embedded {
-  height: min(760px, 88dvh);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop);
@@ -282,8 +279,8 @@
 }
 
 .panelHost {
-  width: min(100%, 880px);
-  align-self: flex-start;
+  width: min(100%, 760px);
+  align-self: center;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -311,17 +308,8 @@
 
 /* 窄屏适配：左侧栏折叠为顶部横向导航条 */
 @media (max-width: 767px) {
-  :global(.modal-overlay):has(> .frame) {
-    padding: 0;
-  }
-
   .page {
     flex-direction: column;
-  }
-
-  .embedded {
-    height: 100dvh;
-    border-radius: 0;
   }
 
   .sidebar {

@@ -1,4 +1,4 @@
-import { navigate, parseRoute, type PageRoute, type ParsedRoute, type Route } from "../../router/router.ts";
+import { buildRouteHref, navigate, parseRoute, type PageRoute, type ParsedRoute, type Route } from "../../router/router.ts";
 import type { InspectorTab } from "../DocumentInspector.tsx";
 import type { CategoryTab } from "../../proposals/ProposalInbox.tsx";
 import type { NavNode, SettingsTarget } from "./types.ts";
@@ -36,11 +36,11 @@ export function pageRoute(node: Pick<NavNode, "id" | "spaceId">, blockId?: strin
     : { kind: "shortPage", nodeId, blockId: blockId ?? undefined };
 }
 
-type ModalRoute = Extract<Route, { kind: "settings" | "spaceSettings" }>;
-type ModalState = { returnTo?: string; settings?: SettingsTarget };
+type ModalRoute = Extract<Route, { kind: "settings" }>;
+type ModalState = { returnTo?: string; backgroundState?: unknown; settings?: SettingsTarget };
 
 export function isModalRoute(route: ParsedRoute): route is ModalRoute {
-  return route.kind === "settings" || route.kind === "spaceSettings";
+  return route.kind === "settings";
 }
 
 export function getModalState(): ModalState {
@@ -55,8 +55,12 @@ export function getBackgroundRoute(route: ParsedRoute): ParsedRoute {
 
 export function openModalRoute(route: ModalRoute, current: ParsedRoute, settings?: SettingsTarget) {
   const replace = isModalRoute(current);
-  const returnTo = replace ? getModalState().returnTo : `${location.pathname}${location.search}${location.hash}`;
-  navigate(route, { replace, state: { returnTo, settings } });
+  const { returnTo, backgroundState } = replace ? getModalState() : {
+    returnTo: `${location.pathname}${location.search}${location.hash}`,
+    backgroundState: history.state,
+  };
+  // A hash change on close would make the editor jump back to its original anchor.
+  navigate(`${buildRouteHref(route)}${location.hash}`, { replace, state: { returnTo, backgroundState, settings } });
 }
 
 export function closeModalRoute() {

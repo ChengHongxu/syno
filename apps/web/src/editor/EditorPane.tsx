@@ -105,6 +105,7 @@ interface Props {
   onNodesChanged?: () => void;
   /** 嵌入模式（用于 RecordPeek / RecordFullPage：隐藏页面身份头部、封面、主标题与 MiniToc） */
   embedded?: boolean;
+  hideMiniToc?: boolean;
   /** 当前文档的在线主体列表变化时回调，用于侧栏的"Agent 在线" */
   onPresenceChange?: (present: PresenceEntry[]) => void;
   /** 页面级排版样式与锁定状态（来自节点 props.pageStyle） */
@@ -230,6 +231,7 @@ const EditorPane = memo(function EditorPane({
   onSaved,
   readOnly = false,
   embedded = false,
+  hideMiniToc = false,
   externalTitle,
   autoFocusTitle = false,
   onTitleAutoFocused,
@@ -1117,7 +1119,7 @@ const EditorPane = memo(function EditorPane({
           onError={collab.setLoadError}
         />
       </div>
-      {!embedded && editor && headings.length >= 2 && (
+      {!embedded && !hideMiniToc && editor && headings.length >= 2 && (
         <Suspense fallback={null}>
           <MiniToc editor={editor} bodyRef={bodyRef} headings={headings} />
         </Suspense>

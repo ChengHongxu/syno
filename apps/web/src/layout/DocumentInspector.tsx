@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState } from "react";
 import { BoltIcon, CommentIcon, HistoryIcon, LinkIcon, TocIcon, XIcon } from "../components/icons.tsx";
 import { scrollToEditorHeading, type EditorHeadingItem } from "../editor/headings.ts";
 import { callOp } from "../lib/api.ts";
-import { UNTITLED_PAGE_LABEL } from "../lib/domain-labels.ts";
 import AuditPanel from "./AuditPanel.tsx";
 import CommentsDrawer, { type CommentsDrawerProps } from "./CommentsDrawer.tsx";
 import { DocumentPanel } from "./DocumentPanel.tsx";
@@ -71,7 +70,7 @@ function InspectorPanel({
     <DocumentPanel narrow={narrow} onClose={onClose} aria-label="文档面板"
       data-testid="document-inspector" className={styles.panel} data-narrow={narrow || undefined}>
       <header className={styles.header}>
-        <h2>{nodeId ? (nodeTitle || UNTITLED_PAGE_LABEL) : "文档面板"}</h2>
+        <h2>文档面板</h2>
         <IconButton type="button" onClick={onClose} title="关闭文档面板" aria-label="关闭文档面板">
           <XIcon size={16} />
         </IconButton>

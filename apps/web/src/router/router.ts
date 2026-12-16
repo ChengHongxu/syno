@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useSyncExternalStore } from "react";
 
 const inboxCategories = ["proposals", "memories", "mentions", "stale", "failures"] as const;
 export type InboxCategory = typeof inboxCategories[number];
@@ -21,6 +21,7 @@ export type Route =
   | { kind: "showcase" };
 
 export type ParsedRoute = Route | { kind: "unknown" };
+export const RouteOverrideContext = createContext<ParsedRoute | null>(null);
 type RouteLocation = Pick<Location, "pathname" | "search" | "hash">;
 
 export function parseRoute({ pathname, search, hash }: RouteLocation): ParsedRoute {
@@ -104,7 +105,11 @@ const currentHref = () => `${location.pathname}${location.search}${location.hash
 export function navigate(to: Route | string, options?: { replace?: boolean; state?: unknown }): void {
   const before = location.href;
   const url = new URL(typeof to === "string" ? to : buildRouteHref(to), before);
-  if (url.origin !== location.origin || parseRoute(url).kind === "unknown") return;
+  const target = parseRoute(url);
+  if (url.origin !== location.origin || target.kind === "unknown") return;
+  // Background pages retry their automatic URL updates when the modal closes.
+  if (options?.replace === true && options.state === undefined && target.kind !== "settings" &&
+    target.kind !== "spaceSettings" && parseRoute(location).kind === "settings") return;
   const href = `${url.pathname}${url.search}${url.hash}`;
   if (href === currentHref() && options?.state === undefined) return;
   if (options?.replace || href === currentHref()) history.replaceState(options?.state ?? history.state, "", href);
@@ -148,12 +153,14 @@ export function canonicalRootHref(current: RouteLocation): string | undefined {
 }
 
 export function useRoute(): ParsedRoute {
+  const override = useContext(RouteOverrideContext);
   const route = useSyncExternalStore(subscribe, getRoute, () => HOME);
   useEffect(() => {
+    if (override) return;
     const href = canonicalRootHref(location);
     if (href) navigate(href, { replace: true });
-  }, [route]);
-  return route;
+  }, [override, route]);
+  return override ?? route;
 }
 
 const HOME: Route = { kind: "home" };
