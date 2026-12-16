@@ -50,6 +50,31 @@ test("collapses children by default and preserves sidebar sibling order when exp
     ["root", "database"]);
 });
 
+test("promotes a self-parented page while retaining its children", () => {
+  const self = { id: "self", title: "自环", parentId: "self", spaceId: "vault" };
+  const child = { id: "self-child", title: "子页", parentId: self.id, spaceId: "vault" };
+  const indexed = buildHomeLibrary([self, child], [], spaces, "vault");
+  assert.deepEqual(keys(homeLibraryRows(indexed, defaultOptions)), ["self"]);
+  const expanded = homeLibraryRows(indexed, { ...defaultOptions, expanded: new Set([self.id]) });
+  assert.deepEqual(expanded.map(({ node, depth }) => [node.id, depth]), [["self", 0], ["self-child", 1]]);
+  assert.equal(self.parentId, "self");
+});
+
+test("breaks one edge in a two-page cycle reached through a descendant", () => {
+  const pages: NavNode[] = [
+    { id: "leaf", title: "挂在环下的页面", parentId: "cycle-b", spaceId: "vault" },
+    { id: "cycle-a", title: "环 A", parentId: "cycle-b", spaceId: "vault" },
+    { id: "cycle-b", title: "环 B", parentId: "cycle-a", spaceId: "vault" },
+    { id: "another-leaf", title: "环 A 子页", parentId: "cycle-a", spaceId: "vault" },
+  ];
+  const indexed = buildHomeLibrary(pages, [], spaces, "vault");
+  const expanded = homeLibraryRows(indexed, { ...defaultOptions, expanded: new Set(["cycle-a", "cycle-b"]) });
+  assert.deepEqual(expanded.map(({ node, depth }) => [node.id, depth]), [
+    ["cycle-b", 0], ["leaf", 1], ["cycle-a", 1], ["another-leaf", 2],
+  ]);
+  assert.equal(homeLibraryRows(indexed, { ...defaultOptions, query: "环 a 子页" })[0]?.parentPath, "环 B / 环 A");
+});
+
 test("searches displayed titles and flattens matching descendants with same-space ancestor paths", () => {
   const rows = homeLibraryRows(library, { ...defaultOptions, query: " ｑ４ ReVIEW " });
   assert.deepEqual(rows.map(({ node, depth, expanded, parentPath }) => [node.id, depth, expanded, parentPath]), [

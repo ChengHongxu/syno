@@ -49,6 +49,23 @@ export function homeCardExcerpt(node: NavNode): string | null {
     : staticExcerpt(node);
 }
 
+function breakParentCycles(nodesById: Map<string, LibraryNode>) {
+  const visitedFrom = new Map<string, string>();
+  for (const start of nodesById.values()) {
+    let node: LibraryNode | undefined = start;
+    while (node && node.spaceId === start.spaceId) {
+      const previousStart = visitedFrom.get(node.id);
+      if (previousStart !== undefined) {
+        // Revisiting a node on this walk closes a cycle. Keep its children and make it a root.
+        if (previousStart === start.id) nodesById.set(node.id, { ...node, parentId: null });
+        break;
+      }
+      visitedFrom.set(node.id, start.id);
+      node = node.parentId ? nodesById.get(node.parentId) : undefined;
+    }
+  }
+}
+
 export function buildHomeLibrary(
   nodes: readonly NavNode[],
   recent: readonly NavNode[],
@@ -70,6 +87,7 @@ export function buildHomeLibrary(
     }
   }
 
+  breakParentCycles(nodesById);
   const byRecency = [...nodesById.values()].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   return { nodesById, byRecency, spaces: groupNodesBySpace([...nodesById.values()], defaultSpaceId) };
 }

@@ -580,7 +580,10 @@ span.disclosure { pointer-events: none; }
     display: none;
   }
   .mobileSpace { display: inline; }
-  .columnEdited { width: 11ch; }
+  .libraryTable { table-layout: auto; }
+  /* Keep long titles out of column sizing so the full edit date can fit. */
+  .pageCell { contain: inline-size; }
+  .columnEdited { width: 1%; }
   .sectionHeader { flex-wrap: wrap; }
   .agentActivity {
     grid-template-columns: 1fr;

@@ -27,7 +27,7 @@ import {
 import type { InboxCounts } from "../proposals/ProposalInbox.tsx";
 import { formatEditedFull, type NavNode, type SpaceRow } from "./shell/types.ts";
 import { AppLink } from "../router/AppLink.tsx";
-import { resolveHomeCardContext } from "./home-card-context.ts";
+import { findDuplicateHomeCardTitles } from "./home-card-context.ts";
 import {
   buildHomeLibrary, homeCardExcerpt, homeLibraryRows, type HomeLibraryRow, type HomeLibraryView,
 } from "./home-library.ts";
@@ -118,21 +118,19 @@ function FavoriteMark() {
   </span>;
 }
 
-function RecentCards({ rows, nodesById, spaceNames, token }: {
+function RecentCards({ rows, spaceNames, token }: {
   rows: HomeLibraryRow[];
-  nodesById: ReadonlyMap<string, NavNode>;
   spaceNames: ReadonlyMap<string, string>;
   token: string;
 }) {
-  const cardContext = resolveHomeCardContext(rows.map(({ node }) => node), nodesById);
+  const duplicateTitles = findDuplicateHomeCardTitles(rows.map(({ title }) => title));
   return (
     <div className={styles.cardGrid}>
-      {rows.map(({ node, title, favorite }) => {
+      {rows.map(({ node, title, favorite, parentPath }) => {
         const cover = readPageCover(node.props);
         const spaceName = node.spaceId && spaceNames.get(node.spaceId);
         const typeLabel = node.type === "collection" ? "数据库" : "文档";
-        const context = cardContext.get(node.id);
-        const duplicateTitle = context?.duplicateTitle;
+        const duplicateTitle = duplicateTitles.has(title);
         const editedFull = formatEditedFull(node.updatedAt, duplicateTitle);
         const identity = duplicateTitle ? [typeLabel, spaceName].filter(Boolean).join(" · ") : spaceName;
         const pageIcon = <PageIcon node={node} />;
@@ -149,8 +147,8 @@ function RecentCards({ rows, nodesById, spaceNames, token }: {
               <span className={styles.cardTitle}>{title}</span>
               {favorite && <FavoriteMark />}
             </div>
-            {context?.parentTitle && <div className={styles.cardParent} title={`上级页面：${context.parentTitle}`}>
-              上级：{context.parentTitle}
+            {parentPath && <div className={styles.cardParent} title={`上级页面：${parentPath}`}>
+              上级：{parentPath}
             </div>}
             <p className={styles.cardExcerpt} data-empty={!excerpt ? true : undefined}>
               {(excerpt ?? "暂无摘要") || "空白文档"}
@@ -245,7 +243,7 @@ export default function HomePane({
   const filterChanged = createIn !== null && createIn.filter !== spaceFilter;
   if (filterChanged) setCreateIn(null);
   const { data: recent, error } = useOpQuery<{ nodes: NavNode[] }>("node.list", {
-    sortBy: "updatedAt", limit: 40,
+    ...(spaceFilter ? { spaceId: spaceFilter } : {}), sortBy: "updatedAt", limit: 40,
     excludeTypes: ["record"], includeExcerpt: true,
   }, token);
   const { data: agents } = useOpQuery<{ principals: Array<{ id: string }> }>("principal.list", { kind: "agent" }, token);
@@ -344,7 +342,7 @@ export default function HomePane({
           recent || error || nodes.length ? <p className={styles.emptyLine} role="status">{emptyText}</p>
             : <LoadingSkeleton variant={showCards ? "cards" : "list"} label="正在加载页面…" />
         ) : showCards ? (
-          <RecentCards rows={searching ? rows : rows.slice(0, RECENT_CARD_LIMIT)} nodesById={library.nodesById}
+          <RecentCards rows={searching ? rows : rows.slice(0, RECENT_CARD_LIMIT)}
             spaceNames={spaceNames} token={token} />
         ) : (
           <LibraryTable rows={rows} spaceNames={spaceNames} hierarchical={view === "all" && !searching} togglePage={togglePage} />
