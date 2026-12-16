@@ -397,7 +397,7 @@
   transition: background var(--dur-hover) ease-in;
 }
 
-.navItem:hover {
+.navItem:hover:where(:not(.treeRow)) {
   background: var(--hover);
 }
 
@@ -579,7 +579,7 @@ a.navItem:focus-visible,
 .treeRow:is(:hover, [data-active="true"]) { --tree-row-tint: var(--hover); }
 .treeRow[data-active="true"] { color: var(--ink); }
 
-.treeRow[data-drop-zone="inside"] {
+.navItem.treeRow[data-drop-zone="inside"] {
   --tree-row-tint: color-mix(in srgb, var(--focus) 14%, transparent);
   box-shadow: inset 0 0 0 1px var(--focus);
 }
