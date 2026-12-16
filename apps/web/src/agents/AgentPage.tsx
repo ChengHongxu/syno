@@ -120,6 +120,14 @@ function trustStageFor(level: number) {
   return TRUST_STAGES[Math.min(level, TRUST_STAGES.length - 1)] ?? TRUST_STAGES[0]!;
 }
 
+function isTrustFrozen(status: TrustStatus) {
+  return Boolean(status.frozenUntil && Date.parse(status.frozenUntil) > Date.now());
+}
+
+function isTrustBlocked(status: TrustStatus) {
+  return !status.autoExecuteL2 && status.rejections >= status.maxRejections;
+}
+
 function TrustStagePicker({ value, label, disabled, onChange }: {
   value: number;
   label: string;
@@ -420,7 +428,11 @@ export default function AgentPage({
             onOpenPermissions={onOpenPermissions}
             onUpdated={(updated) => {
               getOpQuery<{ principals: AgentView[] }>("principal.list", agentListBody, token).updateData((current) => ({
-                principals: (current?.principals ?? agents).map((agent) => agent.id === updated.id ? updated : agent),
+                principals: (current?.principals ?? agents).map((agent) => agent.id === updated.id ? {
+                  ...updated,
+                  writesLastHour: updated.writesLastHour ?? agent.writesLastHour,
+                  writesLastDay: updated.writesLastDay ?? agent.writesLastDay,
+                } : agent),
               }));
             }}
           />
@@ -534,7 +546,7 @@ function AgentList({
   );
 }
 
-function AgentConnection() {
+function AgentConnection({ disclosureRef }: { disclosureRef: React.Ref<HTMLDetailsElement> }) {
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [mcpEndpoint, setMcpEndpoint] = useState(`${window.location.origin}/mcp`);
 
@@ -558,11 +570,8 @@ function AgentConnection() {
   }
 
   return (
-      <details className={styles.mcpDisclosure}>
-        <summary className={styles.mcpSummary}>
-          <span className={styles.mcpSummaryLabel}>远程 MCP 接入与技术详情</span>
-          <span className={styles.mcpSummaryCaret} aria-hidden="true">▾</span>
-        </summary>
+      <details ref={disclosureRef}>
+        <summary className={styles.disclosureSummary}>连接指引与配置片段</summary>
         <div className={styles.mcpDisclosureBody}>
           <p className={styles.oauthCardDesc}>
             在支持远程 MCP 的外部客户端（如 Claude Code / Cursor）中填入下方服务地址，即可通过浏览器授权并自动签发短时效访问令牌。
@@ -747,11 +756,14 @@ function AgentDetail({
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [grants, setGrants] = useState<GrantView[]>([]);
   const [changes, setChanges] = useState<ChangeView[]>([]);
+  const [showCredentialForm, setShowCredentialForm] = useState(false);
   const [creatingCred, setCreatingCred] = useState(false);
   const [credLabel, setCredLabel] = useState("");
   const [credExpiry, setCredExpiry] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
   const [copiedNewToken, setCopiedNewToken] = useState(false);
+  const connectionInstructions = useRef<HTMLDetailsElement>(null);
+  const copyTokenButton = useRef<HTMLButtonElement>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -768,6 +780,8 @@ function AgentDetail({
     agent.quota?.maxWritesPerDay ? String(agent.quota.maxWritesPerDay) : "",
   );
   const [savingQuota, setSavingQuota] = useState(false);
+  const [quotaSaved, setQuotaSaved] = useState(false);
+  const quotaDisclosure = useRef<HTMLDetailsElement>(null);
   const [undoingSession, setUndoingSession] = useState<string | null>(null);
   const [trustStatus, setTrustStatus] = useState<TrustStatus | null>(null);
   const [spaceTrustRows, setSpaceTrustRows] = useState<
@@ -790,6 +804,12 @@ function AgentDetail({
   }, [agent.id, tab, token]);
 
   useEffect(() => {
+    if (tab !== "credentials" || !newToken) return;
+    if (connectionInstructions.current) connectionInstructions.current.open = true;
+    copyTokenButton.current?.focus();
+  }, [tab, newToken]);
+
+  useEffect(() => {
     setTrustDraft(agent.trustLevel);
     setQuotaHourDraft(agent.quota?.maxWritesPerHour ? String(agent.quota.maxWritesPerHour) : "");
     setQuotaDayDraft(agent.quota?.maxWritesPerDay ? String(agent.quota.maxWritesPerDay) : "");
@@ -809,7 +829,7 @@ function AgentDetail({
   async function loadSpaceTrustStatuses() {
     try {
       const spRes = await callOp<{ spaces: SpaceSummary[] }>("space.list", {}, token);
-      const spaces = Array.isArray(spRes.spaces) ? spRes.spaces.slice(0, 20) : [];
+      const spaces = Array.isArray(spRes.spaces) ? spRes.spaces : [];
       if (spaces.length === 0) {
         setSpaceTrustRows([]);
         return;
@@ -836,7 +856,7 @@ function AgentDetail({
 
   async function handleResetTrust(spaceId?: string) {
     const key = spaceId ?? "__global__";
-    if (resettingTrustKey) return;
+    if (resettingTrustKey || updatingTrust) return;
     setResettingTrustKey(key);
     setError(null);
     try {
@@ -858,6 +878,7 @@ function AgentDetail({
   }
 
   async function handleSpaceTrustLevelChange(spaceId: string, nextLevel: number) {
+    if (resettingTrustKey || updatingTrust) return;
     setResettingTrustKey(`lvl:${spaceId}`);
     setError(null);
     try {
@@ -931,9 +952,9 @@ function AgentDetail({
 
   async function createCredential(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingCred) return;
     setCreatingCred(true);
     setError(null);
-    setNewToken(null);
     try {
       const res = await fetch("/api/credentials", {
         method: "POST",
@@ -946,8 +967,10 @@ function AgentDetail({
         }),
       });
       const data = await res.json() as { token?: string; error?: { message: string } };
-      if (!res.ok) throw new Error(data.error?.message ?? "创建失败");
-      setNewToken(data.token ?? null);
+      if (!res.ok || !data.token) throw new Error(data.error?.message ?? "创建失败");
+      setNewToken(data.token);
+      setCopiedNewToken(false);
+      setShowCredentialForm(false);
       setCredLabel("");
       setCredExpiry("");
       await loadCredentials();
@@ -980,7 +1003,7 @@ function AgentDetail({
   }
 
   async function saveTrustLevel() {
-    if (trustDraft === agent.trustLevel) return;
+    if (trustDraft === agent.trustLevel || updatingTrust || resettingTrustKey) return;
     setUpdatingTrust(true);
     setError(null);
     try {
@@ -1074,7 +1097,14 @@ function AgentDetail({
   const overviewPanel = (
     <>
         <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>基本信息</h3>
+          <div className={styles.sectionHeadRow}>
+            <h3 className={styles.sectionTitle}>基本信息</h3>
+            {agent.status !== "revoked" && (
+              <Button type="button" size="sm" variant="ghost" onClick={toggleStatus}>
+                {agent.status === "active" ? "暂停 Agent" : "恢复 Agent"}
+              </Button>
+            )}
+          </div>
           <dl className={styles.meta}>
             <dt>标识</dt><dd>@{agent.handle}</dd>
             <dt>类型</dt><dd>{agent.agentKind ?? "—"}</dd>
@@ -1082,130 +1112,172 @@ function AgentDetail({
             <dt>实时状态</dt><dd><PresenceBadge entry={presence} /></dd>
             <dt>创建时间</dt><dd>{agent.createdAt ? new Date(agent.createdAt).toLocaleString("zh-CN") : "—"}</dd>
           </dl>
-          {agent.status !== "revoked" && <button
-            className={agent.status === "active" ? styles.suspendBtn : styles.cancelBtn}
-            onClick={toggleStatus}
-          >
-            {agent.status === "active" ? "暂停 Agent" : "恢复 Agent"}
-          </button>}
         </section>
 
         <AgentScopeSettings key={agent.id} agent={agent} token={token} onUpdated={onUpdated} />
 
         <section className={styles.section} aria-label="操作配额">
-          <h3 className={styles.sectionTitle}>操作配额（防失控限流）</h3>
-          <div className={styles.quotaStatsRow}>
-            <div className={styles.quotaStatBox}>
-              <span className={styles.quotaStatLabel}>近 1 小时写操作</span>
-              <span className={styles.quotaStatValue}>
-                {agent.writesLastHour ?? 0} /{" "}
-                {agent.quota?.maxWritesPerHour ? `${agent.quota.maxWritesPerHour} 次` : "不限"}
+          <details ref={quotaDisclosure} onToggle={(event) => {
+            if (event.currentTarget.open) setQuotaSaved(false);
+          }}>
+            <summary className={styles.disclosureSummary}>
+              <span className={styles.disclosureText}>
+                <strong>操作配额（防失控限流）</strong>
+                <span className={styles.disclosureMeta}>
+                  近 1 小时 {agent.writesLastHour ?? 0} / {agent.quota?.maxWritesPerHour ?? "不限"} 次 · 近 24 小时 {agent.writesLastDay ?? 0} / {agent.quota?.maxWritesPerDay ?? "不限"} 次
+                </span>
               </span>
-            </div>
-            <div className={styles.quotaStatBox}>
-              <span className={styles.quotaStatLabel}>近 24 小时写操作</span>
-              <span className={styles.quotaStatValue}>
-                {agent.writesLastDay ?? 0} /{" "}
-                {agent.quota?.maxWritesPerDay ? `${agent.quota.maxWritesPerDay} 次` : "不限"}
-              </span>
-            </div>
-          </div>
-          <div className={styles.quotaPresets}>
-            <button
-              type="button"
-              className={styles.quotaPresetBtn}
-              onClick={() => {
-                setQuotaHourDraft("");
-                setQuotaDayDraft("");
-              }}
-            >
-              不限制
-            </button>
-            <button
-              type="button"
-              className={styles.quotaPresetBtn}
-              onClick={() => {
-                setQuotaHourDraft("60");
-                setQuotaDayDraft("300");
-              }}
-            >
-              标准（60/时 · 300/天）
-            </button>
-            <button
-              type="button"
-              className={styles.quotaPresetBtn}
-              onClick={() => {
-                setQuotaHourDraft("15");
-                setQuotaDayDraft("60");
-              }}
-            >
-              严格（15/时 · 60/天）
-            </button>
-          </div>
-          <div className={styles.quotaInputsGrid}>
-            <label className={styles.fieldLabel}>
-              每小时写操作上限
-              <input
-                type="number"
-                min={1}
-                className={styles.input}
-                placeholder="留空表示不限制"
-                value={quotaHourDraft}
-                onChange={(e) => setQuotaHourDraft(e.target.value)}
-              />
-            </label>
-            <label className={styles.fieldLabel}>
-              每日写操作上限
-              <input
-                type="number"
-                min={1}
-                className={styles.input}
-                placeholder="留空表示不限制"
-                value={quotaDayDraft}
-                onChange={(e) => setQuotaDayDraft(e.target.value)}
-              />
-            </label>
-          </div>
-          <button
-            type="button"
-            className={styles.cancelBtn}
-            disabled={savingQuota}
-            onClick={async () => {
+              <span className={styles.disclosureEdit} aria-hidden="true">编辑</span>
+            </summary>
+            <form className={styles.disclosureBody} onSubmit={async (event) => {
+              event.preventDefault();
+              if (savingQuota) return;
               setSavingQuota(true);
               setError(null);
               try {
-                const maxWritesPerHour = quotaHourDraft.trim() ? Number(quotaHourDraft.trim()) : null;
-                const maxWritesPerDay = quotaDayDraft.trim() ? Number(quotaDayDraft.trim()) : null;
-                const data = await callOp<{ agent: AgentView }>(
-                  "agent.update",
-                  {
-                    agentId: agent.id,
-                    quota: { maxWritesPerHour, maxWritesPerDay },
+                const data = await callOp<{ agent: AgentView }>("agent.update", {
+                  agentId: agent.id,
+                  quota: {
+                    maxWritesPerHour: quotaHourDraft ? Number(quotaHourDraft) : null,
+                    maxWritesPerDay: quotaDayDraft ? Number(quotaDayDraft) : null,
                   },
-                  token,
-                );
-                onUpdated({
-                  ...data.agent,
-                  writesLastHour: agent.writesLastHour,
-                  writesLastDay: agent.writesLastDay,
-                });
+                }, token);
+                onUpdated(data.agent);
+                setQuotaSaved(true);
+                if (quotaDisclosure.current?.open) {
+                  quotaDisclosure.current.open = false;
+                  quotaDisclosure.current.querySelector("summary")?.focus();
+                }
               } catch (err) {
                 setError(err instanceof Error ? err.message : String(err));
               } finally {
                 setSavingQuota(false);
               }
-            }}
-          >
-            {savingQuota ? "保存配额中…" : "保存操作配额"}
-          </button>
+            }}>
+              <div className={styles.quotaPresets}>
+                <button
+                  type="button"
+                  className={styles.quotaPresetBtn}
+                  onClick={() => {
+                    setQuotaHourDraft("");
+                    setQuotaDayDraft("");
+                  }}
+                >
+                  不限制
+                </button>
+                <button
+                  type="button"
+                  className={styles.quotaPresetBtn}
+                  onClick={() => {
+                    setQuotaHourDraft("60");
+                    setQuotaDayDraft("300");
+                  }}
+                >
+                  标准（60/时 · 300/天）
+                </button>
+                <button
+                  type="button"
+                  className={styles.quotaPresetBtn}
+                  onClick={() => {
+                    setQuotaHourDraft("15");
+                    setQuotaDayDraft("60");
+                  }}
+                >
+                  严格（15/时 · 60/天）
+                </button>
+              </div>
+              <div className={styles.quotaInputsGrid}>
+                <Input label="每小时写操作上限" type="number" min={1} placeholder="留空表示不限制"
+                  value={quotaHourDraft} onChange={(e) => setQuotaHourDraft(e.target.value)} />
+                <Input label="每日写操作上限" type="number" min={1} placeholder="留空表示不限制"
+                  value={quotaDayDraft} onChange={(e) => setQuotaDayDraft(e.target.value)} />
+              </div>
+              <DialogFooter>
+                <Button type="submit" variant="secondary" size="sm" disabled={savingQuota}>
+                  {savingQuota ? "保存配额中…" : "保存操作配额"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </details>
+          {quotaSaved && <p className={styles.hint} role="status">已保存操作配额。</p>}
         </section>
     </>
   );
 
+  const globalFrozen = trustStatus !== null && isTrustFrozen(trustStatus);
+  const globalBlocked = trustStatus !== null && isTrustBlocked(trustStatus);
+  const frozenSpaces = spaceTrustRows.filter(({ status }) => isTrustFrozen(status));
+  const customSpaces = spaceTrustRows.filter(({ status }) => !isTrustFrozen(status) && status.trustLevel !== agent.trustLevel);
+  const ordinarySpaces = spaceTrustRows.filter(({ status }) => !isTrustFrozen(status) && status.trustLevel === agent.trustLevel);
+
+  function renderSpaceTrustRow({ space, status }: (typeof spaceTrustRows)[number]) {
+    const frozen = isTrustFrozen(status);
+    const blocked = isTrustBlocked(status);
+    const disabled = resettingTrustKey !== null || updatingTrust;
+    const resetLabel = resettingTrustKey === space.id ? "处理中…" : frozen ? "解除熔断" : "重置信任";
+    return (
+      <li key={space.id} className={styles.spaceTrustRow} data-frozen={frozen || undefined}>
+        <details>
+          <summary className={styles.disclosureSummary}>
+            <span className={styles.spaceTrustNameRow}>
+              <strong>{space.name}</strong>
+              <TrustBadge level={status.trustLevel} />
+              {frozen && (
+                <span className={styles.circuitBreakerBadge} data-testid="space-circuit-breaker-badge">
+                  熔断冻结中
+                </span>
+              )}
+            </span>
+            <span className={styles.disclosureEdit} aria-hidden="true">编辑</span>
+          </summary>
+          <div className={styles.disclosureBody}>
+            <p className={styles.spaceTrustStats}>
+              批准 {status.approvals} / {status.minApprovals} 次 · 驳回 {status.rejections} 次
+              {!!status.consecutiveRejections && ` · 连续驳回 ${status.consecutiveRejections} 次`}
+              {status.autoExecuteL2 && !frozen && " · 已获自动执行资格"}
+            </p>
+            <div className={styles.spaceTrustControls}>
+              <Select
+                label={`${space.name} 信任等级`}
+                size="sm"
+                value={String(status.trustLevel)}
+                disabled={disabled}
+                options={[
+                  ...(status.trustLevel > 3 ? [{ value: String(status.trustLevel), label: "T3 自主代理（旧版手动配置）", disabled: true }] : []),
+                  ...TRUST_STAGES.map((stage) => ({ value: String(stage.value), label: stage.label })),
+                ]}
+                onChange={(value) => void handleSpaceTrustLevelChange(space.id, Number(value))}
+              />
+              {!frozen && !blocked && (
+                <Button type="button" variant="ghost" size="sm" disabled={disabled}
+                  data-testid={`reset-space-trust-${space.id}`} onClick={() => void handleResetTrust(space.id)}>
+                  {resetLabel}
+                </Button>
+              )}
+            </div>
+          </div>
+        </details>
+        {(frozen || blocked) && (
+          <div className={styles.trustRecovery}>
+            <span>
+              {frozen
+                ? `${status.freezeReason ?? "连续驳回触发空间熔断"} · 冻结至 ${new Date(status.frozenUntil!).toLocaleString("zh-CN")}`
+                : `已达 ${status.maxRejections} 次驳回，自动升级已暂停。`}
+            </span>
+            <Button type="button" variant="secondary" size="sm" disabled={disabled}
+              data-testid={`reset-space-trust-${space.id}`} onClick={() => void handleResetTrust(space.id)}>
+              {resetLabel}
+            </Button>
+          </div>
+        )}
+      </li>
+    );
+  }
+
   const trustPanel = (
     <>
         <section className={styles.section}>
-          <TrustStagePicker value={trustDraft} label="信任等级" disabled={updatingTrust} onChange={setTrustDraft} />
+          <TrustStagePicker value={trustDraft} label="信任等级" disabled={updatingTrust || resettingTrustKey !== null} onChange={setTrustDraft} />
           {trustStatus && (
             <p className={styles.hint}>
               {trustDraft >= trustStatus.threshold ? "已授权的协同写入可自动执行" : "协同写入需人工审批"}，高风险操作始终需要审批。
@@ -1220,15 +1292,13 @@ function AgentDetail({
                   <div className={styles.ladderBar}>
                     <div
                       className={styles.ladderFill}
-                      data-blocked={String(trustStatus.rejections >= trustStatus.maxRejections)}
+                      data-blocked={String(globalBlocked)}
                       style={{ width: `${Math.min(100, (trustStatus.approvals / trustStatus.minApprovals) * 100)}%` }}
                     />
                   </div>
                   <p className={styles.ladderLine}>
                     批准 {trustStatus.approvals} / {trustStatus.minApprovals} 次 · 驳回 {trustStatus.rejections} 次
-                    {trustStatus.rejections >= trustStatus.maxRejections
-                      ? `（已达 ${trustStatus.maxRejections} 次，暂不会自动升级）`
-                      : `（少于 ${trustStatus.maxRejections} 次即可升到 ${trustStageFor(trustStatus.threshold).label}）`}
+                    {!globalBlocked && `（少于 ${trustStatus.maxRejections} 次即可升到 ${trustStageFor(trustStatus.threshold).label}）`}
                   </p>
                 </>
               )}
@@ -1239,110 +1309,66 @@ function AgentDetail({
               </p>
             </div>
           )}
-          <div className={styles.trustActions}>
-            {trustDraft !== agent.trustLevel && (
-              <button
-                className={styles.cancelBtn}
-                onClick={saveTrustLevel}
-                disabled={updatingTrust}
-              >
+          {trustDraft !== agent.trustLevel && (
+            <div className={styles.trustActions}>
+              <Button type="button" variant="secondary" size="sm" onClick={saveTrustLevel}
+                disabled={updatingTrust || resettingTrustKey !== null}>
                 {updatingTrust ? "保存中…" : "保存信任等级"}
-              </button>
-            )}
-            {agent.trustLevel > 0 && (
-              <button className={styles.suspendBtn} onClick={demoteToZero} disabled={updatingTrust}>
-                一键降级到 T0
-              </button>
-            )}
-            <button
-              type="button"
-              className={styles.cancelBtn}
-              disabled={resettingTrustKey !== null}
-              data-testid="reset-global-trust-btn"
-              onClick={() => void handleResetTrust()}
-            >
-              {resettingTrustKey === "__global__" ? "重置中…" : "重置信任 / 解除熔断"}
-            </button>
-          </div>
+              </Button>
+            </div>
+          )}
+          {(globalFrozen || globalBlocked) && (
+            <div className={`${styles.trustRecovery} ${styles.globalTrustRecovery}`}>
+              <span>{globalFrozen
+                ? trustStatus?.freezeReason ?? "信任操作已熔断冻结。"
+                : `已达 ${trustStatus?.maxRejections} 次驳回，自动升级已暂停。`}</span>
+              <Button type="button" variant="secondary" size="sm" disabled={resettingTrustKey !== null || updatingTrust}
+                data-testid="reset-global-trust-btn" onClick={() => void handleResetTrust()}>
+                {resettingTrustKey === "__global__" ? "重置中…" : globalFrozen ? "解除熔断" : "重置信任"}
+              </Button>
+            </div>
+          )}
+          {(agent.trustLevel > 0 || (!globalFrozen && !globalBlocked)) && (
+            <details>
+              <summary className={styles.disclosureSummary}>高级信任操作</summary>
+              <div className={`${styles.disclosureBody} ${styles.trustActions}`}>
+                {agent.trustLevel > 0 && (
+                  <Button type="button" size="sm" variant="ghost" onClick={demoteToZero}
+                    disabled={updatingTrust || resettingTrustKey !== null}>
+                    一键降级到 T0
+                  </Button>
+                )}
+                {!globalFrozen && !globalBlocked && (
+                  <Button type="button" size="sm" variant="ghost" disabled={resettingTrustKey !== null || updatingTrust}
+                    data-testid="reset-global-trust-btn" onClick={() => void handleResetTrust()}>
+                    {resettingTrustKey === "__global__" ? "重置中…" : "重置信任"}
+                  </Button>
+                )}
+              </div>
+            </details>
+          )}
 
-          {/* 空间级信任阶梯与熔断状态 */}
           {spaceTrustRows.length > 0 && (
             <div className={styles.spaceTrustBlock} data-testid="space-trust-section">
-              <h4 className={styles.subSectionTitle}>空间级信任阶梯与熔断状态</h4>
-              <ul className={styles.spaceTrustList}>
-                {spaceTrustRows.map(({ space, status: st }) => {
-                  const isFrozen = Boolean(
-                    st.frozenUntil && Date.parse(st.frozenUntil) > Date.now(),
-                  );
-                  const consec = st.consecutiveRejections ?? 0;
-                  const busyThis =
-                    resettingTrustKey === space.id || resettingTrustKey === `lvl:${space.id}`;
-                  return (
-                    <li
-                      key={space.id}
-                      className={styles.spaceTrustRow}
-                      data-frozen={isFrozen ? "true" : undefined}
-                    >
-                      <div className={styles.spaceTrustHead}>
-                        <div className={styles.spaceTrustNameRow}>
-                          <span className={styles.spaceTrustName}>{space.name}</span>
-                          <TrustBadge level={st.trustLevel} />
-                          {st.autoExecuteL2 && (
-                            <span className={styles.autoExecTag}>中风险免审</span>
-                          )}
-                          {isFrozen && (
-                            <span
-                              className={styles.circuitBreakerBadge}
-                              data-testid="space-circuit-breaker-badge"
-                              title={st.freezeReason ?? "连续驳回触发自动熔断"}
-                            >
-                              熔断冻结中
-                            </span>
-                          )}
-                        </div>
-                        <div className={styles.spaceTrustControls}>
-                          <Select
-                            label={`${space.name} 信任等级`}
-                            size="sm"
-                            value={String(st.trustLevel)}
-                            disabled={busyThis}
-                            options={[
-                              ...(st.trustLevel > 3 ? [{ value: String(st.trustLevel), label: "T3 自主代理（旧版手动配置）", disabled: true }] : []),
-                              ...TRUST_STAGES.map((stage) => ({ value: String(stage.value), label: stage.label })),
-                            ]}
-                            onChange={(value) => void handleSpaceTrustLevelChange(space.id, Number(value))}
-                          />
-                          <button
-                            type="button"
-                            className={isFrozen ? styles.unfreezeBtnSm : styles.cancelBtnSm}
-                            disabled={busyThis}
-                            data-testid={`reset-space-trust-${space.id}`}
-                            onClick={() => void handleResetTrust(space.id)}
-                          >
-                            {resettingTrustKey === space.id ? "处理中…" : "重置信任 / 解除熔断"}
-                          </button>
-                        </div>
-                      </div>
-                      <p className={styles.spaceTrustStats}>
-                        批准 {st.approvals} / {st.minApprovals} 次 · 驳回 {st.rejections} 次
-                        {consec > 0 && (
-                          <span className={styles.consecRejectWarn}>
-                            {" "}· 连续驳回 {consec} 次
-                          </span>
-                        )}
-                      </p>
-                      {isFrozen && (
-                        <p className={styles.freezeReasonLine}>
-                          {st.freezeReason || "连续驳回触发空间熔断器"}
-                          {st.frozenUntil
-                            ? `（冻结至 ${new Date(st.frozenUntil).toLocaleTimeString("zh-CN")}）`
-                            : ""}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+              {(frozenSpaces.length > 0 || customSpaces.length > 0) && (
+                <>
+                  <h4 className={styles.subSectionTitle}>空间信任状态</h4>
+                  <ul className={styles.spaceTrustList}>
+                    {frozenSpaces.map(renderSpaceTrustRow)}
+                    {customSpaces.map(renderSpaceTrustRow)}
+                  </ul>
+                </>
+              )}
+              {ordinarySpaces.length > 0 && (
+                <details>
+                  <summary className={styles.disclosureSummary}>
+                    按空间自定义信任等级（{ordinarySpaces.length} 个空间）
+                  </summary>
+                  <ul className={`${styles.spaceTrustList} ${styles.disclosureBody}`}>
+                    {ordinarySpaces.map(renderSpaceTrustRow)}
+                  </ul>
+                </details>
+              )}
             </div>
           )}
         </section>
@@ -1396,7 +1422,14 @@ function AgentDetail({
   const credentialsPanel = (
     <>
         <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>凭据</h3>
+          <div className={styles.sectionHeadRow}>
+            <h3 className={styles.sectionTitle}>凭据</h3>
+            <Button type="button" variant="secondary" size="sm" aria-expanded={showCredentialForm}
+              aria-controls={showCredentialForm ? "agent-credential-form" : undefined}
+              disabled={creatingCred} onClick={() => setShowCredentialForm(!showCredentialForm)}>
+              {showCredentialForm ? "收起表单" : "+ 生成新凭据"}
+            </Button>
+          </div>
           {newToken && (
             <div className={styles.tokenBox}>
               <p className={styles.tokenWarn}>⚠ 此 token 仅显示一次，请立即复制保存：</p>
@@ -1405,6 +1438,7 @@ function AgentDetail({
                 <button
                   type="button"
                   className={styles.mcpActionBtn}
+                  ref={copyTokenButton}
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(newToken);
@@ -1461,28 +1495,20 @@ function AgentDetail({
               : credentials.length === 0 && <li className={styles.credEmpty}>暂无凭据</li>}
           </ul>
 
-          <form className={styles.credForm} onSubmit={createCredential}>
-            <input
-              className={styles.inputSm}
-              value={credLabel}
-              onChange={(e) => setCredLabel(e.target.value)}
-              placeholder="标签（可选）"
-            />
-            <input
-              className={styles.inputSm}
-              type="number"
-              min={1}
-              value={credExpiry}
-              onChange={(e) => setCredExpiry(e.target.value)}
-              placeholder="有效天数（空=永久）"
-            />
-            <button type="submit" className={styles.cancelBtn} disabled={creatingCred}>
-              {creatingCred ? "生成中…" : "生成新凭据"}
-            </button>
-          </form>
+          {showCredentialForm && (
+            <form id="agent-credential-form" className={styles.credForm} onSubmit={createCredential}>
+              <Input label="标签（可选）" autoFocus value={credLabel}
+                onChange={(e) => setCredLabel(e.target.value)} />
+              <Input label="有效天数" type="number" min={1} value={credExpiry} placeholder="留空表示永久"
+                onChange={(e) => setCredExpiry(e.target.value)} />
+              <Button type="submit" variant="secondary" size="sm" disabled={creatingCred}>
+                {creatingCred ? "生成中…" : "生成凭据"}
+              </Button>
+            </form>
+          )}
         </section>
 
-        <AgentConnection />
+        <AgentConnection disclosureRef={connectionInstructions} />
     </>
   );
 
@@ -1688,6 +1714,7 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const disclosure = useRef<HTMLDetailsElement>(null);
   const allowTags = allowDraft === undefined ? agent.allowTags ?? null : allowDraft;
   const denyTags = denyDraft ?? agent.denyTags ?? [];
   const externalRef = refDraft ?? agent.externalRef ?? "";
@@ -1714,7 +1741,11 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
       setAllowDraft(undefined);
       setDenyDraft(undefined);
       setRefDraft(undefined);
-      setMessage("已保存。");
+      setMessage("已保存操作范围。");
+      if (disclosure.current?.open) {
+        disclosure.current.open = false;
+        disclosure.current.querySelector("summary")?.focus();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存失败，请重试。");
     } finally {
@@ -1724,20 +1755,32 @@ function AgentScopeSettings({ agent, token, onUpdated }: { agent: AgentView; tok
 
   return (
     <section className={styles.section}>
-      <h3 className={styles.sectionTitle}>可见内容与外部绑定</h3>
-      <form className={styles.form} onSubmit={(event) => void save(event)}>
-        <AgentScopeFields token={token} allowTags={allowTags} denyTags={denyTags} externalRef={externalRef} disabled={busy}
-          onAllowTagsChange={(tags) => { setMessage(""); setAllowDraft(tags); }}
-          onDenyTagsChange={(tags) => { setMessage(""); setDenyDraft(tags); }}
-          onExternalRefChange={(ref) => { setMessage(""); setRefDraft(ref); }} />
-        {error && <p className={styles.errorText} role="alert">{error}</p>}
-        {message && <p className={styles.hint} role="status">{message}</p>}
-        <DialogFooter>
-          <Button type="submit" variant="secondary" size="sm" disabled={busy || (!scopeChanged && !refChanged)}>
-            {busy ? "保存中…" : "保存设置"}
-          </Button>
-        </DialogFooter>
-      </form>
+      <details ref={disclosure}>
+        <summary className={styles.disclosureSummary}>
+          <span className={styles.disclosureText}>
+            <strong>操作范围</strong>
+            <span className={styles.disclosureMeta}>
+              {agent.allowTags == null ? "跟随已有授权" : agent.allowTags.length ? `允许 ${agent.allowTags.length} 个标签` : "未允许任何标签"}
+              {!!agent.denyTags?.length && ` · 排除 ${agent.denyTags.length} 个标签`}
+              {agent.externalRef && " · 已绑定外部标识"}
+            </span>
+          </span>
+          <span className={styles.disclosureEdit} aria-hidden="true">编辑</span>
+        </summary>
+        <form className={`${styles.form} ${styles.disclosureBody}`} onSubmit={(event) => void save(event)}>
+          <AgentScopeFields token={token} allowTags={allowTags} denyTags={denyTags} externalRef={externalRef} disabled={busy}
+            onAllowTagsChange={(tags) => { setMessage(""); setAllowDraft(tags); }}
+            onDenyTagsChange={(tags) => { setMessage(""); setDenyDraft(tags); }}
+            onExternalRefChange={(ref) => { setMessage(""); setRefDraft(ref); }} />
+          {error && <p className={styles.errorText} role="alert">{error}</p>}
+          <DialogFooter>
+            <Button type="submit" variant="secondary" size="sm" disabled={busy || (!scopeChanged && !refChanged)}>
+              {busy ? "保存中…" : "保存设置"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </details>
+      {message && <p className={styles.hint} role="status">{message}</p>}
     </section>
   );
 }

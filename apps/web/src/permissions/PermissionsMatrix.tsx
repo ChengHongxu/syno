@@ -1,4 +1,4 @@
-import { EmptyState } from "@syno/ui";
+import { EmptyState, Select } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
@@ -194,11 +194,11 @@ const ROLE_RANK: Record<Relation, number> = {
   viewer: 1,
 };
 
-const EXPIRY_OPTIONS: readonly { label: string; hours: number | undefined }[] = [
-  { label: "永久有效", hours: undefined },
-  { label: "24 小时", hours: 24 },
-  { label: "7 天", hours: 168 },
-  { label: "30 天", hours: 720 },
+const EXPIRY_OPTIONS = [
+  { label: "永久有效", value: "permanent" },
+  { label: "24 小时", value: "24" },
+  { label: "7 天", value: "168" },
+  { label: "30 天", value: "720" },
 ];
 
 const DECISION_LABEL: Record<ActionDecision, string> = {
@@ -279,11 +279,34 @@ function allowedRolesForPrincipal(
   });
 }
 
+function GrantExpiry({ value, currentExpiry, onChange }: {
+  value: number | null | undefined;
+  currentExpiry?: string | null;
+  onChange: (value: number | null) => void;
+}) {
+  const selected = value === undefined && currentExpiry ? undefined : String(value ?? "permanent");
+  const expiryLabel = EXPIRY_OPTIONS.find((option) => option.value === selected)?.label
+    ?? formatExpiryMeta(currentExpiry ?? null).text;
+  return (
+    <details className={styles.expiryDisclosure}>
+      <summary className={styles.disclosureSummary}>有效期 · {expiryLabel}</summary>
+      <Select
+        size="sm"
+        label="授权有效期"
+        options={EXPIRY_OPTIONS}
+        value={selected}
+        placeholder={expiryLabel}
+        onChange={(next) => onChange(next === "permanent" ? null : Number(next))}
+      />
+    </details>
+  );
+}
+
 function resolveInitialTab(
   initialObject: string | null | undefined,
   initialPrincipalId: string | null | undefined,
 ): GovernanceTab {
-  if (initialObject && initialPrincipalId) return "diagnose";
+  if (initialObject?.startsWith("node:") || (initialObject && initialPrincipalId)) return "diagnose";
   return "defaults";
 }
 
@@ -335,7 +358,6 @@ export default function PermissionsMatrix({
 
   // ── Tab 3: 权限诊断器 ──
   const [diagPrincipalId, setDiagPrincipalId] = useState<string>(initialPrincipalId ?? "");
-  const [diagPrincipalQuery, setDiagPrincipalQuery] = useState("");
   const [diagObject, setDiagObject] = useState<string>(initialObject ?? "");
   const [diagDocQuery, setDiagDocQuery] = useState("");
   const [diagDocHits, setDiagDocHits] = useState<SearchHit[]>([]);
@@ -343,7 +365,8 @@ export default function PermissionsMatrix({
   const [explain, setExplain] = useState<GrantExplainData | null>(null);
   const [explainLoading, setExplainLoading] = useState(false);
   const [diagEditRole, setDiagEditRole] = useState<Relation | "">("");
-  const [diagEditExpiry, setDiagEditExpiry] = useState<number | undefined>(undefined);
+  const [diagEditExpiry, setDiagEditExpiry] = useState<number | null>();
+  const explainRequest = useRef(0);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((text: string, error = false) => {
@@ -439,19 +462,6 @@ export default function PermissionsMatrix({
   useEffect(() => {
     void loadData(initialObject);
   }, [loadData, initialObject]);
-
-  // 独立抽屉模式下 Esc 关闭
-  useEffect(() => {
-    if (embedded) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [embedded, onClose]);
 
   const principalById = useMemo(() => {
     const map = new Map<string, MatrixPrincipal>();
@@ -730,6 +740,7 @@ export default function PermissionsMatrix({
   const loadExplain = useCallback(
     async (principalId: string, objectRef: string) => {
       if (!principalId || !objectRef) return;
+      const request = ++explainRequest.current;
       setExplainLoading(true);
       try {
         const data = await callOp<GrantExplainData>(
@@ -740,14 +751,16 @@ export default function PermissionsMatrix({
           },
           token,
         );
+        if (request !== explainRequest.current) return;
         setExplain(data);
         setDiagEditRole(data.cell.directPrimary ?? "");
         setDiagEditExpiry(undefined);
       } catch (err) {
+        if (request !== explainRequest.current) return;
         setExplain(null);
         showToast(err instanceof Error ? err.message : "加载权限诊断结果失败", true);
       } finally {
-        setExplainLoading(false);
+        if (request === explainRequest.current) setExplainLoading(false);
       }
     },
     [token, showToast],
@@ -865,18 +878,6 @@ export default function PermissionsMatrix({
     }
   }, [excAddAllowedRoles, excAddRelation]);
 
-  const filteredDiagPrincipals = useMemo(() => {
-    const list = matrix?.principals ?? [];
-    const q = diagPrincipalQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (p) =>
-        p.displayName.toLowerCase().includes(q) ||
-        p.handle.toLowerCase().includes(q) ||
-        (p.ownerName?.toLowerCase().includes(q) ?? false),
-    );
-  }, [matrix, diagPrincipalQuery]);
-
   const quickDiagResources = useMemo(() => {
     const list = matrix?.resources ?? [];
     const seen = new Set<string>();
@@ -890,15 +891,25 @@ export default function PermissionsMatrix({
   }, [matrix]);
 
   const tabOrder: readonly GovernanceTab[] = ["defaults", "exceptions", "diagnose"];
-  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setActiveTab(tabOrder[(idx + 1) % tabOrder.length]!);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      setActiveTab(tabOrder[(idx - 1 + tabOrder.length) % tabOrder.length]!);
+  function activateTab(tab: GovernanceTab) {
+    setActiveTab(tab);
+    if (tab !== "defaults") setShowAddDefault(false);
+    if (tab !== "exceptions") setShowAddException(false);
+  }
+
+  function handleTabKeyDown(event: React.KeyboardEvent, index: number) {
+    let next: GovernanceTab | undefined;
+    switch (event.key) {
+      case "ArrowRight": next = tabOrder[(index + 1) % tabOrder.length]; break;
+      case "ArrowLeft": next = tabOrder[(index - 1 + tabOrder.length) % tabOrder.length]; break;
+      case "Home": next = "defaults"; break;
+      case "End": next = "diagnose"; break;
     }
-  };
+    if (!next) return;
+    event.preventDefault();
+    activateTab(next);
+    document.getElementById(`perm-tab-${next}`)?.focus();
+  }
 
   const handleSubmitAddDefault = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -932,11 +943,11 @@ export default function PermissionsMatrix({
     setExcPage(1);
   };
 
-  const diagDirectDirty = Boolean(
-    explain &&
-      ((diagEditRole !== (explain.cell.directPrimary ?? "")) ||
-        (diagEditRole !== "" && diagEditExpiry !== undefined)),
-  );
+  const diagExpiryDirty = typeof diagEditExpiry === "number" ||
+    (diagEditExpiry === null && Boolean(explain?.cell.directExpiresAt));
+  const diagDirectDirty = Boolean(explain && (
+    diagEditRole !== (explain.cell.directPrimary ?? "") || (diagEditRole !== "" && diagExpiryDirty)
+  ));
 
   const handleApplyDiagChange = async () => {
     if (!explain) return;
@@ -950,7 +961,7 @@ export default function PermissionsMatrix({
       explain.principal,
       explain.resource.object,
       diagEditRole,
-      diagEditExpiry,
+      diagEditExpiry ?? undefined,
       "diag-save",
     );
   };
@@ -968,9 +979,7 @@ export default function PermissionsMatrix({
         <div className={styles.headerMeta}>
           <h2 className={styles.headerTitle}>权限与授权</h2>
           <p className={styles.headerSub}>
-            {matrix
-              ? `${matrix.workspace.name} · 管理工作区与空间默认角色、单页权限例外与即时权限诊断`
-              : "管理工作区与空间默认角色、单页权限例外与即时权限诊断"}
+            {matrix ? `${matrix.workspace.name} · 工作区与空间权限` : "工作区与空间权限"}
           </p>
         </div>
         {!embedded && (
@@ -996,51 +1005,47 @@ export default function PermissionsMatrix({
             data-testid="perm-tab-defaults"
             aria-selected={activeTab === "defaults"}
             aria-controls="perm-panel-defaults"
+            aria-label="成员与资源权限 · 空间与工作区默认角色"
+            tabIndex={activeTab === "defaults" ? 0 : -1}
             className={styles.subTab}
-            onClick={() => {
-              setActiveTab("defaults");
-              setShowAddException(false);
-            }}
-            onKeyDown={(e) => handleTabKeyDown(e, 0)}
+            onClick={() => activateTab("defaults")}
+            onKeyDown={(event) => handleTabKeyDown(event, 0)}
           >
-            空间与工作区默认角色
+            成员与资源权限
           </button>
-          <button
-            type="button"
-            role="tab"
-            id="perm-tab-exceptions"
-            data-testid="perm-tab-exceptions"
-            aria-selected={activeTab === "exceptions"}
-            aria-controls="perm-panel-exceptions"
-            className={styles.subTab}
-            onClick={() => {
-              setActiveTab("exceptions");
-              setShowAddDefault(false);
-            }}
-            onKeyDown={(e) => handleTabKeyDown(e, 1)}
-          >
-            <span>显式权限例外</span>
-            {allExceptionRows.length > 0 && (
-              <span className={styles.tabCount}>{allExceptionRows.length}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="perm-tab-diagnose"
-            data-testid="perm-tab-diagnose"
-            aria-selected={activeTab === "diagnose"}
-            aria-controls="perm-panel-diagnose"
-            className={styles.subTab}
-            onClick={() => {
-              setActiveTab("diagnose");
-              setShowAddDefault(false);
-              setShowAddException(false);
-            }}
-            onKeyDown={(e) => handleTabKeyDown(e, 2)}
-          >
-            权限诊断器
-          </button>
+          <div className={styles.secondaryTabs} role="presentation">
+            <button
+              type="button"
+              role="tab"
+              id="perm-tab-exceptions"
+              data-testid="perm-tab-exceptions"
+              aria-selected={activeTab === "exceptions"}
+              aria-controls="perm-panel-exceptions"
+              tabIndex={activeTab === "exceptions" ? 0 : -1}
+              className={styles.subTab}
+              onClick={() => activateTab("exceptions")}
+              onKeyDown={(event) => handleTabKeyDown(event, 1)}
+            >
+              <span>显式权限例外</span>
+              {allExceptionRows.length > 0 && (
+                <span className={styles.tabCount}>{allExceptionRows.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="perm-tab-diagnose"
+              data-testid="perm-tab-diagnose"
+              aria-selected={activeTab === "diagnose"}
+              aria-controls="perm-panel-diagnose"
+              tabIndex={activeTab === "diagnose" ? 0 : -1}
+              className={styles.subTab}
+              onClick={() => activateTab("diagnose")}
+              onKeyDown={(event) => handleTabKeyDown(event, 2)}
+            >
+              权限诊断器
+            </button>
+          </div>
         </div>
 
         <div className={styles.tabBarRight}>
@@ -1128,36 +1133,23 @@ export default function PermissionsMatrix({
             >
               {/* 筛选栏 */}
               <div className={styles.filterBar}>
-                <div className={styles.filterGroup}>
-                  <select
-                    aria-label="选择作用范围"
-                    className={styles.selectControl}
-                    value={selectedScope.object}
-                    onChange={(e) => {
-                      setSelectedScopeObject(e.target.value);
-                      setShowAddDefault(false);
-                    }}
-                  >
-                    {scopeResources.map((res) => (
-                      <option key={res.object} value={res.object}>
-                        {res.type === "workspace"
-                          ? `工作区默认 · ${res.title}`
-                          : `空间 · ${res.title}`}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="筛选主体类型"
-                    className={styles.selectControl}
-                    value={defaultTypeFilter}
-                    onChange={(e) => setDefaultTypeFilter(e.target.value as "all" | "human" | "agent")}
-                  >
-                    <option value="all">全部主体</option>
-                    <option value="human">人类成员</option>
-                    <option value="agent">仅 Agent</option>
-                  </select>
-                </div>
+                <select
+                  aria-label="选择作用范围"
+                  className={styles.selectControl}
+                  value={selectedScope.object}
+                  onChange={(e) => {
+                    setSelectedScopeObject(e.target.value);
+                    setShowAddDefault(false);
+                  }}
+                >
+                  {scopeResources.map((res) => (
+                    <option key={res.object} value={res.object}>
+                      {res.type === "workspace"
+                        ? `工作区默认 · ${res.title}`
+                        : `空间 · ${res.title}`}
+                    </option>
+                  ))}
+                </select>
 
                 <div className={styles.searchWrap}>
                   <span className={styles.searchIcon} aria-hidden="true">
@@ -1172,6 +1164,21 @@ export default function PermissionsMatrix({
                     aria-label="筛选成员、Agent 或空间"
                   />
                 </div>
+                <details className={styles.filtersDisclosure}>
+                  <summary className={styles.disclosureSummary}>
+                    {defaultTypeFilter === "human" ? "人类成员" : defaultTypeFilter === "agent" ? "仅 Agent" : "筛选主体"}
+                  </summary>
+                  <select
+                    aria-label="筛选主体类型"
+                    className={styles.selectControl}
+                    value={defaultTypeFilter}
+                    onChange={(e) => setDefaultTypeFilter(e.target.value as "all" | "human" | "agent")}
+                  >
+                    <option value="all">全部主体</option>
+                    <option value="human">人类成员</option>
+                    <option value="agent">仅 Agent</option>
+                  </select>
+                </details>
               </div>
 
               {/* 折叠式「+ 添加授权」内联表单 */}
@@ -1213,20 +1220,7 @@ export default function PermissionsMatrix({
                       ))}
                     </select>
 
-                    <select
-                      aria-label="选择授权有效期"
-                      className={styles.selectControl}
-                      value={addDefaultExpiry ?? ""}
-                      onChange={(e) =>
-                        setAddDefaultExpiry(e.target.value ? Number(e.target.value) : undefined)
-                      }
-                    >
-                      {EXPIRY_OPTIONS.map((opt) => (
-                        <option key={opt.label} value={opt.hours ?? ""}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <GrantExpiry value={addDefaultExpiry} onChange={(value) => setAddDefaultExpiry(value ?? undefined)} />
 
                     <div className={styles.inlineFormActions}>
                       <button
@@ -1362,10 +1356,7 @@ export default function PermissionsMatrix({
                         <div role="cell" className={styles.sourceCell}>
                           <span className={styles.sourceMain}>{sourceText}</span>
                           {hasDirect && cell?.directExpiresAt && (
-                            <span
-                              className={styles.expiryTag}
-                              data-soon={expiryInfo.soon ? "true" : "false"}
-                            >
+                            <span className={styles.expiryTag} data-soon={expiryInfo.soon}>
                               {expiryInfo.text}
                             </span>
                           )}
@@ -1465,62 +1456,6 @@ export default function PermissionsMatrix({
             >
               {/* 多维筛选条 */}
               <div className={styles.filterBar}>
-                <div className={styles.filterGroup}>
-                  <select
-                    aria-label="按空间筛选"
-                    className={styles.selectControl}
-                    value={excSpaceFilter}
-                    onChange={(e) => setExcSpaceFilter(e.target.value)}
-                  >
-                    <option value="all">全部空间</option>
-                    {spaces.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.title}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="按主体筛选"
-                    className={styles.selectControl}
-                    value={excPrincipalFilter}
-                    onChange={(e) => setExcPrincipalFilter(e.target.value)}
-                  >
-                    <option value="all">全部主体</option>
-                    {matrix.principals.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.displayName}
-                        {p.kind === "agent" ? "（Agent）" : ""}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="按角色筛选"
-                    className={styles.selectControl}
-                    value={excRoleFilter}
-                    onChange={(e) => setExcRoleFilter(e.target.value)}
-                  >
-                    <option value="all">全部角色</option>
-                    {ROLE_OPTIONS_DESC.map((rel) => (
-                      <option key={rel} value={rel}>
-                        {RELATION_LABEL[rel]}
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={excOnlyExpiring}
-                    className={styles.toggleBtn}
-                    data-active={excOnlyExpiring ? "true" : "false"}
-                    onClick={() => setExcOnlyExpiring((v) => !v)}
-                  >
-                    仅即将过期
-                  </button>
-                </div>
-
                 <div className={styles.searchWrap}>
                   <span className={styles.searchIcon} aria-hidden="true">
                     <SearchIcon />
@@ -1534,6 +1469,69 @@ export default function PermissionsMatrix({
                     aria-label="搜索显式例外文档或主体"
                   />
                 </div>
+                <details className={styles.filtersDisclosure}>
+                  <summary className={styles.disclosureSummary}>
+                    更多筛选
+                    {(excSpaceFilter !== "all" || excPrincipalFilter !== "all" || excRoleFilter !== "all" || excOnlyExpiring) && (
+                      <span className={styles.activeFilters}>已筛选</span>
+                    )}
+                  </summary>
+                  <div className={styles.filterGroup}>
+                    <select
+                      aria-label="按空间筛选"
+                      className={styles.selectControl}
+                      value={excSpaceFilter}
+                      onChange={(e) => setExcSpaceFilter(e.target.value)}
+                    >
+                      <option value="all">全部空间</option>
+                      {spaces.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="按主体筛选"
+                      className={styles.selectControl}
+                      value={excPrincipalFilter}
+                      onChange={(e) => setExcPrincipalFilter(e.target.value)}
+                    >
+                      <option value="all">全部主体</option>
+                      {matrix.principals.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.displayName}
+                          {p.kind === "agent" ? "（Agent）" : ""}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="按角色筛选"
+                      className={styles.selectControl}
+                      value={excRoleFilter}
+                      onChange={(e) => setExcRoleFilter(e.target.value)}
+                    >
+                      <option value="all">全部角色</option>
+                      {ROLE_OPTIONS_DESC.map((rel) => (
+                        <option key={rel} value={rel}>
+                          {RELATION_LABEL[rel]}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={excOnlyExpiring}
+                      className={styles.toggleBtn}
+                      data-active={excOnlyExpiring ? "true" : "false"}
+                      onClick={() => setExcOnlyExpiring((v) => !v)}
+                    >
+                      仅即将过期
+                    </button>
+                  </div>
+                </details>
               </div>
 
               {/* 折叠式「+ 添加页面例外」表单 */}
@@ -1637,20 +1635,7 @@ export default function PermissionsMatrix({
                       ))}
                     </select>
 
-                    <select
-                      aria-label="选择例外有效期"
-                      className={styles.selectControl}
-                      value={excAddExpiry ?? ""}
-                      onChange={(e) =>
-                        setExcAddExpiry(e.target.value ? Number(e.target.value) : undefined)
-                      }
-                    >
-                      {EXPIRY_OPTIONS.map((opt) => (
-                        <option key={opt.label} value={opt.hours ?? ""}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <GrantExpiry value={excAddExpiry} onChange={(value) => setExcAddExpiry(value ?? undefined)} />
 
                     <div className={styles.inlineFormActions}>
                       <button
@@ -1798,12 +1783,11 @@ export default function PermissionsMatrix({
 
                           <div role="cell" className={styles.sourceCell}>
                             <span className={styles.sourceMain}>由 {row.grantedByName} 授予</span>
-                            <span
-                              className={styles.expiryTag}
-                              data-soon={expiryInfo.soon ? "true" : "false"}
-                            >
-                              {expiryInfo.text}
-                            </span>
+                            {row.expiresAt && (
+                              <span className={styles.expiryTag} data-soon={expiryInfo.soon}>
+                                {expiryInfo.text}
+                              </span>
+                            )}
                           </div>
 
                           <div role="cell" className={styles.actionsCell}>
@@ -1881,38 +1865,21 @@ export default function PermissionsMatrix({
               {/* 双选择器卡片 */}
               <div className={styles.pickerGrid}>
                 <div className={styles.pickerCard}>
-                  <label className={styles.pickerLabel} htmlFor="diag-principal-select">
-                    ① 选择诊断主体
-                  </label>
-                  {matrix.principals.length > 6 && (
-                    <input
-                      type="search"
-                      className={styles.pickerInput}
-                      value={diagPrincipalQuery}
-                      onChange={(e) => setDiagPrincipalQuery(e.target.value)}
-                      placeholder="按姓名或账号过滤主体…"
-                      aria-label="过滤诊断主体"
-                    />
-                  )}
-                  <select
-                    id="diag-principal-select"
-                    aria-label="选择诊断主体"
-                    className={styles.pickerSelect}
+                  <Select
+                    label="诊断主体"
                     value={diagPrincipalId}
-                    onChange={(e) => setDiagPrincipalId(e.target.value)}
-                  >
-                    {filteredDiagPrincipals.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.displayName}（@{p.handle}
-                        {p.kind === "agent" ? " · Agent" : ""}）
-                      </option>
-                    ))}
-                  </select>
+                    options={matrix.principals.map((principal) => ({
+                      value: principal.id,
+                      label: `${principal.displayName}（@${principal.handle}${principal.kind === "agent" ? " · Agent" : ""}）${principal.ownerName ? ` · 负责人 ${principal.ownerName}` : ""}`,
+                    }))}
+                    onChange={(value) => setDiagPrincipalId(String(value))}
+                    searchPlaceholder="搜索姓名、账号或负责人…"
+                  />
                 </div>
 
                 <div className={styles.pickerCard}>
                   <label className={styles.pickerLabel} htmlFor="diag-doc-search">
-                    ② 搜索目标文档或快捷选择范围
+                    诊断目标
                   </label>
                   <div className={styles.remoteSearchWrap}>
                     <input
@@ -1921,7 +1888,7 @@ export default function PermissionsMatrix({
                       className={styles.pickerInput}
                       value={diagDocQuery}
                       onChange={(e) => setDiagDocQuery(e.target.value)}
-                      placeholder="输入关键词远程检索任意文档…"
+                      placeholder="搜索任意文档…"
                       aria-label="搜索诊断目标文档"
                     />
                     {diagDocQuery.trim() && (
@@ -1978,7 +1945,7 @@ export default function PermissionsMatrix({
 
               {/* 诊断结果 */}
               {explainLoading ? (
-                <div className={styles.loadingState}>正在计算权限继承链与可执行动作…</div>
+                <div className={styles.loadingState}>正在查询权限…</div>
               ) : !explain ? (
                 <EmptyState className={styles.emptyBox}>
                   请选择主体与目标文档，系统将实时解析生效角色与完整继承链。
@@ -2044,70 +2011,62 @@ export default function PermissionsMatrix({
                     {/* 一键改角色 / 撤销 / 打开文档 */}
                     <div className={styles.verdictToolbar}>
                       {explain.manageability.canManage ? (
-                        <div className={styles.verdictEditGroup}>
-                          <select
-                            aria-label="修改该对象本级显式角色"
-                            className={styles.selectControl}
-                            value={diagEditRole}
-                            onChange={(e) => setDiagEditRole(e.target.value as Relation | "")}
-                          >
-                            <option value="">无本级显式授权（仅继承）</option>
-                            {ROLE_OPTIONS_DESC.map((rel) => {
-                              const allowed = explain.manageability.allowedRelations.includes(rel);
-                              if (!allowed && rel !== diagEditRole) return null;
-                              return (
-                                <option key={rel} value={rel} disabled={!allowed}>
-                                  {RELATION_LABEL[rel]}
-                                </option>
-                              );
-                            })}
-                          </select>
-
-                          {diagEditRole !== "" && (
+                        <details className={styles.verdictDisclosure}>
+                          <summary className={styles.disclosureSummary}>编辑本级授权</summary>
+                          <div className={styles.verdictEditGroup}>
                             <select
-                              aria-label="修改授权有效期"
+                              aria-label="修改该对象本级显式角色"
                               className={styles.selectControl}
-                              value={diagEditExpiry ?? ""}
-                              onChange={(e) =>
-                                setDiagEditExpiry(
-                                  e.target.value ? Number(e.target.value) : undefined,
-                                )
-                              }
+                              value={diagEditRole}
+                              onChange={(e) => setDiagEditRole(e.target.value as Relation | "")}
                             >
-                              {EXPIRY_OPTIONS.map((opt) => (
-                                <option key={opt.label} value={opt.hours ?? ""}>
-                                  {opt.label}
-                                </option>
-                              ))}
+                              <option value="">无本级显式授权（仅继承）</option>
+                              {ROLE_OPTIONS_DESC.map((rel) => {
+                                const allowed = explain.manageability.allowedRelations.includes(rel);
+                                if (!allowed && rel !== diagEditRole) return null;
+                                return (
+                                  <option key={rel} value={rel} disabled={!allowed}>
+                                    {RELATION_LABEL[rel]}
+                                  </option>
+                                );
+                              })}
                             </select>
-                          )}
 
-                          <button
-                            type="button"
-                            className={styles.primaryBtn}
-                            disabled={!diagDirectDirty || savingKey === "diag-save"}
-                            onClick={() => void handleApplyDiagChange()}
-                          >
-                            {savingKey === "diag-save" ? "保存中…" : "应用变更"}
-                          </button>
+                            {diagEditRole !== "" && (
+                              <GrantExpiry
+                                value={diagEditExpiry}
+                                currentExpiry={diagEditRole === explain.cell.directPrimary ? explain.cell.directExpiresAt : null}
+                                onChange={setDiagEditExpiry}
+                              />
+                            )}
 
-                          {explain.cell.directRelations.length > 0 && (
                             <button
                               type="button"
-                              className={styles.rowDangerBtn}
-                              disabled={savingKey === "diag-save"}
-                              onClick={() =>
-                                void handleRevokeGrant(
-                                  explain.principal,
-                                  explain.resource.object,
-                                  "diag-save",
-                                )
-                              }
+                              className={styles.primaryBtn}
+                              disabled={!diagDirectDirty || savingKey === "diag-save"}
+                              onClick={() => void handleApplyDiagChange()}
                             >
-                              撤销本级授权
+                              {savingKey === "diag-save" ? "保存中…" : "应用变更"}
                             </button>
-                          )}
-                        </div>
+
+                            {explain.cell.directRelations.length > 0 && (
+                              <button
+                                type="button"
+                                className={styles.rowDangerBtn}
+                                disabled={savingKey === "diag-save"}
+                                onClick={() =>
+                                  void handleRevokeGrant(
+                                    explain.principal,
+                                    explain.resource.object,
+                                    "diag-save",
+                                  )
+                                }
+                              >
+                                撤销本级授权
+                              </button>
+                            )}
+                          </div>
+                        </details>
                       ) : (
                         <span className={styles.readonlyHint}>
                           {explain.manageability.disabledReason ?? "当前身份仅可查看此权限诊断结果"}
@@ -2127,13 +2086,10 @@ export default function PermissionsMatrix({
                   </div>
 
                   {/* 2. 可执行动作清单 */}
-                  <div className={styles.diagCard}>
-                    <div className={styles.diagCardHeader}>
-                      <h3 className={styles.diagCardTitle}>可执行动作清单</h3>
-                      <span className={styles.diagCardSub}>
-                        综合评估角色权限、Agent 信任等级与文档审阅保护
-                      </span>
-                    </div>
+                  <details className={styles.diagCard}>
+                    <summary className={`${styles.disclosureSummary} ${styles.diagCardTitle}`}>
+                      可执行动作清单 <span className={styles.diagCardSub}>{explain.actions.length} 项</span>
+                    </summary>
                     <ul className={styles.actionGrid}>
                       {explain.actions.map((act) => (
                         <li key={act.key} className={styles.actionItem} data-decision={act.decision}>
@@ -2164,16 +2120,13 @@ export default function PermissionsMatrix({
                         </li>
                       ))}
                     </ul>
-                  </div>
+                  </details>
 
                   {/* 3. 完整继承链时间线 */}
-                  <div className={styles.diagCard}>
-                    <div className={styles.diagCardHeader}>
-                      <h3 className={styles.diagCardTitle}>完整继承链溯源</h3>
-                      <span className={styles.diagCardSub}>
-                        自工作区向下逐级计算并汇总生效权限
-                      </span>
-                    </div>
+                  <details className={styles.diagCard}>
+                    <summary className={`${styles.disclosureSummary} ${styles.diagCardTitle}`}>
+                      完整继承链溯源 <span className={styles.diagCardSub}>{explain.chain.length} 层</span>
+                    </summary>
                     <ol className={styles.timeline}>
                       {explain.chain.map((step, index) => (
                         <li
@@ -2229,7 +2182,7 @@ export default function PermissionsMatrix({
                         </li>
                       ))}
                     </ol>
-                  </div>
+                  </details>
                 </div>
               )}
             </section>
