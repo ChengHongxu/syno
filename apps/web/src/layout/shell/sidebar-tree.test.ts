@@ -5,6 +5,7 @@ import {
   filterSidebarNodes,
   limitTreeEntries,
   navNodeTooltip,
+  resolveTreeFocus,
   SIDEBAR_CHILD_LIMIT,
   SIDEBAR_ROOT_LIMIT,
 } from "./sidebar-tree.ts";
@@ -46,13 +47,41 @@ test("keeps the active path visible beyond both sidebar limits", () => {
   ];
   const tree = buildTree(nodes);
   const focus = new Set(["active-db", ...getAncestorIds(indexNodes(nodes), "active-db")]);
-  const visibleRoots = limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, focus, false);
+  const selection = resolveTreeFocus("active-db", focus, false);
+  assert.equal(selection.activeId, "active-db");
+  assert.equal(selection.locatedId, undefined);
+  const visibleRoots = limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, selection.path, false);
   const folder = visibleRoots.at(-1)!;
   assert.equal(folder.node.id, "folder");
   assert.equal(visibleRoots.length, SIDEBAR_ROOT_LIMIT + 1);
-  const visibleChildren = limitTreeEntries(folder.children, SIDEBAR_CHILD_LIMIT, focus, false);
+  const visibleChildren = limitTreeEntries(folder.children, SIDEBAR_CHILD_LIMIT, selection.path, false);
   assert.equal(visibleChildren.at(-1)?.node.id, "active-db");
   assert.equal(visibleChildren.length, SIDEBAR_CHILD_LIMIT + 1);
+});
+
+test("selecting a favorite leaves its space tree unhighlighted and applies the normal list limits", () => {
+  const roots = Array.from({ length: SIDEBAR_ROOT_LIMIT }, (_, i) => ({ id: `root-${i}`, title: `页面 ${i}` }));
+  const children = Array.from({ length: SIDEBAR_CHILD_LIMIT }, (_, i) => ({ id: `child-${i}`, parentId: "root-0", title: `子页面 ${i}` }));
+  const favoriteRoot = { id: "favorite-root", title: "收藏的根页面" };
+  const favoriteChild = { id: "favorite-child", parentId: "root-0", title: "收藏的子页面" };
+  const tree = buildTree([...roots, ...children, favoriteRoot, favoriteChild]);
+
+  for (const favorite of [favoriteRoot, favoriteChild]) {
+    const selection = resolveTreeFocus(favorite.id, new Set([favorite.id, "root-0"]), true);
+    assert.equal(selection.activeId, null);
+    assert.equal(selection.locatedId, undefined);
+    const visibleRoots = limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, selection.path, false);
+    assert.deepEqual(visibleRoots.map(({ node }) => node), roots);
+    const visibleChildren = limitTreeEntries(visibleRoots[0]!.children, SIDEBAR_CHILD_LIMIT, selection.path, false);
+    assert.deepEqual(visibleChildren.map(({ node }) => node), children);
+    assert.equal(limitTreeEntries(tree, SIDEBAR_ROOT_LIMIT, selection.path, true).at(-1)?.node, favoriteRoot);
+    assert.equal(limitTreeEntries(visibleRoots[0]!.children, SIDEBAR_CHILD_LIMIT, selection.path, true).at(-1)?.node, favoriteChild);
+  }
+});
+
+test("uses the collection as the location target for a record excluded from the space tree", () => {
+  const path = new Set(["collection", "folder"]);
+  assert.deepEqual(resolveTreeFocus("record", path, false), { activeId: "record", locatedId: "collection", path });
 });
 
 test("filtering retains nonmatching ancestors and shows all matching children", () => {

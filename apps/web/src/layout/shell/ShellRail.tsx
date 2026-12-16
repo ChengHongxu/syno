@@ -146,7 +146,7 @@ export default memo(function ShellRail({
             </div>
             <div className={styles.collapsedDivider} role="separator" />
           </>}
-          <div className={styles.navSection} data-testid="sidebar-top-nav">
+          <div className={collapsed ? styles.navSection : styles.topNav} data-testid="sidebar-top-nav">
             {NAV_ITEMS.map(([to, label, Icon]) => {
               const { kind } = to;
               const inbox = kind === "inbox";
@@ -158,8 +158,7 @@ export default memo(function ShellRail({
                   aria-current={currentView === kind ? "page" : undefined}
                   aria-label={baseLabel} title={navTitle} onClick={tree.onNavigate}>
                   <Icon />
-                  {!collapsed && <span className={styles.navText}>{label}</span>}
-                  {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total}</span>}
+                  {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total > 99 ? "99+" : total}</span>}
                   {inbox && total > 0 && <span className={styles.navStatusDot} data-urgent={failedTasks > 0 || undefined} aria-hidden />}
                 </AppLink>
               );
@@ -170,19 +169,19 @@ export default memo(function ShellRail({
           <Suspense fallback={null}><SidebarTree {...tree} /></Suspense>
         </div>}
         <div className={styles.railFooter}>
-          <button type="button" className={styles.settingsEntryBtn} data-testid="sidebar-trash"
-            onClick={onOpenTrash} title="回收站" aria-label="回收站">
-            <TrashIcon className={styles.footerIcon} />{!collapsed && <span>回收站</span>}
-          </button>
-          <AppLink to={{ kind: "settings", section: "preferences" }} className={styles.settingsEntryBtn} data-testid="sidebar-settings"
-            onClick={tree.onOpenSettings} title="设置" aria-label="设置" aria-current={settingsActive ? "page" : undefined}>
-            <SettingsIcon className={styles.footerIcon} />{!collapsed && <span>设置</span>}
-          </AppLink>
-          <button type="button" ref={accountButtonRef} className={styles.settingsEntryBtn} data-testid="sidebar-workspace-menu"
+          <button type="button" ref={accountButtonRef} className={`${styles.footerButton} ${styles.accountButton}`} data-testid="sidebar-workspace-menu"
             onClick={onToggleAccountMenu} title={accountName} aria-label={`个人账号，${accountName}`} aria-expanded={accountMenuOpen} aria-haspopup="dialog">
             <span className={styles.workspaceBadge} aria-hidden>{Array.from(accountName)[0]?.toUpperCase()}</span>
             {!collapsed && <span className={styles.navText}>{accountName}</span>}
           </button>
+          <button type="button" className={styles.footerButton} data-testid="sidebar-trash"
+            onClick={onOpenTrash} title="回收站" aria-label="回收站">
+            <TrashIcon className={styles.footerIcon} />
+          </button>
+          <AppLink to={{ kind: "settings", section: "preferences" }} className={styles.footerButton} data-testid="sidebar-settings"
+            onClick={tree.onOpenSettings} title="设置" aria-label="设置" aria-current={settingsActive ? "page" : undefined}>
+            <SettingsIcon className={styles.footerIcon} />
+          </AppLink>
         </div>
       </div>
     </aside>

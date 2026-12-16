@@ -36,7 +36,7 @@
   flex-direction: column;
   min-width: 0;
   background: var(--surface-sunk);
-  border-right: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline-soft);
 }
 
 .railContent {
@@ -223,7 +223,21 @@
 
 .railNavigation {
   flex-shrink: 0;
-  padding: var(--space-sm) var(--space-sm) 0;
+  padding: var(--space-xs) var(--space-md) 0;
+}
+
+.topNav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-xs);
+}
+
+.topNav .navItem {
+  position: relative;
+  justify-content: center;
+  gap: var(--space-2xs);
+  height: var(--control-lg);
+  padding: 0;
 }
 
 .navTree {
@@ -397,12 +411,6 @@ a.navItem[aria-current="page"] {
   color: var(--ink);
 }
 
-li.navItem[data-active="true"] {
-  background: var(--hover);
-  color: var(--ink);
-  box-shadow: none;
-}
-
 li.navItem { padding-block: 0; }
 
 a.navItem,
@@ -478,31 +486,33 @@ a.navItem:focus-visible,
 }
 
 .navStatusDot {
-  flex: none;
-  width: 6px;
-  height: 6px;
+  position: absolute;
+  inset-block-start: var(--space-2xs);
+  inset-inline-end: var(--space-2xs);
+  width: var(--space-6);
+  height: var(--space-6);
   border-radius: var(--radius-pill);
   background: var(--warn);
+  pointer-events: none;
 }
 
 .navStatusDot[data-urgent] { background: var(--danger); }
 
 .inboxCount {
-  padding-inline: var(--space-xs);
+  padding-inline: var(--space-2xs);
   border-radius: var(--radius-pill);
   background: var(--tag-default-bg);
   color: var(--ink-2);
   font-size: var(--text-2xs);
-  line-height: 16px;
+  line-height: var(--icon-sm);
   font-weight: 600;
 }
 
-.railNavigation .navItem > svg { flex: none; }
+.railNavigation .navItem > svg { flex: none; color: inherit; }
 
 .shell[data-rail-collapsed="true"] .navStatusDot {
-  position: absolute;
-  inset: 0 0 auto auto;
-  pointer-events: none;
+  inset-block-start: 0;
+  inset-inline-end: 0;
 }
 
 .navIcon {
@@ -548,11 +558,6 @@ a.navItem:focus-visible,
   bottom: -1px;
 }
 
-.navItem[data-drop-zone="inside"] {
-  background: color-mix(in srgb, var(--focus) 14%, transparent);
-  box-shadow: inset 0 0 0 1px var(--focus);
-}
-
 .navText {
   min-width: 0;
   flex: 1;
@@ -562,9 +567,20 @@ a.navItem:focus-visible,
 
 .treeRow {
   --tree-depth: 0;
+  --tree-row-tint: transparent;
   position: relative;
   gap: var(--space-xs);
   padding-inline: calc(var(--space-xs) + min(var(--tree-depth), 6) * var(--space-md)) var(--space-xs);
+  background: var(--tree-row-tint);
+}
+
+.treeRow:is(:hover, [data-active="true"]) { --tree-row-tint: var(--hover); }
+.treeRow[data-active="true"] { color: var(--ink); }
+
+.treeRow[data-drop-zone="inside"] {
+  --tree-row-tint: color-mix(in srgb, var(--focus) 14%, transparent);
+  background: var(--tree-row-tint);
+  box-shadow: inset 0 0 0 1px var(--focus);
 }
 
 .treeRow .navIcon,
@@ -637,28 +653,37 @@ a.navItem:focus-visible,
   transition: transform var(--dur-slow) ease-out;
 }
 
-.childCount {
-  flex-shrink: 0;
-  padding: 0 var(--space-xs);
-  color: var(--ink-3);
-  font-size: var(--text-2xs);
-  font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  text-align: center;
-}
-
 .rowActions,
 .spaceActions {
+  --row-control-events: auto;
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-xs);
   display: flex;
   align-items: center;
-  flex-shrink: 0;
+  isolation: isolate;
+  pointer-events: none;
+  transition: opacity var(--dur-hover) ease-in;
 }
 
+:is(.rowActions, .spaceActions)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  inset-inline-start: calc(-1 * var(--space-md));
+  background: linear-gradient(var(--tree-row-tint), var(--tree-row-tint)), var(--surface-sunk);
+  mask-image: linear-gradient(to right, transparent, var(--ink) var(--space-md));
+}
+
+:is(.rowActions, .spaceActions) > * { pointer-events: var(--row-control-events); }
+
 @media (hover: hover) and (pointer: fine) {
-  .navItem:not(:hover):not(:focus-within):not(:has([aria-expanded="true"].compactMenuTrigger)) > :is(.rowActions, .spaceActions) {
-    width: 0;
-    overflow: clip;
+  .navItem:not(:hover, :focus-within, :has(> :is(.rowActions, .spaceActions) > [aria-expanded="true"])) > :is(.rowActions, .spaceActions),
+  .navItem:not(:hover, :focus-within) > .rowAction {
+    --row-control-events: none;
     opacity: 0;
+    pointer-events: none;
   }
 }
 
@@ -681,16 +706,6 @@ a.navItem:focus-visible,
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background var(--dur-fast) ease-in-out, color var(--dur-fast) ease-in-out, opacity var(--dur-fast) ease-in-out;
-}
-
-.navItem > .rowAction {
-  opacity: 0;
-}
-
-.navItem:hover > .rowAction,
-.navItem:focus-within > .rowAction,
-.navItem > .rowAction:focus-visible {
-  opacity: 1;
 }
 
 .rowAction:hover {
@@ -1316,8 +1331,15 @@ a.navItem:focus-visible,
     gap: var(--space-lg);
   }
 
-  .spaceActions .navLabelAction { width: var(--control-md); }
-  .spaceActions .navLabelAction::after { width: 100%; }
+  .treeRow:has(> .rowActions) { padding-inline-end: calc(2 * var(--space-xs) + var(--control-lg)); }
+  .spaceRow { padding-inline-end: calc(2 * var(--space-xs) + 3 * var(--control-lg)); }
+  :is(.rowActions, .spaceActions)::before { content: none; }
+
+  .treeRow :is(.compactMenuTrigger, .spaceActions .navLabelAction) {
+    position: relative;
+    width: var(--control-lg);
+    height: var(--control-lg);
+  }
 
   .searchBox {
     min-height: 40px;
@@ -1345,6 +1367,7 @@ a.navItem:focus-visible,
   }
 
   .navLabelAction::after,
+  .compactMenuTrigger::after,
   .treeFilterClear::after {
     content: "";
     position: absolute;
@@ -1354,6 +1377,8 @@ a.navItem:focus-visible,
     height: 44px;
     transform: translate(-50%, -50%);
   }
+
+  :is(.rowActions, .spaceActions) > ::after { width: 100%; }
 
   .navItem {
     height: auto;
@@ -1375,12 +1400,6 @@ a.navItem:focus-visible,
   .chevronSpacer {
     width: var(--control-sm);
     height: 20px;
-  }
-
-  .rowActions {
-    width: auto;
-    overflow: visible;
-    opacity: 1;
   }
 
   .rowAction {
@@ -1406,7 +1425,7 @@ a.navItem:focus-visible,
   align-items: center;
   gap: var(--space-xs);
   padding: var(--space-sm);
-  border-top: 1px solid var(--hairline);
+  border-top: 1px solid var(--hairline-soft);
   flex-shrink: 0;
   padding-bottom: max(var(--space-sm), env(safe-area-inset-bottom, 0px));
 }
@@ -1417,15 +1436,14 @@ a.navItem:focus-visible,
   .shell[data-rail-collapsed="true"] .railNavigation { flex: none; overflow: visible; }
 }
 
-.settingsEntryBtn {
+.footerButton {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: var(--space-6);
-  flex: 1;
+  justify-content: center;
+  flex: none;
   min-width: 0;
+  width: var(--control-md);
   height: var(--control-md);
-  padding: 0 var(--space-sm);
   border-radius: var(--radius-md);
   color: var(--ink-2);
   font-size: var(--text-sm);
@@ -1437,19 +1455,26 @@ a.navItem:focus-visible,
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
 }
 
-.footerIcon {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
+.accountButton {
+  flex: 1;
+  width: auto;
+  justify-content: flex-start;
+  gap: var(--space-6);
+  padding-inline: var(--space-sm);
 }
 
-.settingsEntryBtn:hover,
-.settingsEntryBtn[aria-current="page"] {
+.footerIcon {
+  flex-shrink: 0;
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+
+.footerButton:is(:hover, [aria-current="page"], [aria-expanded="true"]) {
   background: var(--hover);
   color: var(--ink);
 }
 
-.settingsEntryBtn:focus-visible {
+.footerButton:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
@@ -1460,7 +1485,7 @@ a.navItem:focus-visible,
   padding: var(--space-sm) var(--space-xs);
 }
 
-.shell[data-rail-collapsed="true"] .settingsEntryBtn {
+.shell[data-rail-collapsed="true"] .footerButton {
   flex: none;
   width: var(--control-lg);
   height: var(--control-lg);

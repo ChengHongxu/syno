@@ -79,7 +79,7 @@ export const NARROW = "(max-width: 1023px)";
 
 export const RAIL_WIDTH_KEY = "syno.railWidth";
 export const RAIL_WIDTH_MIN = 220;
-export const RAIL_WIDTH_MAX = 480;
+export const RAIL_WIDTH_MAX = 360;
 
 export function clampRailWidth(n: number): number {
   if (!Number.isFinite(n) || !n) return 270;

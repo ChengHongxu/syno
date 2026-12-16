@@ -8,7 +8,7 @@ import { groupNodesBySpace } from "../space-scope.ts";
 import { ChevronIcon, CollectionIcon, DocIcon, MoreIcon, PlusIcon, SearchIcon } from "./icons.tsx";
 import { pageRoute } from "./routes.ts";
 import {
-  buildTree, filterSidebarNodes, limitTreeEntries, navNodeTooltip,
+  buildTree, filterSidebarNodes, limitTreeEntries, navNodeTooltip, resolveTreeFocus,
   SIDEBAR_CHILD_LIMIT, SIDEBAR_ROOT_LIMIT, type TreeEntry,
 } from "./sidebar-tree.ts";
 import { displayNavTitle, getAncestorIds, type DropTarget, type DropZone, type NavNode, type SpaceRow } from "./types.ts";
@@ -83,6 +83,7 @@ export default function SidebarTree(props: SidebarTreeProps) {
     return spaceId && names.has(spaceId) && readPageFavorite(node.props);
   }), [defaultSpaceId, names, nodes]);
   const favoriteActive = favorites.some(({ id }) => id === activeId);
+  const focus = resolveTreeFocus(activeId, props.sidebarFocusPath, favoriteActive);
 
   const initialSpace = useRef(false);
   useEffect(() => {
@@ -192,7 +193,7 @@ export default function SidebarTree(props: SidebarTreeProps) {
           const open = openSpaces[space.id] ?? false;
           return <SpaceSection key={space.id} space={space} open={open} group={groups.get(space.id) ?? NO_NODES}
             onToggle={() => setOpenSpaces((current) => ({ ...current, [space.id]: !open }))}
-            props={props} drag={handlers} favoriteActive={favoriteActive} />;
+            props={props} drag={handlers} focus={focus} />;
         })}
         {spaces.length > SPACE_LIMIT && <button type="button" className={styles.treeMoreBtn}
           aria-expanded={more} onClick={() => setMore(!more)}>
@@ -215,9 +216,9 @@ interface TreeInteractions {
   clearDrag: () => void;
 }
 
-function SpaceSection({ space, open, group, onToggle, props, drag, favoriteActive }: {
+function SpaceSection({ space, open, group, onToggle, props, drag, focus }: {
   space: SpaceRow; open: boolean; group: NavNode[]; onToggle: () => void;
-  props: SidebarTreeProps; drag: TreeInteractions; favoriteActive: boolean;
+  props: SidebarTreeProps; drag: TreeInteractions; focus: RowContext["focus"];
 }) {
   const [query, setQuery] = useState<string | null>(null);
   const filter = query?.trim().toLocaleLowerCase() ?? "";
@@ -272,7 +273,7 @@ function SpaceSection({ space, open, group, onToggle, props, drag, favoriteActiv
         </div>}
         <ul className={styles.navList} aria-label={`${space.name}的页面`}
           onPointerOver={props.onNavHoverPrefetch} onPointerLeave={props.onCancelNavHoverPrefetch} onFocus={props.onNavHoverPrefetch}>
-          {tree.length ? <TreeRows entries={tree} depth={0} shared={{ space, props, drag, nodesById, filtering: Boolean(filter), favoriteActive }} />
+          {tree.length ? <TreeRows entries={tree} depth={0} shared={{ space, props, drag, nodesById, filtering: Boolean(filter), focus }} />
             : <li className={styles.navEmpty}>{!props.treeReady ? "正在加载页面…" : filter ? "没有匹配的页面" : "暂无文档"}</li>}
         </ul>
       </>}
@@ -286,13 +287,13 @@ interface RowContext {
   drag: TreeInteractions;
   nodesById: ReadonlyMap<string, NavNode>;
   filtering: boolean;
-  favoriteActive: boolean;
+  focus: ReturnType<typeof resolveTreeFocus>;
 }
 
 function TreeRows({ entries, depth, shared }: { entries: TreeEntry[]; depth: number; shared: RowContext }) {
   const [showAll, setShowAll] = useState(false);
   const limit = depth === 0 ? SIDEBAR_ROOT_LIMIT : SIDEBAR_CHILD_LIMIT;
-  const visible = limitTreeEntries(entries, limit, shared.props.sidebarFocusPath, showAll || shared.filtering);
+  const visible = limitTreeEntries(entries, limit, shared.focus.path, showAll || shared.filtering);
   const hidden = entries.length - visible.length;
   return <>
     {visible.map((entry) => <TreeRow key={entry.node.id} entry={entry} depth={depth} shared={shared} />)}
@@ -312,7 +313,7 @@ function zoneFor(event: DragEvent) {
 }
 
 function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntry; depth: number; shared: RowContext }) {
-  const { space, props, drag, nodesById, filtering, favoriteActive } = shared;
+  const { space, props, drag, nodesById, filtering, focus } = shared;
   const title = displayNavTitle(node);
   const rowRef = useRef<HTMLLIElement>(null);
   const renaming = drag.renameId === node.id;
@@ -322,7 +323,8 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
   };
   const canExpand = children.length > 0;
   const folded = canExpand && !filtering && !props.expandedFolders.has(node.id);
-  const active = props.activeId === node.id;
+  const active = focus.activeId === node.id;
+  const childCount = folded ? `包含 ${children.length} 个子页面` : undefined;
   const favorite = readPageFavorite(node.props);
   const canDrop = drag.dragId && drag.dragId !== node.id && !getAncestorIds(nodesById, node.id).includes(drag.dragId);
   const openContext = (row: HTMLElement) => {
@@ -331,7 +333,7 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
   };
   return <>
     <li ref={rowRef} className={`${styles.navItem} ${styles.treeRow}`} style={{ "--tree-depth": depth } as CSSProperties}
-      data-active={active && !favoriteActive || undefined} data-located={active && favoriteActive || undefined}
+      data-active={active || undefined} data-located={focus.locatedId === node.id || undefined}
       data-depth={depth} data-node-id={node.id} data-node-type={node.type ?? "doc"}
       data-parent-id={node.parentId ?? ""} data-has-children={canExpand || undefined} data-folded={folded || undefined}
       draggable={!renaming} data-dragging={drag.dragId === node.id || undefined}
@@ -359,6 +361,7 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
         }
       }}>
       {canExpand ? <button type="button" className={styles.chevron} aria-expanded={!folded} disabled={filtering}
+        title={childCount} aria-description={childCount}
         aria-label={`${folded ? "展开" : "折叠"}「${title}」`} data-testid={`tree-toggle-${node.id}`}
         onClick={() => props.onToggleFolder(node.id)}><ChevronIcon open={!folded} /></button>
         : <span className={styles.chevronSpacer} aria-hidden />}
@@ -373,16 +376,14 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
             if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); finishRename(); }
           }} />
       </form> : <AppLink className={styles.navRowBtn} to={pageRoute(node)} title={navNodeTooltip(node, title, nodesById)} onClick={props.onNavigate}
-        draggable={false} aria-current={active && !favoriteActive ? "page" : undefined}
+        draggable={false} aria-current={active ? "page" : undefined}
         onKeyDown={(event) => {
           if (!canExpand || filtering || event.nativeEvent.isComposing) return;
           if ((event.key === "ArrowRight" && folded) || (event.key === "ArrowLeft" && !folded)) {
             event.preventDefault(); props.onToggleFolder(node.id);
           }
         }}><NodeIcon node={node} /><span className={styles.navText}>{title}</span></AppLink>}
-      {folded && <span className={styles.childCount} title={`包含 ${children.length} 个子页面`}
-        data-testid={`tree-count-${node.id}`}>{children.length}</span>}
-      <span className={styles.rowActions}>
+      {!renaming && <span className={styles.rowActions}>
         <DropdownMenu trigger={<MoreIcon />} triggerProps={{
           ...{ "data-tree-menu-trigger": "", "data-testid": `tree-row-more-${node.id}` },
           title: "更多操作", "aria-label": `「${title}」的更多操作`, variant: "ghost", size: "sm", className: styles.compactMenuTrigger,
@@ -396,7 +397,7 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
           <MenuSeparator />
           <MenuItem icon={<TrashIcon />} danger onClick={() => props.onDelete(node)}>移至回收站</MenuItem>
         </DropdownMenu>
-      </span>
+      </span>}
     </li>
     {canExpand && !folded && <li className={styles.treeBranch}>
       <ul className={styles.navList} style={{ "--branch-depth": depth } as CSSProperties}>

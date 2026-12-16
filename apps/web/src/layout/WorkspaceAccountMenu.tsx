@@ -43,7 +43,7 @@ export default function WorkspaceAccountMenu({
     const reposition = () => {
       const rect = trigger.getBoundingClientRect();
       const padding = Number.parseFloat(getComputedStyle(menu).getPropertyValue("--space-sm"));
-      menu.style.left = `${Math.max(padding, Math.min(window.innerWidth - menu.offsetWidth - padding, rect.right - menu.offsetWidth))}px`;
+      menu.style.left = `${Math.max(padding, Math.min(window.innerWidth - menu.offsetWidth - padding, rect.left))}px`;
       menu.style.bottom = `${window.innerHeight - rect.top + padding}px`;
     };
     const onOutside = (event: PointerEvent) => {
