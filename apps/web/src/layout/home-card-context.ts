@@ -1,17 +1,9 @@
-import { displayNavTitle, type NavNode } from "./shell/types.ts";
-
-export function resolveHomeCardContext(recentNodes: readonly NavNode[], nodesById: ReadonlyMap<string, NavNode>) {
-  const titles = new Map<string, number>();
-  for (const node of recentNodes) {
-    const title = displayNavTitle(node);
-    titles.set(title, (titles.get(title) ?? 0) + 1);
+export function findDuplicateHomeCardTitles(titles: readonly string[]): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const title of titles) {
+    if (seen.has(title)) duplicates.add(title);
+    seen.add(title);
   }
-
-  return new Map(recentNodes.map((node) => {
-    const parent = node.parentId && node.parentId !== node.id ? nodesById.get(node.parentId) : undefined;
-    return [node.id, {
-      parentTitle: parent ? displayNavTitle(parent) : undefined,
-      duplicateTitle: (titles.get(displayNavTitle(node)) ?? 0) > 1,
-    }];
-  }));
+  return duplicates;
 }
