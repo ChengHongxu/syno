@@ -421,6 +421,34 @@
     padding-bottom: var(--space-xs);
   }
 
+  /* Without anchor positioning, keep the trigger row but align to the toolbar. */
+  .tools > :global(.ui-tooltip) {
+    position: static;
+  }
+
+  .tools > :global(.ui-tooltip > .ui-pop) {
+    inset: auto auto auto 0;
+    translate: 0 calc(-100% - var(--space-sm));
+  }
+
+  @supports (anchor-scope: --collection-tool) and (position-try-fallbacks: top span-all) {
+    .tools > :global(.ui-tooltip) {
+      anchor-scope: --collection-tool;
+      anchor-name: --collection-tool;
+    }
+
+    .tools > :global(.ui-tooltip > .ui-pop) {
+      position: fixed;
+      position-anchor: --collection-tool;
+      position-area: top span-left;
+      position-try-fallbacks: flip-inline, top span-all;
+      inset: auto;
+      place-self: end;
+      margin-bottom: var(--space-sm);
+      translate: none;
+    }
+  }
+
   .anchor:has([data-pop-anchor^="tool-"]) {
     position: static;
   }

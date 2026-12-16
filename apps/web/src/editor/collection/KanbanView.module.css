@@ -535,12 +535,6 @@
   outline-offset: -2px;
 }
 
-.menuSep {
-  height: 1px;
-  margin: var(--space-xs) 0;
-  background: var(--hairline-soft);
-}
-
 .groupForm {
   display: flex;
   gap: var(--space-xs);
