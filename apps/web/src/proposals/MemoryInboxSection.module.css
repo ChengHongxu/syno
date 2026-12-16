@@ -42,6 +42,7 @@
   background: transparent;
   color: var(--ink);
   font: inherit;
+  font-size: var(--text-md);
   text-align: start;
   cursor: pointer;
 }
@@ -66,10 +67,9 @@
   -webkit-line-clamp: 2;
 }
 
-.tags, .feedback {
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-}
+.tags, .feedback { color: var(--ink-2); }
+.tags { font-size: var(--text-xs); }
+.feedback { font-size: var(--text-sm); }
 
 .detail, .feedback { padding: var(--space-lg); }
 
@@ -93,7 +93,7 @@
   min-width: 0;
   gap: var(--space-xs);
   color: var(--ink-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 
 .field select {

@@ -20,7 +20,7 @@
   gap: var(--space-sm);
   margin: 0;
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink-2);
 }
@@ -36,7 +36,7 @@
   background: var(--surface);
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -50,14 +50,14 @@
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
 .empty {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 
@@ -95,7 +95,8 @@
 }
 
 .title {
-  font-size: 13px;
+  font-weight: 500;
+  font-size: var(--text-md);
   line-height: 1.5;
   color: var(--ink);
 }
@@ -116,7 +117,7 @@
   background: var(--surface-sunk);
   color: var(--ink-3);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
   flex-shrink: 0;
 }
@@ -137,7 +138,7 @@
   gap: var(--space-sm);
   margin: 0 0 var(--space-xs);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -150,7 +151,7 @@
   padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius-sm);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-md);
 }
 
 .uncreatedTitle {
@@ -159,7 +160,7 @@
 }
 
 .uncreatedHint {
-  font-size: 11px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 
@@ -168,7 +169,7 @@
 }
 
 .snippet {
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.6;
   color: var(--ink-3);
   overflow: hidden;

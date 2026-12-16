@@ -18,6 +18,7 @@
   background: transparent;
   color: var(--ink-2);
   font: inherit;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
 }

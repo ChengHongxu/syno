@@ -36,7 +36,7 @@
   background: transparent;
   color: var(--on-accent);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -156,7 +156,7 @@
 .menuSectionTitle {
   padding: var(--space-xs) var(--space-sm) var(--space-2xs);
   color: var(--ink-3);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
 }
 
@@ -173,7 +173,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   text-align: left;
   cursor: pointer;
 }
@@ -183,6 +183,7 @@
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .menuItem:hover {
@@ -198,7 +199,7 @@
 .menuEmpty {
   padding: var(--space-xs) var(--space-sm);
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* 模态框 */
@@ -292,7 +293,7 @@
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
 }
@@ -309,7 +310,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-md);
   text-align: left;
   cursor: pointer;
   overflow: hidden;
@@ -342,7 +343,7 @@
 }
 
 .label {
-  font-size: 12px;
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--ink-2);
 }
@@ -358,7 +359,7 @@
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .textarea {
@@ -377,7 +378,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--ink);
   padding-top: var(--space-xs);
 }
@@ -404,7 +405,7 @@
   background: var(--btn-primary-bg);
   color: var(--btn-primary-ink);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 500;
   cursor: pointer;
 }
@@ -425,16 +426,16 @@
   background: transparent;
   color: var(--danger);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
 .statusMsg {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ok);
 }
 
 .errorMsg {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--danger);
 }

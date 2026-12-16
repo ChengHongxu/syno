@@ -80,6 +80,7 @@
   color: var(--ink);
   background: var(--paper);
   font: inherit;
+  font-size: var(--text-md);
 }
 
 .input:focus-visible,
@@ -106,6 +107,7 @@
 }
 
 .suggestions li {
+  font-size: var(--text-md);
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   overflow-wrap: anywhere;
@@ -120,7 +122,7 @@
 .error {
   flex-basis: 100%;
   color: var(--danger);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .palette {
