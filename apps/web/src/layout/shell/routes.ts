@@ -1,4 +1,4 @@
-import { isModalRoute, navigate, parseRoute, type ModalRoute, type PageRoute, type ParsedRoute, type Route } from "../../router/router.ts";
+import { buildRouteHref, isModalRoute, navigate, parseRoute, replaceRouteState, type ModalRoute, type PageRoute, type ParsedRoute, type Route } from "../../router/router.ts";
 import type { InspectorTab } from "../DocumentInspector.tsx";
 import type { InitialMemoryState } from "../../proposals/memory-inbox.ts";
 import type { CategoryTab } from "../../proposals/ProposalInbox.tsx";
@@ -44,6 +44,7 @@ export const WORKSPACE_OVERLAY_TITLES = { inbox: "收件箱", agents: "Agents", 
 
 type ModalState = {
   returnTo?: string;
+  returnToReplaced?: boolean;
   backgroundState?: unknown;
   settings?: SettingsTarget;
   memory?: InitialMemoryState;
@@ -68,13 +69,20 @@ export function openModalRoute(route: ModalRoute, state?: Pick<ModalState, "sett
   navigate(route, { state });
 }
 
+export function replaceModalBackground(route: PageRoute | Extract<Route, { kind: "home" }>) {
+  replaceRouteState({ ...getModalState(), returnTo: buildRouteHref(route), returnToReplaced: true });
+}
+
 export function closeModalRoute() {
   const href = location.href;
   const state = history.state;
   queueMicrotask(() => {
     // A modal may dismiss itself immediately before navigating to a page.
     if (location.href !== href || history.state !== state || !isModalRoute(parseRoute(location))) return;
-    if (readModalBackground()) history.back();
+    const { returnTo, returnToReplaced } = getModalState();
+    // The previous history entry still points to the deleted page.
+    if (returnTo && returnToReplaced) navigate(returnTo, { replace: true, state: {} });
+    else if (readModalBackground()) history.back();
     else navigate({ kind: "home" }, { replace: true, state: {} });
   });
 }

@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildRouteHref, navigate, parseRoute, RouteOverrideContext, useRoute } from "../../router/router.ts";
-import { closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute, settingsTab } from "./routes.ts";
+import { closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute, replaceModalBackground, settingsTab } from "./routes.ts";
 
 function installHistory(t: TestContext, href: string, state: unknown = null) {
   const origin = "https://syno.example";
@@ -216,6 +216,28 @@ test("an intentional replacement of settings with Agents retains the document", 
   assert.equal(getModalState().returnTo, "/p/current");
   assert.equal(history.length, 2);
 });
+
+for (const fallback of [{ kind: "shortPage", nodeId: "next" }, { kind: "home" }] as const) {
+  test(`a deleted background can fall back to ${fallback.kind} while keeping the modal open`, async (t) => {
+    const { history } = installHistory(t, "/p/deleted");
+    const settings = { tab: "permissions", object: null, principalId: "agent" } as const;
+    openModalRoute({ kind: "settings", section: "permissions" }, { settings });
+    replaceModalBackground(fallback);
+    const fallbackHref = buildRouteHref(fallback);
+    assert.equal(location.pathname, "/settings/permissions");
+    assert.equal(history.length, 2);
+    assert.equal(getModalState().settings, settings);
+    assert.equal(getModalState().returnTo, fallbackHref);
+    assert.deepEqual(getBackgroundRoute(parseRoute(location)), parseRoute(new URL(fallbackHref, location.origin)));
+
+    openModalRoute({ kind: "agents", view: "tasks" });
+    assert.equal(getModalState().returnTo, fallbackHref);
+    closeModalRoute();
+    await Promise.resolve();
+    assert.equal(location.pathname, fallbackHref);
+    assert.equal(getModalState().returnTo, undefined);
+  });
+}
 
 test("only consumers inside the canvas provider read the modal background route", (t) => {
   installHistory(t, "/p/background");

@@ -140,14 +140,19 @@ export function navigate(to: Route | string, options?: { replace?: boolean; stat
     } else if (current.kind === target.kind && options?.state === undefined) {
       state = history.state;
     } else {
-      const { returnTo, backgroundState } = history.state ?? {};
-      state = { ...payload, returnTo, backgroundState };
+      const { returnTo, backgroundState, returnToReplaced } = history.state ?? {};
+      state = { ...payload, returnTo, backgroundState, returnToReplaced };
     }
   }
   if (replace) history.replaceState(state, "", href);
   else history.pushState(state, "", href);
   window.dispatchEvent(new Event(ROUTE_EVENT));
   if (new URL(before).hash !== url.hash) window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: before, newURL: url.href }));
+}
+
+export function replaceRouteState(state: unknown) {
+  history.replaceState(state, "", currentHref());
+  window.dispatchEvent(new Event(ROUTE_EVENT));
 }
 
 function subscribe(listener: () => void) {

@@ -51,7 +51,7 @@ import { useShellShortcuts } from "./shell/useShellShortcuts.ts";
 import { useShellSwipe } from "./shell/useShellSwipe.ts";
 import {
   closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute,
-  pageRoute, readInspectorTab, settingsTab, toInboxCategory, WORKSPACE_OVERLAY_TITLES,
+  pageRoute, readInspectorTab, replaceModalBackground, settingsTab, toInboxCategory, WORKSPACE_OVERLAY_TITLES,
 } from "./shell/routes.ts";
 import {
   NARROW,
@@ -525,12 +525,12 @@ export default function Shell({ token, onLogout }: Props) {
     navigate(pageRoute(node), { replace: historyMode === "replace", state: {} });
   });
 
-  const navigateWithOptionalBlock = useStable((nodeId: string, blockId?: string | null, replace = false) => {
+  const navigateWithOptionalBlock = useStable((nodeId: string, blockId?: string | null) => {
     const node = nodesRef.current.find((n) => n.id === nodeId) ?? (activeNode?.id === nodeId ? activeNode : { id: nodeId });
     if (nodeId === activeNodeId) expandFolders(getAncestorIds(nodesById, nodeId));
     closeNavigationMenus();
     const hash = location.hash;
-    navigate(pageRoute(node, blockId), { replace, state: {} });
+    navigate(pageRoute(node, blockId), { state: {} });
     if (nodeId === activeNodeId && blockId && hash === location.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
   const openById = useCallback((nodeId: string) => navigateWithOptionalBlock(nodeId), [navigateWithOptionalBlock]);
@@ -746,11 +746,13 @@ export default function Shell({ token, onLogout }: Props) {
       const remaining = removeDeleted(currentNodes);
       nodesRef.current = remaining;
       setNodes((previous) => previous === currentNodes ? remaining : removeDeleted(previous));
-      const currentId = activeNodeIdRef.current;
-      if (currentId && deletedSet.has(currentId)) {
+      const foreground = parseRoute(location);
+      const background = getBackgroundRoute(foreground);
+      if ((background.kind === "page" || background.kind === "shortPage") && deletedSet.has(background.nodeId)) {
         const fallback = pickDeleteFallbackNode(currentNodes, deletedSet, node);
         activeNodeIdRef.current = fallback?.id ?? null;
-        if (fallback) selectNode(fallback, "replace");
+        if (isModalRoute(foreground)) replaceModalBackground(fallback ? pageRoute(fallback) : { kind: "home" });
+        else if (fallback) selectNode(fallback, "replace");
         else clearActiveNode("replace");
       }
       if (seq !== deleteSeqRef.current) return;

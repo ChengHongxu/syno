@@ -563,7 +563,8 @@ export default function ProposalInbox({
     if (category !== "proposals" || !selectedProposal || activeProposals.length < 2 || dialogState || rejectModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const inboxDialog = proposalListRef.current?.closest('[role="dialog"]');
+      if (Array.from(document.querySelectorAll('[role="dialog"]')).some((dialog) => dialog !== inboxDialog)) return;
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], [role=menu]")) return;
       const direction = event.key === "ArrowDown" || event.key === "j" ? 1
         : event.key === "ArrowUp" || event.key === "k" ? -1 : 0;
