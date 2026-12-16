@@ -878,7 +878,7 @@ const EditorPane = memo(function EditorPane({
         data-locked={isLocked ? "true" : undefined}
       >
         {!embedded && nodeMeta && (
-          <div className={styles.pageHeader} data-page-header="true">
+          <header className={styles.pageHeader}>
             <PageIdentityControls
               token={token}
               icon={pageIcon}
@@ -905,6 +905,7 @@ const EditorPane = memo(function EditorPane({
             />
             <Suspense fallback={null}>
               <PagePropertiesBar
+                key={nodeId}
                 token={token}
                 props={effectiveProps}
                 spaceDefaultTags={spaceDefaultTags}
@@ -912,7 +913,7 @@ const EditorPane = memo(function EditorPane({
                 onUpdateProps={handleUpdateProps}
               />
             </Suspense>
-          </div>
+          </header>
         )}
         {hasTrustSignals && nodeMeta && (
           <Suspense fallback={null}>
