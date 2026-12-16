@@ -182,8 +182,8 @@
 
 .title {
   font-weight: 500;
-  flex: 0 0 auto;
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   font-size: var(--text-md);
   color: var(--ink);
@@ -193,14 +193,15 @@
 
 .badges {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   gap: var(--space-xs);
-  min-width: 0;
+  max-width: 70%;
   overflow: hidden;
   white-space: nowrap;
 }
 
 .badges > * {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -70,7 +70,6 @@
 .statusPill[data-size="sm"] {
   height: 19px;
   padding: 0 var(--space-xs);
-  font-size: var(--text-sm);
   line-height: 19px;
   gap: 4px;
 }
