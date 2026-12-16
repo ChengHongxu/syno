@@ -1,4 +1,4 @@
-import { MAX_TAGS, parseTagQuery } from "../../lib/tags.ts";
+import { MAX_TAGS, parseTagQuery, resolveTagColor, tagColorStyle } from "../../lib/tags.ts";
 import { useWorkspaceTags } from "../../lib/useWorkspaceTags.ts";
 import { formatMemorySource, type MemoryItem } from "../../proposals/memory-inbox.ts";
 import { Button, EmptyState, ModalShell } from "@syno/ui";
@@ -138,7 +138,7 @@ export default function SearchPalette({
 }: Props) {
   const [query, setQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const { tags: workspaceTags } = useWorkspaceTags(open ? token : null, 100, openSeq);
+  const { tags: workspaceTags, colors } = useWorkspaceTags(open ? token : null);
   const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
@@ -704,8 +704,9 @@ export default function SearchPalette({
               {tags.length > 0 && (
                 <div className={styles.tagControl}>
                   <FilterPopover label="按标签筛选" value="# 标签" count={activeTags.length} testId="search-filter-tags">
-                    {tags.map((tag) => (
-                      <label key={tag} className={styles.filterOption}>
+                    {tags.map((tag) => {
+                      const color = resolveTagColor(tag, colors);
+                      return <label key={tag} className={styles.filterOption}>
                         <input
                           type="checkbox"
                           checked={activeTags.includes(tag)}
@@ -715,9 +716,9 @@ export default function SearchPalette({
                             setSelectedTags((current) => checked ? [...current, tag] : current.filter((value) => value !== tag));
                           }}
                         />
-                        <span>#{tag}</span>
-                      </label>
-                    ))}
+                        <span className={styles.tagChip} data-color={color} style={tagColorStyle(color)}>#{tag}</span>
+                      </label>;
+                    })}
                   </FilterPopover>
                   {activeTags.length > 0 && (
                     <button

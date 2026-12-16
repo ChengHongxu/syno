@@ -1,9 +1,10 @@
+import type { PoolClient } from "pg";
 import { AppError } from "@syno/shared";
 import { z } from "zod";
 import { recordChange } from "../audit.js";
 import { projectDocumentUpdates } from "../domain-events.js";
 import {
-  accessSubjects, assertNodeTags, assertTags, allSubjectsEditNodeSql, allSubjectsViewNodeSql, effectiveNodeTagsSql, normalizeTags,
+  accessSubjects, assertDelegatedAccess, assertNodeTags, assertTags, allSubjectsEditNodeSql, allSubjectsViewNodeSql, effectiveNodeTagsSql, normalizeTags,
   spaceAclExistsSql, subjectParams, syncTagProps,
 } from "../policy.js";
 import { buildNodePlainText } from "../plain-text.js";
@@ -13,11 +14,23 @@ import { bindMemoryActor, liveMemorySql, lockMemoryWrites, recordMemoryUpdate, t
 const workspaceTarget = (_input: unknown, ctx: OpContext) =>
   ({ type: "workspace" as const, id: ctx.principal.workspace_id, anyScope: true });
 
+export const TAG_COLORS = ["gray", "brown", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "red"] as const;
+const tagColorSchema = z.enum(TAG_COLORS);
+export type TagColor = z.infer<typeof tagColorSchema>;
+
+const tagListOutput = z.object({
+  tags: z.array(z.object({ tag: z.string(), nodeCount: z.number(), memoryCount: z.number(),
+    totalCount: z.number(), color: tagColorSchema.nullable() })),
+  // Keep all valid tag names, including object keys such as "__proto__".
+  colors: z.custom<Record<string, TagColor>>((value) => value !== null && typeof value === "object"
+    && !Array.isArray(value) && Object.values(value).every((color) => tagColorSchema.safeParse(color).success)),
+});
+
 export const tagList = defineOp({
   name: "tag.list", title: "List tags", description: "Count tags on visible nodes and memories.",
   input: z.object({ query: z.string().max(200).optional(), spaceId: z.string().optional(),
     includeMemories: z.boolean().default(true), limit: z.number().int().min(1).max(200).default(100) }),
-  output: z.object({ tags: z.array(z.object({ tag: z.string(), nodeCount: z.number(), memoryCount: z.number(), totalCount: z.number() })) }),
+  output: tagListOutput,
   relation: "viewer", target: workspaceTarget, baseRisk: 0, readOnly: true, reversible: false, mcp: true,
   async execute(input, ctx, c) {
     const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null,
@@ -27,20 +40,58 @@ export const tagList = defineOp({
       select tag, false from memories m cross join lateral unnest(m.tags) t(tag)
        where m.workspace_id = $1 and $5::boolean and ($2::text is null or m.space_id = $2)
          and m.status in ('active', 'candidate') and ${liveMemorySql(actor, "m")}`;
-    const result = await c.query<{ tag: string; nodeCount: number; memoryCount: number; totalCount: number }>(`
+    const result = await c.query<z.infer<typeof tagListOutput>>(`
       with occurrences as (
         select tag, true as from_node from nodes n
           cross join lateral unnest(${effectiveNodeTagsSql("n").tags}) t(tag)
          where n.workspace_id = $1 and ($2::text is null or n.space_id = $2)
            and n.deleted_at is null and ${allSubjectsViewNodeSql(actor.subjectSql, "n")}
         ${memories}
-      ) select tag, count(*) filter (where from_node)::int as "nodeCount",
-        count(*) filter (where not from_node)::int as "memoryCount", count(*)::int as "totalCount"
-        from occurrences where strpos(lower(tag), lower($3)) > 0 group by tag
-        order by "totalCount" desc, tag asc limit $4`, params);
-    return { tags: result.rows };
+      ), counts as (
+        select tag, count(*) filter (where from_node)::int as "nodeCount",
+          count(*) filter (where not from_node)::int as "memoryCount", count(*)::int as "totalCount"
+          from occurrences where strpos(lower(tag), lower($3)) > 0 group by tag
+          order by "totalCount" desc, tag asc limit $4
+      ) select w.tag_colors as colors,
+          coalesce((select jsonb_agg(to_jsonb(counts) || jsonb_build_object('color', w.tag_colors ->> tag)
+            order by "totalCount" desc, tag asc) from counts), '[]'::jsonb) as tags
+        from workspaces w where w.id = $1`, params);
+    return result.rows[0] ?? { tags: [], colors: {} };
   },
 });
+
+const tagColorInput = z.object({ tag: z.string(), color: tagColorSchema.nullable() });
+
+export const tagSetColor = defineOp({
+  name: "tag.setColor", title: "Set tag color", description: "Set or reset a workspace tag color.",
+  input: tagColorInput, output: tagColorInput,
+  relation: "editor", target: workspaceTarget, baseRisk: 1, humanOnly: true, reversible: false, mcp: false,
+  async execute(input, ctx, c) {
+    const [tag] = normalizeTags([input.tag]);
+    if (!tag) throw new AppError("bad_request", "Specify a non-empty tag");
+    const { color } = input;
+    await c.query(`update workspaces set tag_colors = case when $3::text is null then tag_colors - $2::text
+      else tag_colors || jsonb_build_object($2::text, $3::text) end where id = $1`,
+    [ctx.principal.workspace_id, tag, color]);
+    const output = { tag, color };
+    await recordChange(c, ctx, { op: "tag.setColor", riskClass: 1, nodeId: null, payload: output, inverse: null });
+    return output;
+  },
+});
+
+async function renameTagColor(ctx: OpContext, c: PoolClient, from: string, to: string | null) {
+  // A viewer can rename their own memory tags, but changing workspace colors requires edit access.
+  try {
+    await assertDelegatedAccess(c, ctx.principal, ctx.actByPrincipal, "editor", workspaceTarget(null, ctx));
+  } catch (err) {
+    if (err instanceof AppError && err.code === "forbidden") return;
+    throw err;
+  }
+  await c.query(`update workspaces set tag_colors = (tag_colors - $2::text) ||
+    case when $3::text is null or tag_colors ? $3::text then '{}'::jsonb
+      else jsonb_build_object($3::text, tag_colors -> $2::text) end
+    where id = $1 and tag_colors ? $2::text`, [ctx.principal.workspace_id, from, to]);
+}
 
 export const tagRename = defineOp({
   name: "tag.rename", title: "Rename or remove tag", description: "Change a tag on editable spaces, nodes, and memories.",
@@ -87,6 +138,7 @@ export const tagRename = defineOp({
       (ctx.externalMetaUpdates ??= []).push({ nodeId: node.id, editorId: ctx.principal.id });
     }
     await assertNodeTags(c, ctx, nodes.rows.map((node) => node.id));
+    await renameTagColor(ctx, c, fromTag, toTag);
     for (const memory of memories.rows) {
       const tags = rename(memory.tags);
       await assertTags(c, ctx.principal, ctx.actByPrincipal, tags);

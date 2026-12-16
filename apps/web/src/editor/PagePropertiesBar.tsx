@@ -1,15 +1,7 @@
-/**
- * 一等页面属性 / Frontmatter 编辑栏（支持文本 / 标签列表 / 数字 / 日期 / 复选框）。
- *
- * 位于 TitleEditor 下方：
- * - 自动过滤系统内部键（pageStyle/icon/cover/favorite/savedViews/schema/templates 等）；
- * - 兼容展示 Obsidian 导入的 YAML frontmatter 属性；
- * - 标签和折叠属性摘要共用一行，编辑入口在需要时显示。
- */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Checkbox } from "@syno/ui";
 import { TagInput } from "../components/TagInput.tsx";
-import { normalizeTags } from "../lib/tags.ts";
+import { MAX_TAGS, normalizeTag, normalizeTags } from "../lib/tags.ts";
 import styles from "./PagePropertiesBar.module.css";
 
 export type PagePropType = "text" | "tags" | "number" | "date" | "checkbox";
@@ -76,6 +68,23 @@ function formatPreviewValue(value: unknown, kind: PagePropType): string {
   return str || "空";
 }
 
+export function isTagPropertyKey(key: string): boolean {
+  return ["tag", "tags", "标签"].includes(key.trim().toLowerCase());
+}
+
+function isTagValue(value: unknown): value is string | string[] {
+  return typeof value === "string" || (Array.isArray(value) && value.every((item) => typeof item === "string"));
+}
+
+export function mergePageTags(current: readonly string[], input: unknown, legacy = false) {
+  if (!isTagValue(input)) return null;
+  const values = (typeof input === "string" ? input.split(/[,，]/) : input).map((part) => part.trim()).filter(Boolean);
+  const additions = values.map(normalizeTag);
+  const tags = [...new Set([...current, ...additions])];
+  if (additions.includes("") || tags.length > MAX_TAGS) return null;
+  return { tags: tags.length ? tags : null, ...(legacy ? { tag: null } : {}) };
+}
+
 export interface PagePropertiesBarProps {
   token: string;
   spaceDefaultTags?: string[];
@@ -91,29 +100,30 @@ interface PropertyRowEditorProps {
   readOnly: boolean;
   onCommit: (nextValue: unknown) => void;
   onDelete: () => void;
+  onMerge?: (value: unknown) => void;
 }
 
-function PropertyRowEditor({
+export function PropertyRowEditor({
   propKey,
   value,
-  kind,
+  kind: propType,
   readOnly,
   onCommit,
   onDelete,
+  onMerge,
 }: PropertyRowEditorProps) {
+  const preserveLegacyValue = propKey === "tag" && !isTagValue(value);
+  const kind = preserveLegacyValue ? "text" : propType;
   const [draft, setDraft] = useState(() =>
     kind === "date" ? toDisplayString(value).slice(0, 10) : toDisplayString(value),
   );
-  const [tagInput, setTagInput] = useState("");
 
   useEffect(() => {
     setDraft(kind === "date" ? toDisplayString(value).slice(0, 10) : toDisplayString(value));
   }, [value, kind]);
 
-  const tags = useMemo(() => (kind === "tags" ? toStringList(value) : []), [kind, value]);
-
   const commitTextOrNumber = () => {
-    if (readOnly) return;
+    if (readOnly || preserveLegacyValue) return;
     if (kind === "number") {
       const trimmed = draft.trim();
       if (!trimmed) {
@@ -128,24 +138,6 @@ function PropertyRowEditor({
     }
     if (draft !== toDisplayString(value)) {
       onCommit(draft);
-    }
-  };
-
-  const addTag = () => {
-    if (readOnly) return;
-    const next = tagInput.trim();
-    if (!next) return;
-    const parts = next
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const merged = [...tags];
-    for (const part of parts) {
-      if (!merged.includes(part)) merged.push(part);
-    }
-    setTagInput("");
-    if (merged.length !== tags.length) {
-      onCommit(merged);
     }
   };
 
@@ -170,40 +162,8 @@ function PropertyRowEditor({
             <span>{value ? "已勾选" : "未勾选"}</span>
           </label>
         ) : kind === "tags" ? (
-          <div className={styles.tagList}>
-            {tags.map((tag) => (
-              <span key={tag} className={styles.tagChip}>
-                <span>{tag}</span>
-                {!readOnly && (
-                  <button
-                    type="button"
-                    className={styles.tagRemoveBtn}
-                    aria-label={`移除标签 ${tag}`}
-                    onClick={() => onCommit(tags.filter((t) => t !== tag))}
-                  >
-                    ×
-                  </button>
-                )}
-              </span>
-            ))}
-            {!readOnly && (
-              <input
-                type="text"
-                className={styles.tagAddInput}
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onBlur={addTag}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === ",") {
-                    e.preventDefault();
-                    addTag();
-                  }
-                }}
-                placeholder="+ 添加标签"
-                aria-label={`为 ${propKey} 添加标签`}
-              />
-            )}
-          </div>
+          <TagInput value={toStringList(value)} onChange={onCommit} readOnly={readOnly}
+            label={`为 ${propKey} 添加标签`} placeholder="+ 添加标签" />
         ) : kind === "date" ? (
           <input
             type="date"
@@ -238,6 +198,7 @@ function PropertyRowEditor({
             className={styles.inlineInput}
             value={draft}
             disabled={readOnly}
+            readOnly={preserveLegacyValue}
             onChange={(e) => setDraft(e.target.value)}
             onBlur={commitTextOrNumber}
             onKeyDown={(e) => {
@@ -252,15 +213,14 @@ function PropertyRowEditor({
       </div>
 
       {!readOnly && (
-        <button
-          type="button"
-          className={styles.deleteBtn}
-          onClick={onDelete}
-          aria-label={`删除属性 ${propKey}`}
-          title="删除属性"
-        >
-          删除
-        </button>
+        <div className={styles.rowActions}>
+          {propKey === "tag" && !preserveLegacyValue && onMerge && (
+            <button type="button" className={styles.mergeBtn} onClick={() => onMerge(value)}>归并到标签</button>
+          )}
+          <button type="button" className={styles.deleteBtn} onClick={onDelete} aria-label={`删除属性 ${propKey}`}>
+            删除
+          </button>
+        </div>
       )}
     </div>
   );
@@ -268,6 +228,18 @@ function PropertyRowEditor({
 
 export function isPagePropertiesBarEmpty(propertyCount: number, tagCount: number, adding: boolean): boolean {
   return propertyCount === 0 && tagCount === 0 && !adding;
+}
+
+export function PageTagProperty({ expanded, children }: { expanded: boolean; children: ReactNode }) {
+  return expanded ? (
+    <div className={styles.row} data-testid="page-prop-row-tags">
+      <div className={styles.keyCell}>
+        <span className={styles.keyName}>标签</span>
+        <span className={styles.typeTag}>内置</span>
+      </div>
+      <div className={`${styles.valueCell} ${styles.tagRow}`}>{children}</div>
+    </div>
+  ) : <div className={styles.tagRow}>{children}</div>;
 }
 
 export default function PagePropertiesBar({
@@ -283,7 +255,7 @@ export default function PagePropertiesBar({
       .map(([key, value]) => ({
         key,
         value,
-        kind: inferPropType(value),
+        kind: key === "tag" && !isTagValue(value) ? "text" : inferPropType(value),
       }));
   }, [props]);
 
@@ -294,7 +266,12 @@ export default function PagePropertiesBar({
   const [newType, setNewType] = useState<PagePropType>("text");
   const [newValue, setNewValue] = useState("");
   const [newChecked, setNewChecked] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState("");
+  const [tagError, setTagError] = useState("");
+  const tags = normalizeTags(props?.tags);
+  const builtin = isTagPropertyKey(newKey);
+  const fieldType = builtin ? "tags" : newType;
+  const showRows = expanded && entries.length > 0;
 
   const addButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -303,7 +280,7 @@ export default function PagePropertiesBar({
     setNewType("text");
     setNewValue("");
     setNewChecked(false);
-    setFormError(null);
+    setFormError("");
     setAdding(false);
     addButtonRef.current?.focus();
   };
@@ -313,6 +290,17 @@ export default function PagePropertiesBar({
     const key = newKey.trim();
     if (!key) {
       setFormError("请输入属性名");
+      return;
+    }
+    if (builtin) {
+      const patch = mergePageTags(tags, newValue);
+      if (!patch) {
+        setFormError("每个标签须包含 1–64 个有效字符，最多添加 50 个标签");
+        return;
+      }
+      void updateTags(patch);
+      setExpanded(true);
+      resetAddForm();
       return;
     }
     if (INTERNAL_NODE_PROP_KEYS.has(key)) {
@@ -357,19 +345,33 @@ export default function PagePropertiesBar({
     resetAddForm();
   };
 
-  async function updateTags(tags: string[]) {
+  async function updateTags(patch: Record<string, unknown>) {
     setSavingTags(true);
+    setTagError("");
     try {
-      await onUpdateProps({ tags: tags.length ? tags : null });
+      await onUpdateProps(patch);
+    } catch {
+      setTagError("无法保存页面标签，请重试。");
     } finally {
       setSavingTags(false);
     }
   }
 
-  const tags = normalizeTags(props?.tags);
+  function mergeLegacy(value: unknown) {
+    const patch = mergePageTags(tags, value, true);
+    if (patch) void updateTags(patch);
+    else setTagError("无法归并旧标签。请检查标签格式和 50 个标签的上限。");
+  }
+
   const tagCount = tags.length + (spaceDefaultTags?.length ?? 0);
   const empty = isPagePropertiesBarEmpty(entries.length, tagCount, adding && !readOnly);
   if (empty && readOnly) return null;
+
+  const tagInput = (!readOnly || tagCount > 0 || showRows) && (
+    <TagInput token={token} value={tags} inheritedTags={spaceDefaultTags} readOnly={readOnly} busy={savingTags}
+      label={readOnly ? "标签" : "添加标签"} placeholder="+ 添加标签"
+      onChange={(next) => void updateTags({ tags: next.length ? next : null })} />
+  );
 
   const addFormNode = adding && !readOnly && (
     <form
@@ -383,7 +385,7 @@ export default function PagePropertiesBar({
         value={newKey}
         onChange={(e) => {
           setNewKey(e.target.value);
-          if (formError) setFormError(null);
+          if (formError) setFormError("");
         }}
         placeholder="属性名（如 状态 / 负责人）"
         aria-label="属性名"
@@ -391,7 +393,8 @@ export default function PagePropertiesBar({
       />
       <select
         className={styles.formSelect}
-        value={newType}
+        value={fieldType}
+        disabled={builtin}
         onChange={(e) => setNewType(e.target.value as PagePropType)}
         aria-label="属性类型"
       >
@@ -401,7 +404,7 @@ export default function PagePropertiesBar({
           </option>
         ))}
       </select>
-      {newType === "checkbox" ? (
+      {fieldType === "checkbox" ? (
         <label className={styles.checkboxLabel}>
           <Checkbox
             checked={newChecked}
@@ -409,7 +412,7 @@ export default function PagePropertiesBar({
           />
           <span>默认勾选</span>
         </label>
-      ) : newType === "date" ? (
+      ) : fieldType === "date" ? (
         <input
           type="date"
           className={styles.formInput}
@@ -417,7 +420,7 @@ export default function PagePropertiesBar({
           onChange={(e) => setNewValue(e.target.value)}
           aria-label="日期值"
         />
-      ) : newType === "number" ? (
+      ) : fieldType === "number" ? (
         <input
           type="number"
           className={styles.formInput}
@@ -432,17 +435,18 @@ export default function PagePropertiesBar({
           className={styles.formInput}
           value={newValue}
           onChange={(e) => setNewValue(e.target.value)}
-          placeholder={newType === "tags" ? "逗号分隔标签，如 设计, 架构" : "属性值"}
+          placeholder={fieldType === "tags" ? "逗号分隔标签，如 设计, 架构" : "属性值"}
           aria-label="属性值"
         />
       )}
-      <button type="submit" className={styles.primaryBtn}>
+      <button type="submit" className={styles.primaryBtn} disabled={builtin && savingTags}>
         添加
       </button>
       <button type="button" className={styles.ghostBtn} onClick={resetAddForm}>
         取消
       </button>
-      {formError && <div className={styles.errorText}>{formError}</div>}
+      {builtin && <div className={styles.formHint}>将归入页面内置「标签」属性</div>}
+      {formError && <div className={styles.errorText} role="alert">{formError}</div>}
     </form>
   );
 
@@ -476,20 +480,7 @@ export default function PagePropertiesBar({
             )}
           </button>
         )}
-        {(!readOnly || tagCount > 0) && (
-          <div className={styles.tagRow}>
-            <TagInput
-              token={token}
-              value={tags}
-              inheritedTags={spaceDefaultTags}
-              readOnly={readOnly}
-              busy={savingTags}
-              label={readOnly ? "标签" : "添加标签"}
-              placeholder="+ 添加标签"
-              onChange={(next) => void updateTags(next)}
-            />
-          </div>
-        )}
+        {!showRows && tagInput && <PageTagProperty expanded={false}>{tagInput}</PageTagProperty>}
         {!readOnly && (
           <button
             type="button"
@@ -505,8 +496,9 @@ export default function PagePropertiesBar({
           </button>
         )}
       </div>
-      {expanded && entries.length > 0 && (
+      {showRows && (
         <div className={styles.rows}>
+          <PageTagProperty expanded>{tagInput}</PageTagProperty>
           {entries.map((entry) => (
             <PropertyRowEditor
               key={entry.key}
@@ -516,10 +508,12 @@ export default function PagePropertiesBar({
               readOnly={readOnly}
               onCommit={(next) => onUpdateProps({ [entry.key]: next })}
               onDelete={() => onUpdateProps({ [entry.key]: null })}
+              onMerge={savingTags ? undefined : mergeLegacy}
             />
           ))}
         </div>
       )}
+      {tagError && <div className={styles.errorText} role="alert">{tagError}</div>}
       {addFormNode}
     </section>
   );

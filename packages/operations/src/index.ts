@@ -59,7 +59,7 @@ import {
   recordUpdate,
 } from "./ops/collections.js";
 import { search } from "./ops/search.js";
-import { tagList, tagRename } from "./ops/tags.js";
+import { tagList, tagRename, tagSetColor } from "./ops/tags.js";
 import { memoryUpsert, memoryList, memoryGet, memoryReview, memoryInvalidate, memoryDelete, memoryPromoteToNode } from "./ops/memories.js";
 export { MIN_TRUST_TIERS } from "./epistemic.js";
 import { contextPack } from "./epistemic.js";
@@ -603,6 +603,7 @@ const ALL: AnyOp[] = [
   memoryPromoteToNode,
   tagList,
   tagRename,
+  tagSetColor,
   contextPack,
   changeList,
   changeVerify,

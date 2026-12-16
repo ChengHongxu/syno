@@ -1,3 +1,24 @@
+import { tagColors } from "@syno/ui";
+
+export type TagColor = typeof tagColors[number];
+
+const colorLabels = ["灰", "棕", "橙", "黄", "绿", "青", "蓝", "紫", "粉", "红"];
+export const TAG_COLOR_OPTIONS = tagColors.map((color, index) => ({ color, label: colorLabels[index]! }));
+
+export function defaultTagColor(tag: string): TagColor {
+  let hash = 2166136261;
+  for (const char of tag) hash = Math.imul(hash ^ char.codePointAt(0)!, 16777619);
+  return tagColors[1 + (hash >>> 0) % (tagColors.length - 1)]!;
+}
+
+export function resolveTagColor(tag: string, colorMap?: Readonly<Record<string, TagColor>>): TagColor {
+  return colorMap && Object.hasOwn(colorMap, tag) ? colorMap[tag]! : defaultTagColor(tag);
+}
+
+export function tagColorStyle(color: TagColor) {
+  return { backgroundColor: `var(--tag-${color}-bg)`, color: `var(--tag-${color}-ink)` };
+}
+
 export const MAX_TAGS = 50;
 
 export function trimTagText(value: string): string {
@@ -13,6 +34,16 @@ export function normalizeTags(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
   const tags = input.flatMap((value) => typeof value === "string" ? [normalizeTag(value)] : []);
   return [...new Set(tags.filter(Boolean))];
+}
+
+export function appendTagValues(current: readonly string[], draft: string): string[] | null {
+  const tags = new Set(current);
+  const previousSize = tags.size;
+  for (const item of draft.split(/[,，]/)) {
+    const tag = item.trim();
+    if (tag) tags.add(tag);
+  }
+  return tags.size > previousSize ? [...tags] : null;
 }
 
 const TAG_TOKEN = /(?<!\S)#(?:"([^"\r\n]*)("|(?=[\r\n]|$))|([^"\s,，。！？；、]+))/gu;
@@ -84,4 +115,5 @@ export interface WorkspaceTag {
   nodeCount: number;
   memoryCount: number;
   totalCount: number;
+  color: TagColor | null;
 }

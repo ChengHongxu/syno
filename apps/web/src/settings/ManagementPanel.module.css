@@ -96,6 +96,14 @@
   gap: var(--space-sm);
 }
 
+.tagChip {
+  display: inline-flex;
+  max-width: 100%;
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+}
+
 .rowTitle {
   font-size: var(--text-md);
   overflow-wrap: anywhere;
