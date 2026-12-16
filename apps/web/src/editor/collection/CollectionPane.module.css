@@ -374,25 +374,38 @@
   display: none;
 }
 
-.toolBtn[data-grouped="true"] {
+.toolBtn[data-grouped] {
   width: auto;
   max-width: 18ch;
   gap: var(--space-xs);
   padding-inline: var(--space-sm);
+  border-radius: var(--radius-pill);
 }
 
-.toolBtn[data-grouped="true"] > svg {
+.toolBtn[data-grouped="table"] {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.toolBtn.clearGroupBtn {
+  border-radius: var(--radius-pill);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 1px solid var(--hairline);
+}
+
+.toolBtn[data-grouped] > svg {
   flex-shrink: 0;
 }
 
-.toolBtn[data-grouped="true"] .toolLabel {
+.toolBtn[data-grouped] .toolLabel {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 @container (min-width: 900px) {
-  .tools .toolBtn {
+  .tools .toolBtn:not(.clearGroupBtn) {
     width: auto;
     padding-inline: var(--space-sm);
   }
@@ -417,7 +430,7 @@
     padding-bottom: var(--space-xs);
   }
 
-  .anchor:has(> [data-pop-anchor^="tool-"]) {
+  .anchor:has([data-pop-anchor^="tool-"]) {
     position: static;
   }
 

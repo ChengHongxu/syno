@@ -347,7 +347,7 @@ export default function AgentPage({
                 + 新建 Agent
               </button>
               {freezeState?.agentsFrozen === false && (
-                <Button type="button" size="sm" variant="ghost" className={styles.freezeBtn} disabled={freezeBusy}
+                <Button type="button" size="sm" variant="danger" className={styles.freezeBtn} disabled={freezeBusy}
                   data-testid="agent-freeze-toggle-btn" onClick={() => setFreezeConfirmOpen(true)}>
                   {freezeBusy ? "处理中…" : "全局急停"}
                 </Button>

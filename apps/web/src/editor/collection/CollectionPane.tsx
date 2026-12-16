@@ -892,14 +892,14 @@ export default function CollectionPane({
           <span className={styles.anchor}>
             <ToolButton
               data-active={groupSupported && groupActive ? "true" : undefined}
-              data-grouped={activeGroupFieldName ? "true" : undefined}
+              data-grouped={activeGroupFieldName ? view : undefined}
               data-pop-anchor="tool-group"
               data-testid="toolbar-group-btn"
               aria-haspopup="menu"
               aria-expanded={pop?.kind === "group"}
               aria-label={groupLabel}
               label={groupLabel}
-              iconRight={activeGroupFieldName && <span aria-hidden="true">⌄</span>}
+              iconRight={view === "kanban" && activeGroupFieldName && <span aria-hidden="true">⌄</span>}
               title={
                 groupSupported
                   ? activeGroupFieldName
@@ -912,6 +912,25 @@ export default function CollectionPane({
             >
               <GroupIcon />
             </ToolButton>
+            {view === "table" && activeGroupFieldName && (
+              <button
+                type="button"
+                className={`${styles.toolBtn} ${styles.clearGroupBtn}`}
+                data-active="true"
+                aria-label="取消分组"
+                title="取消分组"
+                onClick={(event) => {
+                  if (event.detail === 0) {
+                    event.currentTarget.parentElement
+                      ?.querySelector<HTMLButtonElement>('[data-pop-anchor="tool-group"]')?.focus();
+                  }
+                  handleGroupBy(null);
+                  setPop(null);
+                }}
+              >
+                ×
+              </button>
+            )}
             {pop?.kind === "group" && (
               <div
                 ref={groupPopRef}

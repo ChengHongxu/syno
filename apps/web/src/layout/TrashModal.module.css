@@ -270,9 +270,14 @@
   color: var(--danger);
 }
 
-@media (hover: hover) and (pointer: fine) and (min-width: 561px) {
-  .row:not(:hover):not(:focus-within) .actionBtn:not(:disabled) {
-    opacity: 0.75;
+@media (hover: hover) and (pointer: fine) {
+  .rowActions {
+    opacity: 0;
+  }
+
+  .row:is(:hover, :focus-within) .rowActions,
+  .rowActions[data-active="true"] {
+    opacity: 1;
   }
 }
 

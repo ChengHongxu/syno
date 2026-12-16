@@ -460,7 +460,7 @@ export default function TrashModal({
                           </span>
                         </div>
                       </div>
-                      <div className={styles.rowActions}>
+                      <div className={styles.rowActions} data-active={isPreviewOpen || confirming ? "true" : undefined}>
                         {confirming ? (
                           <>
                             <Button type="button" size="sm" variant="ghost" disabled={isBusy} onClick={() => setConfirmPurgeId(null)}>取消</Button>

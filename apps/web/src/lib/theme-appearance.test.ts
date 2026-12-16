@@ -34,6 +34,9 @@ const whiteLuminance = relativeLuminance("#ffffff");
 for (const preset of presets) {
   const lightPreset = getThemePresetTokens(preset, "light");
   const css = buildUserThemeCss({ themePreset: preset, customTokens: {} });
+  test(`${preset} restores the default button colors when the custom accent is cleared`, () => {
+    assert.equal(buildUserThemeCss({ themePreset: preset, customTokens: { "--accent": "" } }), css);
+  });
   test(`${preset} keeps its preset primary button colors without a custom accent`, () => {
     assert.doesNotMatch(css, /@supports/);
     for (const token of primaryBgTokens) {
@@ -68,7 +71,7 @@ for (const preset of presets) {
 // Five PreferencesPanel swatches and supported custom color forms.
 const accentColors = [
   "#2383e2", "#2d6a4f", "#b45309", "#6d28d9", "#be123c",
-  "#ffffff", "#0f08", "hsl(60 100% 50% / 0.5)", "oklch(90% 0.45 120)", "rebeccapurple",
+  "#ffffff", "#0f08", "rgb(255, 240, 128)", "hsl(60 100% 50% / 0.5)", "oklch(90% 0.45 120)", "rebeccapurple",
 ];
 for (const accent of accentColors) {
   test(`custom accent ${accent} emits shared primary button overrides`, () => {

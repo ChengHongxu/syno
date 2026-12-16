@@ -54,7 +54,7 @@
 }
 
 .title {
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
   font-size: var(--text-md);
   font-weight: 600;
@@ -81,7 +81,6 @@
 
 .freezeBtn {
   margin-inline-start: var(--space-xs);
-  color: var(--danger);
   white-space: nowrap;
 }
 
