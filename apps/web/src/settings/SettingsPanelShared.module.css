@@ -71,12 +71,6 @@
   color: var(--ink);
 }
 
-.dangerBtn:hover:not(:disabled) {
-  border-color: var(--danger);
-  background: var(--danger-wash);
-  color: var(--danger);
-}
-
 .errorBox {
   padding: var(--space-sm) var(--space-md);
   border-radius: var(--radius-sm);

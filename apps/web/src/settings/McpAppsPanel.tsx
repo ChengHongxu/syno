@@ -1,8 +1,8 @@
 /**
  * 工作区设置：MCP Apps（SEP-1865 io.modelcontextprotocol/ui）沙箱扩展注册与管理面板。
  */
-import { Button, DialogFooter, DropdownMenu, MenuItem } from "@syno/ui";
-import { useState } from "react";
+import { Button, DialogFooter, dismissOverlayOnEscape, DropdownMenu, MenuItem, registerOverlay } from "@syno/ui";
+import { useCallback, useId, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp } from "../lib/api.ts";
 import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
@@ -56,6 +56,25 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
   const apps = data?.apps ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const confirmId = useId();
+  const moreActionsId = deleteId ? `${confirmId}-trigger-${deleteId}` : null;
+
+  const cancelDelete = useCallback(() => {
+    setDeleteId(null);
+    if (moreActionsId) document.getElementById(moreActionsId)?.focus();
+  }, [moreActionsId]);
+
+  const registerConfirmation = useCallback((content: HTMLDivElement | null) => {
+    if (!content || !moreActionsId) return;
+    const unregister = registerOverlay({ id: confirmId, content, opener: document.getElementById(moreActionsId) });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(confirmId, event, cancelDelete);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      unregister();
+    };
+  }, [confirmId, moreActionsId, cancelDelete]);
+
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -377,7 +396,7 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
                       <span className={sharedStyles.switchTrack} aria-hidden="true" />
                       <span aria-hidden="true">{app.enabled ? "已启用" : "已停用"}</span>
                     </button>
-                    <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `微件「${app.name}」的更多操作` }}>
+                    <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `微件「${app.name}」的更多操作`, id: `${confirmId}-trigger-${app.id}` }}>
                       <MenuItem danger disabled={busyId !== null} onClick={() => setDeleteId(app.id)}>删除组件</MenuItem>
                     </DropdownMenu>
                   </div>
@@ -397,10 +416,12 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
                   </div>
                 )}
                 {deleteId === app.id && (
-                  <DialogFooter className={styles.formFooter} hint={`删除微件「${app.name}」？`}>
-                    <Button type="button" size="sm" autoFocus disabled={busyId !== null} onClick={() => setDeleteId(null)}>取消</Button>
-                    <Button type="button" size="sm" variant="danger" disabled={busyId !== null} onClick={() => void handleDelete(app)}>确认删除</Button>
-                  </DialogFooter>
+                  <div ref={registerConfirmation}>
+                    <DialogFooter className={styles.formFooter} hint={`删除微件「${app.name}」？`}>
+                      <Button type="button" size="sm" autoFocus disabled={busyId !== null} onClick={cancelDelete}>取消</Button>
+                      <Button type="button" size="sm" variant="danger" disabled={busyId !== null} onClick={() => void handleDelete(app)}>确认删除</Button>
+                    </DialogFooter>
+                  </div>
                 )}
               </div>
             ))}

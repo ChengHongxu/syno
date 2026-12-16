@@ -1,5 +1,5 @@
-import { Button, Checkbox, DialogFooter, DropdownMenu, EmptyState, IconButton, MenuItem, MenuSeparator, Tabs } from "@syno/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, Checkbox, DialogFooter, dismissOverlayOnEscape, DropdownMenu, EmptyState, IconButton, MenuItem, MenuSeparator, registerOverlay, Tabs } from "@syno/ui";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { XIcon } from "../components/icons.tsx";
 import { callOp } from "../lib/api.ts";
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
@@ -122,11 +122,36 @@ export default function WebhookPanel({
   const [expandedDeliveryId, setExpandedDeliveryId] = useState<string | null>(null);
 
   const [freshSecret, setFreshSecret] = useState<string | null>(null);
+  const secretBanner = useRef<HTMLDivElement>(null);
   const [secretCopied, setSecretCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const confirmId = useId();
+  const moreActionsId = `${confirmId}-trigger`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const cancelDelete = useCallback(() => {
+    setConfirmDelete(false);
+    document.getElementById(moreActionsId)?.focus();
+  }, [moreActionsId]);
+
+  const registerConfirmation = useCallback((content: HTMLDivElement | null) => {
+    if (!content) return;
+    const unregister = registerOverlay({ id: confirmId, content, opener: document.getElementById(moreActionsId) });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(confirmId, event, cancelDelete);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      unregister();
+    };
+  }, [confirmId, moreActionsId, cancelDelete]);
+
+  useLayoutEffect(() => {
+    if (freshSecret && mobileTab === "detail") {
+      secretBanner.current?.scrollIntoView({ block: "start", inline: "nearest" });
+    }
+  }, [freshSecret, mobileTab]);
 
   const loadList = useCallback(
     async (preferId?: string | "new") => {
@@ -332,6 +357,7 @@ export default function WebhookPanel({
       await loadList(activeSub.id);
       await loadDeliveries(activeSub.id);
       setExpandedDeliveryId(res.deliveryId);
+      setConfirmDelete(false);
       setDetailTab("deliveries");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "发送测试事件失败");
@@ -426,7 +452,7 @@ export default function WebhookPanel({
               <Button type="button" size="sm" onClick={() => void handleSendTest()} disabled={busy}>
                 测试推送
               </Button>
-              <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": "更多订阅操作", disabled: busy }}>
+              <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": "更多订阅操作", id: moreActionsId, disabled: busy }}>
                 <MenuItem onClick={() => void handleRotateSecret()}>轮换签名密钥</MenuItem>
                 <MenuSeparator />
                 <MenuItem danger onClick={() => setConfirmDelete(true)}>删除订阅</MenuItem>
@@ -437,10 +463,12 @@ export default function WebhookPanel({
       </div>
 
       {confirmDelete && (
-        <DialogFooter className={styles.inlineConfirm} hint={`删除「${activeSub?.name}」后将停止发送事件。`}>
-          <Button type="button" size="sm" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>取消</Button>
-          <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void handleDelete()}>确认删除</Button>
-        </DialogFooter>
+        <div ref={registerConfirmation}>
+          <DialogFooter className={styles.inlineConfirm} hint={`删除「${activeSub?.name}」后将停止发送事件。`}>
+            <Button type="button" size="sm" autoFocus disabled={busy} onClick={cancelDelete}>取消</Button>
+            <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void handleDelete()}>确认删除</Button>
+          </DialogFooter>
+        </div>
       )}
 
       <div className={styles.fieldGrid}>
@@ -636,7 +664,10 @@ export default function WebhookPanel({
       </div>
 
       <div className={styles.mobileTabs} role="group" aria-label="事件订阅视图切换">
-        <button type="button" className={styles.mobileTab} aria-pressed={mobileTab === "list"} onClick={() => setMobileTab("list")}>
+        <button type="button" className={styles.mobileTab} aria-pressed={mobileTab === "list"} onClick={() => {
+          setConfirmDelete(false);
+          setMobileTab("list");
+        }}>
           订阅列表（{subscriptions.length}）
         </button>
         <button type="button" className={styles.mobileTab} aria-pressed={mobileTab === "detail"} onClick={() => setMobileTab("detail")}>
@@ -666,7 +697,7 @@ export default function WebhookPanel({
 
         <div className={`${styles.detailPane} ${mobileTab !== "detail" ? styles.paneHiddenMobile : ""}`}>
           {freshSecret && (
-            <div className={styles.bannerSecret} role="status">
+            <div className={styles.bannerSecret} ref={secretBanner} role="status">
               <strong className={styles.bannerSecretTitle}>请保存签名密钥。完整密钥仅显示一次。</strong>
               <div className={styles.actions}>
                 <code className={styles.secretCode}>{freshSecret}</code>
@@ -678,7 +709,10 @@ export default function WebhookPanel({
           {notice && <div className={styles.successAlert} role="status">{notice}</div>}
 
           {activeSub ? (
-            <Tabs aria-label="订阅详情" value={detailTab} onChange={setDetailTab} options={[
+            <Tabs aria-label="订阅详情" value={detailTab} onChange={(next) => {
+              setConfirmDelete(false);
+              setDetailTab(next);
+            }} options={[
               { value: "config", label: "基本配置", content: configuration },
               { value: "deliveries", label: `投递记录（${deliveries.length}）`, content: detailTab === "deliveries" ? deliveryHistory : <></> },
             ]} />

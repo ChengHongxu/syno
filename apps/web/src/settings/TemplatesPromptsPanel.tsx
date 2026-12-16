@@ -1,8 +1,8 @@
 /**
  * 工作区设置：页面模板（template.*）与自定义 Prompt / Skill 库（prompt.*）双子标签面板。
  */
-import { Button, DialogFooter, DropdownMenu, MenuItem, Select } from "@syno/ui";
-import { useId, useRef, useState } from "react";
+import { Button, DialogFooter, dismissOverlayOnEscape, DropdownMenu, MenuItem, registerOverlay, Select } from "@syno/ui";
+import { useCallback, useId, useRef, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp, invalidateOpCache } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
@@ -67,6 +67,25 @@ export default function TemplatesPromptsPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ kind: "templates" | "prompts"; id: string } | null>(null);
+  const confirmId = useId();
+  const moreActionsId = pendingDelete ? `${confirmId}-trigger-${pendingDelete.kind}-${pendingDelete.id}` : null;
+
+  const cancelDelete = useCallback(() => {
+    setPendingDelete(null);
+    if (moreActionsId) document.getElementById(moreActionsId)?.focus();
+  }, [moreActionsId]);
+
+  const registerConfirmation = useCallback((content: HTMLDivElement | null) => {
+    if (!content || !moreActionsId) return;
+    const unregister = registerOverlay({ id: confirmId, content, opener: document.getElementById(moreActionsId) });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(confirmId, event, cancelDelete);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      unregister();
+    };
+  }, [confirmId, moreActionsId, cancelDelete]);
+
   const [deleting, setDeleting] = useState(false);
   const templateAdvanced = useRef<HTMLDetailsElement>(null);
 
@@ -277,10 +296,12 @@ export default function TemplatesPromptsPanel({
   function deleteConfirmation(kind: "templates" | "prompts", id: string, name: string) {
     if (pendingDelete?.kind !== kind || pendingDelete.id !== id) return null;
     return (
-      <DialogFooter className={styles.formFooter} hint={`删除「${name}」？`}>
-        <Button type="button" size="sm" autoFocus disabled={deleting} onClick={() => setPendingDelete(null)}>取消</Button>
-        <Button type="button" size="sm" variant="danger" disabled={deleting} onClick={() => void handleDelete(kind, id, name)}>确认删除</Button>
-      </DialogFooter>
+      <div ref={registerConfirmation}>
+        <DialogFooter className={styles.formFooter} hint={`删除「${name}」？`}>
+          <Button type="button" size="sm" autoFocus disabled={deleting} onClick={cancelDelete}>取消</Button>
+          <Button type="button" size="sm" variant="danger" disabled={deleting} onClick={() => void handleDelete(kind, id, name)}>确认删除</Button>
+        </DialogFooter>
+      </div>
     );
   }
 
@@ -326,6 +347,7 @@ export default function TemplatesPromptsPanel({
               className={styles.subTabBtn}
               onClick={() => {
                 setSubTab(id);
+                setPendingDelete(null);
                 setError(null);
               }}
               onKeyDown={(e) => {
@@ -484,7 +506,7 @@ export default function TemplatesPromptsPanel({
                           >
                             {isOpen ? "收起建页" : "由此建页"}
                           </button>
-                          <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `「${tpl.name}」的更多操作` }}>
+                          <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `「${tpl.name}」的更多操作`, id: `${confirmId}-trigger-templates-${tpl.id}` }}>
                             <MenuItem danger disabled={deleting} onClick={() => setPendingDelete({ kind: "templates", id: tpl.id })}>删除</MenuItem>
                           </DropdownMenu>
                         </div>
@@ -657,7 +679,7 @@ export default function TemplatesPromptsPanel({
                           >
                             {isOpen ? "关闭试跑" : "渲染预览"}
                           </button>
-                          <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `「${p.title}」的更多操作` }}>
+                          <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `「${p.title}」的更多操作`, id: `${confirmId}-trigger-prompts-${p.id}` }}>
                             <MenuItem danger disabled={deleting} onClick={() => setPendingDelete({ kind: "prompts", id: p.id })}>删除</MenuItem>
                           </DropdownMenu>
                         </div>

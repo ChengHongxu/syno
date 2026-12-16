@@ -1,8 +1,8 @@
 /**
  * 工作区设置：声明式自动化规则面板（automation.list / create / update / delete / run / listRuns）。
  */
-import { Button, DialogFooter, DropdownMenu, MenuItem, MenuSeparator, Select, Tabs } from "@syno/ui";
-import { useEffect, useRef, useState } from "react";
+import { Button, DialogFooter, dismissOverlayOnEscape, DropdownMenu, MenuItem, MenuSeparator, registerOverlay, Select, Tabs } from "@syno/ui";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp, invalidateOpCache, SynoApiError } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
@@ -123,6 +123,25 @@ function ActionResourceSelect({ action, token, spaceId, value, disabled, onChang
     onChange={(next) => { if (typeof next === "string") onChange(next); }} />;
 }
 
+function TargetSpaceSelect({ token, value, disabled, onChange }: {
+  token: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const { data, error } = useOpQuery<{ spaces: Array<{ id: string; name: string }> }>("space.list", {}, token);
+  const options = data?.spaces.map(({ id, name }) => ({ value: id, label: name })) ?? [];
+  if (value && !options.some((option) => option.value === value)) options.push({ value, label: value });
+  return <Select label="目标空间" required value={value} disabled={disabled} options={options}
+    error={error ? "无法加载空间" : undefined}
+    onChange={(next) => { if (typeof next === "string") onChange(next); }} />;
+}
+
+function configString(config: Record<string, unknown> | null, key: string): string {
+  const value = config?.[key];
+  return typeof value === "string" ? value : "";
+}
+
 type AutomationPolicy = { scheduledDispatchEnabled: boolean; canManage: boolean };
 
 const automationLists = ["automation.list", "automation.listRuns"];
@@ -176,8 +195,13 @@ export default function AutomationsPanel({
   const [creating, setCreating] = useState(false);
   const actionConfig = parseActionConfig(actionConfigText);
   const targetField = ACTION_TARGET_FIELDS[actionType as keyof typeof ACTION_TARGET_FIELDS];
-  const actionTarget = targetField ? actionConfig?.[targetField.key] : undefined;
-  const actionTargetValue = typeof actionTarget === "string" ? actionTarget : "";
+  const actionTargetValue = targetField ? configString(actionConfig, targetField.key) : "";
+  const ruleSpaceId = scope === "space" ? spaceId : null;
+  const needsScheduledPage = triggerType === "schedule" && (actionType === "set_prop" || actionType === "set_review_state");
+  const needsScheduledSpace = triggerType === "schedule" && actionType === "create_from_template" && !ruleSpaceId;
+  const canonicalPage = configString(actionConfig, "targetNodeId");
+  const scheduledPage = canonicalPage.trim() ? canonicalPage : configString(actionConfig, "nodeId") || canonicalPage;
+  const scheduledSpace = configString(actionConfig, "spaceId");
 
   const [customTrigger, setCustomTrigger] = useState(false);
   const advanced = useRef<HTMLDetailsElement>(null);
@@ -185,6 +209,26 @@ export default function AutomationsPanel({
   const configInput = useRef<HTMLTextAreaElement>(null);
   const [runTarget, setRunTarget] = useState<{ id: string; value: string } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const inlineActionId = useId();
+  const activeRuleId = runTarget?.id ?? deleteId;
+  const moreActionsId = activeRuleId ? `${inlineActionId}-trigger-${activeRuleId}` : null;
+
+  const dismissInlineAction = useCallback(() => {
+    setRunTarget(null);
+    setDeleteId(null);
+    if (moreActionsId) document.getElementById(moreActionsId)?.focus();
+  }, [moreActionsId]);
+
+  const registerInlineAction = useCallback((content: HTMLElement | null) => {
+    if (!content || !moreActionsId) return;
+    const unregister = registerOverlay({ id: inlineActionId, content, opener: document.getElementById(moreActionsId) });
+    const onKeyDown = (event: KeyboardEvent) => dismissOverlayOnEscape(inlineActionId, event, dismissInlineAction);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      unregister();
+    };
+  }, [inlineActionId, moreActionsId, dismissInlineAction]);
 
   useEffect(() => {
     if (view === "runs" && focusFilter.current) {
@@ -237,6 +281,15 @@ export default function AutomationsPanel({
       return;
     }
 
+    if (needsScheduledPage && !scheduledPage.trim()) {
+      setError("请填写定时运行的目标页面 ID");
+      return;
+    }
+    if (needsScheduledSpace && !scheduledSpace.trim()) {
+      setError("请选择定时建页的目标空间");
+      return;
+    }
+
     setCreating(true);
     setError(null);
     setNotice(null);
@@ -246,12 +299,17 @@ export default function AutomationsPanel({
         {
           name: name.trim(),
           description: description.trim(),
-          ...(scope === "space" && spaceId ? { spaceId } : {}),
+          ...(ruleSpaceId ? { spaceId: ruleSpaceId } : {}),
           triggerType,
           filterDsl: triggerType === "event" ? filterDsl.trim() : "",
           ...(triggerType === "schedule" ? { cronExpr: cronExpr.trim() } : {}),
           actionType,
-          actionConfig: targetField ? { ...actionConfig, [targetField.key]: actionTargetValue.trim() } : actionConfig,
+          actionConfig: {
+            ...actionConfig,
+            ...(targetField ? { [targetField.key]: actionTargetValue.trim() } : {}),
+            ...(needsScheduledPage ? { targetNodeId: scheduledPage.trim() } : {}),
+            ...(needsScheduledSpace ? { spaceId: scheduledSpace.trim() } : {}),
+          },
           enabled: true,
         },
         token,
@@ -326,10 +384,22 @@ export default function AutomationsPanel({
     }
   };
 
+  function setConfigField(key: string, value: string) {
+    if (!actionConfig) return;
+    const config = { ...actionConfig, [key]: value };
+    // A legacy nodeId would otherwise take effect when the basic field is cleared.
+    if (key === "targetNodeId") delete config.nodeId;
+    setActionConfigText(JSON.stringify(config, null, 2));
+  }
+
   function setActionTarget(value: string) {
-    if (targetField && actionConfig) {
-      setActionConfigText(JSON.stringify({ ...actionConfig, [targetField.key]: value }, null, 2));
-    }
+    if (targetField) setConfigField(targetField.key, value);
+  }
+
+  function changeView(next: typeof view) {
+    setRunTarget(null);
+    setDeleteId(null);
+    setView(next);
   }
 
   const triggerPresets = triggerType === "schedule" ? SCHEDULE_PRESETS : EVENT_PRESETS;
@@ -382,7 +452,7 @@ export default function AutomationsPanel({
 
             {(actionType === "create_from_template" || actionType === "dispatch_agent") && (
               <div className={`${styles.field} ${styles.fieldFull}`}>
-                <ActionResourceSelect action={actionType} token={token} spaceId={scope === "space" ? spaceId : null}
+                <ActionResourceSelect action={actionType} token={token} spaceId={ruleSpaceId}
                   value={actionTargetValue} disabled={!actionConfig} onChange={setActionTarget} />
               </div>
             )}
@@ -391,6 +461,20 @@ export default function AutomationsPanel({
                 <label className={styles.label} htmlFor="auto-target-url">接收地址（HTTPS）</label>
                 <input id="auto-target-url" className={styles.input} value={actionTargetValue} required disabled={!actionConfig}
                   placeholder="https://example.com/webhook" onChange={(e) => setActionTarget(e.target.value)} />
+              </div>
+            )}
+
+            {needsScheduledPage && (
+              <div className={`${styles.field} ${styles.fieldFull}`}>
+                <label className={styles.label} htmlFor="auto-scheduled-page">目标页面 ID</label>
+                <input id="auto-scheduled-page" className={styles.input} value={scheduledPage} required disabled={!actionConfig}
+                  onChange={(e) => setConfigField("targetNodeId", e.target.value)} />
+              </div>
+            )}
+            {needsScheduledSpace && (
+              <div className={`${styles.field} ${styles.fieldFull}`}>
+                <TargetSpaceSelect token={token} value={scheduledSpace} disabled={!actionConfig}
+                  onChange={(value) => setConfigField("spaceId", value)} />
               </div>
             )}
 
@@ -512,7 +596,7 @@ export default function AutomationsPanel({
                     <span className={sharedStyles.switchTrack} aria-hidden="true" />
                     <span aria-hidden="true">{rule.enabled ? "已启用" : "已停用"}</span>
                   </button>
-                  <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `规则「${rule.name}」的更多操作` }}>
+                  <DropdownMenu trigger="···" triggerProps={{ size: "sm", variant: "ghost", "aria-label": `规则「${rule.name}」的更多操作`, id: `${inlineActionId}-trigger-${rule.id}` }}>
                     <MenuItem disabled={busyId !== null} onClick={() => {
                       setDeleteId(null);
                       if (acceptsRunTarget(rule)) setRunTarget({ id: rule.id, value: "" });
@@ -524,7 +608,7 @@ export default function AutomationsPanel({
                     <MenuItem onClick={() => {
                       focusFilter.current = true;
                       setRunFilter({ id: rule.id, name: rule.name });
-                      setView("runs");
+                      changeView("runs");
                     }}>查看日志</MenuItem>
                     <MenuSeparator />
                     <MenuItem danger disabled={busyId !== null} onClick={() => {
@@ -544,7 +628,7 @@ export default function AutomationsPanel({
               </div>
 
               {runTarget?.id === rule.id && (
-                <form className={styles.runTargetRow} onSubmit={(e) => {
+                <form ref={registerInlineAction} className={styles.runTargetRow} onSubmit={(e) => {
                   e.preventDefault();
                   if (!busyId) void handleRun(rule, runTarget.value.trim());
                 }}>
@@ -552,14 +636,16 @@ export default function AutomationsPanel({
                     placeholder="可选：目标页面 ID" aria-label={`规则 ${rule.name} 目标页面 ID`}
                     onChange={(e) => setRunTarget({ id: rule.id, value: e.target.value })} />
                   <Button type="submit" size="sm" disabled={busyId !== null}>{busyId === rule.id ? "执行中…" : "运行"}</Button>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setRunTarget(null)}>取消</Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={dismissInlineAction}>取消</Button>
                 </form>
               )}
               {deleteId === rule.id && (
-                <DialogFooter className={styles.inlineConfirm} hint={`删除规则「${rule.name}」？`}>
-                  <Button type="button" size="sm" autoFocus disabled={busyId !== null} onClick={() => setDeleteId(null)}>取消</Button>
-                  <Button type="button" size="sm" variant="danger" disabled={busyId !== null} onClick={() => void handleDelete(rule)}>确认删除</Button>
-                </DialogFooter>
+                <div ref={registerInlineAction}>
+                  <DialogFooter className={styles.inlineConfirm} hint={`删除规则「${rule.name}」？`}>
+                    <Button type="button" size="sm" autoFocus disabled={busyId !== null} onClick={dismissInlineAction}>取消</Button>
+                    <Button type="button" size="sm" variant="danger" disabled={busyId !== null} onClick={() => void handleDelete(rule)}>确认删除</Button>
+                  </DialogFooter>
+                </div>
               )}
             </div>
           ))}
@@ -647,7 +733,7 @@ export default function AutomationsPanel({
           </div>
         )}
 
-        <Tabs aria-label="自动化规则与执行历史" value={view} onChange={setView} options={[
+        <Tabs aria-label="自动化规则与执行历史" value={view} onChange={changeView} options={[
           { value: "rules", label: `规则列表（${rules.length}）`, content: ruleList },
           { value: "runs", label: `执行历史（${runs.length}）`, content: view === "runs" ? runHistory : <></> },
         ]} />
