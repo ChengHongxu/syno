@@ -828,8 +828,7 @@ const EditorPane = memo(function EditorPane({
         blockTrustStats.pendingAgentBlocks > 0 ||
         blockTrustStats.evidenceBlockCount > 0 ||
         Boolean(nodeMeta.staleReason) ||
-        nodeMeta.epistemicTier === "agent_unreviewed" ||
-        (nodeMeta.reviewState && nodeMeta.reviewState !== "draft")),
+        nodeMeta.epistemicTier === "agent_unreviewed"),
   );
 
   if (collab.accessDenied) {

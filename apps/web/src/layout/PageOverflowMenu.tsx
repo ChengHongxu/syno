@@ -1,12 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@syno/ui";
 import { AgentIcon, ShareIcon, StarIcon } from "../components/icons.tsx";
-import { getCommandShortcutText } from "../components/ShortcutHint.tsx";
-import { subscribeKeybindings } from "../lib/commands.ts";
 import type { PageStyle } from "../lib/doc-cache.ts";
 import { DISPATCH_TASK_LABEL, formatReviewState } from "../lib/domain-labels.ts";
 import type { ShareAnchorRect } from "../share/ShareModal.tsx";
-import type { InspectorTab } from "./DocumentInspector.tsx";
 import styles from "./PageOverflowMenu.module.css";
 
 type PageFontStyle = NonNullable<PageStyle["font"]>;
@@ -31,18 +28,13 @@ export interface PageOverflowMenuProps {
   reviewBusy?: boolean;
   copiedLink: boolean;
   duplicating?: boolean;
-  importDisabled?: boolean;
   exportDisabled?: boolean;
-  onOpenInspector?: (tab?: InspectorTab) => void;
   onCopyLink: () => void;
   onDuplicate: () => void;
   onMove: () => void;
   onTrash: () => void;
-  onOpenBlockAcl: () => void;
   onOpenPermissions: () => void;
-  onTogglePanel: () => void;
   onOpenHistory: () => void;
-  onImportMarkdown: () => void;
   onOpenExport: () => void;
   wordCount?: number | null;
   editedRelative?: string | null;
@@ -117,18 +109,13 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   reviewBusy = false,
   copiedLink,
   duplicating = false,
-  importDisabled = false,
   exportDisabled = false,
-  onOpenInspector,
   onCopyLink,
   onDuplicate,
   onMove,
   onTrash,
-  onOpenBlockAcl,
   onOpenPermissions,
-  onTogglePanel,
   onOpenHistory,
-  onImportMarkdown,
   onOpenExport,
   wordCount,
   editedRelative,
@@ -138,11 +125,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const auditShortcut = useSyncExternalStore(
-    subscribeKeybindings,
-    () => getCommandShortcutText("panel.audit"),
-    () => getCommandShortcutText("panel.audit", {}, false),
-  );
   const { font = "sans", smallText = false, fullWidth = false, locked = false } = pageStyle;
   const review = formatReviewState(reviewState);
   const verifyLabel = reviewState === "verified" ? `取消${VERIFIED_LABEL}` : `标记为${VERIFIED_LABEL}`;
@@ -176,10 +158,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     const anchor = menuRef.current?.parentElement?.getBoundingClientRect() ?? null;
     if (onOpenShare) runAndClose(() => onOpenShare(anchor));
   }, [onOpenShare, runAndClose]);
-
-  const openHistory = useCallback(() => {
-    runAndClose(onOpenInspector ? () => onOpenInspector("history") : onOpenHistory);
-  }, [onOpenInspector, onOpenHistory, runAndClose]);
 
   const trimmedQuery = query.trim().toLowerCase();
 
@@ -329,21 +307,12 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
 
     items.push(
       {
-        id: "block-acl",
-        label: "块级权限例外",
-        keywords: "知识 治理 权限 块级 例外 block acl",
-        icon: <BlockAclIcon />,
-        testId: "page-block-acl-btn",
-        title: "管理当前节点的成员授权与块级权限例外表",
-        onSelect: () => runAndClose(onOpenBlockAcl),
-      },
-      {
         id: "permissions",
-        label: "权限与继承链",
-        keywords: "知识 治理 权限 继承 矩阵 permissions",
+        label: "高级权限与块级例外",
+        keywords: "知识 治理 块级权限例外 权限与继承链 矩阵 permissions block acl",
         icon: <ShieldIcon />,
         testId: "page-permissions-btn",
-        title: "查看当前节点的主体与动作权限矩阵及上级继承链",
+        title: "管理页面成员权限与块级权限例外",
         onSelect: () => runAndClose(onOpenPermissions),
       },
     );
@@ -358,18 +327,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
       });
     }
 
-    if (!onOpenInspector) {
-      items.push({
-        id: "audit",
-        label: "页面动态",
-        keywords: "页面 动态 审计 更新 记录 audit activity",
-        icon: <ActivityIcon />,
-        shortcut: auditShortcut ?? undefined,
-        testId: "page-audit-btn",
-        onSelect: () => runAndClose(onTogglePanel),
-      });
-    }
-
     if (!isCollection) {
       items.push({
         id: "history",
@@ -378,21 +335,11 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <HistoryIcon />,
         testId: "page-history-btn",
         title: "查看历史版本快照并按需恢复",
-        onSelect: openHistory,
+        onSelect: () => runAndClose(onOpenHistory),
       });
     }
 
     items.push(
-      {
-        id: "import-md",
-        label: "导入 Markdown",
-        keywords: "导入 markdown md import",
-        icon: <ImportIcon />,
-        disabled: importDisabled,
-        testId: "page-import-btn",
-        title: "导入单篇 Markdown（新建文档）",
-        onSelect: () => runAndClose(onImportMarkdown),
-      },
       {
         id: "export",
         label: "导出…",
@@ -431,9 +378,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     reviewBusy,
     verifyLabel,
     staleLabel,
-    auditShortcut,
     dispatchShortcut,
-    importDisabled,
     exportDisabled,
     onUpdatePageStyle,
     onCopyLink,
@@ -441,14 +386,10 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     onMove,
     onTrash,
     onUpdateReviewState,
-    onOpenBlockAcl,
     onOpenPermissions,
     onOpenShare,
     openShare,
-    onOpenInspector,
-    onTogglePanel,
-    openHistory,
-    onImportMarkdown,
+    onOpenHistory,
     onOpenExport,
     onDispatchAgent,
     navigateToView,
@@ -651,7 +592,6 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
 
               <div className={styles.section} role="group" aria-label="权限管理">
                 {action("lock-page")}
-                {action("block-acl")}
                 {action("permissions")}
               </div>
             </>
@@ -677,9 +617,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           <hr className={styles.divider} role="separator" />
 
           <div className={styles.section} role="group" aria-label="内容与归档">
-            {action("audit")}
             {action("history")}
-            {action("import-md")}
             {action("export")}
             {action("trash")}
           </div>
@@ -965,26 +903,6 @@ function ShieldIcon() {
   );
 }
 
-function BlockAclIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="2.75" y="3" width="10.5" height="4" rx="1" />
-      <rect x="2.75" y="9" width="6" height="4" rx="1" />
-      <path d="M11.25 9.5v3.5M13.25 11.25h-4" />
-    </svg>
-  );
-}
-
 function VerifiedIcon() {
   return (
     <svg
@@ -1024,24 +942,6 @@ function StaleIcon() {
   );
 }
 
-function ActivityIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2.25 8.5h2.5l1.75-4.25 2.75 7.5 1.75-3.25h2.75" />
-    </svg>
-  );
-}
-
 function HistoryIcon() {
   return (
     <svg
@@ -1058,26 +958,6 @@ function HistoryIcon() {
       <path d="M3.25 8a4.75 4.75 0 1 0 1.4-3.36L2.75 6.25" />
       <path d="M2.75 3.5v2.75H5.5" />
       <path d="M8 5.5v2.75l2 1.25" />
-    </svg>
-  );
-}
-
-function ImportIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 2.5v7" />
-      <path d="M5.5 7L8 9.5L10.5 7" />
-      <path d="M3 10.5v1.75A1.25 1.25 0 0 0 4.25 13.5h7.5A1.25 1.25 0 0 0 13 12.25V10.5" />
     </svg>
   );
 }

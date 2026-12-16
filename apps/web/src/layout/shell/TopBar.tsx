@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
 import { Button, IconButton } from "@syno/ui";
-import { AgentIcon, Columns2Icon, CommentIcon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
+import { AgentIcon, Columns2Icon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
 import { matchesKeybinding, resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { DISPATCH_TASK_LABEL, formatReviewState, UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
@@ -14,7 +14,7 @@ import { MenuIcon, MoreIcon } from "./icons.tsx";
 import { PageOverflowMenu } from "./lazyPanels.ts";
 import { getPageMenuTrigger, type PageMenuTrigger } from "./page-menu-view.ts";
 import topBarStyles from "./TopBar.module.css";
-import type { NavNode, RightPanelKind } from "./types.ts";
+import type { NavNode } from "./types.ts";
 
 export interface TopBarProps {
   narrow: boolean;
@@ -31,8 +31,6 @@ export interface TopBarProps {
   editedRelative: string;
   editedFull: string;
   defaultSpaceId: string | null;
-  rightPanel: RightPanelKind;
-  openCommentCount: number;
   isFavorite: boolean;
   showMenu: boolean;
   onSetShowMenu: (updater: boolean | ((prev: boolean) => boolean)) => void;
@@ -45,15 +43,11 @@ export interface TopBarProps {
   duplicating: boolean;
   wordCount: number;
   editedButtonRef: RefObject<HTMLButtonElement | null>;
-  commentsButtonRef: RefObject<HTMLButtonElement | null>;
   moreButtonRef: RefObject<HTMLButtonElement | null>;
   onOpenParent: (id: string) => void;
   onClearActiveNode: () => void;
-  onTogglePanel: () => void;
-  /** Toggle the inspector without an argument, or open a specific tab. */
-  onOpenInspector?: (tab?: InspectorTab) => void;
-  activeInspectorTab?: InspectorTab | null;
-  onToggleComments: () => void;
+  onOpenInspector: () => void;
+  activeInspectorTab: InspectorTab | null;
   onDispatchAgent: () => void;
   onOpenHistory: () => void;
   onOpenShare: (anchorRect: ShareAnchorRect | null) => void;
@@ -64,9 +58,7 @@ export interface TopBarProps {
   onDuplicate: () => void;
   onMove: () => void;
   onTrash: () => void;
-  onOpenBlockAcl: () => void;
   onOpenPermissions: () => void;
-  onImportMarkdown: () => void;
   onOpenExport: () => void;
 }
 
@@ -91,8 +83,6 @@ const TopBar = memo(function TopBar({
   editedRelative,
   editedFull,
   defaultSpaceId,
-  rightPanel,
-  openCommentCount,
   isFavorite,
   showMenu,
   onSetShowMenu,
@@ -105,14 +95,11 @@ const TopBar = memo(function TopBar({
   duplicating,
   wordCount,
   editedButtonRef,
-  commentsButtonRef,
   moreButtonRef,
   onOpenParent,
   onClearActiveNode,
-  onTogglePanel,
   onOpenInspector,
   activeInspectorTab,
-  onToggleComments,
   onDispatchAgent,
   onOpenHistory,
   onOpenShare,
@@ -123,9 +110,7 @@ const TopBar = memo(function TopBar({
   onDuplicate,
   onMove,
   onTrash,
-  onOpenBlockAcl,
   onOpenPermissions,
-  onImportMarkdown,
   onOpenExport,
 }: TopBarProps) {
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
@@ -152,7 +137,7 @@ const TopBar = memo(function TopBar({
     ? formatReviewState(currentReviewState).label
     : null;
   const isCollection = activeNode?.type === "collection";
-  const inspectorOpen = onOpenInspector ? activeInspectorTab != null : rightPanel === "audit";
+  const inspectorOpen = activeInspectorTab != null;
   const separator = <span className={`${styles.breadcrumbSep} ${topBarStyles.separator}`} aria-hidden="true">/</span>;
 
   useEffect(() => {
@@ -221,7 +206,7 @@ const TopBar = memo(function TopBar({
               </>
             )}
             <span
-              className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`}
+              className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent} ${topBarStyles.title}`}
               aria-current="page"
               title={docTitle || UNTITLED_PAGE_LABEL}
               data-testid="breadcrumb-current"
@@ -230,7 +215,7 @@ const TopBar = memo(function TopBar({
             </span>
             {!isCollection && activePageStyle.locked && (
               <span
-                className={`${styles.lockedBadge} ${topBarStyles.locked}`}
+                className={`${styles.lockedBadge} ${topBarStyles.locked} ${topBarStyles.metadata}`}
                 data-testid="topbar-locked-badge"
                 title="页面已锁定，防止误编辑"
               >
@@ -239,10 +224,10 @@ const TopBar = memo(function TopBar({
               </span>
             )}
           </>
-        ) : <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent}`}>{viewTitle}</span>}
+        ) : <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent} ${topBarStyles.title}`}>{viewTitle}</span>}
         {usingOfflineCache && (
           <span
-            className={styles.offlineCacheBadge}
+            className={`${styles.offlineCacheBadge} ${topBarStyles.metadata}`}
             data-testid="topbar-offline-cache-badge"
             title="当前展示的是本地 IndexedDB 离线缓存数据，联网后将自动更新"
           >
@@ -285,23 +270,6 @@ const TopBar = memo(function TopBar({
             <span className={styles.topbarActionLabel}>分享</span>
           </Button>
         )}
-        {!onOpenInspector && (
-          <Button
-            variant="ghost"
-            type="button"
-            className={`${styles.topbarActionBtn} ${topBarStyles.comments}`}
-            data-active={rightPanel === "comments" ? "true" : undefined}
-            aria-pressed={rightPanel === "comments"}
-            ref={commentsButtonRef}
-            onClick={onToggleComments}
-            title="查看或发表评论"
-            aria-label={`评论，${openCommentCount} 条未解决`}
-            data-testid="topbar-comments-btn"
-          >
-            <CommentIcon />
-            <span className={`${styles.topbarBadge} ${topBarStyles.hide}`} data-testid="topbar-comments-badge">{openCommentCount}</span>
-          </Button>
-        )}
         <button
           type="button"
           className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
@@ -332,12 +300,10 @@ const TopBar = memo(function TopBar({
           data-active={inspectorOpen ? "true" : undefined}
           aria-expanded={inspectorOpen}
           aria-label={inspectorOpen ? "关闭文档面板" : "打开文档面板"}
-          aria-description={openCommentCount > 0 ? `${openCommentCount} 条未解决评论` : undefined}
           title={`文档面板 (${inspectorShortcut})`}
-          onClick={() => (onOpenInspector ?? onTogglePanel)()}
+          onClick={onOpenInspector}
         >
           <Columns2Icon />
-          {openCommentCount > 0 && <span className={topBarStyles.commentDot} aria-hidden="true" />}
         </button>
         <div className={styles.menuWrap} data-page-menu>
           <IconButton
@@ -376,18 +342,13 @@ const TopBar = memo(function TopBar({
                 reviewBusy={reviewBusy || busy !== null}
                 copiedLink={copiedLink}
                 duplicating={duplicating}
-                importDisabled={!defaultSpaceId || busy !== null}
                 exportDisabled={busy !== null || singleExporting}
-                onOpenInspector={onOpenInspector}
                 onCopyLink={onCopyLink}
                 onDuplicate={onDuplicate}
                 onMove={onMove}
                 onTrash={onTrash}
-                onOpenBlockAcl={onOpenBlockAcl}
                 onOpenPermissions={onOpenPermissions}
-                onTogglePanel={onTogglePanel}
                 onOpenHistory={onOpenHistory}
-                onImportMarkdown={onImportMarkdown}
                 onOpenExport={onOpenExport}
                 wordCount={isCollection ? null : wordCount}
                 editedRelative={editedRelative}

@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckIcon } from "../components/icons.tsx";
 import { callOp } from "../lib/api.ts";
 import type { PresenceEntry } from "./EditorPane.tsx";
 import styles from "./DocTrustBar.module.css";
@@ -132,6 +131,8 @@ export function DocTrustBar({
   }, [open, positionPanel]);
 
   const dueDays = formatDueDays(reviewDueAt);
+  const canReverify = !readOnly && (Boolean(staleReason) || reviewState === "stale" ||
+    pendingAgentBlocks > 0 || epistemicTier === "agent_unreviewed");
   const reviewLabel = reviewState === "verified" ? "已验证"
     : reviewState === "stale" ? "已过期"
     : reviewState === "reviewed" ? "已复核"
@@ -139,7 +140,9 @@ export function DocTrustBar({
   const [tone, summary] = docAgents.length > 0 ? ["agent", `${docAgents.length} 个 Agent 协作中`]
     : pendingAgentBlocks > 0 ? ["pending", `${pendingAgentBlocks} 块待复核`]
     : openProposalCount > 0 ? ["pending", `${openProposalCount} 份待审提案`]
-    : [epistemicTier === "agent_unreviewed" && reviewState === "draft" ? "agent" : reviewState, reviewLabel];
+    : staleReason ? ["stale", "需复盘"]
+    : epistemicTier === "agent_unreviewed" ? ["agent", "Agent 草稿"]
+    : ["evidence", `${evidenceBlockCount} 块有溯源依据`];
 
   const handleInterruptSession = async (agent: PresenceEntry) => {
     if (!agent.sessionId || busyKey) return;
@@ -210,7 +213,7 @@ export function DocTrustBar({
       });
       onInboxChanged?.();
     } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "标记已验证失败");
+      setActionErr(e instanceof Error ? e.message : "重新验证失败");
     } finally {
       setBusyKey(null);
     }
@@ -228,7 +231,7 @@ export function DocTrustBar({
         aria-haspopup="dialog"
         data-testid="doc-trust-trigger"
       >
-        {tone === "verified" ? <CheckIcon width={12} height={12} /> : <span className={styles.dot} aria-hidden />}
+        <span className={styles.dot} aria-hidden />
         <span>{summary}</span>
       </button>
 
@@ -250,7 +253,7 @@ export function DocTrustBar({
         <section className={styles.section} aria-label="知识审阅">
           <div className={styles.row}>
             <strong>{reviewLabel}</strong>
-            {!readOnly && (reviewState === "stale" || reviewState === "draft" || reviewState === "reviewed") && (
+            {canReverify && (
               <button
                 type="button"
                 className={styles.action}
@@ -258,7 +261,7 @@ export function DocTrustBar({
                 data-testid="doc-trust-verify-btn"
                 onClick={() => void handleSetVerified()}
               >
-                {busyKey === "verify" ? "提交中…" : reviewState === "stale" ? "重新验证" : "标记已验证"}
+                {busyKey === "verify" ? "提交中…" : "重新验证"}
               </button>
             )}
           </div>

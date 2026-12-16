@@ -32,7 +32,7 @@
 
 .header h2 {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -48,7 +48,7 @@
   justify-content: center;
   min-width: 0;
   padding: var(--space-xs) 0;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .tabLabel {
@@ -58,8 +58,7 @@
   white-space: nowrap;
 }
 
-.panel > :global([role="tabpanel"]):not([hidden]),
-.history {
+.panel > :global([role="tabpanel"]):not([hidden]) {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -73,24 +72,19 @@
   padding: var(--space-sm);
 }
 
-.outlineList,
-.versionList {
+.outlineList {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.heading,
-.version {
+.heading {
   width: 100%;
   min-height: var(--control-lg);
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   text-align: start;
-  font-size: var(--text-sm);
-}
-
-.heading {
+  font-size: var(--text-md);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -99,31 +93,4 @@
 .heading[data-level="1"] { font-weight: 600; }
 .heading[data-level="2"] { padding-inline-start: var(--space-xl); }
 .heading[data-level="3"] { padding-inline-start: var(--space-2xl); color: var(--ink-2); }
-.heading:hover, .version:hover { background: var(--hover); }
-
-.historyActions {
-  padding: var(--space-sm) var(--space-md);
-  border-block-end: 1px solid var(--hairline);
-}
-
-.version {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-  padding-block: var(--space-sm);
-}
-
-.versionHeading,
-.versionMeta {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-}
-
-.versionHeading { font-weight: 600; }
-
-.versionMeta {
-  flex-wrap: wrap;
-  color: var(--ink-3);
-  font-size: var(--text-xs);
-}
+.heading:hover { background: var(--hover); }

@@ -50,7 +50,7 @@ import { useShellPresence } from "./shell/useShellPresence.ts";
 import { useShellShortcuts } from "./shell/useShellShortcuts.ts";
 import { useShellSwipe } from "./shell/useShellSwipe.ts";
 import {
-  closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, openModalRoute,
+  closeModalRoute, getBackgroundRoute, getModalState, isModalRoute, isRevisionHistoryPanel, openModalRoute,
   pageRoute, readInspectorTab, replaceModalBackground, settingsTab, toInboxCategory, WORKSPACE_OVERLAY_TITLES,
 } from "./shell/routes.ts";
 import {
@@ -178,7 +178,8 @@ export default function Shell({ token, onLogout }: Props) {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const inspectorTab = readInspectorTab(activePage?.panel);
-  const [revisionCompare, setRevisionCompare] = useState<{ nodeId: string; revisionId?: string } | null>(null);
+  const linkedRevisionHistory = isRevisionHistoryPanel(activePage?.panel);
+  const [revisionNodeId, setRevisionNodeId] = useState<string | null>(null);
 
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [pendingInlineComment, setPendingInlineComment] = useState<PendingInlineComment | null>(null);
@@ -205,7 +206,7 @@ export default function Shell({ token, onLogout }: Props) {
   const cachedNode = metadata?.result.status === "retry" ? metadata.result.cached : null;
   const activeNode = nodeMissing ? null : resolvedNode?.id === activeNodeId ? resolvedNode : knownNode ?? cachedNode;
   const renderableNode = metadata ? activeNode : null;
-  const revisionOpen = Boolean(renderableNode && revisionCompare?.nodeId === renderableNode.id);
+  const revisionOpen = Boolean(!modalRoute && renderableNode && (linkedRevisionHistory || revisionNodeId === renderableNode.id));
   const activeInspectorTab = renderableNode && !revisionOpen ? inspectorTab : null;
   const activeNodeIdRef = useRef(activeNodeId);
   activeNodeIdRef.current = activeNodeId;
@@ -365,7 +366,7 @@ export default function Shell({ token, onLogout }: Props) {
     setAccountMenuOpen(false);
     setSearchOpen(false);
     setShowMenu(false);
-    setRevisionCompare(null);
+    setRevisionNodeId(null);
   }, []);
   const openInbox = useStable((tab?: InboxCategoryTab, memory?: InitialMemoryState) => {
     closeNavigationMenus();
@@ -428,13 +429,13 @@ export default function Shell({ token, onLogout }: Props) {
 
   const setInspectorTab = useStable((tab: InspectorTab | null) => {
     if (modalRoute || !activePage || (tab && !renderableNode)) return;
-    setRevisionCompare(null);
+    setRevisionNodeId(null);
     navigate({ ...activePage, panel: tab ?? undefined }, { replace: true });
     if (tab && !inspectorTab) setPeekCloseSignal((value) => value + 1);
     if (tab && narrow) setDrawerOpen(false);
   });
-  const onOpenInspector = useStable((tab?: InspectorTab) => {
-    setInspectorTab(tab ?? (activeInspectorTab ? null : "outline"));
+  const onOpenInspector = useStable(() => {
+    setInspectorTab(activeInspectorTab ? null : "outline");
   });
   const toggleRail = useStable(() => {
     if (modalRoute) return;
@@ -574,14 +575,14 @@ export default function Shell({ token, onLogout }: Props) {
     }
     if (fallback) {
       navigate(fallback, { replace: true });
-    } else if (activePage && activePage.panel && activePage.panel !== inspectorTab) {
+    } else if (activePage?.panel && !linkedRevisionHistory && activePage.panel !== inspectorTab) {
       navigate({ ...activePage, panel: inspectorTab ?? undefined }, { replace: true });
     } else if (activeNode?.spaceId && activePage && location.pathname !== "/" &&
       (activePage.kind === "shortPage" || activePage.spaceId !== activeNode.spaceId) &&
       validatedSpaces.some((space) => space.id === activeNode.spaceId)) {
       navigate({ ...activePage, kind: "page", spaceId: activeNode.spaceId }, { replace: true });
     }
-  }, [activeNode, activePage, nodeMissing, inspectorTab, route, modalRoute, validatedSpaces]);
+  }, [activeNode, activePage, nodeMissing, inspectorTab, linkedRevisionHistory, route, modalRoute, validatedSpaces]);
 
   const createDoc = useStable(async (spaceId = defaultSpaceId) => {
     if (!spaceId || creating) return;
@@ -1060,7 +1061,11 @@ export default function Shell({ token, onLogout }: Props) {
   const onOpenInboxProp = useCallback(() => openInbox("proposals"), [openInbox]);
   const onOpenLocalGraph = useCallback(() => openGraph("local"), [openGraph]);
   const onOpenTrashRail = useCallback(() => { setTrashOpen(true); setDrawerOpen(false); }, []);
-  const onOpenHistory = useCallback(() => setInspectorTab("history"), [setInspectorTab]);
+  const onOpenHistory = useStable(() => {
+    if (!renderableNode || modalRoute) return;
+    setInspectorTab(null);
+    setRevisionNodeId(renderableNode.id);
+  });
   const onOpenShareStable = useStable((anchorRect: ShareTarget["anchorRect"]) => {
     if (activeNode && defaultSpaceId) {
       setShareTarget({ nodeId: activeNode.id, spaceId: activeNode.spaceId || defaultSpaceId, tab: "share", anchorRect });
@@ -1070,12 +1075,11 @@ export default function Shell({ token, onLogout }: Props) {
   const onCopyLinkCur = useCallback(() => { void copyPageLink(); }, [copyPageLink]);
   const onTopBarMove = useStable(() => { if (activeNode) setMoveTargetNode(activeNode); });
   const onTopBarTrash = useStable(() => { if (activeNode) void deleteNode(activeNode); });
-  const onOpenBlockAcl = useStable(() => { if (activeNode) setNodePermTarget({ nodeId: activeNode.id, tab: "blocks" }); });
-  const onOpenPerms = useStable(() => {
-    if (!activeNode) return;
-    openSettings({ tab: "permissions", object: `node:${activeNode.id}`, principalId: null });
+  const onOpenPermissions = useStable(() => {
+    if (!renderableNode) return;
+    const tab = renderableNode.type === "doc" || renderableNode.type === "record" ? "blocks" : "node";
+    setNodePermTarget({ nodeId: renderableNode.id, tab });
   });
-  const onImportMdTop = useStable(() => onImportMdRail(activeNode?.spaceId));
   const onOpenExport = useCallback(() => setSingleExportOpen(true), []);
   const onEditorTitle = useStable((nextTitle: string) => { if (activeNode) syncNodeTitle(activeNode.id, nextTitle); });
   const onEditorProps = useStable((patch: Record<string, unknown>) => {
@@ -1210,8 +1214,6 @@ export default function Shell({ token, onLogout }: Props) {
             editedRelative={editedRelative}
             editedFull={editedFull}
             defaultSpaceId={defaultSpaceId}
-            rightPanel={null}
-            openCommentCount={0}
             isFavorite={isFavorite}
             showMenu={showMenu}
             onSetShowMenu={setShowMenu}
@@ -1224,14 +1226,11 @@ export default function Shell({ token, onLogout }: Props) {
             duplicating={duplicating}
             wordCount={showMenu ? wordCount : 0}
             editedButtonRef={editedButton}
-            commentsButtonRef={editedButton}
             moreButtonRef={moreButton}
             onOpenParent={openById}
             onClearActiveNode={goHome}
-            onTogglePanel={noop}
             onOpenInspector={onOpenInspector}
             activeInspectorTab={activeInspectorTab}
-            onToggleComments={noop}
             onDispatchAgent={onDispatchCurrent}
             onOpenHistory={onOpenHistory}
             onOpenShare={onOpenShareStable}
@@ -1242,9 +1241,7 @@ export default function Shell({ token, onLogout }: Props) {
             onDuplicate={duplicateActiveNode}
             onMove={onTopBarMove}
             onTrash={onTopBarTrash}
-            onOpenBlockAcl={onOpenBlockAcl}
-            onOpenPermissions={onOpenPerms}
-            onImportMarkdown={onImportMdTop}
+            onOpenPermissions={onOpenPermissions}
             onOpenExport={onOpenExport}
           />
 
@@ -1385,7 +1382,6 @@ export default function Shell({ token, onLogout }: Props) {
               token={token} narrow={narrow} nodeId={renderableNode.id} nodeTitle={docTitle}
               tab={activeInspectorTab} onTabChange={setInspectorTab} onSelectNode={openById}
               onClose={() => { setInspectorTab(null); editedButton.current?.focus(); }}
-              onOpenHistory={(revisionId) => setRevisionCompare({ nodeId: renderableNode.id, revisionId })}
               comments={{
                 activeCommentId,
                 pendingInline: pendingInlineComment,
@@ -1415,7 +1411,6 @@ export default function Shell({ token, onLogout }: Props) {
               token={token}
               nodeId={renderableNode.id}
               nodeTitle={docTitle || null}
-              initialRevisionId={revisionCompare?.revisionId}
               onRestored={(restored) => {
                 syncNodeTitle(restored.id, restored.title, {
                   updatedAt: restored.updatedAt,
@@ -1431,8 +1426,12 @@ export default function Shell({ token, onLogout }: Props) {
                 }
               }}
               onClose={() => {
-                setRevisionCompare(null);
-                editedButton.current?.focus();
+                if (linkedRevisionHistory) {
+                  setInspectorTab(null);
+                  moreButton.current?.focus();
+                } else {
+                  setRevisionNodeId(null);
+                }
               }}
             />
           </Suspense>

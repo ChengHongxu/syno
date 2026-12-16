@@ -45,11 +45,9 @@
   background: currentColor;
 }
 
-.chip svg { flex: none; }
 .chip[data-tone="agent"] { color: var(--agent-ink); }
 .chip[data-tone="pending"],
 .chip[data-tone="stale"] { color: var(--warn); }
-.chip[data-tone="verified"] { color: var(--ok); }
 
 .panel {
   --trust-width: min(336px, calc(100vw - var(--space-sm) * 2));
@@ -66,7 +64,7 @@
   background: var(--surface);
   box-shadow: var(--shadow-pop);
   color: var(--ink-2);
-  font: var(--text-xs)/1.5 var(--font-ui);
+  font: var(--text-sm)/1.5 var(--font-ui);
 }
 
 .panel[data-align="end"] {
@@ -85,7 +83,10 @@
   border-top: 1px solid var(--hairline-soft);
 }
 
-.section strong { color: var(--ink); }
+.section strong {
+  color: var(--ink);
+  font-size: var(--text-md);
+}
 
 .row,
 .agentActions {
@@ -144,7 +145,7 @@
 
 .steps time {
   flex: none;
-  font: var(--text-2xs) var(--font-mono);
+  font: var(--text-xs) var(--font-mono);
   color: var(--ink-3);
 }
 

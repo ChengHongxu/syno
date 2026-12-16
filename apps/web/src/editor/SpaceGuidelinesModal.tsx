@@ -136,17 +136,23 @@ export function SpaceGuidelinesContent({ token, spaceId, readOnly = false }: Pic
             maxLength={4000}
             disabled={submitting}
           />
-          <div className={styles.formActions}>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={submitting || !title.trim() || !ruleText.trim()}
-              data-testid="space-guideline-submit"
-            >
-              {submitting ? "保存中…" : "添加准则"}
-            </Button>
-          </div>
+          {(title || ruleText) && (
+            <div className={styles.formActions} style={{ gap: "var(--space-sm)" }}>
+              <Button type="button" variant="ghost" size="sm" disabled={submitting}
+                onClick={() => { setTitle(""); setRuleText(""); setError(null); }}>
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={submitting || !title.trim() || !ruleText.trim()}
+                data-testid="space-guideline-submit"
+              >
+                {submitting ? "保存中…" : "添加准则"}
+              </Button>
+            </div>
+          )}
         </form>
       )}
 
