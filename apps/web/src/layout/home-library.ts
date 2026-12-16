@@ -5,6 +5,7 @@ import { buildTree, type TreeEntry } from "./shell/sidebar-tree.ts";
 import { displayNavTitle, getAncestorIds, isCaptureNotebook, type NavNode } from "./shell/types.ts";
 
 export type HomeLibraryView = "recent" | "favorites" | "all";
+export type HomeRecentLayout = "list" | "cards";
 
 type LibraryNode = NavNode & { spaceId: string };
 
@@ -19,6 +20,21 @@ export interface HomeLibraryRow {
 
 const MAX_EXCERPT_LEN = 120;
 const RECENT_LIMIT = 12;
+const RECENT_LAYOUT_KEY = "syno.home.recentLayout";
+
+export function readHomeRecentLayout(): HomeRecentLayout {
+  try {
+    return localStorage.getItem(RECENT_LAYOUT_KEY) === "cards" ? "cards" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+export function writeHomeRecentLayout(layout: HomeRecentLayout): void {
+  try {
+    localStorage.setItem(RECENT_LAYOUT_KEY, layout);
+  } catch { /* unavailable storage */ }
+}
 
 function normalizeExcerpt(raw: string): string {
   const collapsed = raw.replace(/\s+/g, " ").trim();

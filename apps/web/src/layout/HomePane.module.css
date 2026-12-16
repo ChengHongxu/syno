@@ -1,5 +1,5 @@
 .home {
-  max-width: 1240px;
+  max-width: 1200px;
   margin: 0 auto;
   padding: var(--space-lg) var(--space-sm) var(--space-3xl);
   display: flex;

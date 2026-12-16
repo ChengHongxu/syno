@@ -29,7 +29,8 @@ import { formatEditedFull, type NavNode, type SpaceRow } from "./shell/types.ts"
 import { AppLink } from "../router/AppLink.tsx";
 import { findDuplicateHomeCardTitles } from "./home-card-context.ts";
 import {
-  buildHomeLibrary, homeCardExcerpt, homeLibraryRows, type HomeLibraryRow, type HomeLibraryView,
+  buildHomeLibrary, homeCardExcerpt, homeLibraryRows, readHomeRecentLayout, writeHomeRecentLayout,
+  type HomeLibraryRow, type HomeLibraryView, type HomeRecentLayout,
 } from "./home-library.ts";
 import { ChevronIcon, SearchIcon } from "./shell/icons.tsx";
 import { pageRoute, toInboxCategory } from "./shell/routes.ts";
@@ -236,7 +237,7 @@ export default function HomePane({
 }: Props) {
   const [self, setSelf] = useState<PrincipalSelf | null>(null);
   const [view, setView] = useState<HomeLibraryView>("recent");
-  const [cards, setCards] = useState(false);
+  const [recentLayout, setRecentLayout] = useState(readHomeRecentLayout);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [createIn, setCreateIn] = useState<{ filter: string | null; spaceId: string } | null>(null);
@@ -269,7 +270,11 @@ export default function HomePane({
     [nodes, recent, spaceNames, defaultSpaceId]);
   const rows = useMemo(() => homeLibraryRows(library, { view, spaceId: spaceFilter, query, expanded }),
     [library, view, spaceFilter, query, expanded]);
-  const showCards = view === "recent" && cards;
+  const showCards = view === "recent" && recentLayout === "cards";
+  const changeRecentLayout = (layout: HomeRecentLayout) => {
+    setRecentLayout(layout);
+    writeHomeRecentLayout(layout);
+  };
   const searching = Boolean(query.trim());
   const emptyText = searching ? "没有匹配的页面" : LIBRARY_VIEWS.find(({ id }) => id === view)?.empty;
   const togglePage = (id: string) => setExpanded((current) => {
@@ -314,8 +319,10 @@ export default function HomePane({
         <div className={styles.sectionHeader}>
           <h2 id="home-recent-title" className={styles.sectionTitle}>库</h2>
           {view === "recent" && <div className={styles.layoutOptions} role="group" aria-label="最近页面布局">
-            <button type="button" className={styles.sectionLink} aria-pressed={!cards} onClick={() => setCards(false)}>列表</button>
-            <button type="button" className={styles.sectionLink} aria-pressed={cards} onClick={() => setCards(true)}>卡片</button>
+            <button type="button" className={styles.sectionLink} aria-pressed={!showCards}
+              onClick={() => changeRecentLayout("list")}>列表</button>
+            <button type="button" className={styles.sectionLink} aria-pressed={showCards}
+              onClick={() => changeRecentLayout("cards")}>卡片</button>
           </div>}
         </div>
         <div className={styles.libraryToolbar}>
