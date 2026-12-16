@@ -1,9 +1,8 @@
-import { TagFilters } from "../../components/TagFilters.tsx";
 import { MAX_TAGS, parseTagQuery } from "../../lib/tags.ts";
 import { useWorkspaceTags } from "../../lib/useWorkspaceTags.ts";
 import { formatMemorySource, type MemoryItem } from "../../proposals/memory-inbox.ts";
-import { Button, EmptyState, ModalShell, SpaceFilterControl } from "@syno/ui";
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Button, EmptyState, ModalShell } from "@syno/ui";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { authEpoch, callOp, getCacheAccess } from "../../lib/api.ts";
 import { getCachedDocMeta } from "../../lib/doc-cache.ts";
 import { getCachedOp } from "../../lib/idb-cache.ts";
@@ -23,45 +22,25 @@ import {
   isDuplicatePreviewSnippet,
   tokenizeSearchHighlight,
 } from "./search-preview.ts";
+import {
+  buildLocalSearchIndex,
+  groupRecentEdits,
+  mergeSearchHits,
+  searchLocalTitles,
+  type FilterMode,
+  type Hit,
+  type PaletteNodeInfo,
+} from "./local-search.ts";
 import styles from "./SearchPalette.module.css";
 
-type EpistemicTier = "verified" | "reviewed" | "human_draft" | "agent_unreviewed" | "stale";
+export type { FilterMode, PaletteNodeInfo } from "./local-search.ts";
 
-const EPISTEMIC_BADGE_LABEL: Partial<Record<EpistemicTier, string>> = {
+const EPISTEMIC_BADGE_LABEL: Partial<Record<NonNullable<Hit["epistemicTier"]>, string>> = {
   verified: "已验证",
   reviewed: "已复核",
   agent_unreviewed: "Agent 草稿",
   stale: "已过期",
 };
-
-interface Hit {
-  nodeId: string;
-  title: string;
-  spaceId: string;
-  updatedAt: string;
-  snippet: string;
-  blockId?: string | null;
-  /** 服务端给出的命中位置：标题优先展示，正文命中打标 */
-  matchIn?: "title" | "body";
-  /** 混合检索命中来源 */
-  matchSource?: "keyword" | "semantic" | "hybrid";
-  /** 知识可信层级 */
-  epistemicTier?: EpistemicTier;
-  reviewState?: string;
-  staleReason?: string | null;
-  /** 命中的 H1/H2 章节路径 */
-  matchedHeadingPath?: string | null;
-}
-
-export interface PaletteNodeInfo {
-  id: string;
-  title: string;
-  type?: string;
-  spaceId?: string;
-  parentId?: string | null;
-  props?: Record<string, unknown>;
-  updatedAt?: string;
-}
 
 export interface PaletteCommand {
   id: string;
@@ -77,9 +56,8 @@ export interface PaletteCommand {
 export interface PaletteSpaceInfo {
   id: string;
   name: string;
+  defaultTags?: string[];
 }
-
-export type FilterMode = "all" | "title" | "commands";
 
 const MEMORY_GROUP = "记忆（已生效）";
 const memoryDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" });
@@ -94,7 +72,25 @@ type PaletteRow =
 function rowKey(row: PaletteRow): string {
   if (row.kind === "command") return "cmd:" + row.command.id;
   if (row.kind === "memory") return "memory:" + row.memory.memoryId;
-  return "hit:" + row.hit.nodeId + ":" + (row.hit.blockId ?? "t");
+  return "hit:" + row.hit.nodeId;
+}
+
+interface RemoteSearch {
+  token: string;
+  query: string;
+  filters: { spaceId?: string; tags?: string[]; tagMatch?: "all" };
+  mode: FilterMode;
+  verifiedOnly: boolean;
+  hasSearch: boolean;
+}
+
+interface RemoteResults {
+  request: RemoteSearch;
+  pending: number;
+  hits?: Hit[];
+  memories?: MemoryItem[];
+  engine?: string;
+  error?: string;
 }
 
 interface PreviewCacheEntry {
@@ -142,18 +138,13 @@ export default function SearchPalette({
 }: Props) {
   const [query, setQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [memories, setMemories] = useState<MemoryItem[]>([]);
-  const { tags: workspaceTags } = useWorkspaceTags(open ? token : null, 10, openSeq);
+  const { tags: workspaceTags } = useWorkspaceTags(open ? token : null, 100, openSeq);
   const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
-  const [filterDisclosure, setFilterDisclosure] = useState<{ scope: string; expanded: boolean } | null>(null);
-  const [hits, setHits] = useState<Hit[]>([]);
-  const [searchEngine, setSearchEngine] = useState<string | null>(null);
-  const [allRecents, setAllRecents] = useState<Hit[]>([]);
+  const [recentResponse, setRecentResponse] = useState<{ token: string; nodes: PaletteNodeInfo[] }>();
+  const [remote, setRemote] = useState<RemoteResults>();
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   // 桌面端预览栏状态（>= 840px 可切换，>= 960px 默认开启）
   const [canShowPreview, setCanShowPreview] = useState(() =>
@@ -172,15 +163,9 @@ export default function SearchPalette({
     if (open) {
       setQuery("");
       setSelectedTags([]);
-      setMemories([]);
       setFilterMode(initialFilterMode);
       setSelectedSpaceId(null);
       setVerifiedOnly(false);
-      setFilterDisclosure(null);
-      setHits([]);
-      setSearchEngine(null);
-      setLoading(false);
-      setError(null);
       if (typeof window !== "undefined") {
         setCanShowPreview(window.innerWidth >= 840);
         setPreviewEnabled(window.innerWidth >= 960);
@@ -191,12 +176,12 @@ export default function SearchPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const clearFiltersRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const secondaryFiltersId = useId();
+  const filterBarRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
   const keyboardNavigation = useRef(false);
   const cacheAccess = getCacheAccess(token);
   const previewCache = useMemo(() => new Map<string, PreviewCacheEntry>(), [token, authEpoch]);
 
-  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const spaceNameMap = useMemo(
     () => new Map((spaces ?? []).map((s) => [s.id, s.name])),
     [spaces],
@@ -214,145 +199,108 @@ export default function SearchPalette({
 
   useEffect(() => {
     if (!open) return;
+    keyboardNavigation.current = false;
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [open, openSeq, initialFilterMode]);
 
-  // 节点列表已在内存中时，首帧即可选中最近编辑的文档。
-  const localRecents = useMemo(() => nodes.length > 0 ? [...nodes]
-    .filter((n) => n.type !== "record")
-    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-    .slice(0, 12)
-    .map((n) => ({
-      nodeId: n.id,
-      title: n.title,
-      spaceId: n.spaceId ?? "",
-      updatedAt: n.updatedAt ?? "",
-      snippet: "",
-      matchIn: "title" as const,
-    })) : null, [nodes]);
-
   useEffect(() => {
-    if (!open || localRecents) return;
+    if (!open || nodes.length) return;
     let cancelled = false;
-    callOp<{ nodes: { id: string; title: string; spaceId: string; updatedAt: string }[] }>(
+    void callOp<{ nodes: PaletteNodeInfo[] }>(
       "node.list",
-      { limit: 12 },
+      { limit: 50, sortBy: "updatedAt", excludeTypes: ["record"] },
       token,
-    )
-      .then((d) => {
-        if (cancelled) return;
-        setAllRecents(
-          [...d.nodes]
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-            .slice(0, 12)
-            .map((n) => ({
-              nodeId: n.id,
-              title: n.title,
-              spaceId: n.spaceId,
-              updatedAt: n.updatedAt,
-              snippet: "",
-              matchIn: "title" as const,
-            })),
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setAllRecents([]);
-      });
+    ).then((result) => {
+      if (!cancelled) setRecentResponse({ token, nodes: result.nodes });
+    }, () => {
+      if (!cancelled) setRecentResponse(undefined);
+    });
     return () => { cancelled = true; };
-  }, [open, token, localRecents]);
+  }, [open, token, nodes.length]);
 
   const rawTrimmed = query.trim();
   const isCommandPrefix = rawTrimmed.startsWith(">");
-  const effectiveMode: FilterMode = isCommandPrefix ? "commands" : filterMode;
+  const effectiveMode = isCommandPrefix ? "commands" : filterMode;
   const parsed = useMemo(() => parseTagQuery(rawTrimmed), [rawTrimmed]);
-  const effectiveQuery = effectiveMode === "commands" ? (isCommandPrefix ? rawTrimmed.slice(1).trim() : rawTrimmed) : parsed.text;
+  const effectiveQuery = effectiveMode === "commands"
+    ? (isCommandPrefix ? rawTrimmed.slice(1).trim() : rawTrimmed)
+    : parsed.text;
   const activeTags = useMemo(() => [...new Set([...parsed.tags, ...selectedTags])], [parsed.tags, selectedTags]);
   const hasSearch = Boolean(effectiveQuery || activeTags.length);
-  const secondaryFilterCount = Number(Boolean(selectedSpaceId)) + activeTags.length;
-  const secondaryFilterScope = JSON.stringify([selectedSpaceId, activeTags]);
-  // A manual toggle lasts until the active space or tags change.
-  const filtersExpanded = filterDisclosure?.scope === secondaryFilterScope
-    ? filterDisclosure.expanded
-    : secondaryFilterCount > 0;
-  if (filterDisclosure && filterDisclosure.scope !== secondaryFilterScope) setFilterDisclosure(null);
-  const showSecondaryFilters = effectiveMode !== "commands" && filtersExpanded;
-
-  const hasFilters = effectiveMode !== "commands" && (secondaryFilterCount > 0 || verifiedOnly || effectiveMode === "title");
+  const hasFilters = effectiveMode !== "commands" && (selectedSpaceId || activeTags.length || verifiedOnly || effectiveMode === "title");
   const spaceScope = selectedSpaceId ? spaceNameMap.get(selectedSpaceId) ?? "所选空间" : "全部空间";
   const searchScope = [spaceScope, effectiveMode === "title" ? "仅标题" : "全文", ...(verifiedOnly ? ["已验证"] : [])].join(" · ");
+  const tooManyTags = effectiveMode !== "commands" && activeTags.length > MAX_TAGS;
+  const localNodes = !nodes.length && recentResponse?.token === token ? recentResponse.nodes : nodes;
+  const nodeMap = useMemo(() => new Map(localNodes.map((node) => [node.id, node])), [localNodes]);
+  const index = useMemo(() => buildLocalSearchIndex(localNodes, spaces), [localNodes, spaces]);
+  const tags = useMemo(() => [...new Set([...workspaceTags.map(({ tag }) => tag), ...index.tags, ...activeTags])],
+    [workspaceTags, index, activeTags]);
+  const filters = useMemo(() => ({ mode: effectiveMode, spaceId: selectedSpaceId, tags: activeTags, verifiedOnly }),
+    [effectiveMode, selectedSpaceId, activeTags, verifiedOnly]);
+  const localHits = useMemo(() => open && !tooManyTags ? searchLocalTitles(index, effectiveQuery, filters) : [],
+    [open, tooManyTags, index, effectiveQuery, filters]);
+  const recents = useMemo(() => open && !hasSearch ? groupRecentEdits(index, filters, new Date()) : [],
+    [open, openSeq, hasSearch, index, filters]);
 
-  const recents = useMemo(() => {
-    const recentHits = localRecents ?? allRecents;
-    const filtered = selectedSpaceId
-      ? recentHits.filter((h) => h.spaceId === selectedSpaceId)
-      : recentHits;
-    return filtered.slice(0, 6);
-  }, [allRecents, localRecents, selectedSpaceId]);
-
-  // 检索（防抖，支持按空间过滤）
-  useEffect(() => {
-    if (!open) return;
-    setActiveKey(null);
-    setHits([]);
-    setMemories([]);
-    setSearchEngine(null);
-    setError(null);
-    if (effectiveMode === "commands" || (!hasSearch && effectiveMode === "title")) {
-      setLoading(false);
-      return;
-    }
-
-    if (activeTags.length > MAX_TAGS) {
-      setError("最多可按 50 个标签筛选");
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      const filters = {
+  const request = useMemo<RemoteSearch | null>(() => {
+    if (!open || tooManyTags || effectiveMode === "commands" || (!hasSearch && effectiveMode === "title")) return null;
+    return {
+      token,
+      query: effectiveQuery,
+      mode: effectiveMode,
+      verifiedOnly,
+      hasSearch,
+      filters: {
         ...(selectedSpaceId ? { spaceId: selectedSpaceId } : {}),
-        ...(activeTags.length ? { tags: activeTags, tagMatch: "all" as const } : {}),
-      };
-      let pending = Number(hasSearch) + Number(effectiveMode === "all");
-      const settle = () => {
-        if (!cancelled && --pending === 0) setLoading(false);
-      };
-      const fail = (message: string) => {
-        if (!cancelled) setError((current) => current ? current + "，" + message : message);
-      };
+        ...(activeTags.length ? { tags: activeTags, tagMatch: "all" } : {}),
+      },
+    };
+  }, [open, openSeq, token, tooManyTags, effectiveQuery, effectiveMode, hasSearch, activeTags, selectedSpaceId, verifiedOnly]);
+  const currentRemote = remote?.request === request ? remote : undefined;
+  const remoteHits = currentRemote?.hits;
+  const loading = request !== null && currentRemote?.pending !== 0;
+  const error = tooManyTags ? `最多可按 ${MAX_TAGS} 个标签筛选` : currentRemote?.error;
+  const searchEngine = effectiveQuery && currentRemote?.engine;
 
-      if (hasSearch) void callOp<{ hits: Hit[]; engine?: string }>(
-        "search",
-        {
-          query: effectiveQuery.slice(0, 200),
-          limit: 14,
-          mode: effectiveMode === "title" ? "keyword" : "hybrid",
-          ...filters,
-          ...(verifiedOnly ? { minTrustTier: "verified" as const } : {}),
-        },
-        token,
-      ).then(({ hits, engine }) => {
-        if (cancelled) return;
-        setHits(hits);
-        setSearchEngine(effectiveQuery ? engine ?? null : null);
-      }, () => fail("文档检索失败")).finally(settle);
+  useEffect(() => {
+    if (!request) return;
+    let cancelled = false;
+    const { query, mode, filters, token, verifiedOnly, hasSearch } = request;
+    const pending = Number(hasSearch) + Number(mode === "all");
+    const searchRequest = request;
+    function publish(patch: Pick<RemoteResults, "hits" | "memories" | "engine" | "error">) {
+      if (cancelled) return;
+      setRemote((previous) => {
+        const current = previous?.request === searchRequest ? previous : { request: searchRequest, pending };
+        return {
+          ...current,
+          ...patch,
+          pending: current.pending - 1,
+          error: [current.error, patch.error].filter(Boolean).join("，"),
+        };
+      });
+    }
+    const timer = window.setTimeout(() => {
+      if (hasSearch) void callOp<{ hits: Hit[]; engine?: string }>("search", {
+        query: query.slice(0, 200),
+        limit: 14,
+        mode: mode === "title" ? "keyword" : "hybrid",
+        ...filters,
+        ...(verifiedOnly ? { minTrustTier: "verified" as const } : {}),
+      }, token).then(publish, () => publish({ error: "文档检索失败" }));
 
-      if (effectiveMode === "all") void callOp<{ memories: MemoryItem[] }>("memory.list", {
+      if (mode === "all") void callOp<{ memories: MemoryItem[] }>("memory.list", {
         status: "active", limit: 8, ...filters,
-        ...(effectiveQuery ? { query: effectiveQuery.slice(0, 200) } : {}),
-      }, token).then(({ memories }) => {
-        if (!cancelled) setMemories(memories);
-      }, () => fail("记忆检索失败")).finally(settle);
+        ...(query ? { query: query.slice(0, 200) } : {}),
+      }, token).then(publish, () => publish({ error: "记忆检索失败" }));
     }, 180);
-
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [effectiveQuery, effectiveMode, hasSearch, activeTags, selectedSpaceId, verifiedOnly, open, token]);
+  }, [request]);
 
   const matchedCommands = useMemo(() => {
     const q = effectiveQuery.toLowerCase();
@@ -380,38 +328,29 @@ export default function SearchPalette({
       return out;
     }
 
-    if (!hasSearch) {
-      for (const h of recents) out.push({ kind: "hit", group: "最近编辑", hit: h });
+    for (const { label, hits } of recents) {
+      for (const hit of hits) out.push({ kind: "hit", group: label, hit });
     }
-
-    const ordered = orderHits(hits).filter((h) =>
-      effectiveMode === "title" ? h.matchIn !== "body" : true,
-    );
-    for (const h of ordered) {
-      out.push({
-        kind: "hit",
-        group: !effectiveQuery ? "标签匹配" : h.matchIn === "body" ? "正文命中" : "标题命中",
-        hit: h,
-      });
+    const { titles, bodies } = mergeSearchHits(localHits, remoteHits ?? [], effectiveMode);
+    for (const hit of titles) {
+      out.push({ kind: "hit", group: effectiveQuery ? "标题命中" : "标签匹配", hit });
     }
-
     if (effectiveMode === "all") {
-      for (const memory of memories) out.push({ kind: "memory", group: MEMORY_GROUP, memory });
-      if (!activeTags.length) addCommands(matchedCommands);
+      if (!activeTags.length && hasSearch) addCommands(matchedCommands);
+      for (const hit of bodies) out.push({ kind: "hit", group: "正文命中", hit });
+      for (const memory of currentRemote?.memories ?? []) out.push({ kind: "memory", group: MEMORY_GROUP, memory });
+      if (!hasSearch) addCommands(matchedCommands);
     }
-
     return out;
-  }, [effectiveMode, effectiveQuery, hasSearch, recents, hits, memories, activeTags.length, matchedCommands]);
+  }, [effectiveMode, effectiveQuery, hasSearch, recents, localHits, remoteHits, currentRemote?.memories, activeTags.length, matchedCommands]);
 
   const showClearFilters = rows.length === 0 && !loading && hasFilters;
   const active = Math.max(0, rows.findIndex((row) => rowKey(row) === activeKey));
   const activeRow = rows[active] ?? null;
+  const activeRowKey = activeRow && rowKey(activeRow);
   useEffect(() => {
-    if (activeRow && (activeRow.kind === "memory" || (hasSearch && activeRow.kind === "hit"))) {
-      const key = rowKey(activeRow);
-      if (key !== activeKey) setActiveKey(key);
-    }
-  }, [activeKey, activeRow, hasSearch]);
+    if (activeKey !== activeRowKey) setActiveKey(activeRowKey);
+  }, [activeKey, activeRowKey]);
 
   const previewActive = canShowPreview && previewEnabled;
   const activeHitNodeId = activeRow?.kind === "hit" ? activeRow.hit.nodeId : null;
@@ -520,6 +459,7 @@ export default function SearchPalette({
         setQuery(effectiveQuery);
       }
       setFilterMode(next);
+      return next;
     },
     [effectiveMode, isCommandPrefix, effectiveQuery],
   );
@@ -534,8 +474,17 @@ export default function SearchPalette({
     setFilterMode("all");
     setSelectedSpaceId(null);
     setVerifiedOnly(false);
-    setFilterDisclosure(null);
     clearTagFilters();
+  }
+
+  function closeFilterPopover() {
+    const filterBar = filterBarRef.current;
+    if (!filterBar) return false;
+    const popover = filterBar.querySelector<HTMLElement>("[popover]:popover-open");
+    if (!popover) return false;
+    popover.hidePopover();
+    filterBar.querySelector<HTMLButtonElement>(`button[popovertarget="${CSS.escape(popover.id)}"]`)?.focus({ preventScroll: true });
+    return true;
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
@@ -543,40 +492,51 @@ export default function SearchPalette({
     const target = e.target as HTMLElement | null;
     const isInput = target === inputRef.current;
 
+    if (e.key === "Escape") {
+      if (closeFilterPopover()) e.preventDefault();
+      return;
+    }
+    if (isInput && e.altKey && e.key === "ArrowDown") {
+      e.preventDefault();
+      filterBarRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+      return;
+    }
     if (e.key === "Tab" && isInput) {
       e.preventDefault();
       cycleFilterMode(e.shiftKey ? -1 : 1);
       return;
     }
+    if (!isInput && target !== clearFiltersRef.current) return;
 
-    if (e.key === "ArrowDown") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       keyboardNavigation.current = true;
-      if (rows.length > 0) setActiveKey(rowKey(rows[(active + 1) % rows.length]!));
-      else if (isInput) clearFiltersRef.current?.focus();
-    } else if (e.key === "ArrowUp") {
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      if (rows.length > 0) setActiveKey(rowKey(rows[(active + delta + rows.length) % rows.length]!));
+      else if (delta === 1 && isInput) clearFiltersRef.current?.focus();
+      else if (delta === -1 && !isInput) inputRef.current?.focus();
+    } else if (e.key === "Enter" && isInput && activeRow) {
       e.preventDefault();
-      keyboardNavigation.current = true;
-      if (rows.length > 0) setActiveKey(rowKey(rows[(active - 1 + rows.length) % rows.length]!));
-      else if (target === clearFiltersRef.current) inputRef.current?.focus();
-    } else if (e.key === "Enter" && isInput) {
-      if (activeRow) {
-        e.preventDefault();
-        executeRow(activeRow);
-      }
+      executeRow(activeRow);
     }
   }
 
-  function selectHoveredRow(index: number) {
+  function selectHoveredRow(key: string) {
     keyboardNavigation.current = false;
-    setActiveKey(rowKey(rows[index]!));
+    setActiveKey(key);
   }
 
-  // 键盘导航时把当前选中项滚进可视区
   useEffect(() => {
-    const activeEl = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
-    activeEl?.scrollIntoView({ block: "nearest" });
-  }, [active, activeRow]);
+    const list = listRef.current;
+    if (!list) return;
+    if (active === 0) list.scrollTop = 0;
+    else list.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [active, activeRowKey]);
+
+  useLayoutEffect(() => {
+    if (!remoteHits || !keyboardNavigation.current) return;
+    listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [remoteHits]);
 
   const buildBreadcrumb = useCallback(
     (nodeId: string, hitSpaceId?: string): string => {
@@ -627,7 +587,9 @@ export default function SearchPalette({
   return (
     <ModalShell
       open
-      onClose={onClose}
+      onClose={() => {
+        if (!closeFilterPopover()) onClose();
+      }}
       showCloseButton={false}
       className={previewActive ? `${styles.panel} ${styles.panelWide}` : styles.panel}
       aria-label="命令面板与全局检索"
@@ -648,9 +610,18 @@ export default function SearchPalette({
             ref={inputRef}
             className={styles.input}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveKey(null);
+            }}
             placeholder="搜索文档、块、命令…"
+            role="combobox"
             aria-label="搜索或输入命令"
+            aria-autocomplete="list"
+            aria-expanded={rows.length > 0}
+            aria-controls={listId}
+            aria-activedescendant={activeRowKey ? `${listId}-${activeRowKey}` : undefined}
+            aria-keyshortcuts="Alt+ArrowDown"
             data-testid="search-palette-input"
             data-focus-ring="none"
             spellCheck={false}
@@ -662,6 +633,7 @@ export default function SearchPalette({
               aria-label="清空搜索词"
               onClick={() => {
                 setQuery("");
+                setActiveKey(null);
                 inputRef.current?.focus();
               }}
             >
@@ -671,81 +643,117 @@ export default function SearchPalette({
           <kbd className={styles.esc}>{formatShortcut("Esc")}</kbd>
         </div>
 
-        {/* 筛选条：检索模式、筛选和预览开关 */}
-        <div className={styles.filterBar}>
-          <div className={styles.filterLeft}>
-            <div
-              className={styles.chipGroup}
-              data-testid="search-filter-chips"
-              role="tablist"
-              aria-label="检索范围"
-            >
-              {(
-                [
-                  ["all", "全部"],
-                  ["title", "仅标题"],
-                  ["commands", "快捷命令"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveMode === key}
-                  className={styles.filterChip}
-                  data-active={effectiveMode === key ? "true" : undefined}
-                  data-testid={`search-chip-${key}`}
-                  onClick={() => {
-                    if (isCommandPrefix && key !== "commands") {
-                      setQuery(effectiveQuery);
-                    }
-                    setFilterMode(key);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {effectiveMode !== "commands" && (
-              <>
-                <span className={styles.filterDivider} aria-hidden />
-                <button
-                  type="button"
-                  className={styles.verifiedChip}
-                  aria-pressed={verifiedOnly}
-                  data-active={verifiedOnly ? "true" : undefined}
-                  data-testid="search-chip-verified"
-                  onClick={() => {
-                    setVerifiedOnly((v) => !v);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  仅看已验证
-                </button>
-                {Boolean(spaces?.length || workspaceTags.length || secondaryFilterCount) && (
-                  <button
-                    type="button"
-                    className={styles.filterToggleBtn}
-                    aria-expanded={showSecondaryFilters}
-                    aria-controls={secondaryFiltersId}
-                    onClick={(event) => {
-                      setFilterDisclosure({ scope: secondaryFilterScope, expanded: !showSecondaryFilters });
-                      if (event.detail > 0) inputRef.current?.focus();
-                    }}
-                  >
-                    筛选{secondaryFilterCount > 0 && ` (${secondaryFilterCount})`}
-                  </button>
-                )}
-              </>
-            )}
+        <div className={styles.filterBar} ref={filterBarRef}>
+          <div
+            className={styles.modeTabs}
+            data-testid="search-filter-chips"
+            role="tablist"
+            aria-label="检索范围"
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              const next = cycleFilterMode(event.key === "ArrowRight" ? 1 : -1);
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[FILTER_MODES.indexOf(next)]?.focus();
+            }}
+          >
+            {([
+              ["all", "全部"],
+              ["title", "仅标题"],
+              ["commands", "快捷命令"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === key}
+                tabIndex={effectiveMode === key ? 0 : -1}
+                className={styles.filterButton}
+                data-testid={`search-chip-${key}`}
+                onClick={() => {
+                  if (isCommandPrefix && key !== "commands") setQuery(effectiveQuery);
+                  setFilterMode(key);
+                  inputRef.current?.focus();
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+
+          {effectiveMode !== "commands" && (
+            <>
+              {spaces && spaces.length > 1 && (
+                <FilterPopover label="按空间筛选" value={spaceScope} testId="search-filter-space">
+                  {[{ id: null, name: "全部空间" }, ...spaces].map(({ id, name }) => (
+                    <button
+                      type="button"
+                      key={id ?? "all"}
+                      className={styles.filterOption}
+                      aria-pressed={selectedSpaceId === id}
+                      onClick={(event) => {
+                        event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                        setSelectedSpaceId(id);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </FilterPopover>
+              )}
+              {tags.length > 0 && (
+                <div className={styles.tagControl}>
+                  <FilterPopover label="按标签筛选" value="# 标签" count={activeTags.length} testId="search-filter-tags">
+                    {tags.map((tag) => (
+                      <label key={tag} className={styles.filterOption}>
+                        <input
+                          type="checkbox"
+                          checked={activeTags.includes(tag)}
+                          disabled={parsed.tags.includes(tag) || (!activeTags.includes(tag) && activeTags.length >= MAX_TAGS)}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setSelectedTags((current) => checked ? [...current, tag] : current.filter((value) => value !== tag));
+                          }}
+                        />
+                        <span>#{tag}</span>
+                      </label>
+                    ))}
+                  </FilterPopover>
+                  {activeTags.length > 0 && (
+                    <button
+                      type="button"
+                      className={`${styles.filterButton} ${styles.clearTags}`}
+                      aria-label="清除标签"
+                      title={activeTags.map((tag) => `#${tag}`).join("、")}
+                      onClick={clearTagFilters}
+                    >
+                      <ClearIcon />
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                className={`${styles.filterButton} ${styles.verifiedButton}`}
+                aria-label="仅看已验证"
+                aria-pressed={verifiedOnly}
+                data-testid="search-chip-verified"
+                onClick={() => {
+                  setVerifiedOnly((v) => !v);
+                  inputRef.current?.focus();
+                }}
+              >
+                已验证
+              </button>
+            </>
+          )}
 
           {canShowPreview && (
             <button
               type="button"
-              className={styles.previewToggleBtn}
+              className={`${styles.filterButton} ${styles.previewToggleBtn}`}
+              aria-label="预览"
+              title="预览"
               aria-pressed={previewEnabled}
               data-testid="search-preview-toggle"
               onClick={() => {
@@ -754,36 +762,7 @@ export default function SearchPalette({
               }}
             >
               <SplitPaneIcon />
-              <span>预览</span>
             </button>
-          )}
-        </div>
-
-        {hasFilters && (
-          <p className={styles.filterSummary} title={searchScope}>
-            {searchScope}{activeTags.length > 0 && ` · ${activeTags.length} 个标签`}
-          </p>
-        )}
-
-        <div id={secondaryFiltersId} className={styles.secondaryFilters} hidden={!showSecondaryFilters}>
-          {showSecondaryFilters && (
-            <>
-              {spaces && spaces.length > 0 && (
-                <div className={styles.spaceFilters}>
-                  <SpaceFilterControl spaces={spaces} value={selectedSpaceId} onChange={(spaceId) => {
-                    setSelectedSpaceId(spaceId);
-                    inputRef.current?.focus();
-                  }} />
-                </div>
-              )}
-              {(workspaceTags.length > 0 || activeTags.length > 0) && (
-                <div className={styles.tagBar}>
-                  <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} activeTags={activeTags} persistentTags={parsed.tags}
-                    onChange={(next) => { setSelectedTags(next); inputRef.current?.focus(); }}
-                    onReset={clearTagFilters} />
-                </div>
-              )}
-            </>
           )}
         </div>
 
@@ -791,6 +770,7 @@ export default function SearchPalette({
         <div className={styles.mainBody}>
           <div
             ref={listRef}
+            id={listId}
             className={styles.results}
             role={rows.length > 0 ? "listbox" : undefined}
             aria-label={rows.length > 0 ? "检索与命令结果" : undefined}
@@ -804,33 +784,35 @@ export default function SearchPalette({
                 </p>
                 <Button type="button" size="sm" variant="ghost" ref={clearFiltersRef} onClick={clearFilters}>清除筛选</Button>
               </EmptyState>
-            ) : (!error || loading) && rows.length === 0 && (
+            ) : rows.length === 0 && (loading ? (
+              <Skeleton label="正在补充搜索结果" results />
+            ) : !error && (
               <EmptyState>
-                {loading
-                  ? "检索中…"
-                  : effectiveMode === "commands"
-                    ? "没有匹配的快捷命令"
-                    : !hasSearch
-                      ? "输入关键词搜索全文，或点击「快捷命令」执行操作"
-                      : "没有匹配的结果"}
+                {effectiveMode === "commands"
+                  ? "没有匹配的快捷命令"
+                  : hasSearch ? "没有匹配的结果" : "输入关键词搜索全文，或点击「快捷命令」执行操作"}
               </EmptyState>
-            )}
+            ))}
             {rows.map((row, i) => {
                 const prevGroup = i > 0 ? rows[i - 1]?.group : null;
                 const showGroup = row.group !== prevGroup;
+                const key = rowKey(row);
+                const id = `${listId}-${key}`;
                 return (
-                  <Fragment key={rowKey(row)}>
-                    {showGroup && <p className={styles.groupLabel}>{row.group}</p>}
+                  <Fragment key={key}>
+                    {showGroup && <p className={styles.groupLabel} role="presentation">{row.group}</p>}
                     {row.kind === "command" ? (
                       <button
                         type="button"
                         role="option"
+                        id={id}
+                        tabIndex={-1}
                         aria-selected={i === active}
                         className={styles.hit}
                         data-control-kind="card"
                         data-active={String(i === active)}
                         data-testid={`palette-command-${row.command.id}`}
-                        onMouseEnter={() => selectHoveredRow(i)}
+                        onMouseMove={() => selectHoveredRow(key)}
                         onClick={() => executeRow(row)}
                       >
                         <span className={styles.hitHeader}>
@@ -848,9 +830,9 @@ export default function SearchPalette({
                         </span>
                       </button>
                     ) : row.kind === "memory" ? (
-                      <button type="button" role="option" aria-selected={i === active} className={styles.hit}
+                      <button type="button" role="option" id={id} tabIndex={-1} aria-selected={i === active} className={styles.hit}
                         data-control-kind="card" data-active={String(i === active)}
-                        onMouseEnter={() => selectHoveredRow(i)} onClick={() => executeRow(row)}>
+                        onMouseMove={() => selectHoveredRow(key)} onClick={() => executeRow(row)}>
                         <span className={styles.hitTitleText}>
                           {highlight(row.memory.content.replace(/\s+/g, " ").slice(0, 110), terms)}
                         </span>
@@ -858,13 +840,14 @@ export default function SearchPalette({
                       </button>
                     ) : (
                       <ResultRow
+                        id={id}
                         hit={row.hit}
                         icon={readPageIcon(nodeMap.get(row.hit.nodeId)?.props)}
                         nodeType={nodeMap.get(row.hit.nodeId)?.type}
                         breadcrumb={buildBreadcrumb(row.hit.nodeId, row.hit.spaceId)}
                         terms={terms}
                         active={i === active}
-                        onHover={() => selectHoveredRow(i)}
+                        onHover={() => selectHoveredRow(key)}
                         onPick={() => executeRow(row)}
                       />
                     )}
@@ -971,13 +954,11 @@ export default function SearchPalette({
                               </li>
                             ))}
                           </ul>
-                        ) : (
+                        ) : activePreviewEntry ? (
                           <p className={styles.previewMuted}>
-                            {collection ? "暂无记录，打开后可新建"
-                              : activePreviewEntry?.status === "error" ? "暂无法读取记录预览。"
-                              : "正在加载记录预览…"}
+                            {collection ? "暂无记录，打开后可新建" : "暂无法读取记录预览。"}
                           </p>
-                        )}
+                        ) : <Skeleton label="正在加载记录预览" />}
                       </>
                     ) : activePreviewEntry?.lines.length ? (
                       <div className={styles.previewBlocks}>
@@ -987,19 +968,13 @@ export default function SearchPalette({
                           </p>
                         ))}
                       </div>
-                    ) : !hasMatchContext ? (
+                    ) : !activePreviewEntry ? <Skeleton label="正在加载页面预览" /> : !hasMatchContext && (
                       <p className={styles.previewMuted}>
-                        {!activePreviewEntry ? "正在加载页面预览…"
-                          : activePreviewEntry.status === "error"
+                        {activePreviewEntry.status === "error"
                           ? "暂无法读取正文预览，按回车直接打开页面。"
                           : "此页面暂无正文预览内容。"}
                       </p>
-                    ) : null}
-
-                    {hasMatchContext && !activePreviewEntry && (
-                      <p className={styles.previewPending} role="status">正在补充正文…</p>
                     )}
-
                   </>
                 )}
               </div>
@@ -1027,9 +1002,9 @@ export default function SearchPalette({
             <span>打开</span>
           </span>
           <span className={styles.footerDot} aria-hidden>·</span>
-          <span className={styles.footerItem}>
+          <span className={styles.footerItem} title="Alt+↓ 聚焦筛选栏">
             <kbd className={styles.footerKbd}>Tab</kbd>
-            <span>切换筛选</span>
+            <span>切换范围</span>
           </span>
           <span className={styles.footerDot} aria-hidden>·</span>
           <span className={styles.footerItem}>
@@ -1050,6 +1025,46 @@ export default function SearchPalette({
         </footer>
       </div>
     </ModalShell>
+  );
+}
+
+function FilterPopover({ label, value, count, testId, children }: {
+  label: string;
+  value: string;
+  count?: number;
+  testId: string;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        className={`${styles.filterButton} ${styles.filterTrigger}`}
+        popoverTarget={id}
+        aria-label={count ? `${label}，已选 ${count} 个` : `${label}，${value}`}
+        data-testid={testId}
+      >
+        <span className={styles.filterValue}>{value}</span>
+        {Boolean(count) && <span className={styles.tagCount}>{count}</span>}
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+          <path d="m4 6 4 4 4-4" />
+        </svg>
+      </button>
+      <div id={id} popover="auto" tabIndex={-1} className={styles.filterPopover} role="group" aria-label={label}>
+        {children}
+      </div>
+    </>
+  );
+}
+
+function Skeleton({ label, results = false }: { label: string; results?: boolean }) {
+  return (
+    <div className={results ? `${styles.skeleton} ${styles.skeletonResults}` : styles.skeleton} role="status" aria-label={label}>
+      <span aria-hidden />
+      <span aria-hidden />
+      <span aria-hidden />
+    </div>
   );
 }
 
@@ -1306,11 +1321,8 @@ function highlight(text: string, terms: string[]): React.ReactNode {
   return out;
 }
 
-function orderHits(hits: Hit[]): Hit[] {
-  return [...hits].sort((a, b) => Number(a.matchIn === "body") - Number(b.matchIn === "body"));
-}
-
 function ResultRow({
+  id,
   hit,
   icon,
   nodeType,
@@ -1320,6 +1332,7 @@ function ResultRow({
   onHover,
   onPick,
 }: {
+  id: string;
   hit: Hit;
   icon: string | null;
   nodeType?: string;
@@ -1334,12 +1347,14 @@ function ResultRow({
     <button
       type="button"
       role="option"
+      id={id}
+      tabIndex={-1}
       aria-selected={active}
       className={styles.hit}
       data-control-kind="card"
       data-active={String(active)}
       data-hit-node-id={hit.nodeId}
-      onMouseEnter={onHover}
+      onMouseMove={onHover}
       onClick={onPick}
     >
       <span className={styles.hitHeader}>
@@ -1353,7 +1368,7 @@ function ResultRow({
           )}
         </span>
         <span className={styles.hitTitleGroup}>
-          <span className={styles.hitTitleText}>{highlight(hit.title || "无标题", terms)}</span>
+          <span className={styles.hitTitleText}>{highlight(hit.title.trim() ? hit.title : "无标题", terms)}</span>
           {breadcrumb && <span className={styles.hitBreadcrumb}>— {breadcrumb}</span>}
         </span>
         {hit.epistemicTier && EPISTEMIC_BADGE_LABEL[hit.epistemicTier] && (

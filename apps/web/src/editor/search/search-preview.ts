@@ -9,7 +9,7 @@ const ZH_SEGMENTER = typeof Intl.Segmenter === "function"
   : null;
 
 /** Match the server's lexical query tokens for highlighting. */
-export function tokenizeSearchHighlight(query: string): string[] {
+export function tokenizeSearchHighlight(query: string, limit = 6): string[] {
   const spans = CJK_RE.test(query)
     ? query.match(/[\p{L}\p{M}\p{N}\p{Pc}]+/gu) ?? []
     : query.trim().split(/\s+/).filter(Boolean);
@@ -25,9 +25,9 @@ export function tokenizeSearchHighlight(query: string): string[] {
       const key = token.toLowerCase();
       if (!terms.has(key)) terms.set(key, token);
     }
-    if (terms.size >= 6) break;
+    if (terms.size >= limit) break;
   }
-  return [...terms.values()].slice(0, 6);
+  return [...terms.values()].slice(0, limit);
 }
 
 function normalizePreviewText(text: string) {
