@@ -276,6 +276,7 @@ export default function SearchPalette({
     ? filterDisclosure.expanded
     : secondaryFilterCount > 0;
   if (filterDisclosure && filterDisclosure.scope !== secondaryFilterScope) setFilterDisclosure(null);
+  const showSecondaryFilters = effectiveMode !== "commands" && filtersExpanded;
 
   const hasFilters = effectiveMode !== "commands" && (secondaryFilterCount > 0 || verifiedOnly || effectiveMode === "title");
   const spaceScope = selectedSpaceId ? spaceNameMap.get(selectedSpaceId) ?? "所选空间" : "全部空间";
@@ -727,9 +728,12 @@ export default function SearchPalette({
                   <button
                     type="button"
                     className={styles.filterToggleBtn}
-                    aria-expanded={filtersExpanded}
+                    aria-expanded={showSecondaryFilters}
                     aria-controls={secondaryFiltersId}
-                    onClick={() => setFilterDisclosure({ scope: secondaryFilterScope, expanded: !filtersExpanded })}
+                    onClick={(event) => {
+                      setFilterDisclosure({ scope: secondaryFilterScope, expanded: !showSecondaryFilters });
+                      if (event.detail > 0) inputRef.current?.focus();
+                    }}
                   >
                     筛选{secondaryFilterCount > 0 && ` (${secondaryFilterCount})`}
                   </button>
@@ -761,21 +765,25 @@ export default function SearchPalette({
           </p>
         )}
 
-        <div id={secondaryFiltersId} className={styles.secondaryFilters} hidden={effectiveMode === "commands" || !filtersExpanded}>
-          {spaces && spaces.length > 0 && (
-            <div className={styles.spaceFilters}>
-              <SpaceFilterControl spaces={spaces} value={selectedSpaceId} onChange={(spaceId) => {
-                setSelectedSpaceId(spaceId);
-                inputRef.current?.focus();
-              }} />
-            </div>
-          )}
-          {(workspaceTags.length > 0 || activeTags.length > 0) && (
-            <div className={styles.tagBar}>
-              <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} activeTags={activeTags} persistentTags={parsed.tags}
-                onChange={(next) => { setSelectedTags(next); inputRef.current?.focus(); }}
-                onReset={clearTagFilters} />
-            </div>
+        <div id={secondaryFiltersId} className={styles.secondaryFilters} hidden={!showSecondaryFilters}>
+          {showSecondaryFilters && (
+            <>
+              {spaces && spaces.length > 0 && (
+                <div className={styles.spaceFilters}>
+                  <SpaceFilterControl spaces={spaces} value={selectedSpaceId} onChange={(spaceId) => {
+                    setSelectedSpaceId(spaceId);
+                    inputRef.current?.focus();
+                  }} />
+                </div>
+              )}
+              {(workspaceTags.length > 0 || activeTags.length > 0) && (
+                <div className={styles.tagBar}>
+                  <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} activeTags={activeTags} persistentTags={parsed.tags}
+                    onChange={(next) => { setSelectedTags(next); inputRef.current?.focus(); }}
+                    onReset={clearTagFilters} />
+                </div>
+              )}
+            </>
           )}
         </div>
 

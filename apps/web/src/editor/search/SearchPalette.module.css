@@ -864,6 +864,35 @@
   scrollbar-width: thin;
 }
 
+@media (max-height: 520px) {
+  .panel {
+    max-height: 100%;
+  }
+
+  .content {
+    overflow-y: auto;
+  }
+
+  .mainBody {
+    min-height: calc(4 * var(--control-sm));
+  }
+
+  .filteredEmpty {
+    padding-block: var(--space-xs);
+  }
+
+  .tagBar {
+    max-height: none;
+    padding-block: var(--space-xs);
+    overflow-x: auto;
+  }
+
+  .tagBar > [role="group"] {
+    flex-wrap: nowrap;
+    width: max-content;
+  }
+}
+
 .memoryContent {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
