@@ -1,17 +1,12 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import type { PresenceEntry } from "./EditorPane.tsx";
 import styles from "./DocTrustBar.module.css";
 
-const SpaceGuidelinesModal = lazy(() => import("./SpaceGuidelinesModal.tsx"));
-
 interface Props {
   nodeId: string;
-  spaceId?: string | null;
   token: string;
   readOnly?: boolean;
-  embedded?: boolean;
   reviewState?: string;
   epistemicTier?: string;
   staleReason?: string | null;
@@ -27,6 +22,7 @@ interface Props {
   onToggleInlineSuggestions: () => void;
   onOpenInbox?: () => void;
   onOpenNode?: (nodeId: string) => void;
+  onOpenGuidelines?: (trigger: HTMLButtonElement) => void;
   onMarkAllBlocksReviewed: () => void;
   onReviewStateUpdated: (next: {
     reviewState: string;
@@ -55,10 +51,8 @@ function formatTimeShort(iso: string): string {
 
 export function DocTrustBar({
   nodeId,
-  spaceId,
   token,
   readOnly = false,
-  embedded = false,
   reviewState = "draft",
   epistemicTier,
   staleReason,
@@ -74,23 +68,18 @@ export function DocTrustBar({
   onToggleInlineSuggestions,
   onOpenInbox,
   onOpenNode,
+  onOpenGuidelines,
   onMarkAllBlocksReviewed,
   onReviewStateUpdated,
   onAgentInterrupted,
   onInboxChanged,
 }: Props) {
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [guidelinesOpen, setGuidelinesOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
-
-  useLayoutEffect(() => {
-    setSlot(embedded ? null : document.getElementById("syno-topbar-trust-slot"));
-  }, [embedded]);
 
   const positionPanel = useCallback(() => {
     const panel = panelRef.current;
@@ -99,11 +88,11 @@ export function DocTrustBar({
     const below = window.innerHeight - anchor.bottom;
     const above = anchor.top;
     const down = below >= above;
-    panel.style.setProperty("--trust-edge", `${slot ? anchor.right : anchor.left}px`);
+    panel.style.setProperty("--trust-edge", `${anchor.left}px`);
     panel.style.top = down ? `${anchor.bottom + 4}px` : "auto";
     panel.style.bottom = down ? "auto" : `${window.innerHeight - anchor.top + 4}px`;
     panel.style.maxHeight = `${Math.max(0, (down ? below : above) - 12)}px`;
-  }, [slot]);
+  }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -219,8 +208,8 @@ export function DocTrustBar({
     }
   };
 
-  const bar = (
-    <div className={styles.bar} data-inline={slot ? undefined : "true"} data-testid="doc-trust-bar">
+  return (
+    <div className={styles.bar} data-testid="doc-trust-bar">
       <button
         ref={triggerRef}
         type="button"
@@ -239,7 +228,6 @@ export function DocTrustBar({
         id={panelId}
         ref={panelRef}
         className={styles.panel}
-        data-align={slot ? "end" : undefined}
         popover="auto"
         role="dialog"
         aria-label="文档信任与协作"
@@ -380,15 +368,18 @@ export function DocTrustBar({
         )}
 
         {actionErr && <p className={styles.error} role="alert">{actionErr}</p>}
-        {spaceId && (
+        {onOpenGuidelines && (
           <div className={styles.section}>
             <button
               type="button"
               className={styles.action}
               data-testid="doc-trust-guidelines-btn"
               onClick={() => {
+                const trigger = triggerRef.current;
+                if (!trigger) return;
                 panelRef.current?.hidePopover();
-                setGuidelinesOpen(true);
+                trigger.focus({ preventScroll: true });
+                onOpenGuidelines(trigger);
               }}
             >
               空间协作准则
@@ -397,25 +388,5 @@ export function DocTrustBar({
         )}
       </div>
     </div>
-  );
-
-  return (
-    <>
-      {slot ? createPortal(bar, slot) : bar}
-      {guidelinesOpen && spaceId && (
-        <Suspense fallback={null}>
-          <SpaceGuidelinesModal
-            open
-            token={token}
-            spaceId={spaceId}
-            readOnly={readOnly}
-            onClose={() => {
-              setGuidelinesOpen(false);
-              triggerRef.current?.focus();
-            }}
-          />
-        </Suspense>
-      )}
-    </>
   );
 }

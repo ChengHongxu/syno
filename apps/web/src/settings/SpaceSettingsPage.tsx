@@ -37,6 +37,7 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
 }) {
   const [identity, setIdentity] = useState<{ name: string; icon: string | null }>();
   const [defaults, setDefaults] = useState<Pick<ManagedSpace, "defaultTags" | "defaultSensitivity">>();
+  const [defaultsResetKey, setDefaultsResetKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ section: FeedbackSection; text: string; error?: boolean }>();
   const currentIdentity = identity ?? { name: space.name, icon: space.icon ?? null };
@@ -96,7 +97,7 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
           <div className={shared.fields}>
             <div className={styles.tags}>
               <span>默认继承标签</span>
-              <TagInput token={token} value={currentDefaults.defaultTags} label="默认继承标签" disabled={saving}
+              <TagInput key={defaultsResetKey} token={token} value={currentDefaults.defaultTags} label="默认继承标签" disabled={saving}
                 onChange={(defaultTags) => setDefaults({ ...currentDefaults, defaultTags })} />
             </div>
             <Select label="默认敏感度" value={currentDefaults.defaultSensitivity} options={SENSITIVITY_OPTIONS} disabled={saving}
@@ -104,7 +105,11 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
           </div>
           {defaultsChanged && (
             <div className={styles.formActions}>
-              <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => { setDefaults(undefined); setFeedback(undefined); }}>取消</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => {
+                setDefaults(undefined);
+                setDefaultsResetKey((key) => key + 1);
+                setFeedback(undefined);
+              }}>取消</Button>
               <Button type="submit" disabled={saving}>保存默认属性</Button>
             </div>
           )}

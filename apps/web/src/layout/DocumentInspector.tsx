@@ -1,5 +1,5 @@
 import { Badge, EmptyState, IconButton, Tabs } from "@syno/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { BoltIcon, CommentIcon, LinkIcon, TocIcon, XIcon } from "../components/icons.tsx";
 import { scrollToEditorHeading, type EditorHeadingItem } from "../editor/headings.ts";
 import AuditPanel from "./AuditPanel.tsx";
@@ -10,7 +10,7 @@ import styles from "./DocumentInspector.module.css";
 export type InspectorTab = "outline" | "backlinks" | "comments" | "activity";
 export type InspectorHeading = EditorHeadingItem;
 
-type InspectorComments = Omit<CommentsDrawerProps, "token" | "nodeId" | "nodeTitle" | "narrow" | "onClose" | "embedded" | "active">;
+type InspectorComments = Omit<CommentsDrawerProps, "token" | "nodeId" | "nodeTitle" | "narrow" | "onClose" | "embedded" | "active" | "onOpenCountChange">;
 
 export interface DocumentInspectorProps {
   token: string;
@@ -46,18 +46,13 @@ function InspectorPanel({
   const [openCount, setOpenCount] = useState(0);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([tab]));
   if (!visitedTabs.has(tab)) setVisitedTabs(new Set(visitedTabs).add(tab));
-  const { onOpenCountChange } = comments;
-  const handleOpenCountChange = useCallback((count: number) => {
-    setOpenCount(count);
-    onOpenCountChange?.(count);
-  }, [onOpenCountChange]);
 
   const page = { token, nodeId, nodeTitle };
   const panels = {
     outline: tab === "outline" && <Outline nodeId={nodeId} headings={headings} editorRoot={editorRoot} onSelectHeading={onSelectHeading} />,
     backlinks: visitedTabs.has("backlinks") && <AuditPanel {...page} embeddedTab="backlinks" onSelectNode={onSelectNode} />,
     comments: <CommentsDrawer {...comments} {...page} narrow={narrow} onClose={onClose} embedded
-      active={tab === "comments"} onOpenCountChange={handleOpenCountChange} />,
+      active={tab === "comments"} onOpenCountChange={setOpenCount} />,
     activity: visitedTabs.has("activity") && <AuditPanel {...page} embeddedTab="activity" />,
   };
 

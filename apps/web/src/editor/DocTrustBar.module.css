@@ -1,14 +1,10 @@
 .bar {
-  display: inline-flex;
+  display: flex;
   min-width: 0;
+  margin-block: var(--space-xs) var(--space-sm);
   font-family: var(--font-ui);
   font-size: var(--text-xs);
   color: var(--ink-2);
-}
-
-.bar[data-inline] {
-  display: flex;
-  margin-block: var(--space-xs) var(--space-sm);
 }
 
 .chip {
@@ -51,10 +47,9 @@
 
 .panel {
   --trust-width: min(336px, calc(100vw - var(--space-sm) * 2));
-  --trust-left: var(--trust-edge, var(--space-sm));
   position: fixed;
   inset: auto;
-  left: clamp(var(--space-sm), var(--trust-left), calc(100vw - var(--trust-width) - var(--space-sm)));
+  left: clamp(var(--space-sm), var(--trust-edge, var(--space-sm)), calc(100vw - var(--trust-width) - var(--space-sm)));
   margin: 0;
   width: var(--trust-width);
   overflow: auto;
@@ -65,10 +60,6 @@
   box-shadow: var(--shadow-pop);
   color: var(--ink-2);
   font: var(--text-sm)/1.5 var(--font-ui);
-}
-
-.panel[data-align="end"] {
-  --trust-left: calc(var(--trust-edge, 100vw) - var(--trust-width));
 }
 
 .panel:focus { outline: none; }
