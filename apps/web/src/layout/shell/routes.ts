@@ -1,5 +1,6 @@
-import { buildRouteHref, navigate, parseRoute, type PageRoute, type ParsedRoute, type Route } from "../../router/router.ts";
+import { buildRouteHref, isModalRoute, navigate, parseRoute, replaceRouteState, type ModalRoute, type PageRoute, type ParsedRoute, type Route } from "../../router/router.ts";
 import type { InspectorTab } from "../DocumentInspector.tsx";
+import type { InitialMemoryState } from "../../proposals/memory-inbox.ts";
 import type { CategoryTab } from "../../proposals/ProposalInbox.tsx";
 import type { NavNode, SettingsTarget } from "./types.ts";
 
@@ -36,39 +37,52 @@ export function pageRoute(node: Pick<NavNode, "id" | "spaceId">, blockId?: strin
     : { kind: "shortPage", nodeId, blockId: blockId ?? undefined };
 }
 
-type ModalRoute = Extract<Route, { kind: "settings" | "spaceSettings" }>;
-type ModalState = { returnTo?: string; backgroundState?: unknown; settings?: SettingsTarget };
+export { isModalRoute };
+export type { ModalRoute };
 
-export function isModalRoute(route: ParsedRoute): route is ModalRoute {
-  return route.kind === "settings" || route.kind === "spaceSettings";
-}
+export const WORKSPACE_OVERLAY_TITLES = { inbox: "收件箱", agents: "Agents", graph: "知识图谱" };
+
+type ModalState = {
+  returnTo?: string;
+  returnToReplaced?: boolean;
+  backgroundState?: unknown;
+  settings?: SettingsTarget;
+  memory?: InitialMemoryState;
+};
 
 export function getModalState(): ModalState {
   return typeof history === "undefined" ? {} : history.state ?? {};
 }
 
-export function getBackgroundRoute(route: ParsedRoute): ParsedRoute {
-  if (!isModalRoute(route)) return route;
-  const returnTo = getModalState().returnTo;
-  return returnTo ? parseRoute(new URL(returnTo, location.origin)) : { kind: "home" };
+function readModalBackground() {
+  const { returnTo } = getModalState();
+  if (!returnTo) return;
+  const route = parseRoute(new URL(returnTo, location.origin));
+  if (!isModalRoute(route) && route.kind !== "unknown") return route;
 }
 
-export function openModalRoute(route: ModalRoute, current: ParsedRoute, settings?: SettingsTarget) {
-  const replace = isModalRoute(current);
-  const { returnTo, backgroundState } = replace ? getModalState() : {
-    returnTo: `${location.pathname}${location.search}${location.hash}`,
-    backgroundState: history.state,
-  };
-  // A hash change on close would make the editor jump back to its original anchor.
-  navigate(`${buildRouteHref(route)}${location.hash}`, { replace, state: { returnTo, backgroundState, settings } });
+export function getBackgroundRoute(route: ParsedRoute): ParsedRoute {
+  return isModalRoute(route) ? readModalBackground() ?? { kind: "home" } : route;
+}
+
+export function openModalRoute(route: ModalRoute, state?: Pick<ModalState, "settings" | "memory">) {
+  navigate(route, { state });
+}
+
+export function replaceModalBackground(route: PageRoute | Extract<Route, { kind: "home" }>) {
+  replaceRouteState({ ...getModalState(), returnTo: buildRouteHref(route), returnToReplaced: true });
 }
 
 export function closeModalRoute() {
   const href = location.href;
+  const state = history.state;
   queueMicrotask(() => {
     // A modal may dismiss itself immediately before navigating to a page.
-    if (location.href !== href) return;
-    if (getModalState().returnTo) history.back();
+    if (location.href !== href || history.state !== state || !isModalRoute(parseRoute(location))) return;
+    const { returnTo, returnToReplaced } = getModalState();
+    // The previous history entry still points to the deleted page.
+    if (returnTo && returnToReplaced) navigate(returnTo, { replace: true, state: {} });
+    else if (readModalBackground()) history.back();
     else navigate({ kind: "home" }, { replace: true, state: {} });
   });
 }

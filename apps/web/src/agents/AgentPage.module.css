@@ -2,39 +2,11 @@
 
 
 .panel {
-  pointer-events: all;
-  width: min(520px, 100vw);
-  height: 100dvh;
-  background: var(--surface);
-  border-left: 1px solid var(--hairline);
-  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.1);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-}
-
-.panelEmbedded {
   width: 100%;
   height: 100%;
-  border-left: none;
-  box-shadow: none;
-}
-
-.panelPage {
-  max-width: 1040px;
-  height: auto;
-  margin-inline: auto;
-  background: var(--paper);
-  overflow: visible;
-  padding-block: var(--space-2xl);
-}
-
-.panelPage .header {
-  background: transparent;
-}
-
-.panelPage .body {
-  overflow: visible;
+  min-height: 0;
 }
 
 /* ── Header ───────────────────────────────────────────────────── */
@@ -43,11 +15,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  padding: 0 var(--space-lg);
+  padding: var(--space-xs) var(--workspace-overlay-close-space) var(--space-xs) var(--space-lg);
   min-height: 44px;
   height: auto;
   flex-wrap: wrap;
-  padding-block: var(--space-xs);
   border-bottom: 1px solid var(--hairline);
   flex-shrink: 0;
   background: var(--surface);
@@ -103,26 +74,14 @@
 }
 .createBtn:hover { background: var(--hover); color: var(--ink); }
 
-.closeBtn {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: var(--ink-3);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
-}
-.closeBtn:hover { background: var(--surface-sunk); color: var(--ink); }
-
 /* ── Body ─────────────────────────────────────────────────────── */
 
 .body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: var(--space-lg) var(--space-xl);
+  overscroll-behavior: contain;
+  padding: var(--space-lg);
 }
 
 /* ── List ─────────────────────────────────────────────────────── */
@@ -1273,16 +1232,7 @@
 
 
 @media (max-width: 640px) {
-  .panelPage .header {
-    align-items: flex-start;
-    padding-inline: 0;
-  }
-
-  .panelPage .body {
-    padding-inline: 0;
-  }
-
-  .panelPage .headerActions {
+  .headerActions {
     margin-inline-start: 0;
   }
 }
@@ -1313,4 +1263,9 @@
   margin: var(--space-sm) 0 var(--space-md);
   color: var(--ink-2);
   font-size: var(--text-sm);
+}
+
+:is(.taskMetaLine, .changeMeta) a {
+  color: var(--accent);
+  text-decoration: underline;
 }

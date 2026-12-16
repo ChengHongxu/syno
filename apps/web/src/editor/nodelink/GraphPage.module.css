@@ -3,6 +3,8 @@
   display: flex;
   flex: 1;
   flex-direction: column;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -25,6 +27,7 @@
 
 .topControls {
   inset-block-start: var(--space-md);
+  inset-inline-end: var(--workspace-overlay-close-space, var(--space-md));
   align-items: flex-start;
 }
 
@@ -72,7 +75,7 @@
 
 .heading { flex-wrap: wrap; }
 
-.heading h1 {
+.heading h2 {
   margin: 0;
   font-size: var(--text-md);
   line-height: 1.25;

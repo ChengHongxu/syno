@@ -11,7 +11,7 @@ export type PageRoute =
 export type Route =
   | ({ kind: "home" } & SpaceQuery)
   | ({ kind: "inbox"; category?: InboxCategory } & SpaceQuery)
-  | { kind: "agents"; view?: "list" | "tasks"; agentId?: never; tab?: never }
+  | { kind: "agents"; view?: "list" | "tasks" | "create"; agentId?: never; tab?: never }
   | { kind: "agents"; agentId: string; tab?: string; view?: never }
   | ({ kind: "graph"; mode?: "global" | "local"; focus?: string } & SpaceQuery)
   | { kind: "space"; spaceId: string }
@@ -21,6 +21,13 @@ export type Route =
   | { kind: "showcase" };
 
 export type ParsedRoute = Route | { kind: "unknown" };
+export type ModalRoute = Extract<Route, { kind: "settings" | "spaceSettings" | "inbox" | "agents" | "graph" }>;
+
+export function isModalRoute(route: ParsedRoute): route is ModalRoute {
+  return route.kind === "settings" || route.kind === "spaceSettings" || route.kind === "inbox" ||
+    route.kind === "agents" || route.kind === "graph";
+}
+
 export const RouteOverrideContext = createContext<ParsedRoute | null>(null);
 type RouteLocation = Pick<Location, "pathname" | "search" | "hash">;
 
@@ -47,6 +54,7 @@ export function parseRoute({ pathname, search, hash }: RouteLocation): ParsedRou
         break;
       case "agents": {
         const view = read("view");
+        if (!sub && (id === "tasks" || id === "create")) return { kind: "agents", view: id };
         if (!detail) return id ? { kind: "agents", agentId: id, tab: sub }
           : { kind: "agents", view: view === "list" || view === "tasks" ? view : undefined };
         break;
@@ -82,7 +90,10 @@ export function buildRouteHref(route: Route): string {
   switch (route.kind) {
     case "home": path = "/home"; put("space", route.spaceId); break;
     case "inbox": path = `/inbox${segment(route.category)}`; put("space", route.spaceId); break;
-    case "agents": path = `/agents${segment(route.agentId)}${route.agentId ? segment(route.tab) : ""}`; put("view", route.view); break;
+    case "agents":
+      path = `/agents${segment(route.view === "list" ? undefined : route.view ?? route.agentId)}${segment(route.tab)}`;
+      if (route.view === "list") put("view", route.view);
+      break;
     case "graph": path = "/graph"; put("space", route.spaceId); put("mode", route.mode); put("focus", route.focus); break;
     case "space": path = `/spaces${segment(route.spaceId)}`; break;
     case "page":
@@ -107,15 +118,41 @@ export function navigate(to: Route | string, options?: { replace?: boolean; stat
   const url = new URL(typeof to === "string" ? to : buildRouteHref(to), before);
   const target = parseRoute(url);
   if (url.origin !== location.origin || target.kind === "unknown") return;
+  const current = parseRoute(location);
+  const currentIsModal = isModalRoute(current);
+  const targetIsModal = isModalRoute(target);
   // Background pages retry their automatic URL updates when the modal closes.
-  if (options?.replace === true && options.state === undefined && target.kind !== "settings" &&
-    target.kind !== "spaceSettings" && ["settings", "spaceSettings"].includes(parseRoute(location).kind)) return;
+  if (options?.replace && options.state === undefined && currentIsModal && target.kind !== current.kind) return;
+
+  // Preserve the background anchor so that going back won't jump to it again.
+  if (targetIsModal) url.hash = location.hash;
   const href = `${url.pathname}${url.search}${url.hash}`;
-  if (href === currentHref() && options?.state === undefined) return;
-  if (options?.replace || href === currentHref()) history.replaceState(options?.state ?? history.state, "", href);
-  else history.pushState(options?.state ?? null, "", href);
+  const previousHref = currentHref();
+  if (href === previousHref && options?.state === undefined) return;
+
+  // One history entry covers all modal views. Foreground links can take its place.
+  const replace = currentIsModal || (!targetIsModal && (options?.replace || href === previousHref));
+  let state = options?.state ?? (replace && !currentIsModal ? history.state : null);
+  if (targetIsModal) {
+    const payload = typeof options?.state === "object" ? options.state : undefined;
+    if (!currentIsModal) {
+      state = { ...payload, returnTo: previousHref, backgroundState: history.state };
+    } else if (current.kind === target.kind && options?.state === undefined) {
+      state = history.state;
+    } else {
+      const { returnTo, backgroundState, returnToReplaced } = history.state ?? {};
+      state = { ...payload, returnTo, backgroundState, returnToReplaced };
+    }
+  }
+  if (replace) history.replaceState(state, "", href);
+  else history.pushState(state, "", href);
   window.dispatchEvent(new Event(ROUTE_EVENT));
   if (new URL(before).hash !== url.hash) window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: before, newURL: url.href }));
+}
+
+export function replaceRouteState(state: unknown) {
+  history.replaceState(state, "", currentHref());
+  window.dispatchEvent(new Event(ROUTE_EVENT));
 }
 
 function subscribe(listener: () => void) {

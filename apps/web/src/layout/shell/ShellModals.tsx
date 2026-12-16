@@ -1,7 +1,9 @@
 import { Suspense, useMemo, useState } from "react";
 import type { ComponentType, MouseEvent, RefObject } from "react";
 import type { BlockIdExport } from "@syno/editor";
+import { Modal } from "@syno/ui";
 import { findCaptureInbox, loadCaptureInbox } from "../../capture/capture-inbox.ts";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton.tsx";
 import {
   AgentIcon,
   BoltIcon,
@@ -16,6 +18,8 @@ import type {
   FilterMode as SearchFilterMode,
   PaletteCommand,
 } from "../../editor/search/SearchPalette.tsx";
+import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
+import type { InitialMemoryState } from "../../proposals/memory-inbox.ts";
 import { navigate } from "../../router/router.ts";
 import { useWorkspacePresence } from "../../state/presenceStore.ts";
 import { CAPTURE_NOTEBOOK_TITLE, DISPATCH_TASK_LABEL } from "../../lib/domain-labels.ts";
@@ -25,7 +29,9 @@ import { resolveEffectiveTheme, type ThemePref } from "../../lib/theme.ts";
 import type { AppearanceSettings } from "../../settings/PreferencesPanel.tsx";
 import { filterNodesBySpace } from "../space-scope.ts";
 import { InboxIcon } from "./icons.tsx";
-import { lazyPanel } from "./lazyPanels.ts";
+import { AgentPage, GraphPage, lazyPanel, ProposalInbox } from "./lazyPanels.ts";
+import { pageRoute, WORKSPACE_OVERLAY_TITLES, type ModalRoute } from "./routes.ts";
+import overlayStyles from "./WorkspaceOverlayModal.module.css";
 import type {
   AgentDispatchDetail,
   CaptureRequest,
@@ -53,13 +59,17 @@ const QuickCapture = lazyModal(() => import("../../capture/QuickCapture.tsx"), (
 const SearchPalette = lazyModal(() => import("../../editor/search/SearchPalette.tsx"), (m) => m.default);
 const NodePermissionsModal = lazyModal(() => import("../../permissions/NodePermissionsModal.tsx"), (m) => m.NodePermissionsModal);
 const ShareModal = lazyModal(() => import("../../share/ShareModal.tsx"), (m) => m.ShareModal);
-const WorkspaceSettingsModal = lazyModal(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
+const WorkspaceSettingsModal = lazyPanel(() => import("../../settings/WorkspaceSettingsModal.tsx"), (m) => m.default);
 const TrashModal = lazyModal(() => import("../TrashModal.tsx"), (m) => m.default);
 const MoveNodeModal = lazyModal(() => import("../MoveNodeModal.tsx"), (m) => m.default);
 const SinglePageExportModal = lazyModal(() => import("../SinglePageExportModal.tsx"), (m) => m.SinglePageExportModal);
 const WorkspaceAccountMenu = lazyModal(() => import("../WorkspaceAccountMenu.tsx"), (m) => m.default);
 const AgentQuickStartModal = lazyModal(() => import("../../agents/AgentQuickStartModal.tsx"), (m) => m.default);
 const AgentTaskDispatchModal = lazyModal(() => import("../../agents/AgentTaskDispatchModal.tsx"), (m) => m.default);
+
+function OverlayLoading({ label }: { label: string }) {
+  return <div className={overlayStyles.loading}><LoadingSkeleton variant="lines" label={`正在载入${label}`} /></div>;
+}
 
 export const MODAL_PANEL_PRELOADS: Array<() => Promise<unknown>> = [
   SearchPalette.preload,
@@ -166,9 +176,17 @@ export interface ShellModalsProps {
   onOpenSettings: (target: SettingsTarget) => void;
   onSelectSettingsTab: (tab: SettingsTarget["tab"], principalId?: string | null) => void;
   onCloseRouteModal: () => void;
-  onNavigateFromSettings: (nodeId: string) => void;
   onCloseDrawer: () => void;
   onRefreshSpaces: () => Promise<void>;
+
+  workspaceOverlay: Extract<ModalRoute, { kind: "inbox" | "agents" | "graph" }> | null;
+  initialMemoryState?: InitialMemoryState;
+  tagRefreshVersion: number;
+  onInboxApplied: () => void;
+  getInboxNodePath: (nodeId: string) => string | undefined;
+  onInboxCountsChange: (counts: InboxCounts) => void;
+  agentRefreshKey: number;
+  onDispatchAgent: (agentId?: string) => void;
 
   trashOpen: boolean;
   onOpenTrash: () => void;
@@ -195,6 +213,7 @@ export interface ShellModalsProps {
   onCloseSingleExport: () => void;
 
   onOpenGraph: (mode?: "global" | "local") => void;
+  onOpenInbox: () => void;
 
   onOpenById: (nodeId: string, blockId?: string | null) => void;
   onTagsChanged: () => void;
@@ -249,9 +268,16 @@ export default function ShellModals(props: ShellModalsProps) {
     onOpenSettings,
     onSelectSettingsTab,
     onCloseRouteModal,
-    onNavigateFromSettings,
     onCloseDrawer,
     onRefreshSpaces,
+    workspaceOverlay,
+    initialMemoryState,
+    tagRefreshVersion,
+    onInboxApplied,
+    getInboxNodePath,
+    onInboxCountsChange,
+    agentRefreshKey,
+    onDispatchAgent,
     trashOpen,
     onOpenTrash,
     onCloseTrash,
@@ -269,6 +295,7 @@ export default function ShellModals(props: ShellModalsProps) {
     onExportDoc,
     onCloseSingleExport,
     onOpenGraph,
+    onOpenInbox,
     onOpenById,
     onTagsChanged,
     onNotice,
@@ -371,7 +398,7 @@ export default function ShellModals(props: ShellModalsProps) {
         icon: <InboxIcon />,
         commandId: "inbox.open",
         keywords: "inbox shoujianxiang 收件箱",
-        run: () => navigate({ kind: "inbox" }),
+        run: onOpenInbox,
       },
       {
         id: "open-graph",
@@ -447,6 +474,7 @@ export default function ShellModals(props: ShellModalsProps) {
     onOpenAgentQuickStart,
     onOpenAgentDispatch,
     onOpenGraph,
+    onOpenInbox,
     onOpenTrash,
     onToggleFullWidth,
     onGoHome,
@@ -530,34 +558,75 @@ export default function ShellModals(props: ShellModalsProps) {
         />
       )}
 
+      {workspaceOverlay && (
+        <Modal open onClose={onCloseRouteModal} aria-label={WORKSPACE_OVERLAY_TITLES[workspaceOverlay.kind]}
+          className={workspaceOverlay.kind === "graph" ? `${overlayStyles.frame} ${overlayStyles.graph}` : overlayStyles.frame}>
+          <Suspense fallback={<OverlayLoading label={WORKSPACE_OVERLAY_TITLES[workspaceOverlay.kind]} />}>
+            {workspaceOverlay.kind === "inbox" && (
+              <ProposalInbox
+                key={initialMemoryState?.memoryId ?? "inbox"}
+                token={token}
+                spaces={spaces}
+                activeSpaceId={defaultSpaceId}
+                initialMemoryState={initialMemoryState}
+                tagRefreshVersion={tagRefreshVersion}
+                getNodePath={getInboxNodePath}
+                onApplied={onInboxApplied}
+                onNavigateNode={onOpenById}
+                onCountsChange={onInboxCountsChange}
+              />
+            )}
+            {workspaceOverlay.kind === "agents" && (
+              <AgentPage
+                token={token}
+                presence={presence}
+                agentRefreshKey={agentRefreshKey}
+                onDispatchAgent={onDispatchAgent}
+                onOpenPermissions={(id) => onOpenSettings({ tab: "permissions", object: null, principalId: id })}
+              />
+            )}
+            {workspaceOverlay.kind === "graph" && (
+              <GraphPage token={token} spaceId={workspaceOverlay.spaceId} activeNodeId={workspaceOverlay.focus ?? activeNode?.id}
+                initialMode={workspaceOverlay.mode} onOpenNode={(id, spaceId) => navigate(pageRoute({ id, spaceId }))} />
+            )}
+          </Suspense>
+        </Modal>
+      )}
+
       {settings && (
-        <WorkspaceSettingsModal
-          token={token}
-          spaceId={settings.spaceId}
-          spaceName={settings.spaceName}
-          spaces={spaces}
-          themePref={themePref}
-          appearance={appearance}
-          onUpdateAppearance={onUpdateAppearance}
-          onChangeTheme={onChangeTheme}
-          onRefreshSpaces={onRefreshSpaces}
-          onTagsChanged={onTagsChanged}
-          initialTab={settings.tab}
-          spaceSettingsId={spaceSettingsId}
-          onSpaceSettingsDeleted={onSpaceSettingsDeleted}
-          initialObject={settings.object}
-          initialPrincipalId={settings.principalId}
-          busyImport={busy !== null}
-          onClose={onCloseRouteModal}
-          onSelectTab={onSelectSettingsTab}
-          onOpenSpaceSettingsLink={onOpenSettingsLink}
-          onNavigateNode={onNavigateFromSettings}
-          onDataChanged={noop}
-          onImported={(rootId) => {
-            invalidateOpCache(token, ["node.list", "space.list"]);
-            if (rootId) onNavigateFromSettings(rootId);
-          }}
-        />
+        <Suspense fallback={
+          <Modal open onClose={onCloseRouteModal} aria-label="工作区设置" className={overlayStyles.frame}>
+            <OverlayLoading label="工作区设置" />
+          </Modal>
+        }>
+          <WorkspaceSettingsModal
+            token={token}
+            spaceId={settings.spaceId}
+            spaceName={settings.spaceName}
+            spaces={spaces}
+            themePref={themePref}
+            appearance={appearance}
+            onUpdateAppearance={onUpdateAppearance}
+            onChangeTheme={onChangeTheme}
+            onRefreshSpaces={onRefreshSpaces}
+            onTagsChanged={onTagsChanged}
+            initialTab={settings.tab}
+            spaceSettingsId={spaceSettingsId}
+            onSpaceSettingsDeleted={onSpaceSettingsDeleted}
+            initialObject={settings.object}
+            initialPrincipalId={settings.principalId}
+            busyImport={busy !== null}
+            onClose={onCloseRouteModal}
+            onSelectTab={onSelectSettingsTab}
+            onOpenSpaceSettingsLink={onOpenSettingsLink}
+            onNavigateNode={onOpenById}
+            onDataChanged={noop}
+            onImported={(rootId) => {
+              invalidateOpCache(token, ["node.list", "space.list"]);
+              if (rootId) onOpenById(rootId);
+            }}
+          />
+        </Suspense>
       )}
 
       {trashOpen && (

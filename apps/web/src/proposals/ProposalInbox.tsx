@@ -155,7 +155,6 @@ export interface ProposalInboxProps {
   token: string;
   spaces?: InboxSpaceOption[];
   activeSpaceId?: string | null;
-  initialTab?: CategoryTab;
   initialMemoryState?: InitialMemoryState;
   tagRefreshVersion?: number;
   getNodePath?: (nodeId: string) => string | undefined;
@@ -210,7 +209,6 @@ export default function ProposalInbox({
   token,
   spaces = [],
   activeSpaceId,
-  initialTab,
   initialMemoryState,
   tagRefreshVersion = 0,
   getNodePath,
@@ -219,7 +217,7 @@ export default function ProposalInbox({
   onCountsChange,
 }: ProposalInboxProps) {
   const route = useRoute();
-  const view = readInboxView(route, initialTab);
+  const view = readInboxView(route);
   const { category, spaceFilter } = view;
   const [previousView, setPreviousView] = useState(view);
   const [memorySpaceFilter, setMemorySpaceFilter] = useState<string | null>(null);
@@ -235,7 +233,7 @@ export default function ProposalInbox({
 
   function setSpaceFilter(nextSpace: string) {
     if (nextSpace === spaceFilter) return;
-    navigate(inboxViewRoute(category, nextSpace), category === "memories" ? { state: history.state } : undefined);
+    navigate(inboxViewRoute(category, nextSpace), { replace: true });
   }
 
   const [isMobile, setIsMobile] = useState(() =>
@@ -565,7 +563,12 @@ export default function ProposalInbox({
     if (category !== "proposals" || !selectedProposal || activeProposals.length < 2 || dialogState || rejectModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const inboxDialog = proposalListRef.current?.closest('[role="dialog"]');
+      const targetDialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null;
+      if (targetDialog && targetDialog !== inboxDialog) return;
+      if (Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some((dialog) =>
+        dialog !== inboxDialog && !dialog.closest("[inert]") && dialog.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+      )) return;
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], [role=menu]")) return;
       const direction = event.key === "ArrowDown" || event.key === "j" ? 1
         : event.key === "ArrowUp" || event.key === "k" ? -1 : 0;
@@ -1006,7 +1009,7 @@ export default function ProposalInbox({
                 value,
                 label: count === undefined ? label : <>{label} <Badge>{count}</Badge></>,
               }))}
-              onChange={(next) => { if (next !== category) navigate(inboxViewRoute(next, spaceFilter)); }} />
+              onChange={(next) => { if (next !== category) navigate(inboxViewRoute(next, spaceFilter), { replace: true }); }} />
           </div>
         )}
         <div className={styles.headerActions}>
