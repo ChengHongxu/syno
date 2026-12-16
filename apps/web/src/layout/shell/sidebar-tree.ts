@@ -10,6 +10,15 @@ export interface TreeEntry {
 export const SIDEBAR_ROOT_LIMIT = 15;
 export const SIDEBAR_CHILD_LIMIT = 15;
 
+const EMPTY_FOCUS_PATH: ReadonlySet<string> = new Set();
+
+export function resolveTreeFocus(activeId: string | null, focusPath: ReadonlySet<string>, favoriteActive: boolean) {
+  if (favoriteActive) return { activeId: null, locatedId: undefined, path: EMPTY_FOCUS_PATH };
+  // The first id is the location target, followed by its ancestors.
+  const target = focusPath.values().next().value;
+  return { activeId, locatedId: target === activeId ? undefined : target, path: focusPath };
+}
+
 export function navNodeTooltip(node: NavNode, title: string, nodesById: ReadonlyMap<string, NavNode>): string {
   if (title !== UNTITLED_PAGE_LABEL) return title;
   const parent = node.parentId && node.parentId !== node.id ? nodesById.get(node.parentId) : undefined;
