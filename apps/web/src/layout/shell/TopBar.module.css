@@ -20,10 +20,8 @@
   color: var(--tag-yellow-ink);
 }
 
-.iconAction.iconAction {
+.iconAction {
   position: relative;
-  inline-size: var(--control-md);
-  block-size: var(--control-md);
 }
 
 .iconAction[data-active="true"] {

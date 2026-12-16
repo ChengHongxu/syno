@@ -161,6 +161,12 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [view]);
 
+  const navigateToView = useCallback((nextView: PageMenuView) => {
+    setQuery("");
+    onViewChange(nextView);
+    searchRef.current?.focus({ preventScroll: true });
+  }, [onViewChange]);
+
   const runAndClose = useCallback((fn: () => void) => {
     onClose();
     fn();
@@ -186,7 +192,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
         icon: <ShieldIcon />,
         testId: "page-submenu-governance",
         nextView: "governance",
-        onSelect: () => onViewChange("governance"),
+        onSelect: () => navigateToView("governance"),
       },
       {
         id: "dispatch",
@@ -220,7 +226,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
           icon: <AppearanceIcon />,
           testId: "page-submenu-appearance",
           nextView: "appearance",
-          onSelect: () => onViewChange("appearance"),
+          onSelect: () => navigateToView("appearance"),
         },
         {
           id: "small-text",
@@ -445,7 +451,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
     onImportMarkdown,
     onOpenExport,
     onDispatchAgent,
-    onViewChange,
+    navigateToView,
     runAndClose,
   ]);
 
@@ -492,7 +498,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowLeft" && view !== "root" && document.activeElement !== searchRef.current) {
       e.preventDefault();
-      onViewChange("root");
+      navigateToView("root");
       return;
     }
 
@@ -577,7 +583,7 @@ export const PageOverflowMenu: React.FC<PageOverflowMenuProps> = ({
             className={styles.submenuHeader}
             data-testid="page-submenu-back"
             aria-label="返回页面更多操作"
-            onClick={() => onViewChange("root")}
+            onClick={() => navigateToView("root")}
           >
             <ChevronLeftIcon className={styles.submenuBackIcon} />
             <span>{view === "appearance" ? "外观与布局" : "知识治理与权限"}</span>

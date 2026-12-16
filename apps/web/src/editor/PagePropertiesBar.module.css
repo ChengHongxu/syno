@@ -41,16 +41,15 @@
 
 /* TagInput keeps its suggestions and keyboard handling while the field looks like a header action. */
 .tagRow :has(> [role="combobox"]) {
-  inline-size: calc(var(--control-sm) * 3 + var(--space-sm));
+  inline-size: calc(var(--control-sm) * 4);
 }
 
-.tagRow :has(> [role="combobox"]):focus-within {
-  inline-size: calc(var(--space-3xl) * 4);
+.tagRow [role="combobox"] {
+  min-block-size: var(--control-sm);
+  padding-block: 0;
 }
 
 .tagRow [role="combobox"]:not(:focus) {
-  min-block-size: var(--control-sm);
-  padding-block: 0;
   border-color: transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -76,13 +75,26 @@
     transition: opacity var(--dur-hover) ease;
   }
 
-  :global([data-testid="editor-wrap"] > header):not(:hover, :focus-within) > .bar[data-properties-empty] {
+  .bar[data-properties-empty] {
+    position: relative;
     block-size: 0;
+  }
+
+  /* Use the space below the title without moving the body on hover. */
+  .bar[data-properties-empty] > .summary {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-start: 0;
+    inline-size: max-content;
+    max-inline-size: 100%;
+  }
+
+  :global([data-testid="editor-wrap"] > header):not(:hover, :focus-within) > .bar[data-properties-empty] {
     pointer-events: none;
   }
 
-  .bar:not(:hover):not(:focus-within):not([data-properties-empty]) .addChip,
-  .bar:not(:hover):not(:focus-within):not([data-properties-empty]) .tagRow :has(> [role="combobox"]) {
+  .bar:not(:hover, :focus-within, [data-properties-empty], [data-properties-adding])
+    :is(.addChip, .tagRow :has(> [role="combobox"])) {
     position: absolute;
     opacity: 0;
     pointer-events: none;

@@ -452,6 +452,7 @@ export default function PagePropertiesBar({
       aria-label="页面属性"
       data-testid="page-properties-bar"
       data-properties-empty={empty ? "true" : undefined}
+      data-properties-adding={adding && !readOnly ? "true" : undefined}
     >
       <div className={styles.summary}>
         {entries.length > 0 && (
