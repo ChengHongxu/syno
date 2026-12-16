@@ -130,7 +130,7 @@
 }
 
 .item[data-level="2"] { padding-left: var(--space-lg); }
-.item[data-level="3"] { padding-left: 28px; font-size: var(--text-sm); }
+.item[data-level="3"] { padding-left: 28px; }
 
 .item:hover {
   background: var(--hover);

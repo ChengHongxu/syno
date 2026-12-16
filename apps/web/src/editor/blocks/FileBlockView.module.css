@@ -180,6 +180,32 @@
   flex-shrink: 0;
 }
 
+@media (max-width: 480px) {
+  .card {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-sm);
+  }
+
+  .fileMain {
+    flex-basis: 100%;
+  }
+
+  .fileSub,
+  .cardActions {
+    flex-wrap: wrap;
+  }
+
+  .fileSub {
+    overflow-wrap: anywhere;
+  }
+
+  .cardActions {
+    max-inline-size: 100%;
+    justify-content: flex-end;
+  }
+}
+
 .actionBtn,
 .downloadBtn {
   height: 28px;

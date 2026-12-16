@@ -88,6 +88,8 @@
   bottom: calc(100% + var(--space-xs));
   left: 0;
   right: auto;
+  max-inline-size: none;
+  flex-wrap: nowrap;
 }
 
 :global(.ProseMirror > .node-image:has([data-badge="true"])),
@@ -125,8 +127,11 @@
   right: 8px;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: var(--space-xs) var(--space-xs);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-inline-size: calc(100% - 2 * var(--space-sm));
+  gap: var(--space-2xs);
+  padding: var(--space-xs);
   border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
