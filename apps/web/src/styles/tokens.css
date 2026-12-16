@@ -22,7 +22,7 @@
 
   /* 墨 - 文字层次 */
   --ink:   #2c2c2b;  /* 正文 · 01 texPri */
-  --ink-2: #75726e;  /* 次级文字、图标 · 01 texSec 为 #7d7a75，在 --paper 上 4.27:1，取沿同色相加深后同时满足 --paper 与 --surface-sunk 4.5:1 的最近值，见 REQUESTS.md */
+  --ink-2: #65625e;  /* 次级文字、图标 · 暖灰墨色，在 --surface-sunk 上 5.72:1，与 --ink-3 保持层次 */
   --ink-3: #75726f;  /* 占位、元信息 · 01 texTer 为 #a19e99，在白底上 2.67:1，取满足 4.5:1 的最近值，见 REQUESTS.md */
   --ink-4: #bcbab6;  /* 禁用 · 01 texDis */
 

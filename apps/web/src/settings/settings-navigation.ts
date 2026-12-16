@@ -14,9 +14,10 @@ interface SettingsItem {
   keywords: string;
 }
 
-export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; items: readonly SettingsItem[] }> = [
+export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; scope: string; items: readonly SettingsItem[] }> = [
   {
     label: "个人账户",
+    scope: "仅影响当前登录账号",
     items: [
       { id: "account", label: "个人资料与安全", keywords: "账号 姓名 邮箱 密码 会话 令牌 account profile security" },
       { id: "preferences", label: "偏好与快捷键", keywords: "偏好设置 外观 主题 浅色 深色 跟随系统 字体 theme font shortcut" },
@@ -24,6 +25,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; items: readonly Set
   },
   {
     label: WORKSPACE_LABEL,
+    scope: `影响整个${WORKSPACE_LABEL}的成员、${SPACE_LABEL}与默认配置`,
     items: [
       { id: "general", label: `${WORKSPACE_LABEL}概览`, keywords: "通用 基本信息 名称 统计 general workspace" },
       { id: "spaces", label: `${SPACE_LABEL}管理`, keywords: "新建 改名 图标 归档 恢复 删除 协作准则 space" },
@@ -34,6 +36,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; items: readonly Set
   },
   {
     label: "扩展与自动化",
+    scope: "模板、自动化规则与沙箱扩展",
     items: [
       { id: "templates", label: "模板与 Prompt", keywords: "template skill 变量 提示词" },
       { id: "automations", label: "自动化规则", keywords: "automation 触发器 定时 派单 cron dsl 工作流" },
@@ -42,6 +45,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; items: readonly Set
   },
   {
     label: "开发者与运维",
+    scope: "集成订阅、数据迁移、审计与运维",
     items: [
       { id: "webhooks", label: "事件订阅", keywords: "webhook 回调 推送通知" },
       { id: "portability", label: "数据导入与导出", keywords: "全库 打包 vault obsidian notion markdown zip import export" },

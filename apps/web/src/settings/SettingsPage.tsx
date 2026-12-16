@@ -176,11 +176,14 @@ export function SettingsPage({
 
       <div className={styles.content}>
         <div className={styles.contentTopBar}>
-          <span className={styles.contentCrumb}>
-            {group?.label ?? "系统设置"}
-            <span className={styles.contentCrumbSep} aria-hidden>/</span>
-            <span className={styles.contentCrumbCurrent}>{label}</span>
-          </span>
+          <div className={styles.contentHeading}>
+            <span className={styles.contentCrumb}>
+              {group?.label ?? "系统设置"}
+              <span className={styles.contentCrumbSep} aria-hidden>/</span>
+              <span className={styles.contentCrumbCurrent}>{label}</span>
+            </span>
+            {group && <p className={styles.contentScope}>{group.scope}</p>}
+          </div>
           {embedded && (
             <IconButton type="button" size="sm" onClick={close} aria-label={`关闭${WORKSPACE_LABEL}设置`} title="关闭 (Esc)">
               <XIcon size={16} />

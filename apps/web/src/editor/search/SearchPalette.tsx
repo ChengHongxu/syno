@@ -2,8 +2,8 @@ import { TagFilters } from "../../components/TagFilters.tsx";
 import { MAX_TAGS, parseTagQuery } from "../../lib/tags.ts";
 import { useWorkspaceTags } from "../../lib/useWorkspaceTags.ts";
 import { formatMemorySource, type MemoryItem } from "../../proposals/memory-inbox.ts";
-import { EmptyState, ModalShell, SpaceFilterControl } from "@syno/ui";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button, EmptyState, ModalShell, SpaceFilterControl } from "@syno/ui";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { authEpoch, callOp, getCacheAccess } from "../../lib/api.ts";
 import { getCachedDocMeta } from "../../lib/doc-cache.ts";
 import { getCachedOp } from "../../lib/idb-cache.ts";
@@ -147,6 +147,7 @@ export default function SearchPalette({
   const [filterMode, setFilterMode] = useState<FilterMode>(initialFilterMode);
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [filterDisclosure, setFilterDisclosure] = useState<{ scope: string; expanded: boolean } | null>(null);
   const [hits, setHits] = useState<Hit[]>([]);
   const [searchEngine, setSearchEngine] = useState<string | null>(null);
   const [allRecents, setAllRecents] = useState<Hit[]>([]);
@@ -175,6 +176,7 @@ export default function SearchPalette({
       setFilterMode(initialFilterMode);
       setSelectedSpaceId(null);
       setVerifiedOnly(false);
+      setFilterDisclosure(null);
       setHits([]);
       setSearchEngine(null);
       setLoading(false);
@@ -187,7 +189,9 @@ export default function SearchPalette({
   }
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const clearFiltersRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const secondaryFiltersId = useId();
   const keyboardNavigation = useRef(false);
   const cacheAccess = getCacheAccess(token);
   const previewCache = useMemo(() => new Map<string, PreviewCacheEntry>(), [token, authEpoch]);
@@ -265,6 +269,18 @@ export default function SearchPalette({
   const effectiveQuery = effectiveMode === "commands" ? (isCommandPrefix ? rawTrimmed.slice(1).trim() : rawTrimmed) : parsed.text;
   const activeTags = useMemo(() => [...new Set([...parsed.tags, ...selectedTags])], [parsed.tags, selectedTags]);
   const hasSearch = Boolean(effectiveQuery || activeTags.length);
+  const secondaryFilterCount = Number(Boolean(selectedSpaceId)) + activeTags.length;
+  const secondaryFilterScope = JSON.stringify([selectedSpaceId, activeTags]);
+  // A manual toggle lasts until the active space or tags change.
+  const filtersExpanded = filterDisclosure?.scope === secondaryFilterScope
+    ? filterDisclosure.expanded
+    : secondaryFilterCount > 0;
+  if (filterDisclosure && filterDisclosure.scope !== secondaryFilterScope) setFilterDisclosure(null);
+  const showSecondaryFilters = effectiveMode !== "commands" && filtersExpanded;
+
+  const hasFilters = effectiveMode !== "commands" && (secondaryFilterCount > 0 || verifiedOnly || effectiveMode === "title");
+  const spaceScope = selectedSpaceId ? spaceNameMap.get(selectedSpaceId) ?? "所选空间" : "全部空间";
+  const searchScope = [spaceScope, effectiveMode === "title" ? "仅标题" : "全文", ...(verifiedOnly ? ["已验证"] : [])].join(" · ");
 
   const recents = useMemo(() => {
     const recentHits = localRecents ?? allRecents;
@@ -387,6 +403,7 @@ export default function SearchPalette({
     return out;
   }, [effectiveMode, effectiveQuery, hasSearch, recents, hits, memories, activeTags.length, matchedCommands]);
 
+  const showClearFilters = rows.length === 0 && !loading && hasFilters;
   const active = Math.max(0, rows.findIndex((row) => rowKey(row) === activeKey));
   const activeRow = rows[active] ?? null;
   useEffect(() => {
@@ -507,6 +524,20 @@ export default function SearchPalette({
     [effectiveMode, isCommandPrefix, effectiveQuery],
   );
 
+  function clearTagFilters() {
+    setSelectedTags([]);
+    if (parsed.tags.length) setQuery(parsed.text);
+    inputRef.current?.focus();
+  }
+
+  function clearFilters() {
+    setFilterMode("all");
+    setSelectedSpaceId(null);
+    setVerifiedOnly(false);
+    setFilterDisclosure(null);
+    clearTagFilters();
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const target = e.target as HTMLElement | null;
@@ -522,10 +553,12 @@ export default function SearchPalette({
       e.preventDefault();
       keyboardNavigation.current = true;
       if (rows.length > 0) setActiveKey(rowKey(rows[(active + 1) % rows.length]!));
+      else if (isInput) clearFiltersRef.current?.focus();
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       keyboardNavigation.current = true;
       if (rows.length > 0) setActiveKey(rowKey(rows[(active - 1 + rows.length) % rows.length]!));
+      else if (target === clearFiltersRef.current) inputRef.current?.focus();
     } else if (e.key === "Enter" && isInput) {
       if (activeRow) {
         e.preventDefault();
@@ -638,7 +671,7 @@ export default function SearchPalette({
           <kbd className={styles.esc}>{formatShortcut("Esc")}</kbd>
         </div>
 
-        {/* 筛选条：类型 chips + 右侧预览开关 */}
+        {/* 筛选条：检索模式、筛选和预览开关 */}
         <div className={styles.filterBar}>
           <div className={styles.filterLeft}>
             <div
@@ -691,6 +724,20 @@ export default function SearchPalette({
                 >
                   仅看已验证
                 </button>
+                {Boolean(spaces?.length || workspaceTags.length || secondaryFilterCount) && (
+                  <button
+                    type="button"
+                    className={styles.filterToggleBtn}
+                    aria-expanded={showSecondaryFilters}
+                    aria-controls={secondaryFiltersId}
+                    onClick={(event) => {
+                      setFilterDisclosure({ scope: secondaryFilterScope, expanded: !showSecondaryFilters });
+                      if (event.detail > 0) inputRef.current?.focus();
+                    }}
+                  >
+                    筛选{secondaryFilterCount > 0 && ` (${secondaryFilterCount})`}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -712,33 +759,52 @@ export default function SearchPalette({
           )}
         </div>
 
-        {effectiveMode !== "commands" && spaces && spaces.length > 0 && (
-          <div className={styles.spaceFilters}>
-            <SpaceFilterControl spaces={spaces} value={selectedSpaceId} onChange={(spaceId) => {
-              setSelectedSpaceId(spaceId);
-              inputRef.current?.focus();
-            }} />
-          </div>
+        {hasFilters && (
+          <p className={styles.filterSummary} title={searchScope}>
+            {searchScope}{activeTags.length > 0 && ` · ${activeTags.length} 个标签`}
+          </p>
         )}
 
-        {effectiveMode !== "commands" && (workspaceTags.length > 0 || activeTags.length > 0) && (
-          <div className={styles.tagBar}>
-            <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} activeTags={activeTags} persistentTags={parsed.tags}
-              onChange={(next) => { setSelectedTags(next); inputRef.current?.focus(); }}
-              onReset={() => { setSelectedTags([]); setQuery(parsed.text); inputRef.current?.focus(); }} />
-          </div>
-        )}
+        <div id={secondaryFiltersId} className={styles.secondaryFilters} hidden={!showSecondaryFilters}>
+          {showSecondaryFilters && (
+            <>
+              {spaces && spaces.length > 0 && (
+                <div className={styles.spaceFilters}>
+                  <SpaceFilterControl spaces={spaces} value={selectedSpaceId} onChange={(spaceId) => {
+                    setSelectedSpaceId(spaceId);
+                    inputRef.current?.focus();
+                  }} />
+                </div>
+              )}
+              {(workspaceTags.length > 0 || activeTags.length > 0) && (
+                <div className={styles.tagBar}>
+                  <TagFilters tags={workspaceTags.map(({ tag }) => tag)} selected={selectedTags} activeTags={activeTags} persistentTags={parsed.tags}
+                    onChange={(next) => { setSelectedTags(next); inputRef.current?.focus(); }}
+                    onReset={clearTagFilters} />
+                </div>
+              )}
+            </>
+          )}
+        </div>
 
         {/* 双栏主体：左侧结果列表 + 右侧 300px 预览 */}
         <div className={styles.mainBody}>
           <div
             ref={listRef}
             className={styles.results}
-            role="listbox"
-            aria-label="检索与命令结果"
+            role={rows.length > 0 ? "listbox" : undefined}
+            aria-label={rows.length > 0 ? "检索与命令结果" : undefined}
           >
             {error && <p className={styles.hint} role="status">{error}</p>}
-            {(!error || loading) && rows.length === 0 && (
+            {showClearFilters ? (
+              <EmptyState className={styles.filteredEmpty}>
+                {!error && <span>没有匹配的结果</span>}
+                <p className={styles.emptyFilterScope}>
+                  当前筛选：{searchScope}{activeTags.map((tag) => ` · #${tag}`)}
+                </p>
+                <Button type="button" size="sm" variant="ghost" ref={clearFiltersRef} onClick={clearFilters}>清除筛选</Button>
+              </EmptyState>
+            ) : (!error || loading) && rows.length === 0 && (
               <EmptyState>
                 {loading
                   ? "检索中…"
