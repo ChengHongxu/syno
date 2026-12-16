@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DialogFooter, Select, dismissOverlayOnEscape, registerOverlay } from "@syno/ui";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../lib/api.ts";
 import {
   NodePermissionsModal,
@@ -11,7 +12,10 @@ import {
   type Relation,
 } from "../permissions/NodePermissionsModal.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
-import { formatShareActorCounts, getSharePopoverPlacement } from "./ShareModal.helpers.ts";
+import {
+  formatPublishOptions, formatShareActorCounts, getSharePopoverPlacement,
+  PUBLISH_EXPIRY_OPTIONS, type ExpiryPreset,
+} from "./ShareModal.helpers.ts";
 import styles from "./ShareModal.module.css";
 
 interface ShareLinkView {
@@ -66,7 +70,6 @@ interface ShareCommentView {
   createdAt: string;
 }
 
-type ExpiryPreset = "never" | "7d" | "30d" | "90d";
 type PrimaryTab = "share" | "publish";
 
 export type ShareModalInitialTab =
@@ -183,6 +186,7 @@ export function ShareModal({
   const comboboxRef = useRef<HTMLDivElement>(null);
 
   // 发布标签：表单状态
+  const [publishOptionsOpen, setPublishOptionsOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [password, setPassword] = useState("");
   const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>("never");
@@ -231,17 +235,23 @@ export function ShareModal({
     void loadAll();
   }, [loadAll]);
 
-  // Esc 关闭弹层
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
+  const overlayId = useId();
+  const popoverRef = useRef<HTMLElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useLayoutEffect(() => {
+    const content = popoverRef.current;
+    if (!content) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const unregister = registerOverlay({ id: overlayId, content, opener });
+    content.focus({ preventScroll: true });
+    const onKey = (event: KeyboardEvent) => dismissOverlayOnEscape(overlayId, event, closeRef.current);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      unregister();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [overlayId]);
 
   // 点击 combobox 外部时收起候选菜单
   useEffect(() => {
@@ -401,6 +411,14 @@ export function ShareModal({
     nodeTitle || permData?.node.title || overview?.nodeTitle || "当前页面";
 
   const activeScope: "node" | "space" = !nodeId ? "space" : publishScope;
+  const publishOptionsSummary = formatPublishOptions({
+    hasCustomTitle: Boolean(title.trim()),
+    hasPassword: Boolean(password.trim()),
+    expiryPreset,
+    includeChildren: activeScope === "space" || includeChildren,
+    allowComments,
+    allowIndexing,
+  });
   const canCreateInActiveScope = useMemo(() => {
     if (!overview) return false;
     return activeScope === "node" ? overview.viewerCanPublishNode : overview.viewerCanPublishSpace;
@@ -517,6 +535,7 @@ export function ShareModal({
       setTitle("");
       setPassword("");
       setExpiryPreset("never");
+      setPublishOptionsOpen(false);
       setNotice(`已发布公开链接：${window.location.origin}${res.share.urlPath}`);
       await loadAll();
     } catch (err) {
@@ -637,6 +656,11 @@ export function ShareModal({
   }
 
   function handleComboboxKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (principalMenuOpen && e.key === "Escape") {
+      e.preventDefault();
+      setPrincipalMenuOpen(false);
+      return;
+    }
     if (!principalMenuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       setPrincipalMenuOpen(true);
       return;
@@ -663,8 +687,10 @@ export function ShareModal({
     <>
       <div className={styles.clickCatcher} onClick={onClose} aria-hidden />
       <section
+        ref={popoverRef}
         className={styles.popover}
         style={popoverStyle}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="公开分享与访客评论"
@@ -728,7 +754,12 @@ export function ShareModal({
         </header>
 
         {/* 主体区域 */}
-        <div className={styles.body}>
+        <div
+          className={styles.body}
+          onFocusCapture={(event) => {
+            event.target.closest(".select-pop")?.scrollIntoView({ block: "nearest" });
+          }}
+        >
           {advancedView && nodeId ? (
             <NodePermissionsModal
               embedded
@@ -1036,79 +1067,6 @@ export function ShareModal({
                         className={styles.publishForm}
                         onSubmit={(e) => void handleCreatePublish(e)}
                       >
-                        <div className={styles.switchList}>
-                          {activeScope === "node" && (
-                            <SwitchRow
-                              label="包含子页面导航"
-                              checked={includeChildren}
-                              onChange={setIncludeChildren}
-                            />
-                          )}
-                          <SwitchRow
-                            label="允许访客评论"
-                            checked={allowComments}
-                            onChange={setAllowComments}
-                          />
-                          <SwitchRow
-                            label="允许搜索引擎收录"
-                            sublabel={password.trim() ? "设置访问密码时自动关闭" : undefined}
-                            checked={password.trim() ? false : allowIndexing}
-                            disabled={password.trim().length > 0}
-                            onChange={setAllowIndexing}
-                          />
-                        </div>
-
-                        <div className={styles.settingsGroup}>
-                          <div className={styles.settingRow}>
-                            <label className={styles.settingLabel} htmlFor="share-title-input">
-                              自定义标题
-                            </label>
-                            <input
-                              id="share-title-input"
-                              className={styles.settingInput}
-                              type="text"
-                              maxLength={120}
-                              placeholder={
-                                activeScope === "node" ? resolvedNodeTitle : resolvedSpaceName
-                              }
-                              value={title}
-                              onChange={(e) => setTitle(e.target.value)}
-                            />
-                          </div>
-
-                          <div className={styles.settingRow}>
-                            <label className={styles.settingLabel} htmlFor="share-password-input">
-                              访问密码
-                            </label>
-                            <input
-                              id="share-password-input"
-                              className={styles.settingInput}
-                              type="password"
-                              maxLength={128}
-                              placeholder="留空表示免密访问"
-                              value={password}
-                              onChange={(e) => setPassword(e.target.value)}
-                            />
-                          </div>
-
-                          <div className={styles.settingRow}>
-                            <label className={styles.settingLabel} htmlFor="share-expiry-select">
-                              链接有效期
-                            </label>
-                            <select
-                              id="share-expiry-select"
-                              className={styles.settingSelect}
-                              value={expiryPreset}
-                              onChange={(e) => setExpiryPreset(e.target.value as ExpiryPreset)}
-                            >
-                              <option value="never">永久有效</option>
-                              <option value="7d">7 天</option>
-                              <option value="30d">30 天</option>
-                              <option value="90d">90 天</option>
-                            </select>
-                          </div>
-                        </div>
-
                         <button
                           type="submit"
                           className={styles.primaryBtnFull}
@@ -1116,6 +1074,78 @@ export function ShareModal({
                         >
                           {busy ? "发布中…" : "发布到网络"}
                         </button>
+                        <details className={styles.publishOptions} open={publishOptionsOpen}
+                          onToggle={(event) => setPublishOptionsOpen(event.currentTarget.open)}>
+                          <summary className={styles.publishOptionsSummary}>
+                            <span>发布选项（密码、有效期与评论）</span>
+                            {publishOptionsSummary && <span className={styles.publishOptionsMeta}>{publishOptionsSummary}</span>}
+                          </summary>
+                          <div className={styles.publishOptionsBody}>
+                            <div className={styles.switchList}>
+                              {activeScope === "node" && (
+                                <SwitchRow
+                                  label="包含子页面导航"
+                                  checked={includeChildren}
+                                  onChange={setIncludeChildren}
+                                />
+                              )}
+                              <SwitchRow
+                                label="允许访客评论"
+                                checked={allowComments}
+                                onChange={setAllowComments}
+                              />
+                              <SwitchRow
+                                label="允许搜索引擎收录"
+                                sublabel={password.trim() ? "设置访问密码时自动关闭" : undefined}
+                                checked={password.trim() ? false : allowIndexing}
+                                disabled={password.trim().length > 0}
+                                onChange={setAllowIndexing}
+                              />
+                            </div>
+
+                            <div className={styles.settingsGroup}>
+                              <div className={styles.settingRow}>
+                                <label className={styles.settingLabel} htmlFor="share-title-input">
+                                  自定义标题
+                                </label>
+                                <input
+                                  id="share-title-input"
+                                  className={styles.settingInput}
+                                  type="text"
+                                  maxLength={120}
+                                  placeholder={
+                                    activeScope === "node" ? resolvedNodeTitle : resolvedSpaceName
+                                  }
+                                  value={title}
+                                  onChange={(e) => setTitle(e.target.value)}
+                                />
+                              </div>
+
+                              <div className={styles.settingRow}>
+                                <label className={styles.settingLabel} htmlFor="share-password-input">
+                                  访问密码
+                                </label>
+                                <input
+                                  id="share-password-input"
+                                  className={styles.settingInput}
+                                  type="password"
+                                  maxLength={128}
+                                  placeholder="留空表示免密访问"
+                                  value={password}
+                                  onChange={(e) => setPassword(e.target.value)}
+                                />
+                              </div>
+
+                              <Select
+                                label="链接有效期"
+                                value={expiryPreset}
+                                options={PUBLISH_EXPIRY_OPTIONS}
+                                onChange={(value) => setExpiryPreset(value as ExpiryPreset)}
+                                wrapperClassName={styles.expiryField}
+                              />
+                            </div>
+                          </div>
+                        </details>
                       </form>
                     ) : (
                       <div className={styles.banner}>
@@ -1283,88 +1313,89 @@ export function ShareModal({
                       </section>
                     )}
 
-                    {/* 可折叠的访客评论审核区 */}
-                    <div className={styles.disclosureWrap}>
-                      <button
-                        type="button"
-                        className={styles.disclosureBtn}
-                        data-control-kind="card"
-                        aria-expanded={commentsExpanded}
-                        data-testid="share-comments-toggle"
-                        onClick={() => setCommentsExpanded((v) => !v)}
-                      >
-                        <span className={styles.disclosureLeft}>
-                          <span className={styles.disclosureText}>
-                            访客评论审核（{comments.length}）
+                    {(initialTab === "comments" || hasActivePublicShare || comments.length > 0) && (
+                      <div className={styles.disclosureWrap}>
+                        <button
+                          type="button"
+                          className={styles.disclosureBtn}
+                          data-control-kind="card"
+                          aria-expanded={commentsExpanded}
+                          data-testid="share-comments-toggle"
+                          onClick={() => setCommentsExpanded((v) => !v)}
+                        >
+                          <span className={styles.disclosureLeft}>
+                            <span className={styles.disclosureText}>
+                              访客评论审核（{comments.length}）
+                            </span>
                           </span>
-                        </span>
-                        <span className={styles.disclosureChevron} aria-hidden>
-                          {commentsExpanded ? "▴" : "▾"}
-                        </span>
-                      </button>
+                          <span className={styles.disclosureChevron} aria-hidden>
+                            {commentsExpanded ? "▴" : "▾"}
+                          </span>
+                        </button>
 
-                      {commentsExpanded && (
-                        comments.length === 0 ? (
-                          <div className={styles.empty}>暂无外部访客评论</div>
-                        ) : (
-                          <div className={styles.list}>
-                            {comments.map((c) => (
-                              <div key={c.id} className={styles.card}>
-                                <div className={styles.cardHead}>
-                                  <span className={styles.cardTitle}>{c.authorName}</span>
-                                  <div className={styles.pillRow}>
-                                    <span className={styles.pill}>{c.nodeTitle}</span>
-                                    <span
-                                      className={`${styles.pill} ${
-                                        c.status === "visible" ? styles.pillActive : styles.pillWarn
-                                      }`}
-                                    >
-                                      {c.status === "visible" ? "公开展示" : "已隐藏"}
-                                    </span>
+                        {commentsExpanded && (
+                          comments.length === 0 ? (
+                            <div className={styles.empty}>暂无外部访客评论</div>
+                          ) : (
+                            <div className={styles.list}>
+                              {comments.map((c) => (
+                                <div key={c.id} className={styles.card}>
+                                  <div className={styles.cardHead}>
+                                    <span className={styles.cardTitle}>{c.authorName}</span>
+                                    <div className={styles.pillRow}>
+                                      <span className={styles.pill}>{c.nodeTitle}</span>
+                                      <span
+                                        className={`${styles.pill} ${
+                                          c.status === "visible" ? styles.pillActive : styles.pillWarn
+                                        }`}
+                                      >
+                                        {c.status === "visible" ? "公开展示" : "已隐藏"}
+                                      </span>
+                                    </div>
                                   </div>
-                                </div>
-                                <p className={styles.commentBody}>{c.body}</p>
-                                <div className={styles.metaText}>
-                                  <span>{fmtTime(c.createdAt)}</span>
-                                  {c.authorContact && <span>联系：{c.authorContact}</span>}
-                                </div>
-                                {canModerate && (
-                                  <div className={styles.cardActions}>
-                                    {c.status === "visible" ? (
+                                  <p className={styles.commentBody}>{c.body}</p>
+                                  <div className={styles.metaText}>
+                                    <span>{fmtTime(c.createdAt)}</span>
+                                    {c.authorContact && <span>联系：{c.authorContact}</span>}
+                                  </div>
+                                  {canModerate && (
+                                    <div className={styles.cardActions}>
+                                      {c.status === "visible" ? (
+                                        <button
+                                          type="button"
+                                          className={styles.ghostBtn}
+                                          disabled={busy}
+                                          onClick={() => void handleModerateComment(c.id, "hide")}
+                                        >
+                                          隐藏评论
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          className={styles.ghostBtn}
+                                          disabled={busy}
+                                          onClick={() => void handleModerateComment(c.id, "show")}
+                                        >
+                                          恢复展示
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        className={styles.ghostBtn}
+                                        className={styles.dangerBtn}
                                         disabled={busy}
-                                        onClick={() => void handleModerateComment(c.id, "hide")}
+                                        onClick={() => void handleModerateComment(c.id, "delete")}
                                       >
-                                        隐藏评论
+                                        删除
                                       </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        className={styles.ghostBtn}
-                                        disabled={busy}
-                                        onClick={() => void handleModerateComment(c.id, "show")}
-                                      >
-                                        恢复展示
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className={styles.dangerBtn}
-                                      disabled={busy}
-                                      onClick={() => void handleModerateComment(c.id, "delete")}
-                                    >
-                                      删除
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )
-                      )}
-                    </div>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
                   </>
                 )
               )}
@@ -1373,7 +1404,7 @@ export function ShareModal({
         </div>
 
         {/* 底部操作栏 */}
-        <footer className={styles.footer}>
+        <DialogFooter className={styles.footer}>
           {advancedView && nodeId ? (
             <>
               <button
@@ -1453,7 +1484,7 @@ export function ShareModal({
               </button>
             </>
           )}
-        </footer>
+        </DialogFooter>
       </section>
       <ConfirmDialog
         open={confirmState !== null}

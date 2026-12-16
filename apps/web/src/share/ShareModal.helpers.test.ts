@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatShareActorCounts, getSharePopoverPlacement } from "./ShareModal.helpers.ts";
+import { formatPublishOptions, formatShareActorCounts, getSharePopoverPlacement } from "./ShareModal.helpers.ts";
 
 test("Share counts human members and Agents separately", () => {
   assert.equal(formatShareActorCounts([
@@ -23,4 +23,18 @@ test("Share aligns with the trigger and chooses the visible side", () => {
     top: "auto", bottom: 12, right: 12, maxHeight: 276,
   });
   assert.equal(getSharePopoverPlacement(anchor, 375, 800), undefined);
+});
+
+test("Publish options summarize only non-default settings", () => {
+  const defaults = {
+    hasCustomTitle: false,
+    hasPassword: false,
+    expiryPreset: "never",
+    includeChildren: true,
+    allowComments: true,
+    allowIndexing: true,
+  } as const;
+  assert.equal(formatPublishOptions(defaults), "");
+  assert.equal(formatPublishOptions({ ...defaults, hasPassword: true, expiryPreset: "30d", allowIndexing: false }), "已设密码 · 30 天");
+  assert.equal(formatPublishOptions({ ...defaults, hasCustomTitle: true, includeChildren: false, allowComments: false, allowIndexing: false }), "关闭评论 · 隐藏子页面导航 · 禁止收录 · 自定义标题");
 });
