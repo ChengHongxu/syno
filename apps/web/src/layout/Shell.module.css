@@ -489,8 +489,8 @@ a.navItem:focus-visible,
   position: absolute;
   inset-block-start: var(--space-2xs);
   inset-inline-end: var(--space-2xs);
-  width: var(--space-6);
-  height: var(--space-6);
+  width: 6px;
+  height: 6px;
   border-radius: var(--radius-pill);
   background: var(--warn);
   pointer-events: none;
@@ -509,6 +509,8 @@ a.navItem:focus-visible,
 }
 
 .railNavigation .navItem > svg { flex: none; color: inherit; }
+
+.topNav .navItem > svg:has(+ .inboxCount) { width: var(--icon-md); }
 
 .shell[data-rail-collapsed="true"] .navStatusDot {
   inset-block-start: 0;
@@ -579,7 +581,6 @@ a.navItem:focus-visible,
 
 .treeRow[data-drop-zone="inside"] {
   --tree-row-tint: color-mix(in srgb, var(--focus) 14%, transparent);
-  background: var(--tree-row-tint);
   box-shadow: inset 0 0 0 1px var(--focus);
 }
 
@@ -655,7 +656,6 @@ a.navItem:focus-visible,
 
 .rowActions,
 .spaceActions {
-  --row-control-events: auto;
   position: absolute;
   inset-block: 0;
   inset-inline-end: var(--space-xs);
@@ -670,20 +670,21 @@ a.navItem:focus-visible,
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0;
+  inset-block: var(--space-2xs);
   inset-inline-start: calc(-1 * var(--space-md));
+  inset-inline-end: 0;
   background: linear-gradient(var(--tree-row-tint), var(--tree-row-tint)), var(--surface-sunk);
   mask-image: linear-gradient(to right, transparent, var(--ink) var(--space-md));
 }
 
-:is(.rowActions, .spaceActions) > * { pointer-events: var(--row-control-events); }
+:is(.rowActions, .spaceActions) > *,
+.rowAction { pointer-events: var(--row-control-events, auto); }
 
 @media (hover: hover) and (pointer: fine) {
   .navItem:not(:hover, :focus-within, :has(> :is(.rowActions, .spaceActions) > [aria-expanded="true"])) > :is(.rowActions, .spaceActions),
   .navItem:not(:hover, :focus-within) > .rowAction {
     --row-control-events: none;
     opacity: 0;
-    pointer-events: none;
   }
 }
 

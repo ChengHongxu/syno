@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import { DropdownMenu, MenuItem, MenuSeparator } from "@syno/ui";
 import { CopyIcon, EditIcon, FileAttachIcon, LinkIcon, PageLinkIcon, SettingsIcon, StarIcon, TemplateIcon, TrashIcon } from "../../components/icons.tsx";
 import { readPageFavorite, readPageIcon } from "../../lib/page-identity.ts";
@@ -84,6 +84,17 @@ export default function SidebarTree(props: SidebarTreeProps) {
   }), [defaultSpaceId, names, nodes]);
   const favoriteActive = favorites.some(({ id }) => id === activeId);
   const focus = resolveTreeFocus(activeId, props.sidebarFocusPath, favoriteActive);
+  const favoritesRef = useRef<HTMLElement>(null);
+  const favoriteFocusSource = useRef<{ id: string; row: HTMLLIElement } | null>(null);
+
+  useLayoutEffect(() => {
+    const source = favoriteFocusSource.current;
+    if (!source || (source.id === activeId && !favoriteActive)) return;
+    favoriteFocusSource.current = null;
+    if (source.id === activeId && !source.row.isConnected && document.activeElement === document.body) {
+      favoritesRef.current?.querySelector<HTMLAnchorElement>('a[aria-current="page"]')?.focus();
+    }
+  }, [activeId, favoriteActive]);
 
   const initialSpace = useRef(false);
   useEffect(() => {
@@ -125,6 +136,10 @@ export default function SidebarTree(props: SidebarTreeProps) {
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
   const handlers: TreeInteractions = {
     dragId, dropTarget, renameId, setRenameId, clearDrag,
+    toggleFavorite(id, keyboardRow) {
+      if (keyboardRow && id === activeId && !favoriteActive) favoriteFocusSource.current = { id, row: keyboardRow };
+      props.onToggleFavorite(id);
+    },
     startDrag(event, id) {
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", id);
@@ -151,7 +166,7 @@ export default function SidebarTree(props: SidebarTreeProps) {
   return (
     <>
       {favorites.length > 0 && (
-        <section className={styles.navSection} aria-label="收藏夹" data-testid="sidebar-favorites">
+        <section ref={favoritesRef} className={styles.navSection} aria-label="收藏夹" data-testid="sidebar-favorites">
           <h2 className={styles.navLabel}>收藏夹</h2>
           <ul className={styles.navList} onPointerOver={props.onNavHoverPrefetch} onPointerLeave={props.onCancelNavHoverPrefetch} onFocus={props.onNavHoverPrefetch}>
             {favorites.map((node) => {
@@ -209,6 +224,7 @@ interface TreeInteractions {
   dropTarget: DropTarget | null;
   renameId: string | null;
   setRenameId: (id: string | null) => void;
+  toggleFavorite: (id: string, keyboardRow: HTMLLIElement | null) => void;
   startDrag: (event: DragEvent, id: string) => void;
   markDrop: (event: DragEvent, id: string, zone: DropZone) => void;
   leaveDrop: (event: DragEvent, id: string) => void;
@@ -390,7 +406,10 @@ function TreeRow({ entry: { node, children }, depth, shared }: { entry: TreeEntr
         }}>
           <MenuItem icon={<PlusIcon />} disabled={props.creating} onClick={() => props.onCreateChild(node)}>新建子页面</MenuItem>
           <MenuItem icon={<EditIcon />} shortcut="F2" onClick={() => drag.setRenameId(node.id)}>重命名</MenuItem>
-          <MenuItem icon={<StarIcon filled={favorite} />} onClick={() => props.onToggleFavorite(node.id)}>{favorite ? "取消收藏" : "收藏"}</MenuItem>
+          <MenuItem icon={<StarIcon filled={favorite} />}
+            onClick={(event) => drag.toggleFavorite(node.id, !favorite && event.detail === 0 ? rowRef.current : null)}>
+            {favorite ? "取消收藏" : "收藏"}
+          </MenuItem>
           <MenuItem icon={<LinkIcon />} onClick={() => props.onCopyLink(node.id)}>复制链接</MenuItem>
           <MenuItem icon={<CopyIcon />} onClick={() => props.onDuplicate(node.id)}>创建副本</MenuItem>
           <MenuItem icon={<PageLinkIcon />} onClick={() => props.onMoveModal(node)}>移动到…</MenuItem>
