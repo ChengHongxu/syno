@@ -15,6 +15,10 @@
   box-sizing: border-box;
 }
 
+.overlayCard[data-expanded="true"] {
+  z-index: 14;
+}
+
 .ghostCard {
   position: absolute;
   left: 0;
@@ -117,7 +121,7 @@
   position: relative;
   top: calc(100% + var(--space-xs));
   box-shadow: var(--shadow-card);
-  z-index: 9;
+  z-index: 14;
 }
 
 .provLine {
@@ -140,9 +144,14 @@
 }
 
 @media (max-width: 480px) {
-  .floatingHeader,
-  .floatingHeader .actionRow {
+  .floatingHeader:not(:has(.actionRow > button:nth-of-type(4))),
+  .floatingHeader .actionRow:not(:has(> button:nth-of-type(4))) {
     flex-wrap: nowrap;
+  }
+
+  /* 部分勾选的操作区换行后仍要盖过相邻的普通浮头。 */
+  .floatingHeader:has(.actionRow > button:nth-of-type(4)) {
+    z-index: 13;
   }
 
   .floatingHeader > span {
@@ -155,6 +164,10 @@
   .floatingHeader > :is(button, label),
   .floatingHeader .actionRow {
     flex: none;
+  }
+
+  .floatingHeader .actionRow {
+    max-inline-size: 100%;
   }
 
   .floatingHeader button {
