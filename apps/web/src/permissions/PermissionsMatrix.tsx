@@ -1119,7 +1119,13 @@ export default function PermissionsMatrix({
       {loading || !matrix ? (
         <div className={styles.loadingState}>正在加载权限治理配置…</div>
       ) : (
-        <div className={styles.body} data-testid="permissions-loaded">
+        <div
+          className={styles.body}
+          data-testid="permissions-loaded"
+          onFocusCapture={(event) => {
+            event.target.closest(".select-pop")?.scrollIntoView({ block: "nearest" });
+          }}
+        >
           {/* ═══════════════════════════════════════════════════════════════
               Tab 1: 空间与工作区默认角色
              ═══════════════════════════════════════════════════════════════ */}

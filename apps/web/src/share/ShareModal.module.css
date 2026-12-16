@@ -867,6 +867,9 @@
 }
 
 .expiryField :global(.select-pop) {
+  top: auto;
+  bottom: calc(100% + var(--space-xs));
+  margin-top: 0;
   left: auto;
   width: min(240px, 62%);
 }

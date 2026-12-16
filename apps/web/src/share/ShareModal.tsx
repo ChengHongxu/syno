@@ -754,7 +754,12 @@ export function ShareModal({
         </header>
 
         {/* 主体区域 */}
-        <div className={styles.body}>
+        <div
+          className={styles.body}
+          onFocusCapture={(event) => {
+            event.target.closest(".select-pop")?.scrollIntoView({ block: "nearest" });
+          }}
+        >
           {advancedView && nodeId ? (
             <NodePermissionsModal
               embedded

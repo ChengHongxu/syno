@@ -377,7 +377,12 @@ export default function AgentPage({
         </div>
       )}
 
-      <div className={styles.body}>
+      <div
+        className={styles.body}
+        onFocusCapture={(event) => {
+          event.target.closest(".select-pop")?.scrollIntoView({ block: "nearest" });
+        }}
+      >
         {view === "list" && listTab === "agents" && (
           <AgentList
             agents={agents}
@@ -1466,7 +1471,7 @@ function AgentDetail({
           )}
           <ul className={styles.credList}>
             {credentials.map((cr) => (
-              <li key={cr.id} className={styles.credItem} data-active={String(cr.active)}>
+              <li key={cr.id} className={styles.credItem}>
                 <div className={styles.credMeta}>
                   <div className={styles.credTitleRow}>
                     <span className={styles.credLabel}>{cr.label || "（无标签）"}</span>
