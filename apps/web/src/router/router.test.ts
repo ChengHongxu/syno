@@ -12,7 +12,8 @@ const cases: Array<[Route, string]> = [
     [{ kind: "inbox", category, spaceId: "space-a" }, `/inbox/${category}?space=space-a`]),
   [{ kind: "agents" }, "/agents"],
   [{ kind: "agents", view: "list" }, "/agents?view=list"],
-  [{ kind: "agents", view: "tasks" }, "/agents?view=tasks"],
+  [{ kind: "agents", view: "tasks" }, "/agents/tasks"],
+  [{ kind: "agents", view: "create" }, "/agents/create"],
   [{ kind: "agents", agentId: "agent-1" }, "/agents/agent-1"],
   [{ kind: "agents", agentId: "agent-1", tab: "audit" }, "/agents/agent-1/audit"],
   [{ kind: "graph" }, "/graph"],
@@ -47,6 +48,10 @@ test("canonicalizes root and legacy links while retaining ancillary URL data", (
   assert.equal(canonicalRootHref(legacy), "/p/old%2Fid?capture=1#block-a%20b");
   assert.equal(canonicalRootHref(locationFor("/?showcase&n=ignored")), undefined);
   assert.equal(canonicalRootHref(locationFor("/p/legacy#block-a")), undefined);
+});
+
+test("keeps existing Agent task queue links usable", () => {
+  assert.deepEqual(parseRoute(locationFor("/agents?view=tasks")), { kind: "agents", view: "tasks" });
 });
 
 test("excludes the server's share URL and invalid route shapes", () => {

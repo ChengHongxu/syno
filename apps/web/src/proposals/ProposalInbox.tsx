@@ -155,7 +155,6 @@ export interface ProposalInboxProps {
   token: string;
   spaces?: InboxSpaceOption[];
   activeSpaceId?: string | null;
-  initialTab?: CategoryTab;
   initialMemoryState?: InitialMemoryState;
   tagRefreshVersion?: number;
   getNodePath?: (nodeId: string) => string | undefined;
@@ -210,7 +209,6 @@ export default function ProposalInbox({
   token,
   spaces = [],
   activeSpaceId,
-  initialTab,
   initialMemoryState,
   tagRefreshVersion = 0,
   getNodePath,
@@ -219,7 +217,7 @@ export default function ProposalInbox({
   onCountsChange,
 }: ProposalInboxProps) {
   const route = useRoute();
-  const view = readInboxView(route, initialTab);
+  const view = readInboxView(route);
   const { category, spaceFilter } = view;
   const [previousView, setPreviousView] = useState(view);
   const [memorySpaceFilter, setMemorySpaceFilter] = useState<string | null>(null);
@@ -235,7 +233,7 @@ export default function ProposalInbox({
 
   function setSpaceFilter(nextSpace: string) {
     if (nextSpace === spaceFilter) return;
-    navigate(inboxViewRoute(category, nextSpace), category === "memories" ? { state: history.state } : undefined);
+    navigate(inboxViewRoute(category, nextSpace), { replace: true });
   }
 
   const [isMobile, setIsMobile] = useState(() =>
@@ -1006,7 +1004,7 @@ export default function ProposalInbox({
                 value,
                 label: count === undefined ? label : <>{label} <Badge>{count}</Badge></>,
               }))}
-              onChange={(next) => { if (next !== category) navigate(inboxViewRoute(next, spaceFilter)); }} />
+              onChange={(next) => { if (next !== category) navigate(inboxViewRoute(next, spaceFilter), { replace: true }); }} />
           </div>
         )}
         <div className={styles.headerActions}>

@@ -266,7 +266,7 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
         <div className={styles.topGroup}>
           <div ref={toolbarRef} className={`${styles.capsule} ${styles.toolbar}`}>
             <div className={styles.heading}>
-              <h1 id={titleId}>知识图谱</h1>
+              <h2 id={titleId}>知识图谱</h2>
               {graphReady && (
                 <span className={styles.stats} role="status">
                   {nodes.length} / {graph.nodes.length} 节点 · {graph.edges.length} 关联

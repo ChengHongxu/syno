@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useState, useSyncExternalStore } from "react";
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { Dispatch, MouseEvent, RefObject, SetStateAction } from "react";
 import { AgentIcon, BoltIcon, SettingsIcon, TrashIcon } from "../../components/icons.tsx";
 import { getCachedPrincipalSelf, getPrincipalSelf } from "../../lib/api.ts";
 import { resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
@@ -44,6 +44,7 @@ interface ShellRailProps extends SidebarTreeProps {
   onToggleRail: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
+  onOpenWorkspaceOverlay: (event: MouseEvent<HTMLAnchorElement>) => void;
   currentView: typeof NAV_ITEMS[number][0]["kind"] | "document" | "space" | "settings";
   onOpenTrash: () => void;
   inboxCounts: InboxCounts;
@@ -53,7 +54,7 @@ interface ShellRailProps extends SidebarTreeProps {
 export default memo(function ShellRail({
   token, narrow, collapsed, workspaceName, railWidth, setRailWidth, accountButtonRef,
   accountMenuOpen, onToggleAccountMenu, onToggleRail, onOpenSearch, onOpenCapture,
-  currentView, onOpenTrash, inboxCounts, settingsActive, ...tree
+  currentView, onOpenWorkspaceOverlay, onOpenTrash, inboxCounts, settingsActive, ...tree
 }: ShellRailProps) {
   const [hint, searchHint, railHint, inboxHint, graphHint] = useSyncExternalStore(
     subscribeKeybindings,
@@ -156,7 +157,9 @@ export default memo(function ShellRail({
               return (
                 <AppLink key={kind} to={to} className={styles.navItem} data-testid={`sidebar-${kind}`}
                   aria-current={currentView === kind ? "page" : undefined}
-                  aria-label={baseLabel} title={navTitle} onClick={tree.onNavigate}>
+                  aria-haspopup={kind === "home" ? undefined : "dialog"}
+                  aria-label={baseLabel} title={navTitle}
+                  onClick={kind === "home" ? tree.onNavigate : onOpenWorkspaceOverlay}>
                   <Icon />
                   {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total > 99 ? "99+" : total}</span>}
                   {inbox && total > 0 && <span className={styles.navStatusDot} data-urgent={failedTasks > 0 || undefined} aria-hidden />}

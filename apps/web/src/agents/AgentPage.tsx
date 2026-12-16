@@ -1,12 +1,9 @@
 import { Button, DialogFooter, Input, RadioGroup, Select, Tabs } from "@syno/ui";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
-import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { lazy, Suspense, useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { authHeaders, callOp } from "../lib/api.ts";
-import { XIcon } from "../components/icons.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
-import type { AgentDispatchDetail } from "../layout/shell/types.ts";
 import type { PresenceEntry } from "../editor/EditorPane.tsx";
 import { formatAgentDisplayName, TASK_STATUS_LABEL, type AgentTaskStatus, type AgentTaskView, agentDetailTab } from "./agent-tasks.ts";
 import { AGENT_TRUST_LEVELS, DISPATCH_TASK_LABEL, formatPresenceStatus, formatPrincipalAccountStatus, formatRiskLevel, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
@@ -147,36 +144,24 @@ function TrustStagePicker({ value, label, disabled, onChange }: {
   );
 }
 
-function dispatchAgentTask(agentId?: string) {
-  window.dispatchEvent(new CustomEvent<AgentDispatchDetail>("syno:open-agent-dispatch", { detail: { agentId } }));
-}
-
 interface Props {
   token: string;
-  onClose: () => void;
   onOpenPermissions?: (agentId: string) => void;
-  embedded?: boolean;
-  page?: boolean;
   presence?: PresenceEntry[];
   agentRefreshKey?: number;
-  onDispatchAgent?: (agentId?: string) => void;
+  onDispatchAgent: (agentId?: string) => void;
 }
 
 
 export default function AgentPage({
-  token, onClose, onOpenPermissions, embedded = false, page = false, presence, agentRefreshKey = 0, onDispatchAgent = dispatchAgentTask,
+  token, onOpenPermissions, presence, agentRefreshKey = 0, onDispatchAgent,
 }: Props) {
   const route = useRoute();
-  const agentsRoute = page && route.kind === "agents" ? route : null;
-  const [localAgentId, setLocalAgentId] = useState<string | null>(null);
-  const [localTab, setLocalTab] = useState("overview");
-  const [createRoute, setCreateRoute] = useState<typeof route | null>(null);
-  const [embeddedListTab, setEmbeddedListTab] = useState<"agents" | "tasks">("agents");
-  const listTab = page ? (agentsRoute?.view === "tasks" ? "tasks" : "agents") : embeddedListTab;
-  const agentId = agentsRoute?.agentId ?? (page ? null : localAgentId);
-  const detailTab = agentDetailTab(agentsRoute?.tab ?? localTab);
-  const view = agentId ? "detail" : createRoute === route ? "create" : "list";
-  useEffect(() => setCreateRoute(null), [route]);
+  const agentsRoute = route.kind === "agents" ? route : null;
+  const listTab = agentsRoute?.view === "tasks" ? "tasks" : "agents";
+  const agentId = agentsRoute?.agentId;
+  const detailTab = agentDetailTab(agentsRoute?.tab);
+  const view = agentId ? "detail" : agentsRoute?.view === "create" ? "create" : "list";
   const { data: agentData, error: agentError, refresh: refreshAgents } = useOpQuery<{ principals: AgentView[] }>(
     "principal.list", agentListBody, token,
   );
@@ -269,23 +254,15 @@ export default function AgentPage({
   }
 
   function openDetail(agent: AgentView) {
-    setCreateRoute(null);
-    if (page) navigate({ kind: "agents", agentId: agent.id });
-    else {
-      setLocalTab("overview");
-      setLocalAgentId(agent.id);
-    }
+    navigate({ kind: "agents", agentId: agent.id });
   }
 
   function backToList() {
-    setCreateRoute(null);
-    if (page) navigate({ kind: "agents" });
-    else setLocalAgentId(null);
+    navigate({ kind: "agents" });
   }
 
   return (
-    <SettingsPanelShell embedded={embedded} onClose={onClose} drawer label={page ? "Agents" : "Agent 管理"}
-      className={[styles.panel, embedded && styles.panelEmbedded, page && styles.panelPage].filter(Boolean).join(" ")}>
+    <section className={styles.panel} aria-label="Agent 管理">
       {view !== "list" && (
         <div className={styles.breadcrumb}>
           <Button type="button" variant="ghost" size="sm" onClick={backToList}>← 返回</Button>
@@ -293,7 +270,7 @@ export default function AgentPage({
       )}
       <header className={styles.header}>
         <h2 className={styles.title}>
-          {view === "list" && (page ? "Agents" : "Agent 管理")}
+          {view === "list" && "Agents"}
           {view === "create" && "新建 Agent"}
           {view === "detail" && (selected ? formatAgentDisplayName(selected.displayName, selected.trustLevel) : "Agent 详情")}
         </h2>
@@ -312,7 +289,7 @@ export default function AgentPage({
               <button
                 type="button"
                 className={styles.createBtn}
-                onClick={() => setCreateRoute(route)}
+                onClick={() => navigate({ kind: "agents", view: "create" })}
               >
                 + 新建 Agent
               </button>
@@ -334,9 +311,6 @@ export default function AgentPage({
             >
               {DISPATCH_TASK_LABEL}
             </Button>
-          )}
-          {!embedded && (
-            <button className={styles.closeBtn} onClick={onClose} aria-label="关闭"><XIcon /></button>
           )}
         </div>
       </header>
@@ -377,7 +351,7 @@ export default function AgentPage({
             className={styles.subTab}
             data-active={listTab === "agents" ? "true" : undefined}
             data-testid="agent-tab-agents"
-            onClick={() => page ? navigate({ kind: "agents" }) : setEmbeddedListTab("agents")}
+            onClick={backToList}
           >
             Agent 列表（{agents.length}）
           </button>
@@ -388,7 +362,7 @@ export default function AgentPage({
             className={styles.subTab}
             data-active={listTab === "tasks" ? "true" : undefined}
             data-testid="agent-tab-tasks"
-            onClick={() => page ? navigate({ kind: "agents", view: "tasks" }) : setEmbeddedListTab("tasks")}
+            onClick={() => navigate({ kind: "agents", view: "tasks" })}
           >
             任务队列{tasks.length > 0 ? `（${tasks.length}）` : ""}
           </button>
@@ -441,10 +415,7 @@ export default function AgentPage({
             agent={selected}
             presence={onlineById.get(selected.id)}
             tab={detailTab}
-            onTabChange={(tab) => {
-              if (page) navigate({ kind: "agents", agentId: selected.id, tab: tab === "overview" ? undefined : tab });
-              else setLocalTab(tab);
-            }}
+            onTabChange={(tab) => navigate({ kind: "agents", agentId: selected.id, tab: tab === "overview" ? undefined : tab })}
             token={token}
             onOpenPermissions={onOpenPermissions}
             onUpdated={(updated) => {
@@ -481,7 +452,7 @@ export default function AgentPage({
           />
         </Suspense>
       )}
-    </SettingsPanelShell>
+    </section>
   );
 
 }
@@ -720,7 +691,9 @@ function AgentTaskQueue({
                 <p className={styles.taskMetaLine}>
                   <span>受托：{t.assigneeName} (@{t.assigneeHandle})</span>
                   <span>· 派发人：{t.delegatedByName}</span>
-                  <span>· {t.nodeId ? "文档任务" : t.spaceId ? "空间任务" : "全局任务"}</span>
+                  {t.nodeId ? (
+                    <AppLink to={{ kind: "shortPage", nodeId: t.nodeId }}>打开任务文档 ↗</AppLink>
+                  ) : <span>· {t.spaceId ? "空间任务" : "全局任务"}</span>}
                   <span>· {formatRelativeTimeZh(t.updatedAt)}</span>
                   <code className={styles.grantId}>#{t.id.slice(-6)}</code>
                 </p>
@@ -1554,6 +1527,7 @@ function AgentDetail({
                 <li key={c.id} className={styles.changeItem}>
                   <span className={styles.changeOp}>{OP_LABEL[c.op] ?? c.op}</span>
                   <span className={styles.changeMeta}>
+                    {c.nodeId && <AppLink to={{ kind: "shortPage", nodeId: c.nodeId }}>打开关联文档 ↗</AppLink>}
                     {formatRelativeTimeZh(c.createdAt)}
                     {formatRiskLevel(c.riskClass) && <span className={styles.riskBadge} data-risk={c.riskClass}>{formatRiskLevel(c.riskClass)?.label}</span>}
                   </span>
