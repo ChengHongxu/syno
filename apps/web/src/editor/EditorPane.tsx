@@ -62,6 +62,7 @@ const TableControls = lazy(() =>
 const DocTrustBar = lazy(() =>
   import("./DocTrustBar.tsx").then((m) => ({ default: m.DocTrustBar })),
 );
+const SpaceGuidelinesModal = lazy(() => import("./SpaceGuidelinesModal.tsx"));
 const PasteMarkdownToast = lazy(() =>
   import("./PasteMarkdownToast.tsx").then((m) => ({ default: m.PasteMarkdownToast })),
 );
@@ -270,6 +271,7 @@ const EditorPane = memo(function EditorPane({
   }, [nodeId]);
 
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
+  const [guidelinesDialog, setGuidelinesDialog] = useState<{ spaceId: string; trigger: HTMLButtonElement } | null>(null);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [findBar, setFindBar] = useState<FindBarState>({
     open: false,
@@ -828,8 +830,7 @@ const EditorPane = memo(function EditorPane({
         blockTrustStats.pendingAgentBlocks > 0 ||
         blockTrustStats.evidenceBlockCount > 0 ||
         Boolean(nodeMeta.staleReason) ||
-        nodeMeta.epistemicTier === "agent_unreviewed" ||
-        (nodeMeta.reviewState && nodeMeta.reviewState !== "draft")),
+        nodeMeta.epistemicTier === "agent_unreviewed"),
   );
 
   if (collab.accessDenied) {
@@ -920,10 +921,8 @@ const EditorPane = memo(function EditorPane({
             <DocTrustBar
               key={nodeId}
               nodeId={nodeId}
-              spaceId={nodeMeta.spaceId}
               token={token}
               readOnly={isLocked}
-              embedded={embedded}
               reviewState={nodeMeta.reviewState}
               epistemicTier={nodeMeta.epistemicTier}
               staleReason={nodeMeta.staleReason}
@@ -941,6 +940,9 @@ const EditorPane = memo(function EditorPane({
               }
               onOpenInbox={onOpenInbox}
               onOpenNode={effectiveOpenNode}
+              onOpenGuidelines={nodeMeta.spaceId
+                ? (trigger) => setGuidelinesDialog({ spaceId: nodeMeta.spaceId, trigger })
+                : undefined}
               onMarkAllBlocksReviewed={() => handleMarkBlocksReviewed()}
               onReviewStateUpdated={(next) => {
                 setNodeMeta((cur) => (cur ? { ...cur, ...next } : cur));
@@ -1120,6 +1122,24 @@ const EditorPane = memo(function EditorPane({
           onError={collab.setLoadError}
         />
       </div>
+      {guidelinesDialog && (
+        <Suspense fallback={null}>
+          <SpaceGuidelinesModal
+            open
+            token={token}
+            spaceId={guidelinesDialog.spaceId}
+            readOnly={isLocked}
+            onClose={() => {
+              setGuidelinesDialog(null);
+              if (guidelinesDialog.trigger.isConnected) {
+                guidelinesDialog.trigger.focus({ preventScroll: true });
+              } else {
+                editor?.commands.focus(undefined, { scrollIntoView: false });
+              }
+            }}
+          />
+        </Suspense>
+      )}
       {!embedded && !hideMiniToc && editor && headings.length >= 2 && (
         <Suspense fallback={null}>
           <MiniToc editor={editor} bodyRef={bodyRef} headings={headings} />

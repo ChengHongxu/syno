@@ -1,4 +1,6 @@
+import { DialogFooter, Drawer, IconButton } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { XIcon } from "../components/icons.tsx";
 import { callOp } from "../lib/api.ts";
 import { scrollToAndFlashBlock } from "../editor/nodelink/node-ref.ts";
 import styles from "./NodePermissionsModal.module.css";
@@ -204,15 +206,6 @@ export function NodePermissionsModal({
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    if (embedded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [embedded, onClose]);
 
   const grantablePrincipals = useMemo(() => {
     if (!data) return [];
@@ -671,14 +664,9 @@ export function NodePermissionsModal({
               管理页面成员授权与块级权限例外
             </p>
           </div>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-            aria-label="关闭节点权限面板"
-          >
-            ×
-          </button>
+          <IconButton type="button" onClick={onClose} aria-label="关闭节点权限面板">
+            <XIcon size={16} />
+          </IconButton>
         </header>
       )}
 
@@ -711,9 +699,8 @@ export function NodePermissionsModal({
 
       {bodyContent}
 
-      <footer className={styles.footer}>
-        <span className={styles.sectionHint}>按 Esc 关闭面板</span>
-        {onOpenFullMatrix && (
+      {onOpenFullMatrix && (
+        <DialogFooter className={styles.footer}>
           <button
             type="button"
             className={styles.ghostBtn}
@@ -724,8 +711,8 @@ export function NodePermissionsModal({
           >
             完整权限管理 ↗
           </button>
-        )}
-      </footer>
+        </DialogFooter>
+      )}
     </>
   );
 
@@ -738,11 +725,8 @@ export function NodePermissionsModal({
   }
 
   return (
-    <>
-      <div className={styles.backdrop} onClick={onClose} aria-hidden />
-      <aside className={styles.drawer} role="dialog" aria-modal="true" aria-label="节点权限与块级例外">
-        {form}
-      </aside>
-    </>
+    <Drawer open onClose={onClose} showCloseButton={false} className={styles.drawer} aria-label="节点权限与块级例外">
+      {form}
+    </Drawer>
   );
 }

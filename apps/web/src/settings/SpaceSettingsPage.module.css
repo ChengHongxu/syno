@@ -45,7 +45,7 @@
 .iconField {
   display: grid;
   gap: var(--space-xs);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 500;
 }
 
@@ -81,6 +81,22 @@
   display: grid;
   align-content: start;
   gap: var(--space-xs);
+  font-size: var(--text-md);
+}
+
+.page :is(:global(.input), :global(.input-label), :global(.select-label), :global(.select-trigger)),
+.tags input {
+  font-size: var(--text-md);
+}
+
+.formActions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.formActions > :global(.btn) {
   font-size: var(--text-sm);
 }
 

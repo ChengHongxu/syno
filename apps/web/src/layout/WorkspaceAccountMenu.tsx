@@ -104,7 +104,7 @@ export default function WorkspaceAccountMenu({
       </div>
       <hr className={styles.divider} />
       <div className={styles.section}>
-        <AppLink to={{ kind: "settings", section: "preferences" }} className={styles.menuItem}
+        <AppLink to={{ kind: "settings", section: "account" }} className={styles.menuItem}
           data-testid="workspace-menu-settings" onClick={onOpenSettings}>
           <SettingsIcon className={styles.itemIcon} />个人设置
         </AppLink>

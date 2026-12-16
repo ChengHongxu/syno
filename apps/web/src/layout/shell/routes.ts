@@ -24,11 +24,14 @@ export function toInboxTab(category: Extract<Route, { kind: "inbox" }>["category
 
 export function readInspectorTab(panel?: string): InspectorTab | null {
   switch (panel) {
-    case "outline": case "backlinks": case "comments": case "activity": case "history": return panel;
+    case "outline": case "backlinks": case "comments": case "activity": return panel;
     case "audit": return "activity";
-    case "revisions": return "history";
     default: return null;
   }
+}
+
+export function isRevisionHistoryPanel(panel?: string): boolean {
+  return panel === "history" || panel === "revisions";
 }
 
 export function pageRoute(node: Pick<NavNode, "id" | "spaceId">, blockId?: string | null): PageRoute {

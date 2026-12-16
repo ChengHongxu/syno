@@ -37,6 +37,7 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
 }) {
   const [identity, setIdentity] = useState<{ name: string; icon: string | null }>();
   const [defaults, setDefaults] = useState<Pick<ManagedSpace, "defaultTags" | "defaultSensitivity">>();
+  const [defaultsResetKey, setDefaultsResetKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ section: FeedbackSection; text: string; error?: boolean }>();
   const currentIdentity = identity ?? { name: space.name, icon: space.icon ?? null };
@@ -51,9 +52,9 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
     return <p className={`${shared.feedback} ${feedback.error ? shared.error : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>;
   }
 
-  async function save(event: FormEvent, section: FeedbackSection, fields: SpaceFields, reset: () => void, message: string) {
+  async function save(event: FormEvent, section: "identity" | "defaults", fields: SpaceFields, changed: boolean, reset: () => void, message: string) {
     event.preventDefault();
-    if (saving || fields.name === "") return;
+    if (!changed || saving || fields.name === "") return;
     setSaving(true);
     setFeedback(undefined);
     try {
@@ -75,29 +76,43 @@ function SpaceSettingsSections({ token, space, lastActive, onSpaceChanged, onSpa
     <>
       <section className={shared.section} aria-label="基本信息">
         <h2 className={shared.sectionTitle}>基本信息</h2>
-        <form className={shared.form} onSubmit={(event) => void save(event, "identity", nextIdentity, () => setIdentity(undefined), "已保存基本信息。")}>
+        <form className={shared.form} onSubmit={(event) => void save(event, "identity", nextIdentity, identityChanged, () => setIdentity(undefined), "已保存基本信息。")}>
           <div className={styles.identityFields}>
             <SpaceIconField icon={currentIdentity.icon} disabled={saving} onChange={(icon) => setIdentity({ ...currentIdentity, icon })} />
             <Input label={`${SPACE_LABEL}名称`} value={currentIdentity.name} maxLength={200} required disabled={saving}
               onChange={(event) => setIdentity({ ...currentIdentity, name: event.target.value })} />
           </div>
-          <Button type="submit" variant="primary" disabled={saving || !nextIdentity.name || !identityChanged}>保存基本信息</Button>
+          {identityChanged && (
+            <div className={styles.formActions}>
+              <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => { setIdentity(undefined); setFeedback(undefined); }}>取消</Button>
+              <Button type="submit" variant="primary" disabled={saving || !nextIdentity.name}>保存基本信息</Button>
+            </div>
+          )}
           {feedbackFor("identity")}
         </form>
       </section>
       <section className={shared.section} aria-label="默认属性">
         <h2 className={shared.sectionTitle}>默认属性</h2>
-        <form className={shared.form} onSubmit={(event) => void save(event, "defaults", currentDefaults, () => setDefaults(undefined), "已保存默认属性。")}>
+        <form className={shared.form} onSubmit={(event) => void save(event, "defaults", currentDefaults, defaultsChanged, () => setDefaults(undefined), "已保存默认属性。")}>
           <div className={shared.fields}>
             <div className={styles.tags}>
               <span>默认继承标签</span>
-              <TagInput token={token} value={currentDefaults.defaultTags} label="默认继承标签" disabled={saving}
+              <TagInput key={defaultsResetKey} token={token} value={currentDefaults.defaultTags} label="默认继承标签" disabled={saving}
                 onChange={(defaultTags) => setDefaults({ ...currentDefaults, defaultTags })} />
             </div>
             <Select label="默认敏感度" value={currentDefaults.defaultSensitivity} options={SENSITIVITY_OPTIONS} disabled={saving}
               onChange={(value) => setDefaults({ ...currentDefaults, defaultSensitivity: value as ManagedSpace["defaultSensitivity"] })} />
           </div>
-          <Button type="submit" disabled={saving || !defaultsChanged}>保存默认属性</Button>
+          {defaultsChanged && (
+            <div className={styles.formActions}>
+              <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={() => {
+                setDefaults(undefined);
+                setDefaultsResetKey((key) => key + 1);
+                setFeedback(undefined);
+              }}>取消</Button>
+              <Button type="submit" disabled={saving}>保存默认属性</Button>
+            </div>
+          )}
           {feedbackFor("defaults")}
         </form>
       </section>

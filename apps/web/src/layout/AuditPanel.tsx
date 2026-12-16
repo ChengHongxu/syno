@@ -1,9 +1,8 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { formatReviewState, UNTITLED_PAGE_LABEL } from "../lib/domain-labels.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { getOpQuery, type QuerySnapshot } from "../state/queryStore.ts";
-import { DocumentPanel } from "./DocumentPanel.tsx";
 import { aggregateInspectorActivity, type InspectorActivity } from "./inspector-activity.ts";
 import styles from "./AuditPanel.module.css";
 
@@ -48,19 +47,9 @@ export interface AuditPanelProps {
   token: string;
   nodeId: string | null;
   nodeTitle: string | null;
-  narrow?: boolean;
-  onClose?: () => void;
-  onOpenHistory?: () => void;
   onSelectNode?: (nodeId: string) => void;
-  embeddedTab?: "activity" | "backlinks";
+  embeddedTab: "activity" | "backlinks";
 }
-
-type TabId = "updates" | "backlinks";
-
-const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
-  { id: "updates", label: "动态" },
-  { id: "backlinks", label: "反链" },
-];
 
 const NOOP = () => {};
 const idleSnapshot = { loading: false };
@@ -270,22 +259,17 @@ function backlinkKindLabel(kind?: string, targetBlockId?: string | null, fieldNa
 
 /**
  * 右侧页面动态与反链面板：
- * 提供按日期分组的中文变更动态（可一键跳转全屏版本历史）以及实时反链/出链关系。
+ * 提供按日期分组的变更动态以及实时反链/出链关系。
  */
 export default function AuditPanel({
   token,
   nodeId,
   nodeTitle,
-  narrow,
-  onClose,
-  onOpenHistory,
   onSelectNode,
   embeddedTab,
 }: AuditPanelProps) {
-  const [tab, setTab] = useState<TabId>("updates");
-  const selectedTab = embeddedTab === "activity" ? "updates" : embeddedTab ?? tab;
-  const changesNode = embeddedTab !== "backlinks" ? nodeId : null;
-  const linksNode = embeddedTab !== "activity" ? nodeId : null;
+  const changesNode = embeddedTab === "activity" ? nodeId : null;
+  const linksNode = embeddedTab === "backlinks" ? nodeId : null;
   const { data: directory } = useAuditQuery<{ principals: PrincipalView[] }>("principal.list", changesNode ? {} : null, token);
   const { data: activity, error: activityError } = useAuditQuery<{ changes: ChangeView[] }>(
     "change.list", changesNode ? { nodeId: changesNode, limit: 50 } : null, token,
@@ -319,18 +303,15 @@ export default function AuditPanel({
     [edges],
   );
 
-  const totalLinksCount = (backlinks?.length ?? 0) + outgoingLinked.length + outgoingUncreated.length;
-
-  const body = (
-    <div className={styles.body} role={embeddedTab ? undefined : "tabpanel"}>
-      {selectedTab === "updates" ? (
+  return (
+    <div className={styles.body}>
+      {embeddedTab === "activity" ? (
         <UpdatesList
           changes={changes}
           principals={principals}
           nodeId={nodeId}
           nodeTitle={nodeTitle}
           failed={!activity && Boolean(activityError)}
-          onOpenHistory={onOpenHistory}
         />
       ) : (
         <BacklinksTab
@@ -344,52 +325,6 @@ export default function AuditPanel({
       )}
     </div>
   );
-
-  if (embeddedTab) return body;
-
-  return (
-    <DocumentPanel
-      narrow={Boolean(narrow)}
-      aria-label="页面动态"
-      data-testid="audit-drawer"
-      onClose={onClose ?? NOOP}
-      className={styles.panel}
-      data-narrow={narrow ? "true" : undefined}
-    >
-      <header className={styles.header}>
-        <h2 className={styles.headerTitle}>页面动态</h2>
-        <button
-          type="button"
-          className={styles.closeBtn}
-          aria-label="关闭页面动态"
-          title="关闭页面动态"
-          onClick={() => onClose?.()}
-        >
-          »
-        </button>
-      </header>
-
-      <div className={styles.tabs} role="tablist" aria-label="页面动态视图">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            className={styles.tab}
-            onClick={() => setTab(t.id)}
-          >
-            <span>{t.label}</span>
-            {t.id === "backlinks" && totalLinksCount > 0 && (
-              <span className={styles.tabCount}>{totalLinksCount}</span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {body}
-    </DocumentPanel>
-  );
 }
 
 function UpdatesList({
@@ -398,14 +333,12 @@ function UpdatesList({
   nodeId,
   nodeTitle,
   failed,
-  onOpenHistory,
 }: {
   changes: ChangeView[] | null;
   principals: Map<string, PrincipalView>;
   nodeId: string | null;
   nodeTitle: string | null;
   failed: boolean;
-  onOpenHistory?: () => void;
 }) {
   const groups = useMemo(() => {
     if (!changes?.length) return [];
@@ -458,26 +391,9 @@ function UpdatesList({
                     {isAgent ? "AI" : name.slice(0, 1)}
                   </span>
                   <span className={styles.meta}>
-                    <span className={styles.summaryRow}>
-                      <span className={styles.summaryText}>
-                        <span className={styles.who}>{name}</span>
-                        <span>{summary}</span>
-                      </span>
-                      {onOpenHistory && item.kind === "entry" && (
-                        <span className={styles.historyHint}>
-                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
-                            <path
-                              d="M8 4.8V8.2L10.4 9.6"
-                              stroke="currentColor"
-                              strokeWidth="1.4"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                          <span>查看历史</span>
-                        </span>
-                      )}
+                    <span className={styles.summaryText}>
+                      <span className={styles.who}>{name}</span>
+                      <span>{summary}</span>
                     </span>
                     <span className={styles.time}>{timeStr}</span>
                     {detail && <span className={styles.detailNote}>{detail}</span>}
@@ -487,9 +403,9 @@ function UpdatesList({
 
               if (item.kind === "group") {
                 return (
-                  <li key={c.id} className={styles.listRow}>
+                  <li key={c.id}>
                     <details>
-                      <summary className={`${styles.entryBtn} ${styles.groupToggle}`}>{content}</summary>
+                      <summary className={styles.groupToggle}>{content}</summary>
                       <ul className={styles.groupDetails}>
                         {item.entries.map((entry) => {
                           const { summary: action, detail: note } = describeChange(entry);
@@ -501,28 +417,13 @@ function UpdatesList({
                           );
                         })}
                       </ul>
-                      {onOpenHistory && (
-                        <button type="button" className={styles.groupHistory} onClick={onOpenHistory}>查看历史</button>
-                      )}
                     </details>
                   </li>
                 );
               }
 
               return (
-                <li key={c.id} className={styles.listRow}>
-                  {onOpenHistory ? (
-                    <button
-                      type="button"
-                      className={styles.entryBtn}
-                      onClick={() => onOpenHistory()}
-                    >
-                      {content}
-                    </button>
-                  ) : (
-                    <div className={styles.entryCard}>{content}</div>
-                  )}
-                </li>
+                <li key={c.id} className={styles.entryCard}>{content}</li>
               );
             })}
           </ul>
