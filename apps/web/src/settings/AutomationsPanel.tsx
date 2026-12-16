@@ -4,7 +4,7 @@
 import { Button, Select } from "@syno/ui";
 import { useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { callOp, SynoApiError } from "../lib/api.ts";
+import { callOp, invalidateOpCache, SynoApiError } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { formatRelativeTimeZh } from "../lib/page-identity.ts";
 import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
@@ -67,6 +67,8 @@ const ACTION_CONFIG_TEMPLATES: Record<ActionType, string> = {
 };
 
 type AutomationPolicy = { scheduledDispatchEnabled: boolean; canManage: boolean };
+
+const automationLists = ["automation.list", "automation.listRuns"];
 
 const RUN_STATUS_LABELS: Record<AutomationRun["status"], string> = {
   success: "成功",
@@ -175,7 +177,7 @@ export default function AutomationsPanel({
       setDescription("");
       setShowCreate(false);
       setNotice("已创建自动化规则");
-      await refreshRules({ fresh: true });
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建自动化规则失败");
     } finally {
@@ -192,7 +194,7 @@ export default function AutomationsPanel({
         { ruleId: rule.id, enabled: !rule.enabled },
         token,
       );
-      await refreshRules({ fresh: true });
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新规则状态失败");
     } finally {
@@ -215,7 +217,7 @@ export default function AutomationsPanel({
         token,
       );
       setNotice(`规则「${rule.name}」执行${RUN_STATUS_LABELS[res.run.status]}：${res.run.summary}`);
-      await Promise.all([refreshRules({ fresh: true }), refreshRuns({ fresh: true })]);
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "运行自动化规则失败");
     } finally {
@@ -230,7 +232,7 @@ export default function AutomationsPanel({
       await callOp("automation.delete", { ruleId: rule.id }, token);
       if (selectedRuleId === rule.id) setSelectedRuleId(null);
       setNotice(`已删除规则「${rule.name}」`);
-      await refreshRules({ fresh: true });
+      invalidateOpCache(token, automationLists);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除规则失败");
     } finally {

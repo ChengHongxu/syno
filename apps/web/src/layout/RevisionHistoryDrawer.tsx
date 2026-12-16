@@ -1,7 +1,7 @@
 import { EmptyState } from "@syno/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { callOp } from "../lib/api.ts";
+import { callOp, invalidateOpCache } from "../lib/api.ts";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { getOpQuery, type QuerySnapshot } from "../state/queryStore.ts";
 import { HistoryIcon, XIcon } from "../components/icons.tsx";
@@ -686,7 +686,7 @@ function RevisionHistory({
   onClose,
 }: RevisionHistoryDrawerProps) {
   const listQuery = nodeId ? getOpQuery<RevisionList>("node.listRevisions", { nodeId, limit: 50 }, token) : undefined;
-  const { data: revisionData, error: listError } = useSyncExternalStore<QuerySnapshot<RevisionList>>(
+  const { data: revisionData, error: listError, loading: listLoading } = useSyncExternalStore<QuerySnapshot<RevisionList>>(
     listQuery?.subscribe ?? idleSubscribe, listQuery?.getSnapshot ?? getIdleSnapshot,
   );
   const revisions = revisionData?.revisions ?? emptyRevisions;
@@ -817,12 +817,13 @@ function RevisionHistory({
 
   // 筛选切换后若当前选中项不可见，自动切到筛选列表第一项
   useEffect(() => {
+    if (listLoading) return;
     if (revisionData && revisions.length === 0) setSelectedId(null);
     if (filteredRevisions.length === 0) return;
     if (!selectedId || !filteredRevisions.some((r) => r.id === selectedId)) {
       setSelectedId(filteredRevisions[0]!.id);
     }
-  }, [filteredRevisions, revisionData, revisions.length, selectedId]);
+  }, [filteredRevisions, listLoading, revisionData, revisions.length, selectedId]);
 
   // 计算对比基准版本：优先与上一版本对比；若当前是最早版本，则与最新版本对比
   const compareTargetId = useMemo(() => {
@@ -929,7 +930,6 @@ function RevisionHistory({
       );
       setLabelDraft("");
       setBanner({ kind: "ok", text: "已保存当前版本快照" });
-      await listQuery?.refresh({ fresh: true });
       setSelectedId(res.revision.id);
     } catch (err) {
       setBanner({
@@ -956,8 +956,9 @@ function RevisionHistory({
       );
       setConfirmRestore(false);
       setBanner({ kind: "ok", text: "已恢复到所选版本，并保留恢复前备份" });
+      // callOp 已按写入响应失效版本列表和反链，这里补上动态和边列表。
+      invalidateOpCache(token, ["change.list", "node.edges"]);
       onRestored(res.node);
-      await listQuery?.refresh({ fresh: true });
       setSelectedId(res.restoreRevisionId);
     } catch (err) {
       setBanner({

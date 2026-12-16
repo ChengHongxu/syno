@@ -413,14 +413,6 @@
 }
 
 
-.empty {
-  padding: var(--space-2xl) var(--space-sm);
-  text-align: center;
-  font-size: var(--text-sm);
-  line-height: 1.65;
-  color: var(--ink-3);
-}
-
 .errMsg {
   padding: var(--space-sm);
   border-radius: var(--radius-sm);

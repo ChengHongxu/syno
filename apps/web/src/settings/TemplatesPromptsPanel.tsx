@@ -4,7 +4,7 @@
 import { Select } from "@syno/ui";
 import { useId, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { callOp } from "../lib/api.ts";
+import { callOp, invalidateOpCache } from "../lib/api.ts";
 import { SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { useOpQuery } from "../state/queryStore.ts";
 import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
@@ -69,7 +69,7 @@ export default function TemplatesPromptsPanel({
 
   // ── 模板状态 ──
   const queryScope = spaceId ? { spaceId } : {};
-  const { data: templateData, error: templateError, refresh: refreshTemplates } = useOpQuery<{ templates: WorkspaceTemplate[] }>(
+  const { data: templateData, error: templateError } = useOpQuery<{ templates: WorkspaceTemplate[] }>(
     "template.list", queryScope, token,
   );
   const templates = templateData?.templates ?? [];
@@ -89,7 +89,7 @@ export default function TemplatesPromptsPanel({
   const [instBusy, setInstBusy] = useState(false);
 
   // ── Prompt 状态 ──
-  const { data: promptData, error: promptError, refresh: refreshPrompts } = useOpQuery<{ prompts: CustomPrompt[] }>(
+  const { data: promptData, error: promptError } = useOpQuery<{ prompts: CustomPrompt[] }>(
     "prompt.list", queryScope, token,
   );
   const prompts = promptData?.prompts ?? [];
@@ -151,7 +151,7 @@ export default function TemplatesPromptsPanel({
       setTplDesc("");
       setShowTplForm(false);
       setNotice("已创建页面模板");
-      await refreshTemplates({ fresh: true });
+      invalidateOpCache(token, ["template.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建页面模板失败");
     } finally {
@@ -197,7 +197,7 @@ export default function TemplatesPromptsPanel({
     try {
       await callOp("template.delete", { templateId: tpl.id }, token);
       setNotice(`已删除模板「${tpl.name}」`);
-      await refreshTemplates({ fresh: true });
+      invalidateOpCache(token, ["template.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除模板失败");
     }
@@ -237,7 +237,7 @@ export default function TemplatesPromptsPanel({
       setPDesc("");
       setShowPromptForm(false);
       setNotice("已保存自定义 Prompt，并自动同步至 MCP prompts/list");
-      await refreshPrompts({ fresh: true });
+      invalidateOpCache(token, ["prompt.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存自定义 Prompt 失败");
     } finally {
@@ -264,7 +264,7 @@ export default function TemplatesPromptsPanel({
     try {
       await callOp("prompt.delete", { promptId: p.id }, token);
       setNotice(`已删除 Prompt「${p.title}」`);
-      await refreshPrompts({ fresh: true });
+      invalidateOpCache(token, ["prompt.list"]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除 Prompt 失败");
     }

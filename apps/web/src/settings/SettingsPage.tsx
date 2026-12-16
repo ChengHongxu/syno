@@ -208,9 +208,9 @@ export function SettingsPage({
                 onClose={close} onNavigateNode={onNavigateNode ? navigateNode : undefined} onPermissionsChanged={onDataChanged} />
             )}
             {section === "webhooks" && <WebhookPanel token={token} embedded onClose={close} />}
-            {section === "automations" && <AutomationsPanel token={token} spaceId={spaceId} spaceName={spaceName} />}
+            {section === "automations" && <AutomationsPanel key={spaceId ?? ""} token={token} spaceId={spaceId} spaceName={spaceName} />}
             {section === "templates" && (
-              <TemplatesPromptsPanel token={token} spaceId={spaceId} spaceName={spaceName} onDataChanged={onDataChanged ?? noop}
+              <TemplatesPromptsPanel key={spaceId ?? ""} token={token} spaceId={spaceId} spaceName={spaceName} onDataChanged={onDataChanged ?? noop}
                 onNavigateNode={onNavigateNode ?? noop} onClose={close} />
             )}
             {section === "mcpApps" && <McpAppsPanel token={token} />}

@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
 import { callOp } from "../lib/api.ts";
-import { useOpQuery } from "../state/queryStore.ts";
+import { getOpQuery, useOpQuery } from "../state/queryStore.ts";
 import { SettingsPanelHeader } from "./SettingsPanelShell.tsx";
 import sharedStyles from "./SettingsPanelShared.module.css";
 import styles from "./McpAppsPanel.module.css";
@@ -23,6 +23,8 @@ interface McpAppExtension {
   allowedOps: string[];
   enabled: boolean;
 }
+
+type McpAppList = { apps: McpAppExtension[] };
 
 const COMMON_ALLOWED_OPS: ReadonlyArray<{ op: string; label: string }> = [
   { op: "node.list", label: "node.list（只读）" },
@@ -49,7 +51,7 @@ export interface McpAppsPanelProps {
 }
 
 export default function McpAppsPanel({ token }: McpAppsPanelProps) {
-  const { data, error: readError, refresh } = useOpQuery<{ apps: McpAppExtension[] }>("mcpApp.list", {}, token);
+  const { data, error: readError, refresh } = useOpQuery<McpAppList>("mcpApp.list", {}, token);
   const apps = data?.apps ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +156,12 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
     setBusyId(app.id);
     setError(null);
     try {
-      await callOp("mcpApp.update", { appId: app.id, enabled: !app.enabled }, token);
+      const { app: updated } = await callOp<{ app: McpAppExtension }>(
+        "mcpApp.update", { appId: app.id, enabled: !app.enabled }, token,
+      );
+      getOpQuery<McpAppList>("mcpApp.list", {}, token).updateData((current) => ({
+        apps: (current?.apps ?? apps).map((item) => item.id === updated.id ? updated : item),
+      }));
       await refresh({ fresh: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新组件状态失败");
@@ -168,6 +175,9 @@ export default function McpAppsPanel({ token }: McpAppsPanelProps) {
     setError(null);
     try {
       await callOp("mcpApp.delete", { appId: app.id }, token);
+      getOpQuery<McpAppList>("mcpApp.list", {}, token).updateData((current) => ({
+        apps: (current?.apps ?? apps).filter((item) => item.id !== app.id),
+      }));
       setNotice(`已删除 MCP App「${app.name}」`);
       await refresh({ fresh: true });
     } catch (err) {
