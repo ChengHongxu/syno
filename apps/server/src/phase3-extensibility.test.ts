@@ -106,7 +106,7 @@ before(async () => {
   await queryFixture(
     pool,
     `insert into principals (id, workspace_id, kind, handle, display_name, status)
-     values ($1, $2, 'human', 'owner', '工作空间管理员', 'active')`,
+     values ($1, $2, 'human', 'owner', '工作区管理员', 'active')`,
     [ownerId, wsId],
   );
   await queryFixture(
@@ -430,6 +430,39 @@ test("2. node.graph 返回 ACL 过滤后的图谱节点与边，并剔除源自 
   };
   assert.ok(!agentFullGraph.nodes.some((n) => n.id === docSecretId));
   assert.ok(!agentFullGraph.edges.some((e) => e.srcNode === docAlphaId && e.dstNode === docGammaId));
+});
+
+test("node.graph 在全局上限前排除无边记录，保留有入边或出边的记录与局部中心", async (t) => {
+  const collectionId = ulid();
+  const sourceId = ulid();
+  const targetId = ulid();
+  const orphanId = ulid();
+  await queryFixture(pool, `
+    insert into nodes (id, workspace_id, space_id, parent_id, type, title, sort_key, created_by, updated_by, updated_at)
+    values ($1, $5, $6, null, 'collection', '图谱记录库', 'a0', $7, $7, now() + interval '1 hour'),
+           ($2, $5, $6, $1, 'record', '出边记录', 'a0', $7, $7, now() + interval '1 hour'),
+           ($3, $5, $6, $1, 'record', '入边记录', 'a1', $7, $7, now() + interval '1 hour'),
+           ($4, $5, $6, $1, 'record', '无边记录', 'a2', $7, $7, now() + interval '2 hours')
+  `, [collectionId, sourceId, targetId, orphanId, wsId, spacePublicId, ownerId]);
+  t.after(async () => {
+    await queryFixture(pool, "delete from nodes where id = $1", [collectionId]);
+  });
+  await queryFixture(pool, `
+    insert into edges (workspace_id, src_node, dst_node, kind, created_by)
+    values ($1, $2, $3, 'rel_field', $4)
+  `, [wsId, sourceId, targetId, ownerId]);
+
+  type Graph = {
+    nodes: Array<{ id: string; degree: number }>;
+    edges: Array<{ srcNode: string; dstNode: string; kind: string }>;
+  };
+  const global = await registry.execute("node.graph", { limit: 3 }, makeCtx(ownerRow)) as Graph;
+  assert.deepEqual(new Set(global.nodes.map((node) => node.id)), new Set([collectionId, sourceId, targetId]));
+  assert.deepEqual(global.edges, [{ srcNode: sourceId, dstNode: targetId, kind: "rel_field" }]);
+
+  const local = await registry.execute("node.graph", { centerNodeId: orphanId }, makeCtx(ownerRow)) as Graph;
+  assert.deepEqual(local.nodes.map(({ id, degree }) => ({ id, degree })), [{ id: orphanId, degree: 0 }]);
+  assert.deepEqual(local.edges, []);
 });
 
 test("3. automation.create / run（set_prop & dispatch_agent）/ listRuns 与 Outbox 防环求值", async () => {

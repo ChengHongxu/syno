@@ -251,7 +251,7 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
             {graphReady && (
               <>
                 <span>显示 {nodes.length} / 共 {graph.nodes.length} 个页面 · {graph.edges.length} 条关联</span>
-                {hiddenCount > 0 && <span>已隐藏 {hiddenCount} 个孤立页面</span>}
+                {hiddenCount > 0 && <span>默认隐藏 {hiddenCount} 个无可见关联的页面，仍保留在空间中</span>}
                 {graph.nodes.length === GRAPH_LIMIT && <span>已达 {GRAPH_LIMIT} 个页面的图谱上限</span>}
               </>
             )}
@@ -348,34 +348,40 @@ function GraphWorkspace({ token, spaceId, activeNodeId, initialMode, onOpenNode,
                 ))}
               </g>
               <g transform={transform}>
-                {nodes.map((node) => (
-                  <g key={node.id} className={styles.node} role="button" tabIndex={0} aria-label={`打开${node.title}`}
-                    transform={`translate(${node.x} ${node.y})`} data-tone={nodeTone(node)} data-dim={isDim(node.id) || undefined}
-                    onPointerEnter={(event) => { if (event.pointerType !== "touch") setHover({ layout, id: node.id }); }}
-                    onPointerLeave={() => setHover((current) => current?.id === node.id ? undefined : current)}
-                    onFocus={(event) => {
-                      if (!event.currentTarget.matches(":focus-visible")) return;
-                      setFocus({ layout, id: node.id });
-                      const x = node.x * view.scale + view.tx;
-                      const y = node.y * view.scale + view.ty;
-                      if (x < 0 || x > size.width || y < 0 || y > size.height) {
-                        setCamera({ layout, view: { ...view, tx: size.width / 2 - node.x * view.scale, ty: size.height / 2 - node.y * view.scale } });
-                      }
-                    }}
-                    onBlur={() => setFocus(undefined)}
-                    onPointerDown={(event) => { event.stopPropagation(); startDrag(event, node); }}
-                    onClick={(event) => { if (event.detail === 0) openNode(node); }}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter" && event.key !== " ") return;
-                      event.preventDefault();
-                      openNode(node);
-                    }}>
-                    {node.reviewState === "verified" && node.type !== "collection" && <circle className={styles.verifiedRing} r={node.r + 4} />}
-                    <circle className={styles.focusRing} r={node.r + NODE_HALO}
-                      data-marked={(node.id === activeNodeId || matchesById.has(node.id)) || undefined} />
-                    <circle className={styles.dot} r={node.r} />
-                  </g>
-                ))}
+                {nodes.map((node) => {
+                  const tone = nodeTone(node);
+                  return (
+                    <g key={node.id} className={styles.node} role="button" tabIndex={0}
+                      aria-label={`打开${node.title}${tone === "doc" ? "" : `，${LEGEND[tone]}`}`}
+                      transform={`translate(${node.x} ${node.y})`} data-tone={tone} data-dim={isDim(node.id) || undefined}
+                      onPointerEnter={(event) => { if (event.pointerType !== "touch") setHover({ layout, id: node.id }); }}
+                      onPointerLeave={() => setHover((current) => current?.id === node.id ? undefined : current)}
+                      onFocus={(event) => {
+                        if (!event.currentTarget.matches(":focus-visible")) return;
+                        setFocus({ layout, id: node.id });
+                        const x = node.x * view.scale + view.tx;
+                        const y = node.y * view.scale + view.ty;
+                        if (x < 0 || x > size.width || y < 0 || y > size.height) {
+                          setCamera({ layout, view: { ...view, tx: size.width / 2 - node.x * view.scale, ty: size.height / 2 - node.y * view.scale } });
+                        }
+                      }}
+                      onBlur={() => setFocus(undefined)}
+                      onPointerDown={(event) => { event.stopPropagation(); startDrag(event, node); }}
+                      onClick={(event) => { if (event.detail === 0) openNode(node); }}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        openNode(node);
+                      }}>
+                      {(tone === "verified" || tone === "stale") && <circle className={styles.reviewRing} r={node.r + 4} />}
+                      <circle className={styles.focusRing} r={node.r + NODE_HALO}
+                        data-marked={(node.id === activeNodeId || matchesById.has(node.id)) || undefined} />
+                      {tone === "collection" ? (
+                        <rect className={styles.dot} x={-node.r} y={-node.r} width={node.r * 2} height={node.r * 2} rx={node.r / 3} />
+                      ) : <circle className={styles.dot} r={node.r} />}
+                    </g>
+                  );
+                })}
               </g>
             </>
           )}

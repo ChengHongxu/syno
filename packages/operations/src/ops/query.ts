@@ -486,6 +486,7 @@ export const nodeGraph = defineOp({
   title: "查询知识关系图谱",
   description:
     "返回当前主体有查看权限的节点与物化关系边（支持全工作区、单空间或指定中心节点 1-3 跳局部图谱）。" +
+    "未指定中心节点时，省略没有关联边的数据库记录。" +
     "自动过滤无权节点及源自/指向 block_acl deny_read 受保护块的边。",
   input: z.object({
     spaceId: z.string().min(1).optional(),
@@ -639,6 +640,11 @@ export const nodeGraph = defineOp({
             and n.deleted_at is null
             and ($2::text is null or n.space_id = $2)
             and ${canView(4, "n")}
+            and (n.type <> 'record'
+              or exists (select 1 from edges e
+                          where e.workspace_id = n.workspace_id and e.src_node = n.id and e.dst_node <> n.id)
+              or exists (select 1 from edges e
+                          where e.workspace_id = n.workspace_id and e.dst_node = n.id and e.src_node <> n.id))
           order by n.updated_at desc, n.id desc
           limit $3`,
         [wsId, input.spaceId ?? null, input.limit, ...subjects],

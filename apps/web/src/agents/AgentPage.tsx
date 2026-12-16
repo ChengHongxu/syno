@@ -174,8 +174,14 @@ export default function AgentPage({
   useEffect(() => setCreateRoute(null), [route]);
   const [agents, setAgents] = useState<AgentView[]>([]);
   const selected = agents.find((agent) => agent.id === agentId);
+  const onlineById = new Map(presence?.filter((entry) => entry.kind === "agent").map((entry) => [entry.principalId, entry]));
+  const enabledAgents = agents.filter((agent) => agent.status === "active");
+  const onlineEnabledCount = enabledAgents.filter((agent) => onlineById.has(agent.id)).length;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const freezeImpact = loading ? "正在读取已启用的 Agent 数量。"
+    : error ? "暂时无法读取已启用的 Agent 数量。"
+    : `当前共有 ${enabledAgents.length} 个已启用 Agent（${presence ? `其中 ${onlineEnabledCount} 个在线` : "在线数量暂不可用"}）。`;
   const [quickStartOpen, setQuickStartOpen] = useState(false);
 
   const [freezeState, setFreezeState] = useState<AgentsFrozenState | null>(null);
@@ -421,7 +427,7 @@ export default function AgentPage({
         {view === "list" && listTab === "agents" && (
           <AgentList
             agents={agents}
-            presence={presence}
+            onlineById={onlineById}
             loading={loading}
             error={error}
             onRetry={loadAgents}
@@ -459,7 +465,7 @@ export default function AgentPage({
           <AgentDetail
             key={selected.id}
             agent={selected}
-            presence={presence?.find((entry) => entry.kind === "agent" && entry.principalId === selected.id)}
+            presence={onlineById.get(selected.id)}
             tab={detailTab}
             onTabChange={(tab) => {
               if (page) navigate({ kind: "agents", agentId: selected.id, tab: tab === "overview" ? undefined : tab });
@@ -476,7 +482,7 @@ export default function AgentPage({
       <ConfirmDialog
         open={freezeConfirmOpen}
         title="确认全局急停冻结所有 Agent"
-        message={"开启后，当前工作区内所有 Agent 的一切写操作（含提案提交）将被立即拦截拒绝。\n人类成员的编辑与审批不受影响，可随时解除冻结。"}
+        message={`${freezeImpact}\n开启后，当前工作区内所有 Agent 的一切写操作（含提案提交）将被立即拦截拒绝。\n人类成员的编辑与审批不受影响，可随时解除冻结。`}
         confirmLabel="立即全局冻结"
         danger
         prompt={{
@@ -507,10 +513,10 @@ export default function AgentPage({
 /* ── List ─────────────────────────────────────────────────────── */
 
 function AgentList({
-  agents, presence, loading, error, onRetry, onSelect,
+  agents, onlineById, loading, error, onRetry, onSelect,
 }: {
   agents: AgentView[];
-  presence?: PresenceEntry[];
+  onlineById: ReadonlyMap<string, PresenceEntry>;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -518,7 +524,6 @@ function AgentList({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "online" | "active" | "suspended">("all");
-  const onlineById = new Map(presence?.filter((entry) => entry.kind === "agent").map((entry) => [entry.principalId, entry]));
   const visibleAgents = agents.filter((agent) => (
     `${agent.displayName} @${agent.handle} ${agent.agentKind ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()) &&
     (filter === "all" || (filter === "online" ? onlineById.has(agent.id) : agent.status === filter))

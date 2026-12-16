@@ -213,10 +213,7 @@ export default function ProposalInbox({
   const [promotions, setPromotions] = useState<{ token: string; levels: Map<string, number> }>();
 
   const orderedSpaceOptions = useMemo(
-    () => orderInboxSpaceOptions(spaces, activeSpaceId).map((space) => ({
-      ...space,
-      name: space.isCurrent ? `${space.name}（当前${SPACE_LABEL}）` : space.name,
-    })),
+    () => orderInboxSpaceOptions(spaces, activeSpaceId),
     [spaces, activeSpaceId],
   );
   const activeFilterSpaceName = spaces.find((space) => space.id === spaceFilter)?.name;
@@ -1047,6 +1044,8 @@ export default function ProposalInbox({
           activeSpaceId={activeSpaceId}
           initialMemoryState={initialMemoryState}
           spaceFilter={memorySpaceFilter}
+          filteredSpaceLabel={isFilteredBySpace ? filterSpaceLabel : undefined}
+          onResetSpaceFilter={() => setSpaceFilter(ALL_SPACES)}
           getNodePath={getNodePath}
           onNavigateNode={onNavigateNode}
           refreshVersion={memoryRefreshVersion + tagRefreshVersion}

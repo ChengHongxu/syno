@@ -16,16 +16,9 @@ describe("inbox-space (全局收件箱空间标识与筛选)", () => {
     { id: "sp-team", name: "项目" },
   ];
 
-  it("orderInboxSpaceOptions 把当前活跃空间置顶并标注 isCurrent", () => {
-    const ordered = orderInboxSpaceOptions(spaces, "sp-vault");
-    assert.deepEqual(
-      ordered.map((s) => [s.id, s.isCurrent]),
-      [
-        ["sp-vault", true],
-        ["sp-notes", false],
-        ["sp-team", false],
-      ],
-    );
+  it("orderInboxSpaceOptions 把活跃空间置顶并保留真实名称", () => {
+    assert.deepEqual(orderInboxSpaceOptions(spaces, "sp-vault"), [spaces[1], spaces[0], spaces[2]]);
+    assert.deepEqual(orderInboxSpaceOptions(spaces, "sp-missing"), spaces);
   });
 
   it("matchesProposalSpace 支持单空间、跨空间与全部空间匹配", () => {
