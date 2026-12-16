@@ -2,7 +2,6 @@ import { Suspense, useMemo, useState } from "react";
 import type { ComponentType, MouseEvent, RefObject } from "react";
 import type { BlockIdExport } from "@syno/editor";
 import { findCaptureInbox, loadCaptureInbox } from "../../capture/capture-inbox.ts";
-import type { CaptureDraft } from "../../capture/capture-blocks.ts";
 import {
   AgentIcon,
   BoltIcon,
@@ -28,6 +27,7 @@ import { InboxIcon } from "./icons.tsx";
 import { lazyPanel } from "./lazyPanels.ts";
 import type {
   AgentDispatchDetail,
+  CaptureRequest,
   NavNode,
   NodePermTarget,
   Notice,
@@ -147,7 +147,7 @@ export interface ShellModalsProps {
   onGoHome: () => void;
 
 
-  capture: Partial<CaptureDraft> | null;
+  capture: CaptureRequest | null;
   onCloseCapture: () => void;
   onCaptureQueued: () => void;
 
@@ -473,9 +473,10 @@ export default function ShellModals(props: ShellModalsProps) {
         <QuickCapture
           token={token}
           principalId={principalId}
-          spaceId={defaultSpaceId}
+          spaces={spaces}
+          spaceId={capture?.spaceId ?? defaultSpaceId}
           nodes={nodes}
-          initial={capture ?? undefined}
+          initial={capture?.draft}
           onClose={closeCapture}
           onSaved={noop}
           onQueued={onCaptureQueued}

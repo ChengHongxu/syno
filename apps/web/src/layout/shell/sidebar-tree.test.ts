@@ -6,6 +6,7 @@ import {
   filterSidebarNodes,
   getAncestorIds,
   limitTreeEntries,
+  navNodeTooltip,
   SIDEBAR_CHILD_LIMIT,
   SIDEBAR_ROOT_LIMIT,
   type NavNode,
@@ -24,6 +25,15 @@ test("finds ancestors up to the current space boundary and stops on cycles", () 
   assert.deepEqual(getAncestorIds(byId, "doc"), ["parent", "root"]);
   assert.deepEqual(getAncestorIds(byId, "a"), ["b"]);
   assert.deepEqual(getAncestorIds(byId, "missing"), []);
+});
+
+test("adds location or a timestamp to untitled page tooltips", () => {
+  const parent = { id: "parent", title: "项目手册" };
+  const byId = indexNodes([parent]);
+  assert.equal(navNodeTooltip({ id: "child", title: "  ", parentId: parent.id }, byId), "无标题 · 上级页面：项目手册");
+  assert.match(navNodeTooltip({ id: "root", title: "无标题", updatedAt: "2026-12-16T01:02:03Z" }, byId), /^无标题 · 更新于 .+:03$/);
+  assert.match(navNodeTooltip({ id: "root", title: "", createdAt: "2026-12-16T01:02:03Z" }, byId), /^无标题 · 创建于 .+:03$/);
+  assert.equal(navNodeTooltip({ id: "child", title: "进度", parentId: parent.id }, byId), "进度");
 });
 
 test("keeps the active path visible beyond both sidebar limits", () => {

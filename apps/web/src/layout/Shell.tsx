@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Suspense, type MouseEvent } from "react";
+import { Button } from "@syno/ui";
 import styles from "./Shell.module.css";
 import { callOp, getOpScopeKey, invalidateOpCache, subscribeOpInvalidation } from "../lib/api.ts";
 import { buildRouteHref, navigate, parseRoute, useRoute } from "../router/router.ts";
@@ -24,7 +25,7 @@ import {
   resolveBreadcrumbSpaceName,
 } from "./space-scope.ts";
 import type { FilterMode as SearchFilterMode } from "../editor/search/SearchPalette.tsx";
-import { CAPTURE_PARAM_KEYS, readCaptureParams, type CaptureDraft } from "../capture/capture-blocks.ts";
+import { CAPTURE_PARAM_KEYS, readCaptureParams } from "../capture/capture-blocks.ts";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
 import {
   AgentPage,
@@ -61,6 +62,7 @@ import {
   formatEditedFull,
   getAncestorIds,
   type AgentDispatchDetail,
+  type CaptureRequest,
   type NavNode,
   type NodePermTarget,
   type Notice,
@@ -147,7 +149,7 @@ export default function Shell({ token, onLogout }: Props) {
     applyThemePref(pref);
   }, []);
 
-  const [capture, setCapture] = useState<Partial<CaptureDraft> | null>(null);
+  const [capture, setCapture] = useState<CaptureRequest | null>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -426,7 +428,7 @@ export default function Shell({ token, onLogout }: Props) {
   useEffect(() => {
     const { open, draft } = readCaptureParams(window.location.search);
     if (!open) return;
-    setCapture(draft);
+    setCapture({ draft });
     const url = new URL(window.location.href);
     for (const k of CAPTURE_PARAM_KEYS) url.searchParams.delete(k);
     navigate(url.href, { replace: true });
@@ -702,9 +704,29 @@ export default function Shell({ token, onLogout }: Props) {
         else clearActiveNode("replace");
       }
       setNodes((prev) => prev.filter((n) => !deletedSet.has(n.id)));
+      const title = displayNavTitle(node);
+      let restoring = false;
+      const action = {
+        label: "撤销",
+        onClick: async () => {
+          if (restoring) return;
+          restoring = true;
+          const pending = { title: `正在恢复「${title}」…` };
+          setNotice((current) => current?.action === action ? pending : current);
+          try {
+            await callOp("node.restore", { nodeId: node.id }, token);
+            // 写入会使 node.list 缓存失效，侧栏订阅会重新加载恢复后的目录。
+            setNotice((current) => current === pending ? { title: `已从回收站恢复「${title}」` } : current);
+          } catch (error) {
+            restoring = false;
+            setNotice((current) => current === pending ? { title: `恢复页面失败：${errText(error)}`, action } : current);
+          }
+        },
+      };
       setNotice({
-        title: `已将「${node.title || "无标题"}」移至回收站`,
+        title: `已将「${title}」移至回收站`,
         hint: "可随时从侧栏底部「回收站」还原或彻底删除",
+        action,
       });
     } catch (e) {
       setNotice({ title: `移至回收站失败：${errText(e)}` });
@@ -1082,6 +1104,7 @@ export default function Shell({ token, onLogout }: Props) {
         importing={busy !== null}
         treeReady={nodes !== UNLOADED_NODES}
         nodes={nodes}
+        nodesById={nodesById}
         sidebarFocusPath={sidebarFocusPath}
         expandedFolders={expandedFolders}
         onToggleFolder={handleToggleFolder}
@@ -1204,8 +1227,8 @@ export default function Shell({ token, onLogout }: Props) {
           />
 
           {notice && (
-            <div className={styles.notice} role="status">
-              <div className={styles.noticeBody}>
+            <div className={styles.notice}>
+              <div className={styles.noticeBody} role="status">
                 <div>{notice.title}</div>
                 {notice.items && (
                   <ul className={styles.noticeItems}>
@@ -1214,7 +1237,10 @@ export default function Shell({ token, onLogout }: Props) {
                 )}
                 {notice.hint && <div className={styles.noticeHint}>{notice.hint}</div>}
               </div>
-              <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示" type="button"><XIcon size={20} /></button>
+              <div className={styles.noticeActions}>
+                {notice.action && <Button type="button" variant="ghost" size="sm" onClick={notice.action.onClick}>{notice.action.label}</Button>}
+                <button className={styles.noticeClose} onClick={() => setNotice(null)} aria-label="关闭提示" type="button"><XIcon size={20} /></button>
+              </div>
             </div>
           )}
 
@@ -1381,8 +1407,8 @@ export default function Shell({ token, onLogout }: Props) {
                   creating={creating}
                   onCreateDoc={createDoc}
                   onCreateCollection={createCollection}
-                  onOpenCapture={onOpenCaptureRail}
-                  onDispatchAgent={onDispatchCurrent}
+                  onOpenCapture={(spaceId) => setCapture({ spaceId })}
+                  onDispatchAgent={(spaceId) => openAgentDispatch({ spaceId })}
                 />
               </Suspense>
             )}

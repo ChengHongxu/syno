@@ -1,4 +1,4 @@
-import { CAPTURE_INBOX_PROP } from "../../capture/capture-blocks.ts";
+import { CAPTURE_INBOX_PROP, type CaptureDraft } from "../../capture/capture-blocks.ts";
 import { CAPTURE_NOTEBOOK_TITLE, UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import type { SettingsTab } from "../../settings/WorkspaceSettingsModal.tsx";
 import type { ShareAnchorRect, ShareModalInitialTab } from "../../share/ShareModal.tsx";
@@ -37,6 +37,12 @@ export interface Notice {
   title: string;
   items?: string[];
   hint?: string;
+  action?: { label: string; onClick: () => void };
+}
+
+export interface CaptureRequest {
+  draft?: Partial<CaptureDraft>;
+  spaceId?: string | null;
 }
 
 export interface TreeEntry {
@@ -92,7 +98,7 @@ export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export function formatEditedFull(iso?: string): string {
+export function formatEditedFull(iso?: string, withSeconds = false): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
@@ -102,7 +108,18 @@ export function formatEditedFull(iso?: string): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: withSeconds ? "2-digit" : undefined,
   });
+}
+
+export function navNodeTooltip(node: NavNode, nodesById: ReadonlyMap<string, NavNode>): string {
+  const title = displayNavTitle(node);
+  if (title !== UNTITLED_PAGE_LABEL) return title;
+  const parent = node.parentId && node.parentId !== node.id ? nodesById.get(node.parentId) : undefined;
+  const edited = formatEditedFull(node.updatedAt, true);
+  const created = edited ? "" : formatEditedFull(node.createdAt, true);
+  return [title, parent && `上级页面：${displayNavTitle(parent)}`, edited && `更新于 ${edited}`, created && `创建于 ${created}`]
+    .filter(Boolean).join(" · ");
 }
 
 /** 按 parentId 组树。父节点不在页面列表里的当作根。 */
