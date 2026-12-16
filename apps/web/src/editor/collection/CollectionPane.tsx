@@ -708,6 +708,7 @@ export default function CollectionPane({
   const groupSupported = view === "table" || view === "kanban";
   const groupActive =
     (view === "table" && Boolean(groupBy)) || (view === "kanban" && Boolean(effectiveKanbanGroupBy));
+  const groupLabel = activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组";
 
   const query: ViewQueryProps = {
     filters,
@@ -891,12 +892,14 @@ export default function CollectionPane({
           <span className={styles.anchor}>
             <ToolButton
               data-active={groupSupported && groupActive ? "true" : undefined}
+              data-grouped={activeGroupFieldName ? "true" : undefined}
               data-pop-anchor="tool-group"
               data-testid="toolbar-group-btn"
               aria-haspopup="menu"
               aria-expanded={pop?.kind === "group"}
-              aria-label={activeGroupFieldName ? `分组：${activeGroupFieldName}` : "分组"}
-              label="分组"
+              aria-label={groupLabel}
+              label={groupLabel}
+              iconRight={activeGroupFieldName && <span aria-hidden="true">⌄</span>}
               title={
                 groupSupported
                   ? activeGroupFieldName
@@ -909,19 +912,6 @@ export default function CollectionPane({
             >
               <GroupIcon />
             </ToolButton>
-            {groupSupported && activeGroupFieldName && (
-              <button
-                type="button"
-                className={`${styles.conditionPill} ${styles.groupPill}`}
-                data-pop-anchor="tool-group"
-                aria-haspopup={view === "kanban" ? "menu" : undefined}
-                aria-expanded={view === "kanban" ? pop?.kind === "group" : undefined}
-                onClick={() => (view === "table" ? handleGroupBy(null) : clickGroup())}
-              >
-                <span className={styles.groupPillLabel}>分组：{activeGroupFieldName}</span>
-                <span aria-hidden="true">{view === "table" ? "×" : "⌄"}</span>
-              </button>
-            )}
             {pop?.kind === "group" && (
               <div
                 ref={groupPopRef}

@@ -312,19 +312,6 @@
   cursor: pointer;
 }
 
-.groupPill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  max-width: 18ch;
-  padding-inline: var(--space-sm);
-}
-
-.groupPillLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .pane:fullscreen { overflow: auto; background: var(--paper); padding: var(--space-lg); }
 .openFullBtn { opacity: 0; }
 .titleWrap:hover .openFullBtn, .titleWrap:focus-within .openFullBtn { opacity: 1; }
@@ -385,6 +372,23 @@
 
 .toolLabel {
   display: none;
+}
+
+.toolBtn[data-grouped="true"] {
+  width: auto;
+  max-width: 18ch;
+  gap: var(--space-xs);
+  padding-inline: var(--space-sm);
+}
+
+.toolBtn[data-grouped="true"] > svg {
+  flex-shrink: 0;
+}
+
+.toolBtn[data-grouped="true"] .toolLabel {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @container (min-width: 900px) {

@@ -346,6 +346,12 @@ export default function AgentPage({
               >
                 + 新建 Agent
               </button>
+              {freezeState?.agentsFrozen === false && (
+                <Button type="button" size="sm" variant="ghost" className={styles.freezeBtn} disabled={freezeBusy}
+                  data-testid="agent-freeze-toggle-btn" onClick={() => setFreezeConfirmOpen(true)}>
+                  {freezeBusy ? "处理中…" : "全局急停"}
+                </Button>
+              )}
             </>
           )}
           {selected && view === "detail" && (
@@ -365,36 +371,32 @@ export default function AgentPage({
         </div>
       </header>
 
-      {view === "list" && freezeState?.agentsFrozen === false && (
-        <div className={styles.dangerZone}>
-          <Button type="button" size="sm" variant="danger" disabled={freezeBusy}
-            data-testid="agent-freeze-toggle-btn" onClick={() => setFreezeConfirmOpen(true)}>
-            {freezeBusy ? "处理中…" : "全局急停"}
-          </Button>
+      {(freezeState?.agentsFrozen || freezeError) && (
+        <div className={styles.freezeBanner} data-testid="agent-freeze-banner">
+          {freezeState?.agentsFrozen && (
+            <>
+              <div className={styles.freezeBannerText} role="status">
+                <strong className={styles.freezeBannerTitle}>全局急停已冻结所有 Agent 写入</strong>
+                {freezeState.frozenAt && (
+                  <span className={styles.freezeBannerSub}>
+                    冻结于 {new Date(freezeState.frozenAt).toLocaleString("zh-CN")}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className={styles.unfreezeBtn}
+                disabled={freezeBusy}
+                data-testid="agent-freeze-toggle-btn"
+                onClick={() => void applyGlobalFreeze(false)}
+              >
+                {freezeBusy ? "处理中…" : "解除全局急停"}
+              </button>
+            </>
+          )}
+          {freezeError && <p className={styles.freezeBannerError} role="alert">{freezeError}</p>}
         </div>
       )}
-      {freezeState?.agentsFrozen && (
-        <div className={styles.freezeBanner} data-testid="agent-freeze-banner" role="status">
-          <div className={styles.freezeBannerText}>
-            <strong className={styles.freezeBannerTitle}>全局急停已冻结所有 Agent 写入</strong>
-            {freezeState.frozenAt && (
-              <span className={styles.freezeBannerSub}>
-                冻结于 {new Date(freezeState.frozenAt).toLocaleString("zh-CN")}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            className={styles.unfreezeBtn}
-            disabled={freezeBusy}
-            data-testid="agent-freeze-toggle-btn"
-            onClick={() => void applyGlobalFreeze(false)}
-          >
-            {freezeBusy ? "处理中…" : "解除全局急停"}
-          </button>
-        </div>
-      )}
-      {freezeError && <p className={styles.errorText} role="alert">{freezeError}</p>}
 
       {view === "list" && (
         <div className={styles.subTabs} role="tablist" aria-label="Agent 视图切换">
