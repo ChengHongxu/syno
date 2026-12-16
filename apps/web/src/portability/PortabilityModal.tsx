@@ -1,6 +1,6 @@
 import { SettingsPanelShell } from "../settings/SettingsPanelShell.tsx";
 import { useEffect, useRef, useState } from "react";
-import { Badge, Checkbox, Select, Tabs, type TabOption } from "@syno/ui";
+import { Badge, Button, Checkbox, Select, Tabs, type TabOption } from "@syno/ui";
 import { DatePickerPopover } from "../editor/collection/DatePickerPopover.tsx";
 import { OPERATION_RISK_LEVELS as RISK_CLASS_META, SPACE_LABEL, WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import { useOpQuery } from "../state/queryStore.ts";
@@ -257,10 +257,14 @@ export function PortabilityModal({
     }
   }
 
-  function copyCommand(key: string, cmd: string) {
-    void navigator.clipboard?.writeText(cmd).catch(() => {});
-    setCopiedCmd(key);
-    window.setTimeout(() => setCopiedCmd((cur) => (cur === key ? null : cur)), 1600);
+  async function copyCommand(key: string, cmd: string) {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(key);
+      window.setTimeout(() => setCopiedCmd((cur) => (cur === key ? null : cur)), 1600);
+    } catch {
+      setError("无法复制命令，请手动选中并复制。");
+    }
   }
 
   async function handleExportAudit() {
@@ -448,7 +452,7 @@ export function PortabilityModal({
     },
     ops: {
       title: "备份与升级",
-      subtitle: "查看数据库 Schema 迁移状态、本地备份快照与审计哈希链完整性",
+      subtitle: "查看实例运行状态、最近一次备份和审计完整性",
     },
     audit: {
       title: "审计导出",
@@ -787,112 +791,113 @@ export function PortabilityModal({
         {/* ── 备份与升级 ── */}
         {tab === "ops" && (
           <div className={styles.sectionStack}>
-            {opsLoading && <p className={styles.mutedNote}>正在读取实例运行与迁移状态…</p>}
+            {opsLoading && <p className={styles.mutedNote}>正在读取实例健康状态…</p>}
 
             {opsStatus && (
               <>
-                <div className={styles.kvList}>
-                  <div className={styles.statusRow}>
-                    <span>当前数据库 Schema</span>
-                    <span
-                      className={
-                        opsStatus.migrations.compatibleWithApp ? styles.badgeOk : styles.badgeWarn
-                      }
-                    >
-                      {opsStatus.migrations.currentVersion ?? "未初始化"}（
-                      {opsStatus.migrations.appliedCount}/{opsStatus.migrations.totalMigrations}）
-                    </span>
-                  </div>
-                  <div className={styles.statusRow}>
-                    <span>迁移向后兼容静态检查</span>
-                    <span
-                      className={
-                        opsStatus.backwardCompatLint.ok ? styles.badgeOk : styles.badgeWarn
-                      }
-                    >
-                      {opsStatus.backwardCompatLint.ok
-                        ? "✓ 全部符合 Expand-and-Contract"
-                        : `发现 ${opsStatus.backwardCompatLint.issueCount} 项告警`}
-                    </span>
-                  </div>
-                  <div className={styles.statusRow}>
-                    <span>运行环境</span>
-                    <span>
-                      PostgreSQL {opsStatus.pgVersion.split(" ")[0]} · Node {opsStatus.nodeVersion}
-                    </span>
-                  </div>
-                  <div className={styles.statusRow}>
-                    <span>本地备份快照</span>
-                    <span>
-                      {opsStatus.backups.count > 0 && opsStatus.backups.latest
-                        ? `${opsStatus.backups.count} 份（最新 ${opsStatus.backups.latest.name}，${Math.max(1, Math.round(opsStatus.backups.latest.sizeBytes / 1024))} KB）`
-                        : "尚未创建本地备份"}
-                    </span>
-                  </div>
-                </div>
-
-                <div className={styles.statGrid}>
-                  <div className={styles.statItem}>
-                    <span className={styles.statVal}>{opsStatus.workspaceCounts.docs}</span>
-                    <span className={styles.statLabel}>活跃文档</span>
-                  </div>
-                  <div className={styles.statItem}>
-                    <span className={styles.statVal}>{opsStatus.workspaceCounts.changes}</span>
-                    <span className={styles.statLabel}>审计记录</span>
-                  </div>
-                  <div className={styles.statItem}>
-                    <span className={styles.statVal}>
-                      {opsStatus.workspaceCounts.files}（
-                      {Math.max(1, Math.round(opsStatus.workspaceCounts.filesBytes / 1024))} KB）
-                    </span>
-                    <span className={styles.statLabel}>附件存储</span>
-                  </div>
-                </div>
-
-                <div className={styles.btnRow}>
-                  <button
-                    type="button"
-                    className={styles.primaryBtn}
-                    disabled={verifyingAudit}
-                    onClick={() => void handleVerifyAudit()}
-                  >
-                    {verifyingAudit ? "正在校验 SHA-256 审计链…" : "立即校验审计哈希链"}
-                  </button>
-                  {auditCheck && (
-                    <span className={auditCheck.ok ? styles.badgeOk : styles.badgeWarn}>
-                      {auditCheck.ok
-                        ? `✓ 审计链完整（已校验 ${auditCheck.checked} 条变更）`
-                        : `✗ 审计链异常（seq=${auditCheck.brokenAt ?? "?"}）`}
-                    </span>
-                  )}
-                </div>
-
-                <div className={styles.importBlock}>
-                  <h3 className={styles.subHeading}>常用运维命令</h3>
-                  <div className={styles.cmdList}>
-                    {[
-                      { key: "backup", label: "全量备份（数据库 + 附件 + SHA-256 清单，保留 14 份）", cmd: opsStatus.commands.backup },
-                      { key: "verify", label: "备份归档离线校验演练（不改动数据）", cmd: opsStatus.commands.verifyBackup },
-                      { key: "restore", label: "恢复备份并自动执行向后兼容增量迁移", cmd: opsStatus.commands.restore },
-                      { key: "upgrade", label: "宿主机一键安全升级（自动备份 → 迁移 → 构建 → 审计校验）", cmd: opsStatus.commands.upgrade },
-                      { key: "docker", label: "2C4G VPS Docker 生产栈一键拉取升级", cmd: opsStatus.commands.upgradeDocker },
-                    ].map((item) => (
-                      <div key={item.key} className={styles.cmdItem}>
-                        <span className={styles.fieldLabel}>{item.label}</span>
-                        <div className={styles.cmdRow}>
-                          <code className={styles.cmdCode} data-scroll-x="true">{item.cmd}</code>
-                          <button
-                            type="button"
-                            className={styles.ghostBtn}
-                            onClick={() => copyCommand(item.key, item.cmd)}
-                          >
-                            {copiedCmd === item.key ? "已复制" : "复制"}
-                          </button>
-                        </div>
+                <section className={styles.sectionStack} aria-labelledby="instance-health">
+                  <h3 id="instance-health" className={styles.subHeading}>实例健康概览</h3>
+                  <div className={styles.kvList}>
+                    <div className={styles.statusRow}>
+                      <span>兼容状态</span>
+                      <Badge tone={opsStatus.migrations.compatibleWithApp ? "success" : "warning"}>
+                        {opsStatus.migrations.compatibleWithApp ? "数据库与应用兼容" : "数据库与应用不兼容"}
+                      </Badge>
+                    </div>
+                    <div className={styles.statusRow}>
+                      <span>运行环境</span>
+                      <span>PostgreSQL {opsStatus.pgVersion.split(" ")[0]} · Node {opsStatus.nodeVersion}</span>
+                    </div>
+                    <div className={styles.statusRow}>
+                      <span>最新备份</span>
+                      <span>
+                        {opsStatus.backups.latest
+                          ? `${opsStatus.backups.latest.name}（${Math.max(1, Math.round(opsStatus.backups.latest.sizeBytes / 1024))} KB）`
+                          : "尚未创建本地备份"}
+                      </span>
+                    </div>
+                    <div className={styles.statusRow}>
+                      <div className={styles.kvInfo}>
+                        <span className={styles.kvLabel}>审计完整性</span>
+                        <span className={styles.kvHint} role="status">
+                          {!auditCheck ? "尚未校验" : auditCheck.ok
+                            ? `审计链完整，已校验 ${auditCheck.checked} 条变更`
+                            : `审计链异常（序号 ${auditCheck.brokenAt ?? "未知"}）`}
+                        </span>
                       </div>
-                    ))}
+                      <Button type="button" size="sm" variant="ghost" loading={verifyingAudit} onClick={() => void handleVerifyAudit()}>
+                        {verifyingAudit ? "正在校验…" : "校验哈希链"}
+                      </Button>
+                    </div>
                   </div>
-                </div>
+                  <div className={styles.statGrid}>
+                    <div className={styles.statItem}>
+                      <span className={styles.statVal}>{opsStatus.workspaceCounts.docs}</span>
+                      <span className={styles.statLabel}>活跃文档</span>
+                    </div>
+                    <div className={styles.statItem}>
+                      <span className={styles.statVal}>{opsStatus.workspaceCounts.changes}</span>
+                      <span className={styles.statLabel}>审计记录</span>
+                    </div>
+                    <div className={styles.statItem}>
+                      <span className={styles.statVal}>
+                        {opsStatus.workspaceCounts.files}（
+                        {Math.ceil(opsStatus.workspaceCounts.filesBytes / 1024)} KB）
+                      </span>
+                      <span className={styles.statLabel}>附件存储</span>
+                    </div>
+                  </div>
+                </section>
+
+                <details className={styles.disclosure}>
+                  <summary className={styles.disclosureSummary}>
+                    命令行运维与迁移详情
+                    <span className={styles.disclosureCaret} aria-hidden="true">▾</span>
+                  </summary>
+                  <div className={styles.opsDetails}>
+                    <div className={styles.kvList}>
+                      <div className={styles.statusRow}>
+                        <span>数据库 Schema</span>
+                        <span>{opsStatus.migrations.currentVersion ?? "未初始化"} · 已应用 {opsStatus.migrations.appliedCount}/{opsStatus.migrations.totalMigrations} 项</span>
+                      </div>
+                      <div className={styles.statusRow}>
+                        <span>最新 Schema</span>
+                        <span>{opsStatus.migrations.latestVersion ?? "无"}</span>
+                      </div>
+                      <div className={styles.statusRow}>
+                        <span>迁移兼容性静态检查</span>
+                        <Badge tone={opsStatus.backwardCompatLint.ok ? "success" : "warning"}>
+                          {opsStatus.backwardCompatLint.ok
+                            ? "符合 Expand-and-Contract"
+                            : `发现 ${opsStatus.backwardCompatLint.issueCount} 项告警`}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className={styles.cmdList}>
+                      {[
+                        { key: "backup", label: "全量备份（数据库 + 附件 + SHA-256 清单，保留 14 份）", cmd: opsStatus.commands.backup },
+                        { key: "verify", label: "备份归档离线校验演练（不改动数据）", cmd: opsStatus.commands.verifyBackup },
+                        { key: "restore", label: "恢复备份并自动执行向后兼容增量迁移", cmd: opsStatus.commands.restore },
+                        { key: "upgrade", label: "宿主机一键安全升级（自动备份 → 迁移 → 构建 → 审计校验）", cmd: opsStatus.commands.upgrade },
+                        { key: "docker", label: "2C4G VPS Docker 生产栈一键拉取升级", cmd: opsStatus.commands.upgradeDocker },
+                      ].map((item) => (
+                        <div key={item.key} className={styles.cmdItem}>
+                          <span className={styles.fieldLabel}>{item.label}</span>
+                          <div className={styles.cmdRow}>
+                            <code className={styles.cmdCode} data-scroll-x="true">{item.cmd}</code>
+                            <button
+                              type="button"
+                              className={styles.ghostBtn}
+                              onClick={() => void copyCommand(item.key, item.cmd)}
+                            >
+                              {copiedCmd === item.key ? "已复制" : "复制"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </details>
               </>
             )}
           </div>

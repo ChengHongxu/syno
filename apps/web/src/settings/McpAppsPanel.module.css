@@ -7,46 +7,13 @@
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
 }
 
 .secondaryBtn:hover:not(:disabled) {
   background: var(--hover);
-}
-
-.smallBtn {
-  height: var(--control-md);
-  padding: 0 var(--space-sm);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.smallBtn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.input {
-  width: 100%;
-  height: var(--control-lg);
-  padding: 0 var(--space-sm);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  background: var(--paper);
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--focus);
 }
 
 .opsPicker {
@@ -66,38 +33,19 @@
   background: var(--surface);
   color: var(--ink-2);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
-.opToggle[data-active="true"] {
+.opToggle[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--tag-blue-bg);
   color: var(--tag-blue-ink);
 }
 
-.pill {
-  padding: 2px var(--space-6);
-  border-radius: var(--radius-pill);
-  background: var(--tag-default-bg);
-  color: var(--tag-default-ink);
-  font-size: var(--text-2xs);
-  font-weight: 500;
-}
-
-.pill[data-status="enabled"] {
-  background: var(--tag-green-bg);
-  color: var(--tag-green-ink);
-}
-
-.pill[data-status="disabled"] {
-  background: var(--tag-gray-bg);
-  color: var(--tag-gray-ink);
-}
-
 .uriLine {
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   color: var(--ink-3);
   word-break: break-all;
 }
@@ -109,21 +57,17 @@
 }
 
 .opChip {
-  padding: 2px var(--space-6);
+  padding: var(--space-2xs) var(--space-sm);
   border-radius: var(--radius-xs);
   background: var(--tag-blue-bg);
   color: var(--tag-blue-ink);
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
 }
 
 .panel { composes: panel from "./SettingsPanelShared.module.css"; }
 
 .body { composes: body from "./SettingsPanelShared.module.css"; }
-
-.primaryBtn { composes: primaryBtnState primaryBtn from "./SettingsPanelShared.module.css"; }
-
-.dangerBtn { composes: dangerBtn from "./SettingsPanelShared.module.css"; }
 
 .errorBox { composes: errorBox from "./SettingsPanelShared.module.css"; }
 
@@ -143,8 +87,6 @@
 
 .cardTop { composes: cardTop from "./SettingsPanelShared.module.css"; }
 
-.cardTitleGroup { composes: cardTitleGroup from "./SettingsPanelShared.module.css"; }
-
 .cardTitle { composes: cardTitle from "./SettingsPanelShared.module.css"; }
 
 .cardDesc { composes: cardDesc from "./SettingsPanelShared.module.css"; }
@@ -154,3 +96,19 @@
 .actionsRow { composes: actionsRow from "./SettingsPanelShared.module.css"; }
 
 .notice { composes: notice from "./SettingsPanelShared.module.css"; }
+
+.input { composes: inputBase inputHeight inputFocus from "./SettingsPanelShared.module.css"; }
+
+.formFooter {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: var(--space-sm) 0 0;
+}
+
+.sandboxHint {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
