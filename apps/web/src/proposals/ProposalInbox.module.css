@@ -836,6 +836,10 @@
     padding: var(--space-lg);
   }
 
+  .proposalHeader { position: static; }
+
+  .detail .proposalHeader h3 { flex-basis: 100%; }
+
   .reviewActions button {
     min-height: var(--control-lg);
     height: auto;
@@ -899,12 +903,11 @@
 }
 
 .failureDescription {
+  margin: 0 0 var(--space-sm);
   color: var(--ink-2);
   font-size: var(--text-sm);
   line-height: 1.5;
 }
-
-.failureDescription { margin: 0 0 var(--space-sm); }
 
 .textLink {
   color: var(--accent);
