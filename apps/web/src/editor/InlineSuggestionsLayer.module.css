@@ -151,6 +151,8 @@
 
   /* 部分勾选的操作区换行后仍要盖过相邻的普通浮头。 */
   .floatingHeader:has(.actionRow > button:nth-of-type(4)) {
+    top: auto;
+    bottom: calc(100% - var(--space-sm));
     z-index: 13;
   }
 
