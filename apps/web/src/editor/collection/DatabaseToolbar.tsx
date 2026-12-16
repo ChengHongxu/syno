@@ -1,16 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Button, IconButton, Tooltip, type ButtonProps } from "@syno/ui";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
+import { Button, Tooltip } from "@syno/ui";
 import type { CollectionView } from "./CollectionPane.tsx";
 import { SAVED_VIEW_LAYOUTS, VIEW_LAYOUT_LABELS, type SavedViewSpec } from "./optionUtils.ts";
 import styles from "./CollectionPane.module.css";
 
-export function ToolButton({ title, label = title, children, ...props }: ButtonProps & { title: string; label?: string }) {
+export function ToolButton({ title, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { title: string }) {
   return (
     <Tooltip label={title}>
-      <IconButton size="sm" type="button" aria-label={title} className={styles.toolBtn} {...props}>
-        {children}
-        <span className={styles.toolLabel}>{label}</span>
-      </IconButton>
+      <button type="button" aria-label={title} className={styles.toolBtn} {...props} />
     </Tooltip>
   );
 }

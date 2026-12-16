@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { callOp } from "../../lib/api.ts";
 import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import { EmptyState } from '@syno/ui';
 import styles from "./KanbanView.module.css";
+import collectionStyles from "./CollectionPane.module.css";
 import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
 import { StatusPill, Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
+import { matchPrincipal, type CollectionPrincipal } from "./TableCell.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
@@ -25,6 +27,7 @@ import {
 interface Props extends ViewQueryProps {
   collectionId: string;
   token: string;
+  principals: CollectionPrincipal[];
   /** 新建或删除记录后通知外层 */
   onRecordsChanged?: () => void;
   /** 自增信号：审计面板打开到 1 时清掉 Side Peek */
@@ -42,8 +45,6 @@ interface KanbanColumnData {
   label: string;
   value: string | null;
   tone: TagColor | "none";
-  colored: boolean;
-  isStatus: boolean;
   records: RecordRow[];
   isCollapsed: boolean;
 }
@@ -122,6 +123,7 @@ function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, anc
 export default function KanbanView({
   collectionId,
   token,
+  principals,
   onRecordsChanged,
   peekCloseSignal,
   onPeekChange,
@@ -280,8 +282,6 @@ export default function KanbanView({
       label: `无${groupFieldObj.name}`,
       value: null,
       tone: "none",
-      colored: false,
-      isStatus,
       records: ungrouped,
       isCollapsed: collapsedColumns.has("__ungrouped__"),
     };
@@ -291,15 +291,11 @@ export default function KanbanView({
     }
 
     for (const opt of ordered) {
-      const tone = opt.color;
-      const colored = tone !== "gray";
       out.push({
         id: opt.label,
         label: opt.label,
         value: opt.label,
-        tone,
-        colored,
-        isStatus,
+        tone: opt.color,
         records: visibleRecords.filter((r) => r.props[groupField] === opt.label),
         isCollapsed: collapsedColumns.has(opt.label),
       });
@@ -577,7 +573,7 @@ export default function KanbanView({
   const peekIndex = peekId ? flatVisibleRecords.findIndex((r) => r.id === peekId) : -1;
 
   if (loading && allFields.length === 0) {
-    return <div className={styles.loading}>加载中…</div>;
+    return <div className={collectionStyles.skeleton} role="status" aria-label="正在加载看板" aria-busy="true" />;
   }
 
   if (error && allFields.length === 0) {
@@ -634,6 +630,7 @@ export default function KanbanView({
               canMoveRight={i < cols.length - 1}
               onMove={(dir) => moveColumn(col.id, dir)}
               fields={fields}
+              principals={principals}
               groupField={groupField}
               titleFieldId={titleFieldId}
               draggedCard={draggedCard}
@@ -782,6 +779,7 @@ function AddGroupPopover({
 interface KanbanColumnProps {
   column: KanbanColumnData;
   fields: Field[];
+  principals: CollectionPrincipal[];
   groupField: string;
   titleFieldId: string | null;
   draggedCard: string | null;
@@ -806,6 +804,7 @@ interface KanbanColumnProps {
 function KanbanColumn({
   column,
   fields,
+  principals,
   groupField,
   titleFieldId,
   draggedCard,
@@ -850,12 +849,13 @@ function KanbanColumn({
     onDrop(column.value, transferId);
   }, [column.value, onDrop]);
 
+  const tone = column.tone === "none" ? "default" : column.tone;
   return (
     <div
       data-col-id={column.id}
       data-tone={column.tone}
-      data-colored={column.colored || undefined}
       data-menu-open={menuOpen || undefined}
+      style={{ "--col-tag-bg": `var(--tag-${tone}-bg)`, "--col-tag-ink": `var(--tag-${tone}-ink)` } as CSSProperties}
       className={`${styles.column} ${isDragOver || touchOver ? styles.columnDragOver : ""}`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -863,7 +863,7 @@ function KanbanColumn({
     >
       <div className={styles.columnHeader}>
         <div className={styles.headerMain}>
-          <span className={styles.ungroupedTitle}>{column.label}</span>
+          <span className={styles.columnLabel} title={column.label}>{column.label}</span>
           <span className={styles.columnCount} data-testid="kanban-col-count" aria-label={`${column.records.length} 条记录`}>
             {column.records.length}
           </span>
@@ -954,6 +954,7 @@ function KanbanColumn({
                   key={record.id}
                   record={record}
                   fields={fields}
+                  principals={principals}
                   groupField={groupField}
                   titleFieldId={titleFieldId}
                   isDragging={draggedCard === record.id}
@@ -989,6 +990,7 @@ function KanbanColumn({
 interface KanbanCardProps {
   record: RecordRow;
   fields: Field[];
+  principals: CollectionPrincipal[];
   groupField: string;
   titleFieldId: string | null;
   isDragging: boolean;
@@ -1004,55 +1006,64 @@ interface KanbanCardProps {
 }
 
 /** 渲染卡片上的单个属性值 */
-function renderCardProp(field: Field, value: unknown): ReactNode {
-  if (value === undefined || value === null || value === "") return null;
-  if (field.type === "checkbox") {
+function renderCardProp({ id, name, type, options }: Field, value: unknown, principals: CollectionPrincipal[]) {
+  if (value === undefined || value === null || value === "" || type === "relation") return null;
+  if (type === "checkbox") {
     const checked = value === true;
+    const label = checked ? "已勾选" : "未勾选";
     return (
-      <span className={styles.cardCheck} data-checked={checked} role="img" aria-label={checked ? "已勾选" : "未勾选"}>
-        {checked && <CheckSvg />}
+      <span key={id} className={styles.propValue} title={`${name}: ${label}`}>
+        <span className={styles.cardCheck} data-checked={checked} role="img" aria-label={label}>
+          {checked && <CheckSvg />}
+        </span>
+        <span className={styles.propLabel}>{name}</span>
       </span>
     );
   }
-  if (field.type === "status") {
+  if (type === "status") {
     const label = String(value);
     return (
-      <StatusPill color={tagColor(field.options, label, true)} size="sm">
-        {label}
-      </StatusPill>
+      <span key={id} className={styles.propValue} title={`${name}: ${label}`}>
+        <StatusPill color={tagColor(options, label, true)} size="sm">{label}</StatusPill>
+      </span>
     );
   }
-  if (field.type === "select" || field.type === "multiSelect") {
+  if (type === "select" || type === "multiSelect") {
     const items = (Array.isArray(value) ? value.map(String) : [String(value)]).filter(Boolean);
     if (items.length === 0) return null;
-    return items.map((item) => (
-      <Tag key={item} color={tagColor(field.options, item)} variant={field.type === "multiSelect" ? "multi" : "select"}>
-        {item}
-      </Tag>
-    ));
+    return (
+      <span key={id} className={styles.propValue} title={`${name}: ${items.join("、")}`}>
+        {items.map((item) => (
+          <Tag key={item} color={tagColor(options, item)} variant={type === "multiSelect" ? "multi" : "select"}>{item}</Tag>
+        ))}
+      </span>
+    );
   }
-  if (field.type === "date") {
-    const text = formatDate(value);
-    return text ? <span className={styles.propText}>{text}</span> : null;
-  }
-  if (field.type === "relation") {
-    return null;
-  }
-  if (field.type === "file") {
-    if (!Array.isArray(value) || value.length === 0) return null;
-    const names = value
+  let text = Array.isArray(value) ? value.map(String).join("、") : String(value);
+  if (type === "date") {
+    text = formatDate(value);
+  } else if (type === "person") {
+    const person = matchPrincipal(text, principals);
+    text = person?.displayName || person?.handle || text;
+  } else if (type === "file") {
+    if (!Array.isArray(value)) return null;
+    text = value
       .map((x) => (x && typeof x === "object" && "name" in x ? String((x as { name: unknown }).name) : ""))
       .filter(Boolean)
       .join("、");
-    return names ? <span className={styles.propText}>{names}</span> : null;
   }
-  const text = Array.isArray(value) ? value.map(String).join("、") : String(value);
-  return text ? <span className={styles.propText}>{text}</span> : null;
+  return text ? (
+    <span key={id} className={styles.propValue} title={`${name}: ${text}`}>
+      {(type === "number" || typeof value === "number") && <span className={styles.propLabel}>{name}</span>}
+      <span className={styles.propText}>{text}</span>
+    </span>
+  ) : null;
 }
 
 function KanbanCard({
   record,
   fields,
+  principals,
   groupField,
   titleFieldId,
   isDragging,
@@ -1067,6 +1078,7 @@ function KanbanCard({
   onDelete,
 }: KanbanCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const press = useRef<{ x: number; y: number; timer: number } | null>(null);
   const longPressed = useRef(false);
@@ -1127,11 +1139,15 @@ function KanbanCard({
     if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP) cancelPress();
   };
 
-  const propRows = fields
+  const propValues = fields
     .filter((f) => f.id !== groupField && f.id !== titleFieldId)
-    .map((f) => ({ id: f.id, name: f.name, node: renderCardProp(f, record.props[f.id]) }))
-    .filter((x) => x.node !== null);
+    .map((f) => renderCardProp(f, record.props[f.id], principals))
+    .filter(Boolean);
   const title = recordDisplayTitle(record);
+  const openCard = () => {
+    titleRef.current?.focus({ preventScroll: true });
+    onOpen();
+  };
 
   return (
     <div
@@ -1160,7 +1176,7 @@ function KanbanCard({
           longPressed.current = false;
           return;
         }
-        onOpen();
+        openCard();
       }}
     >
       {/* D-34：卡片右上角 hover 工具条（编辑标题 + …） */}
@@ -1198,7 +1214,7 @@ function KanbanCard({
                   className={styles.menuItem}
                   onClick={() => {
                     setMenuOpen(false);
-                    onOpen();
+                    openCard();
                   }}
                 >
                   打开详情
@@ -1243,19 +1259,10 @@ function KanbanCard({
           autoFocus
         />
       ) : (
-        <button type="button" className={styles.cardTitle} aria-label={`打开 ${title}`}>{title}</button>
+        <button ref={titleRef} type="button" className={styles.cardTitle} aria-label={`打开 ${title}`}>{title}</button>
       )}
 
-      {propRows.length > 0 && (
-        <div className={styles.cardProps}>
-          {propRows.map((row) => (
-            <div key={row.id} className={styles.propRow}>
-              <span className={styles.propName} title={row.name}>{row.name}</span>
-              <span className={styles.propValue}>{row.node}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {propValues.length > 0 && <div className={styles.cardProps}>{propValues}</div>}
     </div>
   );
 }

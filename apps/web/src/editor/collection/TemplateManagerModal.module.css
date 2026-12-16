@@ -139,6 +139,20 @@
   gap: var(--space-2xs);
 }
 
+@container (max-width: 600px) {
+  /* Use the wrapping toolbar as the menu anchor. */
+  .splitAnchor {
+    position: static;
+  }
+
+  .menu {
+    left: 0;
+    right: auto;
+    min-width: min(220px, 100%);
+    max-width: min(280px, 100%);
+  }
+}
+
 .menuSectionTitle {
   padding: var(--space-xs) var(--space-sm) var(--space-2xs);
   color: var(--ink-3);

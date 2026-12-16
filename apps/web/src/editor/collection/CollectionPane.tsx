@@ -30,6 +30,7 @@ import {
   SortIcon,
   VALID_FILTER_OPS,
   newRule,
+  toQueryFilters,
   usableFields,
   type BarPop,
   type FilterCombinator,
@@ -459,6 +460,9 @@ export default function CollectionPane({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        if (groupPopRef.current?.contains(document.activeElement)) {
+          groupPopRef.current.parentElement?.querySelector<HTMLButtonElement>('[data-pop-anchor="tool-group"]')?.focus();
+        }
         setPop(null);
       }
     };
@@ -651,6 +655,7 @@ export default function CollectionPane({
   }, []);
 
   const hasConditions = filters.length + sorts.length > 0;
+  const filterCount = toQueryFilters(filters, fields).length;
   const barVisible =
     fields.length > 0 &&
     ((hasConditions && barOpen) || pop?.kind === "pickFilter" || pop?.kind === "pickSort");
@@ -807,27 +812,18 @@ export default function CollectionPane({
           {/* 筛选 */}
           <span className={styles.anchor}>
             <ToolButton
-              data-active={filters.length > 0 ? "true" : undefined}
+              data-active={filterCount > 0 ? "true" : undefined}
               data-pop-anchor="tool-filter"
               aria-haspopup="dialog"
               aria-expanded={filters.length > 0 ? barVisible : pop?.kind === "pickFilter"}
-              aria-label={filters.length > 0 ? `筛选（${filters.length} 条）` : "筛选"}
+              aria-label={filterCount > 0 ? `筛选（${filterCount} 条）` : "筛选"}
               title="筛选"
               onClick={clickFilter}
               disabled={usable.length === 0}
             >
               <FilterIcon />
+              {filterCount > 0 && <span className={styles.badge} aria-hidden="true">{filterCount}</span>}
             </ToolButton>
-            {filters.length > 0 && (
-              <button
-                type="button"
-                className={styles.conditionPill}
-                aria-label="清除筛选"
-                onClick={() => setFilters([])}
-              >
-                筛选 {filters.length} ×
-              </button>
-            )}
             {pop?.kind === "pickFilter" && (
               <PropertyPicker
                 anchorKey="tool-filter"
@@ -860,17 +856,8 @@ export default function CollectionPane({
               disabled={usable.length === 0}
             >
               <SortIcon />
+              {sorts.length > 0 && <span className={styles.badge} aria-hidden="true">{sorts.length}</span>}
             </ToolButton>
-            {sorts.length > 0 && (
-              <button
-                type="button"
-                className={styles.conditionPill}
-                aria-label="清除排序"
-                onClick={() => setSorts([])}
-              >
-                排序 {sorts.length} ×
-              </button>
-            )}
             {pop?.kind === "pickSort" && (
               <PropertyPicker
                 anchorKey="tool-sort"
@@ -898,8 +885,6 @@ export default function CollectionPane({
               aria-haspopup="menu"
               aria-expanded={pop?.kind === "group"}
               aria-label={groupLabel}
-              label={groupLabel}
-              iconRight={view === "kanban" && activeGroupFieldName && <span aria-hidden="true">⌄</span>}
               title={
                 groupSupported
                   ? activeGroupFieldName
@@ -911,12 +896,12 @@ export default function CollectionPane({
               onClick={clickGroup}
             >
               <GroupIcon />
+              {activeGroupFieldName && <span className={styles.groupLabel}>{activeGroupFieldName}</span>}
             </ToolButton>
             {view === "table" && activeGroupFieldName && (
               <button
                 type="button"
                 className={`${styles.toolBtn} ${styles.clearGroupBtn}`}
-                data-active="true"
                 aria-label="取消分组"
                 title="取消分组"
                 onClick={(event) => {
@@ -1054,7 +1039,6 @@ export default function CollectionPane({
             <ToolButton
               data-active={searchQuery.trim() ? "true" : undefined}
               aria-label="搜索"
-              label="搜索"
               title="表内搜索"
               onClick={() => {
                 setSearchOpen(true);
@@ -1069,7 +1053,6 @@ export default function CollectionPane({
           <ToolButton
             aria-haspopup="dialog"
             aria-label="属性设置"
-            label="属性"
             title="属性与列显示设置"
             data-testid="toolbar-properties-btn"
             disabled={fields.length === 0}
@@ -1158,6 +1141,7 @@ export default function CollectionPane({
           key={activeView.id}
           collectionId={collectionId}
           token={token}
+          principals={principals}
           onRecordsChanged={onRecordsChanged}
           peekCloseSignal={peekCloseSignal}
           onPeekChange={onPeekChange}
@@ -1179,7 +1163,7 @@ export default function CollectionPane({
           {...query}
         />
       ) : view === "gallery" ? (
-        <Suspense fallback={<div className={styles.viewLoading}>正在加载画廊视图…</div>}>
+        <Suspense fallback={<div className={styles.skeleton} role="status" aria-label="正在加载画廊视图" aria-busy="true" />}>
           <LazyGalleryView
             key={activeView.id}
             collectionId={collectionId}
@@ -1193,7 +1177,7 @@ export default function CollectionPane({
           />
         </Suspense>
       ) : view === "timeline" ? (
-        <Suspense fallback={<div className={styles.viewLoading}>正在加载时间线视图…</div>}>
+        <Suspense fallback={<div className={styles.skeleton} role="status" aria-label="正在加载时间线视图" aria-busy="true" />}>
           <LazyTimelineView
             key={activeView.id}
             collectionId={collectionId}
