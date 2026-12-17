@@ -2219,96 +2219,141 @@ export const blockSearch = defineOp({
     const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
     const viewers = subjectParams(scoped, 3);
     const params: unknown[] = [wsId, input.spaceId ?? null, ...scoped];
-    type Candidate = { id: string; title: string; space_id: string };
+    type Candidate = { id: string; title: string; space_id: string; space_rank: number; cursor_at: string };
+    type BlockHit = { nodeId: string; nodeTitle: string; spaceId: string; blockId: string; blockType: string; snippet: string };
     const visibleNodes = `from nodes n
       where n.workspace_id = $1 and n.deleted_at is null and n.type in ('doc', 'record')
         and n.doc is not null and ${allSubjectsViewNodeSql(viewers, "n")}`;
-    const order = `order by case when n.space_id = $2::text then 0 else 1 end, n.updated_at desc`;
+    const spaceRank = "case when n.space_id = $2::text then 1 else 0 end";
+    const order = `order by ${spaceRank} desc, n.updated_at desc, n.id desc`;
+    // Retain PostgreSQL's timestamp precision in the cursor.
+    const projection = `n.id, n.title, n.space_id, ${spaceRank} as space_rank, n.updated_at::text as cursor_at`;
+    const bound = (row: Candidate | undefined, operator: "<" | ">", values: unknown[]) => {
+      if (!row) return "";
+      const start = values.push(row.space_rank, row.cursor_at, row.id) - 2;
+      return `and (${spaceRank}, n.updated_at, n.id) ${operator} ($${start}::int, $${start + 1}::timestamptz, $${start + 2}::text)`;
+    };
     // Short Han terms have no indexable trigrams or case variants.
     const shortHan = /^[一-鿿]{1,2}$/.test(q);
     const pattern = q ? `$${params.push(shortHan ? q : `%${q.replace(/[%_\\]/g, (char) => `\\${char}`)}%`)}` : "";
     const match = (expr: string) => shortHan ? `strpos(${expr}, ${pattern}) > 0` : `${expr} ilike ${pattern}`;
     const titleMatch = match("n.title");
     const textMatch = `${titleMatch} or (n.plain_text is not null and ${match("n.plain_text")})`;
-    const candidates = await c.query<Candidate>(
-      q ? `select n.id, n.title, n.space_id from (
-             select n.id, n.title, n.space_id, n.updated_at ${visibleNodes} and (${textMatch})
-             union all
-             select n.id, n.title, n.space_id, n.updated_at ${visibleNodes}
-               and n.plain_text is null and not (${titleMatch}) and ${match("n.doc::text")}
-           ) n ${order} limit 40`
-        : `select n.id, n.title, n.space_id ${visibleNodes} ${order} limit 15`,
-      params,
-    );
     const lowerQ = q.toLowerCase();
-    const out: Array<{
-      nodeId: string;
-      nodeTitle: string;
-      spaceId: string;
-      blockId: string;
-      blockType: string;
-      snippet: string;
-    }> = [];
+    const visited = new Set<string>();
+    const pageSize = 40;
+    const docBatchSize = 4;
 
-    async function collectBlocks(rows: Candidate[]) {
-      if (rows.length === 0) return;
-      const denyReadMap = await loadBulkDenyReadByNode(c, ctx.principal, rows.map((row) => row.id), ctx.actByPrincipal);
-      // The first few candidates often fill the block limit. Load documents in order as needed.
-      for (let start = 0; start < rows.length && out.length < input.limit; start += 8) {
-        const batch = rows.slice(start, start + 8);
-        const docs = await c.query<{ id: string; doc: unknown }>(
-          "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
-          [wsId, batch.map((row) => row.id)],
-        );
-        const docById = new Map(docs.rows.map(({ id, doc }) => [id, doc]));
-        for (const row of batch) {
-          const doc = docById.get(row.id);
-          if (!isBlockTree(doc)) continue;
-          const denySet = denyReadMap.get(row.id);
-          const tree = denySet ? redactBlockTree(doc, denySet) : doc;
-          const titleMatched = lowerQ.length > 0 && row.title.toLowerCase().includes(lowerQ);
-
-          const visit = (ids: string[]) => {
-            for (const id of ids) {
-              if (out.length >= input.limit) return;
-              const b = tree.blocks[id];
-              if (!b) continue;
-              const text = blockText(b).replace(/\s+/g, " ").trim();
-              const matched = !lowerQ || titleMatched || text.toLowerCase().includes(lowerQ) || id.toLowerCase().includes(lowerQ);
-              if (text && matched) {
-                out.push({
-                  nodeId: row.id,
-                  nodeTitle: row.title || "未命名页面",
-                  spaceId: row.space_id,
-                  blockId: id,
-                  blockType: b.type,
-                  snippet: text.slice(0, 140),
-                });
+    async function collectMatches(loadPage: (cursor?: Candidate) => Promise<{ rows: Candidate[] }>, paginate = true) {
+      const hitsByNode = new Map<string, BlockHit[]>();
+      let cursor: Candidate | undefined;
+      let lastMatch: Candidate | undefined;
+      let count = 0;
+      do {
+        const { rows } = await loadPage(cursor);
+        if (rows.length === 0) break;
+        const denyReadMap = await loadBulkDenyReadByNode(c, ctx.principal, rows.map((row) => row.id), ctx.actByPrincipal);
+        // The first few candidates often fill the block limit. Load documents in order as needed.
+        for (let start = 0; start < rows.length && count < input.limit; start += docBatchSize) {
+          const batch = rows.slice(start, start + docBatchSize);
+          const docs = await c.query<{ id: string; doc: unknown }>(
+            "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
+            [wsId, batch.map((row) => row.id)],
+          );
+          const docById = new Map(docs.rows.map(({ id, doc }) => [id, doc]));
+          for (const row of batch) {
+            if (count >= input.limit) break;
+            visited.add(row.id);
+            const doc = docById.get(row.id);
+            if (!isBlockTree(doc)) continue;
+            const denySet = denyReadMap.get(row.id);
+            const tree = denySet ? redactBlockTree(doc, denySet) : doc;
+            const titleMatched = lowerQ.length > 0 && row.title.toLowerCase().includes(lowerQ);
+            const hits: BlockHit[] = [];
+            const visit = (ids: string[]) => {
+              for (const id of ids) {
+                if (count >= input.limit) return;
+                const b = tree.blocks[id];
+                if (!b) continue;
+                const text = blockText(b).replace(/\s+/g, " ").trim();
+                const matched = !lowerQ || titleMatched || text.toLowerCase().includes(lowerQ) || id.toLowerCase().includes(lowerQ);
+                if (text && matched) {
+                  hits.push({
+                    nodeId: row.id,
+                    nodeTitle: row.title || "未命名页面",
+                    spaceId: row.space_id,
+                    blockId: id,
+                    blockType: b.type,
+                    snippet: text.slice(0, 140),
+                  });
+                  count++;
+                }
+                if (b.children.length > 0) visit(b.children);
               }
-              if (b.children.length > 0) visit(b.children);
+            };
+            visit(tree.root);
+            if (hits.length > 0) {
+              hitsByNode.set(row.id, hits);
+              lastMatch = row;
             }
-          };
-          visit(tree.root);
-          if (out.length >= input.limit) break;
+          }
         }
+        cursor = rows.length === pageSize ? rows.at(-1) : undefined;
+      } while (paginate && cursor && count < input.limit);
+      return { hitsByNode, cutoff: count === input.limit ? lastMatch : undefined };
+    }
+
+    const textHits = await collectMatches((cursor) => {
+      const values = [...params];
+      const visiblePage = `${visibleNodes} ${bound(cursor, "<", values)}`;
+      if (shortHan) {
+        return c.query<Candidate>(
+          `select ${projection} ${visiblePage} and (${titleMatch} or
+             case when n.plain_text is null then ${match("n.doc::text")} else ${match("n.plain_text")} end)
+           ${order} limit ${pageSize}`,
+          values,
+        );
       }
-    }
+      return c.query<Candidate>(q ? `select ${projection} from (
+                 select n.id, n.title, n.space_id, n.updated_at ${visiblePage} and (${textMatch})
+                 union all
+                 select n.id, n.title, n.space_id, n.updated_at ${visiblePage}
+                   and n.plain_text is null and not (${titleMatch}) and ${match("n.doc::text")}
+               ) n ${order} limit ${pageSize}`
+        : `select ${projection} ${visiblePage} ${order} limit 15`, values);
+    }, Boolean(q));
+    const textBlocks = [...textHits.hitsByNode.values()].flat();
+    if (q.length === 0 || q.length > 64) return { blocks: textBlocks };
 
-    await collectBlocks(candidates.rows);
-    if (out.length < input.limit && /^[a-z0-9_-]+$/i.test(q)) {
-      const visited = params.push(candidates.rows.map((row) => row.id));
-      const idCandidates = await c.query<Candidate>(
-        `select n.id, n.title, n.space_id ${visibleNodes}
-           and n.id <> all($${visited}::text[])
-           and exists (select 1 from jsonb_object_keys(case when jsonb_typeof(n.doc->'blocks') = 'object'
-             then n.doc->'blocks' else '{}'::jsonb end) as b(id) where b.id ilike ${pattern})
-         ${order} limit 40`,
-        params,
+    // Only unvisited nodes strictly ahead of a full result can displace a hit.
+    const remaining = [...params];
+    const excluded = remaining.push([...visited]);
+    const cutoff = bound(textHits.cutoff, ">", remaining);
+    // Keep the blocks projection from being inlined so PostgreSQL extracts it once per node.
+    const idHits = await collectMatches((cursor) => {
+      const values = [...remaining];
+      return c.query<Candidate>(
+        `select ${projection} ${visibleNodes} ${bound(cursor, "<", values)} ${cutoff}
+           and n.id <> all($${excluded}::text[])
+           and exists (
+             select 1 from (select n.doc->'blocks' as blocks offset 0) doc
+             cross join lateral jsonb_object_keys(case when jsonb_typeof(doc.blocks) = 'object'
+               then doc.blocks else '{}'::jsonb end) as b(id) where ${match("b.id")}
+           )
+         ${order} limit ${pageSize}`,
+        values,
       );
-      await collectBlocks(idCandidates.rows);
-    }
+    });
+    if (idHits.hitsByNode.size === 0) return { blocks: textBlocks };
+    if (textBlocks.length === 0) return { blocks: [...idHits.hitsByNode.values()].flat() };
 
-    return { blocks: out };
+    // Use the same database ordering for the merge, including timestamp ties.
+    const allHits = new Map([...textHits.hitsByNode, ...idHits.hitsByNode]);
+    const sorted = await c.query<{ id: string }>(
+      `select n.id from nodes n where n.workspace_id = $1 and n.id = any($3::text[]) ${order}`,
+      [wsId, input.spaceId ?? null, [...allHits.keys()]],
+    );
+    return { blocks: sorted.rows.flatMap(({ id }) => allHits.get(id) ?? []).slice(0, input.limit) };
   },
 });
 

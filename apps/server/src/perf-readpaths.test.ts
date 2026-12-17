@@ -203,6 +203,72 @@ test("compact audit summaries and search exclude denied descendant blocks", asyn
   }
 });
 
+test("block.search paginates past newer property-only candidates", async () => {
+  const query = "candidate overflow";
+  const real = await createDoc("Body hit", ["allowed"], visibleSpace, [
+    { id: "body-hit", type: "paragraph", text: query },
+  ]);
+  const decoys = await Promise.all(Array.from({ length: 45 }, (_, i) => createDoc(`Property fixture ${i}`, ["allowed"], visibleSpace, [
+    { type: "paragraph", text: "unrelated block" },
+  ])));
+  for (const nodeId of decoys) await op("node.updateProps", { nodeId, props: { note: query } });
+  // Make the text page cross a full set of timestamp ties and a sub-millisecond boundary.
+  await sql(`update nodes set updated_at = case when id = $1 then '2025-01-01 10:00:00.123455+00'::timestamptz
+    else '2025-01-01 10:00:00.123456+00'::timestamptz end where id = $1 or id = any($2::text[])`, [real, decoys]);
+  const { blocks } = await op<{ blocks: Array<{ nodeId: string; blockId: string }> }>(
+    "block.search", { query, spaceId: visibleSpace, limit: 1 });
+  assert.deepEqual(blocks.map(({ nodeId, blockId }) => ({ nodeId, blockId })), [{ nodeId: real, blockId: "body-hit" }]);
+});
+
+test("block.search merges block IDs and body hits by preferred space and exact node order", async () => {
+  const other = (await op<{ space: { id: string } }>("space.create", { name: "Other block results" })).space.id;
+  const query = "rankkey";
+  const preferredId = await createDoc("Preferred ID match", ["allowed"], visibleSpace, [
+    { id: "rankkey-preferred", type: "paragraph", text: "visible block" },
+  ]);
+  const combined = await createDoc("Preferred body match", ["allowed"], visibleSpace, [
+    { id: "rankkey-combined", type: "paragraph", text: query },
+    { id: "another-block", type: "paragraph", text: query },
+  ]);
+  const remote = await createDoc("Remote body match", ["allowed"], other, [
+    { id: "remote-block", type: "paragraph", text: query },
+  ]);
+  await sql(`update nodes set updated_at = case id when $1 then '2025-01-01 10:00:00.123456+00'::timestamptz
+    when $2 then '2025-01-01 10:00:00.123455+00'::timestamptz else '2025-01-01 11:00:00+00'::timestamptz end
+    where id = any($3::text[])`, [preferredId, combined, [preferredId, combined, remote]]);
+  const ids = async (limit: number, spaceId?: string) => (await op<{ blocks: Array<{ blockId: string }> }>(
+    "block.search", { query, limit, spaceId })).blocks.map(({ blockId }) => blockId);
+  assert.deepEqual(await ids(1, visibleSpace), ["rankkey-preferred"]);
+  assert.deepEqual(await ids(2, visibleSpace), ["rankkey-preferred", "rankkey-combined"]);
+  assert.deepEqual(await ids(5, visibleSpace), ["rankkey-preferred", "rankkey-combined", "another-block", "remote-block"]);
+  assert.deepEqual(await ids(2), ["remote-block", "rankkey-preferred"]);
+
+  // With equal timestamps, node ID is the last ordering key in both candidate paths.
+  await sql("update nodes set updated_at = '2025-01-01 10:00:00+00' where id = any($1::text[])", [[preferredId, combined]]);
+  const expected = preferredId > combined ? ["rankkey-preferred", "rankkey-combined"] : ["rankkey-combined", "another-block"];
+  assert.deepEqual(await ids(2, visibleSpace), expected);
+});
+
+test("block.search matches punctuation and Han block IDs while hiding denied descendants", async () => {
+  const nodeId = await createDoc("Custom IDs", ["allowed"], visibleSpace, [
+    { id: "sec.4-part", type: "paragraph", text: "visible section" },
+    { id: "item%7", type: "paragraph", text: "visible item" },
+    { id: "itemX7", type: "paragraph", text: "another item" },
+    { id: "示例123", type: "paragraph", text: "visible example" },
+    { id: "parent", type: "toggle", children: [
+      { id: "sec.4-private", type: "paragraph", text: "hidden section" },
+    ] },
+  ]);
+  await op("blockAcl.upsert", { nodeId, blockId: "parent", subject: "agent:*", effect: "deny_read" });
+  const ids = async (query: string, principal = agent) => (await op<{ blocks: Array<{ blockId: string }> }>(
+    "block.search", { query }, principal, owner)).blocks.map(({ blockId }) => blockId);
+  assert.deepEqual(await ids("sec.4"), ["sec.4-part"]);
+  assert.deepEqual(await ids("sec.4", owner), ["sec.4-part", "sec.4-private"]);
+  assert.deepEqual(await ids("item%7"), ["item%7"]);
+  assert.deepEqual(await ids("示例"), ["示例123"]);
+  assert.deepEqual(await ids("sec.4-private"), []);
+});
+
 test("createPool configures PostgreSQL JIT through startup options", async () => {
   const previous = process.env.PG_JIT;
   try {

@@ -38,12 +38,11 @@ export const tagList = defineOp({
     let memories = "";
     let nodeVisibility: string;
     if (input.includeMemories) {
-      params.push(input.includeMemories);
       const actor = bindMemoryActor(ctx, params);
       nodeVisibility = allSubjectsViewNodeSql(actor.subjectSql, "n", "$1");
       memories = `union all
         select tag, false from memories m cross join lateral unnest(m.tags) t(tag)
-         where m.workspace_id = $1 and $5::boolean and ($2::text is null or m.space_id = $2)
+         where m.workspace_id = $1 and ($2::text is null or m.space_id = $2)
            and m.status in ('active', 'candidate') and ${liveMemorySql(actor, "m")}`;
     } else {
       const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
