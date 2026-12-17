@@ -118,9 +118,10 @@ const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const LOCAL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
 const DATE_LIKE_RE = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/;
 
-function isValidCalendarDate(y: number, m: number, d: number): boolean {
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
+export function isValidCalendarDate(y: number, m: number, d: number): boolean {
+  if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d);
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
@@ -163,7 +164,7 @@ function parseDateComparableMs(raw: string): number {
     const y = Number(dateOnly[1]);
     const m = Number(dateOnly[2]);
     const d = Number(dateOnly[3]);
-    return isValidCalendarDate(y, m, d) ? Date.UTC(y, m - 1, d, 0, 0, 0) : Number.NaN;
+    return isValidCalendarDate(y, m, d) ? Date.parse(`${s}T00:00:00Z`) : Number.NaN;
   }
   const localDt = LOCAL_DATETIME_RE.exec(s);
   if (localDt) {
@@ -174,7 +175,7 @@ function parseDateComparableMs(raw: string): number {
     const mm = Number(localDt[5]);
     const ss = localDt[6] !== undefined ? Number(localDt[6]) : 0;
     if (!isValidCalendarDate(y, m, d) || hh > 23 || mm > 59 || ss > 59) return Number.NaN;
-    return Date.UTC(y, m - 1, d, hh, mm, ss);
+    return Date.parse(`${s.replace(" ", "T")}Z`);
   }
   if (/^-?\d+(\.\d+)?$/.test(s)) return Number.NaN;
   const t = Date.parse(s);
@@ -273,6 +274,7 @@ export const FieldSchema = z.object({
   rollupFn: z.enum(ROLLUP_FNS).optional(),
   /** 隐藏的字段不出现在任何视图里，数据仍保留在记录中 */
   hidden: z.boolean().optional(),
+  primary: z.boolean().optional(),
   /** 敏感字段（如薪资、密钥、合同金额）：Agent 修改该列值或字段结构时自动抬升风险等级 */
   sensitive: z.boolean().optional().describe("敏感字段：Agent 修改该列值或结构时自动抬升风险等级"),
 });
@@ -308,14 +310,16 @@ export interface RecordView {
   createdAt?: string;
   updatedAt: string;
   _formulaErrors?: Record<string, string>;
+  tags?: string[];
 }
 
-function toRecordView(r: Pick<NodeRow, "id" | "parent_id" | "title" | "props" | "created_by" | "updated_by" | "created_at" | "updated_at">): RecordView {
+function toRecordView(r: Pick<NodeRow, "id" | "parent_id" | "title" | "props" | "tags" | "created_by" | "updated_by" | "created_at" | "updated_at">): RecordView {
   return {
     id: r.id,
     collectionId: r.parent_id ?? "",
     title: r.title,
     props: r.props,
+    tags: r.tags ?? [],
     createdBy: r.created_by,
     updatedBy: r.updated_by,
     createdAt: r.created_at ? r.created_at.toISOString() : r.updated_at.toISOString(),
@@ -1998,11 +2002,11 @@ async function enrichRecordsWithDerived(
 
 type RecordListRow = Pick<
   NodeRow,
-  "id" | "parent_id" | "title" | "props" | "sort_key" | "created_by" | "updated_by" | "created_at" | "updated_at"
+  "id" | "parent_id" | "title" | "props" | "tags" | "sort_key" | "created_by" | "updated_by" | "created_at" | "updated_at"
 > & { seq_num?: number };
 
 const RECORD_SELECT_COLS =
-  "id, parent_id, title, props, sort_key, created_by, updated_by, created_at, updated_at";
+  "id, parent_id, title, props, tags, sort_key, created_by, updated_by, created_at, updated_at";
 
 function parseOffsetCursor(cursor?: string): number {
   if (!cursor) return 0;
@@ -2338,7 +2342,7 @@ export const collectionQuery = defineOp({
       hasUniqueId
         ? {
             cte: `with numbered as (
-              select ${RECORD_SELECT_COLS}, n.workspace_id, n.space_id, n.tags,
+              select ${RECORD_SELECT_COLS}, n.workspace_id, n.space_id,
                      row_number() over (order by created_at asc, id asc)::int as seq_num
                 from nodes n
                where parent_id = $1 and type = 'record' and deleted_at is null
@@ -3094,6 +3098,7 @@ function normalizeFieldInput(f: FieldInput): Field {
     ...(f.rollupTargetField !== undefined ? { rollupTargetField: f.rollupTargetField } : {}),
     ...(f.rollupFn !== undefined ? { rollupFn: f.rollupFn } : {}),
     ...(f.hidden !== undefined ? { hidden: f.hidden } : {}),
+    ...(f.primary !== undefined ? { primary: f.primary } : {}),
     ...(f.sensitive !== undefined ? { sensitive: f.sensitive } : {}),
   };
   return out;

@@ -151,6 +151,21 @@ export type PrincipalRow = {
   status: "active" | "suspended" | "revoked";
 };
 
+export interface UserDailyPrefsRow {
+  principal_id: string;
+  workspace_id: string;
+  journal_space_id: string | null;
+  journal_parent_id: string | null;
+  journal_template_id: string | null;
+  journal_tag: string;
+  task_collection_id: string | null;
+  task_status_field_id: string | null;
+  task_due_date_field_id: string | null;
+  calendar_show_lunar: boolean;
+  calendar_show_week_numbers: boolean;
+  updated_at: Date;
+}
+
 export type NodeRow = {
   id: string;
   workspace_id: string;

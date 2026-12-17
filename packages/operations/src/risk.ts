@@ -15,6 +15,7 @@
  */
 
 import type { PoolClient } from "pg";
+import type { Sensitivity } from "@syno/db";
 import {
   diffTrees,
   EMPTY_TREE,
@@ -28,6 +29,8 @@ import {
 } from "@syno/blocks";
 import type { AnyOp, OpContext, RiskClass } from "./types.js";
 import { descendantCount, quoteName } from "./proposal-title.js";
+import { SensitivitySchema } from "./policy.js";
+import { findJournalWriteDestination, type JournalRequest } from "./ops/journal.js";
 import {
   CollectionSchemaSchema,
   convertFieldValue,
@@ -62,6 +65,7 @@ export interface RiskSignals {
   backlinkCount?: number;
   /** 目标节点（或记录所属集合）是否已标记为 verified */
   isVerified?: boolean;
+  targetSensitivity?: Sensitivity;
   /** 目标节点或其所属空间/祖先目录是否处于有效公开分享范围 */
   isPubliclyShared?: boolean;
   /** 触及的敏感字段显示名列表 */
@@ -123,6 +127,14 @@ export function computeRisk(signals: RiskSignals): RiskAssessment {
   if (backlinks >= HIGH_BACKLINK_THRESHOLD) {
     risk = maxRisk(risk, 3);
     pushReason(`被 ${backlinks} 篇文档引用`);
+  }
+
+  if (signals.targetSensitivity === "restricted") {
+    risk = maxRisk(risk, 3);
+    pushReason("目标为严格受限内容");
+  } else if (signals.targetSensitivity === "confidential") {
+    risk = maxRisk(risk, 2);
+    pushReason("目标包含保密内容");
   }
 
   if (signals.isVerified) {
@@ -226,38 +238,29 @@ async function countIncomingBacklinks(
 async function isNodeOrSpacePubliclyShared(
   c: PoolClient,
   workspaceId: string,
-  nodeId: string,
+  nodeId: string | null,
   spaceId: string,
+  includeDirectNode = true,
 ): Promise<boolean> {
   const res = await c.query<{ ok: number }>(
-    `with recursive anc(id, parent_id, depth, visited) as (
-       select n.id, n.parent_id, 0, array[n.id]
-         from nodes n
-        where n.id = $2 and n.workspace_id = $1
-       union all
-       select p.id, p.parent_id, anc.depth + 1, anc.visited || p.id
-         from nodes p
-         join anc on p.id = anc.parent_id
-        where p.workspace_id = $1
-          and anc.depth < 16
-          and not (p.id = any(anc.visited))
-     )
-     select 1 as ok
+    `select 1 as ok
        from share_links sl
       where sl.workspace_id = $1
         and sl.revoked_at is null
         and (sl.expires_at is null or sl.expires_at > now())
         and (
           (sl.target_type = 'space' and sl.target_id = $3)
-          or (sl.target_type = 'node' and sl.target_id = $2)
-          or (
-            sl.target_type = 'node'
-            and sl.include_children = true
-            and sl.target_id in (select id from anc where depth > 0)
-          )
+          or (sl.target_type = 'node' and (
+            ($4 and sl.target_id = $2)
+            or (sl.include_children and sl.target_id in (
+              select a.id from nodes n
+              cross join lateral node_acl_ancestors(n.workspace_id, n.space_id, n.id, n.parent_id) a
+              where n.workspace_id = $1 and n.id = $2
+            ))
+          ))
         )
       limit 1`,
-    [workspaceId, nodeId, spaceId],
+    [workspaceId, nodeId, spaceId, includeDirectNode],
   );
   return Boolean(res.rows[0]);
 }
@@ -296,6 +299,31 @@ export async function assessOpRisk(
     baseRisk: op.baseRisk,
     opReversible: op.reversible,
   };
+
+  if (op.name === "journal.getOrCreate" && input.createIfMissing !== false) {
+    const workspaceId = ctx.principal.workspace_id;
+    const { space, parentId } = await findJournalWriteDestination(c, ctx, rawInput as JournalRequest);
+    signals.targetSensitivity = space.default_sensitivity;
+    if (parentId) {
+      const { rows: ancestors } = await c.query<{ sensitivity: Sensitivity | null; review_state: string }>(
+        `select n.sensitivity, n.review_state from nodes leaf
+          cross join lateral node_acl_ancestors(leaf.workspace_id, leaf.space_id, leaf.id, leaf.parent_id) a
+          join nodes n on n.id = a.id
+          where leaf.workspace_id = $1 and leaf.space_id = $2 and leaf.id = $3
+          for share of n`,
+        [workspaceId, space.id, parentId],
+      );
+      const rank = SensitivitySchema.options;
+      for (const { sensitivity, review_state } of ancestors) {
+        if (sensitivity && rank.indexOf(sensitivity) > rank.indexOf(signals.targetSensitivity)) {
+          signals.targetSensitivity = sensitivity;
+        }
+        if (review_state === "verified") signals.isVerified = true;
+      }
+    }
+    signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(c, workspaceId, parentId, space.id, false);
+    return computeRisk(signals);
+  }
 
   if (NODE_MUTATION_OPS.has(op.name) && typeof input.nodeId === "string") {
     const nodeId = input.nodeId;

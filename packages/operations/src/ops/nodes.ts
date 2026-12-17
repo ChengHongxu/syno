@@ -88,7 +88,7 @@ const nodeTags = effectiveNodeTagsSql("n");
 const returnedNodeTags = effectiveNodeTagsSql("nodes");
 export const RETURNING_NODE = `*, ${returnedNodeTags.tags} as effective_tags, ${returnedNodeTags.sensitivity} as effective_sensitivity`;
 
-const NODE_META_COLS = `
+export const NODE_META_COLS = `
   n.id, n.workspace_id, n.space_id, n.revision, n.tags, n.sensitivity,
   ${nodeTags.tags} as effective_tags, ${nodeTags.sensitivity} as effective_sensitivity, n.parent_id, n.type, n.title, n.props,
   n.sort_key, n.created_by, n.updated_by, n.review_state, n.verified_by,
@@ -396,8 +396,9 @@ async function nextSortKey(
   return keyBetween(res.rows[0]?.sort_key ?? null, null);
 }
 
-async function loadNode(c: import("pg").PoolClient, nodeId: string, lock = false): Promise<NodeRowWithEpistemic> {
-  const res = await c.query<NodeRowWithEpistemic>(`select * from nodes where id = $1 and deleted_at is null ${lock ? "for update" : ""}`, [
+export async function loadNode(c: import("pg").PoolClient, nodeId: string, lock: boolean | "share" = false): Promise<NodeRowWithEpistemic> {
+  const lockClause = lock === "share" ? "for share" : lock ? "for update" : "";
+  const res = await c.query<NodeRowWithEpistemic>(`select * from nodes where id = $1 and deleted_at is null ${lockClause}`, [
     nodeId,
   ]);
   const row = res.rows[0];

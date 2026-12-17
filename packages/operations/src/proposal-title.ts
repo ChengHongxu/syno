@@ -140,6 +140,10 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
         ? `授予 ${who} 对${what}的${role}权限`
         : `撤销 ${who} 对${what}的${role}权限`;
     }
+    case "journal.getOrCreate": {
+      const date = str(input.date);
+      return date ? `创建 ${date} 的日记` : null;
+    }
     case "node.create": {
       const title = str(input.title);
       const kind = input.type === "collection" ? "集合" : "页面";

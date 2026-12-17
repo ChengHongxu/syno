@@ -58,6 +58,7 @@ import {
   recordCreate,
   recordUpdate,
 } from "./ops/collections.js";
+import { journalGetConfig, journalGetOrCreate, journalInitTaskBoard, journalListRange, journalUpdateConfig } from "./ops/journal.js";
 import { search } from "./ops/search.js";
 import { tagList, tagRename, tagSetColor } from "./ops/tags.js";
 import { memoryUpsert, memoryList, memoryGet, memoryReview, memoryInvalidate, memoryDelete, memoryPromoteToNode } from "./ops/memories.js";
@@ -545,8 +546,15 @@ function withRationale(op: AnyOp): AnyOp {
   } as AnyOp;
 }
 
+export type { JournalConfigView } from "./ops/journal.js";
+
 /** 注册表：所有操作的唯一目录。新增操作只能加到这里。 */
 const ALL: AnyOp[] = [
+  journalGetConfig,
+  journalUpdateConfig,
+  journalInitTaskBoard,
+  journalGetOrCreate,
+  journalListRange,
   principalWhoami,
   principalList,
   principalInvite,
@@ -851,7 +859,7 @@ export class OperationRegistry {
       opCtx.audit.audited = false;
       try {
         const out = await innerOp.execute(innerInput, opCtx, c);
-        if (innerOp.baseRisk >= 1 && !opCtx.audit.audited) {
+        if (innerOp.baseRisk >= 1 && !opCtx.audit.audited && (innerOp.requiresAudit?.(out) ?? true)) {
           throw new AppError("internal", `重放操作 ${opName} 未写入审计记录`);
         }
         return out;
@@ -943,6 +951,14 @@ export class OperationRegistry {
         const needsApproval = requiresProposal(principalForTrust, assessment.risk);
 
         if (needsApproval) {
+          ctx.audit.audited = false;
+          const existing = await op.readBeforeProposal?.(input, ctx, c);
+          if (existing !== undefined) {
+            if (ctx.signal?.aborted) throw new AppError("cancelled", "操作已取消");
+            const verified = op.output.safeParse(existing);
+            if (!verified.success) throw new AppError("internal", `操作 ${name} 输出不符合契约`, verified.error.issues);
+            return verified.data;
+          }
           turnedIntoProposal = true;
           const { createProposal } = await import("./proposal.js");
           const { recordChange } = await import("./audit.js");
@@ -994,7 +1010,7 @@ export class OperationRegistry {
         ctx.audit.audited = false;
         const out = await op.execute(input, ctx, c);
 
-        if (op.baseRisk >= 1 && !ctx.audit.audited) {
+        if (op.baseRisk >= 1 && !ctx.audit.audited && (op.requiresAudit?.(out) ?? true)) {
           throw new AppError("internal", `操作 ${name} 未写入审计记录`);
         }
         if (ctx.signal?.aborted) {

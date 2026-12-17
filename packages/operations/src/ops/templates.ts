@@ -109,6 +109,21 @@ function normalizeVariables(raw: unknown): TemplateVariableDef[] {
   return out;
 }
 
+export function resolveTemplateVariables(raw: unknown, overrides: Record<string, string>): Record<string, string> {
+  const declared = normalizeVariables(raw);
+  const variables: Record<string, string> = Object.create(null);
+  for (const { name, defaultValue } of declared) {
+    if (defaultValue !== undefined) variables[name] = defaultValue;
+  }
+  Object.assign(variables, overrides);
+  for (const { name, required } of declared) {
+    if (required && (variables[name] === undefined || variables[name] === "")) {
+      throw new AppError("bad_request", `模板缺少必填变量: ${name}`);
+    }
+  }
+  return variables;
+}
+
 function toTemplateView(r: WorkspaceTemplateRow): WorkspaceTemplateView {
   return {
     id: r.id,
@@ -157,7 +172,7 @@ export function renderTemplateVariables(
   });
 }
 
-function interpolatePropValue(val: unknown, vars: Record<string, string>): unknown {
+export function interpolatePropValue(val: unknown, vars: Record<string, string>): unknown {
   if (typeof val === "string") {
     return renderTemplateVariables(val, vars);
   }
@@ -458,29 +473,14 @@ export const templateInstantiate = defineOp({
     const targetSpace = spRes.rows[0];
     if (!targetSpace) throw new AppError("not_found", "目标空间不存在");
 
-    const declaredVars = normalizeVariables(tpl.variables);
-    const mergedVars: Record<string, string> = {};
-    for (const v of declaredVars) {
-      if (v.defaultValue !== undefined) {
-        mergedVars[v.name] = v.defaultValue;
-      }
-    }
-
     const nowIso = new Date().toISOString();
-    mergedVars["date"] = nowIso.slice(0, 10);
-    mergedVars["time"] = nowIso.slice(11, 16);
-    mergedVars["author"] = ctx.principal.display_name;
-    mergedVars["space"] = targetSpace.name;
-
-    for (const [k, v] of Object.entries(input.variables)) {
-      mergedVars[k] = v;
-    }
-
-    for (const v of declaredVars) {
-      if (v.required && (mergedVars[v.name] === undefined || mergedVars[v.name] === "")) {
-        throw new AppError("bad_request", `模板缺少必填变量: ${v.name}`);
-      }
-    }
+    const mergedVars = resolveTemplateVariables(tpl.variables, {
+      date: nowIso.slice(0, 10),
+      time: nowIso.slice(11, 16),
+      author: ctx.principal.display_name,
+      space: targetSpace.name,
+      ...input.variables,
+    });
 
     const rawTitle = input.title !== undefined && input.title.trim() ? input.title : tpl.name;
     const renderedTitle = renderTemplateVariables(rawTitle, mergedVars);

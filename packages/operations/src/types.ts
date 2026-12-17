@@ -184,6 +184,10 @@ export interface OpDef<
   reversible: boolean;
   /** 运行时注册的只读操作可显式使用只读事务。 */
   readOnly?: boolean;
+  /** 默认所有写操作都须审计。允许根据结果跳过没有写入的分支。 */
+  requiresAudit?: (result: z.output<O>) => boolean;
+  /** 风险与信任检查通过后，在生成提案前尝试返回已有结果。此回调不得写库。 */
+  readBeforeProposal?: (input: z.output<I>, ctx: OpContext, c: PoolClient) => Promise<z.output<O> | undefined>;
   /** 是否暴露为 MCP 工具 */
   mcp: boolean;
   /**
