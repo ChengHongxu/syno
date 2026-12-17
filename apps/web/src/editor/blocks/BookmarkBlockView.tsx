@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { authHeaders } from "../../lib/api.ts";
 import { getInlineDbContext, subscribeInlineDbContext } from "./inlineDatabaseRuntime.ts";
-import { BookmarkIcon, ExternalLinkIcon } from "../../components/icons.tsx";
+import { ExternalLinkIcon } from "../../components/icons.tsx";
+import { BookmarkIcon } from "../slash/slashIcons.tsx";
 import styles from "./BookmarkBlockView.module.css";
 
 interface BookmarkMetaResponse {

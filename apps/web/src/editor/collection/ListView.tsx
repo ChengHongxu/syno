@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./ListView.module.css";
 import collectionStyles from "./CollectionPane.module.css";
-import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
+import { RecordTagBadges } from "./RecordTags.tsx";
+import type { Field, RecordRow } from "./RecordPeek.tsx";
+import { CardBadge } from "./CardBadge.tsx";
+import { LazyRecordPeek } from "./LazyRecordPeek.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
@@ -39,6 +42,8 @@ export default function ListView({
   peekCloseSignal,
   onPeekChange,
   filters,
+  fixedFilters,
+  initialFields,
   filterCombinator = "and",
   sorts,
   visibleFields,
@@ -48,11 +53,12 @@ export default function ListView({
   createdEvent,
   schemaVersion,
   onOpenRecordFullPage,
+  onDispatchAgent,
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
     loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, load, loadMore,
-  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields, fixedFilters, initialFields });
   const fields = useMemo(() => {
     if (visibleFields && visibleFields.length > 0) {
       const set = new Set(visibleFields);
@@ -65,6 +71,12 @@ export default function ListView({
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [peekId, setPeekId] = useState<string | null>(null);
+  const peekRecord = records.find((row) => row.id === peekId);
+  const loadedPeek = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (peekId && loadedPeek.current === peekId && !peekRecord) setPeekId(null);
+    loadedPeek.current = peekRecord?.id;
+  }, [peekId, peekRecord]);
   // 最近一次批量删除：撤销提示条要用到的 id
   const [undo, setUndo] = useState<{ ids: string[]; busy: boolean } | null>(null);
   const undoTimer = useRef<number | undefined>(undefined);
@@ -77,7 +89,7 @@ export default function ListView({
 
   useEffect(() => () => window.clearTimeout(undoTimer.current), []);
 
-  const filterActive = queryFilters.length > 0;
+  const filterActive = queryFilters.length > 0 || Boolean(fixedFilters?.length);
 
   // 响应统一工具栏「新建 ▾」创建的记录
   useEffect(() => {
@@ -143,7 +155,7 @@ export default function ListView({
   }
 
   function clearFilters() {
-    onFilters([]);
+    onFilters?.([]);
   }
 
   const closePeek = useCallback(() => setPeekId(null), []);
@@ -226,8 +238,6 @@ export default function ListView({
             setNotice(failed > 0 ? `${failed} 条修改失败，其余 ${updated.size} 条已保存` : null);
             if (failed === 0) setSelected(new Set());
             onRecordsChanged?.();
-            // 改的正是筛选字段时，行可能已不再命中，重新查一次
-            if (queryFilters.some((q) => q.field === fieldId)) void load();
           }}
           onDelete={deleteSelected}
           onClear={() => setSelected(new Set())}
@@ -250,7 +260,7 @@ export default function ListView({
           ) : (
             <>
               <p>没有匹配的记录</p>
-              {filterActive && (
+              {queryFilters.length > 0 && onFilters && (
                 <button className={styles.ghostBtn} type="button" onClick={clearFilters}>清除筛选</button>
               )}
             </>
@@ -291,6 +301,7 @@ export default function ListView({
               <button className={styles.rowMain} type="button" onClick={() => setPeekId(r.id)}>
                 <span className={styles.title}>{recordDisplayTitle(r)}</span>
                 <span className={styles.badges}>
+                  <RecordTagBadges record={r} token={token} />
                   {badgeFields.map((f) => (
                     <CardBadge key={f.id} field={f} value={r.props[f.id]} relationTitles={relationTitles} />
                   ))}
@@ -310,8 +321,8 @@ export default function ListView({
         onLoadMore={() => void loadMore()}
       />
 
-      <RecordPeek
-        record={records.find((r) => r.id === peekId) ?? null}
+      {peekRecord && <LazyRecordPeek
+        record={peekRecord}
         fields={allFields}
         relationTitles={relationTitles}
         onRelationTitles={mergeRelationTitles}
@@ -322,6 +333,7 @@ export default function ListView({
           onRecordsChanged?.();
         }}
         onOpenFullPage={onOpenRecordFullPage}
+        onDispatchAgent={onDispatchAgent}
         onDeleted={(deletedId) => {
           setRecords((prev) => prev.filter((r) => r.id !== deletedId));
           closePeek();
@@ -336,7 +348,7 @@ export default function ListView({
         }}
         onError={setNotice}
         onClose={closePeek}
-      />
+      />}
     </div>
   );
 }

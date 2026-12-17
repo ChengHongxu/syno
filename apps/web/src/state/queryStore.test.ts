@@ -97,3 +97,37 @@ test("a write while a query is unobserved invalidates its pending result", async
   assert.equal(query.getSnapshot().data, "after write");
   assert.equal(requests, 2);
 });
+
+test("refreshes observed journal preferences and calendar results after moving a node", { timeout: 2000 }, async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let moved = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("node.move")) {
+      moved = true;
+      return Response.json({}, { headers: { "x-syno-op-mutated": "1" } });
+    }
+    if (url.endsWith("journal.listRange")) return Response.json(moved ? [] : ["journal"]);
+    assert.ok(url.endsWith("journal.getConfig"));
+    return Response.json(moved ? "new-space" : "old-space");
+  });
+  const token = "journal-move-test";
+  const config = getOpQuery<string>("journal.getConfig", {}, token);
+  const range = getOpQuery<string[]>("journal.listRange", { spaceId: "old-space" }, token);
+  let resolveInitial!: () => void;
+  let resolveRefreshed!: () => void;
+  const initial = new Promise<void>((resolve) => { resolveInitial = resolve; });
+  const refreshed = new Promise<void>((resolve) => { resolveRefreshed = resolve; });
+  function observe() {
+    const prefs = config.getSnapshot();
+    const days = range.getSnapshot();
+    if (prefs.loading || days.loading) return;
+    if (prefs.data === "old-space" && days.data?.[0] === "journal") resolveInitial();
+    if (prefs.data === "new-space" && days.data?.length === 0) resolveRefreshed();
+  }
+  t.after(config.subscribe(observe));
+  t.after(range.subscribe(observe));
+  await initial;
+  await callOp("node.move", { nodeId: "journal", spaceId: "new-space" }, token);
+  await refreshed;
+});

@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import type { Dispatch, MouseEvent, RefObject, SetStateAction } from "react";
-import { AgentIcon, BoltIcon, SettingsIcon, TrashIcon } from "../../components/icons.tsx";
+import { AgentIcon, BoltIcon, CalendarIcon, CheckSquareIcon, SettingsIcon, TrashIcon } from "../../components/navigationIcons.tsx";
 import { getCachedPrincipalSelf, getPrincipalSelf } from "../../lib/api.ts";
 import { resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
 import { formatShortcut } from "../../lib/shortcuts.ts";
@@ -21,11 +21,15 @@ const railShortcuts = () => {
     formatShortcut(keys["rail.toggle"]),
     formatShortcut(keys["inbox.open"]),
     formatShortcut(keys["graph.open"]),
+    formatShortcut(keys["calendar.open"]),
+    formatShortcut(keys["tasks.open"]),
   ].join("\0");
 };
 
 const NAV_ITEMS = [
   [{ kind: "home" }, "首页", HomeIcon],
+  [{ kind: "calendar" }, "日历", CalendarIcon],
+  [{ kind: "tasks" }, "任务", CheckSquareIcon],
   [{ kind: "inbox" }, "收件箱", InboxIcon],
   [{ kind: "graph" }, "知识图谱", GraphIcon],
   [{ kind: "agents" }, "Agents", AgentIcon],
@@ -56,7 +60,7 @@ export default memo(function ShellRail({
   accountMenuOpen, onToggleAccountMenu, onToggleRail, onOpenSearch, onOpenCapture,
   currentView, onOpenWorkspaceOverlay, onOpenTrash, inboxCounts, settingsActive, ...tree
 }: ShellRailProps) {
-  const [hint, searchHint, railHint, inboxHint, graphHint] = useSyncExternalStore(
+  const [hint, searchHint, railHint, inboxHint, graphHint, calendarHint, tasksHint] = useSyncExternalStore(
     subscribeKeybindings,
     railShortcuts,
     railShortcuts,
@@ -151,15 +155,17 @@ export default memo(function ShellRail({
             {NAV_ITEMS.map(([to, label, Icon]) => {
               const { kind } = to;
               const inbox = kind === "inbox";
-              const navShortcut = inbox ? inboxHint : kind === "graph" ? graphHint : "";
+              const overlay = inbox || kind === "graph" || kind === "agents";
+              const navShortcut = inbox ? inboxHint : kind === "graph" ? graphHint
+                : kind === "calendar" ? calendarHint : kind === "tasks" ? tasksHint : "";
               const baseLabel = inbox ? inboxLabel : label;
               const navTitle = navShortcut ? `${baseLabel} (${navShortcut})` : baseLabel;
               return (
                 <AppLink key={kind} to={to} className={styles.navItem} data-testid={`sidebar-${kind}`}
                   aria-current={currentView === kind ? "page" : undefined}
-                  aria-haspopup={kind === "home" ? undefined : "dialog"}
+                  aria-haspopup={overlay ? "dialog" : undefined}
                   aria-label={baseLabel} title={navTitle}
-                  onClick={kind === "home" ? tree.onNavigate : onOpenWorkspaceOverlay}>
+                  onClick={overlay ? onOpenWorkspaceOverlay : tree.onNavigate}>
                   <Icon />
                   {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total > 99 ? "99+" : total}</span>}
                   {inbox && total > 0 && <span className={styles.navStatusDot} data-urgent={failedTasks > 0 || undefined} aria-hidden />}

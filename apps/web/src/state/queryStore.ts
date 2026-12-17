@@ -8,6 +8,9 @@ export interface QuerySnapshot<T> {
 }
 
 const EMPTY = { loading: false };
+const disabledQuery = {
+  subscribe: () => () => {}, getSnapshot: () => EMPTY, refresh: () => Promise.resolve(),
+};
 const queries = new Map<string, ReturnType<typeof createQuery<unknown>>>();
 
 function createQuery<T>(op: string, token: string, scope: string, body: unknown) {
@@ -71,8 +74,8 @@ export function getOpQuery<T>(op: string, body: unknown, token: string) {
   return query as ReturnType<typeof createQuery<T>>;
 }
 
-export function useOpQuery<T>(op: string, body: unknown, token: string) {
-  const query = getOpQuery<T>(op, body, token);
+export function useOpQuery<T>(op: string, body: unknown, token: string | null) {
+  const query = token === null ? disabledQuery : getOpQuery<T>(op, body, token);
   const snapshot = useSyncExternalStore<QuerySnapshot<T>>(query.subscribe, query.getSnapshot, () => EMPTY);
   return { ...snapshot, refresh: query.refresh };
 }

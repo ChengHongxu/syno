@@ -1,0 +1,14 @@
+.urlOpen {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.urlOpen:hover { background: var(--hover); color: var(--ink); }
+.urlOpen:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.urlOpen img { display: block; width: var(--text-md); height: var(--text-md); }

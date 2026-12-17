@@ -317,6 +317,8 @@
   gap: var(--space-xs) var(--space-sm);
 }
 
+.cardProps:empty { display: none; }
+
 .propValue {
   max-width: 100%;
   font-size: var(--text-xs);

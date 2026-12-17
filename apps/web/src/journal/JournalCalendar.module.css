@@ -1,0 +1,246 @@
+.monthToolbar,
+.monthPickers,
+.toolbarActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.monthToolbar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.monthToolbar[data-compact] { gap: var(--space-2xs); }
+.monthToolbar[data-compact] .toolbarActions { gap: var(--space-2xs); }
+.monthPicker :global(.select-label) {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+.monthPicker :global(.select-pop) { min-width: 108px; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  min-width: 0;
+  border-block-start: 1px solid var(--hairline);
+  border-inline-start: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.grid[data-weeks] { grid-template-columns: var(--control-lg) repeat(7, minmax(0, 1fr)); }
+.grid[data-weeks][data-compact] { grid-template-columns: var(--control-sm) repeat(7, minmax(0, 1fr)); }
+.week { display: contents; }
+
+.weekDay,
+.weekNumber {
+  display: grid;
+  place-items: center;
+  min-height: var(--control-sm);
+  border-inline-end: 1px solid var(--hairline);
+  border-block-end: 1px solid var(--hairline);
+  background: var(--surface-sunk);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+}
+
+.day {
+  min-width: 0;
+  min-height: calc(var(--space-3xl) * 2);
+  border-inline-end: 1px solid var(--hairline);
+  border-block-end: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+.day[data-outside] { background: var(--surface-sunk); }
+.day[data-selected] { box-shadow: inset 0 0 0 1px var(--focus); }
+.day[data-over] { background: var(--tag-blue-bg); box-shadow: inset 0 0 0 2px var(--focus); }
+.day[data-outside] .dayNumber { color: var(--ink-3); }
+
+.dayButton {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  min-width: 0;
+  width: 100%;
+  min-height: var(--control-lg);
+  padding: var(--space-xs);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.dayButton:hover { background: var(--hover); }
+.dayButton:focus-visible { outline-offset: -2px; }
+
+.dayNumber {
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(var(--space-md) + var(--space-sm));
+  min-height: calc(var(--space-md) + var(--space-sm));
+  border-radius: var(--radius-pill);
+}
+
+.dayButton[aria-current='date'] .dayNumber {
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-ink);
+  font-weight: 650;
+}
+
+.lunar {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+}
+
+.dots {
+  display: none;
+  justify-content: center;
+  gap: var(--space-2xs);
+  min-height: var(--space-xs);
+}
+
+.journalDot,
+.taskDot {
+  width: var(--space-xs);
+  height: var(--space-xs);
+  border-radius: var(--radius-pill);
+}
+
+.journalDot { background: var(--tag-teal-ink); }
+.taskDot { background: var(--tag-orange-ink); }
+
+.entries {
+  display: grid;
+  gap: var(--space-2xs);
+  padding: 0 var(--space-xs) var(--space-xs);
+}
+
+.journalEntry,
+.taskEntry,
+.more {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  padding: var(--space-2xs) var(--space-xs);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+  cursor: pointer;
+}
+
+.journalEntry { background: var(--tag-teal-bg); color: var(--tag-teal-ink); }
+.taskEntry { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
+.taskEntry[data-done], .taskTitle[data-done] { text-decoration: line-through; }
+.more, .inlineLink { color: var(--ink-2); }
+.journalEntry:hover, .taskEntry:hover, .inlineLink:hover, .more:hover { text-decoration: underline; }
+
+.grid[data-compact] .day { min-height: 0; }
+.grid[data-compact] .dayButton { flex-direction: column; flex-wrap: nowrap; gap: 0; text-align: center; }
+.grid[data-compact] .lunar { width: 100%; min-height: var(--space-lg); line-height: 1.25; }
+.grid[data-compact] .dots { display: flex; }
+
+.summary,
+.dueSection,
+.journalList {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-sm);
+  align-content: start;
+  justify-items: start;
+}
+
+.summary h2,
+.dueSection h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.dueSection,
+.journalList {
+  width: 100%;
+  font-size: var(--text-sm);
+}
+
+.dueSection h3 { font-size: var(--text-sm); }
+
+.journalCard {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: var(--space-sm);
+  padding: var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+}
+
+.journalCard > div { display: grid; flex: 1; min-width: 0; }
+.journalCard > div > a,
+.journalCard > div > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.journalCard > div > a { color: var(--ink); }
+.journalCard > div > span, .inlineLink { font-size: var(--text-xs); }
+.inlineLink { white-space: nowrap; }
+
+.taskList {
+  display: grid;
+  width: 100%;
+  gap: var(--space-xs);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.taskRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-xs);
+  border-block-end: 1px solid var(--hairline-soft);
+}
+
+.taskTitle {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--control-md);
+  overflow: hidden;
+  padding: var(--space-xs);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.taskTitle:hover { background: var(--hover); }
+.error, .empty { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.empty { color: var(--ink-2); }
+.error { color: var(--danger); }
+
+@container journal-month (max-width: 540px) {
+  .grid:not([data-compact]) .day { min-height: 0; }
+  .grid:not([data-compact]) .dayButton { flex-direction: column; flex-wrap: nowrap; gap: 0; }
+  .grid:not([data-compact]) .lunar { width: 100%; min-height: var(--space-lg); line-height: 1.25; text-align: center; }
+  .grid:not([data-compact]) .entries { display: none; }
+  .grid:not([data-compact]) .dots { display: flex; }
+}

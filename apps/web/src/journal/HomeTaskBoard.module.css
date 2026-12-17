@@ -1,0 +1,7 @@
+.section { display: grid; min-width: 0; gap: var(--space-sm); }
+.header, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; }
+.header { justify-content: space-between; }
+.header h2 { margin: 0; font-size: var(--text-md); color: var(--ink); font-weight: 650; }
+.link, .message, .error { color: var(--ink-2); font-size: var(--text-sm); }
+.link:hover { color: var(--ink); }
+.error { color: var(--danger); }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { renderLatexToHtml } from "./katexLoader.ts";
-import { MathIcon } from "../../components/icons.tsx";
+import { MathIcon } from "../slash/slashIcons.tsx";
 import { formatShortcut } from "../../lib/shortcuts.ts";
 import styles from "./MathBlockView.module.css";
 

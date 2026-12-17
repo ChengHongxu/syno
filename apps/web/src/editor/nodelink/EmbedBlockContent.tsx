@@ -2,7 +2,7 @@
  * 同步嵌入块（Transclusion）的结构化富文本预览渲染器（按需懒加载，不占 openDocJs 预算）。
  */
 import React from "react";
-import type { PreviewBlock, PreviewBlockTree, PreviewInlineNode } from "./EmbedBlockView.tsx";
+import type { PreviewBlock, PreviewBlockTree, PreviewInlineNode } from "./embedRuntime.ts";
 import styles from "./LinkGraph.module.css";
 
 interface EmbedBlockContentProps {

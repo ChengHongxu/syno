@@ -1,9 +1,11 @@
 import { Button, Select } from "@syno/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import type { CommandId } from "../lib/commands.ts";
 import { applyThemePref, readThemePref, resolveEffectiveTheme, type ThemePref } from "../lib/theme.ts";
 import { getThemePresetTokens, type AppearanceConfig, type ThemePresetId } from "../lib/theme-appearance.ts";
 import styles from "./PreferencesPanel.module.css";
+
+const JournalConfigModal = lazy(() => import("../journal/JournalConfigModal.tsx"));
 
 export type AppearanceSettings = AppearanceConfig & { customKeybindings: Partial<Record<CommandId, string>> };
 
@@ -14,6 +16,7 @@ export interface AppearancePanelProps {
 }
 
 interface Props extends AppearancePanelProps {
+  journal?: Pick<ComponentProps<typeof JournalConfigModal>, "token" | "spaces" | "nodes">;
   themePref?: ThemePref;
   onChangeTheme?: (pref: ThemePref) => void;
 }
@@ -55,12 +58,12 @@ const FONT_PRESETS = [
   { label: "等宽技术风", value: "'JetBrains Mono', 'SF Mono', monospace" },
 ];
 
-function PreferenceRow({ label, hint, children }: { label: string; hint: string; children: ReactNode }) {
+function PreferenceRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className={styles.row}>
       <div className={styles.rowInfo}>
         <span className={styles.rowLabel}>{label}</span>
-        <span className={styles.rowHint}>{hint}</span>
+        {hint && <span className={styles.rowHint}>{hint}</span>}
       </div>
       <div className={styles.rowControl}>{children}</div>
     </div>
@@ -86,7 +89,8 @@ function ColorChoices({ label, options, value, onChange }: {
   );
 }
 
-export default function PreferencesPanel({ themePref, onChangeTheme, appearance, updateAppearance, feedback }: Props) {
+export default function PreferencesPanel({ themePref, onChangeTheme, appearance, updateAppearance, feedback, journal }: Props) {
+  const [journalOpen, setJournalOpen] = useState(false);
   const [localTheme, setLocalTheme] = useState(readThemePref);
   const activeTheme = themePref ?? localTheme;
   const [systemTheme, setSystemTheme] = useState(() => resolveEffectiveTheme("system"));
@@ -163,7 +167,15 @@ export default function PreferencesPanel({ themePref, onChangeTheme, appearance,
               if (typeof value === "string") setToken("--font-body", value === DEFAULT_FONT ? "" : value);
             }} />
         </PreferenceRow>
+        {journal && <PreferenceRow label="日记、日历与任务">
+          <Button type="button" size="sm" aria-expanded={journalOpen} onClick={() => setJournalOpen(!journalOpen)}>
+            {journalOpen ? "收起设置" : "打开设置"}
+          </Button>
+        </PreferenceRow>}
       </div>
+      {journalOpen && journal && <Suspense fallback={<p role="status">正在加载日记设置…</p>}>
+        <JournalConfigModal {...journal} embedded onClose={() => setJournalOpen(false)} />
+      </Suspense>}
     </section>
   );
 }

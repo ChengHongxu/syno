@@ -4,7 +4,7 @@
  * 将 `@syno/editor` 的统一 schema 扩展挂载上前端 ReactNodeViewRenderer，
  * 并拼接作者痕迹、编辑戳、Yjs 协作绑定、文档内查找高亮与交互扩展。
  */
-import { createElement, lazy, Suspense } from "react";
+import { createElement, lazy, Suspense, type ComponentType } from "react";
 import { NodeViewWrapper, ReactNodeViewRenderer, type Extensions, type NodeViewProps } from "@tiptap/react";
 import type { SuggestionOptions } from "@tiptap/suggestion";
 import StarterKit from "@tiptap/starter-kit";
@@ -45,11 +45,21 @@ import { CodeBlockView } from "./blocks/CodeBlockView.tsx";
 import { ImageBlockView } from "./blocks/ImageBlockView.tsx";
 import { TocBlockView } from "./blocks/TocBlockView.tsx";
 import { InlineDatabaseView } from "./blocks/InlineDatabaseView.tsx";
-import { InlineMathView, MathBlockView } from "./blocks/MathBlockView.tsx";
-import { BookmarkBlockView } from "./blocks/BookmarkBlockView.tsx";
-import { FileBlockView } from "./blocks/FileBlockView.tsx";
-import { SubpageBlockView } from "./blocks/SubpageBlockView.tsx";
-import { EmbedBlockView } from "./nodelink/EmbedBlockView.tsx";
+
+function lazyAtomicView(load: () => Promise<{ default: ComponentType<NodeViewProps> }>, as: "span" | "div" = "div") {
+  const View = lazy(load);
+  const fallback = createElement(NodeViewWrapper, { as, "aria-busy": true, contentEditable: false });
+  return function AtomicView(props: NodeViewProps) {
+    return createElement(Suspense, { fallback }, createElement(View, props));
+  };
+}
+
+const EmbedBlockView = lazyAtomicView(() => import("./nodelink/EmbedBlockView.tsx").then(({ EmbedBlockView }) => ({ default: EmbedBlockView })));
+const MathBlockView = lazyAtomicView(() => import("./blocks/MathBlockView.tsx").then(({ MathBlockView }) => ({ default: MathBlockView })));
+const InlineMathView = lazyAtomicView(() => import("./blocks/MathBlockView.tsx").then(({ InlineMathView }) => ({ default: InlineMathView })), "span");
+const BookmarkBlockView = lazyAtomicView(() => import("./blocks/BookmarkBlockView.tsx").then(({ BookmarkBlockView }) => ({ default: BookmarkBlockView })));
+const FileBlockView = lazyAtomicView(() => import("./blocks/FileBlockView.tsx").then(({ FileBlockView }) => ({ default: FileBlockView })));
+const SubpageBlockView = lazyAtomicView(() => import("./blocks/SubpageBlockView.tsx").then(({ SubpageBlockView }) => ({ default: SubpageBlockView })));
 
 const LazyQueryViewBlock = lazy(() => import("./blocks/QueryViewBlockView.tsx"));
 const LazyMcpAppWidgetBlock = lazy(() => import("./blocks/McpAppWidgetView.tsx"));

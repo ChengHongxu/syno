@@ -27,6 +27,34 @@
   color: var(--ink);
 }
 
+.heroActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  align-items: center;
+}
+
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+}
+
+.workbench[data-calendar-sidebar] {
+  grid-template-columns: minmax(0, 1fr) 292px;
+}
+
+.workbenchMain {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-2xl);
+}
+
+.calendarSidebar { min-width: 0; }
+.workbench:not([data-calendar-sidebar]) .calendarSidebar { position: absolute; }
+
 .quickBar {
   display: inline-flex;
   flex: none;
@@ -562,6 +590,13 @@ span.disclosure { pointer-events: none; }
 }
 
 @container canvas (max-width: 540px) {
+  .hero {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .workbenchMain { gap: var(--space-xl); }
+
   .greeting {
     font-size: var(--text-2xl);
   }

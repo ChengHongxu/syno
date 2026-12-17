@@ -36,7 +36,7 @@ import {
   setPendingBlockFocus,
   uncreatedRefTitle,
 } from "./nodelink/NodeLink.tsx";
-import { invalidateNodePreviewCache } from "./nodelink/EmbedBlockView.tsx";
+import { invalidateNodePreviewCache } from "./nodelink/embedRuntime.ts";
 import { BubbleToolbar } from "./BubbleToolbar.tsx";
 import { callOp } from "../lib/api.ts";
 import {
@@ -45,6 +45,8 @@ import {
   readPageStyle,
   type PageStyle,
 } from "../lib/doc-cache.ts";
+import { parseYmd } from "../journal/local-date.ts";
+import type { JournalActions } from "../journal/useJournalData.ts";
 import styles from "./EditorPane.module.css";
 
 export type { PresenceEntry };
@@ -78,6 +80,7 @@ const LinkHoverPreview = lazy(() =>
 const BacklinksPanel = lazy(() =>
   import("./nodelink/BacklinksPanel.tsx").then((m) => ({ default: m.BacklinksPanel })),
 );
+const JournalContextBar = lazy(() => import("../journal/JournalContextBar.tsx"));
 const PagePropertiesBar = lazy(() => import("./PagePropertiesBar.tsx"));
 
 export interface NodeMeta {
@@ -95,6 +98,10 @@ export interface NodeMeta {
 }
 
 interface Props {
+  onOpenJournal?: JournalActions["onOpenJournal"];
+  onDispatchAgent?: JournalActions["onDispatchAgent"];
+  journalPeekCloseSignal?: number;
+  onJournalPeekChange?: (open: boolean) => void;
   nodeId: string;
   token: string;
   onTitleChange?: (title: string) => void;
@@ -244,6 +251,7 @@ const EditorPane = memo(function EditorPane({
   onInboxChanged,
   onOpenInbox,
   onOpenGraph,
+  onOpenJournal, onDispatchAgent, journalPeekCloseSignal, onJournalPeekChange,
   initialNodeMeta,
   initialNodeMetaFresh = false,
 }: Props) {
@@ -281,6 +289,8 @@ const EditorPane = memo(function EditorPane({
   });
 
   const effectiveProps = nodeProps ?? nodeMeta?.props;
+  const journalDate = !embedded && typeof effectiveProps?.journalDate === "string" ? effectiveProps.journalDate : undefined;
+  const journalDay = parseYmd(journalDate);
   const pageIcon = useMemo(() => readPageIcon(effectiveProps), [effectiveProps]);
   const pageCover = useMemo(() => readPageCover(effectiveProps), [effectiveProps]);
   const effectiveStyle = useMemo<PageStyle>(
@@ -914,6 +924,13 @@ const EditorPane = memo(function EditorPane({
                 onUpdateProps={handleUpdateProps}
               />
             </Suspense>
+            {journalDate && journalDay && onOpenJournal && effectiveOpenNode && onDispatchAgent && (
+              <Suspense fallback={null}>
+                <JournalContextBar key={`${nodeId}:${journalDate}`} token={token} date={journalDate} weekday={journalDay.getDay()}
+                  spaceId={nodeMeta.spaceId} onOpenJournal={onOpenJournal} onOpenRecord={effectiveOpenNode} onDispatchAgent={onDispatchAgent}
+                  peekCloseSignal={journalPeekCloseSignal} onPeekChange={onJournalPeekChange} />
+              </Suspense>
+            )}
           </header>
         )}
         {hasTrustSignals && nodeMeta && (

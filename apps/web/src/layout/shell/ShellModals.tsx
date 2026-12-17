@@ -7,6 +7,8 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton.tsx";
 import {
   AgentIcon,
   BoltIcon,
+  CalendarIcon,
+  CheckSquareIcon,
   FileDocIcon,
   MoonIcon,
   SettingsIcon,
@@ -158,6 +160,9 @@ export interface ShellModalsProps {
   onCreateCollection: () => void;
   onToggleFullWidth: () => void;
   onGoHome: () => void;
+  onTodayJournal: () => void;
+  onOpenCalendar: () => void;
+  onOpenTasks: () => void;
 
 
   capture: CaptureRequest | null;
@@ -255,6 +260,9 @@ export default function ShellModals(props: ShellModalsProps) {
     onCreateCollection,
     onToggleFullWidth,
     onGoHome,
+    onTodayJournal,
+    onOpenCalendar,
+    onOpenTasks,
     capture,
     onCloseCapture,
     onCaptureQueued,
@@ -316,6 +324,12 @@ export default function ShellModals(props: ShellModalsProps) {
       onOpenSettings({ tab, object, principalId: null });
     };
     const list: PaletteCommand[] = [
+      { id: "journal-today", commandId: "journal.today", label: "打开今日日记", hint: "打开或新建今天的日记", icon: <FileDocIcon size={16} />,
+        keywords: "journal today diary 日记 今天", run: onTodayJournal },
+      { id: "open-calendar", commandId: "calendar.open", label: "打开日历", hint: "浏览日记与任务到期日", icon: <CalendarIcon size={16} />,
+        keywords: "calendar month 日历 月历", run: onOpenCalendar },
+      { id: "open-tasks", commandId: "tasks.open", label: "打开任务", hint: "查看个人任务数据库", icon: <CheckSquareIcon size={16} />,
+        keywords: "tasks board 任务 待办 看板", run: onOpenTasks },
       {
         id: "new-doc",
         label: "新建文档",
@@ -457,6 +471,9 @@ export default function ShellModals(props: ShellModalsProps) {
 
     return list;
   }, [
+    onTodayJournal,
+    onOpenCalendar,
+    onOpenTasks,
     themePref,
     token,
     nodes,
@@ -604,6 +621,7 @@ export default function ShellModals(props: ShellModalsProps) {
             spaceId={settings.spaceId}
             spaceName={settings.spaceName}
             spaces={spaces}
+            journalNodes={nodes}
             themePref={themePref}
             appearance={appearance}
             onUpdateAppearance={onUpdateAppearance}

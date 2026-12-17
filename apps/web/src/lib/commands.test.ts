@@ -129,3 +129,11 @@ test("theme：buildUserThemeCss 生成 @layer user-theme 且保留暗色适配�
   assert.match(css, /prefers-color-scheme: dark/);
   assert.doesNotMatch(css, /javascript:/);
 });
+
+test("registers remappable shortcuts for journals, calendar and tasks", () => {
+  const defaults = resolveEffectiveKeybindings({});
+  assert.equal(defaults["journal.today"], "Alt+J");
+  assert.equal(defaults["calendar.open"], "Alt+C");
+  assert.equal(defaults["tasks.open"], "Alt+T");
+  assert.equal(resolveEffectiveKeybindings({ "journal.today": "Alt+D" })["journal.today"], "Alt+D");
+});

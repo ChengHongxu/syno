@@ -14,6 +14,8 @@ export type Route =
   | { kind: "agents"; view?: "list" | "tasks" | "create"; agentId?: never; tab?: never }
   | { kind: "agents"; agentId: string; tab?: string; view?: never }
   | ({ kind: "graph"; mode?: "global" | "local"; focus?: string } & SpaceQuery)
+  | ({ kind: "calendar"; date?: string } & SpaceQuery)
+  | { kind: "tasks"; viewId?: string }
   | { kind: "space"; spaceId: string }
   | PageRoute
   | { kind: "spaceSettings"; spaceId: string; section?: string }
@@ -46,6 +48,8 @@ export function parseRoute({ pathname, search, hash }: RouteLocation): ParsedRou
     const [root, id, sub, detail, ...rest] = pathname.replace(/\/$/, "").slice(1).split("/").map(decodeURIComponent);
     if (rest.length || id === "" || sub === "" || detail === "") return { kind: "unknown" };
     switch (root) {
+      case "calendar": if (!id) return { kind: "calendar", date: read("date"), spaceId }; break;
+      case "tasks": if (!id) return { kind: "tasks", viewId: read("view") }; break;
       case "home": if (!id) return { kind: "home", spaceId }; break;
       case "inbox":
         if (!sub && (!id || inboxCategories.includes(id as InboxCategory))) {
@@ -88,6 +92,8 @@ export function buildRouteHref(route: Route): string {
   let path: string;
   let hash = "";
   switch (route.kind) {
+    case "calendar": path = "/calendar"; put("date", route.date); put("space", route.spaceId); break;
+    case "tasks": path = "/tasks"; put("view", route.viewId); break;
     case "home": path = "/home"; put("space", route.spaceId); break;
     case "inbox": path = `/inbox${segment(route.category)}`; put("space", route.spaceId); break;
     case "agents":

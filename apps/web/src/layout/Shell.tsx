@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo, Suspense, type MouseEvent } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, type MouseEvent } from "react";
 import { Button } from "@syno/ui";
 import styles from "./Shell.module.css";
 import { callOp, getOpScopeKey, invalidateOpCache, subscribeOpInvalidation } from "../lib/api.ts";
@@ -7,7 +7,7 @@ import { useOpQuery } from "../state/queryStore.ts";
 import { createWorkspaceSpace, normalizeWorkspaceRoute, useWorkspaceStore } from "../state/workspaceStore.ts";
 import { getCachedDocMeta, putCachedDocMeta, readPageStyle, type DocMeta, type PageStyle } from "../lib/doc-cache.ts";
 import { enqueueOfflineItem, isLikelyNetworkError } from "../lib/offline-queue.ts";
-import { XIcon } from "../components/icons.tsx";
+import { XIcon } from "../components/navigationIcons.tsx";
 import type { PendingInlineComment } from "./CommentsDrawer.tsx";
 import type { InspectorTab } from "./DocumentInspector.tsx";
 import type { InitialMemoryState } from "../proposals/memory-inbox.ts";
@@ -27,6 +27,7 @@ import {
 } from "./space-scope.ts";
 import type { FilterMode as SearchFilterMode } from "../editor/search/SearchPalette.tsx";
 import { CAPTURE_PARAM_KEYS, readCaptureParams } from "../capture/capture-blocks.ts";
+import { parseYmd, toLocalYmd } from "../journal/local-date.ts";
 import EditorBoundary from "../editor/EditorBoundary.tsx";
 import {
   CollectionPane,
@@ -42,7 +43,7 @@ import {
 import MobileBottomBar from "./shell/MobileBottomBar.tsx";
 import OfflineBanner from "./shell/OfflineBanner.tsx";
 import ShellRail from "./shell/ShellRail.tsx";
-import TopBar from "./shell/TopBar.tsx";
+import { WorkspaceTopBar } from "./shell/TopBarFrame.tsx";
 import { readShellNode, useShellDocIO } from "./shell/useShellDocIOState.ts";
 import { useShellOfflineSync } from "./shell/useShellOfflineSync.ts";
 import { useShellPrefetch } from "./shell/useShellPrefetch.ts";
@@ -68,6 +69,11 @@ import {
   type SettingsTarget,
   type ShareTarget,
 } from "./shell/types.ts";
+
+const TopBar = lazy(() => import("./shell/TopBar.tsx"));
+const CalendarPage = lazy(() => import("../journal/CalendarPage.tsx"));
+const TasksPage = lazy(() => import("../journal/TasksPage.tsx"));
+const JournalConfigModal = lazy(() => import("../journal/JournalConfigModal.tsx"));
 
 const UNLOADED_NODES: NavNode[] = [];
 const NO_ANCESTORS: NavNode[] = [];
@@ -307,6 +313,7 @@ export default function Shell({ token, onLogout }: Props) {
   const [nodePermTarget, setNodePermTarget] = useState<NodePermTarget | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [agentQuickStartOpen, setAgentQuickStartOpen] = useState(false);
+  const [journalConfigOpen, setJournalConfigOpen] = useState(false);
   const [agentDispatch, setAgentDispatch] = useState<AgentDispatchDetail | null>(null);
   const [agentRefreshKey, setAgentRefreshKey] = useState(0);
   const refreshAgents = useCallback(() => setAgentRefreshKey((key) => key + 1), []);
@@ -488,16 +495,7 @@ export default function Shell({ token, onLogout }: Props) {
   }, []);
 
   const openQuickCapture = useStable(() => { if (!modalRoute) setCapture((v) => v ?? {}); });
-  useShellShortcuts({
-    overlayOpen,
-    closeOverlays,
-    toggleRail,
-    togglePanel: onOpenInspector,
-    toggleSearchPalette,
-    onQuickCapture: openQuickCapture,
-    onOpenInbox: openInbox,
-    onOpenGraph: openGraph,
-  });
+
 
   const syncNodeTitle = useCallback(
     (nodeId: string, nextTitle: string, opts?: { updatedAt?: string; pushToEditor?: boolean }) => {
@@ -524,6 +522,39 @@ export default function Shell({ token, onLogout }: Props) {
     setResolvedNode(node);
     closeNavigationMenus();
     navigate(pageRoute(node), { replace: historyMode === "replace", state: {} });
+  });
+
+  const journalRequest = useRef(0);
+  const openJournalByDate = useStable(async (date: string, spaceId?: string) => {
+    if (!parseYmd(date)) return;
+    const request = ++journalRequest.current;
+    const source = location.href;
+    try {
+      const { node } = await callOp<{ node: NavNode }>("journal.getOrCreate", { date, spaceId }, token);
+      // The write invalidates node.list, which refreshes the sidebar through its subscription.
+      if (request === journalRequest.current && source === location.href) selectNode(node);
+    } catch (error) {
+      if (request !== journalRequest.current || source !== location.href) return;
+      reportConnectionFailure(error);
+      setNotice({ title: `打开日记失败：${errText(error)}` });
+    }
+  });
+  const openTodayJournal = useStable(() => { if (!modalRoute && !journalConfigOpen) void openJournalByDate(toLocalYmd()); });
+  const openCalendar = useStable(() => { if (!modalRoute && !journalConfigOpen) navigate({ kind: "calendar" }); });
+  const openTasks = useStable(() => { if (!modalRoute && !journalConfigOpen) navigate({ kind: "tasks" }); });
+  const openJournalConfig = useCallback(() => setJournalConfigOpen(true), []);
+  useShellShortcuts({
+    overlayOpen,
+    closeOverlays,
+    toggleRail,
+    togglePanel: onOpenInspector,
+    toggleSearchPalette,
+    onQuickCapture: openQuickCapture,
+    onOpenInbox: openInbox,
+    onOpenGraph: openGraph,
+    onTodayJournal: openTodayJournal,
+    onOpenCalendar: openCalendar,
+    onOpenTasks: openTasks,
   });
 
   const navigateWithOptionalBlock = useStable((nodeId: string, blockId?: string | null) => {
@@ -835,7 +866,9 @@ export default function Shell({ token, onLogout }: Props) {
 
   const docTitle = activeNodeRecord ? displayNavTitle(activeNodeRecord) : "";
 
-  const canvasView = activePage ? "document" : backgroundRoute.kind === "space" ? "space" : "home";
+  const canvasView = activePage ? "document" : backgroundRoute.kind === "space" || backgroundRoute.kind === "calendar" || backgroundRoute.kind === "tasks"
+    ? backgroundRoute.kind : "home";
+  const canvasTitle = canvasView === "calendar" ? "日历" : canvasView === "tasks" ? "任务" : "首页";
   const currentView = settingsRoute ? "settings" : workspaceOverlay?.kind ?? canvasView;
   const openAgentDispatch = useStable((detail: AgentDispatchDetail = {}) => {
     const nodeId = detail.nodeId === undefined ? (activeNode?.id ?? null) : detail.nodeId;
@@ -860,7 +893,7 @@ export default function Shell({ token, onLogout }: Props) {
   }, [openAgentDispatch]);
 
   const title = settingsRoute ? "系统设置" : workspaceOverlay ? WORKSPACE_OVERLAY_TITLES[workspaceOverlay.kind]
-    : activeNode ? docTitle.trim() || "无标题" : "首页";
+    : activeNode ? docTitle.trim() || "无标题" : canvasTitle;
   useEffect(() => { document.title = `${title} — 同知 Syno`; }, [title]);
 
   useEffect(() => { canvasScrollRef.current?.scrollTo(0, 0); }, [canvasView]);
@@ -1109,7 +1142,11 @@ export default function Shell({ token, onLogout }: Props) {
     ? nodesById.get(activeNode.parentId) ?? ancestors.find(({ id }) => id === activeNode.parentId)
     : undefined;
 
+  const workspaceTopBar = <WorkspaceTopBar title={canvasTitle} narrow={narrow} drawerOpen={drawerOpen}
+    onToggleRail={toggleRail} usingOfflineCache={usingOfflineCache} />;
+
   const anyModalOpen =
+    journalConfigOpen ||
     modalRoute !== null ||
     accountMenuOpen ||
     searchOpen ||
@@ -1199,51 +1236,52 @@ export default function Shell({ token, onLogout }: Props) {
             }}
             hidden
           />
-          <TopBar
-            narrow={narrow}
-            drawerOpen={drawerOpen}
-            onToggleRail={toggleRail}
-            activeNode={renderableNode}
-            parentNode={parent}
-            breadcrumbSpaceName={breadcrumbSpaceName}
-            viewTitle="首页"
-            docTitle={docTitle}
-            currentReviewState={currentReviewState}
-            activePageStyle={activePageStyle}
-            usingOfflineCache={usingOfflineCache}
-            editedRelative={editedRelative}
-            editedFull={editedFull}
-            defaultSpaceId={defaultSpaceId}
-            isFavorite={isFavorite}
-            showMenu={showMenu}
-            onSetShowMenu={setShowMenu}
-            verifyDueDays={verifyDueDays}
-            onChangeVerifyDueDays={setVerifyDueDays}
-            reviewBusy={reviewBusy}
-            busy={busy}
-            singleExporting={singleExporting}
-            copiedLink={copiedLink}
-            duplicating={duplicating}
-            wordCount={showMenu ? wordCount : 0}
-            editedButtonRef={editedButton}
-            moreButtonRef={moreButton}
-            onOpenParent={openById}
-            onClearActiveNode={goHome}
-            onOpenInspector={onOpenInspector}
-            activeInspectorTab={activeInspectorTab}
-            onDispatchAgent={onDispatchCurrent}
-            onOpenHistory={onOpenHistory}
-            onOpenShare={onOpenShareStable}
-            onToggleFavorite={onToggleFavCur}
-            onUpdatePageStyle={updatePageStyle}
-            onUpdateReviewState={updateReviewState}
-            onCopyLink={onCopyLinkCur}
-            onDuplicate={duplicateActiveNode}
-            onMove={onTopBarMove}
-            onTrash={onTopBarTrash}
-            onOpenPermissions={onOpenPermissions}
-            onOpenExport={onOpenExport}
-          />
+          {renderableNode ? <Suspense fallback={workspaceTopBar}>
+            <TopBar
+              narrow={narrow}
+              drawerOpen={drawerOpen}
+              onToggleRail={toggleRail}
+              activeNode={renderableNode}
+              parentNode={parent}
+              breadcrumbSpaceName={breadcrumbSpaceName}
+              docTitle={docTitle}
+              currentReviewState={currentReviewState}
+              activePageStyle={activePageStyle}
+              usingOfflineCache={usingOfflineCache}
+              editedRelative={editedRelative}
+              editedFull={editedFull}
+              defaultSpaceId={defaultSpaceId}
+              isFavorite={isFavorite}
+              showMenu={showMenu}
+              onSetShowMenu={setShowMenu}
+              verifyDueDays={verifyDueDays}
+              onChangeVerifyDueDays={setVerifyDueDays}
+              reviewBusy={reviewBusy}
+              busy={busy}
+              singleExporting={singleExporting}
+              copiedLink={copiedLink}
+              duplicating={duplicating}
+              wordCount={showMenu ? wordCount : 0}
+              editedButtonRef={editedButton}
+              moreButtonRef={moreButton}
+              onOpenParent={openById}
+              onClearActiveNode={goHome}
+              onOpenInspector={onOpenInspector}
+              activeInspectorTab={activeInspectorTab}
+              onDispatchAgent={onDispatchCurrent}
+              onOpenHistory={onOpenHistory}
+              onOpenShare={onOpenShareStable}
+              onToggleFavorite={onToggleFavCur}
+              onUpdatePageStyle={updatePageStyle}
+              onUpdateReviewState={updateReviewState}
+              onCopyLink={onCopyLinkCur}
+              onDuplicate={duplicateActiveNode}
+              onMove={onTopBarMove}
+              onTrash={onTopBarTrash}
+              onOpenPermissions={onOpenPermissions}
+              onOpenExport={onOpenExport}
+            />
+          </Suspense> : workspaceTopBar}
 
           <OfflineBanner
             isOffline={isOffline}
@@ -1296,6 +1334,7 @@ export default function Shell({ token, onLogout }: Props) {
                       onOpenRecordFullPage={openById}
                       peekCloseSignal={peekCloseSignal}
                       onPeekChange={onPeekChange}
+                      onDispatchAgent={(detail) => openAgentDispatch({ ...detail, spaceId: renderableNode.spaceId })}
                     />
                   </Suspense>
                 </div>
@@ -1347,6 +1386,10 @@ export default function Shell({ token, onLogout }: Props) {
                       onOpenInbox={onOpenInboxProp}
                       hideMiniToc={activeInspectorTab === "outline" || overlayOpen || showMenu || anyModalOpen || revisionOpen}
                       onOpenGraph={onOpenLocalGraph}
+                      onOpenJournal={openJournalByDate}
+                      onDispatchAgent={openAgentDispatch}
+                      journalPeekCloseSignal={peekCloseSignal}
+                      onJournalPeekChange={onPeekChange}
                     />
                   ) : (
                     <PaneSkeleton label="正在载入编辑器" widths={[92, 78, 86, 64, 90, 72, 48]} />
@@ -1356,6 +1399,16 @@ export default function Shell({ token, onLogout }: Props) {
             ) : activePage ? (
               nodeMissing ? <p className={styles.editorSkeleton} role="status">页面不存在或无法访问</p>
                 : <PaneSkeleton label="正在载入页面" widths={[92, 78, 86]} />
+            ) : backgroundRoute.kind === "calendar" ? (
+              <Suspense fallback={<PaneSkeleton label="正在载入日历" widths={[98, 98, 98]} />}>
+                <CalendarPage token={token} route={backgroundRoute} spaces={spaces} onConfigure={openJournalConfig}
+                  onOpenJournal={openJournalByDate} onOpenRecord={openById} onDispatchAgent={openAgentDispatch} />
+              </Suspense>
+            ) : backgroundRoute.kind === "tasks" ? (
+              <Suspense fallback={<PaneSkeleton label="正在载入任务" widths={[92, 78, 86]} />}>
+                <TasksPage token={token} spaces={spaces} nodes={nodes} onConfigure={openJournalConfig}
+                  onOpenRecord={openById} onDispatchAgent={openAgentDispatch} />
+              </Suspense>
             ) : (
               <Suspense fallback={<PaneSkeleton label="正在载入首页" widths={[90, 75, 82, 60]} />}>
                 <HomePane
@@ -1369,6 +1422,10 @@ export default function Shell({ token, onLogout }: Props) {
                   onCreateDoc={createDoc}
                   onCreateCollection={createCollection}
                   onOpenCapture={(spaceId) => setCapture({ spaceId })}
+                  onOpenJournal={openJournalByDate}
+                  onOpenRecord={openById}
+                  onDispatchTask={openAgentDispatch}
+                  onConfigureJournal={openJournalConfig}
                   onDispatchAgent={(spaceId) => openAgentDispatch({ spaceId })}
                 />
               </Suspense>
@@ -1455,6 +1512,10 @@ export default function Shell({ token, onLogout }: Props) {
           />
         )}
 
+      {journalConfigOpen && <Suspense fallback={null}>
+        <JournalConfigModal token={token} spaces={spaces} nodes={nodes} onClose={() => setJournalConfigOpen(false)} />
+      </Suspense>}
+
       {(anyModalOpen || searchMounted) && (
         <Suspense fallback={null}>
           <ShellModals
@@ -1491,6 +1552,9 @@ export default function Shell({ token, onLogout }: Props) {
             onCreateCollection={() => void createCollection()}
             onToggleFullWidth={() => void updatePageStyle({ fullWidth: !activePageStyle.fullWidth })}
             onGoHome={goHome}
+            onTodayJournal={openTodayJournal}
+            onOpenCalendar={openCalendar}
+            onOpenTasks={openTasks}
             capture={capture}
             onCloseCapture={() => setCapture(null)}
             onCaptureQueued={refreshOfflineQueue}

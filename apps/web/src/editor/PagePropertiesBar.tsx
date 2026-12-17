@@ -16,6 +16,7 @@ const PROP_TYPE_LABELS: Record<PagePropType, string> = {
 
 /** 属于系统内部元信息的键名，不在一等属性栏中暴露 */
 export const INTERNAL_NODE_PROP_KEYS: ReadonlySet<string> = new Set([
+  "journalDate", "journalFolder", "journalPeriod", "synoTaskBoard",
   "tags",
   "pageStyle",
   "icon",

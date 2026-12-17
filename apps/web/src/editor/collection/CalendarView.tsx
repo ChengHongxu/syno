@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { buildMonthGrid, shiftDateValue, taskDueYmd as recordYmd, toLocalYmd, WEEKDAYS } from "../../journal/calendar-utils.ts";
 import { callOp } from "../../lib/api.ts";
-import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
+import type { Field, RecordRow } from "./RecordPeek.tsx";
+import { CardBadge } from "./CardBadge.tsx";
+import { LazyRecordPeek } from "./LazyRecordPeek.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
 import { PaginationFooter } from "./PaginationFooter.tsx";
 import {
-  extractDateStart,
   formatDateValue,
-  isDateObject,
   parseDateFieldValue,
-  serializeDateFieldValue,
   type NormalizedOption,
   NEW_RECORD_LABEL,
   recordDisplayTitle,
@@ -27,8 +27,6 @@ interface Props extends ViewQueryProps {
   onDateFieldChange?: (fieldId: string | null) => void;
 }
 
-const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"] as const;
-
 function dateFieldKey(collectionId: string): string {
   return `syno:calendar-field:${collectionId}`;
 }
@@ -39,64 +37,6 @@ function loadDateField(collectionId: string): string | null {
   } catch {
     return null;
   }
-}
-
-function toLocalYmd(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-/** 将记录中的字符串或 { start, end?, includeTime? } 日期对象解析成起始 YYYY-MM-DD */
-function recordYmd(raw: unknown): string | null {
-  return extractDateStart(raw);
-}
-
-function addDaysYmd(ymd: string, deltaDays: number): string {
-  const [y, m, d] = ymd.split("-").map(Number);
-  if (!y || !m || !d) return ymd;
-  const dt = new Date(y, m - 1, d + deltaDays);
-  return toLocalYmd(dt);
-}
-
-function diffDaysYmd(fromYmd: string, toYmd: string): number {
-  const [y1, m1, d1] = fromYmd.split("-").map(Number);
-  const [y2, m2, d2] = toYmd.split("-").map(Number);
-  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
-  const t1 = Date.UTC(y1, m1 - 1, d1);
-  const t2 = Date.UTC(y2, m2 - 1, d2);
-  return Math.round((t2 - t1) / 86400000);
-}
-
-interface CalendarDay {
-  ymd: string;
-  dayOfMonth: number;
-  weekdayLabel: string;
-  outside: boolean;
-  isToday: boolean;
-}
-
-function buildMonthGrid(year: number, monthIndex: number, todayYmd: string): CalendarDay[] {
-  const firstOfMonth = new Date(year, monthIndex, 1);
-  // 周一为一周起点：JS getDay() 周日=0 -> 偏移 6，周一=1 -> 偏移 0
-  const startOffset = (firstOfMonth.getDay() + 6) % 7;
-  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
-  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
-
-  const cells: CalendarDay[] = [];
-  for (let i = 0; i < totalCells; i++) {
-    const d = new Date(year, monthIndex, 1 - startOffset + i);
-    const ymd = toLocalYmd(d);
-    cells.push({
-      ymd,
-      dayOfMonth: d.getDate(),
-      weekdayLabel: WEEKDAYS[i % 7]!,
-      outside: d.getMonth() !== monthIndex,
-      isToday: ymd === todayYmd,
-    });
-  }
-  return cells;
 }
 
 export default function CalendarView({
@@ -113,6 +53,7 @@ export default function CalendarView({
   createdEvent,
   schemaVersion,
   onOpenRecordFullPage,
+  onDispatchAgent,
   dateField: dateFieldProp,
   onDateFieldChange,
 }: Props) {
@@ -278,20 +219,7 @@ export default function CalendarView({
     if (!activeDateField) return;
     try {
       const existing = records.find((r) => r.id === recordId)?.props[activeDateField.id];
-      const parsed = parseDateFieldValue(existing);
-      let nextValue: unknown = ymd;
-      if (parsed && (parsed.hasEnd || parsed.includeTime || isDateObject(existing))) {
-        const delta = diffDaysYmd(parsed.startDate, ymd);
-        const shiftedEnd = parsed.hasEnd && parsed.endDate ? addDaysYmd(parsed.endDate, delta) : "";
-        nextValue = serializeDateFieldValue({
-          startDate: ymd,
-          startTime: parsed.startTime,
-          endDate: shiftedEnd,
-          endTime: parsed.endTime,
-          hasEnd: parsed.hasEnd,
-          includeTime: parsed.includeTime,
-        });
-      }
+      const nextValue = shiftDateValue(existing, ymd);
       const res = await callOp<{ record: RecordRow; relationTitles?: Record<string, string> }>(
         "record.update",
         {
@@ -353,7 +281,7 @@ export default function CalendarView({
   }, [visibleRecords, activeDateField]);
 
   const cells = useMemo(
-    () => buildMonthGrid(cursorYear, cursorMonth, todayYmd),
+    () => buildMonthGrid(cursorYear, cursorMonth, todayYmd).flatMap(({ days }) => days),
     [cursorYear, cursorMonth, todayYmd],
   );
 
@@ -589,7 +517,7 @@ export default function CalendarView({
       />
 
       {peekId && (
-        <RecordPeek
+        <LazyRecordPeek
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
@@ -601,6 +529,7 @@ export default function CalendarView({
             onRecordsChanged?.();
           }}
           onOpenFullPage={onOpenRecordFullPage}
+          onDispatchAgent={onDispatchAgent}
           onDeleted={(deletedId) => {
             setRecords((prev) => prev.filter((r) => r.id !== deletedId));
             closePeek();

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRouteHref, canonicalRootHref, parseRoute, type Route } from "./router.ts";
+import { buildRouteHref, canonicalRootHref, isModalRoute, parseRoute, type Route } from "./router.ts";
 
 const locationFor = (href: string) => new URL(href, "https://syno.example");
 
 const cases: Array<[Route, string]> = [
   [{ kind: "home" }, "/home"],
   [{ kind: "home", spaceId: "space/一" }, "/home?space=space%2F%E4%B8%80"],
+  [{ kind: "calendar" }, "/calendar"],
+  [{ kind: "calendar", date: "2026-12-17", spaceId: "空间/a" }, "/calendar?date=2026-12-17&space=%E7%A9%BA%E9%97%B4%2Fa"],
+  [{ kind: "tasks" }, "/tasks"],
+  [{ kind: "tasks", viewId: "看板/1" }, "/tasks?view=%E7%9C%8B%E6%9D%BF%2F1"],
   [{ kind: "inbox" }, "/inbox"],
   ...(["proposals", "memories", "mentions", "stale", "failures"] as const).map((category): [Route, string] =>
     [{ kind: "inbox", category, spaceId: "space-a" }, `/inbox/${category}?space=space-a`]),
@@ -72,3 +76,10 @@ for (const panel of ["outline", "backlinks", "comments", "activity", "history"])
     assert.equal(buildRouteHref(route), href);
   });
 }
+
+test("opens calendar and tasks as full pages", () => {
+  assert.equal(isModalRoute(parseRoute(locationFor("/calendar?date=2026-12-17"))), false);
+  assert.equal(isModalRoute(parseRoute(locationFor("/tasks?view=today"))), false);
+  assert.equal(parseRoute(locationFor("/calendar/extra")).kind, "unknown");
+  assert.equal(parseRoute(locationFor("/tasks/extra")).kind, "unknown");
+});

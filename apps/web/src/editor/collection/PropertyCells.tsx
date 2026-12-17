@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useCollectionPopover } from "./useCollectionPopover.ts";
 import styles from "./PropertyCells.module.css";
 import { DatePickerPopover } from "./DatePickerPopover.tsx";
 import {
@@ -269,8 +270,10 @@ function OptionPopover({
   const [colorEditLabel, setColorEditLabel] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const listId = useId();
-  const boxRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const boxRef = useCollectionPopover(() => {
+    if (colorEditLabel) setColorEditLabel(null);
+    else onClose();
+  }, "input", onClose);
 
   const normalized = useMemo(() => normalizeOptions(options, isStatus), [options, isStatus]);
   const trimmed = query.trim();
@@ -281,22 +284,6 @@ function OptionPopover({
   );
   const exactExists = normalized.some((o) => o.label.toLowerCase() === q);
   const canCreate = Boolean(onUpdateOptions && trimmed.length > 0 && !exactExists);
-
-  useEffect(() => {
-    inputRef.current?.focus({ preventScroll: true });
-  }, []);
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) onClose();
-    };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("resize", onClose);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("resize", onClose);
-    };
-  }, [onClose]);
 
   function pick(optionLabel: string) {
     if (multi) {
@@ -335,15 +322,9 @@ function OptionPopover({
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
+    if (e.key === "Escape") return;
     e.stopPropagation();
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (colorEditLabel) {
-        setColorEditLabel(null);
-      } else {
-        onClose();
-      }
-    } else if (e.key === "ArrowDown") {
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => (shown.length ? (i + 1) % shown.length : 0));
     } else if (e.key === "ArrowUp") {
@@ -488,7 +469,6 @@ function OptionPopover({
           ),
         )}
         <input
-          ref={inputRef}
           className={styles.search}
           value={query}
           onChange={(e) => {

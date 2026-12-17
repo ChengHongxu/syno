@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import styles from "./FilterPanel.module.css";
 import { StatusPill, Tag, TypeIcon, formatDate, tagColor, type PropType } from "./PropertyCells.tsx";
-import { getOptionLabels, type OptionItem } from "./optionUtils.ts";
+import { getOptionLabels, type OptionItem, type SavedViewFilterRule, type SavedViewSpec } from "./optionUtils.ts";
 
 /* ============================== 规则模型与查询 ============================== */
 
@@ -53,6 +53,49 @@ export interface FilterRule {
   field: string;
   op: FilterOp;
   value: string;
+}
+
+function toUiFilterRule(raw: SavedViewFilterRule, fallbackId: string): FilterRule | null {
+  if (!raw || typeof raw.field !== "string" || typeof raw.op !== "string") return null;
+  const op = VALID_FILTER_OPS.has(raw.op) ? (raw.op as FilterOp) : null;
+  if (!op) return null;
+  let value = "";
+  if (Array.isArray(raw.value)) {
+    value = raw.value.map(String).join(",");
+  } else if (raw.value !== undefined && raw.value !== null) {
+    value = String(raw.value);
+  }
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : fallbackId,
+    field: raw.field,
+    op,
+    value,
+  };
+}
+
+export function extractFiltersFromView(v: SavedViewSpec): {
+  filters: FilterRule[];
+  combinator: FilterCombinator;
+} {
+  if (v.filterGroup && Array.isArray(v.filterGroup.rules) && v.filterGroup.rules.length > 0) {
+    const out: FilterRule[] = [];
+    v.filterGroup.rules.forEach((item, idx) => {
+      if ("field" in item) {
+        const parsed = toUiFilterRule(item, `vf_${v.id}_${idx}`);
+        if (parsed) out.push(parsed);
+      }
+    });
+    return { filters: out, combinator: v.filterGroup.combinator };
+  }
+  if (Array.isArray(v.filters) && v.filters.length > 0) {
+    const out: FilterRule[] = [];
+    v.filters.forEach((item, idx) => {
+      const parsed = toUiFilterRule(item, `vf_${v.id}_${idx}`);
+      if (parsed) out.push(parsed);
+    });
+    return { filters: out, combinator: "and" };
+  }
+  return { filters: [], combinator: "and" };
 }
 
 export interface SortRule {

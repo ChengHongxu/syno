@@ -1,29 +1,21 @@
 import { dismissOverlayOnEscape, registerOverlay } from "@syno/ui";
 import { Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { EditableRecordTags } from "./RecordTags.tsx";
+import { DISPATCH_TASK_LABEL } from "../../lib/domain-labels.ts";
+import type { AgentDispatchDetail } from "../../layout/shell/types.ts";
 import { callOp } from "../../lib/api.ts";
 import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
-import { FileCell } from "./FileCell.tsx";
-import { RelationPicker, normalizeRelationArray } from "./RelationPicker.tsx";
+import { PeekControl, PeekTitle } from "./RecordControls.tsx";
 import { AddFieldPopover } from "./AddFieldPopover.tsx";
 import EditorBoundary from "../EditorBoundary.tsx";
 import { LazyEditorPane } from "../lazyEditorPane.ts";
 import styles from "./RecordPeek.module.css";
 import collectionStyles from "./CollectionPane.module.css";
-import { ExternalLinkIcon } from "../../components/icons.tsx";
+import { AgentIcon, TagIcon } from "../../components/icons.tsx";
+import { TypeIcon } from "./PropertyCells.tsx";
 import {
-  DateValue,
-  FormulaCellValue,
-  OptionValue,
-  StatusPill,
-  Tag,
-  TypeIcon,
-  formatDate,
-} from "./PropertyCells.tsx";
-import {
-  getOptionColor,
   getPrimaryFieldId,
-  isSystemField,
   type FieldType,
   type NormalizedOption,
   type OptionItem,
@@ -81,52 +73,8 @@ export interface RecordRow {
   updatedBy: string;
   createdAt?: string;
   updatedAt: string;
+  tags?: string[];
   _formulaErrors?: Record<string, string>;
-}
-
-/** 卡片上的字段摘要：单选/多选渲染成标签，日期渲染成文字，关联渲染标题 */
-export function CardBadge({
-  field,
-  value,
-  relationTitles,
-}: {
-  field: Field;
-  value: unknown;
-  relationTitles?: Record<string, string>;
-}) {
-  if (value === undefined || value === null || value === "") return null;
-  if (field.type === "date" || field.type === "createdTime" || field.type === "lastEditedTime") {
-    const text = formatDate(value);
-    return text ? <span className={styles.cardDate}>{text}</span> : null;
-  }
-  if (field.type === "relation") {
-    const ids = normalizeRelationArray(value);
-    if (ids.length === 0) return null;
-    return (
-      <>
-        {ids.map((id) => (
-          <Tag key={id} color="gray">
-            ↗ {relationTitles?.[id] === undefined ? id.slice(-8) : recordDisplayTitle({ title: relationTitles[id] })}
-          </Tag>
-        ))}
-      </>
-    );
-  }
-  if (field.type === "status") {
-    const label = String(value);
-    return <StatusPill color={getOptionColor(field.options, label, true)} size="sm">{label}</StatusPill>;
-  }
-  const items = Array.isArray(value) ? value.map(String) : [String(value)];
-  if (items.length === 0) return null;
-  return (
-    <>
-      {items.map((item) => (
-        <Tag key={item} color={getOptionColor(field.options, item)} variant={field.type === "multiSelect" ? "multi" : "select"}>
-          {item}
-        </Tag>
-      ))}
-    </>
-  );
 }
 
 /**
@@ -144,6 +92,8 @@ export function RecordPeek({
   onUpdateFieldOptions,
   onSchemaChanged,
   onOpenFullPage,
+  onDispatchAgent,
+  overModal,
   onDeleted,
   onNodesChanged,
   token,
@@ -159,6 +109,8 @@ export function RecordPeek({
   onRelationTitles?: (extra: Record<string, string>) => void;
   onUpdateFieldOptions?: (fieldId: string, next: NormalizedOption[]) => Promise<void> | void;
   onSchemaChanged?: (nextFields: Field[]) => void;
+  onDispatchAgent?: (detail: AgentDispatchDetail) => void;
+  overModal?: boolean;
   onOpenFullPage?: (recordId: string) => void;
   onDeleted?: (recordId: string) => void;
   onNodesChanged?: () => void;
@@ -171,6 +123,7 @@ export function RecordPeek({
   onNext?: () => void;
 }) {
   const overlayId = useId();
+  const backdropRef = useRef<HTMLDivElement>(null);
   const peekRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -194,7 +147,7 @@ export function RecordPeek({
     if (!content) return;
     const active = document.activeElement;
     if (!openerRef.current && active instanceof HTMLElement) openerRef.current = active;
-    const unregister = registerOverlay({ id: overlayId, content, opener: openerRef.current });
+    const unregister = registerOverlay({ id: overlayId, content, layer: backdropRef.current ?? content, opener: openerRef.current });
     closeRef.current?.focus({ preventScroll: true });
     return unregister;
   }, [overlayId, hasRecord, mode]);
@@ -202,7 +155,6 @@ export function RecordPeek({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (addFieldAnchor) return;
       if (document.querySelector(".tippy-box")) return;
       dismissOverlayOnEscape(overlayId, e, () => {
         const active = document.activeElement;
@@ -212,7 +164,7 @@ export function RecordPeek({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [overlayId, onClose, addFieldAnchor]);
+  }, [overlayId, onClose]);
 
   if (!record) return null;
 
@@ -311,6 +263,7 @@ export function RecordPeek({
       tabIndex={-1}
       data-testid="record-peek"
       data-peek-mode={mode}
+      data-over-modal={overModal && mode === "side" || undefined}
     >
       <div className={styles.peekTop}>
         <div className={styles.topGroup}>
@@ -355,6 +308,9 @@ export function RecordPeek({
         </div>
 
         <div className={styles.topGroup}>
+          {onDispatchAgent && <button type="button" className={styles.topBtn} aria-label={DISPATCH_TASK_LABEL}
+            title={DISPATCH_TASK_LABEL}
+            onClick={() => onDispatchAgent({ nodeId: record.id, nodeTitle: recordDisplayTitle(record) })}><AgentIcon /></button>}
           <button
             className={styles.topBtn}
             data-dim
@@ -401,6 +357,12 @@ export function RecordPeek({
         />
 
         <div className={styles.props} data-testid="peek-props">
+          <div className={styles.propRow}>
+            <div className={styles.propLabel}><TagIcon className={styles.propIcon} /><span className={styles.propName}>标签</span></div>
+            <div className={styles.propValue}>
+              <EditableRecordTags key={record.id} record={record} token={token} onSaved={onSaved} onError={onError} />
+            </div>
+          </div>
           {propFields.map((field) => (
             <div key={field.id} className={styles.propRow} data-field-id={field.id}>
               <div className={styles.propLabel}>
@@ -484,7 +446,9 @@ export function RecordPeek({
   return createPortal(
     mode === "center" ? (
       <div
+        ref={backdropRef}
         className={styles.centerBackdrop}
+        data-over-modal={overModal || undefined}
         data-testid="peek-center-backdrop"
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) onClose();
@@ -496,308 +460,6 @@ export function RecordPeek({
       panel
     ),
     document.body,
-  );
-}
-
-/** 面板与整页记录共用的字段控件：选择类立即保存，文本类失焦保存；空值显示「空白」 */
-export function PeekControl({
-  field,
-  value,
-  formulaError,
-  relationTitles,
-  onUpdateOptions,
-  token,
-  onSave,
-  onError,
-}: {
-  field: Field;
-  value: unknown;
-  formulaError?: string;
-  relationTitles?: Record<string, string>;
-  onUpdateOptions?: (next: NormalizedOption[]) => Promise<void> | void;
-  token: string;
-  onSave: (v: unknown) => unknown;
-  onError: (msg: string | null) => void;
-}) {
-  const options = field.options ?? [];
-
-  if (field.type === "checkbox") {
-    return (
-      <input
-        type="checkbox"
-        className={styles.peekCheck}
-        checked={value === true}
-        onChange={(e) => void onSave(e.target.checked)}
-        aria-label={field.name}
-      />
-    );
-  }
-
-  if (field.type === "status") {
-    return (
-      <OptionValue
-        label={field.name}
-        options={options}
-        selected={typeof value === "string" && value !== "" ? [value] : []}
-        multi={false}
-        isStatus
-        placeholder="空白"
-        onChange={(next) => onSave(next[0] ?? null)}
-        onUpdateOptions={onUpdateOptions}
-      />
-    );
-  }
-
-  if (field.type === "select") {
-    return (
-      <OptionValue
-        label={field.name}
-        options={options}
-        selected={typeof value === "string" && value !== "" ? [value] : []}
-        multi={false}
-        placeholder="空白"
-        onChange={(next) => onSave(next[0] ?? null)}
-        onUpdateOptions={onUpdateOptions}
-      />
-    );
-  }
-
-  if (field.type === "multiSelect") {
-    return (
-      <OptionValue
-        label={field.name}
-        options={options}
-        selected={Array.isArray(value) ? value.map(String) : []}
-        multi
-        placeholder="空白"
-        onChange={(next) => onSave(next)}
-        onUpdateOptions={onUpdateOptions}
-      />
-    );
-  }
-
-  if (field.type === "date") {
-    return <DateValue value={value} label={field.name} placeholder="空白" onSave={(v) => onSave(v ?? null)} />;
-  }
-
-  if (field.type === "file") {
-    return (
-      <FileCell
-        value={value}
-        token={token}
-        label={field.name}
-        onChange={(ids) => onSave(ids.length > 0 ? ids : null)}
-        onError={onError}
-      />
-    );
-  }
-
-  if (field.type === "formula" || field.type === "rollup") {
-    return (
-      <FormulaCellValue
-        value={value}
-        error={formulaError}
-        label={field.name}
-        emptyText="空白"
-        className={styles.peekFormula}
-      />
-    );
-  }
-
-  if (isSystemField(field.type)) {
-    const formatted =
-      field.type === "createdTime" || field.type === "lastEditedTime"
-        ? formatDate(value)
-        : value === null || value === undefined
-          ? ""
-          : String(value);
-    return (
-      <span className={styles.peekFormula} data-empty={!formatted || undefined} aria-label={field.name}>
-        {formatted || "空白"}
-      </span>
-    );
-  }
-
-  if (field.type === "relation") {
-    return (
-      <RelationPicker
-        label={field.name}
-        targetCollectionId={field.relationTarget}
-        value={value}
-        relationTitles={relationTitles}
-        placeholder="空白"
-        token={token}
-        onChange={(next) => onSave(next)}
-      />
-    );
-  }
-
-  const text = (
-    <PeekText
-      initial={value === undefined || value === null ? "" : String(value)}
-      type={field.type === "number" ? "number" : field.type === "url" ? "url" : "text"}
-      label={field.name}
-      onCommit={(v) => onSave(field.type === "number" ? (v === "" ? null : Number(v)) : v)}
-    />
-  );
-  if (field.type !== "url") return text;
-  return (
-    <div className={styles.urlRow}>
-      {text}
-      <UrlOpen value={value} />
-    </div>
-  );
-}
-
-export function PeekTitle({
-  initial,
-  label,
-  onCommit,
-  className,
-}: {
-  initial: string;
-  label: string;
-  onCommit: (v: string) => Promise<boolean>;
-  className?: string;
-}) {
-  const [value, setValue] = useState(initial);
-  const committedRef = useRef(initial);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (document.activeElement === inputRef.current) return;
-    setValue(initial);
-    committedRef.current = initial;
-  }, [initial]);
-
-  async function commit() {
-    const normalized = value.trim();
-    if (normalized === committedRef.current.trim()) {
-      if (value !== normalized) setValue(normalized);
-      return;
-    }
-    const previous = committedRef.current;
-    committedRef.current = normalized;
-    if (!(await onCommit(normalized))) {
-      committedRef.current = previous;
-      setValue(previous);
-    } else if (value !== normalized) {
-      setValue(normalized);
-    }
-  }
-
-  return (
-    <input
-      ref={inputRef}
-      type="text"
-      className={className ? `${styles.peekTitle} ${className}` : styles.peekTitle}
-      data-peek-title="true"
-      value={value}
-      placeholder={UNTITLED_PAGE_LABEL}
-      aria-label={label}
-      spellCheck={false}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={() => void commit()}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          e.currentTarget.blur();
-        }
-      }}
-    />
-  );
-}
-
-function PeekText({
-  initial,
-  type,
-  label,
-  onCommit,
-}: {
-  initial: string;
-  type: "text" | "number" | "url";
-  label: string;
-  onCommit: (v: string) => unknown;
-}) {
-  const [value, setValue] = useState(initial);
-  const committedRef = useRef(initial);
-  useEffect(() => {
-    if (document.activeElement?.getAttribute("data-peek") === label) return;
-    setValue(initial);
-    committedRef.current = initial;
-  }, [initial, label]);
-
-  async function commit() {
-    if (value === committedRef.current) return;
-    const previous = committedRef.current;
-    committedRef.current = value;
-    if ((await onCommit(value)) === false) {
-      committedRef.current = previous;
-      setValue(previous);
-    }
-  }
-
-  return (
-    <input
-      className={styles.peekInput}
-      data-peek={label}
-      type={type}
-      value={value}
-      placeholder="空白"
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={() => void commit()}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          (e.target as HTMLInputElement).blur();
-        }
-      }}
-      aria-label={label}
-    />
-  );
-}
-
-/** 合法的 http(s) 链接返回规范化后的地址，否则 null */
-export function safeHref(value: unknown): string | null {
-  if (typeof value !== "string" || value === "") return null;
-  try {
-    const u = new URL(value);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
-  } catch {
-    return null;
-  }
-}
-
-/** 链接字段旁的打开按钮：新窗口打开，图标用网站自己的 favicon，加载失败时换成箭头 */
-export function UrlOpen({ value }: { value: unknown }) {
-  const href = safeHref(value);
-  const [iconFailed, setIconFailed] = useState(false);
-  useEffect(() => setIconFailed(false), [href]);
-  if (!href) return null;
-  const { hostname, origin } = new URL(href);
-  return (
-    <a
-      className={styles.urlOpen}
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={`在新窗口打开 ${hostname}`}
-      aria-label={`在新窗口打开 ${hostname}`}
-      onClick={(e) => e.stopPropagation()}
-    >
-      {iconFailed ? (
-        <ExternalLinkIcon size={16} />
-      ) : (
-        <img
-          className={styles.favicon}
-          src={`${origin}/favicon.ico`}
-          alt=""
-          width={14}
-          height={14}
-          onError={() => setIconFailed(true)}
-        />
-      )}
-    </a>
   );
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import type { RecordRow } from "./RecordPeek.tsx";
-import { recordDisplayTitle } from "./optionUtils.ts";
+import { normalizeRelationArray, recordDisplayTitle } from "./optionUtils.ts";
 import styles from "./RelationPicker.module.css";
 
 interface TargetRecord {
@@ -12,16 +12,6 @@ interface TargetRecord {
 
 function toTargetRecord(record: RecordRow): TargetRecord {
   return { id: record.id, title: recordDisplayTitle(record) };
-}
-
-export function normalizeRelationArray(raw: unknown): string[] {
-  if (typeof raw === "string") {
-    return [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
-  }
-  if (Array.isArray(raw)) {
-    return [...new Set(raw.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean))];
-  }
-  return [];
 }
 
 export function RelationPicker({

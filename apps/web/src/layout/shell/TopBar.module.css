@@ -1,11 +1,3 @@
-.title.title {
-  font-size: var(--text-md);
-}
-
-.metadata.metadata {
-  font-size: var(--text-xs);
-}
-
 .separator.separator {
   color: var(--ink-3);
   margin-inline: var(--space-xs);

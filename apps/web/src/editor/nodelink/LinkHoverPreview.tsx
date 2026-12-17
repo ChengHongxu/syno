@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { nodeRefBlockTarget, nodeRefHref, uncreatedRefTitle } from "./node-ref.ts";
-import { fetchNodeDocPreview, renderBlockSubtreeText } from "./EmbedBlockView.tsx";
+import { fetchNodeDocPreview, renderBlockSubtreeText } from "./embedRuntime.ts";
 import styles from "./LinkGraph.module.css";
 
 interface HoverState {

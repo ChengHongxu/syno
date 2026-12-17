@@ -1,4 +1,6 @@
-import React, { useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { OverlayContext } from './overlayContext';
+import { dismissOverlayOnEscape, isTopOverlay, registerOverlay } from './overlayStack';
 
 export interface SelectOption {
   value: string;
@@ -81,6 +83,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     ref
   ) => {
     const autoId = useId();
+    const parentId = useContext(OverlayContext);
     const selectId = `select-${autoId}`;
     const listId = `${selectId}-list`;
     const errorId = error ? `${selectId}-error` : undefined;
@@ -94,6 +97,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     const rootRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement | null>(null);
     const searchRef = useRef<HTMLInputElement>(null);
+    const popRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
     // 外部 ref 与内部 triggerRef 指向同一个按钮：内部要它来归还焦点
@@ -131,16 +135,26 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       return undefined;
     }, [open]);
 
-    // 点外面关闭。用 pointerdown 而不是 click：点遮罩或别处时
-    // click 会因为元素被移除而收不到
-    useEffect(() => {
-      if (!open) return;
+    useLayoutEffect(() => {
+      const content = popRef.current;
+      const opener = triggerRef.current;
+      if (!open || !content || !opener) return;
+      const unregister = registerOverlay({ id: listId, parentId, content, opener });
       const onDown = (e: PointerEvent) => {
-        if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+        if (isTopOverlay(listId) && !rootRef.current?.contains(e.target as Node)) setOpen(false);
       };
+      const onKey = (e: KeyboardEvent) => dismissOverlayOnEscape(listId, e, () => {
+        setOpen(false);
+        opener.focus({ preventScroll: true });
+      });
       document.addEventListener('pointerdown', onDown, true);
-      return () => document.removeEventListener('pointerdown', onDown, true);
-    }, [open]);
+      document.addEventListener('keydown', onKey);
+      return () => {
+        document.removeEventListener('pointerdown', onDown, true);
+        document.removeEventListener('keydown', onKey);
+        unregister();
+      };
+    }, [open, listId, parentId]);
 
     const commit = (opt: SelectOption) => {
       if (opt.disabled) return;
@@ -181,12 +195,6 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     };
 
     const onKeyDown = (e: React.KeyboardEvent) => {
-      if (e.key === 'Escape' && open) {
-        e.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-        return;
-      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         if (!open) setOpen(true);
@@ -286,7 +294,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
         </button>
 
         {open && (
-          <div className="select-pop" onKeyDown={onKeyDown}>
+          <div ref={popRef} className="select-pop" onKeyDown={onKeyDown}>
             <input
               ref={searchRef}
               className="select-search"

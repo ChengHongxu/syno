@@ -64,18 +64,15 @@ export function measure() {
   const jsRows = [...js].map((f) => ({ file: f, gzip: gz(f) }));
   const cssRows = css.map((f) => ({ file: f, gzip: gz(f) }));
 
-  // 打开文档的增量：EditorPane 及其静态依赖里，首屏没加载过的部分
+  // 打开文档会加载 EditorPane 和 TopBar，去重计入首屏之外的静态依赖
   const assets = readdirSync(join(DIST, "assets"));
-  const editorPane = assets.find((f) => /^EditorPane-.*\.js$/.test(f));
   const docJs = new Set();
-  if (editorPane) {
-    const q = [`assets/${editorPane}`];
-    while (q.length) {
-      const f = q.shift();
-      if (docJs.has(f) || js.has(f)) continue;
-      docJs.add(f);
-      q.push(...staticImports(f));
-    }
+  const docQueue = assets.filter((f) => /^(EditorPane|TopBar)-.*\.js$/.test(f)).map((f) => `assets/${f}`);
+  while (docQueue.length) {
+    const f = docQueue.shift();
+    if (docJs.has(f) || js.has(f)) continue;
+    docJs.add(f);
+    docQueue.push(...staticImports(f));
   }
   const docRows = [...docJs].map((f) => ({ file: f, gzip: gz(f) }));
 

@@ -1,4 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditableRecordTags } from "./RecordTags.tsx";
+import { TagIcon } from "../../components/icons.tsx";
+import { normalizeTags } from "../../lib/tags.ts";
 import { callOp } from "../../lib/api.ts";
 import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import type { DocMeta, PageStyle } from "../../lib/doc-cache.ts";
@@ -9,7 +12,8 @@ import { LazyEditorPane } from "../lazyEditorPane.ts";
 import { PageCoverBanner, PageIdentityControls } from "../identity/PageIdentityHeader.tsx";
 import { AddFieldPopover } from "./AddFieldPopover.tsx";
 import { TypeIcon } from "./PropertyCells.tsx";
-import { PeekControl, PeekTitle, type Field, type RecordRow } from "./RecordPeek.tsx";
+import { PeekControl, PeekTitle } from "./RecordControls.tsx";
+import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { getPrimaryFieldId, recordTitleValue, type NormalizedOption } from "./optionUtils.ts";
 import styles from "./RecordFullPage.module.css";
 
@@ -35,6 +39,8 @@ interface RawNode {
   type: string;
   title: string;
   props?: Record<string, unknown>;
+  ownTags?: string[];
+  tags?: string[];
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
@@ -55,6 +61,7 @@ export default function RecordFullPage({
   onSaved,
 }: Props) {
   const [record, setRecord] = useState<RecordRow | null>(null);
+  const [inheritedTags, setInheritedTags] = useState<string[]>([]);
   const [collectionTitle, setCollectionTitle] = useState<string>("");
   const [fields, setFields] = useState<Field[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
@@ -118,11 +125,14 @@ export default function RecordFullPage({
         if (cancelled) return;
         const n = nodeRes.node;
         const collectionId = n.parentId ?? "";
+        const ownTags = n.ownTags ?? normalizeTags(n.props?.tags);
+        setInheritedTags(normalizeTags(n.tags).filter((tag) => !ownTags.includes(tag)));
         const baseRecord: RecordRow = {
           id: n.id,
           collectionId,
           title: n.title,
           props: n.props ?? {},
+          tags: ownTags,
           createdBy: n.createdBy ?? "",
           updatedBy: n.updatedBy ?? "",
           updatedAt: n.updatedAt ?? new Date().toISOString(),
@@ -376,6 +386,13 @@ export default function RecordFullPage({
             )}
 
             <section className={styles.propsSection} aria-label="记录属性" data-testid="record-full-props">
+              <div className={styles.propRow}>
+                <div className={styles.propLabel}><TagIcon className={styles.propIcon} /><span className={styles.propName}>标签</span></div>
+                <div className={styles.propValue}>
+                  <EditableRecordTags key={record.id} record={record} token={token} readOnly={isLocked} inheritedTags={inheritedTags}
+                    onSaved={(updated) => { setRecord(updated); onNodesChanged?.(); }} onError={setError} />
+                </div>
+              </div>
               {propFields.map((field) => (
                 <div key={field.id} className={styles.propRow} data-field-id={field.id}>
                   <div className={styles.propLabel}>

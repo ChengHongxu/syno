@@ -1,0 +1,76 @@
+.peekTitle {
+  display: block;
+  width: 100%;
+  margin: var(--space-xl) 0 var(--space-lg);
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
+  font-family: var(--font-prose);
+  font-size: var(--text-3xl);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.peekTitle::placeholder {
+  color: var(--ink-3);
+}
+
+.peekTitle:focus-visible {
+  box-shadow: 0 2px 0 0 var(--focus);
+}
+
+.peekInput {
+  display: block;
+  width: 100%;
+  height: 34px;
+  padding: 0 calc(var(--space-xs) + var(--space-2xs));
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-variant-numeric: tabular-nums;
+  transition: background var(--dur-hover) ease-in;
+}
+
+.peekInput::placeholder { color: var(--ink-3); } /* 10：空值「空白」= text.tertiary */
+
+.peekInput:hover { background: var(--hover); }
+
+.peekInput:focus {
+  background: var(--surface);
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
+.peekCheck {
+  display: block;
+  width: 16px; /* 08 复选框 16×16 */
+  height: 16px;
+  margin: calc(var(--space-sm) + var(--space-2xs) - 1px) calc(var(--space-xs) + var(--space-2xs)); /* 在 34 高的行里垂直居中 */
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.peekFormula {
+  display: block;
+  padding: calc(var(--space-xs) + var(--space-2xs));
+  color: var(--ink);
+}
+
+.peekFormula[data-empty] { color: var(--ink-3); }
+
+/* 链接字段：输入框 + 新窗口打开 */
+.urlRow { display: flex; align-items: center; gap: var(--space-xs); }
+.urlRow .peekInput { flex: 1; min-width: 0; color: var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .peekInput { transition: none; }
+}

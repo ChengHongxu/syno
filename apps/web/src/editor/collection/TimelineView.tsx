@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
-import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
+import type { Field, RecordRow } from "./RecordPeek.tsx";
+import { LazyRecordPeek } from "./LazyRecordPeek.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
 import type { ViewQueryProps } from "./CollectionPane.tsx";
@@ -89,6 +90,7 @@ export default function TimelineView({
   createdEvent,
   schemaVersion,
   onOpenRecordFullPage,
+  onDispatchAgent,
   dateField: dateFieldProp,
   endDateField: endDateFieldProp,
   onDateFieldChange,
@@ -644,7 +646,7 @@ export default function TimelineView({
       />
 
       {peekId && (
-        <RecordPeek
+        <LazyRecordPeek
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
@@ -656,6 +658,7 @@ export default function TimelineView({
             onRecordsChanged?.();
           }}
           onOpenFullPage={onOpenRecordFullPage}
+          onDispatchAgent={onDispatchAgent}
           onDeleted={(deletedId) => {
             setRecords((prev) => prev.filter((r) => r.id !== deletedId));
             setTotal((t) => Math.max(0, t - 1));

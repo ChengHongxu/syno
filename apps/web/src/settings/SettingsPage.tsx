@@ -6,6 +6,7 @@ import { WORKSPACE_LABEL } from "../lib/domain-labels.ts";
 import type { ThemePref } from "../lib/theme.ts";
 import { AppLink } from "../router/AppLink.tsx";
 import { navigate } from "../router/router.ts";
+import type { NavNode } from "../layout/shell/types.ts";
 import type { AppearanceSettings } from "./PreferencesPanel.tsx";
 import { filterSettingsGroups, normalizeSettingsTab, SETTINGS_GROUPS, settingsSection, singleMatchingSettingsTab, type SettingsTab } from "./settings-navigation.ts";
 import appearanceStyles from "./PreferencesPanel.module.css";
@@ -41,6 +42,7 @@ export interface SettingsPageProps {
   appearance?: AppearanceSettings | null;
   onUpdateAppearance?: (patch: Partial<AppearanceSettings>) => Promise<void>;
   spaces?: Array<{ id: string; name: string }>;
+  journalNodes?: NavNode[];
   spaceSettingsId?: string | null;
   onSpaceSettingsDeleted?: (spaceId: string) => void;
   onRefreshSpaces?: () => void;
@@ -78,7 +80,7 @@ const NAV_PATHS: Record<ReturnType<typeof settingsSection>, string> = {
 export function SettingsPage({
   token, spaceId = null, spaceName = "", initialTab, initialObject = null, initialPrincipalId = null,
   busyImport, themePref, onChangeTheme, appearance, onUpdateAppearance, spaces, spaceSettingsId, onSpaceSettingsDeleted,
-  onRefreshSpaces, onTagsChanged, onClose,
+  onRefreshSpaces, onTagsChanged, onClose, journalNodes,
   onPickVault, onNavigateNode, onDataChanged, onImported, onSelectTab, onOpenSpaceSettingsLink,
 }: SettingsPageProps) {
   const initialSelection = normalizeSettingsTab(initialTab ?? "general");
@@ -211,7 +213,8 @@ export function SettingsPage({
             {section === "account" && <AccountPanel token={token} />}
             {(section === "preferences" || section === "shortcuts") && (
               !appearance ? <LoadingSkeleton label="正在读取个人偏好…" /> : section === "preferences"
-                ? <PreferencesPanel themePref={themePref} onChangeTheme={onChangeTheme} appearance={appearance} updateAppearance={updateAppearance} feedback={feedback} />
+                ? <PreferencesPanel themePref={themePref} onChangeTheme={onChangeTheme} appearance={appearance} updateAppearance={updateAppearance}
+                    feedback={feedback} journal={journalNodes && spaces ? { token, spaces, nodes: journalNodes } : undefined} />
                 : <ShortcutsPanel appearance={appearance} updateAppearance={updateAppearance} feedback={feedback} />
             )}
             {section === "general" && <WorkspaceGeneralPanel token={token} />}

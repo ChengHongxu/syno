@@ -1,0 +1,9 @@
+.panel {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-md);
+  align-content: start;
+  font-family: var(--font-ui);
+}
+
+.error { margin: 0; color: var(--danger); font-size: var(--text-sm); }

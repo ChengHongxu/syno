@@ -62,6 +62,9 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   "inbox.list",
   "node.graph",
   "memory.list",
+  "journal.getConfig",
+  "journal.listRange",
+  "template.list",
 ]);
 
 const MEM_TTL_MS: Record<string, number> = {
@@ -81,6 +84,8 @@ const MEM_TTL_MS: Record<string, number> = {
   "inbox.list": 5_000,
   "node.graph": 15_000,
   "memory.list": 8_000,
+  "journal.getConfig": 10_000,
+  "journal.listRange": 8_000,
 };
 
 type OpPartition = { scope: string; op: string };
@@ -92,6 +97,13 @@ export function subscribeOpInvalidation(listener: (scope: string | null, ops: Re
   invalidationListeners.add(listener);
   return () => { invalidationListeners.delete(listener); };
 }
+const writeListeners = new Set<(scope: string, op: string, data: unknown) => void>();
+
+export function subscribeOpWrites(listener: (scope: string, op: string, data: unknown) => void) {
+  writeListeners.add(listener);
+  return () => { writeListeners.delete(listener); };
+}
+
 export let cacheEpoch = 0;
 export let authEpoch = 0;
 let sessionAbort = new AbortController();
@@ -211,6 +223,19 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
   } else if (name === "workspace.setAutomationPolicy") {
     opsToInvalidate.push("workspace.getAutomationPolicy");
   }
+
+  if (["journal.updateConfig", "journal.initTaskBoard", "journal.getOrCreate", "node.delete", "node.restore", "node.move",
+    "node.updateTitle", "node.updateProps", "space.archive", "space.restore", "space.delete", "grant.create",
+    "grant.revoke", "template.delete", "collection.updateSchema"].includes(name) || undo) {
+    opsToInvalidate.push("journal.getConfig");
+  }
+  if (["journal.getOrCreate", "node.delete", "node.restore", "node.move", "node.updateTitle", "node.updateProps", "node.setBlocks",
+    "node.patchBlocks", "node.restoreRevision", "space.archive", "space.restore", "space.delete", "grant.create",
+    "grant.revoke"].includes(name) || name.startsWith("blockAcl.") || tagRename || undo) {
+    opsToInvalidate.push("journal.listRange");
+  }
+  if (name === "journal.getOrCreate" || name === "journal.initTaskBoard") opsToInvalidate.push("node.list", "tag.list");
+  if (name.startsWith("template.")) opsToInvalidate.push("template.list");
 
   const targets = extractTargetNodeIds(body);
   if (targets.length || opsToInvalidate.includes("node.list")) opsToInvalidate.push("node.getBatch");
@@ -335,7 +360,10 @@ export function callOp<T>(
         memCache.set(reqKey, { scope, op: name, data, expiresAt: now + ttl });
       }
       if (latest && currentAccess && epoch === cacheEpoch && cacheable) void putCachedOp(currentAccess, name, body, data);
-      if (res.headers.get("x-syno-op-mutated") === "1") invalidateAfterWrite(currentAccess, scope, name, body);
+      if (res.headers.get("x-syno-op-mutated") === "1") {
+        invalidateAfterWrite(currentAccess, scope, name, body);
+        for (const listener of writeListeners) listener(scope, name, data);
+      }
       return data;
     } catch (err) {
       if (cacheable && isNetworkFailure(err)) {

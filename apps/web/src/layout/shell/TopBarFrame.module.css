@@ -1,0 +1,7 @@
+.title.title {
+  font-size: var(--text-md);
+}
+
+.metadata.metadata {
+  font-size: var(--text-xs);
+}

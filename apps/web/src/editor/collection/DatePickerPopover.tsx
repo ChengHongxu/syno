@@ -1,20 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { buildMonthGrid, toLocalYmd, WEEKDAYS } from "../../journal/calendar-utils.ts";
 import {
   parseDateFieldValue,
   serializeDateFieldValue,
   type DateFieldValue,
 } from "./optionUtils.ts";
+import { useCollectionPopover } from "./useCollectionPopover.ts";
 import styles from "./DatePickerPopover.module.css";
 
-const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"] as const;
 const POPOVER_W = 286;
 const POPOVER_EST_H = 390;
-
-function toYmd(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 function normalizeTimeStr(raw: string, fallback: string): string {
   const m = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
@@ -24,36 +20,13 @@ function normalizeTimeStr(raw: string, fallback: string): string {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 
-function buildMonthDays(year: number, monthIndex: number, todayYmd: string) {
-  const first = new Date(year, monthIndex, 1);
-  const startOffset = (first.getDay() + 6) % 7; // 周一为首列
-  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
-  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
-  const cells: Array<{
-    ymd: string;
-    day: number;
-    outside: boolean;
-    isToday: boolean;
-  }> = [];
-  for (let i = 0; i < totalCells; i++) {
-    const d = new Date(year, monthIndex, 1 - startOffset + i);
-    const ymd = toYmd(d);
-    cells.push({
-      ymd,
-      day: d.getDate(),
-      outside: d.getMonth() !== monthIndex,
-      isToday: ymd === todayYmd,
-    });
-  }
-  return cells;
-}
-
 export interface DatePickerPopoverProps {
   anchor: DOMRect;
   label: string;
   value: unknown;
   onSave: (val: string | DateFieldValue | null) => unknown;
   onClose: () => void;
+  selectDayImmediately?: boolean;
 }
 
 export function DatePickerPopover({
@@ -62,9 +35,10 @@ export function DatePickerPopover({
   value,
   onSave,
   onClose,
+  selectDayImmediately = false,
 }: DatePickerPopoverProps) {
   const today = useMemo(() => new Date(), []);
-  const todayYmd = useMemo(() => toYmd(today), [today]);
+  const todayYmd = useMemo(() => toLocalYmd(today), [today]);
 
   const initial = useMemo(() => parseDateFieldValue(value), [value]);
 
@@ -89,30 +63,10 @@ export function DatePickerPopover({
   const [cursorYear, setCursorYear] = useState(initialCursor.year);
   const [cursorMonth, setCursorMonth] = useState(initialCursor.month);
 
-  const boxRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onClose);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onClose);
-    };
-  }, [onClose]);
+  const boxRef = useCollectionPopover(onClose, selectDayImmediately ? "[data-selected]" : undefined);
 
   const days = useMemo(
-    () => buildMonthDays(cursorYear, cursorMonth, todayYmd),
+    () => buildMonthGrid(cursorYear, cursorMonth, todayYmd).flatMap(({ days }) => days),
     [cursorYear, cursorMonth, todayYmd],
   );
 
@@ -123,6 +77,10 @@ export function DatePickerPopover({
   }
 
   function jumpToday() {
+    if (selectDayImmediately) {
+      handleDayClick(todayYmd);
+      return;
+    }
     setCursorYear(today.getFullYear());
     setCursorMonth(today.getMonth());
     if (!hasEnd) {
@@ -143,6 +101,11 @@ export function DatePickerPopover({
   }
 
   function handleDayClick(ymd: string) {
+    if (selectDayImmediately) {
+      void onSave(ymd);
+      onClose();
+      return;
+    }
     if (!hasEnd) {
       setStartDate(ymd);
       return;
@@ -212,11 +175,12 @@ export function DatePickerPopover({
 
   // 智能视口定位：下方空间不足则向上翻折
   const left = Math.max(8, Math.min(anchor.left, window.innerWidth - POPOVER_W - 8));
+  const height = selectDayImmediately ? 280 : POPOVER_EST_H;
   const spaceBelow = window.innerHeight - anchor.bottom - 12;
   const top =
-    spaceBelow >= POPOVER_EST_H || spaceBelow >= anchor.top
+    spaceBelow >= height || spaceBelow >= anchor.top
       ? Math.min(anchor.bottom + 4, window.innerHeight - 120)
-      : Math.max(8, anchor.top - POPOVER_EST_H - 4);
+      : Math.max(8, anchor.top - height - 4);
 
   const rangeStart = startDate;
   const rangeEnd = hasEnd ? endDate : "";
@@ -232,7 +196,7 @@ export function DatePickerPopover({
       onClick={(e) => e.stopPropagation()}
     >
       {/* 顶部起止日期 / 时间回显输入区 */}
-      <div className={styles.echoSection}>
+      {!selectDayImmediately && <div className={styles.echoSection}>
         <div className={styles.echoRow}>
           <input
             type="text"
@@ -281,7 +245,7 @@ export function DatePickerPopover({
             )}
           </div>
         )}
-      </div>
+      </div>}
 
       {/* 月份导航 */}
       <div className={styles.navRow}>
@@ -338,14 +302,16 @@ export function DatePickerPopover({
               data-selected={isStart || isEnd || undefined}
               data-in-range={inRange || undefined}
               aria-pressed={isStart || isEnd}
+              aria-label={d.ymd}
               onClick={() => handleDayClick(d.ymd)}
             >
-              {d.day}
+              {d.dayOfMonth}
             </button>
           );
         })}
       </div>
 
+      {!selectDayImmediately && <>
       {/* 底部两个开关：结束日期 + 包含时间 */}
       <div className={styles.toggles}>
         <button
@@ -383,6 +349,7 @@ export function DatePickerPopover({
           确定
         </button>
       </div>
+      </>}
     </div>,
     document.body,
   );

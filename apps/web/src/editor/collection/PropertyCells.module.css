@@ -156,7 +156,7 @@
 
 .popover {
   position: fixed;
-  z-index: 200;
+  z-index: min(calc(var(--z-modal) + var(--ui-overlay-order, 0)), calc(var(--z-toast) - 1));
   display: flex;
   flex-direction: column;
   overflow: hidden;

@@ -5,9 +5,8 @@ import { callOp } from "../../lib/api.ts";
 import { navigate, useRoute } from "../../router/router.ts";
 import styles from "./CollectionPane.module.css";
 import TableView, { FieldSettingsModal, type CollectionPrincipal } from "./TableView.tsx";
-import KanbanView from "./KanbanView.tsx";
 import CalendarView from "./CalendarView.tsx";
-import ListView from "./ListView.tsx";
+import type { AgentDispatchDetail } from "../../layout/shell/types.ts";
 import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { TypeIcon } from "./PropertyCells.tsx";
 import { TemplateSplitButton, type RecordTemplateItem } from "./TemplateManagerModal.tsx";
@@ -28,17 +27,19 @@ import {
   FilterIcon,
   PropertyPicker,
   SortIcon,
-  VALID_FILTER_OPS,
+  extractFiltersFromView,
   newRule,
   toQueryFilters,
   usableFields,
   type BarPop,
   type FilterCombinator,
-  type FilterOp,
   type FilterRule,
+  type QueryFilters,
   type SortRule,
 } from "./FilterPanel.tsx";
 
+const KanbanView = lazy(() => import("./KanbanView.tsx"));
+const ListView = lazy(() => import("./ListView.tsx"));
 const LazyGalleryView = lazy(() => import("./GalleryView.tsx"));
 const LazyTimelineView = lazy(() => import("./TimelineView.tsx"));
 
@@ -80,49 +81,6 @@ function saveJson(key: string, value: unknown) {
   }
 }
 
-function toUiFilterRule(raw: SavedViewFilterRule, fallbackId: string): FilterRule | null {
-  if (!raw || typeof raw.field !== "string" || typeof raw.op !== "string") return null;
-  const op = VALID_FILTER_OPS.has(raw.op) ? (raw.op as FilterOp) : null;
-  if (!op) return null;
-  let value = "";
-  if (Array.isArray(raw.value)) {
-    value = raw.value.map(String).join(",");
-  } else if (raw.value !== undefined && raw.value !== null) {
-    value = String(raw.value);
-  }
-  return {
-    id: typeof raw.id === "string" && raw.id ? raw.id : fallbackId,
-    field: raw.field,
-    op,
-    value,
-  };
-}
-
-function extractFiltersFromView(v: SavedViewSpec): {
-  filters: FilterRule[];
-  combinator: FilterCombinator;
-} {
-  if (v.filterGroup && Array.isArray(v.filterGroup.rules) && v.filterGroup.rules.length > 0) {
-    const out: FilterRule[] = [];
-    v.filterGroup.rules.forEach((item, idx) => {
-      if ("field" in item) {
-        const parsed = toUiFilterRule(item, `vf_${v.id}_${idx}`);
-        if (parsed) out.push(parsed);
-      }
-    });
-    return { filters: out, combinator: v.filterGroup.combinator };
-  }
-  if (Array.isArray(v.filters) && v.filters.length > 0) {
-    const out: FilterRule[] = [];
-    v.filters.forEach((item, idx) => {
-      const parsed = toUiFilterRule(item, `vf_${v.id}_${idx}`);
-      if (parsed) out.push(parsed);
-    });
-    return { filters: out, combinator: "and" };
-  }
-  return { filters: [], combinator: "and" };
-}
-
 function serializeViewFilters(
   viewSpec: SavedViewSpec,
   rules: FilterRule[],
@@ -161,7 +119,9 @@ export interface ViewQueryProps {
   filterCombinator?: FilterCombinator;
   sorts: SortRule[];
   visibleFields?: string[];
-  onFilters: (next: FilterRule[]) => void;
+  onFilters?: (next: FilterRule[]) => void;
+  fixedFilters?: QueryFilters;
+  initialFields?: Field[];
   onFilterCombinator?: (next: FilterCombinator) => void;
   onSorts: (next: SortRule[]) => void;
   onVisibleFieldsChange?: (next: string[]) => void;
@@ -177,8 +137,9 @@ export interface ViewQueryProps {
   searchQuery: string;
   createdEvent: CreatedRecordEvent | null;
   schemaVersion: number;
-  onOpenSettings: (focusFieldId?: string) => void;
+  onOpenSettings?: (focusFieldId?: string) => void;
   onOpenRecordFullPage?: (recordId: string) => void;
+  onDispatchAgent?: (detail: AgentDispatchDetail) => void;
 }
 
 const TABLE_GROUPABLE_TYPES = new Set(["status", "select", "checkbox", "person"]);
@@ -200,6 +161,7 @@ export default function CollectionPane({
   onViewConfigChange,
   onOpenFullCollection,
   onOpenRecordFullPage,
+  onDispatchAgent,
 }: {
   collectionId: string;
   title?: string;
@@ -218,9 +180,10 @@ export default function CollectionPane({
   onViewConfigChange?: (next: CollectionViewsProps) => void;
   onOpenFullCollection?: (collectionId: string) => void;
   onOpenRecordFullPage?: (recordId: string) => void;
+  onDispatchAgent?: ViewQueryProps["onDispatchAgent"];
 }) {
   const route = useRoute();
-  const pageRoute = collectionPageRoute(route, collectionId, inline);
+  const pageRoute = route.kind === "tasks" && !inline ? route : collectionPageRoute(route, collectionId, inline);
   const selectionRequest = useRef(0);
   useLayoutEffect(() => () => { selectionRequest.current++; }, [route]);
   const useLocalViewConfig = Boolean(onViewConfigChange);
@@ -730,6 +693,7 @@ export default function CollectionPane({
     schemaVersion,
     onOpenSettings: openSettings,
     onOpenRecordFullPage,
+    onDispatchAgent,
   };
   const barPop: BarPop =
     pop?.kind === "pickFilter" || pop?.kind === "pickSort" || pop?.kind === "group" ? null : pop;
@@ -1137,19 +1101,21 @@ export default function CollectionPane({
           {...query}
         />
       ) : view === "kanban" ? (
-        <KanbanView
-          key={activeView.id}
-          collectionId={collectionId}
-          token={token}
-          principals={principals}
-          onRecordsChanged={onRecordsChanged}
-          peekCloseSignal={peekCloseSignal}
-          onPeekChange={onPeekChange}
-          groupField={effectiveKanbanGroupBy}
-          onGroupFieldChange={handleGroupBy}
-          hideEmpty={hideEmpty}
-          {...query}
-        />
+        <Suspense fallback={<div className={styles.skeleton} role="status" aria-label="正在加载看板视图" aria-busy="true" />}>
+          <KanbanView
+            key={activeView.id}
+            collectionId={collectionId}
+            token={token}
+            principals={principals}
+            onRecordsChanged={onRecordsChanged}
+            peekCloseSignal={peekCloseSignal}
+            onPeekChange={onPeekChange}
+            groupField={effectiveKanbanGroupBy}
+            onGroupFieldChange={handleGroupBy}
+            hideEmpty={hideEmpty}
+            {...query}
+          />
+        </Suspense>
       ) : view === "calendar" ? (
         <CalendarView
           key={activeView.id}
@@ -1193,15 +1159,17 @@ export default function CollectionPane({
           />
         </Suspense>
       ) : (
-        <ListView
-          key={activeView.id}
-          collectionId={collectionId}
-          token={token}
-          onRecordsChanged={onRecordsChanged}
-          peekCloseSignal={peekCloseSignal}
-          onPeekChange={onPeekChange}
-          {...query}
-        />
+        <Suspense fallback={<div className={styles.skeleton} role="status" aria-label="正在加载列表视图" aria-busy="true" />}>
+          <ListView
+            key={activeView.id}
+            collectionId={collectionId}
+            token={token}
+            onRecordsChanged={onRecordsChanged}
+            peekCloseSignal={peekCloseSignal}
+            onPeekChange={onPeekChange}
+            {...query}
+          />
+        </Suspense>
       )}
 
       {settingsState.open && (

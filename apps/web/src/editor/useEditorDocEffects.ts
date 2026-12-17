@@ -20,7 +20,7 @@ import {
   updateInlineDbContext,
 } from "./blocks/inlineDatabaseRuntime.ts";
 import { updateImageRuntimeContext } from "./blocks/imageUpload.ts";
-import { updateEmbedRuntimeContext } from "./nodelink/EmbedBlockView.tsx";
+import { updateEmbedRuntimeContext } from "./nodelink/embedRuntime.ts";
 import {
   consumePendingBlockFocus,
   scrollToAndFlashBlock,

@@ -1,7 +1,7 @@
 import { memo, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RefObject } from "react";
 import { Button, IconButton } from "@syno/ui";
-import { AgentIcon, Columns2Icon, LockIcon, ShareIcon, StarIcon } from "../../components/icons.tsx";
+import { AgentIcon, Columns2Icon, LockIcon, ShareIcon, StarIcon } from "../../components/navigationIcons.tsx";
 import { matchesKeybinding, resolveEffectiveKeybindings, subscribeKeybindings } from "../../lib/commands.ts";
 import type { PageStyle } from "../../lib/doc-cache.ts";
 import { DISPATCH_TASK_LABEL, formatReviewState, UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
@@ -10,9 +10,11 @@ import type { ShareAnchorRect } from "../../share/ShareModal.tsx";
 import type { InspectorTab } from "../DocumentInspector.tsx";
 import type { PageMenuView } from "../PageOverflowMenu.tsx";
 import styles from "../Shell.module.css";
-import { MenuIcon, MoreIcon } from "./icons.tsx";
+import { MoreIcon } from "./icons.tsx";
 import { PageOverflowMenu } from "./lazyPanels.ts";
 import { getPageMenuTrigger, type PageMenuTrigger } from "./page-menu-view.ts";
+import { TopBarFrame } from "./TopBarFrame.tsx";
+import frameStyles from "./TopBarFrame.module.css";
 import topBarStyles from "./TopBar.module.css";
 import type { NavNode } from "./types.ts";
 
@@ -20,10 +22,9 @@ export interface TopBarProps {
   narrow: boolean;
   drawerOpen: boolean;
   onToggleRail: () => void;
-  activeNode: NavNode | null;
+  activeNode: NavNode;
   parentNode: NavNode | undefined;
   breadcrumbSpaceName: string;
-  viewTitle: string;
   docTitle: string;
   currentReviewState: string;
   activePageStyle: PageStyle;
@@ -75,7 +76,6 @@ const TopBar = memo(function TopBar({
   activeNode,
   parentNode,
   breadcrumbSpaceName,
-  viewTitle,
   docTitle,
   currentReviewState,
   activePageStyle,
@@ -141,7 +141,7 @@ const TopBar = memo(function TopBar({
   const separator = <span className={`${styles.breadcrumbSep} ${topBarStyles.separator}`} aria-hidden="true">/</span>;
 
   useEffect(() => {
-    if (!activeNode || !dispatchShortcut || showMenu) return;
+    if (!dispatchShortcut || showMenu) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || !matchesKeybinding(event, DISPATCH_SHORTCUT)) return;
       if (document.querySelector('[aria-modal="true"], dialog:modal, [role="dialog"]:popover-open')) return;
@@ -173,192 +173,165 @@ const TopBar = memo(function TopBar({
   }, [showMenu, menuView, opener, closeMenu, onSetShowMenu]);
 
   return (
-    <header className={styles.topbar}>
-      {narrow && (
-        <button
-          className={styles.iconBtn}
-          onClick={onToggleRail}
-          title={`打开侧栏 (${formatShortcut("Mod+\\")})`}
-          aria-label="打开侧栏"
-          aria-expanded={drawerOpen}
-        >
-          <MenuIcon />
-        </button>
-      )}
-      {(activeNode || narrow) && <nav className={styles.breadcrumb} aria-label="当前位置">
-        {activeNode ? (
+    <TopBarFrame narrow={narrow} drawerOpen={drawerOpen} onToggleRail={onToggleRail} usingOfflineCache={usingOfflineCache}
+      breadcrumb={<>
+        {breadcrumbSpaceName && (
           <>
-            {breadcrumbSpaceName && (
-              <>
-                <button type="button" className={styles.breadcrumbItem} onClick={onClearActiveNode} title={breadcrumbSpaceName}>
-                  {breadcrumbSpaceName}
-                </button>
-                {separator}
-              </>
-            )}
-            {parentNode && (
-              <>
-                <button type="button" className={styles.breadcrumbItem} onClick={() => onOpenParent(parentNode.id)}
-                  title={parentNode.title || UNTITLED_PAGE_LABEL}>
-                  {parentNode.title || UNTITLED_PAGE_LABEL}
-                </button>
-                {separator}
-              </>
-            )}
-            <span
-              className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent} ${topBarStyles.title}`}
-              aria-current="page"
-              title={docTitle || UNTITLED_PAGE_LABEL}
-              data-testid="breadcrumb-current"
-            >
-              {docTitle || UNTITLED_PAGE_LABEL}
-            </span>
-            {!isCollection && activePageStyle.locked && (
-              <span
-                className={`${styles.lockedBadge} ${topBarStyles.locked} ${topBarStyles.metadata}`}
-                data-testid="topbar-locked-badge"
-                title="页面已锁定，防止误编辑"
-              >
-                <LockIcon size={16} className={styles.lockedBadgeIcon} />
-                <span>已锁定</span>
-              </span>
-            )}
+            <button type="button" className={styles.breadcrumbItem} onClick={onClearActiveNode} title={breadcrumbSpaceName}>
+              {breadcrumbSpaceName}
+            </button>
+            {separator}
           </>
-        ) : <span className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent} ${topBarStyles.title}`}>{viewTitle}</span>}
-        {usingOfflineCache && (
+        )}
+        {parentNode && (
+          <>
+            <button type="button" className={styles.breadcrumbItem} onClick={() => onOpenParent(parentNode.id)}
+              title={parentNode.title || UNTITLED_PAGE_LABEL}>
+              {parentNode.title || UNTITLED_PAGE_LABEL}
+            </button>
+            {separator}
+          </>
+        )}
+        <span
+          className={`${styles.breadcrumbItem} ${styles.breadcrumbCurrent} ${frameStyles.title}`}
+          aria-current="page"
+          title={docTitle || UNTITLED_PAGE_LABEL}
+          data-testid="breadcrumb-current"
+        >
+          {docTitle || UNTITLED_PAGE_LABEL}
+        </span>
+        {!isCollection && activePageStyle.locked && (
           <span
-            className={`${styles.offlineCacheBadge} ${topBarStyles.metadata}`}
-            data-testid="topbar-offline-cache-badge"
-            title="当前展示的是本地 IndexedDB 离线缓存数据，联网后将自动更新"
+            className={`${styles.lockedBadge} ${topBarStyles.locked} ${frameStyles.metadata}`}
+            data-testid="topbar-locked-badge"
+            title="页面已锁定，防止误编辑"
           >
-            离线缓存视图
+            <LockIcon size={16} className={styles.lockedBadgeIcon} />
+            <span>已锁定</span>
           </span>
         )}
-      </nav>}
-      <span className={styles.spacer} />
-      {activeNode && <>
-        {!isCollection && activeNode.type !== "record" && (
-          <span className={styles.statusAnchor} aria-hidden />
-        )}
-        {reviewLabel && (
-          <button
-            ref={reviewButtonRef}
-            type="button"
-            className={`${styles.topbarActionBtn} ${topBarStyles.review}`}
-            data-testid="topbar-review-badge"
-            data-review-state={currentReviewState}
-            data-page-menu
-            aria-label={`${reviewLabel}，打开知识治理与权限`}
-            aria-haspopup="menu"
-            aria-expanded={expandedTrigger === "governance"}
-            title="知识治理与权限"
-            onClick={() => toggleMenu("governance")}
-          >
-            <span className={topBarStyles.capsule}>{reviewLabel}</span>
-          </button>
-        )}
-        {defaultSpaceId && (
-          <Button
-            variant="ghost"
-            type="button"
-            className={`${styles.topbarActionBtn} ${topBarStyles.hide}`}
-            onClick={(event) => onOpenShare(event.currentTarget.getBoundingClientRect())}
-            title="公开分享当前页面或整个空间，管理密码、有效期与访客评论"
-            aria-label="公开分享"
-          >
-            <ShareIcon />
-            <span className={styles.topbarActionLabel}>分享</span>
-          </Button>
-        )}
+      </>}>
+      {!isCollection && activeNode.type !== "record" && (
+        <span className={styles.statusAnchor} aria-hidden />
+      )}
+      {reviewLabel && (
         <button
+          ref={reviewButtonRef}
           type="button"
-          className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
-          onClick={onDispatchAgent}
-          title={dispatchShortcut ? `${DISPATCH_TASK_LABEL} (${dispatchShortcut})` : DISPATCH_TASK_LABEL}
-          aria-label={DISPATCH_TASK_LABEL}
-          aria-keyshortcuts={dispatchShortcut ? DISPATCH_SHORTCUT : undefined}
+          className={`${styles.topbarActionBtn} ${topBarStyles.review}`}
+          data-testid="topbar-review-badge"
+          data-review-state={currentReviewState}
+          data-page-menu
+          aria-label={`${reviewLabel}，打开知识治理与权限`}
+          aria-haspopup="menu"
+          aria-expanded={expandedTrigger === "governance"}
+          title="知识治理与权限"
+          onClick={() => toggleMenu("governance")}
         >
-          <AgentIcon />
+          <span className={topBarStyles.capsule}>{reviewLabel}</span>
         </button>
-        <button
+      )}
+      {defaultSpaceId && (
+        <Button
+          variant="ghost"
           type="button"
-          className={`${styles.topbarIconBtn} ${topBarStyles.hide}`}
-          data-favorite={isFavorite ? "true" : "false"}
-          aria-pressed={isFavorite}
-          onClick={onToggleFavorite}
-          title={isFavorite ? "取消收藏" : "收藏页面"}
-          aria-label={isFavorite ? "取消收藏" : "收藏页面"}
-          data-testid="topbar-favorite-btn"
+          className={`${styles.topbarActionBtn} ${topBarStyles.hide}`}
+          onClick={(event) => onOpenShare(event.currentTarget.getBoundingClientRect())}
+          title="公开分享当前页面或整个空间，管理密码、有效期与访客评论"
+          aria-label="公开分享"
         >
-          <StarIcon filled={isFavorite} />
-        </button>
-        <button
-          ref={editedButtonRef}
-          type="button"
-          className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
-          data-testid="topbar-edited-time"
-          data-active={inspectorOpen ? "true" : undefined}
-          aria-expanded={inspectorOpen}
-          aria-label={inspectorOpen ? "关闭文档面板" : "打开文档面板"}
-          title={`文档面板 (${inspectorShortcut})`}
-          onClick={onOpenInspector}
+          <ShareIcon />
+          <span className={styles.topbarActionLabel}>分享</span>
+        </Button>
+      )}
+      <button
+        type="button"
+        className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
+        onClick={onDispatchAgent}
+        title={dispatchShortcut ? `${DISPATCH_TASK_LABEL} (${dispatchShortcut})` : DISPATCH_TASK_LABEL}
+        aria-label={DISPATCH_TASK_LABEL}
+        aria-keyshortcuts={dispatchShortcut ? DISPATCH_SHORTCUT : undefined}
+      >
+        <AgentIcon />
+      </button>
+      <button
+        type="button"
+        className={`${styles.topbarIconBtn} ${topBarStyles.hide}`}
+        data-favorite={isFavorite ? "true" : "false"}
+        aria-pressed={isFavorite}
+        onClick={onToggleFavorite}
+        title={isFavorite ? "取消收藏" : "收藏页面"}
+        aria-label={isFavorite ? "取消收藏" : "收藏页面"}
+        data-testid="topbar-favorite-btn"
+      >
+        <StarIcon filled={isFavorite} />
+      </button>
+      <button
+        ref={editedButtonRef}
+        type="button"
+        className={`${styles.topbarIconBtn} ${topBarStyles.iconAction}`}
+        data-testid="topbar-edited-time"
+        data-active={inspectorOpen ? "true" : undefined}
+        aria-expanded={inspectorOpen}
+        aria-label={inspectorOpen ? "关闭文档面板" : "打开文档面板"}
+        title={`文档面板 (${inspectorShortcut})`}
+        onClick={onOpenInspector}
+      >
+        <Columns2Icon />
+      </button>
+      <div className={styles.menuWrap} data-page-menu>
+        <IconButton
+          className={styles.menuBtn}
+          ref={moreButtonRef}
+          onClick={() => toggleMenu("root")}
+          aria-haspopup="menu"
+          aria-expanded={expandedTrigger === "root"}
+          title="更多操作"
+          aria-label="更多操作"
+          data-testid="topbar-more-btn"
         >
-          <Columns2Icon />
-        </button>
-        <div className={styles.menuWrap} data-page-menu>
-          <IconButton
-            className={styles.menuBtn}
-            ref={moreButtonRef}
-            onClick={() => toggleMenu("root")}
-            aria-haspopup="menu"
-            aria-expanded={expandedTrigger === "root"}
-            title="更多操作"
-            aria-label="更多操作"
-            data-testid="topbar-more-btn"
-          >
-            <MoreIcon />
-          </IconButton>
-          {showMenu && (
-            <Suspense fallback={null}>
-              <PageOverflowMenu
-                view={menuView}
-                onViewChange={setMenuView}
-                onClose={closeMenu}
-                isFavorite={isFavorite}
-                onToggleFavorite={onToggleFavorite}
-                onOpenShare={defaultSpaceId ? onOpenShare : undefined}
-                onDispatchAgent={onDispatchAgent}
-                dispatchShortcut={dispatchShortcut}
-                isCollection={isCollection}
-                pageStyle={activePageStyle}
-                onUpdatePageStyle={onUpdatePageStyle}
-                reviewState={currentReviewState}
-                verifyDueDays={verifyDueDays}
-                onChangeVerifyDueDays={onChangeVerifyDueDays}
-                onUpdateReviewState={(state) => {
-                  if (state === "draft" && opener === "governance") moreButtonRef.current?.focus();
-                  onUpdateReviewState(state);
-                }}
-                reviewBusy={reviewBusy || busy !== null}
-                copiedLink={copiedLink}
-                duplicating={duplicating}
-                exportDisabled={busy !== null || singleExporting}
-                onCopyLink={onCopyLink}
-                onDuplicate={onDuplicate}
-                onMove={onMove}
-                onTrash={onTrash}
-                onOpenPermissions={onOpenPermissions}
-                onOpenHistory={onOpenHistory}
-                onOpenExport={onOpenExport}
-                wordCount={isCollection ? null : wordCount}
-                editedRelative={editedRelative}
-                editedFull={editedFull}
-              />
-            </Suspense>
-          )}
-        </div>
-      </>}
-    </header>
+          <MoreIcon />
+        </IconButton>
+        {showMenu && (
+          <Suspense fallback={null}>
+            <PageOverflowMenu
+              view={menuView}
+              onViewChange={setMenuView}
+              onClose={closeMenu}
+              isFavorite={isFavorite}
+              onToggleFavorite={onToggleFavorite}
+              onOpenShare={defaultSpaceId ? onOpenShare : undefined}
+              onDispatchAgent={onDispatchAgent}
+              dispatchShortcut={dispatchShortcut}
+              isCollection={isCollection}
+              pageStyle={activePageStyle}
+              onUpdatePageStyle={onUpdatePageStyle}
+              reviewState={currentReviewState}
+              verifyDueDays={verifyDueDays}
+              onChangeVerifyDueDays={onChangeVerifyDueDays}
+              onUpdateReviewState={(state) => {
+                if (state === "draft" && opener === "governance") moreButtonRef.current?.focus();
+                onUpdateReviewState(state);
+              }}
+              reviewBusy={reviewBusy || busy !== null}
+              copiedLink={copiedLink}
+              duplicating={duplicating}
+              exportDisabled={busy !== null || singleExporting}
+              onCopyLink={onCopyLink}
+              onDuplicate={onDuplicate}
+              onMove={onMove}
+              onTrash={onTrash}
+              onOpenPermissions={onOpenPermissions}
+              onOpenHistory={onOpenHistory}
+              onOpenExport={onOpenExport}
+              wordCount={isCollection ? null : wordCount}
+              editedRelative={editedRelative}
+              editedFull={editedFull}
+            />
+          </Suspense>
+        )}
+      </div>
+    </TopBarFrame>
   );
 });
 

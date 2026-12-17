@@ -1,0 +1,59 @@
+.page {
+  display: grid;
+  gap: var(--space-lg);
+  min-width: 0;
+  padding: var(--space-xl) clamp(var(--space-sm), 3vw, var(--space-3xl)) var(--space-3xl);
+  font-family: var(--font-ui);
+  container-type: inline-size;
+  container-name: calendar-page;
+}
+
+.header,
+.toolbar,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.header,
+.toolbar { justify-content: space-between; }
+.header { padding-block-end: var(--space-sm); border-block-end: 1px solid var(--hairline); }
+.header h1 { margin: 0; color: var(--ink); font-size: var(--text-md); font-weight: 650; }
+.spaceFilter { width: 128px; }
+.spaceFilter :global(.select-label) { position: absolute; clip-path: inset(50%); }
+
+.monthLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(248px, 288px);
+  gap: var(--space-lg);
+  align-items: start;
+}
+
+.month { min-width: 0; container: journal-month / inline-size; }
+.side { min-width: 0; padding-inline-start: var(--space-lg); border-inline-start: 1px solid var(--hairline); }
+.stream { display: grid; gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.card {
+  display: grid;
+  gap: var(--space-xs);
+  max-width: 760px;
+  padding: var(--space-md);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-size: var(--text-md);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.card:hover { background: var(--surface-sunk); }
+.card p { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
+.cardMeta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); color: var(--ink-2); font-size: var(--text-xs); }
+.message, .error { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
+.error { color: var(--danger); }
+
+@container calendar-page (max-width: 900px) {
+  .monthLayout { grid-template-columns: minmax(0, 1fr); }
+  .side { padding-inline-start: 0; border-inline-start: 0; padding-block-start: var(--space-md); border-block-start: 1px solid var(--hairline); }
+}

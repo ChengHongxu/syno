@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
-import { CardBadge, RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
+import type { Field, RecordRow } from "./RecordPeek.tsx";
+import { CardBadge } from "./CardBadge.tsx";
+import { LazyRecordPeek } from "./LazyRecordPeek.tsx";
 import { FormulaCellValue, formatDate } from "./PropertyCells.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
 import { useCollectionQuery } from "./useCollectionQuery.ts";
@@ -100,6 +102,7 @@ export default function GalleryView({
   createdEvent,
   schemaVersion,
   onOpenRecordFullPage,
+  onDispatchAgent,
   cardCoverField = "auto",
   onCardCoverFieldChange,
 }: Props) {
@@ -264,7 +267,7 @@ export default function GalleryView({
       {visibleRecords.length === 0 && (queryFilters.length > 0 || searchQuery.trim()) ? (
         <div className={styles.emptyState}>
           <p className={styles.emptyText}>没有符合条件的记录</p>
-          {queryFilters.length > 0 && (
+          {queryFilters.length > 0 && onFilters && (
             <button type="button" className={styles.outlineBtn} onClick={() => onFilters([])}>
               清除筛选
             </button>
@@ -334,7 +337,7 @@ export default function GalleryView({
       />
 
       {peekId && (
-        <RecordPeek
+        <LazyRecordPeek
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
@@ -346,6 +349,7 @@ export default function GalleryView({
             onRecordsChanged?.();
           }}
           onOpenFullPage={onOpenRecordFullPage}
+          onDispatchAgent={onDispatchAgent}
           onDeleted={(deletedId) => {
             setRecords((prev) => prev.filter((r) => r.id !== deletedId));
             setTotal((t) => Math.max(0, t - 1));

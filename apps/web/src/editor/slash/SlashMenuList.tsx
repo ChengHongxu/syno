@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { SuggestionProps, SuggestionKeyDownProps } from "@tiptap/suggestion";
 import { SLASH_GROUP_ORDER, type SlashCommand } from "./SlashMenu.ts";
-import { SLASH_ICONS } from "../../components/icons.tsx";
+import { SLASH_ICONS } from "./slashIcons.tsx";
 import styles from "./SlashMenuList.module.css";
 
 type Props = SuggestionProps<SlashCommand>;
@@ -47,7 +47,7 @@ const SlashMenuList = forwardRef<SlashMenuListHandle, Props>((props, ref) => {
 
   if (!props.items.length) {
     // 06：无结果时浮层缩到 40px 高
-    return <div className={styles.list} data-empty="true"><p className={styles.empty}>没有匹配的命令</p></div>;
+    return <div className={styles.list} data-empty="true"><p className={styles.empty}>{props.loading ? "正在加载命令…" : "没有匹配的命令"}</p></div>;
   }
 
   // 分组只是视觉收拢：选中索引仍然是在整个 items 上的连续下标，

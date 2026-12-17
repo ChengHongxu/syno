@@ -3,7 +3,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { callOp } from "../../lib/api.ts";
 import styles from "./TableView.module.css";
 import collectionStyles from "./CollectionPane.module.css";
-import { RecordPeek, type Field, type FieldType, type RecordRow } from "./RecordPeek.tsx";
+import type { Field, FieldType, RecordRow } from "./RecordPeek.tsx";
+import { LazyRecordPeek } from "./LazyRecordPeek.tsx";
 import { StatusPill, Tag } from "./PropertyCells.tsx";
 import { AddFieldPopover, ColumnMenuPopover } from "./AddFieldPopover.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
@@ -132,6 +133,7 @@ export default function TableView({
   schemaVersion,
   onOpenSettings,
   onOpenRecordFullPage,
+  onDispatchAgent,
   groupBy,
   onGroupBy,
   calculations,
@@ -723,7 +725,7 @@ export default function TableView({
                         : "还没有记录"}
                     </p>
                     <div className={styles.emptyActions}>
-                      {activeFilters > 0 && (
+                      {activeFilters > 0 && onFilters && (
                         <Button variant="secondary" size="sm" onClick={() => onFilters([])} type="button">
                           清除筛选
                         </Button>
@@ -820,8 +822,8 @@ export default function TableView({
           }}
           onSortAsc={() => onSorts([{ field: colMenu.field.id, dir: "asc" }])}
           onSortDesc={() => onSorts([{ field: colMenu.field.id, dir: "desc" }])}
-          onGroupBy={() => onGroupBy(groupBy === colMenu.field.id ? null : colMenu.field.id)}
-          onEditField={() => onOpenSettings(colMenu.field.id)}
+          onGroupBy={() => onGroupBy?.(groupBy === colMenu.field.id ? null : colMenu.field.id)}
+          onEditField={() => onOpenSettings?.(colMenu.field.id)}
           onHide={() => void hideColumn(colMenu.field.id)}
           onDelete={() => void deleteColumn(colMenu.field.id)}
           onClose={() => setColMenu(null)}
@@ -846,7 +848,7 @@ export default function TableView({
       )}
 
       {selectedRecord && (
-        <RecordPeek
+        <LazyRecordPeek
           record={selectedRecord}
           fields={fields}
           relationTitles={relationTitles}
@@ -858,6 +860,7 @@ export default function TableView({
             onRecordsChanged?.();
           }}
           onOpenFullPage={onOpenRecordFullPage}
+          onDispatchAgent={onDispatchAgent}
           onDeleted={(deletedId) => {
             setRows((prev) => prev.filter((r) => r.id !== deletedId));
             setTotal((t) => Math.max(0, t - 1));

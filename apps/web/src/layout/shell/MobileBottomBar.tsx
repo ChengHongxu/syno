@@ -1,11 +1,11 @@
-import { AgentIcon, BoltIcon } from "../../components/icons.tsx";
+import { AgentIcon, BoltIcon } from "../../components/navigationIcons.tsx";
 import type { InboxCounts } from "../../proposals/ProposalInbox.tsx";
 import { AppLink } from "../../router/AppLink.tsx";
 import styles from "../Shell.module.css";
 import { HomeIcon, InboxIcon, SearchIcon } from "./icons.tsx";
 
 export interface MobileBottomBarProps {
-  currentView: "home" | "inbox" | "agents" | "document" | "graph" | "space" | "settings";
+  currentView: "home" | "inbox" | "agents" | "document" | "graph" | "space" | "settings" | "calendar" | "tasks";
   offlinePendingCount: number;
   inboxCounts: InboxCounts;
   onOpenSearch: () => void;

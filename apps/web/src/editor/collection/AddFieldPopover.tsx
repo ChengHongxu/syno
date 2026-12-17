@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { callOp } from "../../lib/api.ts";
 import { TypeIcon } from "./PropertyCells.tsx";
@@ -9,6 +9,7 @@ import {
   FIELD_TYPE_LABEL,
   type FieldType,
 } from "./optionUtils.ts";
+import { useCollectionPopover } from "./useCollectionPopover.ts";
 import styles from "./AddFieldPopover.module.css";
 
 const ORDERED_TYPES: FieldType[] = [
@@ -91,28 +92,9 @@ export function AddFieldPopover({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const boxRef = useRef<HTMLDivElement>(null);
+  const boxRef = useCollectionPopover(onClose, '[aria-label="搜索属性类型"]');
   const relationFields = useMemo(() => fields.filter((f) => f.type === "relation"), [fields]);
 
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onClose);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onClose);
-    };
-  }, [onClose]);
 
   useEffect(() => {
     if (configType !== "relation") return;
@@ -283,7 +265,6 @@ export function AddFieldPopover({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索类型…"
               aria-label="搜索属性类型"
-              autoFocus
             />
           </div>
           {error && <p className={styles.error}>{error}</p>}
@@ -468,27 +449,8 @@ export function ColumnMenuPopover({
   onDelete: () => void;
   onClose: () => void;
 }) {
-  const boxRef = useRef<HTMLDivElement>(null);
+  const boxRef = useCollectionPopover(onClose);
 
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onClose);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onClose);
-    };
-  }, [onClose]);
 
   const width = 200;
   const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));

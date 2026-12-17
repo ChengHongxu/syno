@@ -15,6 +15,9 @@ export interface UseShellShortcutsArgs {
   onQuickCapture: () => void;
   onOpenInbox: () => void;
   onOpenGraph?: () => void;
+  onTodayJournal: () => void;
+  onOpenCalendar: () => void;
+  onOpenTasks: () => void;
 }
 
 /**
@@ -36,7 +39,7 @@ export function useShellShortcuts({
   toggleSearchPalette,
   onQuickCapture,
   onOpenInbox,
-  onOpenGraph,
+  onOpenGraph, onTodayJournal, onOpenCalendar, onOpenTasks,
 }: UseShellShortcutsArgs): void {
   const [bindings, setBindings] = useState(() => resolveEffectiveKeybindings());
 
@@ -82,6 +85,14 @@ export function useShellShortcuts({
         onOpenInbox();
         return;
       }
+      for (const [id, action] of [
+        ["journal.today", onTodayJournal], ["calendar.open", onOpenCalendar], ["tasks.open", onOpenTasks],
+      ] as const) {
+        if (!matchesKeybinding(e, bindings[id])) continue;
+        e.preventDefault();
+        action();
+        return;
+      }
       if (onOpenGraph && matchesKeybinding(e, bindings["graph.open"])) {
         e.preventDefault();
         onOpenGraph();
@@ -98,6 +109,6 @@ export function useShellShortcuts({
     toggleSearchPalette,
     onQuickCapture,
     onOpenInbox,
-    onOpenGraph,
+    onOpenGraph, onTodayJournal, onOpenCalendar, onOpenTasks,
   ]);
 }

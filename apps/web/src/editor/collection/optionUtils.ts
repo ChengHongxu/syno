@@ -751,3 +751,13 @@ export function readSavedViews(nodeProps?: Record<string, unknown>): SavedViewSp
   }
   return out.length > 0 ? out : null;
 }
+
+export function normalizeRelationArray(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    return [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
+  }
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean))];
+  }
+  return [];
+}

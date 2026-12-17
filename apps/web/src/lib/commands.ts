@@ -13,7 +13,10 @@ export type CommandId =
   | "rail.toggle"
   | "panel.audit"
   | "inbox.open"
-  | "graph.open";
+  | "graph.open"
+  | "journal.today"
+  | "calendar.open"
+  | "tasks.open";
 
 export interface CommandDefinition {
   id: CommandId;
@@ -23,6 +26,9 @@ export interface CommandDefinition {
 }
 
 export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
+  { id: "journal.today", label: "打开今日日记", description: "打开或新建今天的日记", defaultShortcut: "Alt+J" },
+  { id: "calendar.open", label: "打开日历", description: "浏览日记与任务到期日", defaultShortcut: "Alt+C" },
+  { id: "tasks.open", label: "打开任务", description: "查看个人任务数据库", defaultShortcut: "Alt+T" },
   {
     id: "search.open",
     label: "快速搜索与命令面板",

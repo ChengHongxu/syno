@@ -4,7 +4,9 @@ import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
 import { EmptyState } from '@syno/ui';
 import styles from "./KanbanView.module.css";
 import collectionStyles from "./CollectionPane.module.css";
-import { RecordPeek, type Field, type RecordRow } from "./RecordPeek.tsx";
+import { RecordTagBadges } from "./RecordTags.tsx";
+import type { Field, RecordRow } from "./RecordPeek.tsx";
+import { LazyRecordPeek } from "./LazyRecordPeek.tsx";
 import { StatusPill, Tag, formatDate, tagColor, type TagColor } from "./PropertyCells.tsx";
 import { matchPrincipal, type CollectionPrincipal } from "./TableCell.tsx";
 import { usePeekExclusion } from "./usePeekExclusion.ts";
@@ -128,6 +130,8 @@ export default function KanbanView({
   peekCloseSignal,
   onPeekChange,
   filters,
+  fixedFilters,
+  initialFields,
   filterCombinator = "and",
   sorts,
   visibleFields,
@@ -137,13 +141,14 @@ export default function KanbanView({
   createdEvent,
   schemaVersion,
   onOpenRecordFullPage,
+  onDispatchAgent,
   groupField: groupFieldProp,
   hideEmpty = false,
 }: Props) {
   const {
     fields: allFields, setFields: setAllFields, rows: records, setRows: setRecords, total, setTotal, nextCursor,
     loading, loadingMore, error, setError, relationTitles, mergeRelationTitles, refreshAfterCreate, queryFilters, loadMore,
-  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields });
+  } = useCollectionQuery({ collectionId, token, filters, filterCombinator, sorts, schemaVersion, onFields, fixedFilters, initialFields });
   const fields = useMemo(() => {
     if (visibleFields && visibleFields.length > 0) {
       const set = new Set(visibleFields);
@@ -397,7 +402,6 @@ export default function KanbanView({
     }
 
     const recordId = activeId;
-    setRecords((prev) => prev.map((r) => (r.id === recordId ? { ...r, props: { ...r.props, [groupField]: columnValue } } : r)));
     setDraggedCard(null);
     try {
       const data = await callOp<{ record: RecordRow }>(
@@ -408,7 +412,6 @@ export default function KanbanView({
       setRecords((prev) => prev.map((r) => (r.id === recordId ? data.record : r)));
       setNotice(null);
     } catch (err) {
-      setRecords((prev) => prev.map((r) => (r.id === recordId ? record : r)));
       setNotice(err instanceof Error ? err.message : "移动卡片失败");
     }
   }, [draggedCard, groupField, groupFieldObj, records, token]);
@@ -597,7 +600,7 @@ export default function KanbanView({
         <div className={styles.empty}>
           <EmptyState>{hasSearch || hasFilter ? '没有符合条件的记录' : '还没有记录'}</EmptyState>
           <div className={styles.emptyActions}>
-            {hasFilter && (
+            {hasFilter && onFilters && (
               <button type="button" className={styles.outlineBtn} onClick={() => onFilters([])}>
                 清除筛选
               </button>
@@ -625,6 +628,7 @@ export default function KanbanView({
           {cols.map((col, i) => (
             <KanbanColumn
               key={col.id}
+              token={token}
               column={col}
               canMoveLeft={i > 0}
               canMoveRight={i < cols.length - 1}
@@ -683,7 +687,7 @@ export default function KanbanView({
       />
 
       {peekId && (
-        <RecordPeek
+        <LazyRecordPeek
           record={records.find((r) => r.id === peekId) ?? null}
           fields={allFields}
           relationTitles={relationTitles}
@@ -695,6 +699,7 @@ export default function KanbanView({
             onRecordsChanged?.();
           }}
           onOpenFullPage={onOpenRecordFullPage}
+          onDispatchAgent={onDispatchAgent}
           onDeleted={(deletedId) => {
             setRecords((prev) => prev.filter((r) => r.id !== deletedId));
             setPeekId(null);
@@ -777,6 +782,7 @@ function AddGroupPopover({
 /* ============================== 看板单列 ============================== */
 
 interface KanbanColumnProps {
+  token: string;
   column: KanbanColumnData;
   fields: Field[];
   principals: CollectionPrincipal[];
@@ -802,6 +808,7 @@ interface KanbanColumnProps {
 }
 
 function KanbanColumn({
+  token,
   column,
   fields,
   principals,
@@ -951,6 +958,7 @@ function KanbanColumn({
             <div className={styles.cards}>
               {column.records.map((record) => (
                 <KanbanCard
+              token={token}
                   key={record.id}
                   record={record}
                   fields={fields}
@@ -988,6 +996,7 @@ function KanbanColumn({
 /* ============================== 看板卡片 ============================== */
 
 interface KanbanCardProps {
+  token: string;
   record: RecordRow;
   fields: Field[];
   principals: CollectionPrincipal[];
@@ -1061,6 +1070,7 @@ function renderCardProp({ id, name, type, options }: Field, value: unknown, prin
 }
 
 function KanbanCard({
+  token,
   record,
   fields,
   principals,
@@ -1262,7 +1272,10 @@ function KanbanCard({
         <button ref={titleRef} type="button" className={styles.cardTitle} aria-label={`打开 ${title}`}>{title}</button>
       )}
 
-      {propValues.length > 0 && <div className={styles.cardProps}>{propValues}</div>}
+      <div className={styles.cardProps}>
+        <RecordTagBadges record={record} token={token} />
+        {propValues}
+      </div>
     </div>
   );
 }
