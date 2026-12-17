@@ -10,6 +10,8 @@ import {
   allSubjectsViewSpaceSql,
   allSubjectsViewWorkspaceSql,
   assertDelegatedAccess,
+  hasWorkspaceRelation,
+  liveSpaceExistsSql,
   subjectParams,
   visibleSpaceSql,
   expandSatisfiedRelations,
@@ -417,7 +419,8 @@ export interface GrantMatrixOutput {
   viewer: { principalId: string; kind: "human" | "agent" | "service" };
   principals: MatrixPrincipal[];
   resources: MatrixResource[];
-  cells: Record<string, Record<string, MatrixCellSummary>>;
+  /** 稀疏映射，缺省表示无授权。 */
+  cells: Partial<Record<string, Partial<Record<string, MatrixCellSummary>>>>;
 }
 
 /**
@@ -428,7 +431,7 @@ export const grantMatrix = defineOp({
   name: "grant.matrix",
   title: "查看权限矩阵",
   description:
-    "返回当前可见范围内的「主体 × 资源」权限矩阵快照，区分显式授权与沿工作空间/空间/父目录继承的权限，并标出继承来源。只读操作。",
+    "返回当前可见范围内的「主体 × 资源」权限矩阵快照，区分显式授权与沿工作空间/空间/父目录继承的权限，并标出继承来源。cells 为稀疏映射，缺省表示无授权。只读操作。",
   input: z.object({
     spaceId: z.string().optional().describe("可选：仅看某个空间下的资源"),
     focusObject: ObjectRefSchema.optional().describe("可选：确保特定目标节点及其祖先链包含在矩阵树中"),
@@ -443,7 +446,11 @@ export const grantMatrix = defineOp({
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
     const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const viewerParams = subjectParams(subjects, 3);
+    const workspaceViewer = await hasWorkspaceRelation(c, ctx.principal, "viewer") &&
+      (!ctx.actByPrincipal || subjects.length === 1 || await hasWorkspaceRelation(c, ctx.actByPrincipal, "viewer"));
+    const aclSubjects = workspaceViewer ? [] : subjects;
+    const viewerParams = subjectParams(aclSubjects, 3);
+    const nodeAcl = workspaceViewer ? "" : `and ${allSubjectsViewNodeSql(subjectParams(aclSubjects, 4), "n")}`;
 
     const wsRes = await c.query<{ id: string; name: string; slug: string }>(
       "select id, name, slug from workspaces where id = $1",
@@ -491,9 +498,9 @@ export const grantMatrix = defineOp({
          from spaces s
         where s.workspace_id = $1
           and ($2::text is null or s.id = $2)
-          and ${visibleSpaceSql(viewerParams)}
+          and ${workspaceViewer ? "s.deleted_at is null" : visibleSpaceSql(viewerParams)}
         order by s.sort_key collate "C"`,
-      [wsId, input.spaceId ?? null, ...subjects],
+      [wsId, input.spaceId ?? null, ...aclSubjects],
     );
 
     // 收集聚焦节点的完整祖先 ID，确保深层节点或集合记录在聚焦时一定入树
@@ -540,7 +547,7 @@ export const grantMatrix = defineOp({
               and n.deleted_at is null
               and n.space_id = any($2::text[])
               and (
-                n.id = any($${viewerParams.length + 3}::text[])
+                n.id = any($3::text[])
                 or exists (
                   select 1 from grants eg
                    where eg.workspace_id = n.workspace_id
@@ -548,10 +555,10 @@ export const grantMatrix = defineOp({
                      and (eg.expires_at is null or eg.expires_at > now())
                 )
               )
-              and ${allSubjectsViewNodeSql(viewerParams, "n")}
+              ${nodeAcl}
             order by n.sort_key collate "C", n.id
             limit 500`,
-          [wsId, visibleSpaceIds, ...subjects, Array.from(mustIncludeNodeIds)],
+          [wsId, visibleSpaceIds, Array.from(mustIncludeNodeIds), ...aclSubjects],
         );
         const mergedById = new Map<string, RawMatrixNode>();
         for (const row of seedRes.rows) {
@@ -590,8 +597,10 @@ export const grantMatrix = defineOp({
                    from anc
                   order by id
                ) a
-              where ${allSubjectsViewNodeSql(viewerParams, "a")}`,
-            [wsId, missingParentIds, ...subjects],
+              where ${workspaceViewer
+                ? liveSpaceExistsSql("a.space_id", "a.workspace_id")
+                : allSubjectsViewNodeSql(viewerParams, "a")}`,
+            [wsId, missingParentIds, ...aclSubjects],
           );
           for (const row of ancRes.rows) {
             if (!mergedById.has(row.id)) {
@@ -617,7 +626,7 @@ export const grantMatrix = defineOp({
               and n.space_id = any($2::text[])
               and (
                 n.type <> 'record'
-                or n.id = any($${viewerParams.length + 3}::text[])
+                or n.id = any($3::text[])
                 or exists (
                   select 1 from grants rg
                    where rg.workspace_id = n.workspace_id
@@ -625,10 +634,10 @@ export const grantMatrix = defineOp({
                      and (rg.expires_at is null or rg.expires_at > now())
                 )
               )
-              and ${allSubjectsViewNodeSql(viewerParams, "n")}
+              ${nodeAcl}
             order by n.sort_key collate "C", n.id
             limit 400`,
-          [wsId, visibleSpaceIds, ...subjects, Array.from(mustIncludeNodeIds)],
+          [wsId, visibleSpaceIds, Array.from(mustIncludeNodeIds), ...aclSubjects],
         );
         nodeRows = nRes.rows;
       }
@@ -817,17 +826,20 @@ export const grantMatrix = defineOp({
     // 若未展示工作空间行或无工作空间级权限，viewerCanManage 已严格为 false。
     void viewerHasWsGrant;
 
-    // 5. 计算每个 (resource × principal) 单元格的有效权限与继承来源摘要
-    const cells: Record<string, Record<string, MatrixCellSummary>> = {};
+    // 5. 仅返回存在权限来源的单元格。未授权主体的冻结状态由 principals 表达。
+    const cells: GrantMatrixOutput["cells"] = {};
+    const principalGrants = principals.map((p) => ({ principal: p, grants: grantsBySubject.get(subjectOf(p.id)) }));
     for (const resItem of resources) {
       const chain = chainByObject.get(resItem.object) ?? [];
       const rowCells: Record<string, MatrixCellSummary> = {};
-      for (const p of principals) {
-        const pGrants = grantsBySubject.get(subjectOf(p.id)) ?? new Map<string, GrantTuple[]>();
-        const { summary } = computeInheritanceAccess(chain, pGrants, p.status);
-        rowCells[p.id] = summary;
+      for (const { principal, grants } of principalGrants) {
+        if (!grants) continue;
+        const { summary } = computeInheritanceAccess(chain, grants, principal.status);
+        if (summary.source !== "none" || summary.directRelations.length || summary.effectiveRelations.length) {
+          rowCells[principal.id] = summary;
+        }
       }
-      cells[resItem.object] = rowCells;
+      if (Object.keys(rowCells).length > 0) cells[resItem.object] = rowCells;
     }
 
     return {

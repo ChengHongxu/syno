@@ -48,6 +48,7 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   ...CACHEABLE_READ_OPS,
   "principal.whoami",
   "agent.listTasks",
+  "agent.trustStatus",
   "proposal.list",
   "comment.list",
   "node.edges",
@@ -58,6 +59,10 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   "workspace.getAgentsFrozen",
   "workspace.getAutomationPolicy",
   "tag.list",
+  "change.list",
+  "inbox.list",
+  "node.graph",
+  "memory.list",
 ]);
 
 const MEM_TTL_MS: Record<string, number> = {
@@ -73,6 +78,10 @@ const MEM_TTL_MS: Record<string, number> = {
   "space.list": 10_000,
   "appearance.get": 10_000,
   "tag.list": 5_000,
+  "change.list": 8_000,
+  "inbox.list": 5_000,
+  "node.graph": 15_000,
+  "memory.list": 8_000,
 };
 
 type OpPartition = { scope: string; op: string };
@@ -99,6 +108,15 @@ export const OFFLINE_CACHE_HIT_EVENT = "syno:offline-cache-hit";
 export const OFFLINE_CACHE_CLEARED_EVENT = "syno:offline-cache-cleared";
 
 let lastServedFromCache = false;
+let lastLiveNetworkAt = 0;
+
+export function getLastLiveNetworkAt(): number {
+  return lastLiveNetworkAt;
+}
+
+export function recordLiveNetworkActivity(now = Date.now()): void {
+  lastLiveNetworkAt = now;
+}
 
 function dispatchCacheEvent(type: string, op?: string): void {
   if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
@@ -146,7 +164,17 @@ function extractTargetNodeIds(body: unknown): string[] {
 }
 
 function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: string, body: unknown): void {
-  const opsToInvalidate: string[] = [];
+  const opsToInvalidate = ["change.list"];
+  const undo = name === "session.undo" || name === "change.undo";
+  const tagRename = name === "tag.rename";
+  const aclChange = /^(space|grant|proposal)\./.test(name) || name === "principal.setStatus";
+  if (aclChange || /^(node|record|collection|blockAcl)\./.test(name) || tagRename || undo ||
+      name === "template.instantiate" || name === "memory.promoteToNode") {
+    opsToInvalidate.push("node.graph");
+  }
+  if (aclChange || /^(memory|node)\./.test(name) || tagRename || undo) {
+    opsToInvalidate.push("memory.list");
+  }
   if (/^(tag|node|record|space|memory)\./.test(name)) {
     opsToInvalidate.push("tag.list");
   }
@@ -156,15 +184,17 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
     opsToInvalidate.push("collection.query", "node.list", "inbox.summary");
   } else if (name.startsWith("space.")) {
     opsToInvalidate.push("space.list", "node.list", "inbox.summary");
-  } else if (name === "tag.rename") {
-    opsToInvalidate.push("node.get", "node.list", "space.list", "collection.query");
+  } else if (tagRename) {
+    opsToInvalidate.push("node.get", "node.list", "space.list", "collection.query", "inbox.summary");
   } else if (name.startsWith("proposal.")) {
     opsToInvalidate.push("inbox.summary", "node.list", "collection.query", "proposal.list");
   } else if (name.startsWith("memory.")) {
-    opsToInvalidate.push("inbox.summary", "memory.list");
+    opsToInvalidate.push("inbox.summary");
     if (name === "memory.promoteToNode") opsToInvalidate.push("node.list", "node.backlinks");
-  } else if (name === "template.instantiate" || name === "session.undo" || name === "change.undo") {
-    opsToInvalidate.push("node.list");
+  } else if (name === "template.instantiate" || undo) {
+    opsToInvalidate.push("node.list", "inbox.summary");
+  } else if (name.startsWith("blockAcl.")) {
+    opsToInvalidate.push("inbox.summary");
   } else if (name === "session.fail") {
     opsToInvalidate.push("inbox.summary");
   } else if (name.startsWith("comment.")) {
@@ -197,7 +227,8 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
   if (["workspace.update", "space.archive", "space.restore", "space.delete", "principal.invite", "principal.setStatus"].includes(name)) {
     opsToInvalidate.push("workspace.get");
   }
-  if (name === "principal.setStatus") opsToInvalidate.push("node.getBatch");
+  if (name === "principal.setStatus") opsToInvalidate.push("node.getBatch", "inbox.summary");
+  if (opsToInvalidate.includes("inbox.summary")) opsToInvalidate.push("inbox.list");
   invalidateReadCaches(scope, access, opsToInvalidate, targets);
 }
 
@@ -282,6 +313,7 @@ export function callOp<T>(
         headers: { "content-type": "application/json", ...authHeaders(token) },
         body: JSON.stringify(body),
       });
+      if (res.status < 500 && isCurrent()) recordLiveNetworkActivity();
 
       if (!res.ok) {
         const raw = (await res.json().catch(() => null)) as { error?: ApiError } | null;
@@ -451,5 +483,6 @@ export function resetPrincipalCache(): void {
   sessionAbort.abort();
   sessionAbort = new AbortController();
   lastServedFromCache = false;
+  lastLiveNetworkAt = 0;
   for (const listener of invalidationListeners) listener(null, new Set());
 }

@@ -4,7 +4,9 @@ import {
   OFFLINE_CACHE_HIT_EVENT,
   callOp,
   getCacheAccess,
+  getLastLiveNetworkAt,
   getPrincipalId,
+  recordLiveNetworkActivity,
 } from "../../lib/api.ts";
 import { hydrateDocMetaCache } from "../../lib/doc-cache.ts";
 import { onNetworkChange } from "../../lib/offline.ts";
@@ -18,6 +20,12 @@ import {
   type OfflineQueueItem,
 } from "../../lib/offline-queue.ts";
 import type { Notice } from "./types.ts";
+
+const HEALTH_SKIP_FRESH_MS = 30_000;
+
+export function shouldProbeHealth(force: boolean, recovering: boolean, lastLiveAt: number, now = Date.now()): boolean {
+  return force || recovering || lastLiveAt === 0 || now - lastLiveAt >= HEALTH_SKIP_FRESH_MS;
+}
 
 export interface UseShellOfflineSyncArgs {
   token: string;
@@ -58,22 +66,34 @@ export function useShellOfflineSync({
   const [storageError, setStorageError] = useState(false);
   const flushing = useRef(false);
   const [browserOffline, setBrowserOffline] = useState(() => !navigator.onLine);
-  const [backendUnavailable, setBackendUnavailable] = useState(false);
+  const [backendUnavailable, updateBackendUnavailable] = useState(false);
+  const backendUnavailableRef = useRef(false);
+  const setBackendUnavailable = useCallback((value: boolean) => {
+    backendUnavailableRef.current = value;
+    updateBackendUnavailable(value);
+  }, []);
   const isOffline = browserOffline || backendUnavailable;
-  const [usingOfflineCache, setUsingOfflineCache] = useState(false);
+  const [usingOfflineCache, updateUsingOfflineCache] = useState(false);
+  const usingOfflineCacheRef = useRef(false);
+  const setUsingOfflineCache = useCallback((value: boolean) => {
+    usingOfflineCacheRef.current = value;
+    updateUsingOfflineCache(value);
+  }, []);
   const [connectionVersion, setConnectionVersion] = useState(0);
   const callbacks = useRef({ onSyncedNodes, onReconnected, onDocCacheHydrated, onNotice });
   callbacks.current = { onSyncedNodes, onReconnected, onDocCacheHydrated, onNotice };
 
   const reportConnectionFailure = useCallback((error: unknown) => {
     if (isLikelyNetworkError(error)) setBackendUnavailable(true);
-  }, []);
+  }, [setBackendUnavailable]);
 
   useEffect(() => {
     let request: AbortController | null = null;
     let disposed = false;
-    const probe = async () => {
+    const probe = async (force = false) => {
       if (request || !navigator.onLine || document.hidden) return;
+      const recovering = backendUnavailableRef.current || usingOfflineCacheRef.current;
+      if (!shouldProbeHealth(force, recovering, getLastLiveNetworkAt())) return;
       const controller = new AbortController();
       request = controller;
       try {
@@ -81,7 +101,11 @@ export function useShellOfflineSync({
           cache: "no-store",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         });
-        if (!disposed) setBackendUnavailable(response.status >= 500);
+        if (!disposed && !controller.signal.aborted) {
+          const unavailable = response.status >= 500;
+          if (!unavailable) recordLiveNetworkActivity();
+          setBackendUnavailable(unavailable);
+        }
       } catch {
         if (!disposed && !controller.signal.aborted) setBackendUnavailable(true);
       } finally {
@@ -92,7 +116,7 @@ export function useShellOfflineSync({
     const stopNetworkListener = onNetworkChange((online) => {
       setBrowserOffline(!online);
       if (online) {
-        refresh();
+        void probe(true);
       } else {
         request?.abort();
         request = null;
@@ -111,7 +135,7 @@ export function useShellOfflineSync({
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [token]);
+  }, [token, setBackendUnavailable]);
 
   const previouslyOffline = useRef(isOffline);
   useEffect(() => {
@@ -121,7 +145,7 @@ export function useShellOfflineSync({
       callbacks.current.onReconnected();
     }
     previouslyOffline.current = isOffline;
-  }, [isOffline]);
+  }, [isOffline, setUsingOfflineCache]);
 
   // 监听 api.ts 发出的只读 RPC 离线缓存命中 / 恢复联网事件
   useEffect(() => {
@@ -136,7 +160,7 @@ export function useShellOfflineSync({
       window.removeEventListener(OFFLINE_CACHE_HIT_EVENT, onHit);
       window.removeEventListener(OFFLINE_CACHE_CLEARED_EVENT, onCleared);
     };
-  }, []);
+  }, [setBackendUnavailable, setUsingOfflineCache]);
 
   useEffect(() => {
     let alive = true;
