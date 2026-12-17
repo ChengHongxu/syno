@@ -1,4 +1,4 @@
-import { ExternalRefSchema, TagsSchema } from "../policy.js";
+import { accessSubjects, ExternalRefSchema, subjectParams, TagsSchema, visibleSpaceSql } from "../policy.js";
 import { AppError, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { PoolClient } from "pg";
@@ -9,9 +9,11 @@ import {
   AUTO_EXECUTE_THRESHOLD,
   PROMOTE_MAX_REJECTIONS,
   PROMOTE_MIN_APPROVALS,
-  loadEffectiveTrustLevel,
+  loadAllSpaceTrustRows,
+  loadBatchSpaceTrustStats,
   loadSpaceTrustStats,
   loadTrustStats,
+  type TrustStats,
 } from "../trust.js";
 export { agentDispatchTask, type DispatchTaskResult } from "./tasks.js";
 
@@ -664,21 +666,51 @@ export interface TrustStatusView {
   freezeReason?: string | null;
 }
 
+function trustStatusView(
+  agent: PrincipalRow,
+  stats: TrustStats & { resetAt: Date | null },
+  spaceId?: string,
+  spaceTrust?: AgentSpaceTrustRow,
+): TrustStatusView {
+  const trustLevel = spaceTrust?.trust_level ?? agent.trust_level;
+  return {
+    agentId: agent.id,
+    trustLevel,
+    autoExecuteL2: trustLevel >= AUTO_EXECUTE_THRESHOLD,
+    threshold: AUTO_EXECUTE_THRESHOLD,
+    approvals: stats.approvals,
+    rejections: stats.rejections,
+    minApprovals: PROMOTE_MIN_APPROVALS,
+    maxRejections: PROMOTE_MAX_REJECTIONS,
+    resetAt: stats.resetAt?.toISOString() ?? null,
+    ...(spaceId === undefined ? {} : {
+      spaceId,
+      consecutiveRejections: spaceTrust?.consecutive_rejections ?? 0,
+      frozenUntil: spaceTrust?.frozen_until?.toISOString() ?? null,
+      freezeReason: spaceTrust?.freeze_reason ?? null,
+    }),
+  };
+}
+
 /** 信任阶梯进度：Agent 离自动执行还差多少次批准。支持可选 spaceId 查询空间级状态。 */
 export const agentTrustStatus = defineOp({
   name: "agent.trustStatus",
   title: "查看信任阶梯进度",
   description:
     "返回 Agent 的信任等级、L2 是否自动执行，以及自上次降级以来的批准/驳回次数和升级门槛。" +
-    "传入 spaceId 时返回该空间下的独立信任等级与熔断状态。" +
+    "传入 spaceId 时返回该空间下的独立信任等级与熔断状态；includeSpaces 可随全局状态返回可见空间的状态。" +
     `规则：被批准 ≥ ${PROMOTE_MIN_APPROVALS} 次且被驳回 < ${PROMOTE_MAX_REJECTIONS} 次时，` +
     `自动升到 L${AUTO_EXECUTE_THRESHOLD}（L2 操作免审批）；L3 操作始终需要审批。` +
     "不传 agentId 时查询自己。只读操作。",
   input: z.object({
     agentId: z.string().optional(),
     spaceId: z.string().min(1).optional(),
+    includeSpaces: z.boolean().optional(),
   }),
-  output: z.object({ status: z.custom<TrustStatusView>() }),
+  output: z.object({
+    status: z.custom<TrustStatusView>(),
+    spaceStatuses: z.record(z.string(), z.custom<TrustStatusView>()).optional(),
+  }),
   relation: "viewer",
   target: (_input, ctx) => ({ type: "workspace", id: ctx.principal.workspace_id, anyScope: true }),
   baseRisk: 0,
@@ -694,47 +726,28 @@ export const agentTrustStatus = defineOp({
     if (!agent) throw new AppError("not_found", "Agent 不存在");
 
     if (input.spaceId) {
-      const eff = await loadEffectiveTrustLevel(c, agent, input.spaceId, {
-        enforceCircuitBreaker: false,
-      });
-      const stats = await loadSpaceTrustStats(
-        c,
-        ctx.principal.workspace_id,
-        agentId,
-        input.spaceId,
-      );
-      return {
-        status: {
-          agentId,
-          spaceId: input.spaceId,
-          trustLevel: eff.trustLevel,
-          autoExecuteL2: eff.trustLevel >= AUTO_EXECUTE_THRESHOLD,
-          threshold: AUTO_EXECUTE_THRESHOLD,
-          approvals: stats.approvals,
-          rejections: stats.rejections,
-          minApprovals: PROMOTE_MIN_APPROVALS,
-          maxRejections: PROMOTE_MAX_REJECTIONS,
-          resetAt: stats.resetAt?.toISOString() ?? null,
-          consecutiveRejections: eff.consecutiveRejections,
-          frozenUntil: eff.frozenUntil ? eff.frozenUntil.toISOString() : null,
-          freezeReason: eff.freezeReason,
-        },
-      };
+      const rows = await loadAllSpaceTrustRows(c, agent.workspace_id, agentId, [input.spaceId]);
+      const stats = await loadSpaceTrustStats(c, agent.workspace_id, agentId, input.spaceId);
+      return { status: trustStatusView(agent, stats, input.spaceId, rows.get(input.spaceId)) };
     }
 
-    const stats = await loadTrustStats(c, agentId);
-    return {
-      status: {
-        agentId,
-        trustLevel: agent.trust_level,
-        autoExecuteL2: agent.trust_level >= AUTO_EXECUTE_THRESHOLD,
-        threshold: AUTO_EXECUTE_THRESHOLD,
-        approvals: stats.approvals,
-        rejections: stats.rejections,
-        minApprovals: PROMOTE_MIN_APPROVALS,
-        maxRejections: PROMOTE_MAX_REJECTIONS,
-        resetAt: stats.resetAt?.toISOString() ?? null,
-      },
-    };
+    const status = trustStatusView(agent, await loadTrustStats(c, agentId));
+    if (!input.includeSpaces) return { status };
+
+    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const spaces = await c.query<{ id: string }>(
+      `select s.id from spaces s
+        where s.workspace_id = $1 and ${visibleSpaceSql(subjectParams(subjects, 2))}`,
+      [agent.workspace_id, ...subjects],
+    );
+    const spaceIds = spaces.rows.map((space) => space.id);
+    if (spaceIds.length === 0) return { status, spaceStatuses: {} };
+
+    const rows = await loadAllSpaceTrustRows(c, agent.workspace_id, agentId, spaceIds);
+    const stats = await loadBatchSpaceTrustStats(c, agent.workspace_id, agentId, spaceIds);
+    const spaceStatuses = Object.fromEntries(Array.from(stats, ([spaceId, spaceStats]) => [
+      spaceId, trustStatusView(agent, spaceStats, spaceId, rows.get(spaceId)),
+    ]));
+    return { status, spaceStatuses };
   },
 });

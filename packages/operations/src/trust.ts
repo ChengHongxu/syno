@@ -233,6 +233,71 @@ export async function loadEffectiveTrustLevel(
   };
 }
 
+export async function loadAllSpaceTrustRows(
+  c: PoolClient,
+  workspaceId: string,
+  agentId: string,
+  spaceIds: string[],
+): Promise<Map<string, AgentSpaceTrustRow>> {
+  const { rows } = await c.query<AgentSpaceTrustRow>(
+    `select * from agent_space_trust
+      where workspace_id = $1 and principal_id = $2 and space_id = any($3::text[])`,
+    [workspaceId, agentId, spaceIds],
+  );
+  return new Map(rows.map((row) => [row.space_id, row]));
+}
+
+/** 按空间汇总提案，同一提案的多条变更在每个空间只计一次。 */
+export async function loadBatchSpaceTrustStats(
+  c: PoolClient,
+  workspaceId: string,
+  agentId: string,
+  spaceIds: string[],
+): Promise<Map<string, TrustStats & { resetAt: Date | null }>> {
+  const { rows } = await c.query<{
+    space_id: string;
+    approvals: string;
+    rejections: string;
+    reset_at: Date | null;
+  }>(
+    `with bounds as (
+       select ids.space_id, greatest(ast.trust_reset_at, p.trust_reset_at) as reset_at
+         from principals p
+         cross join unnest($3::text[]) ids(space_id)
+         left join agent_space_trust ast
+           on ast.workspace_id = p.workspace_id and ast.principal_id = p.id and ast.space_id = ids.space_id
+        where p.workspace_id = $1 and p.id = $2
+     ), reviewed as (
+       select affected.space_id, pr.id, pr.status, pr.reviewed_at
+         from proposals pr
+         join changes ch on ch.proposal_id = pr.id
+         left join nodes n on n.id = coalesce(
+           ch.node_id,
+           ch.payload->>'nodeId',
+           ch.payload->>'recordId',
+           ch.payload->>'collectionId',
+           ch.payload->>'parentId'
+         )
+         cross join lateral (values (n.space_id), (ch.payload->>'spaceId')) affected(space_id)
+        where pr.workspace_id = $1 and pr.author_id = $2 and pr.reviewed_at is not null
+          and pr.status in ('approved', 'rejected') and affected.space_id = any($3::text[])
+     )
+     select b.space_id, b.reset_at,
+            count(distinct pr.id) filter (where pr.status = 'approved') as approvals,
+            count(distinct pr.id) filter (where pr.status = 'rejected') as rejections
+       from bounds b
+       left join reviewed pr on pr.space_id = b.space_id
+         and pr.reviewed_at > coalesce(b.reset_at, '-infinity'::timestamptz)
+      group by b.space_id, b.reset_at`,
+    [workspaceId, agentId, spaceIds],
+  );
+  return new Map(rows.map((row) => [row.space_id, {
+    approvals: Number(row.approvals),
+    rejections: Number(row.rejections),
+    resetAt: row.reset_at,
+  }]));
+}
+
 /** 统计某 Agent 在指定空间内自最近一次重置（空间级或全局级）以来的批准 / 驳回次数 */
 export async function loadSpaceTrustStats(
   c: PoolClient,

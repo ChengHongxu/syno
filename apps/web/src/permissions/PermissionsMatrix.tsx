@@ -59,7 +59,7 @@ interface GrantMatrixData {
   viewer: { principalId: string; kind: "human" | "agent" | "service" };
   principals: MatrixPrincipal[];
   resources: MatrixResource[];
-  cells: Record<string, Record<string, MatrixCellSummary>>;
+  cells: Partial<Record<string, Partial<Record<string, MatrixCellSummary>>>>;
 }
 
 interface GrantView {
@@ -533,7 +533,7 @@ export default function PermissionsMatrix({
   const scopeExplicitCount = useMemo(() => {
     if (!matrix || !selectedScope) return 0;
     const rowCells = matrix.cells[selectedScope.object] ?? {};
-    return Object.values(rowCells).filter((c) => c.directRelations.length > 0).length;
+    return Object.values(rowCells).filter((cell) => cell?.directRelations.length).length;
   }, [matrix, selectedScope]);
 
   // 构建节点面包屑路径
@@ -1306,7 +1306,7 @@ export default function PermissionsMatrix({
                     );
 
                     let sourceText = "无显式授权";
-                    if (cell?.statusBlocked) {
+                    if (cell?.statusBlocked || principal.status !== "active") {
                       sourceText = "主体已暂停，权限已冻结";
                     } else if (cell?.source === "direct") {
                       sourceText = granterLabel ? `由 ${granterLabel} 显式授予` : "本级显式设置";

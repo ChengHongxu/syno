@@ -380,7 +380,9 @@ export default function AgentPage({
       <div
         className={styles.body}
         onFocusCapture={(event) => {
-          event.target.closest(".select-pop")?.scrollIntoView({ block: "nearest" });
+          if (event.target.matches(".select-search")) {
+            event.target.closest(".select-pop")?.scrollIntoView({ block: "nearest" });
+          }
         }}
       >
         {view === "list" && listTab === "agents" && (
@@ -788,6 +790,7 @@ function AgentDetail({
   const [quotaSaved, setQuotaSaved] = useState(false);
   const quotaDisclosure = useRef<HTMLDetailsElement>(null);
   const [undoingSession, setUndoingSession] = useState<string | null>(null);
+  const trustRequest = useRef(0);
   const [trustStatus, setTrustStatus] = useState<TrustStatus | null>(null);
   const [spaceTrustRows, setSpaceTrustRows] = useState<
     Array<{ space: SpaceSummary; status: TrustStatus }>
@@ -798,14 +801,14 @@ function AgentDetail({
   useEffect(() => {
     if (tab === "trust") {
       void loadGrants();
-      void loadTrustStatus();
-      void loadSpaceTrustStatuses();
+      void loadTrustStatuses();
     } else if (tab === "credentials") {
       void loadCredentials();
     } else if (tab === "activity") {
       void loadSessions();
       void loadChanges();
     }
+    return () => { trustRequest.current++; };
   }, [agent.id, tab, token]);
 
   useEffect(() => {
@@ -820,42 +823,22 @@ function AgentDetail({
     setQuotaDayDraft(agent.quota?.maxWritesPerDay ? String(agent.quota.maxWritesPerDay) : "");
   }, [agent.trustLevel, agent.quota?.maxWritesPerHour, agent.quota?.maxWritesPerDay]);
 
-  async function loadTrustStatus() {
-    try {
-      const data = await callOp<{ status: TrustStatus }>(
-        "agent.trustStatus",
-        { agentId: agent.id },
-        token,
-      );
-      setTrustStatus(data.status);
-    } catch { /* skip */ }
-  }
-
-  async function loadSpaceTrustStatuses() {
-    try {
-      const spRes = await callOp<{ spaces: SpaceSummary[] }>("space.list", {}, token);
-      const spaces = Array.isArray(spRes.spaces) ? spRes.spaces : [];
-      if (spaces.length === 0) {
-        setSpaceTrustRows([]);
-        return;
-      }
-      const results = await Promise.allSettled(
-        spaces.map(async (space) => {
-          const data = await callOp<{ status: TrustStatus }>(
-            "agent.trustStatus",
-            { agentId: agent.id, spaceId: space.id },
-            token,
-          );
-          return { space, status: data.status };
-        }),
-      );
-      const okRows: Array<{ space: SpaceSummary; status: TrustStatus }> = [];
-      for (const r of results) {
-        if (r.status === "fulfilled") okRows.push(r.value);
-      }
-      setSpaceTrustRows(okRows);
-    } catch {
-      /* skip */
+  async function loadTrustStatuses(fresh = false) {
+    const request = ++trustRequest.current;
+    const [trust, spaceList] = await Promise.allSettled([
+      callOp<{ status: TrustStatus; spaceStatuses?: Record<string, TrustStatus> }>(
+        "agent.trustStatus", { agentId: agent.id, includeSpaces: true }, token, { fresh },
+      ),
+      callOp<{ spaces: SpaceSummary[] }>("space.list", {}, token),
+    ]);
+    if (request !== trustRequest.current || trust.status !== "fulfilled") return;
+    const { status, spaceStatuses } = trust.value;
+    setTrustStatus(status);
+    if (spaceList.status === "fulfilled") {
+      setSpaceTrustRows(spaceList.value.spaces.flatMap((space) => {
+        const status = spaceStatuses?.[space.id];
+        return status ? [{ space, status }] : [];
+      }));
     }
   }
 
@@ -874,7 +857,7 @@ function AgentDetail({
         },
         token,
       );
-      await Promise.all([loadTrustStatus(), loadSpaceTrustStatuses(), loadChanges()]);
+      await Promise.all([loadTrustStatuses(true), loadChanges()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "重置信任状态失败");
     } finally {
@@ -892,7 +875,7 @@ function AgentDetail({
         { agentId: agent.id, spaceId, trustLevel: nextLevel },
         token,
       );
-      await Promise.all([loadSpaceTrustStatuses(), loadChanges()]);
+      await Promise.all([loadTrustStatuses(true), loadChanges()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "更新空间信任等级失败");
     } finally {
@@ -1017,9 +1000,7 @@ function AgentDetail({
         trustLevel: trustDraft,
       }, token);
       onUpdated(data.agent);
-      await loadTrustStatus();
-      await loadSpaceTrustStatuses();
-      await loadChanges();
+      await Promise.all([loadTrustStatuses(true), loadChanges()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setTrustDraft(agent.trustLevel);
@@ -1044,9 +1025,7 @@ function AgentDetail({
           }, token);
           onUpdated(data.agent);
           setTrustDraft(0);
-          await loadTrustStatus();
-          await loadSpaceTrustStatuses();
-          await loadChanges();
+          await Promise.all([loadTrustStatuses(true), loadChanges()]);
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
         } finally {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callOp, getCacheAccess, getPrincipalSelf, invalidateOpCache, resetPrincipalCache } from "./api.ts";
+import { callOp, getCacheAccess, getLastLiveNetworkAt, getPrincipalSelf, invalidateOpCache, recordLiveNetworkActivity, resetPrincipalCache } from "./api.ts";
 import { makeCacheKey } from "./idb-cache.ts";
 
 test("RPC reads require confirmed identity and responses from a prior login cannot populate caches", async (t) => {
@@ -268,7 +268,7 @@ test("a fresh read replaces the cached value and supersedes an older pending rea
 test("RPC writes and an HTTP import invalidate their dependent reads", async (t) => {
   resetPrincipalCache();
   t.after(resetPrincipalCache);
-  const writes = new Set(["template.instantiate", "session.undo", "session.fail", "agent.update"]);
+  const writes = new Set(["template.instantiate", "session.undo", "session.fail", "agent.update", "automation.run"]);
   const versions = new Map<string, number>();
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const op = url.slice(url.lastIndexOf("/") + 1);
@@ -279,19 +279,21 @@ test("RPC writes and an HTTP import invalidate their dependent reads", async (t)
   });
   const token = "invalidation-test";
   const read = (op: string) => callOp<number>(op, {}, token);
-  const ops = ["node.list", "space.list", "inbox.summary", "agent.listTasks"];
+  const ops = ["node.list", "node.graph", "space.list", "inbox.summary", "inbox.list", "agent.listTasks"];
   const readAll = () => Promise.all(ops.map(read));
-  assert.deepEqual(await readAll(), [1, 1, 1, 1]);
+  assert.deepEqual(await readAll(), [1, 1, 1, 1, 1, 1]);
   await callOp("template.instantiate", {}, token);
-  assert.deepEqual(await readAll(), [2, 1, 1, 1]);
+  assert.deepEqual(await readAll(), [2, 2, 1, 2, 2, 1]);
   await callOp("session.undo", {}, token);
-  assert.deepEqual(await readAll(), [3, 1, 1, 1]);
+  assert.deepEqual(await readAll(), [3, 3, 1, 3, 3, 1]);
   await callOp("session.fail", {}, token);
-  assert.deepEqual(await readAll(), [3, 1, 2, 1]);
+  assert.deepEqual(await readAll(), [3, 3, 1, 4, 4, 1]);
   await callOp("agent.update", {}, token);
-  assert.deepEqual(await readAll(), [3, 1, 2, 2]);
+  assert.deepEqual(await readAll(), [3, 3, 1, 4, 4, 2]);
   invalidateOpCache(token, ["node.list", "space.list"]);
-  assert.deepEqual(await readAll(), [4, 2, 2, 2]);
+  assert.deepEqual(await readAll(), [4, 4, 2, 4, 4, 2]);
+  await callOp("automation.run", {}, token);
+  assert.deepEqual(await readAll(), [5, 5, 2, 5, 5, 2]);
 });
 
 
@@ -335,4 +337,152 @@ test("workspace identity, ancestor batches and revision lists dedupe and refresh
     await callOp(write, write.startsWith("node.") ? { nodeId: "leaf" } : {}, token);
     assert.deepEqual(await readAll(), expected, write);
   }
+});
+
+
+test("heavy read RPCs dedupe in flight and expire at their own TTL", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const fetcher = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  for (const [op, ttl] of [["change.list", 8_000], ["inbox.list", 5_000], ["node.graph", 15_000], ["memory.list", 8_000]] as const) {
+    const read = (filter = 1, token = "ttl") => callOp(op, { filter }, token);
+    const before = fetcher.mock.callCount();
+    const pending = read();
+    assert.equal(read(), pending);
+    await pending;
+    await read(2);
+    await read(1, "other-token");
+    t.mock.timers.tick(ttl - 1);
+    await read();
+    assert.equal(fetcher.mock.callCount() - before, 3, op);
+    t.mock.timers.tick(1);
+    await read();
+    assert.equal(fetcher.mock.callCount() - before, 4, op);
+  }
+});
+
+test("heavy read RPCs invalidate on mutated responses from each write family", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  const ops = ["change.list", "inbox.list", "node.graph", "memory.list"];
+  const reads = new Map<string, number>();
+  let mutated = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const op = url.slice(url.lastIndexOf("/") + 1);
+    if (!ops.includes(op)) return Response.json({}, { headers: { "x-syno-op-mutated": mutated ? "1" : "0" } });
+    const count = (reads.get(op) ?? 0) + 1;
+    reads.set(op, count);
+    return Response.json(count);
+  });
+  const token = "writes";
+  const readAll = () => Promise.all(ops.map((op) => callOp<number>(op, {}, token)));
+  let expected = await readAll();
+  await callOp("grant.revoke", {}, token);
+  assert.deepEqual(await readAll(), expected);
+  mutated = true;
+  for (const [write, inbox, graph, memory] of [
+    ["appearance.set", 0, 0, 0],
+    ["node.delete", 1, 1, 1],
+    ["record.update", 1, 1, 0],
+    ["collection.create", 1, 1, 0],
+    ["space.delete", 1, 1, 1],
+    ["grant.revoke", 1, 1, 1],
+    ["blockAcl.upsert", 1, 1, 0],
+    ["proposal.approve", 1, 1, 1],
+    ["tag.rename", 1, 1, 1],
+    ["template.instantiate", 1, 1, 0],
+    ["session.undo", 1, 1, 1],
+    ["change.undo", 1, 1, 1],
+    ["memory.promoteToNode", 1, 1, 1],
+    ["memory.review", 1, 0, 1],
+    ["inbox.markMentionRead", 1, 0, 0],
+    ["inbox.reverifyStale", 1, 1, 0],
+    ["comment.create", 1, 0, 0],
+    ["session.fail", 1, 0, 0],
+    ["agent.updateTask", 1, 0, 0],
+    ["principal.setStatus", 1, 1, 1],
+  ] as const) {
+    await callOp(write, {}, token);
+    expected = expected.map((version, i) => version + [1, inbox, graph, memory][i]!);
+    assert.deepEqual(await readAll(), expected, write);
+  }
+});
+
+test("a graph request started before an ACL mutation cannot refill the cache", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let finishOld!: (reply: Response) => void;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("grant.revoke")) return Promise.resolve(Response.json({}, { headers: { "x-syno-op-mutated": "1" } }));
+    if (++reads === 1) return new Promise<Response>((resolve) => { finishOld = resolve; });
+    return Promise.resolve(Response.json({ nodes: [] }));
+  });
+  const read = () => callOp("node.graph", {}, "acl");
+  const old = read();
+  await callOp("grant.revoke", {}, "acl");
+  assert.deepEqual(await read(), { nodes: [] });
+  finishOld(Response.json({ nodes: ["removed"] }));
+  await old;
+  assert.deepEqual(await read(), { nodes: [] });
+  assert.equal(reads, 2);
+});
+
+test("reopening trust status after a proposal rejection reads independently of a pending request", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let finishOld!: (reply: Response) => void;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("proposal.reject")) {
+      return Promise.resolve(Response.json({}, { headers: { "x-syno-op-mutated": "1" } }));
+    }
+    assert.ok(url.endsWith("agent.trustStatus"));
+    if (++reads === 1) return new Promise<Response>((resolve) => { finishOld = resolve; });
+    return Promise.resolve(Response.json({ status: { rejections: 1 } }));
+  });
+  const token = "trust-race";
+  const read = () => callOp("agent.trustStatus", { agentId: "agent", includeSpaces: true }, token);
+  const old = read();
+  await callOp("proposal.reject", { proposalId: "proposal" }, token);
+  const current = read();
+  const reused = current === old;
+  finishOld(Response.json({ status: { rejections: 0 } }));
+  assert.equal(reused, false);
+  assert.equal(reads, 2);
+  assert.deepEqual(await current, { status: { rejections: 1 } });
+  assert.deepEqual(await old, { status: { rejections: 0 } });
+  assert.deepEqual(await read(), { status: { rejections: 1 } });
+  assert.equal(reads, 3);
+});
+
+test("only live RPC responses below 500 and explicit health reports record network activity", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("missing")) return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    if (url.endsWith("unavailable")) return Response.json({}, { status: 503 });
+    if (url.endsWith("disconnected")) throw new TypeError("fetch failed");
+    return Response.json({});
+  });
+  assert.equal(getLastLiveNetworkAt(), 0);
+  await callOp("memory.list", {}, "live");
+  assert.equal(getLastLiveNetworkAt(), 100_000);
+  t.mock.timers.tick(1_000);
+  await callOp("memory.list", {}, "live");
+  assert.equal(getLastLiveNetworkAt(), 100_000);
+  await assert.rejects(callOp("missing", {}, "live"), { status: 404 });
+  assert.equal(getLastLiveNetworkAt(), 101_000);
+  t.mock.timers.tick(1_000);
+  await assert.rejects(callOp("unavailable", {}, "live"), { status: 503 });
+  await assert.rejects(callOp("disconnected", {}, "live"), TypeError);
+  assert.equal(getLastLiveNetworkAt(), 101_000);
+  recordLiveNetworkActivity();
+  assert.equal(getLastLiveNetworkAt(), 102_000);
+  recordLiveNetworkActivity(103_000);
+  assert.equal(getLastLiveNetworkAt(), 103_000);
+  resetPrincipalCache();
+  assert.equal(getLastLiveNetworkAt(), 0);
 });
