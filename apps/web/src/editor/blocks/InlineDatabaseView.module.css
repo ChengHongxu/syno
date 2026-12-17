@@ -55,13 +55,13 @@
 }
 
 .errorTitle {
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
 
 .errorDesc {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--ink-2);
 }
 
@@ -74,7 +74,7 @@
   background: var(--surface);
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }

@@ -6,6 +6,7 @@
   align-items: flex-start;
   justify-content: center;
   padding-top: min(14vh, 110px);
+  padding-bottom: var(--space-lg);
   padding-inline: var(--space-lg);
   background: var(--overlay);
 }
@@ -13,6 +14,7 @@
 .modal {
   width: 100%;
   max-width: 460px;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -45,7 +47,7 @@
 
 .subtitle {
   margin: var(--space-xs) 0 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.45;
   color: var(--ink-2);
 }
@@ -84,7 +86,7 @@
   background: var(--surface-sunk);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-md);
   outline: none;
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
@@ -101,6 +103,7 @@
 
 .list {
   max-height: 300px;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--space-xs) var(--space-sm) var(--space-md);
   display: flex;
@@ -110,6 +113,7 @@
 
 .item {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-sm);
   width: 100%;
@@ -151,7 +155,7 @@
 }
 
 .itemTitle {
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--ink);
   overflow: hidden;
@@ -161,7 +165,7 @@
 
 .itemHint {
   flex: none;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-3);
 }
 
@@ -169,7 +173,7 @@
 .error {
   padding: var(--space-xl) var(--space-md);
   text-align: center;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--ink-3);
 }
 

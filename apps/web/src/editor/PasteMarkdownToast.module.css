@@ -51,7 +51,7 @@
   background: transparent;
   color: var(--accent);
   font-family: var(--font-ui);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;

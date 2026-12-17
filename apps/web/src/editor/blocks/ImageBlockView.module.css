@@ -88,6 +88,8 @@
   bottom: calc(100% + var(--space-xs));
   left: 0;
   right: auto;
+  max-inline-size: none;
+  flex-wrap: nowrap;
 }
 
 :global(.ProseMirror > .node-image:has([data-badge="true"])),
@@ -115,7 +117,7 @@
   border: 1px dashed var(--hairline);
   color: var(--ink-3);
   font-family: var(--font-ui);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 
 /* 右上角对齐与操作浮条 */
@@ -125,8 +127,11 @@
   right: 8px;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: var(--space-xs) var(--space-xs);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-inline-size: calc(100% - 2 * var(--space-sm));
+  gap: var(--space-2xs);
+  padding: var(--space-xs);
   border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-pop);
@@ -150,7 +155,7 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-hover) ease-in, color var(--dur-hover) ease-in;
@@ -193,7 +198,7 @@
   color: var(--accent);
   box-shadow: var(--shadow-pop);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: 500;
   text-decoration: none;
   opacity: 0;
@@ -273,7 +278,7 @@
   background: rgba(25, 25, 25, 0.82);
   color: var(--on-accent);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: 500;
   pointer-events: none;
   z-index: 14;
@@ -333,6 +338,6 @@
   display: inline-block;
   color: var(--ink-3);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.45;
 }
