@@ -11,7 +11,8 @@ import { z } from "zod";
 import { isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { accessSubjects, nodeViewerAclExistsSql, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, normalizeTags } from "../policy.js";
+import { accessSubjects, allSubjectsViewNodeSql, nodeViewerAclExistsSql, effectiveNodeTagsSql, resolveScopedViewerSubjects,
+  subjectParams, TagsSchema, TagMatchSchema, tagsMatchSql, normalizeTags } from "../policy.js";
 import {
   expandedHiddenSet,
   loadBulkDenyReadByNode,
@@ -440,7 +441,6 @@ interface GraphNodeRow {
   type: string;
   space_id: string;
   review_state: string;
-  doc: unknown;
 }
 
 interface GraphEdgeRow {
@@ -464,6 +464,15 @@ async function filterGraphEdgesByBlockAcl(
   ];
   const denyMap = await loadBulkDenyReadByNode(c, principal, involvedNodeIds, actByPrincipal);
   if (denyMap.size === 0) return edges;
+
+  const missingIds = [...denyMap.keys()].filter((id) => !nodeDocs.has(id));
+  if (missingIds.length > 0) {
+    const docs = await c.query<{ id: string; doc: unknown }>(
+      "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
+      [principal.workspace_id, missingIds],
+    );
+    for (const { id, doc } of docs.rows) nodeDocs.set(id, doc);
+  }
 
   const hiddenByNode = new Map<string, Set<string>>();
   for (const [nid, denySet] of denyMap) {
@@ -520,9 +529,9 @@ export const nodeGraph = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const wsId = ctx.principal.workspace_id;
-    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const canView = (first: number, alias: string) => subjects
-      .map((_, index) => nodeViewerAclExistsSql(`$${first + index}`, alias)).join(" and ");
+    const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(scoped, 4);
+    const canView = (alias: string) => allSubjectsViewNodeSql(viewers, alias);
 
     const nodesById = new Map<string, GraphNodeRow>();
     const nodeDocs = new Map<string, unknown>();
@@ -530,15 +539,15 @@ export const nodeGraph = defineOp({
 
     if (input.centerNodeId) {
       const centerRes = await c.query<GraphNodeRow>(
-        `select n.id, n.title, n.type, n.space_id, n.review_state, n.doc
+        `select n.id, n.title, n.type, n.space_id, n.review_state
            from nodes n
           where n.id = $1
             and n.workspace_id = $2
             and n.deleted_at is null
             and ($3::text is null or n.space_id = $3)
-            and ${canView(4, "n")}
+            and ${canView("n")}
           limit 1`,
-        [input.centerNodeId, wsId, input.spaceId ?? null, ...subjects],
+        [input.centerNodeId, wsId, input.spaceId ?? null, ...scoped],
       );
       const center = centerRes.rows[0];
       if (!center) {
@@ -546,7 +555,6 @@ export const nodeGraph = defineOp({
       }
 
       nodesById.set(center.id, center);
-      nodeDocs.set(center.id, center.doc);
       let frontier: string[] = [center.id];
 
       for (let hop = 0; hop < input.depth && frontier.length > 0 && nodesById.size < input.limit; hop++) {
@@ -562,15 +570,15 @@ export const nodeGraph = defineOp({
               and s.deleted_at is null
               and d.deleted_at is null
               and ($3::text is null or (s.space_id = $3 and d.space_id = $3))
-              and ${canView(4, "s")}
-              and ${canView(4, "d")}
+              and ${canView("s")}
+              and ${canView("d")}
             limit 600`,
-          [wsId, frontier, input.spaceId ?? null, ...subjects],
+          [wsId, frontier, input.spaceId ?? null, ...scoped],
         );
 
         if (hopEdgeRes.rows.length === 0) break;
 
-        // 预加载本跳涉及的新节点 doc 以执行 block_acl deny_read 边过滤
+        // Load metadata for this hop. Block ACL filtering fetches documents only for denied nodes.
         const missingIds = [
           ...new Set(
             hopEdgeRes.rows
@@ -581,18 +589,17 @@ export const nodeGraph = defineOp({
         const fetchedNeighbors = new Map<string, GraphNodeRow>();
         if (missingIds.length > 0) {
           const nRes = await c.query<GraphNodeRow>(
-            `select n.id, n.title, n.type, n.space_id, n.review_state, n.doc
+            `select n.id, n.title, n.type, n.space_id, n.review_state
                from nodes n
               where n.workspace_id = $1
                 and n.id = any($2::text[])
                 and n.deleted_at is null
                 and ($3::text is null or n.space_id = $3)
-                and ${canView(4, "n")}`,
-            [wsId, missingIds, input.spaceId ?? null, ...subjects],
+                and ${canView("n")}`,
+            [wsId, missingIds, input.spaceId ?? null, ...scoped],
           );
           for (const row of nRes.rows) {
             fetchedNeighbors.set(row.id, row);
-            nodeDocs.set(row.id, row.doc);
           }
         }
 
@@ -636,14 +643,14 @@ export const nodeGraph = defineOp({
       const visiblePeer = `peer.workspace_id = n.workspace_id
                             and peer.deleted_at is null
                             and ($2::text is null or peer.space_id = $2)
-                            and ${canView(4, "peer")}`;
+                            and ${canView("peer")}`;
       const nodesRes = await c.query<GraphNodeRow>(
-        `select n.id, n.title, n.type, n.space_id, n.review_state, n.doc
+        `select n.id, n.title, n.type, n.space_id, n.review_state
            from nodes n
           where n.workspace_id = $1
             and n.deleted_at is null
             and ($2::text is null or n.space_id = $2)
-            and ${canView(4, "n")}
+            and ${canView("n")}
             and (n.type <> 'record'
               or exists (select 1 from edges e join nodes peer on peer.id = e.dst_node
                           where e.workspace_id = n.workspace_id and e.src_node = n.id and peer.id <> n.id
@@ -653,12 +660,11 @@ export const nodeGraph = defineOp({
                             and ${visiblePeer}))
           order by n.updated_at desc, n.id desc
           limit $3`,
-        [wsId, input.spaceId ?? null, input.limit, ...subjects],
+        [wsId, input.spaceId ?? null, input.limit, ...scoped],
       );
 
       for (const row of nodesRes.rows) {
         nodesById.set(row.id, row);
-        nodeDocs.set(row.id, row.doc);
       }
 
       const ids = [...nodesById.keys()];

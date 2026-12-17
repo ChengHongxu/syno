@@ -8,7 +8,7 @@ import { createProposal, listProposals, approveProposal, rejectProposal } from "
 import { describeProposal, resolveTargetNodeId } from "../proposal-describe.js";
 import { evaluateProposalChangesStaleness, type ProposalStaleConflict } from "../proposal-stale.js";
 import type { ChangeRow, ProposalReviewRow } from "@syno/db";
-import { accessSubjects, assertDelegatedAccess, subjectOf, subjectParams, visibleChangeTargetSql } from "../policy.js";
+import { accessSubjects, assertDelegatedAccess, resolveScopedViewerSubjects, subjectOf, subjectParams, visibleChangeTargetSql } from "../policy.js";
 import { loadEffectiveTrustLevel, resolveTargetSpaceId } from "../trust.js";
 import { assessOpRisk } from "../risk.js";
 import { proposalTitle } from "../proposal-title.js";
@@ -393,6 +393,7 @@ export const proposalList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
+    const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
     const rows = await listProposals(
       c,
       ctx.principal.workspace_id,
@@ -400,7 +401,7 @@ export const proposalList = defineOp({
       input.limit,
       input.mine ? ctx.principal.id : null,
       input.nodeId ?? null,
-      accessSubjects(ctx.principal, ctx.actByPrincipal),
+      scoped,
     );
     const x = {
       c,

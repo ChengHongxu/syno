@@ -11,8 +11,8 @@ import {
 } from "@syno/blocks";
 import { defineOp } from "../types.js";
 import { recordChange, verifyAuditChain } from "../audit.js";
-import { assertDelegatedAccess, accessSubjects, subjectParams, visibleChangeTargetSql } from "../policy.js";
-import { assertSetBlocksAllowed, expandWithDescendants, loadBulkDenyReadByNode } from "../block-acl.js";
+import { assertDelegatedAccess, resolveScopedViewerSubjects, subjectParams, visibleChangeTargetSql } from "../policy.js";
+import { assertSetBlocksAllowed, expandedHiddenSet, loadBulkDenyReadByNode } from "../block-acl.js";
 import { computeBlockHashes, mergeBlockTrees } from "../tree-merge.js";
 import { syncNodeLinks } from "../links.js";
 import { syncNodeMentions } from "../mentions.js";
@@ -81,10 +81,6 @@ export async function computeThreeWayUndoDoc(
   return mergeUndoThreeWay(before, row.after_doc, live);
 }
 
-/**
- * 查看变更。把 payload 里的块树（doc）剥掉——审计视图给人看的是「改了什么」，
- * 不是「改完之后整篇长什么样」；要全文去 node.get。
- */
 function sanitizeChangePayload(
   op: string,
   payload: Record<string, unknown>,
@@ -120,6 +116,34 @@ function sanitizeChangePayload(
   return next;
 }
 
+/** Only include the fields the activity panel uses for its summaries. */
+function compactChangePayload(
+  op: string,
+  payload: Record<string, unknown>,
+  hidden?: ReadonlySet<string>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (payload.diff && typeof payload.diff === "object" && !Array.isArray(payload.diff)) {
+    const diff = payload.diff as Record<string, unknown>;
+    result.diff = Object.fromEntries(["added", "removed", "changed"].map((key) => {
+      const ids = diff[key];
+      return [key, Array.isArray(ids) ? ids.length : 0];
+    }));
+  }
+  const fields = op === "node.updateTitle" ? ["title"]
+    : op === "node.createRevision" ? ["label"]
+    : op === "node.setReviewState" ? ["after", "state", "reviewState"] : [];
+  for (const key of fields) {
+    const value = payload[key];
+    if (typeof value === "string") result[key] = value;
+  }
+  if (op === "node.updateProps" && payload.patch && typeof payload.patch === "object") {
+    result.patch = Object.fromEntries(Object.keys(payload.patch)
+      .filter((key) => !hidden?.has(key)).map((key) => [key, true]));
+  }
+  return result;
+}
+
 export const changeList = defineOp({
   name: "change.list",
   title: "查看变更记录",
@@ -132,6 +156,7 @@ export const changeList = defineOp({
     principalId: z.string().optional(),
     proposalId: z.string().optional(),
     limit: z.number().int().min(1).max(200).default(50),
+    compact: z.boolean().optional(),
   }),
   output: z.object({ changes: z.array(z.custom<ChangeView>()) }),
   relation: "viewer",
@@ -141,9 +166,10 @@ export const changeList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
+    const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
+    const primaryNodeChecked = Boolean(input.nodeId);
     const params: unknown[] = [ctx.principal.workspace_id, input.nodeId ?? null, input.sessionId ?? null,
-      input.principalId ?? null, input.proposalId ?? null, input.limit, ...subjects];
+      input.principalId ?? null, input.proposalId ?? null, input.limit, ...scoped];
     const visibleMemory = visibleMemoryChangeSql(ctx, params, "ch");
     const res = await c.query<{
       seq: string;
@@ -156,7 +182,6 @@ export const changeList = defineOp({
       delegation_chain: Array<{ principalId: string; taskId?: string; depth: number }> | null;
       session_id: string | null;
       node_id: string | null;
-      node_doc: unknown;
       payload: Record<string, unknown>;
       hash: string;
       prev_hash: string | null;
@@ -164,15 +189,14 @@ export const changeList = defineOp({
     }>(
       `select ch.seq, ch.id, ch.op, ch.status, ch.risk_class, ch.principal_id,
               ch.act_by, ch.delegation_chain, ch.session_id, ch.node_id,
-              n.doc as node_doc, ch.payload, ch.hash, ch.prev_hash, ch.created_at
+              ch.payload, ch.hash, ch.prev_hash, ch.created_at
          from changes ch
-         left join nodes n on n.id = ch.node_id
         where ch.workspace_id = $1
-          and ($2::text is null or ch.node_id = $2)
+          and ${primaryNodeChecked ? "ch.node_id = $2" : "($2::text is null or ch.node_id = $2)"}
           and ($3::text is null or ch.session_id = $3)
           and ($4::text is null or ch.principal_id = $4)
           and ($5::text is null or ch.proposal_id = $5)
-          and ${visibleChangeTargetSql(subjectParams(subjects, 7), "ch")}
+          and ${visibleChangeTargetSql(subjectParams(scoped, 7), "ch", { primaryNodeChecked })}
           and ${visibleMemory}
         order by ch.seq desc
         limit $6`,
@@ -183,23 +207,20 @@ export const changeList = defineOp({
     const denyMap = await loadBulkDenyReadByNode(c, ctx.principal, nodeIds, ctx.actByPrincipal);
     const hiddenByNode = new Map<string, Set<string>>();
     if (denyMap.size > 0) {
-      const docByNode = new Map<string, unknown>();
-      for (const r of res.rows) {
-        if (r.node_id && !docByNode.has(r.node_id)) docByNode.set(r.node_id, r.node_doc);
-      }
+      const docs = await c.query<{ id: string; doc: unknown }>(
+        "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
+        [ctx.principal.workspace_id, [...denyMap.keys()]],
+      );
+      const docByNode = new Map(docs.rows.map(({ id, doc }) => [id, doc]));
       for (const [nid, denySet] of denyMap) {
-        const hidden = new Set(denySet);
-        const doc = docByNode.get(nid);
-        if (isBlockTree(doc)) {
-          for (const id of expandWithDescendants(doc, denySet)) hidden.add(id);
-        }
-        hiddenByNode.set(nid, hidden);
+        hiddenByNode.set(nid, expandedHiddenSet(docByNode.get(nid), denySet));
       }
     }
 
     return {
       changes: res.rows.map((r) => {
         const hidden = r.node_id ? hiddenByNode.get(r.node_id) : undefined;
+        const payload = hidden ? sanitizeChangePayload(r.op, r.payload, hidden) : r.payload;
         return {
           seq: r.seq,
           id: r.id,
@@ -211,7 +232,7 @@ export const changeList = defineOp({
           delegationChain: r.delegation_chain ?? null,
           sessionId: r.session_id,
           nodeId: r.node_id,
-          payload: hidden ? sanitizeChangePayload(r.op, r.payload, hidden) : r.payload,
+          payload: input.compact ? compactChangePayload(r.op, payload, hidden) : payload,
           hash: r.hash,
           prevHash: r.prev_hash,
           createdAt: r.created_at.toISOString(),

@@ -32,6 +32,7 @@ import {
   allSubjectsEditNodeSql,
   allSubjectsViewNodeSql,
   nodeAclExistsSql,
+  resolveScopedViewerSubjects,
   subjectParams,
   subjectOf,
 } from "../policy.js";
@@ -2214,43 +2215,30 @@ export const blockSearch = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const q = input.query.trim();
-    const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-
-    const res = q
-      ? await c.query<{ id: string; title: string; space_id: string; doc: unknown }>(
-          `select n.id, n.title, n.space_id, n.doc
-             from nodes n
-            where n.workspace_id = $1
-              and n.deleted_at is null
-              and n.type in ('doc', 'record')
-              and n.doc is not null
-              and (n.title ilike $2 or n.doc::text ilike $2)
-              and ${allSubjectsViewNodeSql(subjectParams(subjects, 4), "n")}
-            order by case when $3::text is not null and n.space_id = $3 then 0 else 1 end,
-                     n.updated_at desc
-            limit 40`,
-          [ctx.principal.workspace_id, esc(q), input.spaceId ?? null, ...subjects],
-        )
-      : await c.query<{ id: string; title: string; space_id: string; doc: unknown }>(
-          `select n.id, n.title, n.space_id, n.doc
-             from nodes n
-            where n.workspace_id = $1
-              and n.deleted_at is null
-              and n.type in ('doc', 'record')
-              and n.doc is not null
-              and ${allSubjectsViewNodeSql(subjectParams(subjects, 3), "n")}
-            order by case when $2::text is not null and n.space_id = $2 then 0 else 1 end,
-                     n.updated_at desc
-            limit 15`,
-          [ctx.principal.workspace_id, input.spaceId ?? null, ...subjects],
-        );
-
-    const denyReadMap = await loadBulkDenyReadByNode(
-      c,
-      ctx.principal,
-      res.rows.map((r) => r.id),
-      ctx.actByPrincipal,
+    const wsId = ctx.principal.workspace_id;
+    const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(scoped, 3);
+    const params: unknown[] = [wsId, input.spaceId ?? null, ...scoped];
+    type Candidate = { id: string; title: string; space_id: string };
+    const visibleNodes = `from nodes n
+      where n.workspace_id = $1 and n.deleted_at is null and n.type in ('doc', 'record')
+        and n.doc is not null and ${allSubjectsViewNodeSql(viewers, "n")}`;
+    const order = `order by case when n.space_id = $2::text then 0 else 1 end, n.updated_at desc`;
+    // Short Han terms have no indexable trigrams or case variants.
+    const shortHan = /^[一-鿿]{1,2}$/.test(q);
+    const pattern = q ? `$${params.push(shortHan ? q : `%${q.replace(/[%_\\]/g, (char) => `\\${char}`)}%`)}` : "";
+    const match = (expr: string) => shortHan ? `strpos(${expr}, ${pattern}) > 0` : `${expr} ilike ${pattern}`;
+    const titleMatch = match("n.title");
+    const textMatch = `${titleMatch} or (n.plain_text is not null and ${match("n.plain_text")})`;
+    const candidates = await c.query<Candidate>(
+      q ? `select n.id, n.title, n.space_id from (
+             select n.id, n.title, n.space_id, n.updated_at ${visibleNodes} and (${textMatch})
+             union all
+             select n.id, n.title, n.space_id, n.updated_at ${visibleNodes}
+               and n.plain_text is null and not (${titleMatch}) and ${match("n.doc::text")}
+           ) n ${order} limit 40`
+        : `select n.id, n.title, n.space_id ${visibleNodes} ${order} limit 15`,
+      params,
     );
     const lowerQ = q.toLowerCase();
     const out: Array<{
@@ -2262,40 +2250,62 @@ export const blockSearch = defineOp({
       snippet: string;
     }> = [];
 
-    for (const row of res.rows) {
-      if (out.length >= input.limit) break;
-      if (!isBlockTree(row.doc)) continue;
-      const denySet = denyReadMap.get(row.id);
-      const tree = denySet ? redactBlockTree(row.doc as BlockTree, denySet) : (row.doc as BlockTree);
-      const titleMatched = lowerQ.length > 0 && row.title.toLowerCase().includes(lowerQ);
+    async function collectBlocks(rows: Candidate[]) {
+      if (rows.length === 0) return;
+      const denyReadMap = await loadBulkDenyReadByNode(c, ctx.principal, rows.map((row) => row.id), ctx.actByPrincipal);
+      // The first few candidates often fill the block limit. Load documents in order as needed.
+      for (let start = 0; start < rows.length && out.length < input.limit; start += 8) {
+        const batch = rows.slice(start, start + 8);
+        const docs = await c.query<{ id: string; doc: unknown }>(
+          "select id, doc from nodes where workspace_id = $1 and id = any($2::text[])",
+          [wsId, batch.map((row) => row.id)],
+        );
+        const docById = new Map(docs.rows.map(({ id, doc }) => [id, doc]));
+        for (const row of batch) {
+          const doc = docById.get(row.id);
+          if (!isBlockTree(doc)) continue;
+          const denySet = denyReadMap.get(row.id);
+          const tree = denySet ? redactBlockTree(doc, denySet) : doc;
+          const titleMatched = lowerQ.length > 0 && row.title.toLowerCase().includes(lowerQ);
 
-      const visit = (ids: string[]) => {
-        for (const id of ids) {
-          if (out.length >= input.limit) return;
-          const b = tree.blocks[id];
-          if (!b) continue;
-          const text = blockText(b).replace(/\s+/g, " ").trim();
-          if (text.length > 0) {
-            const matched =
-              !lowerQ ||
-              titleMatched ||
-              text.toLowerCase().includes(lowerQ) ||
-              id.toLowerCase().includes(lowerQ);
-            if (matched) {
-              out.push({
-                nodeId: row.id,
-                nodeTitle: row.title || "未命名页面",
-                spaceId: row.space_id,
-                blockId: id,
-                blockType: b.type,
-                snippet: text.slice(0, 140),
-              });
+          const visit = (ids: string[]) => {
+            for (const id of ids) {
+              if (out.length >= input.limit) return;
+              const b = tree.blocks[id];
+              if (!b) continue;
+              const text = blockText(b).replace(/\s+/g, " ").trim();
+              const matched = !lowerQ || titleMatched || text.toLowerCase().includes(lowerQ) || id.toLowerCase().includes(lowerQ);
+              if (text && matched) {
+                out.push({
+                  nodeId: row.id,
+                  nodeTitle: row.title || "未命名页面",
+                  spaceId: row.space_id,
+                  blockId: id,
+                  blockType: b.type,
+                  snippet: text.slice(0, 140),
+                });
+              }
+              if (b.children.length > 0) visit(b.children);
             }
-          }
-          if (b.children.length > 0) visit(b.children);
+          };
+          visit(tree.root);
+          if (out.length >= input.limit) break;
         }
-      };
-      visit(tree.root);
+      }
+    }
+
+    await collectBlocks(candidates.rows);
+    if (out.length < input.limit && /^[a-z0-9_-]+$/i.test(q)) {
+      const visited = params.push(candidates.rows.map((row) => row.id));
+      const idCandidates = await c.query<Candidate>(
+        `select n.id, n.title, n.space_id ${visibleNodes}
+           and n.id <> all($${visited}::text[])
+           and exists (select 1 from jsonb_object_keys(case when jsonb_typeof(n.doc->'blocks') = 'object'
+             then n.doc->'blocks' else '{}'::jsonb end) as b(id) where b.id ilike ${pattern})
+         ${order} limit 40`,
+        params,
+      );
+      await collectBlocks(idCandidates.rows);
     }
 
     return { blocks: out };
