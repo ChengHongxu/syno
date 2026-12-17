@@ -268,7 +268,7 @@ test("a fresh read replaces the cached value and supersedes an older pending rea
 test("RPC writes and an HTTP import invalidate their dependent reads", async (t) => {
   resetPrincipalCache();
   t.after(resetPrincipalCache);
-  const writes = new Set(["template.instantiate", "session.undo", "session.fail", "agent.update"]);
+  const writes = new Set(["template.instantiate", "session.undo", "session.fail", "agent.update", "automation.run"]);
   const versions = new Map<string, number>();
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const op = url.slice(url.lastIndexOf("/") + 1);
@@ -279,19 +279,21 @@ test("RPC writes and an HTTP import invalidate their dependent reads", async (t)
   });
   const token = "invalidation-test";
   const read = (op: string) => callOp<number>(op, {}, token);
-  const ops = ["node.list", "space.list", "inbox.summary", "agent.listTasks"];
+  const ops = ["node.list", "node.graph", "space.list", "inbox.summary", "inbox.list", "agent.listTasks"];
   const readAll = () => Promise.all(ops.map(read));
-  assert.deepEqual(await readAll(), [1, 1, 1, 1]);
+  assert.deepEqual(await readAll(), [1, 1, 1, 1, 1, 1]);
   await callOp("template.instantiate", {}, token);
-  assert.deepEqual(await readAll(), [2, 1, 2, 1]);
+  assert.deepEqual(await readAll(), [2, 2, 1, 2, 2, 1]);
   await callOp("session.undo", {}, token);
-  assert.deepEqual(await readAll(), [3, 1, 3, 1]);
+  assert.deepEqual(await readAll(), [3, 3, 1, 3, 3, 1]);
   await callOp("session.fail", {}, token);
-  assert.deepEqual(await readAll(), [3, 1, 4, 1]);
+  assert.deepEqual(await readAll(), [3, 3, 1, 4, 4, 1]);
   await callOp("agent.update", {}, token);
-  assert.deepEqual(await readAll(), [3, 1, 4, 2]);
+  assert.deepEqual(await readAll(), [3, 3, 1, 4, 4, 2]);
   invalidateOpCache(token, ["node.list", "space.list"]);
-  assert.deepEqual(await readAll(), [4, 2, 4, 2]);
+  assert.deepEqual(await readAll(), [4, 4, 2, 4, 4, 2]);
+  await callOp("automation.run", {}, token);
+  assert.deepEqual(await readAll(), [5, 5, 2, 5, 5, 2]);
 });
 
 
@@ -395,6 +397,7 @@ test("heavy read RPCs invalidate on mutated responses from each write family", a
     ["memory.promoteToNode", 1, 1, 1],
     ["memory.review", 1, 0, 1],
     ["inbox.markMentionRead", 1, 0, 0],
+    ["inbox.reverifyStale", 1, 1, 0],
     ["comment.create", 1, 0, 0],
     ["session.fail", 1, 0, 0],
     ["agent.updateTask", 1, 0, 0],
@@ -424,6 +427,34 @@ test("a graph request started before an ACL mutation cannot refill the cache", a
   await old;
   assert.deepEqual(await read(), { nodes: [] });
   assert.equal(reads, 2);
+});
+
+test("reopening trust status after a proposal rejection reads independently of a pending request", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let finishOld!: (reply: Response) => void;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", (url: string) => {
+    if (url.endsWith("proposal.reject")) {
+      return Promise.resolve(Response.json({}, { headers: { "x-syno-op-mutated": "1" } }));
+    }
+    assert.ok(url.endsWith("agent.trustStatus"));
+    if (++reads === 1) return new Promise<Response>((resolve) => { finishOld = resolve; });
+    return Promise.resolve(Response.json({ status: { rejections: 1 } }));
+  });
+  const token = "trust-race";
+  const read = () => callOp("agent.trustStatus", { agentId: "agent", includeSpaces: true }, token);
+  const old = read();
+  await callOp("proposal.reject", { proposalId: "proposal" }, token);
+  const current = read();
+  const reused = current === old;
+  finishOld(Response.json({ status: { rejections: 0 } }));
+  assert.equal(reused, false);
+  assert.equal(reads, 2);
+  assert.deepEqual(await current, { status: { rejections: 1 } });
+  assert.deepEqual(await old, { status: { rejections: 0 } });
+  assert.deepEqual(await read(), { status: { rejections: 1 } });
+  assert.equal(reads, 3);
 });
 
 test("only live RPC responses below 500 and explicit health reports record network activity", async (t) => {

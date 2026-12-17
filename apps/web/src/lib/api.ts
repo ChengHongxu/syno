@@ -48,7 +48,6 @@ const DEDUPE_READ_OPS: ReadonlySet<string> = new Set([
   ...CACHEABLE_READ_OPS,
   "principal.whoami",
   "agent.listTasks",
-  "agent.trustStatus",
   "proposal.list",
   "comment.list",
   "node.edges",
@@ -168,10 +167,6 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
   const undo = name === "session.undo" || name === "change.undo";
   const tagRename = name === "tag.rename";
   const aclChange = /^(space|grant|proposal)\./.test(name) || name === "principal.setStatus";
-  if (aclChange || /^(node|record|collection|blockAcl)\./.test(name) || tagRename || undo ||
-      name === "template.instantiate" || name === "memory.promoteToNode") {
-    opsToInvalidate.push("node.graph");
-  }
   if (aclChange || /^(memory|node)\./.test(name) || tagRename || undo) {
     opsToInvalidate.push("memory.list");
   }
@@ -191,10 +186,10 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
   } else if (name.startsWith("memory.")) {
     opsToInvalidate.push("inbox.summary");
     if (name === "memory.promoteToNode") opsToInvalidate.push("node.list", "node.backlinks");
-  } else if (name === "template.instantiate" || undo) {
+  } else if (name === "template.instantiate" || name === "automation.run" || undo) {
     opsToInvalidate.push("node.list", "inbox.summary");
   } else if (name.startsWith("blockAcl.")) {
-    opsToInvalidate.push("inbox.summary");
+    opsToInvalidate.push("inbox.summary", "node.graph");
   } else if (name === "session.fail") {
     opsToInvalidate.push("inbox.summary");
   } else if (name.startsWith("comment.")) {
@@ -227,7 +222,7 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
   if (["workspace.update", "space.archive", "space.restore", "space.delete", "principal.invite", "principal.setStatus"].includes(name)) {
     opsToInvalidate.push("workspace.get");
   }
-  if (name === "principal.setStatus") opsToInvalidate.push("node.getBatch", "inbox.summary");
+  if (name === "principal.setStatus") opsToInvalidate.push("node.getBatch", "inbox.summary", "node.graph");
   if (opsToInvalidate.includes("inbox.summary")) opsToInvalidate.push("inbox.list");
   invalidateReadCaches(scope, access, opsToInvalidate, targets);
 }
@@ -239,6 +234,7 @@ export function invalidateOpCache(token: string, ops: readonly string[]): void {
 function invalidateReadCaches(scope: string, access: CacheAccess | null, ops: readonly string[], targetIds: string[] = []): void {
   cacheEpoch += 1;
   const invalidated = new Set(ops);
+  if (invalidated.has("node.list")) invalidated.add("node.graph");
   if (targetIds.length) invalidated.add("node.get");
   for (const cache of [memCache, inFlight]) {
     for (const [key, entry] of cache) {
