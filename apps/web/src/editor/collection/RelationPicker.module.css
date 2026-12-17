@@ -22,7 +22,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
   transition: background var(--dur-fast) ease;
@@ -39,7 +39,7 @@
 
 .placeholder {
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .chip {
@@ -52,7 +52,7 @@
   background: var(--surface-sunk);
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -61,7 +61,7 @@
 
 .chipArrow {
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: var(--text-xs);
   flex-shrink: 0;
 }
 
@@ -86,7 +86,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-sm);
   outline: none;
 }
 
@@ -111,7 +111,7 @@
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--text-md);
   text-align: left;
   cursor: pointer;
 }
@@ -134,14 +134,14 @@
 
 .checkMark {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--accent);
 }
 
 .empty {
   padding: var(--space-md);
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-align: center;
 }
 
@@ -159,7 +159,7 @@
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 2px var(--space-xs);
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -172,7 +172,7 @@
 
 .countHint {
   color: var(--ink-3);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
 }
 
 .footerActions {
@@ -186,7 +186,7 @@
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: var(--text-2xs);
+  font-size: var(--text-sm);
   padding: var(--space-2xs) var(--space-6);
   border-radius: var(--radius-sm);
   cursor: pointer;
