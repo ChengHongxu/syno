@@ -5,7 +5,7 @@ import { recordChange } from "../audit.js";
 import { projectDocumentUpdates } from "../domain-events.js";
 import {
   accessSubjects, assertDelegatedAccess, assertNodeTags, assertTags, allSubjectsEditNodeSql, allSubjectsViewNodeSql, effectiveNodeTagsSql, normalizeTags,
-  spaceAclExistsSql, subjectParams, syncTagProps,
+  resolveScopedViewerSubjects, spaceAclExistsSql, subjectParams, syncTagProps,
 } from "../policy.js";
 import { buildNodePlainText } from "../plain-text.js";
 import { defineOp, type OpContext } from "../types.js";
@@ -34,18 +34,27 @@ export const tagList = defineOp({
   relation: "viewer", target: workspaceTarget, baseRisk: 0, readOnly: true, reversible: false, mcp: true,
   async execute(input, ctx, c) {
     const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null,
-      input.query?.trim() ?? "", input.limit, input.includeMemories];
-    const actor = bindMemoryActor(ctx, params);
-    const memories = `union all
-      select tag, false from memories m cross join lateral unnest(m.tags) t(tag)
-       where m.workspace_id = $1 and $5::boolean and ($2::text is null or m.space_id = $2)
-         and m.status in ('active', 'candidate') and ${liveMemorySql(actor, "m")}`;
+      input.query?.trim() ?? "", input.limit];
+    let memories = "";
+    let nodeVisibility: string;
+    if (input.includeMemories) {
+      const actor = bindMemoryActor(ctx, params);
+      nodeVisibility = allSubjectsViewNodeSql(actor.subjectSql, "n", "$1");
+      memories = `union all
+        select tag, false from memories m cross join lateral unnest(m.tags) t(tag)
+         where m.workspace_id = $1 and ($2::text is null or m.space_id = $2)
+           and m.status in ('active', 'candidate') and ${liveMemorySql(actor, "m")}`;
+    } else {
+      const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
+      params.push(...scoped);
+      nodeVisibility = allSubjectsViewNodeSql(subjectParams(scoped, 5), "n");
+    }
     const result = await c.query<z.infer<typeof tagListOutput>>(`
       with occurrences as (
         select tag, true as from_node from nodes n
           cross join lateral unnest(${effectiveNodeTagsSql("n").tags}) t(tag)
          where n.workspace_id = $1 and ($2::text is null or n.space_id = $2)
-           and n.deleted_at is null and ${allSubjectsViewNodeSql(actor.subjectSql, "n")}
+           and n.deleted_at is null and ${nodeVisibility}
         ${memories}
       ), counts as (
         select tag, count(*) filter (where from_node)::int as "nodeCount",

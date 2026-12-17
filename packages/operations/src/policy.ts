@@ -451,8 +451,20 @@ export function subjectParams(subjects: readonly string[], start: number): strin
   return subjects.map((_, i) => `$${start + i}`);
 }
 
-export function allSubjectsViewNodeSql(subjects: string[], alias: string): string {
-  return subjects.map((subject) => nodeViewerAclExistsSql(subject, alias)).join(" and ") || "true";
+export function allSubjectsViewNodeSql(subjects: string[], alias: string, workspaceParam?: string): string {
+  const liveSpace = liveSpaceExistsSql(`${alias}.space_id`, workspaceParam ?? `${alias}.workspace_id`);
+  if (subjects.length === 0) return liveSpace;
+  // A caller with a fixed workspace can evaluate root grants once in the same statement.
+  if (workspaceParam) {
+    const scopedChecks = subjects.map((subject) => {
+      const granted = allSubjectsViewWorkspaceSql([subject], workspaceParam);
+      const unrestricted = unrestrictedPrincipalSql(workspaceParam, `substring(${subject}::text from 11)`);
+      return `(case when ${granted} and ${unrestricted} then true
+        else ${nodeViewerAclExistsSql(subject, alias, false, workspaceParam)} end)`;
+    });
+    return `(${[liveSpace, ...scopedChecks].join(" and ")})`;
+  }
+  return subjects.map((subject) => nodeViewerAclExistsSql(subject, alias)).join(" and ");
 }
 
 export function allSubjectsEditNodeSql(subjects: string[], alias: string): string {
@@ -460,7 +472,8 @@ export function allSubjectsEditNodeSql(subjects: string[], alias: string): strin
 }
 
 export function allSubjectsViewSpaceSql(subjects: string[], space: string, workspace: string): string {
-  return subjects.map((subject) => spaceViewerAclExistsSql(subject, space, workspace)).join(" and ") || "true";
+  if (subjects.length === 0) return liveSpaceExistsSql(space, workspace);
+  return subjects.map((subject) => spaceViewerAclExistsSql(subject, space, workspace)).join(" and ");
 }
 
 export function allSubjectsViewWorkspaceSql(subjects: string[], workspace: string): string {
@@ -486,21 +499,30 @@ export function visibleTargetSql(subjects: string[], workspace: string, node: st
     when (${space}) is not null then ${allSubjectsViewSpaceSql(subjects, space, workspace)} else true end)`;
 }
 
-export function visibleChangeTargetSql(subjects: string[], alias: string): string {
+export function visibleChangeTargetSql(
+  subjects: string[],
+  alias: string,
+  { primaryNodeChecked = false } = {},
+): string {
   const payload = `${alias}.payload`;
   const workspace = `${alias}.workspace_id`;
-  const node = `coalesce(${alias}.node_id, ${payload}->>'nodeId', ${payload}->>'recordId',
-    ${payload}->>'collectionId', ${payload}->>'parentId')`;
-  const space = `coalesce(${payload}->>'spaceId', case when (${payload}->>'object') like 'space:%'
-    then substring((${payload}->>'object') from 7) end, ${payload}#>>'{to,spaceId}')`;
-  const primary = visibleTargetSql(subjects, workspace, node, space, true);
+  const filters: string[] = [];
+  if (!primaryNodeChecked) {
+    const node = `coalesce(${alias}.node_id, ${payload}->>'nodeId', ${payload}->>'recordId',
+      ${payload}->>'collectionId', ${payload}->>'parentId')`;
+    const space = `coalesce(${payload}->>'spaceId', case when (${payload}->>'object') like 'space:%'
+      then substring((${payload}->>'object') from 7) end, ${payload}#>>'{to,spaceId}')`;
+    filters.push(visibleTargetSql(subjects, workspace, node, space, true));
+  }
   const previousSpace = `${payload}#>>'{from,spaceId}'`;
-  const previous = visibleTargetSql(subjects, workspace, "null::text", previousSpace);
-  const beforeTags = `case when jsonb_typeof(${payload}->'beforeTags') = 'array'
-    then array(select jsonb_array_elements_text(${payload}->'beforeTags')) end`;
-  const beforeAllowed = subjects.map((subject) => subjectAllowsTagsSql(subject, workspace, beforeTags)).join(" and ");
-  return `(${primary} and ${previous} and (jsonb_typeof(${payload}->'beforeTags') is distinct from 'array'
-    or (${beforeAllowed || "true"})))`;
+  filters.push(`(${previousSpace} is null or ${allSubjectsViewSpaceSql(subjects, previousSpace, workspace)})`);
+  if (subjects.length > 0) {
+    const beforeTags = `case when jsonb_typeof(${payload}->'beforeTags') = 'array'
+      then array(select jsonb_array_elements_text(${payload}->'beforeTags')) end`;
+    const beforeAllowed = subjects.map((subject) => subjectAllowsTagsSql(subject, workspace, beforeTags));
+    filters.push(`(jsonb_typeof(${payload}->'beforeTags') is distinct from 'array' or (${beforeAllowed.join(" and ")}))`);
+  }
+  return `(${filters.join(" and ")})`;
 }
 
 export function visibleProposalTargetsSql(subjects: string[], proposalId: string): string {
@@ -508,10 +530,12 @@ export function visibleProposalTargetsSql(subjects: string[], proposalId: string
     and not ${visibleChangeTargetSql(subjects, "proposal_change")})`;
 }
 
-/**
- * 快速判定主体是否直接在工作空间根对象（workspace:<wsId>）上满足所需关系。
- * 命中后列表/检索/收件箱等读路径可跳过逐行 nodeViewerAclExistsSql 过滤。
- */
+function unrestrictedPrincipalSql(workspace: string, id: string): string {
+  return `exists (select 1 from principals p where p.id = ${id} and p.workspace_id = ${workspace}
+    and p.status = 'active' and (p.kind = 'human' or (p.allow_tags is null and cardinality(p.deny_tags) = 0)))`;
+}
+
+/** An active, unrestricted workspace grantee does not need per-target viewer checks. */
 export async function hasWorkspaceRelation(
   c: PoolClient,
   principal: PrincipalRow,
@@ -528,11 +552,24 @@ export async function hasWorkspaceRelation(
         and subject = $2
         and object = $3
         and (expires_at is null or expires_at > now())
-        and exists (select 1 from principals p where p.id = $4 and p.status = 'active'
-          and (p.kind = 'human' or (p.allow_tags is null and cardinality(p.deny_tags) = 0)))`,
+        and ${unrestrictedPrincipalSql("$1", "$4")}`,
     [wsId, subject, `workspace:${wsId}`, principal.id],
   );
   return res.rows.some((r) => relationImplies(r.relation, needed));
+}
+
+/** Subjects that still require per-target viewer checks. A workspace grant never skips block ACLs. */
+export async function resolveScopedViewerSubjects(
+  c: PoolClient,
+  principal: PrincipalRow,
+  actByPrincipal?: PrincipalRow | null,
+): Promise<string[]> {
+  const actors = actByPrincipal && actByPrincipal.id !== principal.id ? [principal, actByPrincipal] : [principal];
+  const subjects: string[] = [];
+  for (const actor of actors) {
+    if (!await hasWorkspaceRelation(c, actor, "viewer")) subjects.push(subjectOf(actor.id));
+  }
+  return subjects;
 }
 
 export interface NodeAccessSummary {

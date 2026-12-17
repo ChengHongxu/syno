@@ -762,6 +762,7 @@ export async function rejectProposal(
 
 /**
  * 列出提案。authorId 非空时只返回该主体发起的；nodeId 非空时仅返回涉及该节点的提案。
+ * scopedSubjects 只包含仍需逐个校验目标权限的主体。
  */
 export async function listProposals(
   c: PoolClient,
@@ -770,7 +771,7 @@ export async function listProposals(
   limit: number,
   authorId: string | null,
   nodeId: string | null,
-  subjects: string[],
+  scopedSubjects: string[],
 ): Promise<Array<ProposalRow & { author_name: string; reviewer_name: string | null }>> {
   const res = await c.query<ProposalRow & { author_name: string; reviewer_name: string | null }>(
     `select p.*, pr.display_name as author_name, rv.display_name as reviewer_name
@@ -790,10 +791,10 @@ export async function listProposals(
                or c.payload->>'collectionId' = $5
              )
         ))
-        and ${visibleProposalTargetsSql(subjectParams(subjects, 6), "p.id")}
+        and ${visibleProposalTargetsSql(subjectParams(scopedSubjects, 6), "p.id")}
       order by p.created_at desc
       limit $4`,
-    [workspaceId, status, authorId, limit, nodeId, ...subjects],
+    [workspaceId, status, authorId, limit, nodeId, ...scopedSubjects],
   );
 
   return res.rows;

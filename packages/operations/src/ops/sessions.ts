@@ -1,5 +1,5 @@
 import type { NodeRow } from "@syno/db";
-import { accessSubjects, assertDelegatedAccess, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
+import { assertDelegatedAccess, resolveScopedViewerSubjects, subjectParams, visibleChangeTargetSql, visibleNodeRefSql } from "../policy.js";
 import { AppError, ulid } from "@syno/shared";
 import { EMPTY_TREE, isBlockTree, treeText, type BlockTree } from "@syno/blocks";
 import { z } from "zod";
@@ -596,8 +596,8 @@ export const sessionList = defineOp({
   reversible: false,
   mcp: true,
   async execute(input, ctx, c) {
-    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
-    const viewers = subjectParams(subjects, 5);
+    const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
+    const viewers = subjectParams(scoped, 5);
     const res = await c.query<SessionRow>(
       `select s.* from agent_sessions s
         where workspace_id = $1
@@ -613,7 +613,7 @@ export const sessionList = defineOp({
         input.principalId ?? null,
         input.status ?? null,
         input.limit,
-        ...subjects,
+        ...scoped,
       ],
     );
     return { sessions: res.rows.map(toSessionView) };

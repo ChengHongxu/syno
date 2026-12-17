@@ -54,7 +54,7 @@ test("tag.list returns null for automatic colors and carries the full map indepe
   const result = await tagList.execute(tagList.input.parse({ query: "x", limit: 2 }), ctx, client);
   assert.deepEqual(tagList.output.parse(result), row);
   assert.match(queries[0]!.sql, /'color', w.tag_colors ->> tag/);
-  assert.deepEqual(queries[0]!.params.slice(0, 5), ["ws", null, "x", 2, true]);
+  assert.deepEqual(queries[0]!.params.slice(0, 5), ["ws", null, "x", 2, "principal:human"]);
   const zeroCounts = { tags: [], colors: row.colors };
   assert.deepEqual(tagList.output.parse(zeroCounts), zeroCounts);
 });

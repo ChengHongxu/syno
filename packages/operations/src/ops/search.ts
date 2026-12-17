@@ -3,7 +3,7 @@ import { z } from "zod";
 import { blockText, isBlockTree, treeText, type Block, type BlockTree } from "@syno/blocks";
 import { AppError } from "@syno/shared";
 import { defineOp } from "../types.js";
-import { accessSubjects, subjectParams, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, SensitivitySchema, hasWorkspaceRelation, liveSpaceExistsSql, nodeAclExistsSql, nodeViewerAclExistsSql, subjectOf } from "../policy.js";
+import { allSubjectsViewNodeSql, subjectParams, effectiveNodeTagsSql, TagsSchema, TagMatchSchema, tagsMatchSql, SensitivitySchema, resolveScopedViewerSubjects, nodeAclExistsSql, subjectOf } from "../policy.js";
 import { loadBulkDenyReadByNode, redactBlockTree, subjectsForPrincipal } from "../block-acl.js";
 import { recordPropsToPlainText } from "../plain-text.js";
 import { computeRrfScore, formatPgVectorLiteral } from "../embeddings.js";
@@ -163,6 +163,7 @@ export const search = defineOp({
 
     const minTrustTier: MinTrustTier = input.minTrustTier ?? "any";
     const terms = tokenizeQuery(input.query);
+    const lowerTerms = terms.map((term) => term.toLowerCase());
     const whole = input.query.trim().toLowerCase();
     const tagOnly = whole === "" && Boolean(input.tags?.length);
     if (!input.query && !tagOnly) throw new AppError("bad_request", "请输入搜索关键词或标签");
@@ -222,21 +223,15 @@ export const search = defineOp({
       };
     }
 
-    const scopedActors: typeof actors = [];
-    for (const actor of actors) {
-      if (!(await hasWorkspaceRelation(c, actor, "viewer"))) scopedActors.push(actor);
-    }
+    const scoped = await resolveScopedViewerSubjects(c, ctx.principal, ctx.actByPrincipal);
 
     const runCandidatesQuery = async (allowBm25: boolean): Promise<{
       rows: SearchCandidateRow[];
       engine: SearchEngine;
     }> => {
-      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null];
-      const actorAcl = scopedActors.map((actor) =>
-        nodeViewerAclExistsSql(`$${params.push(subjectOf(actor.id))}`, "n", false, "$1"),
-      ).join(" and ") || "true";
+      const params: unknown[] = [ctx.principal.workspace_id, input.spaceId ?? null, ...scoped];
       const nodeMetadata = effectiveNodeTagsSql("n");
-      const filters = [liveSpaceExistsSql("n.space_id", "$1"), actorAcl];
+      const filters = [allSubjectsViewNodeSql(subjectParams(scoped, 3), "n")];
       if (page) filters.push("n.type = 'doc'");
       if (input.tags?.length) {
         filters.push(tagsMatchSql(nodeMetadata.tags, `$${params.push(input.tags)}`, `$${params.push(input.tagMatch ?? "all")}`));
@@ -247,10 +242,8 @@ export const search = defineOp({
 
       if (tagOnly) {
         ctes.push(`lexical as (
-          select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                 n.review_state, n.stale_reason, up.kind as updated_by_kind,
-                 0 as rank_score, row_number() over (order by n.updated_at desc, n.id) as lex_rank
-            from nodes n left join principals up on up.id = n.updated_by
+          select n.id, n.updated_at, 0 as rank_score, row_number() over (order by n.updated_at desc, n.id) as lex_rank
+            from nodes n
            where n.workspace_id = $1 and n.deleted_at is null and n.type <> 'record'
              and ($2::text is null or n.space_id = $2) ${trustFilterSql} and ${aclSql}
            order by n.updated_at desc, n.id limit ${candidateLimit}
@@ -261,11 +254,9 @@ export const search = defineOp({
           const bm25Idx = params.length;
           ctes.push(
             `lex_raw as (
-              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
+              select n.id, n.updated_at,
                      coalesce(paradedb.score(n.id), 0)::double precision as rank_score
                 from nodes n
-                left join principals up on up.id = n.updated_by
                where n.workspace_id = $1
                  and n.deleted_at is null
                  and ($2::text is null or n.space_id = $2)
@@ -276,8 +267,7 @@ export const search = defineOp({
                limit ${candidateLimit}
             )`,
             `lexical as (
-              select id, title, space_id, updated_at, doc, props,
-                     review_state, stale_reason, updated_by_kind, rank_score,
+              select id, updated_at, rank_score,
                      row_number() over (order by rank_score desc, updated_at desc, id) as lex_rank
                 from lex_raw
             )`,
@@ -285,20 +275,26 @@ export const search = defineOp({
         } else {
           const esc = (t: string) => `%${t.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
           const termPreds = terms.map((t) => {
-            params.push(esc(t));
-            const idx = params.length;
-            return `(n.title ilike $${idx} escape '\\' or n.plain_text ilike $${idx} escape '\\' or (n.type = 'record' and n.props::text ilike $${idx} escape '\\') or (n.plain_text is null and n.doc::text ilike $${idx} escape '\\'))`;
+            // An unanchored one- or two-character Han term has no indexable trigrams or case variants.
+            const shortHan = /^[一-鿿]{1,2}$/.test(t);
+            const param = `$${params.push(shortHan ? t : esc(t))}`;
+            const matches = (expr: string) => shortHan
+              ? `strpos(${expr}, ${param}) > 0`
+              : `${expr} ilike ${param} escape '\\'`;
+            return `(${matches("n.title")} or (n.plain_text is not null and ${matches("n.plain_text")})
+              or (n.type = 'record' and ${matches("n.props::text")}) or (n.plain_text is null and ${matches("n.doc::text")}))`;
           });
           const wholeIdx = params.push(whole);
-          const rankExpr = `greatest(similarity(n.title, $${wholeIdx}), similarity(coalesce(n.plain_text, ''), $${wholeIdx}))::double precision`;
+          const titleScore = `similarity(n.title, $${wholeIdx})`;
+          // A perfect title score already wins; avoid tokenizing its entire body for ranking.
+          const rankExpr = `(case when ${titleScore} = 1 then 1
+            else greatest(${titleScore}, similarity(n.plain_text, $${wholeIdx})) end)::double precision`;
 
           ctes.push(
             `lex_raw as (
-              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
+              select n.id, n.updated_at,
                      ${rankExpr} as rank_score
                 from nodes n
-                left join principals up on up.id = n.updated_by
                where n.workspace_id = $1
                  and n.deleted_at is null
                  and ($2::text is null or n.space_id = $2)
@@ -309,8 +305,7 @@ export const search = defineOp({
                limit ${candidateLimit}
             )`,
             `lexical as (
-              select id, title, space_id, updated_at, doc, props,
-                     review_state, stale_reason, updated_by_kind, rank_score,
+              select id, updated_at, rank_score,
                      row_number() over (order by rank_score desc, updated_at desc, id) as lex_rank
                 from lex_raw
             )`,
@@ -397,21 +392,17 @@ export const search = defineOp({
               select * from sem_fallback
             )`,
             `sem_raw as (
-              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
+              select n.id, n.updated_at,
                      u.sim_score,
                      u.heading_path as matched_heading_path,
                      u.chunk_content as matched_chunk_content
                 from sem_union u
                 join nodes n on n.id = u.node_id
-                left join principals up on up.id = n.updated_by
                order by u.sim_score desc, n.updated_at desc, n.id
                limit ${candidateLimit}
             )`,
             `semantic as (
-              select id, title, space_id, updated_at, doc, props,
-                     review_state, stale_reason, updated_by_kind,
-                     sim_score, matched_heading_path, matched_chunk_content,
+              select id, updated_at, sim_score, matched_heading_path, matched_chunk_content,
                      row_number() over (order by sim_score desc, updated_at desc, id) as vec_rank
                 from sem_raw
             )`,
@@ -419,14 +410,12 @@ export const search = defineOp({
         } else {
           ctes.push(
             `sem_raw as (
-              select n.id, n.title, n.space_id, n.updated_at, n.doc, n.props,
-                     n.review_state, n.stale_reason, up.kind as updated_by_kind,
+              select n.id, n.updated_at,
                      ${embSimExpr} as sim_score,
                      null::text as matched_heading_path,
                      null::text as matched_chunk_content
                 from node_embeddings e
                 join nodes n on n.id = e.node_id
-                left join principals up on up.id = n.updated_by
                where n.workspace_id = $1
                  and n.deleted_at is null
                  and ($2::text is null or n.space_id = $2)
@@ -440,9 +429,7 @@ export const search = defineOp({
                limit ${candidateLimit}
             )`,
             `semantic as (
-              select id, title, space_id, updated_at, doc, props,
-                     review_state, stale_reason, updated_by_kind,
-                     sim_score, matched_heading_path, matched_chunk_content,
+              select id, updated_at, sim_score, matched_heading_path, matched_chunk_content,
                      row_number() over (order by sim_score desc, updated_at desc, id) as vec_rank
                 from sem_raw
             )`,
@@ -456,14 +443,7 @@ export const search = defineOp({
         engine = allowBm25 ? "bm25+vector-rrf" : "trgm+vector-rrf";
         finalSelect = `
           select coalesce(l.id, s.id) as id,
-                 coalesce(l.title, s.title) as title,
-                 coalesce(l.space_id, s.space_id) as space_id,
                  coalesce(l.updated_at, s.updated_at) as updated_at,
-                 coalesce(l.doc, s.doc) as doc,
-                 coalesce(l.props, s.props) as props,
-                 coalesce(l.review_state, s.review_state) as review_state,
-                 coalesce(l.stale_reason, s.stale_reason) as stale_reason,
-                 coalesce(l.updated_by_kind, s.updated_by_kind) as updated_by_kind,
                  coalesce(l.rank_score, 0)::double precision as rank_score,
                  l.lex_rank::int as lex_rank,
                  s.vec_rank::int as vec_rank,
@@ -479,8 +459,7 @@ export const search = defineOp({
       } else if (useSemantic) {
         engine = "vector";
         finalSelect = `
-          select s.id, s.title, s.space_id, s.updated_at, s.doc, s.props,
-                 s.review_state, s.stale_reason, s.updated_by_kind,
+          select s.id, s.updated_at,
                  0.0::double precision as rank_score,
                  null::int as lex_rank,
                  s.vec_rank::int as vec_rank,
@@ -494,8 +473,7 @@ export const search = defineOp({
       } else {
         engine = allowBm25 ? "bm25" : "trgm";
         finalSelect = `
-          select l.id, l.title, l.space_id, l.updated_at, l.doc, l.props,
-                 l.review_state, l.stale_reason, l.updated_by_kind,
+          select l.id, l.updated_at,
                  l.rank_score::double precision as rank_score,
                  l.lex_rank::int as lex_rank,
                  null::int as vec_rank,
@@ -508,7 +486,14 @@ export const search = defineOp({
            limit ${candidateLimit}`;
       }
 
-      const sql = `with ${ctes.join(",\n")} ${finalSelect}`;
+      // Rank a narrow set first. Pull each candidate's document once for visible-content verification.
+      const sql = `with ${ctes.join(",\n")}, candidates as (${finalSelect})
+        select ca.*, n.title, n.space_id, n.doc, n.props, n.review_state, n.stale_reason,
+               up.kind as updated_by_kind
+          from candidates ca
+          join nodes n on n.id = ca.id and n.workspace_id = $1
+          left join principals up on up.id = n.updated_by
+         order by ca.rrf_score desc, ca.updated_at desc, ca.id`;
       const res = await c.query<SearchCandidateRow>(sql, params);
       return { rows: res.rows, engine };
     };
@@ -554,9 +539,18 @@ export const search = defineOp({
         }
 
         const propsText = recordPropsToPlainText(r.props);
-        const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}\n${propsText.toLowerCase()}`;
-        const lexicalVerified =
-          terms.length > 0 && terms.every((t) => visibleText.includes(t.toLowerCase()));
+        const allTermsInTitle = lowerTerms.every((term) => title.includes(term));
+        // A directly matching visible block can verify a single term without flattening the whole document to text.
+        const singleTermHit = lowerTerms.length === 1 && lowerTerms[0] === whole && !allTermsInTitle && r.lex_rank !== null
+          ? findBlock(tree, whole) : undefined;
+        let lexicalVerified = lowerTerms.length > 0 && allTermsInTitle;
+        if (singleTermHit && tree) {
+          lexicalVerified = blockText(tree.blocks[singleTermHit.blockId]!).toLowerCase().includes(whole);
+        }
+        if (lowerTerms.length > 0 && !lexicalVerified) {
+          const visibleText = `${title}\n${tree ? treeText(tree).toLowerCase() : ""}\n${propsText.toLowerCase()}`;
+          lexicalVerified = lowerTerms.every((term) => visibleText.includes(term));
+        }
         const hasLexicalHit = useLexical && r.lex_rank !== null && lexicalVerified;
         // Reapply the semantic-only floor to candidates whose lexical hit was redacted.
         const hasSemantic = r.vec_rank !== null && (hasLexicalHit || r.sim_score >= semanticOnlyFloor);
@@ -574,11 +568,11 @@ export const search = defineOp({
           matchIn = "title";
           hit = findFirstVisibleBlock(tree);
         } else if (hasLexicalHit) {
-          const blockHit = findBlock(tree, whole) ?? findBlockByTerms(tree, terms);
+          const wholeHit = singleTermHit === undefined ? findBlock(tree, whole) : singleTermHit;
+          const blockHit = wholeHit ?? findBlockByTerms(tree, terms);
           const propsSnippet = !blockHit ? findPropsSnippet(propsText, whole, terms) : null;
           hit = blockHit ?? (propsSnippet ? { blockId: null, snippet: propsSnippet } : null);
 
-          const allTermsInTitle = terms.every((t) => title.includes(t.toLowerCase()));
           if (title === whole) {
             lexicalScore = 100;
             titleRrfBoost = 0.05;
@@ -625,11 +619,6 @@ export const search = defineOp({
         // 施加可信层级权重：verified(1.35) > reviewed(1.15) > human_draft(1.0) > agent_unreviewed(0.72) > stale(0.55)
         const score = baseScore * epistemicWeight(epistemicTier);
 
-        const matchedHeadingPath =
-          (r.matched_heading_path && r.matched_heading_path.trim()) ||
-          findHeadingPathForBlock(tree, hit?.blockId ?? null) ||
-          null;
-
         return [{
           r,
           hit,
@@ -637,7 +626,7 @@ export const search = defineOp({
           matchIn,
           matchSource,
           epistemicTier,
-          matchedHeadingPath,
+          tree,
         }];
       });
 
@@ -659,12 +648,11 @@ export const search = defineOp({
 
     const selected = scored.slice(offset, offset + limit);
     const previous = offset ? scored[offset - 1]?.r : undefined;
-    const subjects = accessSubjects(ctx.principal, ctx.actByPrincipal);
     const staleIds = selected.filter(({ r }) => r.stale_reason !== null).map(({ r }) => r.id);
     const staleReasons = new Map(staleIds.length ? (await c.query<{ id: string; reason: string | null }>(
-      `select n.id, ${visibleStaleReasonSql("n", subjectParams(subjects, 3))} as reason
+      `select n.id, ${visibleStaleReasonSql("n", subjectParams(scoped, 3))} as reason
          from nodes n where n.workspace_id = $1 and n.id = any($2::text[])`,
-      [ctx.principal.workspace_id, staleIds, ...subjects],
+      [ctx.principal.workspace_id, staleIds, ...scoped],
     )).rows.map(({ id, reason }) => [id, reason]) : []);
     const tags = effectiveNodeTagsSql("n");
     const metadata = selected.length ? (await c.query<{ id: string; revision: string; tags: string[]; sensitivity: import("@syno/db").Sensitivity }>(
@@ -680,7 +668,7 @@ export const search = defineOp({
         degraded: input.mode !== "keyword" && !useSemantic,
       } : {}),
       hits: selected.map(
-        ({ r, hit, matchIn, matchSource, epistemicTier, matchedHeadingPath }) => ({
+        ({ r, hit, matchIn, matchSource, epistemicTier, tree }) => ({
           nodeId: r.id,
           ...metadataById.get(r.id),
           title: r.title,
@@ -693,7 +681,7 @@ export const search = defineOp({
           epistemicTier,
           reviewState: r.review_state,
           staleReason: staleReasons.get(r.id) ?? null,
-          matchedHeadingPath,
+          matchedHeadingPath: r.matched_heading_path?.trim() || findHeadingPathForBlock(tree, hit?.blockId ?? null),
         }),
       ),
       engine,
@@ -862,8 +850,8 @@ function findHeadingPathForBlock(tree: BlockTree | null, targetBlockId: string |
     for (const id of ids) {
       const b = tree.blocks[id];
       if (!b) continue;
-      const text = blockText(b).replace(/\s+/g, " ").trim();
       if (b.type === "heading" || (b.type === "toggle" && Number(b.props?.["level"] ?? 0) > 0)) {
+        const text = blockText(b).replace(/\s+/g, " ").trim();
         const lv = Number(b.props?.["level"] ?? 1);
         if (lv === 1) {
           h1 = text || null;

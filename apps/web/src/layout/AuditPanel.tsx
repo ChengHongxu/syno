@@ -135,12 +135,14 @@ const PROPERTY_LABELS = new Map([
 
 function formatNaturalDiff(payload: Record<string, unknown>): string | null {
   const diff = payload["diff"] as
-    | { added?: unknown[]; removed?: unknown[]; changed?: unknown[] }
+    | { added?: number | unknown[]; removed?: number | unknown[]; changed?: number | unknown[] }
     | undefined;
   if (!diff || typeof diff !== "object") return null;
-  const added = Array.isArray(diff.added) ? diff.added.length : 0;
-  const changed = Array.isArray(diff.changed) ? diff.changed.length : 0;
-  const removed = Array.isArray(diff.removed) ? diff.removed.length : 0;
+  const count = (value: number | unknown[] | undefined) =>
+    Array.isArray(value) ? value.length : typeof value === "number" ? value : 0;
+  const added = count(diff.added);
+  const changed = count(diff.changed);
+  const removed = count(diff.removed);
   if (added === 0 && changed === 0 && removed === 0) return null;
 
   if (added === 0 && removed === 0 && changed > 0) {
@@ -272,7 +274,7 @@ export default function AuditPanel({
   const linksNode = embeddedTab === "backlinks" ? nodeId : null;
   const { data: directory } = useAuditQuery<{ principals: PrincipalView[] }>("principal.list", changesNode ? {} : null, token);
   const { data: activity, error: activityError } = useAuditQuery<{ changes: ChangeView[] }>(
-    "change.list", changesNode ? { nodeId: changesNode, limit: 50 } : null, token,
+    "change.list", changesNode ? { nodeId: changesNode, limit: 50, compact: true } : null, token,
   );
   const { data: linkData, error: linkError } = useAuditQuery<{ backlinks: BacklinkItem[] }>(
     "node.backlinks", linksNode ? { nodeId: linksNode, limit: 30 } : null, token,

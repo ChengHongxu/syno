@@ -2,11 +2,35 @@ import pg from "pg";
 
 export type Sql = pg.Pool;
 
+function configureJit(databaseUrl: string): pg.PoolConfig {
+  if (["on", "true", "1"].includes(process.env.PG_JIT?.trim().toLowerCase() ?? "")) {
+    return { connectionString: databaseUrl };
+  }
+
+  const url = URL.parse(databaseUrl);
+  const urlOptions = url?.searchParams.getAll("options").at(-1);
+  const options = urlOptions || process.env.PGOPTIONS || "";
+  // PostgreSQL splits startup options on unescaped whitespace.
+  const args = urlOptions?.match(/(?:\\[\s\S]|[^\s\\])+/g)?.map((arg) => arg.replace(/\\(.)/gs, "$1")) ?? [];
+  if (args.some((arg, i) => /^(?:-c|--)jit=/i.test(arg) ||
+      (args[i - 1] === "-c" && /^jit=/i.test(arg)))) {
+    return { connectionString: databaseUrl };
+  }
+
+  const startupOptions = options ? `${options} -c jit=off` : "-c jit=off";
+  // node-postgres gives URL options precedence over pool config options.
+  if (url && urlOptions !== undefined) {
+    url.searchParams.set("options", startupOptions);
+    return { connectionString: url.href };
+  }
+  return { connectionString: databaseUrl, options: startupOptions };
+}
+
 export function createPool(databaseUrl: string): pg.Pool {
   const rawMax = Number(process.env.PG_POOL_MAX);
   const max = Number.isFinite(rawMax) && rawMax > 0 ? Math.trunc(rawMax) : 25;
   const pool = new pg.Pool({
-    connectionString: databaseUrl,
+    ...configureJit(databaseUrl),
     max,
     idleTimeoutMillis: 30_000,
   });
