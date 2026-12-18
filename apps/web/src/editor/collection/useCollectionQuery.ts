@@ -176,6 +176,11 @@ export function useCollectionQuery({ collectionId, token, filters, filterCombina
         }
         return;
       }
+      if (op === "journal.migrateLegacy") {
+        const { config } = data as { config: { journalCollectionId: string | null } };
+        if (config.journalCollectionId === collectionId) refreshWindow();
+        return;
+      }
       if (op !== "record.create" && op !== "record.update") return;
       const { record, relationTitles } = data as { record: RecordRow; relationTitles?: Record<string, string> };
       if (record.collectionId !== collectionId) return;

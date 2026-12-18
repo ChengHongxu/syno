@@ -9,7 +9,9 @@ import type { SavedViewSpec } from "../editor/collection/optionUtils.ts";
 import { addDaysYmd, completionOptions, taskDueYmd, type JournalConfigView, type JournalListItem } from "./calendar-utils.ts";
 import { findHomeTaskView, homeTaskFilters } from "./home-task-filters.ts";
 
-export type OpenJournal = (date: string, spaceId?: string) => void;
+export { useJournalConfig } from "./useJournalConfig.ts";
+
+export type OpenJournal = (date: string, target?: { spaceId?: string; collectionId?: string }) => void;
 export interface JournalActions {
   onOpenJournal: OpenJournal;
   onOpenRecord: (id: string) => void;
@@ -27,11 +29,7 @@ export interface TaskCollectionPage {
 const NO_TASKS: RecordRow[] = [];
 const NO_JOURNALS: JournalListItem[] = [];
 
-export function useJournalConfig(token: string) {
-  return useOpQuery<JournalConfigView>("journal.getConfig", {}, token);
-}
-
-export function useJournalRange(token: string, from: string, to: string, spaceId?: string, includeExcerpt = false) {
+export function useJournalRange(token: string | null, from: string, to: string, spaceId?: string, includeExcerpt = false) {
   const query = useOpQuery<{ items: JournalListItem[] }>("journal.listRange", { from, to, spaceId, includeExcerpt, limit: 400 }, token);
   return { ...query, items: query.error ? NO_JOURNALS : query.data?.items ?? NO_JOURNALS };
 }

@@ -156,6 +156,9 @@ export interface UserDailyPrefsRow {
   workspace_id: string;
   journal_space_id: string | null;
   journal_parent_id: string | null;
+  journal_collection_id: string | null;
+  journal_collection_bound: boolean;
+  journal_date_field_id: string | null;
   journal_template_id: string | null;
   journal_tag: string;
   task_collection_id: string | null;

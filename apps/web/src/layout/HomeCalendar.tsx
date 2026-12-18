@@ -212,7 +212,7 @@ export function HomeCalendarContents({ token, floating, onOpenJournal, onOpenRec
     </div>
     <Suspense fallback={<LoadingSkeleton variant="list" label="正在加载月历…" />}>
       <MiniCalendarPanel token={token} {...date} overPopover={floating} onPeekChange={onPeekChange}
-        onOpenJournal={(day) => { onClose?.(); onOpenJournal(day); }} onOpenRecord={(record) => { onClose?.(); onOpenRecord(record); }}
+        onOpenJournal={(day, target) => { onClose?.(); onOpenJournal(day, target); }} onOpenRecord={(record) => { onClose?.(); onOpenRecord(record); }}
         onDispatchAgent={(detail) => { onClose?.(); onDispatchAgent(detail); }} onConfigure={() => { onClose?.(); onConfigure(); }} />
     </Suspense>
   </>;

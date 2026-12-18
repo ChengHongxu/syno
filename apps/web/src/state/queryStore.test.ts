@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callOp, resetPrincipalCache } from "../lib/api.ts";
+import { callOp, resetPrincipalCache, subscribeOpInvalidation } from "../lib/api.ts";
 import { getOpQuery } from "./queryStore.ts";
 
 test("shares query snapshots, auto-refreshes after writes, and ignores older results", async (t) => {
@@ -130,4 +130,25 @@ test("refreshes observed journal preferences and calendar results after moving a
   await initial;
   await callOp("node.move", { nodeId: "journal", spaceId: "new-space" }, token);
   await refreshed;
+});
+
+test("journal initialization, migration and record writes invalidate calendar data", async (t) => {
+  resetPrincipalCache();
+  t.after(resetPrincipalCache);
+  let invalidated = new Set<string>();
+  t.after(subscribeOpInvalidation((_scope, names) => { invalidated = new Set(names); }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({}, { headers: { "x-syno-op-mutated": "1" } }));
+  for (const op of ["journal.initJournalDb", "journal.migrateLegacy"]) {
+    invalidated.clear();
+    await callOp(op, {}, "journal-mutation-test");
+    for (const read of ["journal.getConfig", "journal.listRange", "node.list", "collection.query", "tag.list"]) {
+      assert.ok(invalidated.has(read), `${op} must invalidate ${read}`);
+    }
+    if (op === "journal.migrateLegacy") assert.ok(invalidated.has("node.get"));
+  }
+  for (const op of ["record.create", "record.update", "record.delete", "journal.updateConfig"]) {
+    invalidated.clear();
+    await callOp(op, {}, "journal-mutation-test");
+    assert.ok(invalidated.has("journal.listRange"), `${op} must invalidate journal.listRange`);
+  }
 });

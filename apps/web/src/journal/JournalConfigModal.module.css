@@ -29,3 +29,19 @@
   align-items: center;
   gap: var(--space-xs);
 }
+
+.description,
+.migration {
+  color: var(--ink-2);
+}
+
+.migration {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+}

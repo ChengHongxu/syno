@@ -224,12 +224,16 @@ function invalidateAfterWrite(access: CacheAccess | null, scope: string, name: s
     opsToInvalidate.push("workspace.getAutomationPolicy");
   }
 
-  if (["journal.updateConfig", "journal.initTaskBoard", "journal.getOrCreate", "node.delete", "node.restore", "node.move",
+  const journalDbMutation = name === "journal.initJournalDb" || name === "journal.migrateLegacy";
+  if (journalDbMutation) opsToInvalidate.push("node.list", "collection.query", "tag.list");
+  if (name === "journal.migrateLegacy") opsToInvalidate.push("node.get");
+  if (journalDbMutation || ["journal.updateConfig", "journal.initTaskBoard", "journal.getOrCreate", "node.delete", "node.restore", "node.move",
     "node.updateTitle", "node.updateProps", "space.archive", "space.restore", "space.delete", "grant.create",
     "grant.revoke", "template.delete", "collection.updateSchema"].includes(name) || undo) {
     opsToInvalidate.push("journal.getConfig");
   }
-  if (["journal.getOrCreate", "node.delete", "node.restore", "node.move", "node.updateTitle", "node.updateProps", "node.setBlocks",
+  if (journalDbMutation || ["journal.getOrCreate", "journal.updateConfig", "record.create", "record.update", "record.delete",
+    "node.updateDocument", "collection.updateSchema", "node.delete", "node.restore", "node.move", "node.updateTitle", "node.updateProps", "node.setBlocks",
     "node.patchBlocks", "node.restoreRevision", "space.archive", "space.restore", "space.delete", "grant.create",
     "grant.revoke"].includes(name) || name.startsWith("blockAcl.") || tagRename || undo) {
     opsToInvalidate.push("journal.listRange");

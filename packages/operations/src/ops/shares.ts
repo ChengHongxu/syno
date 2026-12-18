@@ -332,6 +332,22 @@ export const shareList = defineOp({
   },
 });
 
+async function lockShareTarget(c: PoolClient, workspaceId: string, targetType: ShareLinkRow["target_type"], targetId: string) {
+  if (targetType === "node") {
+    const { rows: [node] } = await c.query<{ id: string; title: string; space_id: string }>(
+      "select id, title, space_id from nodes where id = $1 and workspace_id = $2 and deleted_at is null for update",
+      [targetId, workspaceId],
+    );
+    if (!node) throw new AppError("not_found", "要分享的节点不存在");
+    return { spaceId: node.space_id, nodeId: node.id, defaultTitle: node.title || "无标题" };
+  }
+  const { rows: [space] } = await c.query<{ id: string; name: string }>(
+    "select id, name from spaces where id = $1 and workspace_id = $2 for update", [targetId, workspaceId],
+  );
+  if (!space) throw new AppError("not_found", "要分享的空间不存在");
+  return { spaceId: space.id, nodeId: null, defaultTitle: space.name };
+}
+
 export const shareCreate = defineOp({
   name: "share.create",
   title: "创建公开分享链接",
@@ -355,30 +371,7 @@ export const shareCreate = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    let spaceId: string;
-    let nodeId: string | null = null;
-    let defaultTitle: string;
-
-    if (input.targetType === "node") {
-      const nRes = await c.query<{ id: string; title: string; space_id: string; type: string }>(
-        "select id, title, space_id, type from nodes where id = $1 and workspace_id = $2 and deleted_at is null",
-        [input.targetId, ctx.principal.workspace_id],
-      );
-      const nRow = nRes.rows[0];
-      if (!nRow) throw new AppError("not_found", "要分享的节点不存在");
-      spaceId = nRow.space_id;
-      nodeId = nRow.id;
-      defaultTitle = nRow.title || "无标题";
-    } else {
-      const sRes = await c.query<{ id: string; name: string }>(
-        "select id, name from spaces where id = $1 and workspace_id = $2",
-        [input.targetId, ctx.principal.workspace_id],
-      );
-      const sRow = sRes.rows[0];
-      if (!sRow) throw new AppError("not_found", "要分享的空间不存在");
-      spaceId = sRow.id;
-      defaultTitle = sRow.name;
-    }
+    const { spaceId, nodeId, defaultTitle } = await lockShareTarget(c, ctx.principal.workspace_id, input.targetType, input.targetId);
 
     const rawPassword = input.password?.trim() ?? "";
     if (rawPassword.length > 0 && rawPassword.length < 4) {
@@ -474,18 +467,18 @@ export const shareUpdate = defineOp({
   mcp: false,
   humanOnly: true,
   async execute(input, ctx, c) {
-    const existingRes = await c.query<ShareLinkRow>(
-      "select * from share_links where id = $1 and workspace_id = $2",
-      [input.shareId, ctx.principal.workspace_id],
+    const workspaceId = ctx.principal.workspace_id;
+    const { rows: [target] } = await c.query<Pick<ShareLinkRow, "target_type" | "target_id">>(
+      "select target_type, target_id from share_links where id = $1 and workspace_id = $2", [input.shareId, workspaceId],
     );
-    const row = existingRes.rows[0];
+    if (!target) throw new AppError("not_found", "分享链接不存在");
+    await assertAccess(c, ctx.principal, "publisher", { type: target.target_type, id: target.target_id });
+    await lockShareTarget(c, workspaceId, target.target_type, target.target_id);
+    const { rows: [row] } = await c.query<ShareLinkRow>(
+      "select * from share_links where id = $1 and workspace_id = $2 for update", [input.shareId, workspaceId],
+    );
     if (!row) throw new AppError("not_found", "分享链接不存在");
     if (row.revoked_at) throw new AppError("bad_request", "已撤销的分享链接不可修改");
-
-    await assertAccess(c, ctx.principal, "publisher", {
-      type: row.target_type,
-      id: row.target_id,
-    });
 
     const nextTitle = input.title !== undefined ? input.title.trim() : row.title;
     const nextIncludeChildren =

@@ -10,7 +10,8 @@ import { evaluateProposalChangesStaleness, type ProposalStaleConflict } from "..
 import type { ChangeRow, ProposalReviewRow } from "@syno/db";
 import { accessSubjects, assertDelegatedAccess, resolveScopedViewerSubjects, subjectOf, subjectParams, visibleChangeTargetSql } from "../policy.js";
 import { loadEffectiveTrustLevel, resolveTargetSpaceId } from "../trust.js";
-import { assessOpRisk } from "../risk.js";
+import { assessOpRisk, proposalWrite } from "../risk.js";
+import { prepareJournalProposalTargets, type JournalRequest } from "./journal.js";
 import { proposalTitle } from "../proposal-title.js";
 import { recordChange } from "../audit.js";
 
@@ -181,6 +182,7 @@ export const proposalCreate = defineOp({
     const reasons: string[] = [];
     let firstTitle: string | null = null;
 
+    const validated = [];
     for (const [idx, item] of input.changes.entries()) {
       const innerOp = ops[idx];
       if (!innerOp) {
@@ -219,6 +221,15 @@ export const proposalCreate = defineOp({
         });
       }
 
+      validated.push({ innerOp, innerInput, innerTarget });
+    }
+
+    const journalInputs = validated.flatMap(({ innerOp, innerInput }) =>
+      innerOp.name === "journal.getOrCreate" && (innerInput as JournalRequest).createIfMissing ? [innerInput as JournalRequest] : []);
+    await prepareJournalProposalTargets(c, ctx, journalInputs);
+
+    const assessed = [];
+    for (const [idx, { innerOp, innerInput, innerTarget }] of validated.entries()) {
       const assessment = await assessOpRisk(c, innerOp, innerInput, ctx);
       if (assessment.risk > maxRisk) maxRisk = assessment.risk;
       if (assessment.baseRisk > maxBaseRisk) maxBaseRisk = assessment.baseRisk;
@@ -226,33 +237,29 @@ export const proposalCreate = defineOp({
         if (!reasons.includes(r)) reasons.push(r);
       }
 
-      if (idx === 0) {
-        firstTitle = await proposalTitle(innerOp, innerInput, c);
-      }
+      const { payload, nodeId } = proposalWrite(innerInput as Record<string, unknown>, innerTarget, assessment);
+      if (idx === 0) firstTitle = await proposalTitle(innerOp, payload, c);
+      assessed.push({ op: innerOp.name, payload, nodeId, risk: assessment.risk });
+    }
 
-      const targetNodeId =
-        innerTarget.type === "node"
-          ? innerTarget.id
-          : ((innerInput as { nodeId?: string }).nodeId ?? null);
-      if (targetNodeId) {
-        (ctx.externalProposalUpdates ??= []).push(targetNodeId);
-      }
-
+    // Acquire every operation's locks before taking the workspace audit-chain lock.
+    for (const { op, payload, nodeId, risk } of assessed) {
+      if (nodeId) (ctx.externalProposalUpdates ??= []).push(nodeId);
       const prevEffective = ctx.effectiveRisk;
-      ctx.effectiveRisk = assessment.risk;
+      ctx.effectiveRisk = risk;
       try {
         const change = await recordChange(c, ctx, {
-          op: innerOp.name,
-          nodeId: targetNodeId,
-          riskClass: assessment.risk,
-          payload: innerInput as Record<string, unknown>,
+          op,
+          nodeId,
+          riskClass: risk,
+          payload,
           inverse: null,
           status: "pending_approval",
         });
         recordedChanges.push({
           id: change.id,
-          op: innerOp.name,
-          payload: innerInput as Record<string, unknown>,
+          op,
+          payload,
           nodeId: change.node_id,
         });
       } finally {

@@ -58,3 +58,45 @@
   .monthLayout { grid-template-columns: minmax(0, 1fr); }
   .side { padding-inline-start: 0; border-inline-start: 0; padding-block-start: var(--space-md); border-block-start: 1px solid var(--hairline); }
 }
+
+.layers {
+  display: flex;
+  gap: var(--space-2xs);
+}
+
+.layers button { border-radius: var(--radius-pill); }
+.layers button[aria-pressed="true"] {
+  border-color: var(--hairline);
+  background: var(--hover);
+  color: var(--ink);
+}
+.layers button[aria-pressed="false"] { color: var(--ink-3); }
+
+.journalDot,
+.taskDot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+}
+
+.journalDot { background: var(--tag-teal-ink); }
+.taskDot { background: var(--tag-orange-ink); }
+.layers button[aria-pressed="false"] span[aria-hidden] { background: var(--ink-3); }
+
+.migration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.migration p { margin: 0; }

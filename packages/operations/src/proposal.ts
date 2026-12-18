@@ -1,3 +1,5 @@
+import { lockNodesAndAncestors, resolveMoveParentId } from "./node-ancestry.js";
+import { lockJournalCollections } from "./journal-records.js";
 /**
  * 提案服务：中高风险操作的审批流程。
  *
@@ -16,7 +18,7 @@ import type { PoolClient } from "pg";
 import type { AgentSpaceTrustRow, ChangeRow, PrincipalRow, ProposalResolution, ProposalRow } from "@syno/db";
 import type { OpContext } from "./types.js";
 import { recordChange } from "./audit.js";
-import { assertAccess, subjectOf, subjectParams, visibleProposalTargetsSql } from "./policy.js";
+import { assertAccess, lockWorkspaceSetting, subjectOf, subjectParams, visibleProposalTargetsSql } from "./policy.js";
 import { planProposalExecution, type ProposalSelection } from "./proposal-partial.js";
 import {
   captureProposalBaseSnapshots,
@@ -329,22 +331,60 @@ export async function approveProposal(
 
   if (author.status !== "active") throw new AppError("forbidden", "提案作者已停用");
   if (author.kind === "agent") {
+    await lockWorkspaceSetting(c, ctx.principal.workspace_id, "agents_frozen");
     const workspace = await c.query<{ agents_frozen: boolean }>(
-      "select agents_frozen from workspaces where id = $1 for share", [ctx.principal.workspace_id],
+      "select agents_frozen from workspaces where id = $1", [ctx.principal.workspace_id],
     );
     if (workspace.rows[0]?.agents_frozen) throw new AppError("forbidden", "工作空间已停用 Agent 写入");
   }
-  const nodeIds = pendingRes.rows.flatMap((change) => [
-    resolveSnapshotNodeId(change.node_id, change.payload),
-    typeof change.payload.parentId === "string" ? change.payload.parentId : null,
-  ]).filter((id): id is string => id !== null);
-  await c.query("select id from nodes where workspace_id = $1 and id = any($2::text[]) order by id for update",
-    [ctx.principal.workspace_id, nodeIds]);
+  const workspaceId = ctx.principal.workspace_id;
+  const nodeIds: string[] = [];
+  const ancestryRoots: string[] = [];
+  const journalLocks: string[] = [];
+  const initialLocations = new Map<string, { parent_id: string | null; space_id: string }>();
+  for (const { node_id, payload, op } of pendingRes.rows) {
+    const nodeId = resolveSnapshotNodeId(node_id, payload);
+    if (nodeId) nodeIds.push(nodeId);
+    if (typeof payload.parentId === "string") {
+      (op === "node.move" ? ancestryRoots : nodeIds).push(payload.parentId);
+    }
+    if (op === "journal.getOrCreate" && payload.createIfMissing !== false) {
+      if (nodeId) {
+        ancestryRoots.push(nodeId);
+        journalLocks.push(nodeId);
+      } else if (typeof payload.spaceId === "string") {
+        journalLocks.push(payload.spaceId);
+      }
+    } else if (op === "record.create" && nodeId) {
+      journalLocks.push(nodeId);
+    } else if ((op === "record.update" || (op === "node.move" && payload.parentId === undefined)) && nodeId) {
+      const { rows: [initial] } = await c.query<{ parent_id: string | null; space_id: string }>(
+        "select parent_id, space_id from nodes where id = $1", [nodeId],
+      );
+      if (!initial) continue;
+      initialLocations.set(nodeId, initial);
+      if (op === "record.update" && initial.parent_id) {
+        nodeIds.push(initial.parent_id);
+        journalLocks.push(initial.parent_id);
+      } else if (op === "node.move") {
+        const parentId = resolveMoveParentId({ spaceId: typeof payload.spaceId === "string" ? payload.spaceId : undefined }, initial);
+        if (parentId) ancestryRoots.push(parentId);
+      }
+    }
+  }
+  const locked = await lockNodesAndAncestors(c, workspaceId, ancestryRoots, nodeIds, "update");
+  for (const { id, parent_id, space_id } of locked) {
+    const initial = initialLocations.get(id);
+    if (initial && (initial.parent_id !== parent_id || initial.space_id !== space_id)) {
+      throw new AppError("conflict", "提案目标的位置已变更，请重新提交");
+    }
+  }
   // 细粒度校验：审批人必须对提案涉及的所有空间/节点持有 approver 权限
   await assertCanApproveProposal(c, ctx, pendingRes.rows);
 
+  const affectedSpaceIds = await resolveProposalSpaceIds(c, workspaceId, pendingRes.rows);
   if (author.kind === "agent") {
-    for (const spaceId of await resolveProposalSpaceIds(c, ctx.principal.workspace_id, pendingRes.rows)) {
+    for (const spaceId of affectedSpaceIds) {
       await loadEffectiveTrustLevel(c, author, spaceId);
     }
   }
@@ -422,6 +462,12 @@ export async function approveProposal(
     proposalId,
     audit: { audited: false },
   };
+
+  await lockJournalCollections(c, workspaceId, journalLocks);
+  if (affectedSpaceIds.length) {
+    await c.query("select id from spaces where workspace_id = $1 and id = any($2::text[]) order by id for share",
+      [workspaceId, affectedSpaceIds]);
+  }
 
   // 重放每个被选中的变更（runOp 内部会按作者身份重新做权限与风险判定）
   for (const item of replayItems) {

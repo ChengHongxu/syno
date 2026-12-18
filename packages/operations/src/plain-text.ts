@@ -21,6 +21,7 @@ const SKIPPED_PROP_KEYS = new Set([
   "journalFolder",
   "journalPeriod",
   "journalDate",
+  "synoJournalDb",
   "synoTaskBoard",
 ]);
 

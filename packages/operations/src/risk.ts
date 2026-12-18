@@ -27,8 +27,9 @@ import {
   type BlockTree,
   type InputBlock,
 } from "@syno/blocks";
-import type { AnyOp, OpContext, RiskClass } from "./types.js";
+import type { AnyOp, OpContext, RiskClass, Target } from "./types.js";
 import { descendantCount, quoteName } from "./proposal-title.js";
+import { isNodeOrSpacePubliclyShared } from "./node-ancestry.js";
 import { SensitivitySchema } from "./policy.js";
 import { findJournalWriteDestination, type JournalRequest } from "./ops/journal.js";
 import {
@@ -36,7 +37,9 @@ import {
   convertFieldValue,
   extractDateStart,
   isDateFieldValue,
+  loadRecordPrimaryTextField,
   sameFieldValueShape,
+  type CollectionField,
 } from "./ops/collections.js";
 
 /** 被 ≥ 3 篇未删除文档引用视为高引用节点，修改/移动/重命名/删除均升至 L3 */
@@ -87,6 +90,7 @@ export interface RiskAssessment {
   baseRisk: RiskClass;
   elevated: boolean;
   reasons: string[];
+  proposalDestination?: { spaceId: string; collectionId: string } | { spaceId: string; createCollection: true };
 }
 
 function maxRisk(a: RiskClass, b: number): RiskClass {
@@ -218,6 +222,15 @@ function hasCellValue(v: unknown): boolean {
   return true;
 }
 
+function changedSensitiveFields(fields: CollectionField[], before: Record<string, unknown>, values: Record<string, unknown>) {
+  return fields.filter(({ id, sensitive }) => {
+    if (!sensitive || !Object.hasOwn(values, id)) return false;
+    const previous = hasCellValue(before[id]) ? before[id] : null;
+    const next = hasCellValue(values[id]) ? values[id] : null;
+    return JSON.stringify(previous) !== JSON.stringify(next);
+  }).map(({ name }) => name);
+}
+
 async function countIncomingBacklinks(
   c: PoolClient,
   workspaceId: string,
@@ -235,34 +248,12 @@ async function countIncomingBacklinks(
   return res.rows[0]?.n ?? 0;
 }
 
-async function isNodeOrSpacePubliclyShared(
-  c: PoolClient,
-  workspaceId: string,
-  nodeId: string | null,
-  spaceId: string,
-  includeDirectNode = true,
-): Promise<boolean> {
-  const res = await c.query<{ ok: number }>(
-    `select 1 as ok
-       from share_links sl
-      where sl.workspace_id = $1
-        and sl.revoked_at is null
-        and (sl.expires_at is null or sl.expires_at > now())
-        and (
-          (sl.target_type = 'space' and sl.target_id = $3)
-          or (sl.target_type = 'node' and (
-            ($4 and sl.target_id = $2)
-            or (sl.include_children and sl.target_id in (
-              select a.id from nodes n
-              cross join lateral node_acl_ancestors(n.workspace_id, n.space_id, n.id, n.parent_id) a
-              where n.workspace_id = $1 and n.id = $2
-            ))
-          ))
-        )
-      limit 1`,
-    [workspaceId, nodeId, spaceId, includeDirectNode],
-  );
-  return Boolean(res.rows[0]);
+export function proposalWrite(input: Record<string, unknown>, target: Target, assessment: RiskAssessment) {
+  const destination = assessment.proposalDestination;
+  const payload = { ...input, ...destination };
+  const nodeId = destination && "collectionId" in destination ? destination.collectionId
+    : target.type === "node" ? target.id : typeof input.nodeId === "string" ? input.nodeId : null;
+  return { payload, nodeId };
 }
 
 const NODE_MUTATION_OPS = new Set([
@@ -302,38 +293,33 @@ export async function assessOpRisk(
 
   if (op.name === "journal.getOrCreate" && input.createIfMissing !== false) {
     const workspaceId = ctx.principal.workspace_id;
-    const { space, parentId } = await findJournalWriteDestination(c, ctx, rawInput as JournalRequest);
+    const { space, parentId, sensitiveFields, ancestors } = await findJournalWriteDestination(c, ctx, rawInput as JournalRequest);
     signals.targetSensitivity = space.default_sensitivity;
-    if (parentId) {
-      const { rows: ancestors } = await c.query<{ sensitivity: Sensitivity | null; review_state: string }>(
-        `select n.sensitivity, n.review_state from nodes leaf
-          cross join lateral node_acl_ancestors(leaf.workspace_id, leaf.space_id, leaf.id, leaf.parent_id) a
-          join nodes n on n.id = a.id
-          where leaf.workspace_id = $1 and leaf.space_id = $2 and leaf.id = $3
-          for share of n`,
-        [workspaceId, space.id, parentId],
-      );
-      const rank = SensitivitySchema.options;
-      for (const { sensitivity, review_state } of ancestors) {
-        if (sensitivity && rank.indexOf(sensitivity) > rank.indexOf(signals.targetSensitivity)) {
-          signals.targetSensitivity = sensitivity;
-        }
-        if (review_state === "verified") signals.isVerified = true;
+    signals.touchedSensitiveFields = sensitiveFields;
+    const rank = SensitivitySchema.options;
+    for (const { sensitivity, review_state } of ancestors) {
+      if (sensitivity && rank.indexOf(sensitivity) > rank.indexOf(signals.targetSensitivity)) {
+        signals.targetSensitivity = sensitivity;
       }
+      if (review_state === "verified") signals.isVerified = true;
     }
-    signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(c, workspaceId, parentId, space.id, false);
-    return computeRisk(signals);
+    signals.isPubliclyShared = await isNodeOrSpacePubliclyShared(c, workspaceId, parentId, space.id);
+    const proposalDestination = parentId ? { spaceId: space.id, collectionId: parentId }
+      : { spaceId: space.id, createCollection: true as const };
+    return { ...computeRisk(signals), proposalDestination };
   }
 
   if (NODE_MUTATION_OPS.has(op.name) && typeof input.nodeId === "string") {
     const nodeId = input.nodeId;
     const nodeRes = await c.query<{
       space_id: string;
+      type: string;
+      parent_id: string | null;
       review_state: string;
       doc: unknown;
       props: Record<string, unknown> | null;
     }>(
-      "select space_id, review_state, doc, props from nodes where id = $1 and deleted_at is null",
+      "select space_id, type, parent_id, review_state, doc, props from nodes where id = $1 and deleted_at is null",
       [nodeId],
     );
     const node = nodeRes.rows[0];
@@ -346,6 +332,12 @@ export async function assessOpRisk(
         nodeId,
         node.space_id,
       );
+
+      if ((op.name === "node.updateTitle" || op.name === "node.updateDocument") &&
+        typeof input.title === "string" && node.type === "record" && node.parent_id) {
+        const primary = await loadRecordPrimaryTextField(c, node.parent_id);
+        if (primary) signals.touchedSensitiveFields = changedSensitiveFields([primary], node.props ?? {}, { [primary.id]: input.title });
+      }
 
       if (op.name === "node.move" || op.name === "node.delete") {
         signals.descendantCount = await descendantCount(c, nodeId);
@@ -464,14 +456,7 @@ export async function assessOpRisk(
       signals.isVerified = rec.review_state === "verified" || col?.review_state === "verified";
       const fields = CollectionSchemaSchema.safeParse(col?.props?.schema).data?.fields ?? [];
       const values = (input.values ?? {}) as Record<string, unknown>;
-      signals.touchedSensitiveFields = fields
-        .filter((f) => {
-          if (!f.sensitive || !(f.id in values)) return false;
-          const prev = hasCellValue(rec.props[f.id]) ? rec.props[f.id] : null;
-          const next = hasCellValue(values[f.id]) ? values[f.id] : null;
-          return JSON.stringify(prev) !== JSON.stringify(next);
-        })
-        .map((f) => f.name);
+      signals.touchedSensitiveFields = changedSensitiveFields(fields, rec.props, values);
     }
     return computeRisk(signals);
   }

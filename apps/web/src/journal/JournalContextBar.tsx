@@ -10,11 +10,12 @@ import { DayTasks, useDayTaskActions } from "./DayTasks.tsx";
 import { useDatedTasks, useJournalConfig, type JournalActions } from "./useJournalData.ts";
 import styles from "./JournalContextBar.module.css";
 
-export default function JournalContextBar({ token, date, weekday, spaceId, peekCloseSignal, onPeekChange, ...actions }: JournalActions & {
+export default function JournalContextBar({ token, date, weekday, spaceId, collectionId, peekCloseSignal, onPeekChange, ...actions }: JournalActions & {
   token: string;
   date: string;
   weekday: number;
-  spaceId: string;
+  spaceId?: string;
+  collectionId?: string;
   peekCloseSignal?: number;
   onPeekChange?: (open: boolean) => void;
 }) {
@@ -27,7 +28,9 @@ export default function JournalContextBar({ token, date, weekday, spaceId, peekC
   const incomplete = rows?.filter((record) => !data.isComplete(record)).length;
   const error = config.error ?? data.error;
   const label = `${date} 周${WEEKDAYS[(weekday + 6) % 7]}`;
-  const open = (day: string) => actions.onOpenJournal(day, config.data?.journalSpaceId === spaceId ? undefined : spaceId);
+  const defaultSpace = config.data?.journalCollectionSpaceId ?? config.data?.journalSpaceId;
+  const target = collectionId ? { collectionId } : spaceId && spaceId !== defaultSpace ? { spaceId } : undefined;
+  const open = (day: string) => actions.onOpenJournal(day, target);
   const previous = addDaysYmd(date, -1);
   const next = addDaysYmd(date, 1);
   usePeekExclusion({ peekOpen: Boolean(taskActions.peek), onPeekChange, peekCloseSignal, closePeek: () => taskActions.open(null) });

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, type MouseEvent } from "react";
-import { Button } from "@syno/ui";
+import { Button, ToastContainer } from "@syno/ui";
 import styles from "./Shell.module.css";
-import { callOp, getOpScopeKey, invalidateOpCache, subscribeOpInvalidation } from "../lib/api.ts";
+import { callOp, getOpScopeKey, invalidateOpCache, subscribeOpInvalidation, subscribeOpWrites } from "../lib/api.ts";
 import { buildRouteHref, navigate, parseRoute, RouteOverrideContext, useRoute } from "../router/router.ts";
 import { useOpQuery } from "../state/queryStore.ts";
 import { createWorkspaceSpace, normalizeWorkspaceRoute, useWorkspaceStore } from "../state/workspaceStore.ts";
@@ -427,9 +427,18 @@ export default function Shell({ token, onLogout }: Props) {
   useEffect(() => {
     refreshNodes();
     const scope = getOpScopeKey(token);
-    return subscribeOpInvalidation((changedScope, ops) => {
+    const unsubscribeInvalidation = subscribeOpInvalidation((changedScope, ops) => {
       if (scope === changedScope && ops.has("node.list")) refreshNodes();
     });
+    const unsubscribeWrites = subscribeOpWrites((changedScope, op) => {
+      if (changedScope === scope && op === "journal.migrateLegacy" && activeNodeIdRef.current) {
+        setNodeReadVersion((version) => version + 1);
+      }
+    });
+    return () => {
+      unsubscribeInvalidation();
+      unsubscribeWrites();
+    };
   }, [token, refreshNodes]);
 
   const { onNavHoverPrefetch, cancelNavHoverPrefetch } = useShellPrefetch(token, nodes, activeNode);
@@ -525,12 +534,12 @@ export default function Shell({ token, onLogout }: Props) {
   });
 
   const journalRequest = useRef(0);
-  const openJournalByDate = useStable(async (date: string, spaceId?: string) => {
+  const openJournalByDate = useStable(async (date: string, target?: { spaceId?: string; collectionId?: string }) => {
     if (!parseYmd(date)) return;
     const request = ++journalRequest.current;
     const source = location.href;
     try {
-      const { node } = await callOp<{ node: NavNode }>("journal.getOrCreate", { date, spaceId }, token);
+      const { node } = await callOp<{ node: NavNode }>("journal.getOrCreate", { date, ...target }, token);
       // The write invalidates node.list, which refreshes the sidebar through its subscription.
       if (request === journalRequest.current && source === location.href) selectNode(node);
     } catch (error) {
@@ -1171,6 +1180,7 @@ export default function Shell({ token, onLogout }: Props) {
       onPointerCancel={swipeHandlers.onSwipeEnd}
       onClickCapture={swipeHandlers.onClickCapture}
     >
+      <ToastContainer />
       <ShellRail
         token={token}
         narrow={narrow}
@@ -1349,6 +1359,10 @@ export default function Shell({ token, onLogout }: Props) {
                     onUpdateProps={onEditorProps}
                     onTitleChange={onEditorTitle}
                     onOpenNode={openById}
+                    onOpenJournal={openJournalByDate}
+                    onDispatchAgent={openAgentDispatch}
+                    peekCloseSignal={peekCloseSignal}
+                    onPeekChange={onPeekChange}
                     onNodesChanged={refreshNodes}
                     onPresenceChange={setCollabPresence}
                     onWordCountChange={setWordCount}

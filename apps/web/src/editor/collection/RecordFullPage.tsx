@@ -1,9 +1,12 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditableRecordTags } from "./RecordTags.tsx";
 import { TagIcon } from "../../components/icons.tsx";
 import { normalizeTags } from "../../lib/tags.ts";
 import { callOp } from "../../lib/api.ts";
 import { UNTITLED_PAGE_LABEL } from "../../lib/domain-labels.ts";
+import { parseYmd } from "../../journal/local-date.ts";
+import { useJournalConfig } from "../../journal/useJournalConfig.ts";
+import type { JournalActions } from "../../journal/useJournalData.ts";
 import type { DocMeta, PageStyle } from "../../lib/doc-cache.ts";
 import { readPageCover, readPageIcon, serializePageCover } from "../../lib/page-identity.ts";
 import type { PresenceEntry } from "../EditorPane.tsx";
@@ -14,10 +17,13 @@ import { AddFieldPopover } from "./AddFieldPopover.tsx";
 import { TypeIcon } from "./PropertyCells.tsx";
 import { PeekControl, PeekTitle } from "./RecordControls.tsx";
 import type { Field, RecordRow } from "./RecordPeek.tsx";
-import { getPrimaryFieldId, recordTitleValue, type NormalizedOption } from "./optionUtils.ts";
+import { extractDateStart, recordTitleValue, type NormalizedOption } from "./optionUtils.ts";
 import styles from "./RecordFullPage.module.css";
 
-interface Props {
+const JournalContextBar = lazy(() => import("../../journal/JournalContextBar.tsx"));
+const PAGE_METADATA_FIELDS = new Set(["icon", "cover", "coverPos", "pageStyle", "favorite", "tags"]);
+
+interface Props extends Pick<JournalActions, "onOpenJournal" | "onDispatchAgent"> {
   recordId: string;
   token: string;
   pageStyle?: PageStyle;
@@ -25,6 +31,8 @@ interface Props {
   onUpdateProps?: (patch: Record<string, unknown>) => Promise<void> | void;
   onTitleChange?: (title: string) => void;
   onOpenNode?: (nodeId: string) => void;
+  peekCloseSignal?: number;
+  onPeekChange?: (open: boolean) => void;
   onNodesChanged?: () => void;
   onPresenceChange?: (entries: PresenceEntry[]) => void;
   onWordCountChange?: (count: number) => void;
@@ -54,6 +62,10 @@ export default function RecordFullPage({
   onUpdateProps,
   onTitleChange,
   onOpenNode,
+  onOpenJournal,
+  onDispatchAgent,
+  peekCloseSignal,
+  onPeekChange,
   onNodesChanged,
   onPresenceChange,
   onWordCountChange,
@@ -63,6 +75,7 @@ export default function RecordFullPage({
   const [record, setRecord] = useState<RecordRow | null>(null);
   const [inheritedTags, setInheritedTags] = useState<string[]>([]);
   const [collectionTitle, setCollectionTitle] = useState<string>("");
+  const [markedJournal, setMarkedJournal] = useState(false);
   const [fields, setFields] = useState<Field[]>([]);
   const [relationTitles, setRelationTitles] = useState<Record<string, string>>({});
   const [localProps, setLocalProps] = useState<Record<string, unknown> | undefined>(nodeProps);
@@ -88,6 +101,14 @@ export default function RecordFullPage({
   const pageIcon = useMemo(() => readPageIcon(effectiveProps), [effectiveProps]);
   const pageCover = useMemo(() => readPageCover(effectiveProps), [effectiveProps]);
   const isLocked = Boolean(pageStyle?.locked);
+  const dateFields = fields.filter(({ type }) => type === "date");
+  const hasValidDate = record?.id === recordId && dateFields.some(({ id }) => parseYmd(extractDateStart(record.props[id])));
+  const { data: journalConfig } = useJournalConfig(hasValidDate ? token : null);
+  const boundJournal = Boolean(record?.collectionId && record.collectionId === journalConfig?.journalCollectionId);
+  const dateField = (boundJournal ? dateFields.find(({ id }) => id === journalConfig?.journalDateFieldId) : undefined) ?? dateFields[0];
+  const showJournal = boundJournal || (markedJournal && (dateFields.length === 1 || journalConfig));
+  const journalDate = record && showJournal && dateField ? extractDateStart(record.props[dateField.id]) : null;
+  const journalDay = journalDate ? parseYmd(journalDate) : null;
 
   const handleUpdatePageProps = useCallback(
     async (patch: Record<string, unknown>) => {
@@ -167,6 +188,7 @@ export default function RecordFullPage({
           if (cancelled) return;
           if (colMetaRes?.node) {
             setCollectionTitle(colMetaRes.node.title || "未命名数据库");
+            setMarkedJournal(colMetaRes.node.props?.synoJournalDb === true);
           }
           if (colQueryRes) {
             setFields(colQueryRes.fields);
@@ -198,14 +220,10 @@ export default function RecordFullPage({
     };
   }, [recordId, token]);
 
-  const primaryId = useMemo(() => getPrimaryFieldId(fields), [fields]);
-  const titleField = useMemo(
-    () =>
-      fields.find((f) => f.id === primaryId && f.type === "text") ??
-      fields.find((f) => f.type === "text") ??
-      null,
-    [fields, primaryId],
-  );
+  const titleField = useMemo(() => {
+    const text = fields.filter(({ id, type }) => type === "text" && !PAGE_METADATA_FIELDS.has(id));
+    return text.find(({ primary }) => primary === true) ?? text.find(({ id }) => id === "title") ?? text[0];
+  }, [fields]);
   const propFields = useMemo(
     () => fields.filter((f) => !f.hidden && f.id !== titleField?.id),
     [fields, titleField?.id],
@@ -437,6 +455,14 @@ export default function RecordFullPage({
                 </div>
               )}
             </section>
+
+            {journalDate && journalDay && onOpenNode && (
+              <Suspense fallback={null}>
+                <JournalContextBar key={`${record.id}:${journalDate}`} token={token} date={journalDate} weekday={journalDay.getDay()}
+                  collectionId={record.collectionId} onOpenJournal={onOpenJournal} onOpenRecord={onOpenNode}
+                  onDispatchAgent={onDispatchAgent} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
+              </Suspense>
+            )}
 
             <section className={styles.editorSection} aria-label="记录正文" data-testid="record-full-editor">
               <EditorBoundary key={record.id} nodeId={record.id}>

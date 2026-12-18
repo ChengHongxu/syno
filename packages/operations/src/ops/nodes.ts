@@ -1,4 +1,5 @@
 import type { Sensitivity } from "@syno/db";
+import { lockNodesAndAncestors, resolveMoveParentId } from "../node-ancestry.js";
 import { AppError, keyBetween, ulid } from "@syno/shared";
 import { z } from "zod";
 import type { NodeMetaRow, NodeRow } from "@syno/db";
@@ -14,7 +15,7 @@ import {
   syncNodeLinks,
 } from "../links.js";
 import { emitAgentMentionOutboxEvents, syncNodeMentions, type NewlyMentionedAgent } from "../mentions.js";
-import { clearDeletedRecordRelations, restoreRecordRelations } from "./collections.js";
+import { clearDeletedRecordRelations, loadRecordPrimaryTextField, restoreRecordRelations } from "./collections.js";
 import { sweepExpiredNodes } from "./inbox.js";
 import { captureNodeRevision, ensureBaselineRevisionBeforeEdit } from "./revisions.js";
 import {
@@ -439,12 +440,20 @@ export async function createNode(
   input: z.output<typeof NodeCreateSchema>, ctx: OpContext, c: import("pg").PoolClient,
   promotedFromMemory?: { memoryId: string; revision: number },
 ) {
+  const { node, audit } = await prepareNodeCreation(input, ctx, c, promotedFromMemory);
+  return { node, changeId: await audit() };
+}
+
+export async function prepareNodeCreation(
+  input: z.output<typeof NodeCreateSchema>, ctx: OpContext, c: import("pg").PoolClient,
+  promotedFromMemory?: { memoryId: string; revision: number },
+) {
   if (!input.spaceId && !input.parentId) {
     throw new AppError("bad_request", "spaceId 与 parentId 至少提供一个");
   }
   let spaceId = input.spaceId;
   if (input.parentId) {
-    const parent = await loadNode(c, input.parentId);
+    const parent = await loadNode(c, input.parentId, "share");
     spaceId = parent.space_id;
     if (input.type === "record" && parent.type !== "collection") {
       throw new AppError("bad_request", "记录（record）只能创建在集合（collection）下");
@@ -523,36 +532,38 @@ export async function createNode(
     await bindUncreatedEdges(c, ctx.principal.workspace_id, id, input.title);
   }
 
-  const change = await recordChange(c, ctx, {
-    op: "node.create",
-    riskClass: 1,
-    nodeId: id,
-    payload: {
+  const audit = async () => {
+    const change = await recordChange(c, ctx, {
+      op: "node.create",
+      riskClass: 1,
       nodeId: id,
-      type: input.type,
-      title: input.title,
-      spaceId,
-      parentId: input.parentId ?? null,
-      tags,
-      ...(promotedFromMemory && { promotedFromMemory }),
-      sensitivity: input.sensitivity ?? null,
-      blockCount: tree ? Object.keys(tree.blocks).length : 0,
-    },
-    inverse: { kind: "node.delete", nodeId: id },
-  });
-
-  if (newlyMentionedAgents.length > 0) {
-    await emitAgentMentionOutboxEvents(c, {
-      workspaceId: ctx.principal.workspace_id,
-      changeId: change.id,
-      nodeId: id,
-      actorId: ctx.principal.id,
-      actorKind: ctx.principal.kind,
-      mentions: newlyMentionedAgents,
+      payload: {
+        nodeId: id,
+        type: input.type,
+        title: input.title,
+        spaceId,
+        parentId: input.parentId ?? null,
+        tags,
+        ...(promotedFromMemory && { promotedFromMemory }),
+        sensitivity: input.sensitivity ?? null,
+        blockCount: tree ? Object.keys(tree.blocks).length : 0,
+      },
+      inverse: { kind: "node.delete", nodeId: id },
     });
-  }
 
-  return { node: toNodeView(res.rows[0]!), changeId: change.id };
+    if (newlyMentionedAgents.length > 0) {
+      await emitAgentMentionOutboxEvents(c, {
+        workspaceId: ctx.principal.workspace_id,
+        changeId: change.id,
+        nodeId: id,
+        actorId: ctx.principal.id,
+        actorKind: ctx.principal.kind,
+        mentions: newlyMentionedAgents,
+      });
+    }
+    return change.id;
+  };
+  return { node: toNodeView(res.rows[0]!), audit };
 }
 
 export const nodeGet = defineOp({
@@ -1079,15 +1090,15 @@ export const nodeMove = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
+    const initial = await loadNode(c, input.nodeId);
+    const parentId = resolveMoveParentId(input, initial);
+    await lockNodesAndAncestors(c, ctx.principal.workspace_id, parentId ? [parentId] : [], [initial.id], "update");
     const row = await loadNode(c, input.nodeId);
+    if (row.space_id !== initial.space_id || row.parent_id !== initial.parent_id) {
+      throw new AppError("conflict", "节点位置已变更，请重试");
+    }
     const spaceId = input.spaceId ?? row.space_id;
     const spaceChanged = spaceId !== row.space_id;
-    const parentId =
-      input.parentId === undefined
-        ? spaceChanged
-          ? null
-          : row.parent_id
-        : input.parentId;
 
     let movedIds = [input.nodeId];
     if (spaceChanged) {
@@ -1221,10 +1232,18 @@ export const nodeUpdateTitle = defineOp({
     if ((row.type === "doc" || row.type === "record") && row.title !== input.title) {
       await ensureBaselineRevisionBeforeEdit(c, row);
     }
+    let props = row.props;
+    if (row.type === "record" && row.parent_id) {
+      const primary = await loadRecordPrimaryTextField(c, row.parent_id);
+      if (primary && props[primary.id] !== input.title) props = { ...props, [primary.id]: input.title };
+    }
+    const withPlainText = props !== row.props && await hasNodesPlainTextColumn(c, ctx.pool);
     const updated = await c.query<NodeRow>(
       `update nodes set title = $2, updated_by = $3, updated_at = now()
+         ${props !== row.props ? ", props = $4::jsonb" : ""}${withPlainText ? ", plain_text = $5" : ""}
         where id = $1 returning ${RETURNING_NODE}`,
-      [input.nodeId, input.title, ctx.principal.id],
+      [input.nodeId, input.title, ctx.principal.id, ...(props !== row.props ? [JSON.stringify(props)] : []),
+        ...(withPlainText ? [buildNodePlainText(row.doc, props)] : [])],
     );
     if ((row.type === "doc" || row.type === "record") && row.title !== input.title) {
       await captureNodeRevision(c, {
@@ -1232,7 +1251,7 @@ export const nodeUpdateTitle = defineOp({
         nodeId: input.nodeId,
         title: input.title,
         doc: row.doc,
-        props: row.props ?? {},
+        props,
         authorId: ctx.principal.id,
         reason: "auto",
         minIntervalMs: ctx.fromCollab ? 30_000 : 5_000,
@@ -1414,8 +1433,10 @@ export const nodeUpdateDocument = defineOp({
   async execute(input, ctx, c) {
     const row = await loadNode(c, input.nodeId, true);
     assertExpectedRevision(row, input.expectedRevision);
-    if (row.type !== "doc") throw new AppError("not_found", "Document does not exist");
     const { nodeId, title, props, tags, sensitivity, blocks, patches, rationale } = input;
+    if (row.type !== "doc" && (row.type !== "record" || title === undefined)) {
+      throw new AppError("not_found", "Document does not exist");
+    }
     let result;
     ctx.deferDocumentEvents = true;
     try {
@@ -1450,6 +1471,7 @@ export const nodeDuplicate = defineOp({
   mcp: true,
   async execute(input, ctx, c) {
     const src = await loadNode(c, input.nodeId);
+    if (src.parent_id) await loadNode(c, src.parent_id, "share");
     // 目标父节点或空间同样必须具备编辑权限，避免仅对单节点有 editor 却能向父容器/空间写入新节点
     await assertDelegatedAccess(
       c,
@@ -1794,12 +1816,12 @@ export const nodeRestore = defineOp({
 
     let promoteToRoot = false;
     if (row.parent_id) {
-      const parentRes = await c.query<{ deleted_at: Date | null }>(
-        "select deleted_at from nodes where id = $1",
+      const parentRes = await c.query<{ deleted_at: Date | null; space_id: string }>(
+        "select deleted_at, space_id from nodes where id = $1 for share",
         [row.parent_id],
       );
       const parent = parentRes.rows[0];
-      if (!parent || parent.deleted_at !== null) {
+      if (!parent || parent.deleted_at !== null || parent.space_id !== row.space_id) {
         promoteToRoot = true;
       }
     }

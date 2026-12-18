@@ -142,7 +142,12 @@ async function describe(op: AnyOp, input: Input, c: PoolClient): Promise<string 
     }
     case "journal.getOrCreate": {
       const date = str(input.date);
-      return date ? `创建 ${date} 的日记` : null;
+      if (!date) return null;
+      const collectionId = str(input.collectionId);
+      const spaceId = str(input.spaceId);
+      const destination = collectionId ? await nodeTitle(c, collectionId) : spaceId ? await spaceName(c, spaceId) : null;
+      if (input.createCollection === true && destination) return `在${destination}新建日记数据库并创建 ${date} 的日记`;
+      return destination ? `在${destination}创建 ${date} 的日记` : `创建 ${date} 的日记`;
     }
     case "node.create": {
       const title = str(input.title);

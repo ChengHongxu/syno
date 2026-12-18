@@ -56,10 +56,14 @@ export function buildMonthGrid(year: number, month: number, today = toLocalYmd()
 }
 
 export interface JournalConfigView {
+  journalCollectionId: string | null;
+  journalCollectionSpaceId: string | null;
+  journalCollectionTitle: string | null;
+  journalDateFieldId: string | null;
   journalSpaceId: string | null;
-  journalParentId: string | null;
   journalTemplateId: string | null;
   journalTag: string;
+  legacyJournalCount: number;
   taskCollectionId: string | null;
   taskCollectionSpaceId: string | null;
   taskCollectionTitle: string | null;
@@ -76,6 +80,10 @@ export interface JournalListItem {
   parentId: string | null;
   title: string;
   journalDate: string;
+  nodeType: "record" | "doc";
+  collectionId: string | null;
+  collectionTitle: string | null;
+  isLegacy: boolean;
   tags: string[];
   reviewState: string;
   updatedAt: string;

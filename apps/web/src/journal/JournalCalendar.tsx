@@ -65,7 +65,7 @@ function JournalLink({ item }: { item: JournalListItem }) {
   return <AppLink to={{ kind: "page", nodeId: item.id, spaceId: item.spaceId }} className={styles.journalEntry} title={`${item.spaceName} · ${title}`}>{title}</AppLink>;
 }
 
-export function MonthGrid({ month, selected, config, journals, tasks, compact, onSelect, onOpenJournal, actions }: {
+export function MonthGrid({ month, selected, config, journals, tasks, compact, onSelect, onOpenJournal, actions, showJournals = true, showTasks = true }: {
   month: Date;
   selected: string;
   config?: JournalConfigView;
@@ -75,6 +75,8 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
   onSelect: (ymd: string) => void;
   onOpenJournal: OpenJournal;
   actions: DayTaskActions;
+  showJournals?: boolean;
+  showTasks?: boolean;
 }) {
   const [dragDate, setDragDate] = useState<string>();
   const [dragged, setDragged] = useState<string>();
@@ -94,8 +96,9 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
         const diaries = journals.get(ymd) ?? EMPTY_JOURNALS;
         const records = tasks.byDate.get(ymd) ?? EMPTY_TASKS;
         const sublabel = lunar ? getSolarTerm(ymd) || formatLunarDay(ymd) : "";
-        const taskLabel = compact && !config?.taskCollectionId ? "" : `，${records.length} 项到期任务`;
-        const label = `${ymd}${sublabel ? `，${sublabel}` : ""}，${diaries.length} 篇日记${taskLabel}`;
+        const journalLabel = showJournals ? `，${diaries.length} 篇日记` : "";
+        const taskLabel = showTasks && (!compact || config?.taskCollectionId) ? `，${records.length} 项到期任务` : "";
+        const label = `${ymd}${sublabel ? `，${sublabel}` : ""}${journalLabel}${taskLabel}`;
         return <div key={ymd} className={styles.day} data-day={ymd} data-outside={outside || undefined}
           data-selected={ymd === selected || undefined} data-over={dragDate === ymd || undefined}
           onClick={(event) => {
@@ -152,25 +155,26 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
   </div>;
 }
 
-export function DaySummary({ date, journals, journalError, onOpenJournal, tasks, actions, hasTaskBoard, compact }: {
+export function DaySummary({ date, journals, journalError, onOpenJournal, tasks, actions, hasTaskBoard, compact, showJournals = true, showTasks = true }: {
   date: string;
   journals: ReturnType<typeof useDiaryDates>;
   journalError?: unknown;
   onOpenJournal: OpenJournal;
   tasks: DatedTasks;
   actions: DayTaskActions;
+  showJournals?: boolean;
+  showTasks?: boolean;
   hasTaskBoard?: boolean;
   compact?: boolean;
 }) {
   const diaries = journals.get(date) ?? EMPTY_JOURNALS;
   const entries = tasks.byDate.get(date) ?? EMPTY_TASKS;
   const day = parseYmd(date);
-  const showTasks = !compact || hasTaskBoard;
   const taskHeading = !compact || entries.length > 0;
   return <section className={styles.summary} data-compact={compact || undefined} aria-label="当日摘要">
     <h2>{day ? `${day.getMonth() + 1}月${day.getDate()}日 周${WEEKDAYS[(day.getDay() + 6) % 7]}` : date}</h2>
     {Boolean(journalError) && <p className={styles.error} role="alert">{errText(journalError)}</p>}
-    {diaries.length ? <div className={styles.journalList}>{diaries.map((item) => (
+    {showJournals && (diaries.length ? <div className={styles.journalList}>{diaries.map((item) => (
       <AppLink to={{ kind: "page", nodeId: item.id, spaceId: item.spaceId }} className={styles.journalCard} key={item.id}>
         <CalendarIcon />
         <span className={styles.journalDetails}>
@@ -182,8 +186,8 @@ export function DaySummary({ date, journals, journalError, onOpenJournal, tasks,
       </AppLink>
     ))}</div> : <Button size="sm" variant="secondary" onClick={() => onOpenJournal(date)}>
       新建这天日记
-    </Button>}
-    {showTasks && <div className={styles.dueSection}>
+    </Button>)}
+    {showTasks && (!compact || hasTaskBoard) && <div className={styles.dueSection}>
       {taskHeading && <h3>到期任务</h3>}
       <DayTasks rows={entries} data={tasks} actions={actions} date={date} allowCreate={!compact}
         emptyLabel={compact ? "当日无到期任务" : undefined} />

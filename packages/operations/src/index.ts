@@ -4,7 +4,8 @@ import { withWorkspaceClient, withReadClient } from "@syno/db";
 import type { PoolClient } from "pg";
 import { assertDelegatedAccess, assertExpectedRevision, lockWorkspaceSetting } from "./policy.js";
 import { loadEffectiveTrustLevel, requiresProposal, resolveTargetSpaceId } from "./trust.js";
-import { assessOpRisk } from "./risk.js";
+import { assessOpRisk, proposalWrite } from "./risk.js";
+import { lockRecordAndCollection } from "./journal-records.js";
 import { proposalTitle } from "./proposal-title.js";
 import { RELATION_RANK, type AnyOp, type OpContext, type OpMiddleware, type Relation, type Target } from "./types.js";
 
@@ -58,7 +59,7 @@ import {
   recordCreate,
   recordUpdate,
 } from "./ops/collections.js";
-import { journalGetConfig, journalGetOrCreate, journalInitTaskBoard, journalListRange, journalUpdateConfig } from "./ops/journal.js";
+import { journalGetConfig, journalGetOrCreate, journalInitJournalDb, journalInitTaskBoard, journalListRange, journalMigrateLegacy, journalUpdateConfig } from "./ops/journal.js";
 import { search } from "./ops/search.js";
 import { tagList, tagRename, tagSetColor } from "./ops/tags.js";
 import { memoryUpsert, memoryList, memoryGet, memoryReview, memoryInvalidate, memoryDelete, memoryPromoteToNode } from "./ops/memories.js";
@@ -552,9 +553,11 @@ export type { JournalConfigView } from "./ops/journal.js";
 const ALL: AnyOp[] = [
   journalGetConfig,
   journalUpdateConfig,
+  journalInitJournalDb,
   journalInitTaskBoard,
   journalGetOrCreate,
   journalListRange,
+  journalMigrateLegacy,
   principalWhoami,
   principalList,
   principalInvite,
@@ -918,7 +921,7 @@ export class OperationRegistry {
         }
 
         const { expectedRevision } = input as { expectedRevision?: number };
-        if (target.type === "node" && expectedRevision !== undefined) {
+        if (target.type === "node" && expectedRevision !== undefined && op.name !== "record.update") {
           const result = await c.query<{ revision: string }>(
             `select revision from nodes where id = $1 ${target.includeDeleted ? "" : "and deleted_at is null"} for update`, [target.id]);
           if (!result.rows[0]) throw new AppError("not_found", "Node does not exist");
@@ -959,20 +962,24 @@ export class OperationRegistry {
             if (!verified.success) throw new AppError("internal", `操作 ${name} 输出不符合契约`, verified.error.issues);
             return verified.data;
           }
+          if (op.name === "record.update" && target.type === "node" && expectedRevision !== undefined) {
+            await lockRecordAndCollection(c, ctx.principal.workspace_id, target.id);
+            const result = await c.query<{ revision: string }>(
+              "select revision from nodes where id = $1 and deleted_at is null", [target.id]);
+            if (!result.rows[0]) throw new AppError("not_found", "Node does not exist");
+            assertExpectedRevision(result.rows[0], expectedRevision);
+          }
           turnedIntoProposal = true;
           const { createProposal } = await import("./proposal.js");
           const { recordChange } = await import("./audit.js");
 
-          const targetNodeId =
-            target.type === "node"
-              ? target.id
-              : ((input as { nodeId?: string }).nodeId ?? null);
+          const { payload: proposalInput, nodeId: targetNodeId } = proposalWrite(input as Record<string, unknown>, target, assessment);
 
           const change = await recordChange(c, ctx, {
             op: op.name,
             nodeId: targetNodeId,
             riskClass: assessment.risk,
-            payload: input as Record<string, unknown>,
+            payload: proposalInput,
             inverse: null,
             status: "pending_approval",
           });
@@ -980,8 +987,8 @@ export class OperationRegistry {
           const proposalId = await createProposal(
             c,
             ctx,
-            [{ id: change.id, op: op.name, payload: input as Record<string, unknown>, nodeId: change.node_id }],
-            await proposalTitle(op, input, c),
+            [{ id: change.id, op: op.name, payload: proposalInput, nodeId: change.node_id }],
+            await proposalTitle(op, proposalInput, c),
             (input as { rationale?: string }).rationale ?? null,
             assessment.risk,
             assessment.baseRisk,

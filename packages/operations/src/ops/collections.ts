@@ -23,7 +23,8 @@ import { defineOp, type OpContext } from "../types.js";
 import { recordChange } from "../audit.js";
 import { syncNodeLinks, syncRecordRelationEdges } from "../links.js";
 import { accessSubjects, assertNodeTags, resolveTagProps, TagsSchema, assertExpectedRevision, nodeTagsAllowedSql, RevisionSchema, assertDelegatedAccess, allSubjectsViewNodeSql, subjectParams } from "../policy.js";
-import { hasNodesPlainTextColumn } from "../plain-text.js";
+import { buildNodePlainText, hasNodesPlainTextColumn } from "../plain-text.js";
+import { assertUniqueJournalDate, journalDateFieldIds, journalPageProps, lockJournalCollections, lockRecordAndCollection, resolveRecordPrimaryTextField } from "../journal-records.js";
 import { RETURNING_NODE, toNodeView, type NodeView } from "./nodes.js";
 
 export const FIELD_TYPES = [
@@ -327,19 +328,28 @@ function toRecordView(r: Pick<NodeRow, "id" | "parent_id" | "title" | "props" | 
   };
 }
 
-async function loadCollectionRow(c: import("pg").PoolClient, collectionId: string): Promise<NodeRow> {
-  const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null", [collectionId]);
+async function loadCollectionRow(c: import("pg").PoolClient, collectionId: string, lock = false): Promise<NodeRow> {
+  const res = await c.query<NodeRow>(`select * from nodes where id = $1 and deleted_at is null ${lock ? "for share" : ""}`, [collectionId]);
   const row = res.rows[0];
   if (!row) throw new AppError("not_found", "集合不存在");
   if (row.type !== "collection") throw new AppError("bad_request", "目标节点不是集合");
   return row;
 }
 
+export async function loadRecordPrimaryTextField(c: import("pg").PoolClient, collectionId: string) {
+  const { rows: [collection] } = await c.query<Pick<NodeRow, "props">>(
+    "select props from nodes where id = $1 and type = 'collection' and deleted_at is null", [collectionId],
+  );
+  const fields = CollectionSchemaSchema.safeParse(collection?.props.schema).data?.fields ?? [];
+  return resolveRecordPrimaryTextField(fields);
+}
+
 async function loadCollection(
   c: import("pg").PoolClient,
   collectionId: string,
+  lock = false,
 ): Promise<{ row: NodeRow; fields: Field[]; templates: RecordTemplate[]; savedViews?: SavedViewSpec[] }> {
-  const row = await loadCollectionRow(c, collectionId);
+  const row = await loadCollectionRow(c, collectionId, lock);
   const parsed = SchemaSchema.safeParse(row.props["schema"]);
   if (!parsed.success) {
     throw new AppError("bad_request", "集合缺少合法的字段定义（props.schema）", parsed.error.issues);
@@ -2572,7 +2582,7 @@ function setRelationIds(props: Record<string, unknown>, fieldId: string, ids: st
   else props[fieldId] = ids.length === 1 ? ids[0] : ids;
 }
 
-async function syncBidirectionalRelations(
+export async function syncBidirectionalRelations(
   c: import("pg").PoolClient,
   ctx: OpContext,
   sourceRecordId: string,
@@ -2715,7 +2725,7 @@ export async function restoreRecordRelations(c: import("pg").PoolClient, ctx: Op
 
 /* ---------------------------- record.create ---------------------------- */
 
-async function nextSortKey(c: import("pg").PoolClient, collectionId: string): Promise<string> {
+export async function nextRecordSortKey(c: import("pg").PoolClient, collectionId: string): Promise<string> {
   const res = await c.query<{ sort_key: string }>(
     "select sort_key from nodes where parent_id = $1 order by sort_key collate \"C\" desc limit 1",
     [collectionId],
@@ -2724,16 +2734,113 @@ async function nextSortKey(c: import("pg").PoolClient, collectionId: string): Pr
 }
 
 /**
- * 记录标题的兜底：字段里第一个非空的文本值。
+ * 记录标题优先使用主文本字段，空值时回退到其他非空文本或 URL。
  * 表格首列永远有东西，用户不必额外维护一个 title 字段。
  */
-function deriveTitle(fields: Field[], props: Record<string, unknown>, fallback: string): string {
+function deriveTitle(fields: Field[], props: Record<string, unknown>, fallback: string,
+  primary = resolveRecordPrimaryTextField(fields)): string {
+  const primaryValue = primary && props[primary.id];
+  if (typeof primaryValue === "string" && primaryValue.trim()) return primaryValue.slice(0, 200);
   for (const f of fields) {
-    if (f.type !== "text" && f.type !== "url") continue;
+    if ((f.type !== "text" && f.type !== "url") || journalPageProps.includes(f.id)) continue;
     const v = props[f.id];
     if (typeof v === "string" && v.trim() !== "") return v.slice(0, 200);
   }
   return fallback;
+}
+
+export async function insertCollectionRecord(
+  c: import("pg").PoolClient,
+  ctx: OpContext,
+  collection: Pick<NodeRow, "id" | "space_id" | "workspace_id" | "props">,
+  fields: Field[],
+  title: string,
+  props: Record<string, unknown>,
+  bodyMd: string,
+  templateId: string | null,
+  auditOp: "record.create" | "journal.getOrCreate",
+): Promise<NodeRow> {
+  await lockJournalCollections(c, collection.workspace_id, [collection.id]);
+  if (auditOp === "record.create") {
+    for (const fieldId of journalDateFieldIds(collection, fields)) {
+      await assertUniqueJournalDate(c, collection, fieldId, props[fieldId]);
+    }
+  }
+  const sortKey = await nextRecordSortKey(c, collection.id);
+  const parsedTree = bodyMd.trim() || auditOp === "journal.getOrCreate"
+    ? normalizeTree(markdownToInput(bodyMd), ctx.principal.id)
+    : null;
+  const docJson = parsedTree ? JSON.stringify(parsedTree) : null;
+  const plainText = auditOp === "journal.getOrCreate"
+    ? buildNodePlainText(parsedTree, props) : parsedTree ? treeText(parsedTree) : null;
+  const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
+
+  const res = withPlainText
+    ? await c.query<NodeRow>(
+        `insert into nodes
+          (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
+         values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$10,$10)
+         returning ${RETURNING_NODE}`,
+        [
+          ulid(),
+          ctx.principal.workspace_id,
+          collection.space_id,
+          collection.id,
+          title,
+          JSON.stringify(props),
+          docJson,
+          plainText,
+          sortKey,
+          ctx.principal.id,
+        ],
+      )
+    : await c.query<NodeRow>(
+        `insert into nodes
+          (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
+         values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$9)
+         returning ${RETURNING_NODE}`,
+        [
+          ulid(),
+          ctx.principal.workspace_id,
+          collection.space_id,
+          collection.id,
+          title,
+          JSON.stringify(props),
+          docJson,
+          sortKey,
+          ctx.principal.id,
+        ],
+      );
+  const created = res.rows[0]!;
+  await assertNodeTags(c, ctx, [created.id]);
+  await syncRecordRelationEdges(c, ctx.principal.workspace_id, created.id, fields, props, ctx.principal.id);
+  await syncBidirectionalRelations(
+    c,
+    ctx,
+    created.id,
+    collection.id,
+    fields,
+    {},
+    props,
+  );
+  if (parsedTree) {
+    await syncNodeLinks(c, ctx.principal.workspace_id, created.id, parsedTree, ctx.principal.id);
+  }
+
+  await recordChange(c, ctx, {
+    op: auditOp,
+    riskClass: 1,
+    nodeId: created.id,
+    payload: {
+      recordId: created.id,
+      collectionId: collection.id,
+      ...(auditOp === "journal.getOrCreate" ? { date: title } : { values: props }),
+      templateId,
+    },
+    inverse: { kind: "record.delete", recordId: created.id },
+  });
+
+  return created;
 }
 
 export const recordCreate = defineOp({
@@ -2762,7 +2869,7 @@ export const recordCreate = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const { row: collection, fields, templates } = await loadCollection(c, input.collectionId);
+    const { row: collection, fields, templates } = await loadCollection(c, input.collectionId, true);
     let mergedValues: Record<string, unknown> = { ...input.values };
     let bodyMd = input.bodyMarkdown ?? "";
     if (input.templateId) {
@@ -2782,78 +2889,8 @@ export const recordCreate = defineOp({
     const tagInput = input.tags === undefined ? input.props?.tags : input.tags;
     const { props } = resolveTagProps(values, tagInput);
     const title = deriveTitle(fields, props, "未命名记录");
-    const sortKey = await nextSortKey(c, input.collectionId);
-    const parsedTree = bodyMd.trim()
-      ? normalizeTree(markdownToInput(bodyMd), ctx.principal.id)
-      : null;
-    const docJson = parsedTree ? JSON.stringify(parsedTree) : null;
-    const plainText = parsedTree ? treeText(parsedTree) : null;
-    const withPlainText = await hasNodesPlainTextColumn(c, ctx.pool);
-
-    const res = withPlainText
-      ? await c.query<NodeRow>(
-          `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, plain_text, sort_key, created_by, updated_by)
-           values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$10,$10)
-           returning ${RETURNING_NODE}`,
-          [
-            ulid(),
-            ctx.principal.workspace_id,
-            collection.space_id,
-            input.collectionId,
-            title,
-            JSON.stringify(props),
-            docJson,
-            plainText,
-            sortKey,
-            ctx.principal.id,
-          ],
-        )
-      : await c.query<NodeRow>(
-          `insert into nodes
-            (id, workspace_id, space_id, parent_id, type, title, props, doc, sort_key, created_by, updated_by)
-           values ($1,$2,$3,$4,'record',$5,$6::jsonb,$7::jsonb,$8,$9,$9)
-           returning ${RETURNING_NODE}`,
-          [
-            ulid(),
-            ctx.principal.workspace_id,
-            collection.space_id,
-            input.collectionId,
-            title,
-            JSON.stringify(props),
-            docJson,
-            sortKey,
-            ctx.principal.id,
-          ],
-        );
-    const created = res.rows[0]!;
-    await assertNodeTags(c, ctx, [created.id]);
-    await syncRecordRelationEdges(c, ctx.principal.workspace_id, created.id, fields, props, ctx.principal.id);
-    await syncBidirectionalRelations(
-      c,
-      ctx,
-      created.id,
-      collection.id,
-      fields,
-      {},
-      props,
-    );
-    if (parsedTree) {
-      await syncNodeLinks(c, ctx.principal.workspace_id, created.id, parsedTree, ctx.principal.id);
-    }
-
-    await recordChange(c, ctx, {
-      op: "record.create",
-      riskClass: 1,
-      nodeId: created.id,
-      payload: {
-        recordId: created.id,
-        collectionId: input.collectionId,
-        values: props,
-        templateId: input.templateId ?? null,
-      },
-      inverse: { kind: "record.delete", recordId: created.id },
-    });
+    const created = await insertCollectionRecord(c, ctx, collection, fields, title, props, bodyMd,
+      input.templateId ?? null, "record.create");
 
     const seqById = new Map<string, number>();
     if (fields.some((f) => f.type === "uniqueId")) {
@@ -2899,13 +2936,15 @@ export const recordUpdate = defineOp({
   reversible: true,
   mcp: true,
   async execute(input, ctx, c) {
-    const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null for update", [input.recordId]);
+    await lockRecordAndCollection(c, ctx.principal.workspace_id, input.recordId);
+    const res = await c.query<NodeRow>("select * from nodes where id = $1 and deleted_at is null", [input.recordId]);
     const row = res.rows[0];
     if (!row) throw new AppError("not_found", "记录不存在");
     assertExpectedRevision(row, input.expectedRevision);
     if (row.type !== "record" || !row.parent_id) throw new AppError("bad_request", "目标不是集合下的记录");
 
-    const { fields } = await loadCollection(c, row.parent_id);
+    const { row: collection, fields } = await loadCollection(c, row.parent_id);
+    await lockJournalCollections(c, collection.workspace_id, [collection.id]);
 
     // 合并而不是覆盖：只传改动的字段，其余保留
     const before = { ...row.props };
@@ -2916,9 +2955,18 @@ export const recordUpdate = defineOp({
       if (patch[key] === undefined) delete merged[key];
     }
     Object.assign(merged, patch);
-    const { props: nextProps } = resolveTagProps(merged, tagInput);
+    const nextProps = tagInput === undefined && !Object.hasOwn(input.values, "tags")
+      ? merged : resolveTagProps(merged, tagInput).props;
 
-    const title = deriveTitle(fields, nextProps, row.title);
+    const changedFields = fields.filter(({ id }) => Object.hasOwn(input.values, id) && JSON.stringify(before[id]) !== JSON.stringify(nextProps[id]));
+    const primary = resolveRecordPrimaryTextField(fields);
+    const titleChanged = primary ? changedFields.includes(primary) : changedFields.some(({ type }) => type === "text" || type === "url");
+    const title = titleChanged ? deriveTitle(fields, nextProps, row.title, primary) : row.title;
+    for (const fieldId of journalDateFieldIds(collection, fields)) {
+      if (changedFields.some(({ id }) => id === fieldId)) {
+        await assertUniqueJournalDate(c, collection, fieldId, nextProps[fieldId], row.id);
+      }
+    }
     const updated = await c.query<NodeRow>(
       `update nodes set props = $2::jsonb, title = $3, updated_by = $4, updated_at = now()
         where id = $1 returning *`,
