@@ -211,9 +211,6 @@ const TopBar = memo(function TopBar({
           </span>
         )}
       </>}>
-      {!isCollection && activeNode.type !== "record" && (
-        <span className={styles.statusAnchor} aria-hidden />
-      )}
       {reviewLabel && (
         <button
           ref={reviewButtonRef}

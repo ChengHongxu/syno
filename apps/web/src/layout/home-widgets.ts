@@ -10,8 +10,12 @@ type HomeWidget = (typeof HOME_WIDGETS)[number]["id"];
 export type HomeWidgets = Record<HomeWidget, boolean>;
 const STORAGE_KEY = "syno.home.widgets";
 
+function defaultHomeWidgets(): HomeWidgets {
+  return Object.fromEntries(HOME_WIDGETS.map(({ id, enabled }) => [id, enabled])) as HomeWidgets;
+}
+
 export function readHomeWidgets(): HomeWidgets {
-  const widgets = Object.fromEntries(HOME_WIDGETS.map(({ id, enabled }) => [id, enabled])) as HomeWidgets;
+  const widgets = defaultHomeWidgets();
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<HomeWidgets> | null;
     for (const { id } of HOME_WIDGETS) {
@@ -26,6 +30,12 @@ export function readHomeWidgets(): HomeWidgets {
 
 export function writeHomeWidgets(widgets: HomeWidgets): void {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(widgets)); } catch { /* keep the current session settings */ }
+}
+
+export function resetHomeWidgets(): HomeWidgets {
+  const widgets = defaultHomeWidgets();
+  writeHomeWidgets(widgets);
+  return widgets;
 }
 
 const CALENDAR_PIN_KEY = "syno.home.calendarPinned";

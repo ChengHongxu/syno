@@ -107,11 +107,10 @@ export function useHomeCalendar() {
     setPinned(next);
     setCollapsed(false);
     writeHomeCalendarPinned(next);
-    if (!next) anchor.current?.focus({ preventScroll: true });
   }
 
   const onPeekChange = useCallback((open: boolean) => setPeekRail(open ? railAvailable : null), [railAvailable]);
-  return { id, anchor, popup, wide, railAvailable, railOpen, popoverOpen, opening, toggle, pin, onEnter, onLeave,
+  return { id, anchor, popup, wide, pinned, railAvailable, railOpen, popoverOpen, opening, toggle, pin, onEnter, onLeave,
     cancelDelay, closePopover, onPeekChange };
 }
 

@@ -44,7 +44,8 @@
   border-block-end: 1px solid var(--hairline);
   background: var(--surface-sunk);
   color: var(--ink-2);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 .day {
@@ -70,7 +71,8 @@
   min-height: var(--control-lg);
   padding: var(--space-xs);
   color: var(--ink);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
+  font-weight: 500;
   text-align: start;
   cursor: pointer;
 }
@@ -132,7 +134,8 @@
   overflow: hidden;
   padding: var(--space-2xs) var(--space-xs);
   border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+  font-weight: 500;
   text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -147,7 +150,13 @@
 .journalEntry:hover, .taskEntry:hover, .more:hover { text-decoration: underline; }
 
 .grid[data-compact] .day { min-height: 0; }
-.grid[data-compact] .dayButton { flex-direction: column; flex-wrap: nowrap; gap: var(--space-2xs); text-align: center; }
+.grid[data-compact] .dayButton {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: var(--space-2xs);
+  text-align: center;
+  font-size: var(--text-sm);
+}
 .grid[data-compact] .lunar { width: 100%; line-height: 1.25; }
 .grid[data-compact] .dots { display: flex; }
 
@@ -172,7 +181,6 @@
 .dueSection h3 {
   margin: 0;
   color: var(--ink);
-  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -182,6 +190,7 @@
   font-size: var(--text-sm);
 }
 
+.summary h2 { font-size: var(--text-lg); }
 .dueSection h3 { font-size: var(--text-sm); }
 
 .journalCard {
@@ -208,7 +217,7 @@
   white-space: nowrap;
 }
 
-.journalDetails strong { color: var(--ink); font-weight: 600; }
+.journalDetails strong { color: var(--ink); font-size: var(--text-md); font-weight: 500; }
 .journalDetails > span { font-size: var(--text-xs); }
 .journalDetails > .journalExcerpt { margin-block-start: var(--space-xs); }
 
@@ -245,7 +254,8 @@
 
 .taskTitle:hover { background: var(--hover); }
 .error, .empty { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
-.empty { color: var(--ink-2); }
+.empty { color: var(--ink-3); }
+.createTask { margin-block-start: var(--space-xs); }
 .error { color: var(--danger); }
 
 @container journal-month (max-width: 540px) {

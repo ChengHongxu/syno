@@ -30,6 +30,7 @@ const cases: Array<[Route, string]> = [
   [{ kind: "spaceSettings", spaceId: "space-a" }, "/spaces/space-a/settings"],
   [{ kind: "spaceSettings", spaceId: "space-a", section: "preferences" }, "/spaces/space-a/settings?section=preferences"],
   [{ kind: "shortPage", nodeId: "中文" }, "/p/%E4%B8%AD%E6%96%87"],
+  [{ kind: "shortPage", nodeId: "board", viewId: "today" }, "/p/board?view=today"],
   [{ kind: "shortPage", nodeId: "node", blockId: "#id", panel: "outline" }, "/p/node?panel=outline#block-%23id"],
   [{ kind: "settings" }, "/settings"],
   [{ kind: "settings", section: "preferences" }, "/settings/preferences"],

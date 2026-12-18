@@ -4,17 +4,5 @@
   font-family: var(--font-ui);
 }
 
-.header,
-.controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-}
-
-.header { justify-content: space-between; margin-block-end: var(--space-lg); }
-.header h1 { margin: 0; color: var(--ink); font-size: var(--text-2xl); font-weight: 600; }
-.context { color: var(--ink-2); font-size: var(--text-xs); font-weight: 500; }
-.link { color: var(--ink-2); font-size: var(--text-sm); }
-.link:hover { color: var(--ink); }
+.page h1 { margin: 0 0 var(--space-lg); color: var(--ink); font-size: var(--text-2xl); font-weight: 600; }
 .error { color: var(--danger); font-size: var(--text-sm); }

@@ -4,9 +4,9 @@ const inboxCategories = ["proposals", "memories", "mentions", "stale", "failures
 export type InboxCategory = typeof inboxCategories[number];
 
 type SpaceQuery = { spaceId?: string };
-type PageQuery = { blockId?: string; panel?: string };
+type PageQuery = { blockId?: string; panel?: string; viewId?: string };
 export type PageRoute =
-  | ({ kind: "page"; spaceId: string; nodeId: string; viewId?: string } & PageQuery)
+  | ({ kind: "page"; spaceId: string; nodeId: string } & PageQuery)
   | ({ kind: "shortPage"; nodeId: string } & PageQuery);
 export type Route =
   | ({ kind: "home" } & SpaceQuery)
@@ -75,7 +75,7 @@ export function parseRoute({ pathname, search, hash }: RouteLocation): ParsedRou
           return { kind: "page", spaceId: id, nodeId: detail, viewId: read("view"), panel, blockId };
         }
         break;
-      case "p": if (id && !sub) return { kind: "shortPage", nodeId: id, blockId, panel }; break;
+      case "p": if (id && !sub) return { kind: "shortPage", nodeId: id, blockId, panel, ...(query.has("view") ? { viewId: read("view") } : {}) }; break;
       case "settings": if (!sub) return { kind: "settings", section: id, spaceId }; break;
     }
   } catch {
@@ -108,7 +108,7 @@ export function buildRouteHref(route: Route): string {
       put("panel", route.panel);
       hash = block(route.blockId);
       break;
-    case "shortPage": path = `/p${segment(route.nodeId)}`; put("panel", route.panel); hash = block(route.blockId); break;
+    case "shortPage": path = `/p${segment(route.nodeId)}`; put("view", route.viewId); put("panel", route.panel); hash = block(route.blockId); break;
     case "spaceSettings": path = `/spaces${segment(route.spaceId)}/settings`; put("section", route.section); break;
     case "settings": path = `/settings${segment(route.section)}`; put("space", route.spaceId); break;
     case "showcase": return "/?showcase";

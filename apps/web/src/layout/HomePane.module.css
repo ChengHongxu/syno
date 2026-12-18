@@ -128,7 +128,7 @@
   color: var(--ink-2);
   font-size: var(--text-lg);
 }
-.cardTitle { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 2.5em; font-size: var(--text-md); line-height: 1.25; overflow-wrap: anywhere; }
+.cardTitle { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 2.5em; font-size: var(--text-md); font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
 .cardMeta { display: flex; justify-content: space-between; gap: var(--space-xs); color: var(--ink-2); font-size: var(--text-xs); }
 .cardMeta > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cardMeta > time { flex-shrink: 0; }

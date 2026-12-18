@@ -11,6 +11,7 @@ import { AppLink } from "../router/AppLink.tsx";
 import { useOpQuery } from "../state/queryStore.ts";
 import { toLocalYmd } from "./calendar-utils.ts";
 import { findHomeTaskView, homeTaskFilters, HOME_TASK_VIEWS, type HomeTaskView } from "./home-task-filters.ts";
+import { taskCollectionRoute } from "./task-collection-route.ts";
 import { TaskBoardSetup } from "./TaskBoardSetup.tsx";
 import { useJournalConfig, useTaskCollectionPage, type JournalActions } from "./useJournalData.ts";
 import controls from "../layout/HomeControls.module.css";
@@ -34,6 +35,7 @@ export default function HomeTaskBoard({ token, onConfigure, onOpenRecord, onDisp
   const details = useTaskCollectionPage(token, collectionId);
   const principals = useOpQuery<{ principals: CollectionPrincipal[] }>("principal.list", {}, collectionId && view === "board" ? token : null);
   const saved = findHomeTaskView(details.data?.savedViews, view);
+  const collectionRoute = taskCollectionRoute(config.data, saved?.id);
   const today = toLocalYmd();
   const fields = details.data?.fields;
   const status = view === "board" ? undefined : fields?.find(({ id }) => id === statusId);
@@ -71,7 +73,7 @@ export default function HomeTaskBoard({ token, onConfigure, onOpenRecord, onDisp
           <Tabs aria-label="任务视图" options={HOME_TASK_VIEWS} value={view} onChange={setView} />
           <div className={controls.actions}>
             <Button type="button" variant="ghost" className={controls.tool} iconLeft={<SettingsIcon />} onClick={onConfigure}>配置</Button>
-            <AppLink to={{ kind: "tasks", viewId: saved?.id }} className={controls.tool}><ExternalLinkIcon /> 全屏</AppLink>
+            {collectionRoute && <AppLink to={collectionRoute} className={controls.tool}><ExternalLinkIcon /> 全屏</AppLink>}
           </div>
         </div>
         <Suspense fallback={<LoadingSkeleton label="正在加载任务视图" />}>

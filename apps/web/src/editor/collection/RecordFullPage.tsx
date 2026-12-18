@@ -20,11 +20,13 @@ import type { Field, RecordRow } from "./RecordPeek.tsx";
 import { extractDateStart, recordTitleValue, type NormalizedOption } from "./optionUtils.ts";
 import styles from "./RecordFullPage.module.css";
 
-const JournalContextBar = lazy(() => import("../../journal/JournalContextBar.tsx"));
+const JournalNavigation = lazy(() => import("../../journal/JournalContextBar.tsx").then(({ JournalNavigation }) => ({ default: JournalNavigation })));
+const JournalDueTasks = lazy(() => import("../../journal/JournalContextBar.tsx").then(({ JournalDueTasks }) => ({ default: JournalDueTasks })));
 const PAGE_METADATA_FIELDS = new Set(["icon", "cover", "coverPos", "pageStyle", "favorite", "tags"]);
 
 interface Props extends Pick<JournalActions, "onOpenJournal" | "onDispatchAgent"> {
   recordId: string;
+  spaceId?: string;
   token: string;
   pageStyle?: PageStyle;
   nodeProps?: Record<string, unknown>;
@@ -56,6 +58,7 @@ interface RawNode {
 
 export default function RecordFullPage({
   recordId,
+  spaceId,
   token,
   pageStyle,
   nodeProps,
@@ -108,7 +111,7 @@ export default function RecordFullPage({
   const dateField = (boundJournal ? dateFields.find(({ id }) => id === journalConfig?.journalDateFieldId) : undefined) ?? dateFields[0];
   const showJournal = boundJournal || (markedJournal && (dateFields.length === 1 || journalConfig));
   const journalDate = record && showJournal && dateField ? extractDateStart(record.props[dateField.id]) : null;
-  const journalDay = journalDate ? parseYmd(journalDate) : null;
+  const validJournalDate = parseYmd(journalDate) ? journalDate : null;
 
   const handleUpdatePageProps = useCallback(
     async (patch: Record<string, unknown>) => {
@@ -372,6 +375,9 @@ export default function RecordFullPage({
               </svg>
               <span>{collectionTitle || "所属数据库"}</span>
             </button>
+            {validJournalDate && <Suspense fallback={null}>
+              <JournalNavigation date={validJournalDate} spaceId={spaceId} target={{ collectionId: record.collectionId }} onOpenJournal={onOpenJournal} />
+            </Suspense>}
           </div>
         )}
 
@@ -454,15 +460,12 @@ export default function RecordFullPage({
                   </button>
                 </div>
               )}
+              {validJournalDate && onOpenNode && <Suspense fallback={null}>
+                <JournalDueTasks key={`${record.id}:${validJournalDate}`} token={token} date={validJournalDate}
+                  onOpenJournal={onOpenJournal} onOpenRecord={onOpenNode} onDispatchAgent={onDispatchAgent}
+                  peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
+              </Suspense>}
             </section>
-
-            {journalDate && journalDay && onOpenNode && (
-              <Suspense fallback={null}>
-                <JournalContextBar key={`${record.id}:${journalDate}`} token={token} date={journalDate} weekday={journalDay.getDay()}
-                  collectionId={record.collectionId} onOpenJournal={onOpenJournal} onOpenRecord={onOpenNode}
-                  onDispatchAgent={onDispatchAgent} peekCloseSignal={peekCloseSignal} onPeekChange={onPeekChange} />
-              </Suspense>
-            )}
 
             <section className={styles.editorSection} aria-label="记录正文" data-testid="record-full-editor">
               <EditorBoundary key={record.id} nodeId={record.id}>
@@ -478,6 +481,7 @@ export default function RecordFullPage({
                     nodeId={record.id}
                     token={token}
                     embedded
+                    statusPlacement="corner"
                     readOnly={isLocked}
                     pageStyle={pageStyle}
                     onNavigateNode={onOpenNode}

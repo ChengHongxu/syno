@@ -30,6 +30,10 @@
 }
 
 .parentRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
   margin: var(--space-xs) 0 var(--space-sm);
 }
 

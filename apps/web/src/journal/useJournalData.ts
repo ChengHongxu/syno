@@ -38,21 +38,21 @@ export function useTaskCollectionPage(token: string, collectionId: string | null
   return useOpQuery<TaskCollectionPage>("collection.query", { collectionId, limit: 1 }, collectionId ? token : null);
 }
 
-export function useDailyTaskCount(token: string, config: JournalConfigView | undefined, date: string): number {
+export function useDailyTaskCount(token: string, config: JournalConfigView | undefined, date: string) {
   const collectionId = config?.taskCollectionId;
   const dueFieldId = config?.taskDueDateFieldId;
   const { data: details } = useTaskCollectionPage(token, dueFieldId ? collectionId : null);
+  const saved = findHomeTaskView(details?.savedViews, "today");
   const conditions = useMemo(() => {
     if (!details || !dueFieldId) return;
     const status = details.fields.find(({ id }) => id === config?.taskStatusFieldId);
-    const saved = findHomeTaskView(details.savedViews, "today");
     const { filters, combinator, fixedFilters } = homeTaskFilters("today", saved, status, dueFieldId, date);
     return buildFilterQueryParams(toQueryFilters(filters, details.fields), combinator, fixedFilters);
-  }, [details, config?.taskStatusFieldId, dueFieldId, date]);
+  }, [details, saved, config?.taskStatusFieldId, dueFieldId, date]);
   const { data } = useOpQuery<{ total: number }>("collection.query", {
     collectionId, limit: 1, ...conditions,
   }, conditions ? token : null);
-  return data?.total ?? 0;
+  return { count: data?.total ?? 0, viewId: saved?.id };
 }
 
 export function useDatedTasks(token: string, config: JournalConfigView | undefined, from: string, to: string) {

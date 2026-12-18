@@ -550,6 +550,15 @@ export default function Shell({ token, onLogout }: Props) {
   });
   const openTodayJournal = useStable(() => { if (!modalRoute && !journalConfigOpen) void openJournalByDate(toLocalYmd()); });
   const openCalendar = useStable(() => { if (!modalRoute && !journalConfigOpen) navigate({ kind: "calendar" }); });
+  const openHome = useStable(() => {
+    if (modalRoute || journalConfigOpen) return;
+    closeNavigationMenus();
+    navigate({ kind: "home" });
+  });
+  const openAgents = useStable(() => {
+    closeNavigationMenus();
+    openModalRoute({ kind: "agents" });
+  });
   const openTasks = useStable(() => { if (!modalRoute && !journalConfigOpen) navigate({ kind: "tasks" }); });
   const openJournalConfig = useCallback(() => setJournalConfigOpen(true), []);
   useShellShortcuts({
@@ -563,6 +572,8 @@ export default function Shell({ token, onLogout }: Props) {
     onOpenGraph: openGraph,
     onTodayJournal: openTodayJournal,
     onOpenCalendar: openCalendar,
+    onOpenHome: openHome,
+    onOpenAgents: openAgents,
     onOpenTasks: openTasks,
   });
 
@@ -1353,6 +1364,7 @@ export default function Shell({ token, onLogout }: Props) {
                   <RecordFullPage
                     key={renderableNode.id}
                     recordId={renderableNode.id}
+                    spaceId={renderableNode.spaceId}
                     token={token}
                     pageStyle={activePageStyle}
                     nodeProps={activeNodeRecord?.props}
@@ -1420,8 +1432,8 @@ export default function Shell({ token, onLogout }: Props) {
               </Suspense>
             ) : backgroundRoute.kind === "tasks" ? (
               <Suspense fallback={<PaneSkeleton label="正在载入任务" widths={[92, 78, 86]} />}>
-                <TasksPage token={token} spaces={spaces} nodes={nodes} onConfigure={openJournalConfig}
-                  onOpenRecord={openById} onDispatchAgent={openAgentDispatch} />
+                <TasksPage token={token} route={backgroundRoute} active={route.kind === "tasks" && !journalConfigOpen}
+                  onConfigure={openJournalConfig} />
               </Suspense>
             ) : (
               <Suspense fallback={<PaneSkeleton label="正在载入首页" widths={[90, 75, 82, 60]} />}>
@@ -1436,7 +1448,6 @@ export default function Shell({ token, onLogout }: Props) {
                   onCreateDoc={createDoc}
                   onCreateCollection={createCollection}
                   onOpenPages={() => openSearchPalette("title")}
-                  onOpenCapture={(spaceId) => setCapture({ spaceId })}
                   onOpenJournal={openJournalByDate}
                   onOpenRecord={openById}
                   onDispatchTask={openAgentDispatch}

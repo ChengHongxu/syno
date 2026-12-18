@@ -15,6 +15,8 @@ export type CommandId =
   | "inbox.open"
   | "graph.open"
   | "journal.today"
+  | "home.open"
+  | "agents.open"
   | "calendar.open"
   | "tasks.open";
 
@@ -27,6 +29,8 @@ export interface CommandDefinition {
 
 export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   { id: "journal.today", label: "打开今日日记", description: "打开或新建今天的日记", defaultShortcut: "Alt+J" },
+  { id: "home.open", label: "打开首页", description: "返回工作区首页", defaultShortcut: "Alt+H" },
+  { id: "agents.open", label: "打开 Agents", description: "查看工作区中的 Agents", defaultShortcut: "Alt+A" },
   { id: "calendar.open", label: "打开日历", description: "浏览日记与任务到期日", defaultShortcut: "Alt+C" },
   { id: "tasks.open", label: "打开任务", description: "查看个人任务数据库", defaultShortcut: "Alt+T" },
   {

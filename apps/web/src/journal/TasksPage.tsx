@@ -1,45 +1,46 @@
-import { Badge, Button } from "@syno/ui";
+import { Button } from "@syno/ui";
+import { useEffect, useSyncExternalStore } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { SettingsIcon } from "../components/icons.tsx";
-import CollectionPane from "../editor/collection/CollectionPane.tsx";
-import { errText, type NavNode, type SpaceRow } from "../layout/shell/types.ts";
-import { AppLink } from "../router/AppLink.tsx";
+import { errText } from "../layout/shell/types.ts";
+import { buildRouteHref, navigate, type Route } from "../router/router.ts";
+import { getOpQuery } from "../state/queryStore.ts";
+import type { JournalConfigView } from "./calendar-utils.ts";
+import { taskCollectionRoute } from "./task-collection-route.ts";
 import { TaskBoardSetup } from "./TaskBoardSetup.tsx";
-import { useJournalConfig, type JournalActions } from "./useJournalData.ts";
+import { useTaskCollectionPage, type TaskCollectionPage } from "./useJournalData.ts";
 import styles from "./TasksPage.module.css";
 
-const noop = () => {};
-
-export default function TasksPage({ token, spaces, nodes, onConfigure, onOpenRecord, onDispatchAgent }: Pick<JournalActions, "onOpenRecord" | "onDispatchAgent"> & {
+export default function TasksPage({ token, route, active, onConfigure }: {
   token: string;
-  spaces: SpaceRow[];
-  nodes: NavNode[];
+  route: Extract<Route, { kind: "tasks" }>;
+  active: boolean;
   onConfigure: () => void;
 }) {
-  const config = useJournalConfig(token);
-  const collection = config.data?.taskCollectionId ? config.data : undefined;
-  const space = spaces.find(({ id }) => id === collection?.taskCollectionSpaceId);
-  const node = nodes.find(({ id }) => id === collection?.taskCollectionId);
+  const configQuery = getOpQuery<JournalConfigView>("journal.getConfig", {}, token);
+  const config = useSyncExternalStore(configQuery.subscribe, configQuery.getSnapshot);
+  const binding = !config.loading && !config.error ? config.data : undefined;
+  const aliasCollectionId = route.viewId === "today" ? binding?.taskCollectionId : undefined;
+  const details = useTaskCollectionPage(token, aliasCollectionId);
+  const target = aliasCollectionId && (details.loading || !details.data || details.error)
+    ? undefined : taskCollectionRoute(binding, route.viewId, details.data?.savedViews);
+  const href = target && buildRouteHref(target);
+  useEffect(() => {
+    // Subscribing can start revalidation after this render reads the cache.
+    if (!active || !href || configQuery.getSnapshot() !== config) return;
+    if (aliasCollectionId) {
+      const current = getOpQuery<TaskCollectionPage>("collection.query", { collectionId: aliasCollectionId, limit: 1 }, token).getSnapshot();
+      if (current.loading || current.error || current.data !== details.data) return;
+    }
+    navigate(href, { replace: true });
+  }, [active, aliasCollectionId, config, configQuery, details, href, token]);
+
+  if (href) return <LoadingSkeleton label="正在打开任务数据库" />;
+  const error = config.error ?? (aliasCollectionId ? details.error : undefined);
   return <div className={styles.page} data-testid="journal-tasks-page">
-    <header className={styles.header}>
-      <div className={styles.controls}>
-        {collection ? <span className={styles.context}>任务数据库</span> : <h1>任务</h1>}
-        {space && <Badge>{space.name}</Badge>}
-      </div>
-      {collection && <div className={styles.controls}>
-        <Button type="button" size="sm" variant="ghost" iconLeft={<SettingsIcon />} onClick={onConfigure}>切换数据库 / 配置</Button>
-        <AppLink className={styles.link} to={collection.taskCollectionSpaceId
-          ? { kind: "page", spaceId: collection.taskCollectionSpaceId, nodeId: collection.taskCollectionId! }
-          : { kind: "shortPage", nodeId: collection.taskCollectionId! }}>打开原位置</AppLink>
-      </div>}
-    </header>
-    {config.error ? <p className={styles.error} role="alert">{errText(config.error)} <Button size="sm" onClick={() => void config.refresh()}>重试</Button></p>
-      : !config.data ? <LoadingSkeleton label="正在读取任务设置" />
-      : !collection ? <TaskBoardSetup token={token} onConfigure={onConfigure} /> : (
-        <CollectionPane key={collection.taskCollectionId} collectionId={collection.taskCollectionId!} token={token}
-          title={collection.taskCollectionTitle ?? ""}
-          nodeProps={node?.props} onRecordsChanged={noop} onOpenRecordFullPage={onOpenRecord}
-          onDispatchAgent={(detail) => onDispatchAgent({ ...detail, spaceId: collection.taskCollectionSpaceId })} />
-      )}
+    <h1>任务</h1>
+    {error ? <p className={styles.error} role="alert">{errText(error)} <Button size="sm"
+      onClick={() => void (config.error ? configQuery : details).refresh()}>重试</Button></p>
+      : !binding || aliasCollectionId ? <LoadingSkeleton label="正在读取任务设置" />
+      : <TaskBoardSetup token={token} onConfigure={onConfigure} />}
   </div>;
 }

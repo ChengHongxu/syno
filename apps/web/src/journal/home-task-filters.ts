@@ -2,6 +2,7 @@ import { extractFiltersFromView, type QueryFilters } from "../editor/collection/
 import type { SavedViewSpec } from "../editor/collection/optionUtils.ts";
 import type { Field } from "../editor/collection/RecordPeek.tsx";
 import { completionOptions } from "./calendar-utils.ts";
+import { findTodayTaskView } from "./task-collection-route.ts";
 
 export const HOME_TASK_VIEWS = [
   { value: "board", label: "看板" },
@@ -12,9 +13,11 @@ export const HOME_TASK_VIEWS = [
 export type HomeTaskView = (typeof HOME_TASK_VIEWS)[number]["value"];
 
 export function findHomeTaskView(views: SavedViewSpec[] | undefined, view: HomeTaskView) {
+  if (view === "today") return findTodayTaskView(views);
   const layout = view === "board" ? "kanban" : "list";
   const name = HOME_TASK_VIEWS.find(({ value }) => value === view)?.label;
-  return views?.find((entry) => entry.layout === layout && (entry.id === view || entry.name === name))
+  return views?.find((entry) => entry.layout === layout && entry.id === view)
+    ?? views?.find((entry) => entry.layout === layout && entry.name === name)
     ?? (view === "board" ? views?.find((entry) => entry.layout === layout) : undefined);
 }
 

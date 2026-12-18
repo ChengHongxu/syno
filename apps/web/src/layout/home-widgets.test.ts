@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { readHomeCalendarPinned, readHomeWidgets, writeHomeCalendarPinned, writeHomeWidgets } from "./home-widgets.ts";
+import { readHomeCalendarPinned, readHomeWidgets, resetHomeWidgets, writeHomeCalendarPinned, writeHomeWidgets } from "./home-widgets.ts";
 
 const defaults = { greeting: true, recent: true, tasks: true, inbox: true, agents: false };
 
@@ -37,6 +37,7 @@ test("home widgets fall back safely when storage is unavailable", (t) => {
     setItem() { throw new Error("Storage access denied"); },
   });
   assert.deepEqual(readHomeWidgets(), defaults);
+  assert.deepEqual(resetHomeWidgets(), defaults);
   assert.doesNotThrow(() => writeHomeWidgets({ ...defaults, greeting: false }));
   assert.equal(readHomeCalendarPinned(), false);
   assert.doesNotThrow(() => writeHomeCalendarPinned(true));
@@ -53,4 +54,16 @@ test("the calendar rail is opt-in and persists pin and unpin", (t) => {
   assert.equal(readHomeCalendarPinned(), true);
   writeHomeCalendarPinned(false);
   assert.equal(readHomeCalendarPinned(), false);
+});
+
+
+test("resetting widgets restores and persists each default", (t) => {
+  const storage = new Map<string, string>();
+  mockStorage(t, {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  writeHomeWidgets({ greeting: false, recent: false, tasks: false, inbox: false, agents: true });
+  assert.deepEqual(resetHomeWidgets(), defaults);
+  assert.deepEqual(readHomeWidgets(), defaults);
 });

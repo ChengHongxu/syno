@@ -110,6 +110,19 @@ export type ConnStatus = "connecting" | "connected" | "error";
  */
 export type SaveState = "idle" | "saving" | "saved" | "failed";
 
+export function createSlowSyncIndicator(setVisible: (visible: boolean) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return (pending: boolean) => {
+    if (pending) {
+      timer ??= setTimeout(() => setVisible(true), 1200);
+    } else if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+      setVisible(false);
+    }
+  };
+}
+
 export interface SyncBadge {
   label: string;
   tone: "muted" | "warn" | "danger";
@@ -147,6 +160,7 @@ export function resolveSyncBadge(
   status: ConnStatus,
   localReady: boolean,
   save: SaveState,
+  showSlowSync: boolean,
 ): SyncBadge | null {
   if (loadError) return { label: "无法打开", tone: "danger" };
   if (status === "connecting") return { label: "连接中…", tone: "warn" };
@@ -155,8 +169,8 @@ export function resolveSyncBadge(
       ? { label: "已离线", tone: "warn" }
       : { label: "已离线", tone: "danger" };
   }
-  if (save === "saving") return { label: "同步中…", tone: "muted" };
   if (save === "failed") return { label: "同步失败，重试中", tone: "danger" };
+  if (showSlowSync) return { label: "同步中…", tone: "muted" };
   return null;
 }
 
@@ -199,6 +213,7 @@ export function useEditorCollab({
   });
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [showSlowSync, setShowSlowSync] = useState(false);
   const [localReady, setLocalReady] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
   const [synced, setSynced] = useState(() => ydoc.getXmlFragment(FRAGMENT).length > 0);
   const [accessDenied, setAccessDenied] = useState(false);
@@ -325,10 +340,16 @@ export function useEditorCollab({
     const startProvider = () => {
       if (disposed) return;
       const sharedWs = acquireSharedSocket(wsUrl, token, nodeId);
+      const updateSlowSync = createSlowSyncIndicator(setShowSlowSync);
+      let socketOpen = false;
       const commonConfig = {
         name: nodeId,
         document: ydoc,
         token,
+        onOpen() { socketOpen = true; },
+        onUnsyncedChanges({ number }: { number: number }) {
+          updateSlowSync(socketOpen && number > 0);
+        },
         onAuthenticated({ scope }: { scope: string }) {
           setServerReadOnly(scope === "readonly");
           setStatus("connected");
@@ -427,6 +448,8 @@ export function useEditorCollab({
         );
       },
       onDisconnect() {
+        socketOpen = false;
+        updateSlowSync(false);
         setStatus("error");
       },
       onStatus({ status: s }: { status: string }) {
@@ -586,6 +609,8 @@ export function useEditorCollab({
     ydoc.on("update", markEditing);
 
     cleanupProvider = () => {
+      socketOpen = false;
+      updateSlowSync(false);
       isEditingRef.current = false;
       clearMcpAgentRef.current = null;
       setAwareness(null);
@@ -664,6 +689,7 @@ export function useEditorCollab({
     awareness,
     status,
     saveState,
+    showSlowSync,
     localReady,
     synced,
     serverReadOnly,

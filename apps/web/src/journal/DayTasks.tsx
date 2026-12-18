@@ -6,6 +6,7 @@ import { LazyRecordPeek } from "../editor/collection/LazyRecordPeek.tsx";
 import { recordDisplayTitle } from "../editor/collection/optionUtils.ts";
 import { callOp } from "../lib/api.ts";
 import { DISPATCH_TASK_LABEL } from "../lib/domain-labels.ts";
+import { PlusIcon } from "../layout/shell/icons.tsx";
 import { errText } from "../layout/shell/types.ts";
 import { shiftDateValue, type JournalConfigView } from "./calendar-utils.ts";
 import type { DatedTasks, JournalActions } from "./useJournalData.ts";
@@ -106,7 +107,7 @@ export function DayTasks({ rows, data, actions, date, allowCreate = false, showE
         </li>;
       })}
     </ul>}
-    {allowCreate && data.dueField && <Button variant="ghost" size="sm" loading={actions.busy("create")}
+    {allowCreate && data.dueField && <Button variant="secondary" size="sm" className={styles.createTask} iconLeft={<PlusIcon />} loading={actions.busy("create")}
       onClick={() => actions.create(date)}>新建当日任务</Button>}
   </>;
 }

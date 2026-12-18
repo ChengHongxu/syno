@@ -183,7 +183,7 @@ export default function CollectionPane({
   onDispatchAgent?: ViewQueryProps["onDispatchAgent"];
 }) {
   const route = useRoute();
-  const pageRoute = route.kind === "tasks" && !inline ? route : collectionPageRoute(route, collectionId, inline);
+  const pageRoute = collectionPageRoute(route, collectionId, inline);
   const selectionRequest = useRef(0);
   useLayoutEffect(() => () => { selectionRequest.current++; }, [route]);
   const useLocalViewConfig = Boolean(onViewConfigChange);

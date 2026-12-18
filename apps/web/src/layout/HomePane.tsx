@@ -2,9 +2,10 @@ import { Button, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, Tabs, Tooltip
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { TASK_STATUS_LABEL, type AgentTaskView } from "../agents/agent-tasks.ts";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { AgentIcon, BoltIcon, CalendarIcon, CheckIcon, EditIcon, ExternalLinkIcon, FileDocIcon, HistoryIcon, TableIcon } from "../components/icons.tsx";
+import { AgentIcon, CalendarIcon, CheckIcon, EditIcon, ExternalLinkIcon, FileDocIcon, HistoryIcon, TableIcon } from "../components/icons.tsx";
 import { acquireProtectedImageUrl, isProtectedFileUrl } from "../editor/blocks/imageUpload.ts";
 import { formatLunarDay } from "../journal/lunar.ts";
+import { taskCollectionRoute } from "../journal/task-collection-route.ts";
 import { toLocalYmd } from "../journal/local-date.ts";
 import { useDailyTaskCount, useJournalConfig, type JournalActions } from "../journal/useJournalData.ts";
 import { getCachedPrincipalSelf, getPrincipalSelf } from "../lib/api.ts";
@@ -17,8 +18,8 @@ import { useOpQuery } from "../state/queryStore.ts";
 import { findDuplicateHomeCardTitles } from "./home-card-context.ts";
 import { buildHomeLibrary, homeLibraryRows, type HomeLibraryView } from "./home-library.ts";
 import { HomeCalendarContents, HomeCalendarPopover, useHomeCalendar, useHomeCalendarDate } from "./HomeCalendar.tsx";
-import { HOME_WIDGETS, readHomeWidgets, writeHomeWidgets } from "./home-widgets.ts";
-import { InboxIcon, MoreIcon, SearchIcon } from "./shell/icons.tsx";
+import { HOME_WIDGETS, readHomeWidgets, resetHomeWidgets, writeHomeWidgets } from "./home-widgets.ts";
+import { ChevronIcon, InboxIcon, MoreIcon, PlusIcon, SearchIcon } from "./shell/icons.tsx";
 import { pageRoute, toInboxCategory } from "./shell/routes.ts";
 import { formatEditedFull, type NavNode, type SpaceRow } from "./shell/types.ts";
 import controls from "./HomeControls.module.css";
@@ -39,7 +40,6 @@ interface Props extends Pick<JournalActions, "onOpenJournal" | "onOpenRecord"> {
   creating: boolean;
   onCreateDoc: (spaceId: string) => void;
   onCreateCollection: (spaceId: string) => void;
-  onOpenCapture: (spaceId: string | null) => void;
   onDispatchAgent: (spaceId: string | null) => void;
 }
 
@@ -76,7 +76,8 @@ function Greeting({ token, current, today }: { token: string; current: Date; tod
   }, [token]);
   const name = self?.displayName || self?.handle;
   const config = useJournalConfig(token).data;
-  const count = useDailyTaskCount(token, config, today);
+  const { count, viewId } = useDailyTaskCount(token, config, today);
+  const taskRoute = taskCollectionRoute(config, viewId ?? "today");
   const lunar = (config?.calendarShowLunar ?? true) ? formatLunarDay(today, true) : "";
   return <div className={styles.heroInfo}>
     <h1 className={styles.greeting} data-testid="home-greeting">{greetingPrefix()}{name ? `，${name}` : ""}</h1>
@@ -84,7 +85,7 @@ function Greeting({ token, current, today }: { token: string; current: Date; tod
       <time dateTime={today}>
         {current.getMonth() + 1}月{current.getDate()}日 {WEEKDAY.format(current)}{lunar && ` · ${lunar}`}
       </time>
-      {count > 0 && <AppLink to={{ kind: "tasks" }} className={styles.pill}>今日到期 {count} 项</AppLink>}
+      {count > 0 && taskRoute && <AppLink to={taskRoute} className={styles.pill}>今日到期 {count} 项</AppLink>}
     </div>
   </div>;
 }
@@ -223,7 +224,7 @@ function AgentActivity({ token, onDispatch }: { token: string; onDispatch: () =>
 
 export default function HomePane({
   token, spaceFilter, defaultSpaceId, spaces, nodes, inboxCounts, creating, onOpenPages,
-  onCreateDoc, onCreateCollection, onOpenCapture, onDispatchAgent,
+  onCreateDoc, onCreateCollection, onDispatchAgent,
   onOpenJournal, onOpenRecord, onDispatchTask, onConfigureJournal,
 }: Props) {
   const [widgets, setWidgets] = useState(readHomeWidgets);
@@ -242,13 +243,30 @@ export default function HomePane({
     floating={calendar.popoverOpen} onOpenJournal={onOpenJournal} onOpenRecord={onOpenRecord} onDispatchAgent={onDispatchTask}
     onConfigure={onConfigureJournal} onPeekChange={calendar.onPeekChange}
     onPin={calendar.popoverOpen && calendar.wide ? () => calendar.pin(true) : undefined}
-    onUnpin={calendar.railOpen ? () => calendar.pin(false) : undefined}
+    onUnpin={calendar.railOpen ? () => {
+      calendar.pin(false);
+      calendar.anchor.current?.focus({ preventScroll: true });
+    } : undefined}
     onClose={calendar.popoverOpen ? calendar.closePopover : undefined} /> : null;
   return <div className={styles.home} ref={layout} data-calendar-rail={calendar.railOpen || undefined} data-testid="home-pane">
     <div className={styles.main}>
       <header className={styles.header}>
         {widgets.greeting && <Greeting token={token} current={current} today={today} />}
         <div className={styles.heroActions}>
+          <DropdownMenu trigger="新建" triggerProps={{
+            className: controls.action, variant: "secondary", iconLeft: <PlusIcon />, iconRight: <ChevronIcon open />,
+          }}>
+            <MenuItem icon={<FileDocIcon />} data-testid="home-new-doc" disabled={creating || !targetSpaceId}
+              onClick={() => targetSpaceId && onCreateDoc(targetSpaceId)}>新建文档</MenuItem>
+            <MenuItem icon={<TableIcon />} data-testid="home-new-collection" disabled={creating || !targetSpaceId}
+              onClick={() => targetSpaceId && onCreateCollection(targetSpaceId)}>新建数据库</MenuItem>
+            {spaces.length > 1 && <>
+              <MenuSeparator />
+              <MenuLabel>新建至空间</MenuLabel>
+              {spaces.map(({ id, name }) => <MenuItem key={id} active={id === targetSpaceId} aria-current={id === targetSpaceId || undefined}
+                iconRight={id === targetSpaceId ? <CheckIcon /> : undefined} onClick={() => setCreateIn({ filter: spaceFilter, spaceId: id })}>{name}</MenuItem>)}
+            </>}
+          </DropdownMenu>
           <Tooltip label="记录或打开今日日记">
             <Button type="button" variant="secondary" className={controls.action} iconLeft={<EditIcon />}
               aria-label="今日日记" onClick={() => onOpenJournal(today)}>今日日记</Button>
@@ -261,7 +279,7 @@ export default function HomePane({
           <DropdownMenu trigger={<MoreIcon />} triggerProps={{
             className: `${controls.action} ${controls.iconAction}`, variant: "secondary", "aria-label": "自定义首页", title: "自定义首页",
           }}>
-            <MenuLabel>自定义首页</MenuLabel>
+            <MenuLabel>显示模块</MenuLabel>
             {HOME_WIDGETS.map(({ id, label }) => <MenuItem key={id} role="menuitemcheckbox" aria-checked={widgets[id]}
               iconRight={widgets[id] ? <CheckIcon /> : undefined} onClick={() => {
                 const next = { ...widgets, [id]: !widgets[id] };
@@ -269,18 +287,14 @@ export default function HomePane({
                 writeHomeWidgets(next);
               }}>{label}</MenuItem>)}
             <MenuSeparator />
-            <MenuItem icon={<FileDocIcon />} data-testid="home-new-doc" disabled={creating || !targetSpaceId}
-              onClick={() => targetSpaceId && onCreateDoc(targetSpaceId)}>新建文档</MenuItem>
-            <MenuItem icon={<TableIcon />} data-testid="home-new-collection" disabled={creating || !targetSpaceId}
-              onClick={() => targetSpaceId && onCreateCollection(targetSpaceId)}>新建数据库</MenuItem>
-            <MenuItem icon={<BoltIcon />} onClick={() => onOpenCapture(targetSpaceId)}>快速捕获</MenuItem>
-            <MenuItem icon={<AgentIcon />} data-testid="home-dispatch-agent" onClick={dispatch}>{DISPATCH_TASK_LABEL}</MenuItem>
-            {spaces.length > 1 && <>
-              <MenuSeparator />
-              <MenuLabel>新建至空间</MenuLabel>
-              {spaces.map(({ id, name }) => <MenuItem key={id} active={id === targetSpaceId} aria-current={id === targetSpaceId || undefined}
-                iconRight={id === targetSpaceId ? <CheckIcon /> : undefined} onClick={() => setCreateIn({ filter: spaceFilter, spaceId: id })}>{name}</MenuItem>)}
-            </>}
+            <MenuLabel>布局</MenuLabel>
+            {calendar.wide && <MenuItem role="menuitemcheckbox" aria-checked={calendar.pinned}
+              iconRight={calendar.pinned ? <CheckIcon /> : undefined}
+              onClick={() => calendar.pin(!calendar.pinned)}>固定右侧月历栏</MenuItem>}
+            <MenuItem onClick={() => {
+              setWidgets(resetHomeWidgets());
+              calendar.pin(false);
+            }}>恢复默认布局</MenuItem>
           </DropdownMenu>
         </div>
       </header>

@@ -909,11 +909,11 @@
 }
 
 /* 连接状态条：仅在非静默同步态渲染，静默已同步态不挂悬浮徽标 */
-/* 浮在正文栏右下角。不能用 fixed：面板打开时它会盖到审计面板上 */
+/* 桌面端相对正文定位，避免盖到审计面板。 */
 .statusBar {
   position: absolute;
-  right: 24px;
-  bottom: 16px;
+  inset-inline-end: var(--space-xl);
+  inset-block-end: var(--space-lg);
   display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
@@ -928,6 +928,14 @@
   box-shadow: var(--shadow-sm);
   pointer-events: none;
   user-select: none;
+}
+
+@media (max-width: 768px) {
+  .statusBar {
+    position: fixed;
+    /* 48px 触控区 + 16px 底栏内边距 + 1px 边框 + 8px 间距。 */
+    inset-block-end: calc(var(--space-3xl) + var(--space-lg) + 1px + var(--space-sm) + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .embeddedStatus {

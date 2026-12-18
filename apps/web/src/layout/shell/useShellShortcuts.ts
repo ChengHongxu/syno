@@ -17,6 +17,8 @@ export interface UseShellShortcutsArgs {
   onOpenGraph?: () => void;
   onTodayJournal: () => void;
   onOpenCalendar: () => void;
+  onOpenHome: () => void;
+  onOpenAgents: () => void;
   onOpenTasks: () => void;
 }
 
@@ -39,7 +41,7 @@ export function useShellShortcuts({
   toggleSearchPalette,
   onQuickCapture,
   onOpenInbox,
-  onOpenGraph, onTodayJournal, onOpenCalendar, onOpenTasks,
+  onOpenGraph, onTodayJournal, onOpenCalendar, onOpenHome, onOpenAgents, onOpenTasks,
 }: UseShellShortcutsArgs): void {
   const [bindings, setBindings] = useState(() => resolveEffectiveKeybindings());
 
@@ -51,7 +53,8 @@ export function useShellShortcuts({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && overlayOpen) {
+      if (e.defaultPrevented || e.isComposing || e.key === "Process" || e.keyCode === 229) return;
+      if (e.key === "Escape" && overlayOpen) {
         closeOverlays();
         return;
       }
@@ -85,15 +88,20 @@ export function useShellShortcuts({
         onOpenInbox();
         return;
       }
+      const target = e.target instanceof HTMLElement ? e.target : document.activeElement;
+      const editing = target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea"));
+      const typingWithOption = editing && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey
+        && (/^Key[A-Z]$/.test(e.code) || /^[a-z]$/i.test(e.key));
       for (const [id, action] of [
         ["journal.today", onTodayJournal], ["calendar.open", onOpenCalendar], ["tasks.open", onOpenTasks],
+        ["home.open", onOpenHome], ["agents.open", onOpenAgents],
       ] as const) {
-        if (!matchesKeybinding(e, bindings[id])) continue;
+        if (typingWithOption || !matchesKeybinding(e, bindings[id])) continue;
         e.preventDefault();
         action();
         return;
       }
-      if (onOpenGraph && matchesKeybinding(e, bindings["graph.open"])) {
+      if (!typingWithOption && onOpenGraph && matchesKeybinding(e, bindings["graph.open"])) {
         e.preventDefault();
         onOpenGraph();
       }
@@ -109,6 +117,6 @@ export function useShellShortcuts({
     toggleSearchPalette,
     onQuickCapture,
     onOpenInbox,
-    onOpenGraph, onTodayJournal, onOpenCalendar, onOpenTasks,
+    onOpenGraph, onTodayJournal, onOpenCalendar, onOpenHome, onOpenAgents, onOpenTasks,
   ]);
 }

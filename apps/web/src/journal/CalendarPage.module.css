@@ -33,26 +33,7 @@
 
 .month { min-width: 0; container: journal-month / inline-size; }
 .side { min-width: 0; padding-inline-start: var(--space-lg); border-inline-start: 1px solid var(--hairline); }
-.stream { display: grid; gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
-.card {
-  display: grid;
-  gap: var(--space-xs);
-  max-width: 760px;
-  padding: var(--space-md);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-md);
-  color: var(--ink);
-  font-size: var(--text-md);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-
-.card:hover { background: var(--surface-sunk); }
-.card strong { font-weight: 600; }
-.card p { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
-.cardMeta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); color: var(--ink-2); font-size: var(--text-xs); }
-.message, .error { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
-.error { color: var(--danger); }
+.error { margin: 0; color: var(--danger); font-size: var(--text-sm); }
 
 @container calendar-page (max-width: 900px) {
   .monthLayout { grid-template-columns: minmax(0, 1fr); }
@@ -61,8 +42,12 @@
 
 .layers {
   display: flex;
+  align-items: center;
   gap: var(--space-2xs);
+  margin-inline-start: auto;
 }
+
+.layerLabel { margin-inline-end: var(--space-xs); color: var(--ink-3); font-size: var(--text-xs); }
 
 .layers button { border-radius: var(--radius-pill); }
 .layers button[aria-pressed="true"] {
@@ -76,8 +61,8 @@
 .taskDot {
   display: inline-block;
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: var(--space-6);
+  height: var(--space-6);
   border-radius: var(--radius-pill);
 }
 

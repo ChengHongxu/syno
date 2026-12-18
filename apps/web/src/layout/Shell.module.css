@@ -69,46 +69,6 @@
   display: none;
 }
 
-.statusAnchor {
-  display: none;
-  anchor-name: --shell-sync;
-  flex: 0 0 var(--control-sm);
-  height: var(--control-sm);
-  pointer-events: none;
-}
-.canvas:has(.canvasScroll > [aria-label="协作连接状态"]:not([hidden]):not([aria-hidden="true"]):not([data-state="synced"]):not([data-status="synced"])) .statusAnchor {
-  display: block;
-}
-.canvasScroll > [aria-label="协作连接状态"] {
-  position: absolute;
-  position-anchor: --shell-sync;
-  left: anchor(center);
-  top: anchor(center);
-  right: auto;
-  bottom: auto;
-  transform: translate(-50%, -50%);
-  z-index: calc(var(--shell-header-level) + 1);
-  width: var(--control-sm);
-  height: var(--control-sm);
-  justify-content: center;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  padding: 0;
-  pointer-events: auto;
-}
-.canvasScroll > [aria-label="协作连接状态"] > span:last-child {
-  position: absolute;
-  top: 100%;
-  width: max-content;
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  box-shadow: var(--shadow-pop);
-  opacity: 0;
-  pointer-events: none;
-}
-.canvasScroll > [aria-label="协作连接状态"]:hover > span:last-child { opacity: 1; }
 .shell[data-rail-collapsed="true"] .railTop {
   justify-content: center;
   padding: 0;
@@ -236,21 +196,29 @@
 
 .railNavigation {
   flex-shrink: 0;
-  padding: var(--space-xs) var(--space-md) 0;
+  padding: var(--space-xs) var(--space-sm) 0;
 }
 
-.topNav {
+.topNav { display: grid; gap: 1px; }
+
+.topNav a.navItem[aria-current="page"] { font-weight: 500; }
+.topNav .navItem > svg { width: var(--icon-lg); height: var(--icon-lg); }
+
+.modalTools {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-xs);
+  margin-block-start: var(--space-sm);
 }
 
-.topNav .navItem {
-  position: relative;
-  justify-content: center;
-  gap: var(--space-2xs);
+.modalTools .iconBtn {
+  width: 100%;
   height: var(--control-lg);
-  padding: 0;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .modalTools .iconBtn { min-height: 44px; }
+  .modalTools .iconBtn::after { content: none; }
 }
 
 .navTree {
@@ -503,15 +471,15 @@ a.navItem:focus-visible,
 
 .inboxCount {
   position: absolute;
-  inset-block-start: calc(-1 * var(--space-2xs));
-  inset-inline-end: var(--space-2xs);
+  inset-block-start: 0;
+  inset-inline-start: calc(50% + var(--space-2xs));
   box-sizing: border-box;
   min-width: var(--icon-sm);
   padding-inline: var(--space-2xs);
   box-shadow: 0 0 0 2px var(--surface-sunk);
   border-radius: var(--radius-pill);
-  background: linear-gradient(var(--tag-default-bg), var(--tag-default-bg)), var(--surface-sunk);
-  color: var(--ink-2);
+  background: linear-gradient(var(--danger-wash), var(--danger-wash)), var(--surface-sunk);
+  color: var(--danger);
   font-size: var(--text-2xs);
   line-height: var(--icon-sm);
   font-weight: 600;
@@ -519,16 +487,12 @@ a.navItem:focus-visible,
   pointer-events: none;
 }
 
-.inboxCount[data-urgent] { background: linear-gradient(var(--danger-wash), var(--danger-wash)), var(--surface-sunk); color: var(--danger); }
+.inboxCount[data-urgent] { font-weight: 700; }
 
 .inboxCount[data-compact] {
-  inset-block-start: var(--space-xs);
-  inset-inline-end: var(--space-xs);
-  min-width: 0;
-  width: var(--space-xs);
-  height: var(--space-xs);
-  padding: 0;
-  background: currentColor;
+  inset-block-start: calc(-1 * var(--space-2xs));
+  inset-inline-start: auto;
+  inset-inline-end: calc(-1 * var(--space-xs));
 }
 
 .railNavigation .navItem > svg { flex: none; color: inherit; }

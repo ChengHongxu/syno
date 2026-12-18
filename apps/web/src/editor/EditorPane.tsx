@@ -113,6 +113,7 @@ interface Props {
   onNodesChanged?: () => void;
   /** 嵌入模式（用于 RecordPeek / RecordFullPage：隐藏页面身份头部、封面、主标题与 MiniToc） */
   embedded?: boolean;
+  statusPlacement?: "corner" | "inline";
   hideMiniToc?: boolean;
   /** 当前文档的在线主体列表变化时回调，用于侧栏的"Agent 在线" */
   onPresenceChange?: (present: PresenceEntry[]) => void;
@@ -239,6 +240,7 @@ const EditorPane = memo(function EditorPane({
   onSaved,
   readOnly = false,
   embedded = false,
+  statusPlacement = embedded ? "inline" : "corner",
   hideMiniToc = false,
   externalTitle,
   autoFocusTitle = false,
@@ -290,7 +292,7 @@ const EditorPane = memo(function EditorPane({
 
   const effectiveProps = nodeProps ?? nodeMeta?.props;
   const journalDate = !embedded && typeof effectiveProps?.journalDate === "string" ? effectiveProps.journalDate : undefined;
-  const journalDay = parseYmd(journalDate);
+  const validJournalDate = journalDate && parseYmd(journalDate) ? journalDate : undefined;
   const pageIcon = useMemo(() => readPageIcon(effectiveProps), [effectiveProps]);
   const pageCover = useMemo(() => readPageCover(effectiveProps), [effectiveProps]);
   const effectiveStyle = useMemo<PageStyle>(
@@ -852,6 +854,7 @@ const EditorPane = memo(function EditorPane({
     collab.status,
     collab.localReady,
     collab.saveState,
+    collab.showSlowSync,
   );
 
   return (
@@ -924,9 +927,9 @@ const EditorPane = memo(function EditorPane({
                 onUpdateProps={handleUpdateProps}
               />
             </Suspense>
-            {journalDate && journalDay && onOpenJournal && effectiveOpenNode && onDispatchAgent && (
+            {validJournalDate && onOpenJournal && effectiveOpenNode && onDispatchAgent && (
               <Suspense fallback={null}>
-                <JournalContextBar key={`${nodeId}:${journalDate}`} token={token} date={journalDate} weekday={journalDay.getDay()}
+                <JournalContextBar key={`${nodeId}:${validJournalDate}`} token={token} date={validJournalDate}
                   spaceId={nodeMeta.spaceId} onOpenJournal={onOpenJournal} onOpenRecord={effectiveOpenNode} onDispatchAgent={onDispatchAgent}
                   peekCloseSignal={journalPeekCloseSignal} onPeekChange={onJournalPeekChange} />
               </Suspense>
@@ -1164,7 +1167,7 @@ const EditorPane = memo(function EditorPane({
       )}
       {(actionNotice || syncBadge) && (
         <div
-          className={embedded ? styles.embeddedStatus : styles.statusBar}
+          className={statusPlacement === "inline" ? styles.embeddedStatus : styles.statusBar}
           role="status"
           aria-live="polite"
           aria-label="协作连接状态"
