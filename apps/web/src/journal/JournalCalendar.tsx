@@ -1,6 +1,6 @@
 import { Button, IconButton, Select } from "@syno/ui";
 import { useMemo, useState } from "react";
-import { CalendarIcon, SettingsIcon } from "../components/icons.tsx";
+import { CalendarIcon, SettingsIcon, Svg } from "../components/icons.tsx";
 import type { RecordRow } from "../editor/collection/RecordPeek.tsx";
 import { recordDisplayTitle } from "../editor/collection/optionUtils.ts";
 import { errText } from "../layout/shell/types.ts";
@@ -22,12 +22,12 @@ function MonthArrow({ next }: { next?: boolean }) {
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={next ? "m9 6 6 6-6 6" : "m15 6-6 6 6 6"} /></svg>;
 }
 
-export function MonthToolbar({ date, onDate, compact, onConfigure, onCollapse }: {
+export function MonthToolbar({ date, onDate, compact, onConfigure, fullCalendar }: {
   date: Date;
   onDate: (ymd: string) => void;
   compact?: boolean;
   onConfigure?: () => void;
-  onCollapse?: () => void;
+  fullCalendar?: { date: string; onOpen: () => void };
 }) {
   const year = date.getFullYear();
   const month = date.getMonth();
@@ -45,7 +45,8 @@ export function MonthToolbar({ date, onDate, compact, onConfigure, onCollapse }:
       <Button variant="ghost" size="sm" aria-label="回到今天" onClick={() => onDate(toLocalYmd())}>{compact ? "今" : "今天"}</Button>
       <IconButton size="sm" aria-label="下一月" title="下一月" onClick={() => onDate(monthDate(year, month + 1))}><MonthArrow next /></IconButton>
       {onConfigure && <IconButton size="sm" title="日记、日历与任务设置" aria-label="日记、日历与任务设置" onClick={onConfigure}><SettingsIcon /></IconButton>}
-      {onCollapse && <IconButton size="sm" title="收起月历" aria-label="收起月历" onClick={onCollapse}><MonthArrow next /></IconButton>}
+      {fullCalendar && <AppLink to={{ kind: "calendar", date: fullCalendar.date }} onClick={fullCalendar.onOpen}
+        className={styles.fullCalendar}>进入完整日历 <span aria-hidden>→</span></AppLink>}
     </div>
   </div>;
 }
@@ -62,9 +63,9 @@ export function useDiaryDates(items: JournalListItem[]) {
   }, [items]);
 }
 
-function JournalLink({ item, className }: { item: JournalListItem; className?: string }) {
+function JournalLink({ item }: { item: JournalListItem }) {
   const title = item.title.trim() || UNTITLED_PAGE_LABEL;
-  return <AppLink to={{ kind: "page", nodeId: item.id, spaceId: item.spaceId }} className={className} title={`${item.spaceName} · ${title}`}>{title}</AppLink>;
+  return <AppLink to={{ kind: "page", nodeId: item.id, spaceId: item.spaceId }} className={styles.journalEntry} title={`${item.spaceName} · ${title}`}>{title}</AppLink>;
 }
 
 export function MonthGrid({ month, selected, config, journals, tasks, compact, onSelect, onOpenJournal, actions }: {
@@ -95,7 +96,8 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
         const diaries = journals.get(ymd) ?? EMPTY_JOURNALS;
         const records = tasks.byDate.get(ymd) ?? EMPTY_TASKS;
         const sublabel = lunar ? getSolarTerm(ymd) || formatLunarDay(ymd) : "";
-        const label = `${ymd}${sublabel ? `，${sublabel}` : ""}，${diaries.length} 篇日记，${records.length} 项到期任务`;
+        const taskLabel = compact && !config?.taskCollectionId ? "" : `，${records.length} 项到期任务`;
+        const label = `${ymd}${sublabel ? `，${sublabel}` : ""}，${diaries.length} 篇日记${taskLabel}`;
         return <div key={ymd} className={styles.day} data-day={ymd} data-outside={outside || undefined}
           data-selected={ymd === selected || undefined} data-over={dragDate === ymd || undefined}
           onDoubleClick={(event) => {
@@ -128,7 +130,7 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
             </span>
           </button>
           {!compact && <div className={styles.entries}>
-            {diaries.slice(0, 1).map((diary) => <JournalLink key={diary.id} item={diary} className={styles.journalEntry} />)}
+            {diaries.slice(0, 1).map((diary) => <JournalLink key={diary.id} item={diary} />)}
             {records.slice(0, 2).map((record) => <button type="button" key={record.id} data-task-item
               className={styles.taskEntry} title={recordDisplayTitle(record)} data-done={tasks.isComplete(record) || undefined}
               draggable={!actions.busy(record.id)} onDragStart={(event) => {
@@ -148,31 +150,41 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
   </div>;
 }
 
-export function DaySummary({ date, journals, journalError, onOpenJournal, tasks, actions, compact }: {
+export function DaySummary({ date, journals, journalError, onOpenJournal, tasks, actions, hasTaskBoard, compact }: {
   date: string;
   journals: ReturnType<typeof useDiaryDates>;
   journalError?: unknown;
   onOpenJournal: OpenJournal;
   tasks: DatedTasks;
   actions: DayTaskActions;
+  hasTaskBoard?: boolean;
   compact?: boolean;
 }) {
   const diaries = journals.get(date) ?? EMPTY_JOURNALS;
   const entries = tasks.byDate.get(date) ?? EMPTY_TASKS;
   const day = parseYmd(date);
-  return <section className={styles.summary} aria-label="当日摘要">
+  const showTasks = !compact || hasTaskBoard;
+  const taskHeading = !compact || entries.length > 0;
+  return <section className={styles.summary} data-compact={compact || undefined} aria-label="当日摘要">
     <h2>{day ? `${day.getMonth() + 1}月${day.getDate()}日 周${WEEKDAYS[(day.getDay() + 6) % 7]}` : date}</h2>
     {Boolean(journalError) && <p className={styles.error} role="alert">{errText(journalError)}</p>}
-    {diaries.length ? <div className={styles.journalList}>{diaries.map((item) => <div className={styles.journalCard} key={item.id}>
-      <CalendarIcon />
-      <div><JournalLink item={item} /><span>{item.spaceName}</span></div>
-      <AppLink to={{ kind: "page", nodeId: item.id, spaceId: item.spaceId }} className={styles.inlineLink}>打开日记</AppLink>
-    </div>)}</div> : <Button size="sm" variant="secondary" onClick={() => onOpenJournal(date)}>
+    {diaries.length ? <div className={styles.journalList}>{diaries.map((item) => (
+      <AppLink to={{ kind: "page", nodeId: item.id, spaceId: item.spaceId }} className={styles.journalCard} key={item.id}>
+        <CalendarIcon />
+        <span className={styles.journalDetails}>
+          <strong>{item.title.trim() || UNTITLED_PAGE_LABEL}</strong>
+          <span>{item.spaceName}</span>
+          {item.excerpt && <span className={styles.journalExcerpt}>{item.excerpt}</span>}
+        </span>
+        <Svg><path d="M5 12h14m-6-6 6 6-6 6" /></Svg>
+      </AppLink>
+    ))}</div> : <Button size="sm" variant="secondary" onClick={() => onOpenJournal(date)}>
       新建这天日记
     </Button>}
-    <div className={styles.dueSection}>
-      <h3>到期任务</h3>
-      <DayTasks rows={entries} data={tasks} actions={actions} date={date} allowCreate={!compact} />
-    </div>
+    {showTasks && <div className={styles.dueSection}>
+      {taskHeading && <h3>到期任务</h3>}
+      <DayTasks rows={entries} data={tasks} actions={actions} date={date} allowCreate={!compact}
+        emptyLabel={compact ? "当日无到期任务" : undefined} />
+    </div>}
   </section>;
 }

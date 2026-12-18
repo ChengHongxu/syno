@@ -18,6 +18,10 @@ const SKIPPED_PROP_KEYS = new Set([
   "_revisionLabel",
   "viewConfig",
   "locked",
+  "journalFolder",
+  "journalPeriod",
+  "journalDate",
+  "synoTaskBoard",
 ]);
 
 /** 嵌套对象中常见的样式/展示噪音键 */

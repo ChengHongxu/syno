@@ -20,7 +20,7 @@
 .header,
 .toolbar { justify-content: space-between; }
 .header { padding-block-end: var(--space-sm); border-block-end: 1px solid var(--hairline); }
-.header h1 { margin: 0; color: var(--ink); font-size: var(--text-md); font-weight: 650; }
+.header h1 { margin: 0; color: var(--ink); font-size: var(--text-2xl); font-weight: 650; }
 .spaceFilter { width: 128px; }
 .spaceFilter :global(.select-label) { position: absolute; clip-path: inset(50%); }
 
@@ -48,6 +48,7 @@
 }
 
 .card:hover { background: var(--surface-sunk); }
+.card strong { font-weight: 600; }
 .card p { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
 .cardMeta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); color: var(--ink-2); font-size: var(--text-xs); }
 .message, .error { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }

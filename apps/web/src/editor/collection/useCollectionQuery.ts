@@ -30,16 +30,12 @@ function fetchPage(
   cursor?: string,
   fresh = false,
 ) {
-  const userFilters = buildFilterQueryParams(filters, query.filterCombinator);
-  const conditions = query.fixedFilters?.length ? {
-    filterGroup: { combinator: "and", rules: [...query.fixedFilters, ...(userFilters.filterGroup ? [userFilters.filterGroup] : userFilters.filters ?? [])] },
-  } : userFilters;
   return callOp<CollectionQueryResult>("collection.query", {
     collectionId: query.collectionId,
     limit: COLLECTION_PAGE_SIZE,
     cursor,
     sorts: query.sorts.length ? query.sorts : undefined,
-    ...conditions,
+    ...buildFilterQueryParams(filters, query.filterCombinator, query.fixedFilters),
   }, query.token, { fresh });
 }
 

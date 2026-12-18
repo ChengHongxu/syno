@@ -23,7 +23,7 @@ export default function TasksPage({ token, spaces, nodes, onConfigure, onOpenRec
   return <div className={styles.page} data-testid="journal-tasks-page">
     <header className={styles.header}>
       <div className={styles.controls}>
-        <h1>{collection?.taskCollectionTitle?.trim() || "任务"}</h1>
+        {collection ? <span className={styles.context}>任务数据库</span> : <h1>任务</h1>}
         {space && <Badge>{space.name}</Badge>}
       </div>
       {collection && <div className={styles.controls}>
@@ -35,7 +35,7 @@ export default function TasksPage({ token, spaces, nodes, onConfigure, onOpenRec
     </header>
     {config.error ? <p className={styles.error} role="alert">{errText(config.error)} <Button size="sm" onClick={() => void config.refresh()}>重试</Button></p>
       : !config.data ? <LoadingSkeleton label="正在读取任务设置" />
-      : !collection ? <TaskBoardSetup token={token} onConfigure={onConfigure} primary /> : (
+      : !collection ? <TaskBoardSetup token={token} onConfigure={onConfigure} /> : (
         <CollectionPane key={collection.taskCollectionId} collectionId={collection.taskCollectionId!} token={token}
           title={collection.taskCollectionTitle ?? ""}
           nodeProps={node?.props} onRecordsChanged={noop} onOpenRecordFullPage={onOpenRecord}

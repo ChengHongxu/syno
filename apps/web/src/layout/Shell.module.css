@@ -167,6 +167,7 @@
 .collapseBtn svg { width: 16px; height: 16px; }
 
 .iconBtn:hover,
+.iconBtn[aria-current="page"],
 .collapseBtn:hover {
   background: var(--hover);
   color: var(--ink);
@@ -240,7 +241,7 @@
 
 .topNav {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-xs);
 }
 
@@ -500,37 +501,37 @@ a.navItem:focus-visible,
   flex-shrink: 0;
 }
 
-.navStatusDot {
-  position: absolute;
-  inset-block-start: var(--space-2xs);
-  inset-inline-end: var(--space-2xs);
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--warn);
-  pointer-events: none;
-}
-
-.navStatusDot[data-urgent] { background: var(--danger); }
-
 .inboxCount {
+  position: absolute;
+  inset-block-start: calc(-1 * var(--space-2xs));
+  inset-inline-end: var(--space-2xs);
+  box-sizing: border-box;
+  min-width: var(--icon-sm);
   padding-inline: var(--space-2xs);
+  box-shadow: 0 0 0 1px var(--surface-sunk);
   border-radius: var(--radius-pill);
   background: var(--tag-default-bg);
   color: var(--ink-2);
   font-size: var(--text-2xs);
   line-height: var(--icon-sm);
   font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+
+.inboxCount[data-urgent] { background: var(--danger-wash); color: var(--danger); }
+
+.inboxCount[data-compact] {
+  inset-block-start: var(--space-xs);
+  inset-inline-end: var(--space-xs);
+  min-width: 0;
+  width: var(--space-xs);
+  height: var(--space-xs);
+  padding: 0;
+  background: currentColor;
 }
 
 .railNavigation .navItem > svg { flex: none; color: inherit; }
-
-.topNav .navItem > svg:has(+ .inboxCount) { width: var(--icon-md); }
-
-.shell[data-rail-collapsed="true"] .navStatusDot {
-  inset-block-start: 0;
-  inset-inline-end: 0;
-}
 
 .navIcon {
   flex-shrink: 0;

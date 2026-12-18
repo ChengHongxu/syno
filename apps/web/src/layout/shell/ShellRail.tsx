@@ -30,7 +30,6 @@ const NAV_ITEMS = [
   [{ kind: "home" }, "首页", HomeIcon],
   [{ kind: "calendar" }, "日历", CalendarIcon],
   [{ kind: "tasks" }, "任务", CheckSquareIcon],
-  [{ kind: "inbox" }, "收件箱", InboxIcon],
   [{ kind: "graph" }, "知识图谱", GraphIcon],
   [{ kind: "agents" }, "Agents", AgentIcon],
 ] as const;
@@ -49,7 +48,7 @@ interface ShellRailProps extends SidebarTreeProps {
   onOpenSearch: () => void;
   onOpenCapture: () => void;
   onOpenWorkspaceOverlay: (event: MouseEvent<HTMLAnchorElement>) => void;
-  currentView: typeof NAV_ITEMS[number][0]["kind"] | "document" | "space" | "settings";
+  currentView: typeof NAV_ITEMS[number][0]["kind"] | "inbox" | "document" | "space" | "settings";
   onOpenTrash: () => void;
   inboxCounts: InboxCounts;
   settingsActive: boolean;
@@ -83,6 +82,14 @@ export default memo(function ShellRail({
       <BoltIcon />
     </button>
   );
+  const inbox = <AppLink to={{ kind: "inbox" }} className={collapsed ? styles.navItem : styles.iconBtn}
+    data-testid="sidebar-inbox" aria-current={currentView === "inbox" ? "page" : undefined} aria-haspopup="dialog"
+    aria-label={inboxLabel} title={inboxHint ? `${inboxLabel} (${inboxHint})` : inboxLabel} onClick={onOpenWorkspaceOverlay}>
+    <InboxIcon />
+    {total > 0 && <span className={styles.inboxCount} data-compact={collapsed || undefined} data-urgent={failedTasks > 0 || undefined} aria-hidden>
+      {!collapsed && (total > 99 ? "99+" : total)}
+    </span>}
+  </AppLink>;
   return (
     <aside className={styles.rail} aria-label="工作区侧栏">
         {!collapsed && !narrow && (
@@ -126,6 +133,7 @@ export default memo(function ShellRail({
               <span className={styles.workspaceName}>{workspaceName}</span>
             </div>
             {capture(false)}
+            {inbox}
           </>}
           <button type="button" className={styles.collapseBtn} onClick={onToggleRail}
             title={collapseTitle} aria-label={collapseLabel} aria-expanded={narrow || !collapsed}>
@@ -145,6 +153,7 @@ export default memo(function ShellRail({
                 <SearchIcon />
               </button>
               {capture(true)}
+              {inbox}
               {tree.spaces.length > 0 && <Suspense fallback={null}>
                 <SpaceSwitcher spaces={tree.spaces} selectedId={tree.defaultSpaceId} onNavigate={tree.onNavigate} />
               </Suspense>}
@@ -154,21 +163,17 @@ export default memo(function ShellRail({
           <div className={collapsed ? styles.navSection : styles.topNav} data-testid="sidebar-top-nav">
             {NAV_ITEMS.map(([to, label, Icon]) => {
               const { kind } = to;
-              const inbox = kind === "inbox";
-              const overlay = inbox || kind === "graph" || kind === "agents";
-              const navShortcut = inbox ? inboxHint : kind === "graph" ? graphHint
+              const overlay = kind === "graph" || kind === "agents";
+              const navShortcut = kind === "graph" ? graphHint
                 : kind === "calendar" ? calendarHint : kind === "tasks" ? tasksHint : "";
-              const baseLabel = inbox ? inboxLabel : label;
-              const navTitle = navShortcut ? `${baseLabel} (${navShortcut})` : baseLabel;
+              const navTitle = navShortcut ? `${label} (${navShortcut})` : label;
               return (
                 <AppLink key={kind} to={to} className={styles.navItem} data-testid={`sidebar-${kind}`}
                   aria-current={currentView === kind ? "page" : undefined}
                   aria-haspopup={overlay ? "dialog" : undefined}
-                  aria-label={baseLabel} title={navTitle}
+                  aria-label={label} title={navTitle}
                   onClick={overlay ? onOpenWorkspaceOverlay : tree.onNavigate}>
                   <Icon />
-                  {inbox && total > 0 && !collapsed && <span className={styles.inboxCount} aria-hidden>{total > 99 ? "99+" : total}</span>}
-                  {inbox && total > 0 && <span className={styles.navStatusDot} data-urgent={failedTasks > 0 || undefined} aria-hidden />}
                 </AppLink>
               );
             })}

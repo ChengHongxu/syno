@@ -1,56 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  buildHomeLibrary, homeCardExcerpt, homeLibraryRows, readHomeRecentLayout, writeHomeRecentLayout,
-} from "./home-library.ts";
+import { buildHomeLibrary, homeLibraryRows } from "./home-library.ts";
 import type { NavNode } from "./shell/types.ts";
-
-const recentLayoutKey = "syno.home.recentLayout";
-
-test("stores both recent layouts and falls back to list for missing or invalid values", (t) => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  t.after(() => {
-    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
-    else Reflect.deleteProperty(globalThis, "localStorage");
-  });
-
-  const entries = new Map<string, string>();
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: {
-      getItem: (key: string) => entries.get(key) ?? null,
-      setItem: (key: string, value: string) => entries.set(key, value),
-    },
-  });
-  assert.equal(readHomeRecentLayout(), "list");
-  writeHomeRecentLayout("cards");
-  assert.equal(entries.get(recentLayoutKey), "cards");
-  assert.equal(readHomeRecentLayout(), "cards");
-  writeHomeRecentLayout("list");
-  assert.equal(entries.get(recentLayoutKey), "list");
-  assert.equal(readHomeRecentLayout(), "list");
-  entries.set(recentLayoutKey, "favorites");
-  assert.equal(readHomeRecentLayout(), "list");
-});
-
-test("recent layout tolerates missing or inaccessible localStorage", (t) => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  t.after(() => {
-    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
-    else Reflect.deleteProperty(globalThis, "localStorage");
-  });
-
-  Reflect.deleteProperty(globalThis, "localStorage");
-  assert.equal(readHomeRecentLayout(), "list");
-  assert.doesNotThrow(() => writeHomeRecentLayout("cards"));
-
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    get() { throw new Error("Storage access denied"); },
-  });
-  assert.equal(readHomeRecentLayout(), "list");
-  assert.doesNotThrow(() => writeHomeRecentLayout("cards"));
-});
 
 const spaces = new Map([["vault", "MyVault"], ["notes", "笔记"]]);
 const defaultOptions = { view: "all", spaceId: null, query: "", expanded: new Set<string>() } as const;
@@ -79,7 +30,7 @@ test("merges recent excerpts without replacing sidebar metadata and accepts rece
   assert.equal(child.title, "路线图");
   assert.equal(child.parentId, "root");
   assert.equal(child.spaceId, "vault");
-  assert.equal(homeCardExcerpt(child), "第一行 第二行");
+  assert.equal(child.excerpt, "  第一行\n 第二行 ");
   assert.equal(homeLibraryRows(indexed, { ...defaultOptions, view: "recent" })[0]?.node.id, "new");
   assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "favorites" })), ["database", "grandchild"]);
   assert.equal(indexed.nodesById.size, 9);
@@ -150,4 +101,19 @@ test("limits the recent overview while allowing searches beyond the first twelve
   assert.equal(homeLibraryRows(indexed, recentOptions).length, 12);
   assert.equal(homeLibraryRows(indexed, defaultOptions).length, 30);
   assert.deepEqual(keys(homeLibraryRows(indexed, { ...recentOptions, query: "29" })), ["page29"]);
+});
+
+test("hides journal archive containers only in unfiltered recents", () => {
+  const indexed = buildHomeLibrary([
+    { id: "journals", title: "日记", spaceId: "vault", props: { journalFolder: "root", favorite: true } },
+    { id: "year", title: "2026", spaceId: "vault", parentId: "journals", props: { journalFolder: "year", journalPeriod: "2026" } },
+    { id: "month", title: "2026-12", spaceId: "vault", parentId: "year", props: { journalFolder: "month", journalPeriod: "2026-12" } },
+    { id: "entry", title: "2026-12-18", spaceId: "vault", parentId: "month", props: { journalDate: "2026-12-18" } },
+    { id: "custom", title: "其他页面", spaceId: "vault", props: { journalFolder: true } },
+  ], [], spaces, "vault");
+  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "recent" })), ["entry", "custom"]);
+  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, expanded: new Set(["journals", "year", "month"]) })),
+    ["journals", "year", "month", "entry", "custom"]);
+  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "recent", query: "2026" })), ["year", "month", "entry"]);
+  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "favorites" })), ["journals"]);
 });

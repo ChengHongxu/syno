@@ -4,7 +4,7 @@ const DAY_MS = 86_400_000;
 
 const LUNAR_DAYS = "初一 初二 初三 初四 初五 初六 初七 初八 初九 初十 十一 十二 十三 十四 十五 十六 十七 十八 十九 二十 廿一 廿二 廿三 廿四 廿五 廿六 廿七 廿八 廿九 三十".split(" ");
 let lunarFormatter: Intl.DateTimeFormat | null | undefined;
-export function formatLunarDay(ymd: string): string {
+export function formatLunarDay(ymd: string, includeMonth = false): string {
   const date = parseYmd(ymd);
   if (!date) return "";
   try {
@@ -13,6 +13,7 @@ export function formatLunarDay(ymd: string): string {
     const parts = lunarFormatter.formatToParts(date);
     const day = Number(parts.find(({ type }) => type === "day")?.value);
     const month = parts.find(({ type }) => type === "month")?.value ?? "";
+    if (includeMonth) return `${month}${LUNAR_DAYS[day - 1] ?? ""}`;
     return day === 1 ? month.replace(/十一月$/, "冬月").replace(/十二月$/, "腊月") : LUNAR_DAYS[day - 1] ?? "";
   } catch {
     return "";

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { appendUniqueRows } from "../editor/collection/appendUniqueRows.ts";
+import { buildFilterQueryParams, toQueryFilters } from "../editor/collection/FilterPanel.tsx";
 import { callOp } from "../lib/api.ts";
 import { useOpQuery } from "../state/queryStore.ts";
 import type { AgentDispatchDetail } from "../layout/shell/types.ts";
 import type { Field, RecordRow } from "../editor/collection/RecordPeek.tsx";
 import type { SavedViewSpec } from "../editor/collection/optionUtils.ts";
 import { addDaysYmd, completionOptions, taskDueYmd, type JournalConfigView, type JournalListItem } from "./calendar-utils.ts";
+import { findHomeTaskView, homeTaskFilters } from "./home-task-filters.ts";
 
 export type OpenJournal = (date: string, spaceId?: string) => void;
 export interface JournalActions {
@@ -32,6 +34,27 @@ export function useJournalConfig(token: string) {
 export function useJournalRange(token: string, from: string, to: string, spaceId?: string, includeExcerpt = false) {
   const query = useOpQuery<{ items: JournalListItem[] }>("journal.listRange", { from, to, spaceId, includeExcerpt, limit: 400 }, token);
   return { ...query, items: query.error ? NO_JOURNALS : query.data?.items ?? NO_JOURNALS };
+}
+
+export function useTaskCollectionPage(token: string, collectionId: string | null | undefined) {
+  return useOpQuery<TaskCollectionPage>("collection.query", { collectionId, limit: 1 }, collectionId ? token : null);
+}
+
+export function useDailyTaskCount(token: string, config: JournalConfigView | undefined, date: string): number {
+  const collectionId = config?.taskCollectionId;
+  const dueFieldId = config?.taskDueDateFieldId;
+  const { data: details } = useTaskCollectionPage(token, dueFieldId ? collectionId : null);
+  const conditions = useMemo(() => {
+    if (!details || !dueFieldId) return;
+    const status = details.fields.find(({ id }) => id === config?.taskStatusFieldId);
+    const saved = findHomeTaskView(details.savedViews, "today");
+    const { filters, combinator, fixedFilters } = homeTaskFilters("today", saved, status, dueFieldId, date);
+    return buildFilterQueryParams(toQueryFilters(filters, details.fields), combinator, fixedFilters);
+  }, [details, config?.taskStatusFieldId, dueFieldId, date]);
+  const { data } = useOpQuery<{ total: number }>("collection.query", {
+    collectionId, limit: 1, ...conditions,
+  }, conditions ? token : null);
+  return data?.total ?? 0;
 }
 
 export function useDatedTasks(token: string, config: JournalConfigView | undefined, from: string, to: string) {

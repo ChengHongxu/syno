@@ -81,17 +81,18 @@ export function useDayTaskActions(token: string, config: JournalConfigView | und
 
 export type DayTaskActions = ReturnType<typeof useDayTaskActions>;
 
-export function DayTasks({ rows, data, actions, date, allowCreate = false, showEmpty = true }: {
+export function DayTasks({ rows, data, actions, date, allowCreate = false, showEmpty = true, emptyLabel = "没有到期任务" }: {
   rows: RecordRow[];
   data: DatedTasks;
   actions: DayTaskActions;
   date: string;
   allowCreate?: boolean;
   showEmpty?: boolean;
+  emptyLabel?: string;
 }) {
   return <>
     {Boolean(data.error) && <p className={styles.error} role="alert">{errText(data.error)} <Button variant="ghost" size="sm" onClick={() => void data.refresh({ fresh: true })}>重试</Button></p>}
-    {showEmpty && !rows.length && !data.error && <p className={styles.empty}>{data.loading ? "正在加载任务…" : "没有到期任务"}</p>}
+    {showEmpty && !rows.length && !data.error && <p className={styles.empty}>{data.loading ? "正在加载任务…" : emptyLabel}</p>}
     {rows.length > 0 && <ul className={styles.taskList}>
       {rows.map((record) => {
         const done = data.isComplete(record);

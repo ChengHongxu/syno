@@ -215,12 +215,14 @@ export type QueryFilters = ReturnType<typeof toQueryFilters>;
 export function buildFilterQueryParams(
   queryFilters: QueryFilters,
   combinator: FilterCombinator = "and",
-): { filters?: QueryFilters; filterGroup?: { combinator: FilterCombinator; rules: QueryFilters } } {
-  if (queryFilters.length === 0) return {};
-  if (combinator === "or" && queryFilters.length > 1) {
-    return { filterGroup: { combinator: "or", rules: queryFilters } };
+  fixedFilters?: QueryFilters,
+) {
+  const group = combinator === "or" && queryFilters.length > 1 ? { combinator: "or", rules: queryFilters } : undefined;
+  if (fixedFilters?.length) {
+    return { filterGroup: { combinator: "and", rules: [...fixedFilters, ...(group ? [group] : queryFilters)] } };
   }
-  return { filters: queryFilters };
+  if (group) return { filterGroup: group };
+  return queryFilters.length ? { filters: queryFilters } : {};
 }
 
 /** 规则是否真的在过滤（有值，或者是「为空 / 不为空」） */

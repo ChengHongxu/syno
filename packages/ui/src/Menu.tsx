@@ -2,7 +2,9 @@ import React from 'react';
 import { Button, type ButtonProps } from './Button';
 
 export function getMenuItems(menu: HTMLElement) {
-  return Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])'));
+  return Array.from(menu.querySelectorAll<HTMLElement>(
+    ':is([role="menuitem"], [role="menuitemcheckbox"]):not(:disabled):not([aria-disabled="true"])',
+  ));
 }
 
 export const Menu = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(

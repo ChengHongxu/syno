@@ -1417,10 +1417,12 @@ export default function Shell({ token, onLogout }: Props) {
                   defaultSpaceId={defaultSpaceId}
                   spaces={spaces}
                   nodes={nodes}
+                  nodesById={nodesById}
                   inboxCounts={inboxCounts}
                   creating={creating}
                   onCreateDoc={createDoc}
                   onCreateCollection={createCollection}
+                  onOpenPages={() => openSearchPalette("title")}
                   onOpenCapture={(spaceId) => setCapture({ spaceId })}
                   onOpenJournal={openJournalByDate}
                   onOpenRecord={openById}

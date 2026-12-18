@@ -234,3 +234,15 @@ test("recordPropsToPlainText 与 buildNodePlainText 精准抽取业务字段并�
   assert.equal(buildNodePlainText(null, { customer: "星河金融科技" }), "星河金融科技");
   assert.equal(buildNodePlainText(null, { icon: "📄" }), null);
 });
+
+test("日记与任务系统属性不进入可检索纯文本", () => {
+  for (const props of [
+    { journalFolder: "root" },
+    { journalFolder: "year", journalPeriod: "2026" },
+    { journalFolder: "month", journalPeriod: "2026-12" },
+    { journalDate: "2026-12-18", synoTaskBoard: true },
+  ]) {
+    assert.equal(recordPropsToPlainText(props), "");
+    assert.equal(buildNodePlainText(normalizeTree([], "human-1"), props), "");
+  }
+});

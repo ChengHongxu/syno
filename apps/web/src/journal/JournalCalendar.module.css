@@ -11,8 +11,17 @@
   justify-content: space-between;
 }
 
-.monthToolbar[data-compact] { gap: var(--space-2xs); }
+.monthToolbar[data-compact] { gap: var(--space-sm); }
 .monthToolbar[data-compact] .toolbarActions { gap: var(--space-2xs); }
+.fullCalendar {
+  margin-inline-start: var(--space-xs);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.fullCalendar:hover { color: var(--ink); text-decoration: underline; }
+
 .monthPicker :global(.select-label) {
   position: absolute;
   clip-path: inset(50%);
@@ -24,6 +33,7 @@
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   min-width: 0;
+  overflow: hidden;
   border-block-start: 1px solid var(--hairline);
   border-inline-start: 1px solid var(--hairline);
   border-radius: var(--radius-md);
@@ -88,7 +98,7 @@
 .dayButton[aria-current='date'] .dayNumber {
   background: var(--tag-blue-bg);
   color: var(--tag-blue-ink);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .lunar {
@@ -142,12 +152,12 @@
 .journalEntry { background: var(--tag-teal-bg); color: var(--tag-teal-ink); }
 .taskEntry { background: var(--tag-orange-bg); color: var(--tag-orange-ink); }
 .taskEntry[data-done], .taskTitle[data-done] { text-decoration: line-through; }
-.more, .inlineLink { color: var(--ink-2); }
-.journalEntry:hover, .taskEntry:hover, .inlineLink:hover, .more:hover { text-decoration: underline; }
+.more { color: var(--ink-2); }
+.journalEntry:hover, .taskEntry:hover, .more:hover { text-decoration: underline; }
 
 .grid[data-compact] .day { min-height: 0; }
-.grid[data-compact] .dayButton { flex-direction: column; flex-wrap: nowrap; gap: 0; text-align: center; }
-.grid[data-compact] .lunar { width: 100%; min-height: var(--space-lg); line-height: 1.25; }
+.grid[data-compact] .dayButton { flex-direction: column; flex-wrap: nowrap; gap: var(--space-2xs); text-align: center; }
+.grid[data-compact] .lunar { width: 100%; line-height: 1.25; }
 .grid[data-compact] .dots { display: flex; }
 
 .summary,
@@ -160,12 +170,17 @@
   justify-items: start;
 }
 
+.summary[data-compact] {
+  block-size: min(12rem, 25dvh);
+  overflow-y: auto;
+}
+
 .summary h2,
 .dueSection h3 {
   margin: 0;
   color: var(--ink);
   font-size: var(--text-md);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .dueSection,
@@ -184,22 +199,25 @@
   min-width: 0;
   gap: var(--space-sm);
   padding: var(--space-sm);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--hairline-soft);
   border-radius: var(--radius-md);
   color: var(--ink-2);
+  text-decoration: none;
 }
 
-.journalCard > div { display: grid; flex: 1; min-width: 0; }
-.journalCard > div > a,
-.journalCard > div > span {
+.journalCard:hover { background: var(--hover); }
+.journalCard:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.journalCard > svg { flex: none; }
+.journalDetails { display: grid; flex: 1; min-width: 0; }
+.journalDetails > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.journalCard > div > a { color: var(--ink); }
-.journalCard > div > span, .inlineLink { font-size: var(--text-xs); }
-.inlineLink { white-space: nowrap; }
+.journalDetails strong { color: var(--ink); font-weight: 600; }
+.journalDetails > span { font-size: var(--text-xs); }
+.journalDetails > .journalExcerpt { margin-block-start: var(--space-xs); }
 
 .taskList {
   display: grid;
