@@ -1,5 +1,5 @@
-import { dismissOverlayOnEscape, registerOverlay } from "@syno/ui";
-import { Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { dismissOverlayOnEscape, OverlayContext, registerOverlay } from "@syno/ui";
+import { Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EditableRecordTags } from "./RecordTags.tsx";
 import { DISPATCH_TASK_LABEL } from "../../lib/domain-labels.ts";
@@ -123,6 +123,7 @@ export function RecordPeek({
   onNext?: () => void;
 }) {
   const overlayId = useId();
+  const parentId = useContext(OverlayContext);
   const backdropRef = useRef<HTMLDivElement>(null);
   const peekRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -141,30 +142,32 @@ export function RecordPeek({
     });
   };
 
+  const blurAndClose = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && peekRef.current?.contains(active)) active.blur();
+    onClose();
+  }, [onClose]);
+
   const hasRecord = Boolean(record);
   useLayoutEffect(() => {
     const content = peekRef.current;
     if (!content) return;
     const active = document.activeElement;
     if (!openerRef.current && active instanceof HTMLElement) openerRef.current = active;
-    const unregister = registerOverlay({ id: overlayId, content, layer: backdropRef.current ?? content, opener: openerRef.current });
+    const unregister = registerOverlay({ id: overlayId, parentId, content, layer: backdropRef.current ?? content, opener: openerRef.current });
     closeRef.current?.focus({ preventScroll: true });
     return unregister;
-  }, [overlayId, hasRecord, mode]);
+  }, [overlayId, parentId, hasRecord, mode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (document.querySelector(".tippy-box")) return;
-      dismissOverlayOnEscape(overlayId, e, () => {
-        const active = document.activeElement;
-        if (active instanceof HTMLElement && peekRef.current?.contains(active)) active.blur();
-        onClose();
-      });
+      dismissOverlayOnEscape(overlayId, e, blurAndClose);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [overlayId, onClose]);
+  }, [overlayId, blurAndClose]);
 
   if (!record) return null;
 
@@ -444,21 +447,21 @@ export function RecordPeek({
   );
 
   return createPortal(
-    mode === "center" ? (
-      <div
-        ref={backdropRef}
-        className={styles.centerBackdrop}
-        data-over-modal={overModal || undefined}
-        data-testid="peek-center-backdrop"
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
-      >
-        {panel}
-      </div>
-    ) : (
-      panel
-    ),
+    <OverlayContext.Provider value={overlayId}>
+      {mode === "center" ? (
+        <div
+          ref={backdropRef}
+          className={styles.centerBackdrop}
+          data-over-modal={overModal || undefined}
+          data-testid="peek-center-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) blurAndClose();
+          }}
+        >
+          {panel}
+        </div>
+      ) : panel}
+    </OverlayContext.Provider>,
     document.body,
   );
 }

@@ -508,9 +508,9 @@ a.navItem:focus-visible,
   box-sizing: border-box;
   min-width: var(--icon-sm);
   padding-inline: var(--space-2xs);
-  box-shadow: 0 0 0 1px var(--surface-sunk);
+  box-shadow: 0 0 0 2px var(--surface-sunk);
   border-radius: var(--radius-pill);
-  background: var(--tag-default-bg);
+  background: linear-gradient(var(--tag-default-bg), var(--tag-default-bg)), var(--surface-sunk);
   color: var(--ink-2);
   font-size: var(--text-2xs);
   line-height: var(--icon-sm);
@@ -519,7 +519,7 @@ a.navItem:focus-visible,
   pointer-events: none;
 }
 
-.inboxCount[data-urgent] { background: var(--danger-wash); color: var(--danger); }
+.inboxCount[data-urgent] { background: linear-gradient(var(--danger-wash), var(--danger-wash)), var(--surface-sunk); color: var(--danger); }
 
 .inboxCount[data-compact] {
   inset-block-start: var(--space-xs);

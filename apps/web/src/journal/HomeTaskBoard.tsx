@@ -1,7 +1,7 @@
 import { Button, Tabs } from "@syno/ui";
 import { Suspense, lazy, useMemo, useState } from "react";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { CheckSquareIcon } from "../components/icons.tsx";
+import { CheckSquareIcon, ExternalLinkIcon, SettingsIcon } from "../components/icons.tsx";
 import type { ViewQueryProps } from "../editor/collection/CollectionPane.tsx";
 import type { SavedViewSpec, OptionItem } from "../editor/collection/optionUtils.ts";
 import type { CollectionPrincipal } from "../editor/collection/TableCell.tsx";
@@ -13,6 +13,7 @@ import { toLocalYmd } from "./calendar-utils.ts";
 import { findHomeTaskView, homeTaskFilters, HOME_TASK_VIEWS, type HomeTaskView } from "./home-task-filters.ts";
 import { TaskBoardSetup } from "./TaskBoardSetup.tsx";
 import { useJournalConfig, useTaskCollectionPage, type JournalActions } from "./useJournalData.ts";
+import controls from "../layout/HomeControls.module.css";
 import styles from "./HomeTaskBoard.module.css";
 
 const KanbanView = lazy(() => import("../editor/collection/KanbanView.tsx"));
@@ -60,17 +61,17 @@ export default function HomeTaskBoard({ token, onConfigure, onOpenRecord, onDisp
       onDispatchAgent({ ...detail, spaceId: config.data?.taskCollectionSpaceId }),
   };
 
-  return <section className={styles.section} aria-labelledby="home-tasks-title" data-testid="home-task-board">
-    <h2 className={styles.title} id="home-tasks-title"><CheckSquareIcon /> 任务</h2>
+  return <section className={controls.section} aria-labelledby="home-tasks-title" data-testid="home-task-board">
+    <h2 className={controls.sectionTitle} id="home-tasks-title"><CheckSquareIcon /> 任务</h2>
     {error ? <p className={styles.error} role="alert">{errText(error)} <Button size="sm" onClick={() => void (config.error ? config.refresh() : details.refresh())}>重试</Button></p>
       : !config.data || (collectionId && !details.data) ? <LoadingSkeleton label="正在读取任务数据库" />
       : !collectionId ? <TaskBoardSetup token={token} onConfigure={onConfigure} home />
-      : <div className={styles.board}>
-        <div className={styles.header}>
+      : <div className={`${controls.surface} ${controls.section}`}>
+        <div className={controls.sectionHeader}>
           <Tabs aria-label="任务视图" options={HOME_TASK_VIEWS} value={view} onChange={setView} />
-          <div className={styles.controls}>
-            <Button type="button" variant="ghost" size="sm" onClick={onConfigure}>配置</Button>
-            <AppLink to={{ kind: "tasks", viewId: saved?.id }} className={styles.link}>全屏 <span aria-hidden>→</span></AppLink>
+          <div className={controls.actions}>
+            <Button type="button" variant="ghost" className={controls.tool} iconLeft={<SettingsIcon />} onClick={onConfigure}>配置</Button>
+            <AppLink to={{ kind: "tasks", viewId: saved?.id }} className={controls.tool}><ExternalLinkIcon /> 全屏</AppLink>
           </div>
         </div>
         <Suspense fallback={<LoadingSkeleton label="正在加载任务视图" />}>

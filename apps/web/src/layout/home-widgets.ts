@@ -1,6 +1,5 @@
 export const HOME_WIDGETS = [
-  { id: "greeting", label: "问候", enabled: true },
-  { id: "today", label: "今日", enabled: true },
+  { id: "greeting", label: "问候与今日", enabled: true },
   { id: "recent", label: "最近编辑", enabled: true },
   { id: "tasks", label: "任务", enabled: true },
   { id: "inbox", label: "待我处理", enabled: true },
@@ -27,4 +26,14 @@ export function readHomeWidgets(): HomeWidgets {
 
 export function writeHomeWidgets(widgets: HomeWidgets): void {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(widgets)); } catch { /* keep the current session settings */ }
+}
+
+const CALENDAR_PIN_KEY = "syno.home.calendarPinned";
+
+export function readHomeCalendarPinned(): boolean {
+  try { return localStorage.getItem(CALENDAR_PIN_KEY) === "true"; } catch { return false; }
+}
+
+export function writeHomeCalendarPinned(pinned: boolean): void {
+  try { localStorage.setItem(CALENDAR_PIN_KEY, String(pinned)); } catch { /* keep the current session setting */ }
 }

@@ -17,7 +17,8 @@ export type { SelectProps, SelectOption } from './Select';
 
 export { Modal, ModalShell, Drawer, DialogFooter } from './Modal';
 export type { ModalProps, DialogFooterProps } from './Modal';
-export { registerOverlay, dismissOverlayOnEscape } from './overlayStack';
+export { OverlayContext } from './overlayContext';
+export { registerOverlay, dismissOverlayOnEscape, hasOpenOverlay, isTopOverlay } from './overlayStack';
 
 export { Toast, ToastContainer, toast } from './Toast';
 export type { ToastProps } from './Toast';

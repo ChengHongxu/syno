@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dismissOverlayOnEscape, isTopOverlay, registerOverlay } from './overlayStack.ts';
+import { dismissOverlayOnEscape, hasOpenOverlay, isTopOverlay, registerOverlay } from './overlayStack.ts';
 
 function fixture(t: test.TestContext) {
   const body = { style: { overflow: 'scroll' } } as HTMLElement;
@@ -58,14 +58,17 @@ test('one Escape dismisses only the top even when removing it synchronously', t 
 
 test('closing a modal child releases the scroll lock while a nonmodal parent stays open', t => {
   const { body, registerParent, registerChild } = fixture(t);
+  assert.equal(hasOpenOverlay(), false);
   const removeParent = registerParent(false);
   assert.equal(body.style.overflow, 'scroll');
   const removeChild = registerChild();
   assert.equal(body.style.overflow, 'hidden');
   removeChild();
   assert.equal(isTopOverlay('parent'), true);
+  assert.equal(hasOpenOverlay(), true);
   assert.equal(body.style.overflow, 'scroll');
   removeParent();
+  assert.equal(hasOpenOverlay(), false);
 });
 
 test('removing modal overlays out of order keeps the lock until the last holder leaves', t => {

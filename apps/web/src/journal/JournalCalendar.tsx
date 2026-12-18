@@ -1,5 +1,5 @@
 import { Button, IconButton, Select } from "@syno/ui";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CalendarIcon, SettingsIcon, Svg } from "../components/icons.tsx";
 import type { RecordRow } from "../editor/collection/RecordPeek.tsx";
 import { recordDisplayTitle } from "../editor/collection/optionUtils.ts";
@@ -22,12 +22,11 @@ function MonthArrow({ next }: { next?: boolean }) {
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={next ? "m9 6 6 6-6 6" : "m15 6-6 6 6 6"} /></svg>;
 }
 
-export function MonthToolbar({ date, onDate, compact, onConfigure, fullCalendar }: {
+export function MonthToolbar({ date, onDate, compact, onConfigure }: {
   date: Date;
   onDate: (ymd: string) => void;
   compact?: boolean;
   onConfigure?: () => void;
-  fullCalendar?: { date: string; onOpen: () => void };
 }) {
   const year = date.getFullYear();
   const month = date.getMonth();
@@ -45,8 +44,6 @@ export function MonthToolbar({ date, onDate, compact, onConfigure, fullCalendar 
       <Button variant="ghost" size="sm" aria-label="回到今天" onClick={() => onDate(toLocalYmd())}>{compact ? "今" : "今天"}</Button>
       <IconButton size="sm" aria-label="下一月" title="下一月" onClick={() => onDate(monthDate(year, month + 1))}><MonthArrow next /></IconButton>
       {onConfigure && <IconButton size="sm" title="日记、日历与任务设置" aria-label="日记、日历与任务设置" onClick={onConfigure}><SettingsIcon /></IconButton>}
-      {fullCalendar && <AppLink to={{ kind: "calendar", date: fullCalendar.date }} onClick={fullCalendar.onOpen}
-        className={styles.fullCalendar}>进入完整日历 <span aria-hidden>→</span></AppLink>}
     </div>
   </div>;
 }
@@ -81,6 +78,7 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
 }) {
   const [dragDate, setDragDate] = useState<string>();
   const [dragged, setDragged] = useState<string>();
+  const firstClickDayRef = useRef<string | undefined>(undefined);
   const today = toLocalYmd();
   const year = month.getFullYear();
   const monthIndex = month.getMonth();
@@ -100,7 +98,11 @@ export function MonthGrid({ month, selected, config, journals, tasks, compact, o
         const label = `${ymd}${sublabel ? `，${sublabel}` : ""}，${diaries.length} 篇日记${taskLabel}`;
         return <div key={ymd} className={styles.day} data-day={ymd} data-outside={outside || undefined}
           data-selected={ymd === selected || undefined} data-over={dragDate === ymd || undefined}
+          onClick={(event) => {
+            if (event.detail === 1) firstClickDayRef.current = ymd;
+          }}
           onDoubleClick={(event) => {
+            if (event.detail > 0 && firstClickDayRef.current !== ymd) return;
             if (event.target instanceof Element && event.target.closest("a, [data-task-item]")) return;
             onOpenJournal(ymd);
           }}

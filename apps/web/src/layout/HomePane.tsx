@@ -1,28 +1,30 @@
-import { Button, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, Modal } from "@syno/ui";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Button, DropdownMenu, MenuItem, MenuLabel, MenuSeparator, Tabs, Tooltip } from "@syno/ui";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { TASK_STATUS_LABEL, type AgentTaskView } from "../agents/agent-tasks.ts";
 import { LoadingSkeleton } from "../components/LoadingSkeleton.tsx";
-import { AgentIcon, BoltIcon, CalendarIcon, CheckIcon, FileDocIcon, HistoryIcon, TableIcon } from "../components/icons.tsx";
+import { AgentIcon, BoltIcon, CalendarIcon, CheckIcon, EditIcon, ExternalLinkIcon, FileDocIcon, HistoryIcon, TableIcon } from "../components/icons.tsx";
+import { acquireProtectedImageUrl, isProtectedFileUrl } from "../editor/blocks/imageUpload.ts";
 import { formatLunarDay } from "../journal/lunar.ts";
 import { toLocalYmd } from "../journal/local-date.ts";
-import { useDailyTaskCount, useJournalConfig, useJournalRange, type JournalActions } from "../journal/useJournalData.ts";
+import { useDailyTaskCount, useJournalConfig, type JournalActions } from "../journal/useJournalData.ts";
 import { getCachedPrincipalSelf, getPrincipalSelf } from "../lib/api.ts";
-import { DISPATCH_TASK_LABEL, UNTITLED_PAGE_LABEL } from "../lib/domain-labels.ts";
-import { formatRelativeTimeZh } from "../lib/page-identity.ts";
+import { DISPATCH_TASK_LABEL } from "../lib/domain-labels.ts";
+import { formatRelativeTimeZh, readPageCover, readPageIcon } from "../lib/page-identity.ts";
 import type { InboxCounts } from "../proposals/ProposalInbox.tsx";
 import { AppLink } from "../router/AppLink.tsx";
 import { useWorkspacePresence } from "../state/presenceStore.ts";
 import { useOpQuery } from "../state/queryStore.ts";
 import { findDuplicateHomeCardTitles } from "./home-card-context.ts";
 import { buildHomeLibrary, homeLibraryRows, type HomeLibraryView } from "./home-library.ts";
+import { HomeCalendarContents, HomeCalendarPopover, useHomeCalendar, useHomeCalendarDate } from "./HomeCalendar.tsx";
 import { HOME_WIDGETS, readHomeWidgets, writeHomeWidgets } from "./home-widgets.ts";
-import { InboxIcon, MoreIcon } from "./shell/icons.tsx";
+import { InboxIcon, MoreIcon, SearchIcon } from "./shell/icons.tsx";
 import { pageRoute, toInboxCategory } from "./shell/routes.ts";
-import { formatEditedFull, getAncestorIds, type NavNode, type SpaceRow } from "./shell/types.ts";
+import { formatEditedFull, type NavNode, type SpaceRow } from "./shell/types.ts";
+import controls from "./HomeControls.module.css";
 import styles from "./HomePane.module.css";
 
 const HomeTaskBoard = lazy(() => import("../journal/HomeTaskBoard.tsx"));
-const MiniCalendarPanel = lazy(() => import("../journal/MiniCalendarPanel.tsx"));
 
 interface Props extends Pick<JournalActions, "onOpenJournal" | "onOpenRecord"> {
   onConfigureJournal: () => void;
@@ -33,7 +35,6 @@ interface Props extends Pick<JournalActions, "onOpenJournal" | "onOpenRecord"> {
   defaultSpaceId: string | null;
   spaces: SpaceRow[];
   nodes: NavNode[];
-  nodesById: ReadonlyMap<string, NavNode>;
   inboxCounts: InboxCounts;
   creating: boolean;
   onCreateDoc: (spaceId: string) => void;
@@ -43,17 +44,17 @@ interface Props extends Pick<JournalActions, "onOpenJournal" | "onOpenRecord"> {
 }
 
 const RECENT_VIEWS = [
-  { id: "recent", label: "最近", empty: "暂无最近编辑的页面" },
-  { id: "favorites", label: "收藏", empty: "暂无收藏页面" },
+  { value: "recent", label: "最近", empty: "暂无最近编辑的页面" },
+  { value: "favorites", label: "收藏", empty: "暂无收藏页面" },
 ] as const;
 const EMPTY_NODES: NavNode[] = [];
 const EMPTY_EXPANDED = new Set<string>();
 const INBOX_QUEUE = [
-  { tab: "proposals", key: "proposals", label: "待批提案" },
-  { tab: "memories", key: "memoryCandidates", label: "待确认记忆" },
-  { tab: "mentions", key: "mentions", label: "未读提及" },
-  { tab: "stale", key: "stale", label: "过期知识" },
-  { tab: "failedTasks", key: "failedTasks", label: "异常执行" },
+  { tab: "proposals", key: "proposals", label: "待批提案", tone: "accent" },
+  { tab: "memories", key: "memoryCandidates", label: "待确认记忆", tone: "accent" },
+  { tab: "mentions", key: "mentions", label: "未读提及", tone: "accent" },
+  { tab: "stale", key: "stale", label: "过期知识", tone: "warn" },
+  { tab: "failedTasks", key: "failedTasks", label: "异常执行", tone: "danger" },
 ] as const;
 const WEEKDAY = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
 
@@ -66,7 +67,7 @@ function greetingPrefix(): string {
   return "晚上好";
 }
 
-function Greeting({ token }: { token: string }) {
+function Greeting({ token, current, today }: { token: string; current: Date; today: string }) {
   const [self, setSelf] = useState(() => getCachedPrincipalSelf(token));
   useEffect(() => {
     let live = true;
@@ -74,45 +75,59 @@ function Greeting({ token }: { token: string }) {
     return () => { live = false; };
   }, [token]);
   const name = self?.displayName || self?.handle;
-  return <h1 className={styles.greeting} data-testid="home-greeting">{greetingPrefix()}{name ? `，${name}` : ""}</h1>;
+  const config = useJournalConfig(token).data;
+  const count = useDailyTaskCount(token, config, today);
+  const lunar = (config?.calendarShowLunar ?? true) ? formatLunarDay(today, true) : "";
+  return <div className={styles.heroInfo}>
+    <h1 className={styles.greeting} data-testid="home-greeting">{greetingPrefix()}{name ? `，${name}` : ""}</h1>
+    <div className={styles.heroDate}>
+      <time dateTime={today}>
+        {current.getMonth() + 1}月{current.getDate()}日 {WEEKDAY.format(current)}{lunar && ` · ${lunar}`}
+      </time>
+      {count > 0 && <AppLink to={{ kind: "tasks" }} className={styles.pill}>今日到期 {count} 项</AppLink>}
+    </div>
+  </div>;
 }
 
-function Today({ token, nodesById, onOpenJournal, onOpenCalendar }:
-  Pick<Props, "token" | "nodesById" | "onOpenJournal"> & { onOpenCalendar: () => void }) {
-  const current = new Date();
-  const today = toLocalYmd(current);
-  const config = useJournalConfig(token).data;
-  const { items, loading } = useJournalRange(token, today, today);
-  const count = useDailyTaskCount(token, config, today);
-  const journalSpaceId = config?.journalSpaceId;
-  const journalParentId = config?.journalParentId;
-  const journal = journalSpaceId ? items.find(({ spaceId, parentId }) => {
-    if (spaceId !== journalSpaceId) return false;
-    return !journalParentId || parentId === journalParentId || (parentId && getAncestorIds(nodesById, parentId).includes(journalParentId));
-  }) : undefined;
-  const title = journal && (journal.title.trim() || UNTITLED_PAGE_LABEL);
-  const journalStatus = title ?? (journalSpaceId && loading ? "正在读取日记…"
-    : journalSpaceId && !journalParentId ? "记录今天" : "记录或打开今日日记");
-  const lunar = (config?.calendarShowLunar ?? true) ? formatLunarDay(today, true) : "";
-  return <section className={styles.section} aria-labelledby="home-today-title" data-testid="home-today">
-    <h2 id="home-today-title" className={styles.sectionTitle}><CalendarIcon /> 今日</h2>
-    <div className={`${styles.surface} ${styles.todayCard}`}>
-      <div className={styles.todayInfo}>
-        <time dateTime={today} className={styles.todayDate}>
-          {current.getMonth() + 1}月{current.getDate()}日 {WEEKDAY.format(current)}{lunar && ` · ${lunar}`}
-        </time>
-        <div className={styles.todayStatus}>
-          <span className={styles.todayJournal} title={title}>{journalStatus}</span>
-          {count > 0 && <AppLink to={{ kind: "tasks" }} className={styles.pill}>今日到期 {count} 项</AppLink>}
-        </div>
-      </div>
-      <div className={styles.actions}>
-        <Button variant="secondary" size="sm" aria-label={journal ? "打开今日日记" : undefined}
-          onClick={() => onOpenJournal(today)}>今日日记</Button>
-        <Button variant="ghost" size="sm" aria-haspopup="dialog" onClick={onOpenCalendar}>日历</Button>
-      </div>
-    </div>
-  </section>;
+function PageCardIdentity({ node, token }: { node: NavNode; token: string }) {
+  const cover = readPageCover(node.props);
+  const image = cover?.type === "url" ? cover.value : undefined;
+  const protectedImage = image && isProtectedFileUrl(image) ? image : undefined;
+  const [resolved, setResolved] = useState<{ source: string; token: string; url: string }>();
+  const [failed, setFailed] = useState<string>();
+  const identity = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const container = identity.current;
+    if (!protectedImage || !container) return;
+    let live = true;
+    let release: (() => void) | undefined;
+    const loadCover = () => {
+      if (!live || release) return;
+      const request = acquireProtectedImageUrl(protectedImage, token);
+      release = request.release;
+      void request.promise.then((url) => {
+        if (live) setResolved({ source: protectedImage, token, url });
+      }).catch(() => {});
+    };
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
+      if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
+      observer?.disconnect();
+      loadCover();
+    });
+    if (observer) observer.observe(container);
+    else loadCover();
+    return () => { live = false; observer?.disconnect(); release?.(); };
+  }, [protectedImage, token]);
+  const url = protectedImage
+    ? resolved?.source === protectedImage && resolved.token === token ? resolved.url : undefined
+    : image;
+  const icon = readPageIcon(node.props);
+  return <span ref={identity} className={styles.cardIdentity} aria-hidden="true">
+    {cover && cover.type !== "url" ? <span className={styles.cardCover} style={{ background: cover.value }} />
+      : url && url !== failed ? <img className={styles.cardCover} src={url} alt="" loading="lazy" decoding="async"
+        style={{ objectPosition: `50% ${cover?.positionY ?? 50}%` }} onError={() => setFailed(url)} />
+      : <span className={styles.cardIcon}>{icon ?? (node.type === "collection" ? <TableIcon /> : <FileDocIcon />)}</span>}
+  </span>;
 }
 
 function RecentPages({ token, spaceFilter, defaultSpaceId, nodes, spaceNames, onOpenPages }:
@@ -128,24 +143,22 @@ function RecentPages({ token, spaceFilter, defaultSpaceId, nodes, spaceNames, on
   const rows = useMemo(() => homeLibraryRows(library, { view, spaceId: spaceFilter, query: "", expanded: EMPTY_EXPANDED }),
     [library, view, spaceFilter]);
   const duplicateTitles = findDuplicateHomeCardTitles(rows.map(({ title }) => title));
-  return <section className={styles.section} data-testid="home-recent" aria-labelledby="home-recent-title">
-    <div className={styles.sectionHeader}>
-      <div className={styles.actions}>
-        <h2 id="home-recent-title" className={styles.sectionTitle}><HistoryIcon /> 最近编辑</h2>
-        <div className={styles.actions} role="group" aria-label="最近编辑视图">
-          {RECENT_VIEWS.map(({ id, label }) => <Button key={id} size="sm" variant="ghost" className={styles.viewButton}
-            aria-pressed={view === id} onClick={() => setView(id)}>{label}</Button>)}
-        </div>
+  return <section className={controls.section} data-testid="home-recent" aria-labelledby="home-recent-title">
+    <div className={controls.sectionHeader}>
+      <div className={controls.actions}>
+        <h2 id="home-recent-title" className={controls.sectionTitle}><HistoryIcon /> 最近编辑</h2>
+        <Tabs aria-label="最近编辑视图" options={RECENT_VIEWS} value={view} onChange={setView} />
       </div>
-      <Button size="sm" variant="ghost" data-testid="home-open-all-pages" onClick={onOpenPages}>快速跳转</Button>
+      <Button type="button" variant="ghost" className={controls.tool} iconLeft={<SearchIcon />}
+        data-testid="home-open-all-pages" onClick={onOpenPages}>快速跳转</Button>
     </div>
-    {rows.length > 0 ? <ul className={styles.cardStrip} data-scroll-x="true">
+    {rows.length > 0 ? <ul className={styles.cardGrid}>
       {rows.map(({ node, title, parentPath }) => {
         const space = node.spaceId ? spaceNames.get(node.spaceId) : undefined;
         const context = duplicateTitles.has(title) ? [space, parentPath, title].filter(Boolean).join(" / ") : title;
         return <li className={styles.cardItem} key={node.id}>
           <AppLink to={pageRoute(node)} className={styles.docCard} data-home-node-id={node.id} title={context}>
-            <span className={styles.cardIcon}>{node.type === "collection" ? <TableIcon /> : <FileDocIcon />}</span>
+            <PageCardIdentity node={node} token={token} />
             <span className={styles.cardTitle}>{title}</span>
             <span className={styles.cardMeta}>
               {node.updatedAt && <time dateTime={node.updatedAt} title={formatEditedFull(node.updatedAt)}>{formatRelativeTimeZh(node.updatedAt)}</time>}
@@ -155,23 +168,23 @@ function RecentPages({ token, spaceFilter, defaultSpaceId, nodes, spaceNames, on
         </li>;
       })}
     </ul> : data || error || nodes.length || view === "favorites"
-      ? <p className={styles.empty} role="status">{RECENT_VIEWS.find(({ id }) => id === view)?.empty}</p>
+      ? <p className={styles.empty} role="status">{RECENT_VIEWS.find(({ value }) => value === view)?.empty}</p>
       : <LoadingSkeleton variant="cards" label="正在加载页面…" />}
   </section>;
 }
 
 function ActionQueue({ counts }: { counts: InboxCounts }) {
-  return <section className={styles.section} data-testid="home-action-queue" aria-labelledby="home-queue-title">
-    <h2 id="home-queue-title" className={styles.sectionTitle}><InboxIcon /> 待我处理</h2>
-    <div className={`${styles.surface} ${styles.queue}`}>
-      <div className={styles.actions}>
-        {INBOX_QUEUE.map(({ tab, key, label }) => {
-          const count = counts[key] ?? 0;
-          return count > 0 && <AppLink key={tab} to={{ kind: "inbox", category: toInboxCategory(tab) }}
-            className={styles.pill} data-testid={`home-open-inbox-${tab}`}>{label} {count}</AppLink>;
-        })}
-      </div>
-      <AppLink to={{ kind: "inbox" }} className={styles.sectionLink}>打开收件箱 <span aria-hidden>→</span></AppLink>
+  return <section className={controls.section} data-testid="home-action-queue" aria-labelledby="home-queue-title">
+    <div className={controls.sectionHeader}>
+      <h2 id="home-queue-title" className={controls.sectionTitle}><InboxIcon /> 待我处理</h2>
+      <AppLink to={{ kind: "inbox" }} className={controls.tool}><InboxIcon /> 打开收件箱</AppLink>
+    </div>
+    <div className={`${controls.surface} ${controls.actions}`}>
+      {INBOX_QUEUE.map(({ tab, key, label, tone }) => {
+        const count = counts[key] ?? 0;
+        return count > 0 && <AppLink key={tab} to={{ kind: "inbox", category: toInboxCategory(tab) }}
+          className={styles.pill} data-tone={tone} data-testid={`home-open-inbox-${tab}`}>{label} {count}</AppLink>;
+      })}
     </div>
   </section>;
 }
@@ -182,15 +195,16 @@ function AgentActivity({ token, onDispatch }: { token: string; onDispatch: () =>
   const presence = useWorkspacePresence(token);
   const roster = useMemo(() => agents && new Set(agents.principals.map(({ id }) => id)), [agents]);
   const online = presence.filter(({ kind, principalId }) => kind === "agent" && (!roster || roster.has(principalId)));
-  return <section className={styles.section} data-testid="home-agent-activity" aria-labelledby="home-agent-title">
-    <div className={styles.sectionHeader}>
-      <h2 id="home-agent-title" className={styles.sectionTitle}><AgentIcon /> Agent 动态</h2>
-      <div className={styles.actions}>
-        <Button size="sm" variant="ghost" onClick={onDispatch} data-testid="home-agent-activity-dispatch">{DISPATCH_TASK_LABEL}</Button>
-        <AppLink to={{ kind: "agents" }} className={styles.sectionLink} data-testid="home-open-agents">查看 Agents <span aria-hidden>→</span></AppLink>
+  return <section className={controls.section} data-testid="home-agent-activity" aria-labelledby="home-agent-title">
+    <div className={controls.sectionHeader}>
+      <h2 id="home-agent-title" className={controls.sectionTitle}><AgentIcon /> Agent 动态</h2>
+      <div className={controls.actions}>
+        <Button type="button" variant="ghost" className={controls.tool} iconLeft={<AgentIcon />}
+          onClick={onDispatch} data-testid="home-agent-activity-dispatch">{DISPATCH_TASK_LABEL}</Button>
+        <AppLink to={{ kind: "agents" }} className={controls.tool} data-testid="home-open-agents"><ExternalLinkIcon /> 查看 Agents</AppLink>
       </div>
     </div>
-    <div className={`${styles.surface} ${styles.activity}`}>
+    <div className={`${controls.surface} ${styles.activity}`}>
       <div>
         <h3>在线 Agent{roster ? `（${online.length} / ${roster.size}）` : `（${online.length}）`}</h3>
         {online.length ? <ul>{online.map((agent) => <li key={agent.principalId}>
@@ -208,61 +222,80 @@ function AgentActivity({ token, onDispatch }: { token: string; onDispatch: () =>
 }
 
 export default function HomePane({
-  token, spaceFilter, defaultSpaceId, spaces, nodes, nodesById, inboxCounts, creating, onOpenPages,
+  token, spaceFilter, defaultSpaceId, spaces, nodes, inboxCounts, creating, onOpenPages,
   onCreateDoc, onCreateCollection, onOpenCapture, onDispatchAgent,
   onOpenJournal, onOpenRecord, onDispatchTask, onConfigureJournal,
 }: Props) {
   const [widgets, setWidgets] = useState(readHomeWidgets);
-  const [calendarOpen, setCalendarOpen] = useState(false);
-  const closeCalendar = () => setCalendarOpen(false);
+  const calendar = useHomeCalendar();
+  const calendarDate = useHomeCalendarDate();
+  const layout = useRef<HTMLDivElement>(null);
+  const current = new Date();
+  const today = toLocalYmd(current);
   const [createIn, setCreateIn] = useState<{ filter: string | null; spaceId: string } | null>(null);
   if (createIn && createIn.filter !== spaceFilter) setCreateIn(null);
   const spaceNames = useMemo(() => new Map(spaces.map(({ id, name }) => [id, name])), [spaces]);
   const targetSpaceId = createIn?.filter === spaceFilter && spaceNames.has(createIn.spaceId) ? createIn.spaceId
     : spaceFilter && spaceNames.has(spaceFilter) ? spaceFilter : defaultSpaceId;
   const dispatch = () => onDispatchAgent(targetSpaceId);
-  return <div className={styles.home} data-testid="home-pane">
-    <header className={styles.header}>
-      {widgets.greeting && <Greeting token={token} />}
-      <DropdownMenu trigger={<MoreIcon />} triggerProps={{
-        className: styles.customize, size: "sm", variant: "ghost", "aria-label": "自定义首页", title: "自定义首页",
-      }}>
-        <MenuLabel>自定义首页</MenuLabel>
-        {HOME_WIDGETS.map(({ id, label }) => <MenuItem key={id} role="menuitemcheckbox" aria-checked={widgets[id]}
-          iconRight={widgets[id] ? <CheckIcon /> : undefined} onClick={() => {
-            const next = { ...widgets, [id]: !widgets[id] };
-            setWidgets(next);
-            writeHomeWidgets(next);
-          }}>{label}</MenuItem>)}
-        <MenuSeparator />
-        <MenuItem icon={<FileDocIcon />} data-testid="home-new-doc" disabled={creating || !targetSpaceId}
-          onClick={() => targetSpaceId && onCreateDoc(targetSpaceId)}>新建文档</MenuItem>
-        <MenuItem icon={<TableIcon />} data-testid="home-new-collection" disabled={creating || !targetSpaceId}
-          onClick={() => targetSpaceId && onCreateCollection(targetSpaceId)}>新建数据库</MenuItem>
-        <MenuItem icon={<BoltIcon />} onClick={() => onOpenCapture(targetSpaceId)}>快速捕获</MenuItem>
-        <MenuItem icon={<AgentIcon />} data-testid="home-dispatch-agent" onClick={dispatch}>{DISPATCH_TASK_LABEL}</MenuItem>
-        {spaces.length > 1 && <>
-          <MenuSeparator />
-          <MenuLabel>新建至空间</MenuLabel>
-          {spaces.map(({ id, name }) => <MenuItem key={id} active={id === targetSpaceId} aria-current={id === targetSpaceId || undefined}
-            iconRight={id === targetSpaceId ? <CheckIcon /> : undefined} onClick={() => setCreateIn({ filter: spaceFilter, spaceId: id })}>{name}</MenuItem>)}
-        </>}
-      </DropdownMenu>
-    </header>
-    {widgets.today && <Today token={token} nodesById={nodesById} onOpenJournal={onOpenJournal} onOpenCalendar={() => setCalendarOpen(true)} />}
-    {widgets.recent && <RecentPages token={token} spaceFilter={spaceFilter} defaultSpaceId={defaultSpaceId}
-      nodes={nodes} spaceNames={spaceNames} onOpenPages={onOpenPages} />}
-    {widgets.tasks && <Suspense fallback={<LoadingSkeleton variant="list" label="正在加载任务…" />}>
-      <HomeTaskBoard token={token} onConfigure={onConfigureJournal} onOpenRecord={onOpenRecord} onDispatchAgent={onDispatchTask} />
-    </Suspense>}
-    {widgets.inbox && inboxCounts.total > 0 && <ActionQueue counts={inboxCounts} />}
-    {widgets.agents && <AgentActivity token={token} onDispatch={dispatch} />}
-    {calendarOpen && <Modal open title="日历" onClose={closeCalendar}>
-      <Suspense fallback={<LoadingSkeleton variant="list" label="正在加载月历…" />}>
-        <MiniCalendarPanel token={token} onClose={closeCalendar} onOpenJournal={(date) => { closeCalendar(); onOpenJournal(date); }}
-          onOpenRecord={(id) => { closeCalendar(); onOpenRecord(id); }} onDispatchAgent={(detail) => { closeCalendar(); onDispatchTask(detail); }}
-          onConfigure={() => { closeCalendar(); onConfigureJournal(); }} />
-      </Suspense>
-    </Modal>}
+  const calendarContents = calendar.popoverOpen || calendar.railOpen ? <HomeCalendarContents token={token} {...calendarDate}
+    floating={calendar.popoverOpen} onOpenJournal={onOpenJournal} onOpenRecord={onOpenRecord} onDispatchAgent={onDispatchTask}
+    onConfigure={onConfigureJournal} onPeekChange={calendar.onPeekChange}
+    onPin={calendar.popoverOpen && calendar.wide ? () => calendar.pin(true) : undefined}
+    onUnpin={calendar.railOpen ? () => calendar.pin(false) : undefined}
+    onClose={calendar.popoverOpen ? calendar.closePopover : undefined} /> : null;
+  return <div className={styles.home} ref={layout} data-calendar-rail={calendar.railOpen || undefined} data-testid="home-pane">
+    <div className={styles.main}>
+      <header className={styles.header}>
+        {widgets.greeting && <Greeting token={token} current={current} today={today} />}
+        <div className={styles.heroActions}>
+          <Tooltip label="记录或打开今日日记">
+            <Button type="button" variant="secondary" className={controls.action} iconLeft={<EditIcon />}
+              aria-label="今日日记" onClick={() => onOpenJournal(today)}>今日日记</Button>
+          </Tooltip>
+          <Button type="button" ref={calendar.anchor} variant="secondary" className={controls.action} iconLeft={<CalendarIcon />}
+            aria-haspopup={calendar.railAvailable ? undefined : "dialog"} aria-expanded={calendar.popoverOpen || calendar.railOpen}
+            aria-controls={calendar.popoverOpen || calendar.railOpen ? calendar.id : undefined}
+            onPointerEnter={(event) => calendar.onEnter(event.pointerType)} onPointerLeave={(event) => calendar.onLeave(event.pointerType)}
+            onClick={(event) => calendar.toggle(event.detail === 0)}>日历</Button>
+          <DropdownMenu trigger={<MoreIcon />} triggerProps={{
+            className: `${controls.action} ${controls.iconAction}`, variant: "secondary", "aria-label": "自定义首页", title: "自定义首页",
+          }}>
+            <MenuLabel>自定义首页</MenuLabel>
+            {HOME_WIDGETS.map(({ id, label }) => <MenuItem key={id} role="menuitemcheckbox" aria-checked={widgets[id]}
+              iconRight={widgets[id] ? <CheckIcon /> : undefined} onClick={() => {
+                const next = { ...widgets, [id]: !widgets[id] };
+                setWidgets(next);
+                writeHomeWidgets(next);
+              }}>{label}</MenuItem>)}
+            <MenuSeparator />
+            <MenuItem icon={<FileDocIcon />} data-testid="home-new-doc" disabled={creating || !targetSpaceId}
+              onClick={() => targetSpaceId && onCreateDoc(targetSpaceId)}>新建文档</MenuItem>
+            <MenuItem icon={<TableIcon />} data-testid="home-new-collection" disabled={creating || !targetSpaceId}
+              onClick={() => targetSpaceId && onCreateCollection(targetSpaceId)}>新建数据库</MenuItem>
+            <MenuItem icon={<BoltIcon />} onClick={() => onOpenCapture(targetSpaceId)}>快速捕获</MenuItem>
+            <MenuItem icon={<AgentIcon />} data-testid="home-dispatch-agent" onClick={dispatch}>{DISPATCH_TASK_LABEL}</MenuItem>
+            {spaces.length > 1 && <>
+              <MenuSeparator />
+              <MenuLabel>新建至空间</MenuLabel>
+              {spaces.map(({ id, name }) => <MenuItem key={id} active={id === targetSpaceId} aria-current={id === targetSpaceId || undefined}
+                iconRight={id === targetSpaceId ? <CheckIcon /> : undefined} onClick={() => setCreateIn({ filter: spaceFilter, spaceId: id })}>{name}</MenuItem>)}
+            </>}
+          </DropdownMenu>
+        </div>
+      </header>
+      {widgets.recent && <RecentPages token={token} spaceFilter={spaceFilter} defaultSpaceId={defaultSpaceId}
+        nodes={nodes} spaceNames={spaceNames} onOpenPages={onOpenPages} />}
+      {widgets.tasks && <Suspense fallback={<LoadingSkeleton variant="list" label="正在加载任务…" />}>
+        <HomeTaskBoard token={token} onConfigure={onConfigureJournal} onOpenRecord={onOpenRecord} onDispatchAgent={onDispatchTask} />
+      </Suspense>}
+      {widgets.inbox && inboxCounts.total > 0 && <ActionQueue counts={inboxCounts} />}
+      {widgets.agents && <AgentActivity token={token} onDispatch={dispatch} />}
+    </div>
+    {calendar.railOpen && <aside className={`${styles.calendarSurface} ${styles.calendarRail}`} id={calendar.id}
+      aria-label="迷你月历" data-testid="home-calendar-rail">{calendarContents}</aside>}
+    {calendar.popoverOpen && <HomeCalendarPopover id={calendar.id} anchor={calendar.anchor} popup={calendar.popup} layout={layout}
+      focusOnOpen={calendar.opening === "keyboard"} onClose={calendar.closePopover}
+      onEnter={calendar.cancelDelay} onLeave={calendar.onLeave}>{calendarContents}</HomeCalendarPopover>}
   </div>;
 }

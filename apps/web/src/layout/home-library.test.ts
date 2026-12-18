@@ -94,16 +94,17 @@ test("combines favorites and recents with space scope and title search", () => {
   assert.deepEqual(keys(recent), ["capture", "orphan", "different-space"]);
 });
 
-test("limits the recent overview while allowing searches beyond the first twelve entries", () => {
-  const pages = Array.from({ length: 30 }, (_, i) => ({ id: `page${i}`, title: `页面 ${i}`, spaceId: "vault" }));
+test("limits the home overview to five cards while allowing searches beyond those cards", () => {
+  const pages = Array.from({ length: 30 }, (_, i) => ({ id: `page${i}`, title: `页面 ${i}`, spaceId: "vault", props: { favorite: true } }));
   const indexed = buildHomeLibrary(pages, [], spaces, "vault");
   const recentOptions = { ...defaultOptions, view: "recent" } as const;
-  assert.equal(homeLibraryRows(indexed, recentOptions).length, 12);
+  assert.equal(homeLibraryRows(indexed, recentOptions).length, 5);
+  assert.equal(homeLibraryRows(indexed, { ...defaultOptions, view: "favorites" }).length, 5);
   assert.equal(homeLibraryRows(indexed, defaultOptions).length, 30);
   assert.deepEqual(keys(homeLibraryRows(indexed, { ...recentOptions, query: "29" })), ["page29"]);
 });
 
-test("hides journal archive containers only in unfiltered recents", () => {
+test("hides journal archive containers on home cards and keeps them in the library and search", () => {
   const indexed = buildHomeLibrary([
     { id: "journals", title: "日记", spaceId: "vault", props: { journalFolder: "root", favorite: true } },
     { id: "year", title: "2026", spaceId: "vault", parentId: "journals", props: { journalFolder: "year", journalPeriod: "2026" } },
@@ -115,5 +116,6 @@ test("hides journal archive containers only in unfiltered recents", () => {
   assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, expanded: new Set(["journals", "year", "month"]) })),
     ["journals", "year", "month", "entry", "custom"]);
   assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "recent", query: "2026" })), ["year", "month", "entry"]);
-  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "favorites" })), ["journals"]);
+  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "favorites" })), []);
+  assert.deepEqual(keys(homeLibraryRows(indexed, { ...defaultOptions, view: "favorites", query: "日记" })), ["journals"]);
 });

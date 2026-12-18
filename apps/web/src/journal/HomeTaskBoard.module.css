@@ -1,26 +1,2 @@
-.section { display: grid; min-width: 0; gap: var(--space-sm); }
-.title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  font-weight: 500;
-}
-.title svg { inline-size: var(--icon-sm); block-size: var(--icon-sm); }
-.board {
-  display: grid;
-  min-width: 0;
-  gap: var(--space-sm);
-  padding: var(--space-md);
-  border: 1px solid var(--hairline-soft);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-.header, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; }
-.header { justify-content: space-between; }
-.link, .message, .error { color: var(--ink-2); font-size: var(--text-sm); }
-.link { text-decoration: none; white-space: nowrap; }
-.link:hover { color: var(--ink); text-decoration: underline; }
+.message, .error { color: var(--ink-2); font-size: var(--text-sm); }
 .error { color: var(--danger); }

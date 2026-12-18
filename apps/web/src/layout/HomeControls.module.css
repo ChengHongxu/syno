@@ -1,0 +1,53 @@
+.section { display: grid; min-width: 0; gap: var(--space-sm); }
+.sectionHeader, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; }
+.sectionHeader { justify-content: space-between; }
+
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.sectionTitle > svg { inline-size: var(--icon-sm); block-size: var(--icon-sm); flex: none; }
+.surface { padding: var(--space-lg); border: 1px solid var(--hairline-soft); border-radius: var(--radius-lg); background: var(--surface); }
+
+.action:global(.btn),
+.tool:is(a, button) {
+  gap: var(--space-xs);
+  border-radius: var(--radius-md);
+  font-family: var(--font-ui);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.action:global(.btn) {
+  height: var(--control-lg);
+  padding-inline: var(--space-sm);
+  font-size: var(--text-sm);
+}
+
+.action[aria-expanded="true"]:global(.btn-secondary) { background: var(--hover); }
+
+.iconAction:global(.btn) { inline-size: var(--control-lg); padding: 0; }
+
+.tool:is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-md);
+  padding-inline: var(--space-sm);
+  border: 1px solid transparent;
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  line-height: 1;
+  text-decoration: none;
+}
+
+.tool:is(a, button):hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.toolIcon:is(a, button) { inline-size: var(--control-md); padding: 0; }
+
+.action svg, .tool svg { inline-size: 15px; block-size: 15px; flex: none; }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { readHomeWidgets, writeHomeWidgets } from "./home-widgets.ts";
+import { readHomeCalendarPinned, readHomeWidgets, writeHomeCalendarPinned, writeHomeWidgets } from "./home-widgets.ts";
 
-const defaults = { greeting: true, today: true, recent: true, tasks: true, inbox: true, agents: false };
+const defaults = { greeting: true, recent: true, tasks: true, inbox: true, agents: false };
 
 function mockStorage(t: TestContext, value: Pick<Storage, "getItem" | "setItem">) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -23,8 +23,10 @@ test("home widgets default to essentials and persist individual choices", (t) =>
   const customized = { ...defaults, recent: false, agents: true };
   writeHomeWidgets(customized);
   assert.deepEqual(readHomeWidgets(), customized);
-  storage.set("syno.home.widgets", '{"today":false,"tasks":"false","agents":true,"other":true}');
-  assert.deepEqual(readHomeWidgets(), { ...defaults, today: false, agents: true });
+  storage.set("syno.home.widgets", '{"today":true,"greeting":false,"tasks":"false","agents":true,"other":true}');
+  assert.deepEqual(readHomeWidgets(), { ...defaults, greeting: false, agents: true });
+  storage.set("syno.home.widgets", '{"today":false}');
+  assert.deepEqual(readHomeWidgets(), defaults);
   storage.set("syno.home.widgets", "{");
   assert.deepEqual(readHomeWidgets(), defaults);
 });
@@ -35,5 +37,20 @@ test("home widgets fall back safely when storage is unavailable", (t) => {
     setItem() { throw new Error("Storage access denied"); },
   });
   assert.deepEqual(readHomeWidgets(), defaults);
-  assert.doesNotThrow(() => writeHomeWidgets({ ...defaults, today: false }));
+  assert.doesNotThrow(() => writeHomeWidgets({ ...defaults, greeting: false }));
+  assert.equal(readHomeCalendarPinned(), false);
+  assert.doesNotThrow(() => writeHomeCalendarPinned(true));
+});
+
+test("the calendar rail is opt-in and persists pin and unpin", (t) => {
+  const storage = new Map<string, string>();
+  mockStorage(t, {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  assert.equal(readHomeCalendarPinned(), false);
+  writeHomeCalendarPinned(true);
+  assert.equal(readHomeCalendarPinned(), true);
+  writeHomeCalendarPinned(false);
+  assert.equal(readHomeCalendarPinned(), false);
 });

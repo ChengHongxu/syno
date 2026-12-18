@@ -17,7 +17,7 @@ export interface HomeLibraryRow {
   parentPath?: string;
 }
 
-const RECENT_LIMIT = 12;
+const HOME_CARD_LIMIT = 5;
 
 function breakParentCycles(nodesById: Map<string, LibraryNode>) {
   const visitedFrom = new Map<string, string>();
@@ -87,6 +87,7 @@ export function homeLibraryRows(
 ): HomeLibraryRow[] {
   const search = query.trim().normalize("NFKC").toLocaleLowerCase();
   const rows: HomeLibraryRow[] = [];
+  const overview = view !== "all" && !search;
   if (view === "all" && !search) {
     const append = (entries: readonly TreeEntry[], depth: number) => {
       for (const { node, children } of entries) {
@@ -104,7 +105,7 @@ export function homeLibraryRows(
 
   for (const node of view === "all" ? nodesById.values() : byRecency) {
     if (spaceId && node.spaceId !== spaceId) continue;
-    if (view === "recent" && !search && typeof node.props?.journalFolder === "string") continue;
+    if (overview && typeof node.props?.journalFolder === "string") continue;
     const row = rowFor(node);
     if (search && !row.title.normalize("NFKC").toLocaleLowerCase().includes(search)) continue;
     if (view === "favorites" && !row.favorite) continue;
@@ -113,7 +114,7 @@ export function homeLibraryRows(
         .some((value) => typeof value === "string" && value.trim())) continue;
     row.parentPath = parentPath(node, nodesById) || undefined;
     rows.push(row);
-    if (view === "recent" && !search && rows.length === RECENT_LIMIT) break;
+    if (overview && rows.length === HOME_CARD_LIMIT) break;
   }
   return rows;
 }

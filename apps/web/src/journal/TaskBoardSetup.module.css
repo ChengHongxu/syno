@@ -11,7 +11,11 @@
   font-size: var(--text-sm);
 }
 
-.setup[data-home] { grid-template-columns: minmax(0, 1fr) minmax(0, 240px); }
+.setup[data-home] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 240px);
+  padding: var(--space-lg);
+  border-radius: var(--radius-lg);
+}
 .guide { display: grid; justify-items: start; gap: var(--space-sm); }
 .guide p { margin: 0; }
 .controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
@@ -20,10 +24,11 @@
 .preview {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-xs);
-  padding: var(--space-xs);
-  border-radius: var(--radius-md);
-  background: var(--surface-sunk);
+  gap: var(--space-6);
+  padding: var(--space-6);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-lg);
+  background: var(--hover);
 }
 
 .preview > span {
@@ -32,8 +37,9 @@
   min-height: calc(var(--control-md) * 2);
   gap: var(--space-xs);
   padding: var(--space-xs);
-  border-radius: var(--radius-sm);
-  background: var(--hover);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
 }
 
 .preview > span::before {
@@ -44,7 +50,7 @@
   background: var(--hairline);
 }
 
-.preview i { min-height: var(--space-lg); border: 1px solid var(--hairline-soft); border-radius: var(--radius-sm); background: var(--surface); }
+.preview i { min-height: var(--space-lg); border: 1px solid var(--hairline-soft); border-radius: var(--radius-sm); background: var(--hover); }
 
 @container (max-width: 560px) {
   .setup[data-home] { grid-template-columns: minmax(0, 1fr); }

@@ -13,15 +13,6 @@
 
 .monthToolbar[data-compact] { gap: var(--space-sm); }
 .monthToolbar[data-compact] .toolbarActions { gap: var(--space-2xs); }
-.fullCalendar {
-  margin-inline-start: var(--space-xs);
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.fullCalendar:hover { color: var(--ink); text-decoration: underline; }
-
 .monthPicker :global(.select-label) {
   position: absolute;
   clip-path: inset(50%);
@@ -171,8 +162,10 @@
 }
 
 .summary[data-compact] {
-  block-size: min(12rem, 25dvh);
+  block-size: min(9rem, 25dvh);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
 }
 
 .summary h2,

@@ -7,3 +7,5 @@
 }
 
 .error { margin: 0; color: var(--danger); font-size: var(--text-sm); }
+
+.gridSkeleton { block-size: 18rem; }

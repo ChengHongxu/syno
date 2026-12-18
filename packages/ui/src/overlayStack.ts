@@ -11,6 +11,10 @@ const overlays: Overlay[] = [];
 let outsideFocus: HTMLElement | null = null;
 let previousOverflow: string;
 
+export function hasOpenOverlay(): boolean {
+  return overlays.length > 0;
+}
+
 export function isTopOverlay(id: string): boolean {
   return overlays[overlays.length - 1]?.id === id;
 }
